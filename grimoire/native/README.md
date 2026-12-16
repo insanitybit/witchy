@@ -109,7 +109,9 @@ since the Unix epoch. [How time works in a test](../docs/package-tests.md#time)
 A case that passed is skipped until the code it reaches or its inputs change.
 Use `--explain-changes` to see why each case would run, or `--fresh` to run
 them all. If nothing has changed since the same command passed, the suite is
-not checked or proved again either. [What a case depends on](../docs/package-tests.md#running-only-what-changed)
+not checked or proved again either. After an edit, only new proofs are checked;
+set `WITCHY_TEST_PROOF_CACHE` to move or turn off [the proofs kept for this](../docs/package-tests.md#proofs-after-an-edit).
+[What a case depends on](../docs/package-tests.md#running-only-what-changed)
 
 The directory flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
 path component must resolve directly, without a symbolic link. The runner

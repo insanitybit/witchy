@@ -100,6 +100,25 @@ before.
 A cached proof was checked against the SDK the binding names at the time; the
 warm build does not re-hash the SDK.
 
+## Test runs
+
+`grimoire test` names a cache of its own in `WITCHY_TEST_PROOF_CACHE`, in the
+user's cache directory by default. It has the same files and the same rules,
+with these differences:
+
+- it works without a ready checker. Entries are then tied to the path of
+  `WITCHY_WASM_LEAN_ROOT` and to the file identity, size and times of that
+  directory, `bin/lean`, `lib` and `lib/lean`;
+- it never fails a run. A directory that breaks a rule is not used, and the
+  compiler prints why. One that cannot be written keeps nothing new;
+- proofs accepted before a refusal are kept, and a refusal is not;
+- `accepted.v1` starts over from its later half at 8 MiB.
+
+`WITCHY_PROOF_CACHE` comes first when a ready checker is selected. The
+launcher removes `WITCHY_TEST_PROOF_CACHE` for every command but `test`. A
+compiler started directly uses it when it is set, so do not set it for a
+release build.
+
 ## Not done
 
 Reuse of an installed generic body (`kernel_typed_body_application`) is turned

@@ -15,6 +15,7 @@ esac
 
 deadline_override=false
 changes_mode=false
+fresh=false
 selected=false
 validate_bindings() {
     while [ "$#" -gt 0 ]; do
@@ -29,6 +30,7 @@ validate_bindings() {
             --explain-changes|--fresh)
                 if [ "$changes_mode" = true ]; then return 2; fi
                 changes_mode=true
+                if [ "$1" = --fresh ]; then fresh=true; fi
                 shift
                 continue
                 ;;
@@ -106,16 +108,46 @@ elif [ "$#" -ne 0 ]; then
     exit 2
 fi
 
+# Proofs a test run has checked are kept in the user's cache directory, for test runs only.
+# `grimoire build` never sees it, and a fresh run proves everything again.
+if [ "$fresh" = true ]; then
+    WITCHY_TEST_PROOF_CACHE=
+    unset WITCHY_PROOF_CACHE
+elif [ -n "${WITCHY_PROOF_CACHE:-}" ]; then
+    WITCHY_TEST_PROOF_CACHE=$WITCHY_PROOF_CACHE
+elif [ "${WITCHY_TEST_PROOF_CACHE+x}" != x ]; then
+    WITCHY_TEST_PROOF_CACHE=
+    case "${XDG_CACHE_HOME:-}" in
+        /*) WITCHY_TEST_PROOF_CACHE=$XDG_CACHE_HOME/witchy/proofs ;;
+        *)
+            case "${HOME:-}" in
+                /*)
+                    if [ -d "$HOME/Library/Caches" ]; then
+                        WITCHY_TEST_PROOF_CACHE=$HOME/Library/Caches/witchy/proofs
+                    elif [ -d "$HOME" ]; then
+                        WITCHY_TEST_PROOF_CACHE=$HOME/.cache/witchy/proofs
+                    fi
+                    ;;
+            esac
+            ;;
+    esac
+fi
+export WITCHY_TEST_PROOF_CACHE
+
 # When nothing the last passing run of this request read has changed, the compiler repeats its
 # lines and there is nothing to plan, check or run. Otherwise it names the request, for the run
 # below to be kept under.
 request=
+unchanged=false
 if [ "$package" = true ]; then
-    if answer=$("$bin/witchyc" native-tests-unchanged target/test-results "$@"); then
-        printf '%s\n' "$answer"
-        exit 0
-    fi
-    request=$answer
+    asked=0
+    answer=$("$bin/witchyc" native-tests-unchanged target/test-results "$@") || asked=$?
+    case "$asked" in
+        0) printf '%s\n' "$answer"; exit 0 ;;
+        # The executables in the manifest start every time.
+        4) printf '%s\n' "$answer"; unchanged=true ;;
+        3) request=$answer ;;
+    esac
 fi
 . "$bin/grimoire-run-child"
 
@@ -188,8 +220,13 @@ read_plan_value() {
 }
 
 run_package_cases() {
-    # Cases in the manifest start executables, which a kept run would not start again.
-    if [ -n "$request" ] && [ ! -d "$work/0" ]; then set -- --request "$request" "$@"; fi
+    if [ -n "$request" ]; then
+        if [ -d "$work/0" ]; then
+            set -- --request-before-executables "$request" "$@"
+        else
+            set -- --request "$request" "$@"
+        fi
+    fi
     # Passing results are the project's, also when its suite runs from a frozen copy.
     set -- --results "$(pwd -P)/target/test-results" "$@"
     production_entry=
@@ -238,11 +275,14 @@ run_package_cases() {
     if [ -n "${WITCHY_PROOF_CACHE:-}" ]; then
         set -- WITCHY_PROOF_CACHE="$WITCHY_PROOF_CACHE" "$@"
     fi
+    if [ -n "$WITCHY_TEST_PROOF_CACHE" ]; then
+        set -- WITCHY_TEST_PROOF_CACHE="$WITCHY_TEST_PROOF_CACHE" "$@"
+    fi
     run_worker /usr/bin/env -i "$@"
     if [ -f "$work/package-registry-roots" ]; then CDPATH='' cd -- "$author"; fi
 }
 
-if [ "$package" = true ]; then
+if [ "$package" = true ] && [ "$unchanged" = false ]; then
     run_package_cases "$@"
 fi
 

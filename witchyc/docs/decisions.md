@@ -8314,5 +8314,27 @@ describes the public operations and their progress guarantees.
   packages, one of them with local dependencies. What was not recorded was its own scratch space,
   the linker's SDK and process start. A test changes, removes and relinks each recorded path in
   turn. The mutation check was repeated with the new hashes: 241 edits, no missed change.
-- **Not done:** a suite with registry dependencies is staged and checked each time. After an edit
-  the whole suite is checked and proved again, which the proof cache makes cheap when one is set.
+- **Decision:** a suite that also has `[[test]]` executables is kept without them. They are built
+  and started every time.
+- **Decision:** a suite with registry dependencies is never kept whole. Each test run asks the
+  registry, which is how a withdrawn release or stale metadata is noticed.
+
+## A test run keeps proofs by default (2026-12-15)
+
+- **Context:** the proof cache was opt-in and needed a ready checker, which an installed Grimoire
+  has not got. Each edit to a suite, even to a comment, started Lean and hashed its installation
+  twice: about 20 s for one small case.
+- **Decision:** `grimoire test` keeps accepted proofs in the user's cache directory, with or without
+  a ready checker. This changes the rule that a proof cache is never in a default location, for
+  test runs only. A test run publishes nothing: its images and executables are private to it and
+  are removed. The launcher takes the setting away from `build` and `run`, whose proofs are as
+  fresh as before, and `--fresh` uses no cache.
+- **Decision:** the directory has the proof cache's rules (the user's alone, no links, no access
+  lists). Breaking one is not an error here, since nobody chose the directory: it is not used, and
+  a note says why.
+- **Decision:** without a ready checker an entry names the installation by path and by the identity,
+  size and times of four of its paths. Hashing 3 GB, or asking after 18,000 files (70 ms), costs
+  more than the rest of an edit. The operator already promises an installation that does not change.
+- **Decision:** entries are stored after the installation has been confirmed unchanged, also for
+  requests that passed before one was refused. A refusal itself is not stored, because its
+  explanation needs the started installation.

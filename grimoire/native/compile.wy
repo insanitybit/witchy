@@ -21,16 +21,17 @@ fn option(allocator: &Allocator, key: &str, value: &str) -> Result<String, U64>:
         arg.push_text(allocator, value)?
         return Ok(arg)
 
-fn build_command(exec: &Exec, allocator: &Allocator, sdk: &str, entry: &str, output: &str, manifest: &str, snapshot: &str) -> Result<Command, U64>:
+fn build_command(exec: &Exec, allocator: &Allocator, sdk: &str, proofs: &str, entry: &str, output: &str, manifest: &str, snapshot: &str) -> Result<Command, U64>:
     using manifest_arg: String = option(allocator, "--manifest=", manifest)?:
         let command = exec.command("witchyc").arg("build").arg(entry).arg("-o").arg(output)
         let with_plan = command.arg("--target=native").arg_string(&manifest_arg).arg("--reviewed-manifest-stdin")
-        return Ok(with_plan.input_text(snapshot).env("WITCHY_WASM_LEAN_ROOT", sdk).deadline_ms(120000))
+        return Ok(with_plan.input_text(snapshot).env("WITCHY_WASM_LEAN_ROOT", sdk).env("WITCHY_TEST_PROOF_CACHE", proofs).deadline_ms(120000))
 
 // The caller supplies the admitted manifest and the directory where the
-// compiler should read the build graph and publish its output.
-pub fn native_build(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir<Write>, sdk: &str, entry: &str, output: &str, manifest: &str, snapshot: &str, frozen: Bool) -> Result<(), U64>:
-    let Ok(command): Command = build_command(exec, allocator, sdk, entry, output, manifest, snapshot) else Err(code):
+// compiler should read the build graph and publish its output. `proofs` names a
+// test run's proof cache, and is empty for an executable the user keeps.
+pub fn native_build(exec: &Exec, err: &Stderr, allocator: &Allocator, cwd: Dir<Write>, sdk: &str, proofs: &str, entry: &str, output: &str, manifest: &str, snapshot: &str, frozen: Bool) -> Result<(), U64>:
+    let Ok(command): Command = build_command(exec, allocator, sdk, proofs, entry, output, manifest, snapshot) else Err(code):
         cwd.close()
         return Err(code)
     if frozen:

@@ -114,9 +114,17 @@ always test fn round_trips(random: &Rand) -> Result<(), Failure>:
 
 These also always run: a case given a real directory to write to (`--write-dir`), a case that calls a package's C code, and the executables declared with `[[test]]`. Delete `target` to forget every result. The Wasm runner runs every case: it generates no machine code and links nothing, so a skip would save it little.
 
-When nothing at all has changed, `grimoire test` does not check or prove the program again either. After a run in which every selected case passed and could be skipped, it keeps the list of files that run read in `target/test-runs`, including those it looked for and did not find, with a hash of each. If you ask for the same thing again and every answer is the same, it prints the same cases as `(cached)`. Change any of those files, the options, the compiler or the Lean executable and the suite is checked and proved as usual. Use `--fresh` to check, prove and run everything regardless.
+When nothing at all has changed, `grimoire test` does not check or prove the program again either. After a run in which every selected case passed and could be skipped, it keeps the list of files that run read in `target/test-runs`, including those it looked for and did not find, with a hash of each. If you ask for the same thing again and every answer is the same, it prints the same cases as `(cached)`. Change any of those files, the options, the compiler or the Lean executable and the suite is checked as usual. Use `--fresh` to check, prove and run everything regardless.
 
-This applies to a suite with no `always` test among those selected, no `--write-dir`, no `[[test]]` and no registry dependencies. A kept run belongs to the directory it was made in, so a copied or cloned `target` does not count. It never affects `grimoire build`, which checks and proves what it builds.
+This applies when no `always` test is selected and no `--write-dir` is given. Executables declared with `[[test]]` are still built and started every time. A suite with registry dependencies always asks the registry, so that a withdrawn release is noticed. A kept run belongs to the directory it was made in, so a copied or cloned `target` does not count. It never affects `grimoire build`, which checks and proves what it builds.
+
+### Proofs after an edit
+
+The installed `grimoire test` also keeps the proofs Lean has accepted, so an edit proves only what it changed. They are in `witchy/proofs` under `$XDG_CACHE_HOME`, `~/Library/Caches` or `~/.cache`, and all your projects share them. Each is tied to its exact statement, proof script and Lean installation.
+
+Anyone who can write to that directory could make a test run accept a false proof. `grimoire test` uses it only if you own it and nobody else can write to it, and otherwise prints a note and proves everything. `grimoire build` and `grimoire run` never read it, and neither does `--fresh`. Use `--fresh` in CI, or where you rely on the proofs themselves.
+
+Set `WITCHY_TEST_PROOF_CACHE` to an absolute path to put the directory elsewhere, or to nothing to keep no proofs. If `WITCHY_PROOF_CACHE` is set, test runs use that directory instead. You can delete the directory at any time.
 
 ## Supplying resources
 

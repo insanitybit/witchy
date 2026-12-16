@@ -19,6 +19,8 @@ case "${1:-}" in
         fi
         ;;
 esac
+# Only a test run keeps proofs here.
+case "${1:-}" in test) ;; *) unset WITCHY_TEST_PROOF_CACHE ;; esac
 case "${1:-}" in
     build)
         shift

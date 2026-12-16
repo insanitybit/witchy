@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HEADER: &str = "witchy-test-run 1";
+const HEADER: &str = "witchy-test-run 2";
 /// Requests remembered for a project, the latest ones.
 const KEPT: usize = 32;
 const MAX_RECORD: u64 = 4 * 1024 * 1024;
@@ -43,13 +43,15 @@ fn setting(root: &Path) -> Option<String> {
     proof_digest::bytes(text.as_bytes()).ok()
 }
 
-/// The lines the last run of this request printed, when it would print them again.
-pub fn unchanged_native_tests(results: &Path, request: &str) -> Option<String> {
+/// The lines the last run of this request printed, when it would print them again, and
+/// whether the launcher still has executables of its own to start after them.
+pub fn unchanged_native_tests(results: &Path, request: &str) -> Option<(String, bool)> {
     let path = directory(results).join(request);
     if std::fs::symlink_metadata(&path).ok().filter(|data| data.is_file() && data.len() <= MAX_RECORD).is_none() { return None; }
     let text = std::fs::read_to_string(path).ok()?;
     let mut lines = text.strip_prefix(HEADER)?.strip_prefix('\n')?.split_inclusive('\n');
     if lines.next()?.strip_suffix('\n')? != setting(Path::new("."))? { return None; }
+    let executables = match lines.next()? { "whole\n" => false, "executables\n" => true, _ => return None };
     loop {
         let line = lines.next()?.strip_suffix('\n')?;
         if line.is_empty() { break; }
@@ -58,7 +60,7 @@ pub fn unchanged_native_tests(results: &Path, request: &str) -> Option<String> {
         if fields.next().is_some() || question.ask(Path::new(path))? != answer { return None; }
     }
     let output: String = lines.collect();
-    output.ends_with('\n').then_some(output)
+    output.ends_with('\n').then_some((output, executables))
 }
 
 fn records(runs: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
@@ -73,10 +75,10 @@ pub(super) fn forget(results: &Path) {
 }
 
 /// A run that will be kept under `request` if it passes.
-pub(super) struct Recording<'a> { results: &'a Path, request: &'a str, setting: Option<String> }
+pub(super) struct Recording<'a> { results: &'a Path, request: &'a str, executables: bool, setting: Option<String> }
 
 impl<'a> Recording<'a> {
-    pub fn begin(results: &'a Path, request: &'a str) -> Self {
+    pub fn begin(results: &'a Path, (request, executables): (&'a str, bool)) -> Self {
         observed::begin();
         // The programs that decided what to run, and the prover. These are too large to read
         // each time, and installed once: which file it is, and its times, answer for it.
@@ -95,7 +97,7 @@ impl<'a> Recording<'a> {
                 if let Some(root) = line.strip_prefix("sdk=") { observed::identity(&Path::new(root).join("bin/lean")); }
             }
         }
-        Self { results, request, setting: setting(Path::new(".")) }
+        Self { results, request, executables, setting: setting(Path::new(".")) }
     }
 
     /// Every case passed. Keep the run if each of them could be skipped next time.
@@ -105,7 +107,7 @@ impl<'a> Recording<'a> {
         let selected: Vec<_> = cases.iter().filter(|case| case.enabled).collect();
         if selected.is_empty() || !selected.iter().all(|case| passed(case)) { return; }
         if let Some((answers, setting)) = answers.zip(self.setting.as_deref())
-            && let Some(text) = render(setting, answers, &selected) { self.write(&text); }
+            && let Some(text) = render(setting, self.executables, answers, &selected) { self.write(&text); }
     }
 
     fn write(&self, text: &str) {
@@ -132,7 +134,7 @@ pub fn is_request(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn render(setting: &str, mut answers: Answers, cases: &[&RunCase]) -> Option<String> {
+fn render(setting: &str, executables: bool, mut answers: Answers, cases: &[&RunCase]) -> Option<String> {
     for case in cases {
         let given = case.directories.iter().filter_map(|directory| match directory {
             TestDirectory::Explicit { path, writes: false } => Some(path),
@@ -144,7 +146,7 @@ fn render(setting: &str, mut answers: Answers, cases: &[&RunCase]) -> Option<Str
         }
     }
     let plain = |text: &str| !text.contains(['\t', '\n', '\r']);
-    let mut text = format!("{HEADER}\n{setting}\n");
+    let mut text = format!("{HEADER}\n{setting}\n{}\n", if executables { "executables" } else { "whole" });
     for ((path, question), answer) in &answers {
         let path = path.to_str().filter(|path| plain(path))?;
         if !plain(answer) { return None; }

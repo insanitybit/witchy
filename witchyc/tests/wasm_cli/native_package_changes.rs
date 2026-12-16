@@ -320,6 +320,11 @@ fn a_run_is_kept_only_when_all_of_it_could_be_skipped() {
     assert!(suite.run("3", &and(&request, &case)).status.success());
     assert_eq!(suite.ask(&[]).unwrap(), "ok test.wy::sums (cached)\n");
     suite.write("test.wy", TESTS);
+    // One with executables of the launcher's after it.
+    assert!(suite.run("3", &["--library", "values.wy", "--request-before-executables", &key]).status.success());
+    let asked = Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(&suite.0.0)
+        .args(["native-tests-unchanged", "target/test-results"]).output().unwrap();
+    assert_eq!((asked.status.code(), String::from_utf8(asked.stdout).unwrap().as_str()), (Some(4), ALL_CACHED));
     // A run that stops at a refusal or a failure.
     suite.write("values.wy", "pub fn broken(\n");
     assert!(!suite.run("3", &request).status.success());
@@ -340,4 +345,142 @@ fn a_run_is_kept_only_when_all_of_it_could_be_skipped() {
         fs::write(&path, torn).unwrap();
         assert!(suite.ask(&[]).is_err(), "{torn}");
     }
+}
+
+/// A stand-in for Lean: it counts each start, accepts what it is given with the report the
+/// compiler audits, and refuses a module that names `31337`.
+const LEAN: &str = r#"#!/bin/sh
+for file; do :; done
+echo started >> "${0%/*}/../../started"
+if /usr/bin/grep -q 31337 "$file"; then echo "$file:1:0: error: refused"; exit 1; fi
+/usr/bin/sed -n 's/^theorem \(goal_[0-9]*\).*/WITCHY_SCALAR_AXIOMS:WitchyScalar.\1:000/p' "$file"
+/usr/bin/sed -n 's/^  logInfo m!"\(WITCHY_SCALAR_[A-Z]*_V1:.*\)"$/\1/p' "$file"
+"#;
+
+struct Proved { suite: Suite, root: std::path::PathBuf }
+
+impl Proved {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let suite = Suite::new();
+        let root = fs::canonicalize(&suite.0.0).unwrap();
+        fs::create_dir_all(root.join("lean/bin")).unwrap();
+        fs::create_dir_all(root.join("lean/lib/lean")).unwrap();
+        fs::write(root.join("lean/bin/lean"), LEAN).unwrap();
+        fs::set_permissions(root.join("lean/bin/lean"), fs::Permissions::from_mode(0o755)).unwrap();
+        suite.write("test.wy", "import \"values.wy\"\nimport testing\n\ntest fn adds() -> Result<(), Failure>:\n    return testing.ok(values.one() < 2)\n");
+        let proved = Self { suite, root };
+        proved.values("");
+        proved
+    }
+    fn values(&self, more: &str) {
+        self.suite.write("values.wy", &format!("pub fn one() -> U64:\n    ensures result == 1\n    proof:\n        auto\n    return 1\n{more}"));
+    }
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_witchyc"));
+        command.current_dir(&self.root).args(arguments).env("WITCHY_WASM_LEAN_ROOT", self.root.join("lean"))
+            .env_remove("WITCHY_WASM_READY_BINDING").env_remove("WITCHY_PROOF_CACHE").env_remove("WITCHY_TEST_PROOF_CACHE");
+        command
+    }
+    /// Run the suite with this cache, and say how often Lean was started.
+    fn run(&self, cache: Option<&std::path::Path>) -> (std::process::Output, usize) {
+        let _ = fs::remove_file(self.root.join("started"));
+        let mut command = self.command(&["native-package-tests", "test.wy", "out", "--run-private", "--library", "values.wy"]);
+        if let Some(cache) = cache { command.env("WITCHY_TEST_PROOF_CACHE", cache); }
+        let result = command.output().unwrap();
+        (result, fs::read_to_string(self.root.join("started")).map_or(0, |text| text.lines().count()))
+    }
+    fn starts(&self, cache: Option<&std::path::Path>) -> usize {
+        let (result, starts) = self.run(cache);
+        assert!(result.status.success(), "{result:?}");
+        starts
+    }
+}
+
+#[test]
+fn a_test_run_keeps_proofs_without_a_ready_checker() {
+    use std::os::unix::fs::PermissionsExt;
+    let proved = Proved::new();
+    let cache = proved.root.join("home/cache/proofs");
+    let every = proved.starts(None);
+    assert!(every > 0 && proved.starts(None) == every);
+    assert!(proved.starts(Some(&cache)) > 0);
+    assert_eq!(fs::metadata(&cache).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(proved.starts(Some(&cache)), 0);
+    // An edit asks only about what is new.
+    proved.values("\npub fn two() -> U64:\n    ensures result == 2\n    proof:\n        auto\n    return 2\n");
+    assert!(proved.starts(Some(&cache)) > 0);
+    assert_eq!(proved.starts(Some(&cache)), 0);
+    // The cache is a test run's. A build does not read it unless it is named to it.
+    proved.suite.write("main.wy", "import \"values.wy\"\n\nfn main(out: Console<Write>):\n    out.print_int(values.one())\n");
+    let _ = fs::remove_file(proved.root.join("started"));
+    let built = proved.command(&["build", "main.wy", "-o", "main", "--target=native"]).output().unwrap();
+    assert!(built.status.success() && proved.root.join("started").is_file(), "{built:?}");
+    // Another installation at the same path.
+    fs::write(proved.root.join("lean/bin/lean"), format!("{LEAN}# another\n")).unwrap();
+    assert!(proved.starts(Some(&cache)) > 0);
+    assert_eq!(proved.starts(Some(&cache)), 0);
+}
+
+#[test]
+fn a_refused_proof_keeps_those_that_passed_before_it() {
+    let proved = Proved::new();
+    let cache = proved.root.join("proofs");
+    let function = |number: usize, name: &str| format!("\npub fn {name}() -> U64:\n    ensures result == {number}\n    proof:\n        auto\n    return {number}\n");
+    let many: String = (2..400).map(|number| function(number, &format!("n{number}"))).collect();
+    proved.values(&(many.clone() + &function(31337, "refused")));
+    for _ in 0..2 {
+        // A refusal is not kept, so it is asked again and reported again.
+        let (result, starts) = proved.run(Some(&cache));
+        assert!(!result.status.success() && starts > 0, "{result:?}");
+    }
+    let alone = proved.starts_after(&many, &cache);
+    let afresh = Proved::new();
+    let whole = afresh.starts_after(&many, &afresh.root.join("proofs"));
+    assert!(alone < whole, "{alone} {whole}");
+}
+
+impl Proved {
+    fn starts_after(&self, more: &str, cache: &std::path::Path) -> usize {
+        self.values(more);
+        self.starts(Some(cache))
+    }
+}
+
+#[test]
+fn a_proof_cache_that_cannot_be_used_costs_only_time() {
+    use std::os::unix::fs::PermissionsExt;
+    let proved = Proved::new();
+    let cache = proved.root.join("proofs");
+    proved.starts(Some(&cache));
+    let refused = |why: &str| {
+        let (result, starts) = proved.run(Some(&cache));
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success() && starts > 0 && error.matches("note: proofs are checked again").count() == 1 && error.contains(why), "{why}: {error}");
+    };
+    let mode = |path: &std::path::Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    // Whoever can write it can claim a proof.
+    mode(&cache, 0o777);
+    refused("writable by its group or by others");
+    mode(&cache, 0o700);
+    mode(&cache.join("accepted.v1"), 0o666);
+    refused("writable by its group or by others");
+    mode(&cache.join("accepted.v1"), 0o600);
+    assert_eq!(proved.starts(Some(&cache)), 0);
+    // Nothing can be added.
+    fs::write(cache.join("accepted.v1"), "").unwrap();
+    mode(&cache.join("accepted.v1"), 0o400);
+    for _ in 0..2 { assert!(proved.starts(Some(&cache)) > 0); }
+    mode(&cache.join("accepted.v1"), 0o600);
+    // One that grew too long starts over from its later half, which is what was used last.
+    let line = format!("{} axioms=\n", "a".repeat(64));
+    fs::write(cache.join("accepted.v1"), line.repeat(120_000)).unwrap();
+    assert!(proved.starts(Some(&cache)) > 0);
+    assert!(fs::metadata(cache.join("accepted.v1")).unwrap().len() < 5_000_000);
+    assert_eq!(proved.starts(Some(&cache)), 0);
+    assert!(fs::read_dir(&cache).unwrap().all(|entry| ["accepted.v1", "in-flight"].contains(&entry.unwrap().file_name().to_str().unwrap())));
+    // A file where the directory would be.
+    fs::remove_dir_all(&cache).unwrap();
+    fs::write(&cache, "").unwrap();
+    refused("");
 }

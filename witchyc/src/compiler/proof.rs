@@ -939,7 +939,10 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     // as before. A larger one is split; every request must pass before publication.
     // Goals this checker has already accepted are not sent again. Each is described in the
     // inventory as cached; the rest go through exactly the path below.
-    let cache = super::proof_cache::Cache::configured(session.as_deref().and_then(|s| s.cache_identity()))?;
+    let cache = match session.as_deref() {
+        Some(session) => super::proof_cache::Cache::configured(session.cache_identity())?,
+        None => super::proof_cache::Cache::standalone(),
+    };
     let describe = |goal: &Goal| goal.source.as_ref().map(|identity|{
         let call=identity.callee.as_ref().map(|callee|format!(",\"callee\":\"{callee}\",\"site\":{}",identity.site.expect("call site"))).unwrap_or_default();
         let model=if identity.record||identity.memory{format!(",\"source_model\":\"{}\"{}",if identity.memory{super::memory_model::MODEL}else{super::record_model::MODEL},if identity.kind=="function_body"{if goal.statement.starts_with("∀ (α"){",\"generic_parameters\":1"}else{",\"generic_parameters\":0"}}else{""})}else{String::new()};
@@ -1170,6 +1173,14 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         (sdk, format!("[{}]", all.join(",")), Some((helper, session.diagnostic_identity(), session.trust_fields(), if session.body_enabled() { session.mode() } else { "UNSEALED_DIAGNOSTIC" })))
     } else {
         let installation = standalone::Sdk::snapshot(&mut measurements)?;
+        // What passed is kept once the installation is known not to have changed, also when a
+        // later request is refused: the next run then asks only about what is left.
+        let mut passed: Vec<(usize, String)> = Vec::new();
+        let keep = |passed: &[(usize, String)]| {
+            let same = super::proof_cache::Cache::standalone();
+            let Some(cache) = cache.as_ref().filter(|cache| same.is_some_and(|same| same.binding() == cache.binding())) else { return };
+            for (request, dependencies) in passed { let _ = cache.store(&goals[batches[*request].clone()], dependencies); }
+        };
         for (request, (module, marker, count)) in requests.iter().enumerate() {
             let (began, before) = (Instant::now(), refusal.failures.len());
             let dependencies = installation.run_batch(module, marker, *count, &mut measurements, |output| {
@@ -1190,15 +1201,18 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
                         refusal.stalled = goals[batches[request].clone()].to_vec();
                         refusal.seconds = Some(seconds);
                     }
+                    if !passed.is_empty() && installation.confirm(&mut measurements).is_ok() { keep(&passed); }
                     if !refusal.failures.is_empty() || !refusal.stalled.is_empty() {
                         refusal.sdk = Some(installation);
                     }
                     return Err(error);
                 }
             };
+            if cache.is_some() { passed.push((request, dependencies.clone())); }
             merge(&mut all, request, dependencies);
         }
         installation.confirm(&mut measurements)?;
+        keep(&passed);
         (installation.into_identity(), format!("[{}]", all.join(",")), None)
     };
     measurements.compiler_hash_b_ns = if let Some(ns) = compiler_after_ns {

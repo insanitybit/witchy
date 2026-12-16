@@ -160,16 +160,55 @@ PACKAGE_TEST
 test "$(grimoire test fixture-app)" = 'ok test.wy::local_suite
 ok greets
 ok greets again'
-# Executable cases start every time, so a suite with one is never kept whole.
+# The package cases are answered from the kept run. Executable cases start every time.
+test "$(find fixture-app/target/test-runs -type f | wc -l | tr -d ' ')" = 1
 test "$(grimoire test fixture-app)" = 'ok test.wy::local_suite (cached)
 ok greets
 ok greets again'
-test ! -e fixture-app/target/test-runs
 printf '%s\n' 'this source must not enter the executable-only suite' > fixture-app/test.wy
 test "$(grimoire test --projects fixture-app)" = 'ok greets
 ok greets again'
 test "$(ls fixture-app/target)" = 'test-results
-test-results.reach'
+test-results.reach
+test-runs'
+test -z "$(ls -A "$work/runs")"
+# A test run keeps the proofs of its cases and executables in the user's cache directory.
+grimoire new proved-app
+cat > proved-app/main.wy <<'PROVED'
+import console
+
+fn one() -> U64:
+    ensures result == 1
+    proof:
+        auto
+    return 1
+
+fn main(console: Console<Write>):
+    console.print_int(one())
+PROVED
+sed 's/hello from proved-app/1/' proved-app/witchy.toml > "$work/witchy.toml"
+cp "$work/witchy.toml" proved-app/witchy.toml
+mkdir "$work/home"
+with_home() {
+    env -i PATH=/nonexistent TMPDIR="$work/runs" HOME="$work/home" "$prefix/bin/grimoire" "$@"
+}
+proofs="$work/home/.cache/witchy/proofs"
+with_home build proved-app
+test ! -e "$work/home/.cache"
+env -i PATH=/nonexistent TMPDIR="$work/runs" WITCHY_TEST_PROOF_CACHE="$work/unused" "$prefix/bin/grimoire" build proved-app
+test ! -e "$work/unused"
+with_home test --fresh proved-app 2> "$work/error" || :
+test ! -e "$work/home/.cache"
+test "$(with_home test proved-app)" = 'ok greets'
+test -s "$proofs/accepted.v1"
+cp "$proofs/accepted.v1" "$work/accepted"
+test "$(with_home test proved-app)" = 'ok greets'
+cmp "$proofs/accepted.v1" "$work/accepted"
+mkdir "$work/home/Library" "$work/home/Library/Caches"
+test "$(with_home test proved-app)" = 'ok greets'
+test -s "$work/home/Library/Caches/witchy/proofs/accepted.v1"
+test "$(env -i PATH=/nonexistent TMPDIR="$work/runs" HOME="$work/home" XDG_CACHE_HOME="$work/xdg" "$prefix/bin/grimoire" test proved-app)" = 'ok greets'
+test -s "$work/xdg/witchy/proofs/accepted.v1"
 test -z "$(ls -A "$work/runs")"
 grimoire build "$PWD/fixture-app"
 cd fixture-app

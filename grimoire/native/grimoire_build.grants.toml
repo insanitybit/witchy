@@ -11,7 +11,7 @@ err = true
 workspace = { root = { from = "cwd" }, rights = ["Read", "Write"] }
 
 [env]
-config = ["WITCHY_WASM_LEAN_ROOT"]
+config = ["WITCHY_WASM_LEAN_ROOT", "WITCHY_TEST_PROOF_CACHE"]
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witchyc"], env = ["WITCHY_WASM_LEAN_ROOT"] }
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witchyc"], env = ["WITCHY_WASM_LEAN_ROOT", "WITCHY_TEST_PROOF_CACHE"] }

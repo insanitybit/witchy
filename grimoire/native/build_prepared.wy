@@ -24,6 +24,14 @@ fn run_output(args: &Args, allocator: &Allocator) -> Result<Bool, U64>:
             return Ok(true)
     return Err(2)
 
+// The proof cache of the test run that started this worker, or nothing.
+fn test_proofs(config: &Env, allocator: &Allocator) -> Result<String, U64>:
+    if let Ok(directory) = config.get(allocator, "WITCHY_TEST_PROOF_CACHE"):
+        return Ok(directory)
+    let Ok(none): String = String.new(allocator) else Err(_):
+        return Err(1)
+    return Ok(none)
+
 fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
     let Ok(run) = run_output(&args, &allocator) else Err(_):
         project.close()
@@ -45,5 +53,9 @@ fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, out: Co
             return Err(1)
         using sdk_root: String = sdk:
             if run:
-                return build.build_for_run(&tools, &err, &out, &allocator, project, sdk_root.as_str(), output.as_str(), false, false)
+                let Ok(saved_proofs): String = test_proofs(&config, &allocator) else Err(code):
+                    project.close()
+                    return Err(code)
+                using proofs: String = saved_proofs:
+                    return build.build_for_run(&tools, &err, &out, &allocator, project, sdk_root.as_str(), proofs.as_str(), output.as_str(), false, false)
             return build.build_prepared(&tools, &err, &allocator, project, sdk_root.as_str(), output.as_str())

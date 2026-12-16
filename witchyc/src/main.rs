@@ -20,7 +20,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     use std::path::Path;
     use witchy_two::compiler::{ChangeMode, NativeTestChanges, NativeTestInput, NativeTestProduction, NativeTestRejection, NativeTestSelection};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--results FILE [--explain-changes|--fresh] [--request KEY]]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--results FILE [--explain-changes|--fresh] [--request KEY|--request-before-executables KEY]]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
@@ -68,7 +68,10 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--fixture" => inputs.push(NativeTestInput::Fixture(options.next().ok_or(usage)?)),
             "--read-dir" => inputs.push(NativeTestInput::ReadDir(options.next().ok_or(usage)?)),
             "--results" if results.is_none() => results = Some(Path::new(options.next().ok_or(usage)?)),
-            "--request" if request.is_none() => request = Some(options.next().filter(|key| witchy_two::compiler::is_native_test_request(key)).ok_or(usage)?),
+            "--request" | "--request-before-executables" if request.is_none() => {
+                let key = options.next().filter(|key| witchy_two::compiler::is_native_test_request(key)).ok_or(usage)?;
+                request = Some((key, option != "--request"));
+            }
             "--explain-changes" if mode.is_none() => mode = Some(ChangeMode::Explain),
             "--fresh" if mode.is_none() => mode = Some(ChangeMode::Fresh),
             "--clock" => inputs.push(NativeTestInput::Clock(options.next().ok_or(usage)?)),
@@ -245,10 +248,11 @@ fn run() -> ExitCode {
     }
     // `grimoire test` asks this first, from the project's directory: print what the last run of
     // the same request printed, if nothing it read has changed, or else the request's key.
+    // Status 4 says the launcher still has the executables in the manifest to start.
     if let [command, results, request @ ..] = args.as_slice() && command == "native-tests-unchanged" {
         return match witchy_two::compiler::native_test_request(request) {
             Ok(key) => match witchy_two::compiler::unchanged_native_tests(results.as_ref(), &key) {
-                Some(lines) => { print!("{lines}"); ExitCode::SUCCESS }
+                Some((lines, executables)) => { print!("{lines}"); if executables { ExitCode::from(4) } else { ExitCode::SUCCESS } }
                 None => { println!("{key}"); ExitCode::from(3) }
             },
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }

@@ -23,6 +23,12 @@
 //! that file is not trusted the way the accepted one is. Only a refusal Lean attributed to a
 //! goal is kept: a request that failed without naming one (a crash, a time limit) is not.
 //!
+//! `grimoire test` has a cache of its own, named by `WITCHY_TEST_PROOF_CACHE`, so that an edit
+//! does not prove the whole library again. No artifact a user keeps is built from it: the
+//! launcher sets it for a test run only. It works without a ready checker too, and it is never
+//! the reason a run fails: one that breaks a rule above is not used, and one that cannot be
+//! written only keeps less.
+//!
 //! Entries are lines of one file, read once per build: opening a file per goal was 40% of a
 //! cached build's time. A directory written by an earlier compiler has a file per entry
 //! instead; those are still read, and each one found is copied into the one file.
@@ -36,6 +42,9 @@ const SCHEMA: &str = "witchy.proof-cache.v1";
 const ACCEPTED: &str = "accepted.v1";
 pub(super) const AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const REFUSED: &str = "refused.v1";
+const TESTS: &str = "WITCHY_TEST_PROOF_CACHE";
+/// A test run's journals start over from their later half at this size, about 80,000 goals.
+const TEST_JOURNAL_LIMIT: usize = 8 * 1024 * 1024;
 /// A goal's standing in the cache.
 pub(super) enum Found { Refused(String), Accepted(String), Missing }
 /// How a file of the cache is opened: to read it, to add whole lines to it (made if missing), or
@@ -75,6 +84,7 @@ mod handle {
         fn openat(directory: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
         fn mkdirat(directory: c_int, path: *const c_char, mode: Mode) -> c_int;
         fn geteuid() -> u32;
+        fn renameat(from: c_int, old: *const c_char, to: c_int, new: *const c_char) -> c_int;
     }
     /// macOS: an extended access control list can grant another user `write`, `add_file` or
     /// `delete_child` without touching the mode bits, so a handle that carries one at all is
@@ -163,6 +173,18 @@ mod handle {
             checked(&file, self.owner, false)?;
             Ok(Some(file))
         }
+        /// A file of the directory with this text in place of what it had.
+        pub(super) fn replace(&self, name: &str, text: &str) -> std::io::Result<()> {
+            let staged = format!("{name}.{}", std::process::id());
+            let mut file = self.file(&staged, Access::Append).map_err(std::io::Error::other)?.ok_or(std::io::ErrorKind::NotFound)?;
+            file.set_len(0)?;
+            file.write_all(text.as_bytes())?;
+            let (from, to) = (CString::new(staged)?, CString::new(name)?);
+            let directory = self.handle.as_raw_fd();
+            // An open directory and two NUL-terminated names in it.
+            if unsafe { renameat(directory, from.as_ptr(), directory, to.as_ptr()) } != 0 { return Err(std::io::Error::last_os_error()); }
+            Ok(())
+        }
         /// A directory inside this one, made for the owner alone if missing, under the same rules.
         pub(super) fn inside(&self, name: &str) -> Option<Self> {
             let text = CString::new(name).ok()?;
@@ -182,6 +204,7 @@ mod handle {
     impl Directory {
         pub(super) fn open(_: &Path, _: u32) -> std::result::Result<Self, &'static str> { Err(UNSUPPORTED) }
         pub(super) fn file(&self, _: &str, _: Access) -> std::result::Result<Option<fs::File>, &'static str> { Err(UNSUPPORTED) }
+        pub(super) fn replace(&self, _: &str, _: &str) -> std::io::Result<()> { Err(std::io::ErrorKind::Unsupported.into()) }
         pub(super) fn inside(&self, _: &str) -> Option<Self> { None }
     }
 }
@@ -211,6 +234,8 @@ pub(super) struct Cache {
     known: RefCell<Option<HashMap<String, String>>>,
     refused: RefCell<Option<HashMap<String, String>>>,
     local_keys: RefCell<KeyMemo>,
+    /// A test run's own: no failure of it is the run's.
+    tests: bool,
 }
 /// Generated executables need the same ownership and path checks as cached
 /// proof admissions before the compiler runs anything from their directory.
@@ -236,8 +261,60 @@ impl Cache {
     /// to tie entries to, every goal is checked afresh. A directory that fails the rules is an
     /// error, not a silent fresh check: the operator asked for a cache that cannot be trusted.
     pub(super) fn configured(binding: Option<&str>) -> Result<Option<Self>> {
-        let (Some(directory), Some(binding)) = (std::env::var_os("WITCHY_PROOF_CACHE"), binding) else { return Ok(None) };
-        Self::at(Path::new(&directory), binding, handle::user()).map(Some)
+        let Some(binding) = binding else { return Ok(None) };
+        match std::env::var_os("WITCHY_PROOF_CACHE") {
+            Some(directory) => Self::at(Path::new(&directory), binding, handle::user()).map(Some),
+            None => Ok(Self::for_tests(binding)),
+        }
+    }
+    /// A test run's cache when Lean is started for each request, without a ready checker. Its
+    /// entries are tied to the installation as it stands on disk.
+    pub(super) fn standalone() -> Option<Self> {
+        std::env::var_os(TESTS).filter(|named| !named.is_empty())?;
+        Self::for_tests(&installation(Path::new(&std::env::var_os("WITCHY_WASM_LEAN_ROOT")?))?)
+    }
+    fn for_tests(binding: &str) -> Option<Self> {
+        let named = std::env::var_os(TESTS).filter(|named| !named.is_empty())?;
+        match Self::kept_for_tests(Path::new(&named), binding) {
+            Ok(cache) => Some(cache),
+            Err(why) => {
+                static TOLD: std::sync::Once = std::sync::Once::new();
+                let why = why.strip_prefix("WITCHY_PROOF_CACHE is refused: ").unwrap_or(&why).to_owned();
+                TOLD.call_once(|| eprintln!("note: proofs are checked again in each test run: {}: {why}", Path::new(&named).display()));
+                None
+            }
+        }
+    }
+    fn kept_for_tests(named: &Path, binding: &str) -> std::result::Result<Self, String> {
+        if !named.is_absolute() { return Err("not an absolute directory".into()); }
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // A home directory may itself be reached through a link: what it leads to is checked.
+        let directory = builder.create(named).and_then(|()| named.canonicalize()).map_err(|error| error.to_string())?;
+        let mut cache = Self::at(&directory, binding, handle::user()).map_err(|error| error.message.to_string())?;
+        for name in [ACCEPTED, REFUSED] {
+            let text = cache.text(name).map_err(|error| error.message.to_string())?;
+            if text.len() > TEST_JOURNAL_LIMIT { cache.shorten(name, &text); }
+        }
+        cache.tests = true;
+        Ok(cache)
+    }
+    /// Keep the later half of a journal. A line another run adds meanwhile may be lost, which
+    /// costs a check. Lock files are named by their goals, so they pile up with it.
+    fn shorten(&self, name: &str, text: &str) {
+        let half = text.len() / 2;
+        let later = text.as_bytes()[half..].iter().position(|byte| *byte == b'\n').map_or("", |at| &text[half + at + 1..]);
+        let _ = self.directory.replace(name, later);
+        if let Some(path) = std::env::var_os(TESTS).map(|named| Path::new(&named).join("in-flight")) {
+            let hour = std::time::Duration::from_secs(3600);
+            for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+                let old = entry.metadata().ok().filter(|data| data.is_file()).and_then(|data| data.modified().ok())
+                    .and_then(|at| at.elapsed().ok()).is_some_and(|age| age > hour);
+                if old && entry.file_name().to_string_lossy().starts_with("set-") { let _ = fs::remove_file(entry.path()); }
+            }
+        }
     }
     fn at(directory: &Path, binding: &str, owner: u32) -> Result<Self> {
         let directory = Directory::open(directory, owner).map_err(error)?;
@@ -247,11 +324,17 @@ impl Cache {
             known: RefCell::new(None),
             refused: RefCell::new(None),
             local_keys: RefCell::default(),
+            tests: false,
         })
     }
     /// A file's text, or nothing when there is none; a file that fails the rules is an error.
     fn text(&self, name: &str) -> Result<String> {
-        let Some(mut file) = self.directory.file(name, Access::Read).map_err(error)? else { return Ok(String::new()) };
+        let mut file = match self.directory.file(name, Access::Read) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(String::new()),
+            Err(_) if self.tests => return Ok(String::new()),
+            Err(why) => return Err(error(why)),
+        };
         let mut text = String::new();
         // Unreadable as text: no entries, as before.
         if file.read_to_string(&mut text).is_err() { text.clear(); }
@@ -362,7 +445,8 @@ impl Cache {
     /// Adds whole lines in one write, so another compiler reading or appending never sees part of one.
     fn append(&self, entries: &[(String, String)]) -> Result<()> {
         let text = entries.iter().map(|(key, axioms)| format!("{key} axioms={axioms}\n")).collect::<String>();
-        self.add(ACCEPTED, &text)?;
+        let added = self.add(ACCEPTED, &text);
+        if !self.tests { added?; }
         self.known()?.extend(entries.iter().cloned());
         Ok(())
     }
@@ -451,6 +535,16 @@ impl Cache {
         }
         self.append(&entries)
     }
+}
+/// Which Lean installation this is: where it is, and the file identity, size and times of the
+/// directories and the executable that replacing it would change. As with a ready checker, the
+/// operator promises that it stays as installed otherwise.
+fn installation(root: &Path) -> Option<String> {
+    use super::observed::Question;
+    let root = root.canonicalize().ok()?;
+    let parts = ["", "bin/lean", "lib", "lib/lean"].map(|name| Question::Identity.ask(&root.join(name)));
+    if parts.iter().any(|part| part.as_deref().is_none_or(|part| part == "absent")) { return None; }
+    digest::bytes(format!("witchy.standalone-lean.v1 {root:?} {parts:?}").as_bytes()).ok()
 }
 #[cfg(test)]
 mod tests;

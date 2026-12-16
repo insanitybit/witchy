@@ -357,8 +357,9 @@ pub struct NativeTestSelection<'a> {
 pub struct NativeTestChanges<'a> {
     pub results: &'a Path,
     pub mode: ChangeMode,
-    /// What the launcher was asked, to keep the whole run under if it passes (unchanged.rs).
-    pub request: Option<&'a str>,
+    /// What the launcher was asked, to keep the whole run under if it passes (unchanged.rs),
+    /// and whether it starts executables of its own after these cases.
+    pub request: Option<(&'a str, bool)>,
 }
 
 struct NativeRun<'a> {
