@@ -11,7 +11,7 @@ use cranelift_codegen::ir::{
 use cranelift_module::DataId;
 use std::collections::{BTreeMap, BTreeSet};
 
-const GROWTH: usize = 192;
+const GROWTH: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Field(StackSlot, i32);
@@ -629,7 +629,9 @@ pub(in crate::compiler::native) fn copy_runs(
     let Some(plan) = found else {
         return ("no-match", 0);
     };
+    let before = f.dfg.num_insts();
     emit::emit(f, plan);
+    debug_assert!(f.dfg.num_insts() - before <= GROWTH);
     *growth -= GROWTH;
     ("applied", 1)
 }

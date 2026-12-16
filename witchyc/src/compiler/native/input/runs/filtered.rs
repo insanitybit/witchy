@@ -320,30 +320,8 @@ fn emit(f: &mut Function, p: Plan) {
     let n = c.ins().uextend(I64, first_hit);
     let total = c.ins().iadd(pos, n);
     let target = c.ins().iadd(start, pos);
-    // Two overlapping stores of size k cover every prefix in [k, 2*k).
-    for ty in [I64, ir::types::I32, I16, ir::types::I8] {
-        let [copy, smaller] = [(); 2].map(|_| {
-            let b = c.func.dfg.make_block();
-            c.func.layout.append_block(b);
-            b
-        });
-        let k = i64::from(ty.bytes());
-        let fits = c.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, n, k);
-        c.ins().brif(fits, copy, &[], smaller, &[]);
-        c.goto_bottom(copy);
-        let left = c.ins().load(ty, p.source, ptr, 0);
-        c.ins().store(mem, left, target, 0);
-        if k != 1 {
-            let off = c.ins().iadd_imm_s(n, -k);
-            let at = c.ins().iadd(ptr, off);
-            let last = c.ins().iadd(target, off);
-            let right = c.ins().load(ty, p.source, at, 0);
-            c.ins().store(mem, right, last, 0);
-        }
-        c.ins().jump(finish, &[total.into()]);
-        c.goto_bottom(smaller);
-    }
-    c.ins().brif(pos, finish, &[pos.into()], scalar, &[]);
+    super::emit::copy_prefix(&mut c, ptr, p.source, target, n);
+    c.ins().brif(total, finish, &[total.into()], scalar, &[]);
     c.goto_bottom(finish);
     let count = c.ins().iadd(len, used);
     let cursor = c.ins().iadd(s.cursor, used);

@@ -3,9 +3,10 @@ use super::{AT, BYTES, Plan, SIZE};
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
-        self, Endianness, Function, InstBuilder, InstructionData as Data,
+        self, Block, Endianness, Function, InstBuilder, InstructionData as Data, MemFlagsData,
+        Value,
         condcodes::IntCC,
-        types::{I8, I8X16, I64, I64X2},
+        types::{I8, I8X16, I16, I64, I64X2},
     },
 };
 const WIDTH: i64 = 16;
@@ -144,127 +145,73 @@ pub(super) fn emit(f: &mut Function, p: Plan) {
         c.ins().store(mem, bytes, to, 0);
         c.ins().jump(next, &[step.into(), step.into()]);
     } else {
-        let [full, lane, append, advance, split, prefix] = [(); 6].map(|_| {
-            let b = c.func.dfg.make_block();
-            c.func.layout.append_block(b);
-            b
-        });
-        let pos = c.func.dfg.append_block_param(lane, I64);
-        let wrote = c.func.dfg.append_block_param(lane, I64);
-        let length = c.func.dfg.append_block_param(advance, I64);
-        let mut hit = None;
+        let [full, split] = new_blocks(&mut c);
+        let mut stops = None;
+        let mut skips = None;
         for &k in &p.delimiters {
             let v = c.ins().iconst(I8, i64::from(k));
             let key = c.ins().splat(I8X16, v);
             let eq = c.ins().icmp(IntCC::Equal, bytes, key);
-            hit = Some(match hit {
-                None => eq,
-                Some(other) => c.ins().bor(other, eq),
-            });
-        }
-        let hit = hit.unwrap();
-        let special = c.ins().vany_true(hit);
-        // Any ordinary prefix of 8 to 15 bytes can be copied with two
-        // overlapping words. No store reaches the first exceptional byte.
-        c.ins().brif(special, split, &[], full, &[]);
-        c.goto_bottom(split);
-        let flags = mem.with_endianness(Endianness::Little);
-        let words = c.ins().bitcast(I64X2, flags, hit);
-        let low = c.ins().extractlane(words, 0);
-        c.ins()
-            .brif(low, lane, &[offset.into(), kept.into()], prefix, &[]);
-        c.goto_bottom(prefix);
-        let high = c.ins().extractlane(words, 1);
-        let bits = c.ins().ctz(high);
-        let extra = c.ins().ushr_imm_s(bits, 3);
-        let n = c.ins().iadd_imm_s(extra, 8);
-        let end_from = c.ins().iadd(from, extra);
-        let end_to = c.ins().iadd(to, extra);
-        let first = c.ins().load(I64, mem, from, BYTES);
-        let last = c.ins().load(I64, mem, end_from, BYTES);
-        c.ins().store(mem, first, to, 0);
-        c.ins().store(mem, last, end_to, 0);
-        let start = c.ins().iadd(offset, n);
-        let saved = c.ins().iadd(kept, n);
-        // An ignored delimiter ends this prefix. Resume with the next
-        // byte, leaving the suffix to the next vector or scalar step.
-        // The prefix consumes 8 to 15 bytes, so skipping one more
-        // cannot cross either checked extent.
-        if let Some(k) = p.ignore {
-            let after = c.ins().iadd_imm_s(start, 1);
-            if p.delimiters.len() == 1 {
-                c.ins().jump(next, &[after.into(), saved.into()]);
+            if Some(k) == p.ignore {
+                skips = Some(eq);
             } else {
-                let byte = c.ins().uload8(I64, mem, end_from, BYTES + 8);
-                let ignore = c.ins().icmp_imm_s(IntCC::Equal, byte, i64::from(k));
-                c.ins().brif(
-                    ignore,
-                    next,
-                    &[after.into(), saved.into()],
-                    lane,
-                    &[start.into(), saved.into()],
-                );
+                stops = Some(match stops {
+                    None => eq,
+                    Some(other) => c.ins().bor(other, eq),
+                });
             }
-        } else {
-            c.ins().jump(lane, &[start.into(), saved.into()]);
         }
-        let mut c = FuncCursor::new(f).at_bottom(full);
+        let hit = match (stops, skips) {
+            (Some(a), Some(b)) => c.ins().bor(a, b),
+            (Some(a), None) | (None, Some(a)) => a,
+            _ => unreachable!(),
+        };
+        let special = c.ins().vany_true(hit);
+        c.ins().brif(special, split, &[], full, &[]);
+        c.goto_bottom(full);
         c.ins().store(mem, bytes, to, 0);
         let all = c.ins().iadd_imm_s(kept, WIDTH);
         c.ins().jump(next, &[step.into(), all.into()]);
+        c.goto_bottom(split);
+        let first = c.ins().iadd_imm_s(from, i64::from(BYTES));
 
-        // A mixed group runs once with private cursors. Never pay the
-        // descriptor and alias checks again for each successive delimiter.
-        let mut c = FuncCursor::new(f).at_bottom(lane);
-        let ptr = c.ins().iadd(src, pos);
-        let byte = c.ins().uload8(I64, mem, ptr, BYTES);
-        let mut stop = None;
-        for &k in &p.delimiters {
-            if Some(k) == p.ignore {
-                continue;
+        // If a byte with observable behavior appears anywhere in the
+        // group, process only the plain prefix. Leave even an earlier
+        // ignored delimiter for the original scalar continuation.
+        if let Some(stop) = stops {
+            let [resume] = new_blocks(&mut c);
+            if skips.is_some() {
+                let [filter] = new_blocks(&mut c);
+                let exceptional = c.ins().vany_true(stop);
+                c.ins().brif(exceptional, resume, &[], filter, &[]);
+                c.goto_bottom(filter);
+            } else {
+                c.ins().jump(resume, &[]);
             }
-            let eq = c.ins().icmp_imm_s(IntCC::Equal, byte, i64::from(k));
-            stop = Some(match stop {
-                Some(x) => c.ins().bor(x, eq),
-                None => eq,
-            });
+            let mut slow = FuncCursor::new(c.func).at_bottom(resume);
+            let bits = slow.ins().vhigh_bits(I16, hit);
+            let count = slow.ins().ctz(bits);
+            let n = slow.ins().uextend(I64, count);
+            copy_prefix(&mut slow, first, mem, to, n);
+            let pos = slow.ins().iadd(offset, n);
+            let added = slow.ins().iadd(kept, n);
+            let consumed = slow.ins().iadd(at, pos);
+            let written = slow.ins().iadd(len, added);
+            slow.ins().store(mem, consumed, p.buffer, AT);
+            slow.ins().store(mem, written, stack, p.len.1);
+            slow.ins().jump(scalar, &[consumed.into()]);
         }
-        if let Some(stop) = stop {
-            let check = c.func.dfg.make_block();
-            let resume = c.func.dfg.make_block();
-            c.func.layout.append_block(check);
-            c.func.layout.append_block(resume);
-            c.ins().brif(stop, resume, &[], check, &[]);
-            // Leave this exceptional byte unconsumed for the original path.
-            c.goto_bottom(resume);
-            let consumed = c.ins().iadd(at, pos);
-            let written = c.ins().iadd(len, wrote);
-            c.ins().store(mem, consumed, p.buffer, AT);
-            c.ins().store(mem, written, stack, p.len.1);
-            c.ins().jump(scalar, &[consumed.into()]);
-            c.goto_bottom(check);
+        if let Some(ignore) = p.ignore {
+            let group = Group {
+                first,
+                to,
+                dst,
+                offset,
+                kept,
+                next,
+            };
+            group.filter(&mut c, hit, ignore);
         }
-        if let Some(k) = p.ignore {
-            let discard = c.ins().icmp_imm_s(IntCC::Equal, byte, i64::from(k));
-            c.ins().brif(discard, advance, &[wrote.into()], append, &[]);
-        } else {
-            c.ins().jump(append, &[]);
-        }
-        let mut c = FuncCursor::new(f).at_bottom(append);
-        let destination = c.ins().iadd(dst, wrote);
-        c.ins().istore8(mem, byte, destination, 0);
-        let one_more = c.ins().iadd_imm_s(wrote, 1);
-        c.ins().jump(advance, &[one_more.into()]);
-        let mut c = FuncCursor::new(f).at_bottom(advance);
-        let later = c.ins().iadd_imm_s(pos, 1);
-        let pending = c.ins().icmp(IntCC::UnsignedLessThan, later, step);
-        c.ins().brif(
-            pending,
-            lane,
-            &[later.into(), length.into()],
-            next,
-            &[step.into(), length.into()],
-        );
     }
     let mut c = FuncCursor::new(f).at_bottom(next);
     let remaining = c.ins().isub(span, used);
@@ -281,4 +228,139 @@ pub(super) fn emit(f: &mut Function, p: Plan) {
     c.ins().store(mem, consumed, p.buffer, AT);
     c.ins().store(mem, written, stack, p.len.1);
     c.ins().jump(p.header, &header_args);
+}
+
+fn new_blocks<const N: usize>(c: &mut FuncCursor<'_>) -> [Block; N] {
+    [(); N].map(|_| {
+        let block = c.func.dfg.make_block();
+        c.func.layout.append_block(block);
+        block
+    })
+}
+
+// Both callers have disjoint, checked ranges of at least sixteen
+// bytes. A nonempty comparison mask gives n in 0..16. Leave all
+// destination bytes past the prefix untouched, even for n == 0.
+pub(super) fn copy_prefix(
+    c: &mut FuncCursor<'_>,
+    ptr: Value,
+    source: MemFlagsData,
+    target: Value,
+    n: Value,
+) {
+    let [done] = new_blocks(c);
+    let mem = MemFlagsData::new();
+    // Two overlapping stores of size k cover every prefix in [k, 2*k).
+    for ty in [I64, ir::types::I32, I16, ir::types::I8] {
+        let [copy, smaller] = new_blocks(c);
+        let k = i64::from(ty.bytes());
+        let fits = c.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, n, k);
+        c.ins().brif(fits, copy, &[], smaller, &[]);
+        c.goto_bottom(copy);
+        let left = c.ins().load(ty, source, ptr, 0);
+        c.ins().store(mem, left, target, 0);
+        if k != 1 {
+            let off = c.ins().iadd_imm_s(n, -k);
+            let at = c.ins().iadd(ptr, off);
+            let last = c.ins().iadd(target, off);
+            let right = c.ins().load(ty, source, at, 0);
+            c.ins().store(mem, right, last, 0);
+        }
+        c.ins().jump(done, &[]);
+        c.goto_bottom(smaller);
+    }
+    c.ins().jump(done, &[]);
+    c.goto_bottom(done);
+}
+
+struct Group {
+    first: Value,
+    to: Value,
+    dst: Value,
+    offset: Value,
+    kept: Value,
+    next: Block,
+}
+
+impl Group {
+    // At least one ignored byte, no stop bytes. Only the real input
+    // cursor and the number of bytes stored advance on these paths.
+    fn filter(&self, c: &mut FuncCursor<'_>, hit: Value, ignore: u8) {
+        let [short, prefix, single, dense] = new_blocks(c);
+        let mem = MemFlagsData::new().with_endianness(Endianness::Little);
+        let words = c.ins().bitcast(I64X2, mem, hit);
+        let low = c.ins().extractlane(words, 0);
+        c.ins().brif(low, short, &[], prefix, &[]);
+
+        // A first ignored byte at index 8..15 leaves a prefix covered
+        // by two overlapping words. Resume immediately after that byte.
+        c.goto_bottom(prefix);
+        let high = c.ins().extractlane(words, 1);
+        let bits = c.ins().ctz(high);
+        let extra = c.ins().ushr_imm_s(bits, 3);
+        let n = c.ins().iadd_imm_s(extra, 8);
+        let end_from = c.ins().iadd(self.first, extra);
+        let end_to = c.ins().iadd(self.to, extra);
+        let first = c.ins().load(I64, mem, self.first, 0);
+        let last = c.ins().load(I64, mem, end_from, 0);
+        c.ins().store(mem, first, self.to, 0);
+        c.ins().store(mem, last, end_to, 0);
+        let start = c.ins().iadd(self.offset, n);
+        let saved = c.ins().iadd(self.kept, n);
+        let after = c.ins().iadd_imm_s(start, 1);
+        c.ins().jump(self.next, &[after.into(), saved.into()]);
+
+        // One bit at the bottom of each skipped byte. Subtracting
+        // one from a single bit selects every byte before the skip.
+        c.goto_bottom(short);
+        let hits = c.ins().band_imm_s(low, 0x0101_0101_0101_0101);
+        let keep = c.ins().iadd_imm_s(hits, -1);
+        let extra = c.ins().band(keep, hits);
+        c.ins().brif(extra, dense, &[], single, &[]);
+        c.goto_bottom(single);
+        let data = c.ins().load(I64, mem, self.first, 0);
+        let rest = c.ins().ushr_imm_s(data, 8);
+        let packed = c.ins().bitselect(keep, data, rest);
+        let end = c.ins().ushr_imm_s(packed, 24);
+        c.ins().istore32(mem, packed, self.to, 0);
+        c.ins().istore32(mem, end, self.to, 3);
+        let consumed = c.ins().iadd_imm_s(self.offset, 8);
+        let stored = c.ins().iadd_imm_s(self.kept, 7);
+        c.ins().jump(self.next, &[consumed.into(), stored.into()]);
+
+        // Multiple ignored bytes in the low half. Walk the whole
+        // group four bytes at a time using private cursors.
+        c.goto_bottom(dense);
+        let [lane] = new_blocks(c);
+        let pos = c.func.dfg.append_block_param(lane, I64);
+        let mut wrote = c.func.dfg.append_block_param(lane, I64);
+        let zero = c.ins().iconst(I64, 0);
+        c.ins().jump(lane, &[zero.into(), self.kept.into()]);
+        c.goto_bottom(lane);
+        let ptr = c.ins().iadd(self.first, pos);
+        for k in 0..4 {
+            let [copy, resume] = new_blocks(c);
+            let n = c.func.dfg.append_block_param(resume, I64);
+            let byte = c.ins().uload8(I64, mem, ptr, k);
+            let discard = c.ins().icmp_imm_s(IntCC::Equal, byte, i64::from(ignore));
+            c.ins().brif(discard, resume, &[wrote.into()], copy, &[]);
+            c.goto_bottom(copy);
+            let dest = c.ins().iadd(self.dst, wrote);
+            c.ins().istore8(mem, byte, dest, 0);
+            let next = c.ins().iadd_imm_s(wrote, 1);
+            c.ins().jump(resume, &[next.into()]);
+            c.goto_bottom(resume);
+            wrote = n;
+        }
+        let later = c.ins().iadd_imm_s(pos, 4);
+        let pending = c.ins().icmp_imm_s(IntCC::UnsignedLessThan, later, WIDTH);
+        let step = c.ins().iadd_imm_s(self.offset, WIDTH);
+        c.ins().brif(
+            pending,
+            lane,
+            &[later.into(), wrote.into()],
+            self.next,
+            &[step.into(), wrote.into()],
+        );
+    }
 }

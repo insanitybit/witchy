@@ -10179,6 +10179,11 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     # a stop byte, or the stop byte can itself end the prefix.
     inputs.extend(b"x" * n + suffix + b"yz" * 32 for n in (8, 12, 15)
                   for suffix in (b"\r\xff", b"\xff\r"))
+    # Distinct neighbors detect shifting the wrong half of a word.
+    # Exercise every combination of single- and multiple-byte skips.
+    mixed = bytes(13 if mask >> k & 1 else 65 + k
+                  for mask in range(256) for k in range(8))
+    inputs.append((b"0123456789" + mixed) * 5 + b"\xffZ")
 
     changed = text.replace("let mut active", "let mut seen: U64 = 0\n    let mut active")
     changed = changed.replace("if let Err(back)", "seen += 1\n                    if let Err(back)")
@@ -10194,6 +10199,7 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         expect = source != changed and not option
         assert any(r["pass"] == "inputruns" and r["status"] == "applied" for r in rows) == expect
         assert (b"load.i8x16" in code) == expect
+        assert (b"istore32" in code) == (source == text and not option)
         for payload in inputs:
             data.write_bytes(payload)
             before, _, rest = payload.partition(b"\xff")
