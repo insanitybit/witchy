@@ -1345,7 +1345,7 @@
 
 ;; General rule for extending input to an output which fits in a single
 ;; register.
-(rule uextend -2 (lower (uextend (fits_in_64 out) x @ (value_type in)))
+(rule uextend -3 (lower (uextend (fits_in_64 out) x @ (value_type in)))
       (extend x false (ty_bits in) (ty_bits out)))
 
 ;; Extraction of a vector lane automatically extends as necessary, so we can
@@ -1392,6 +1392,14 @@
       (if-let inst (is_sinkable_inst x))
       (let ((_ Unit (sink_inst inst)))
             (aarch64_uload in_ty (amode in_ty address offset) flags)))
+
+;; An unsigned scalar load that cannot sink (for example across a trap,
+;; or with a second user) already clears every bit above its width.
+;; Reuse that register at the original load site. Signed extending loads,
+;; incoming narrow parameters and computed narrow values do not qualify.
+(rule -2 (lower (uextend (fits_in_64 _) x @ (load (fits_in_32 (ty_int _))
+                                                   (little_or_native_endian _) _ _)))
+      (put_in_reg x))
 
 (attr aarch64_uload (veri chain))
 (decl aarch64_uload (Type AMode MemFlagsData) Reg)
@@ -3318,6 +3326,23 @@
 (rule 4 (lower i @ (umul_overflow $I32 a b))
         (if-let false (second_result_used i))
         (output_pair (umaddl a b (zero_reg)) (value_regs_invalid)))
+
+;; The consumer can test the discarded high bits directly. Only shift
+;; the low word here when that flag has already been accounted for.
+(decl pure partial product_shift (u64) ImmShift)
+(rule (product_shift n)
+      (if-let true (u64_is_power_of_two n))
+      (if-let k (imm64_ilog2 $I64 (imm64 n)))
+      (imm_shift_from_imm64 $I64 k))
+
+(rule 6 (lower i @ (umul_overflow $I64 x (u64_from_iconst n)))
+      (if-let false (second_result_used i))
+      (if-let k (product_shift n))
+      (output_pair (lsl_imm $I64 x k) (value_regs_invalid)))
+(rule 7 (lower i @ (umul_overflow $I64 (u64_from_iconst n) x))
+      (if-let false (second_result_used i))
+      (if-let k (product_shift n))
+      (output_pair (lsl_imm $I64 x k) (value_regs_invalid)))
 
 (rule 3 (lower i @ (umul_overflow $I64 a b))
         (if-let false (second_result_used i))

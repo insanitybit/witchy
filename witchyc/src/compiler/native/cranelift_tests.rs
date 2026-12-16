@@ -647,3 +647,99 @@ fn keep_only_live_unsigned_carries_in_flags() {
         }
     }
 }
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn checked_power_of_two_products_test_exactly_the_discarded_bits() {
+    use cranelift_codegen::ir::TrapCode;
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    flags.set("regalloc_checker", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    for (factor, observed) in [1, 2, 11, 31, 32, 63]
+        .map(|k| (1u64 << k, false))
+        .into_iter()
+        .chain([(0, false), (1, false), (3, false), (u64::MAX, false), (8, true)])
+    {
+        for left in [true, false] {
+            let mut f = Function::new();
+            f.signature.params.push(AbiParam::new(I64));
+            f.signature.returns.resize(if observed { 2 } else { 1 }, AbiParam::new(I64));
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            let x = f.dfg.append_block_param(block, I64);
+            let mut c = FuncCursor::new(&mut f).at_bottom(block);
+            let y = c.ins().iconst(I64, factor as i64);
+            let (a, b) = if left { (y, x) } else { (x, y) };
+            let (lo, flag) = c.ins().umul_overflow(a, b);
+            if observed {
+                let high = c.ins().uextend(I64, flag);
+                c.ins().return_(&[lo, high]);
+            } else {
+                c.ins().trapnz(flag, TrapCode::INTEGER_OVERFLOW);
+                c.ins().return_(&[lo]);
+            }
+            let mut ctx = Context::for_function(f);
+            ctx.set_disasm(true);
+            let code = ctx.compile(&*isa, &mut Default::default()).unwrap();
+            let asm = code.vcode.as_ref().unwrap();
+            let words = code.buffer.data().chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+            let mask = words.clone().find(|w| w & 0xffc0_001f == 0xf240_001f);
+            if !observed && factor > 1 && factor.is_power_of_two() {
+                let k = factor.trailing_zeros();
+                // TST uses a logical immediate of k low ones rotated right by k.
+                let test = 0xf240_001f | (k << 16) | ((k - 1) << 10);
+                assert_eq!(mask.map(|w| w & !0x3e0), Some(test), "{factor} {asm}");
+                let lsl = 0xd340_0000 | ((64 - k) << 16) | ((63 - k) << 10);
+                assert!(words.into_iter().any(|w| w & 0xffff_fc00 == lsl), "{factor} {asm}");
+                assert!(!asm.contains("umulh "), "{asm}");
+            } else {
+                assert!(mask.is_none(), "{factor} {asm}");
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn narrow_loads_clear_the_high_bits_even_when_the_load_cannot_move() {
+    use cranelift_codegen::ir::types::{I8, I16, I32};
+    let mut flags = settings::builder();
+    flags.set("regalloc_checker", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    for ty in [I8, I16, I32] {
+        for computed in [true, false] {
+            let mut f = Function::new();
+            f.signature.params.push(AbiParam::new(I64));
+            f.signature.returns.push(AbiParam::new(I64));
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            let p = f.dfg.append_block_param(block, I64);
+            let mut c = FuncCursor::new(&mut f).at_bottom(block);
+            let flags = MemFlagsData::new();
+            let old = c.ins().load(ty, flags, p, 0);
+            let new = c.ins().iadd(old, old);
+            c.ins().store(flags, new, p, 0);
+            let wide = c.ins().uextend(I64, if computed { new } else { old });
+            c.ins().return_(&[wide]);
+            let mut ctx = Context::for_function(f);
+            ctx.set_disasm(true);
+            let code = ctx.compile(&*isa, &mut Default::default()).unwrap();
+            let asm = code.vcode.as_ref().unwrap();
+            assert!(asm.find("ldr").unwrap() < asm.find("str").unwrap(), "{asm}");
+            // A wrapping narrow add may leave bits above the declared width.
+            if ty != I32 {
+                let extend = if ty == I8 { "uxtb " } else { "uxth " };
+                assert_eq!(asm.contains(extend), computed, "{ty} {asm}");
+            } else if !computed {
+                assert!(!asm.contains("uxtw "), "{asm}");
+            }
+        }
+    }
+}

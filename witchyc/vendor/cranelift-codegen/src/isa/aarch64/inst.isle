@@ -5242,6 +5242,23 @@
                                            (ExtendOp.UXTW)))))
         (CondResult.Cond producer (Cond.Ne))))
 
+;; The high half of x * 2^k is nonzero exactly when one of the
+;; upper k bits of x is set. This contiguous mask is encodable by TST.
+;; A scale of one has no overflow and no such logical immediate.
+(decl pure partial product_high_mask (u64) ImmLogic)
+(rule (product_high_mask n)
+      (if-let true (u64_is_power_of_two n))
+      (if-let true (u64_gt n 1))
+      (if-let bits (u64_shl 0xffff_ffff_ffff_ffff (u32_sub 64 (u64_ilog2 n))))
+      (imm_logic_from_u64 $I64 bits))
+
+(rule 12 (is_nonzero (is_second_result (umul_overflow $I64 x (u64_from_iconst n))))
+      (if-let mask (product_high_mask n))
+      (CondResult.Cond (tst_imm $I64 x mask) (Cond.Ne)))
+(rule 13 (is_nonzero (is_second_result (umul_overflow $I64 (u64_from_iconst n) x)))
+      (if-let mask (product_high_mask n))
+      (CondResult.Cond (tst_imm $I64 x mask) (Cond.Ne)))
+
 ;; umulh tmp, a, b
 ;; cmp tmp, #0
 (rule 7
