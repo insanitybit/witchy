@@ -573,7 +573,9 @@ fn object(
         .declare_function(if local_output { "witchy_print_local" } else { "witchy_print" }, Linkage::Import, &print)
         .map_err(error)?;
     let layout = layout::Layout::new(&plan.types);
-    let allocator_marker = grants & 2 != 0 && !checked()
+    let checked_mode = checked();
+    let check_allocations = checked_mode || std::env::var_os("WITCHY_NATIVE_OBSERVED").is_some();
+    let allocator_marker = grants & 2 != 0 && !checked_mode
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
     let mut demanded = optimizer.demand(&plan, allocator_marker, &layout, candidates.selective())?;
     let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget, optimizer.byte_path_budget, optimizer.prefix_keys);
@@ -702,10 +704,10 @@ fn object(
                     use super::scalar_vc::CheckSite;
                     sites.iter().any(|s| matches!(s, CheckSite::Quotient(_) | CheckSite::Remainder(_)))
                 }),
-                proved_arithmetic: !checked() && proved.contains(&instance.definition.0),
-                proved_array_bounds: !checked() && proved.contains(&(instance.definition.0 | INDEX_PROVED)),
-                proved_sites: if checked() { BTreeSet::new() } else { proved_sites.get(&instance.definition.0).cloned().unwrap_or_default() },
-                proved_slice_bounds: !checked() && proved.contains(&(instance.definition.0 | SLICE_PROVED)),
+                proved_arithmetic: !checked_mode && proved.contains(&instance.definition.0),
+                proved_array_bounds: !checked_mode && proved.contains(&(instance.definition.0 | INDEX_PROVED)),
+                proved_sites: if checked_mode { BTreeSet::new() } else { proved_sites.get(&instance.definition.0).cloned().unwrap_or_default() },
+                proved_slice_bounds: !checked_mode && proved.contains(&(instance.definition.0 | SLICE_PROVED)),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -722,7 +724,10 @@ fn object(
     let mut literals = std::collections::BTreeMap::new();
     let mut context = module.make_context();
     let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
-    let infer_ranges = !checked() && range_mode != "off";
+    let infer_ranges = !checked_mode && range_mode != "off";
+    let alias_enabled = alias::enabled();
+    let alias_report = std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some();
+    let dump_clif = std::env::var("WITCHY_NATIVE_CLIF").ok();
     optimizer.guard_checks &= infer_ranges;
     let (first, rest): (Vec<_>, Vec<_>) = plan.instances
         .iter()
@@ -827,6 +832,7 @@ fn object(
             &plan,
             function,
             i == plan.main as usize,
+            check_allocations,
             &choices,
             demanded.bounds.get(&i).map(Vec::as_slice).unwrap_or_default(),
             &mut pairs,
@@ -891,7 +897,6 @@ fn object(
         {
             control = None;
         }
-        let alias_enabled = alias::enabled();
         let mut flow = (alias_enabled || infer_ranges).then(|| optimizer.flow(&context.func, control));
         if demanded.reuse_stack && optimizer.loan_reads.remaining != 0 && let Some(flow) = &flow {
             optimizer.loan_reads.observe(&context.func, flow, function, &instance.function.params);
@@ -922,7 +927,7 @@ fn object(
         }
         if alias_enabled {
             let outcome = alias::annotate_with(&mut context.func, &lowered.roots, &lowered.views, lowered.numbers, flow.as_ref().unwrap());
-            if std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some() {
+            if alias_report {
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }
         }
@@ -969,7 +974,7 @@ fn object(
         };
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
-        if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {
+        if let Some(want) = dump_clif.as_deref().filter(|&want| instance.function.name.contains(want)) {
             eprintln!("; witchy-instance {i}\n; {want}: {} as lowered\n{}", instance.function.name, context.func.display());
             let mut optimized = cranelift_codegen::Context::for_function(context.func.clone());
             optimized.optimize(module.isa(), &mut Default::default()).map_err(error)?;
