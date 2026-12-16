@@ -30,6 +30,7 @@ A case's parameters, or those of the fixture function it names with `using`, com
 | `&Allocator` (in a fixture function also `Allocator`, to keep in the record it returns) | a heap of the case's own: every case runs in a fresh store with the default three-page program memory and private allocator memory, so it starts empty, a case cannot exhaust another's, and running out is an ordinary `Err`, not a trap |
 | `U64` | a word the runner passes (`--word`, `offer_word`, a session's `args`) |
 | `&Console<Read>` | bytes the runner passes (`--bytes`, `offer_bytes`) |
+| `&Clock` (native package tests only) | a pinned clock of the case's own (`--clock`, [below](#time)) |
 | `&Dir<Read>`, `&Dir<Write>` | a directory the runner binds (`--read-dir`, `--fixture`, `offer_directory`, ...) |
 
 So code that uses `Vec`, `String` or `HashMap` is tested natively:
@@ -39,7 +40,7 @@ test fn totals(allocator: &Allocator) -> Result<(), Failure>:
     return testing.eq_u64(notes.total(allocator, 4), 8)
 ```
 
-Anything else (a `Clock`, a `Listener`, a record of your own) is refused when the suite is checked, at the case's file and line, naming this list: `test.wy:7:9: W0401 ...: this case takes `clock: &Clock`, which the test host cannot supply. ...`. Build such a value in a fixture function from the types above. A fixture function must not be named after a standard module (`memory`, `vec`, ...).
+Anything else (a `Rand`, a `Listener`, a record of your own) is refused when the suite is checked, at the case's file and line, naming this list: `test.wy:7:9: W0401 ...: this case takes `random: &Rand`, which the test host cannot supply. ...`. Build such a value in a fixture function from the types above. A fixture function must not be named after a standard module (`memory`, `vec`, ...).
 
 Diagnostics name your files (`tests/samples.wy:12:5`), not the staged copy the suite is checked from.
 
@@ -53,6 +54,37 @@ A case may run for 100 ms. That is the time the host measures inside the case: t
 [tests]
 case-deadline-ms = 250
 ```
+
+## Time
+
+A native case that takes `&Clock` gets a clock that starts at 2026-01-01T00:00:00Z (`1767225600000`) and stands still while the case runs. When every task waits and only timers are left, the clock moves to the soonest one at once, so a test of an hour's timeout takes no time:
+
+```witchy
+import net
+import scheduler
+import tasks
+import testing
+
+fn nap(clock: Clock, ms: U64) -> U64 suspends:
+    let slept = clock.sleep(ms)
+    return clock.now_ms()
+
+test fn expires(clock: &Clock, allocator: &Allocator) -> Result<(), Failure>:
+    let started = clock.now_ms()
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        return testing.ok(false)
+    let own = clock.share()
+    let Ok(woke): U64 = runtime.block_on(fn() -> U64: nap(own, 3600000)) else Err(why):
+        return testing.ok(false)
+    return testing.eq_u64(woke - started, 3600000)
+```
+
+Start a case at another instant with `--clock 'test.wy::expires:clock=1893456000000'`, in milliseconds since the Unix epoch. The type is the ordinary `Clock`, so the code under test needs no change. A release executable always has the real clock: no grant document can ask for a pinned one.
+
+- While a worker is running, the clock stands still. A timeout never overtakes an answer that is on its way, so a test that expects the timeout to win against a worker that never finishes meets its case deadline instead.
+- Code that reads the clock in a loop without waiting sees no time pass, and is stopped at the case deadline, which is real time.
+- A case has one clock. Use `clock.share()` for another handle to it.
+- The Wasm test host does not supply a clock yet, and refuses the case at its file and line.
 
 ## Supplying resources
 

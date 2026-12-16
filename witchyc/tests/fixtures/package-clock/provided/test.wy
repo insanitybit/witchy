@@ -1,0 +1,54 @@
+// A fixture function may keep a clock of its own, and a worker's answer comes before any
+// timeout: the clock stands still while one is pending.
+import net
+import parallel
+import scheduler
+import tasks
+import testing
+
+type Times:
+    clock: Clock
+    started: U64
+
+fn times(clock: &Clock) -> Times:
+    return Times(clock.share(), clock.now_ms())
+
+using times
+test fn from_a_fixture(clock: &Clock, started: U64) -> Result<(), Failure>:
+    return testing.eq_u64(clock.now_ms(), started)
+
+fn work() -> U64:
+    let mut total: U64 = 0
+    for i in 0..20000000:
+        total = (total ^ i) & 1048575
+    return total & 0 | 17
+
+fn answered(heap: Allocator, clock: Clock) -> U64 suspends:
+    let Ok(made): Offload<U64> = Offload.new(&heap, 1, 1, 4096) else Err(reason):
+        return 1
+    using mut queue = made:
+        let Ok(key) = queue.submit(0, once fn() -> U64: work()) else Err(refused):
+            refused.work.discard()
+            return 2
+        let Ok(entry) = queue.wait_entry(key) else Err(why):
+            return 3
+        let timer = clock.timer(clock.now_ms() + 1)
+        pause(ALSO + timer)
+        let woke = pause_for(entry)
+        clock.end_timer(timer)
+        if entry_slot(woke) != entry_slot(entry):
+            return 4
+        let Ok(value) = queue.wait(key) else Err(why):
+            return 5
+        return value
+
+test fn a_worker_answers_before_a_timeout(allocator: &Allocator, clock: &Clock) -> Result<(), Failure>:
+    let started = clock.now_ms()
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        return testing.ok(false)
+    let heap = allocator.share()
+    let own = clock.share()
+    let Ok(value): U64 = runtime.block_on(fn() -> U64: answered(heap, own)) else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(value, 17)?
+    return testing.eq_u64(clock.now_ms(), started)

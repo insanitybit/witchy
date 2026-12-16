@@ -650,7 +650,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         b"allocator" => 2,
         b"net" | b"net-arg" => NET,
         b"input" => 8,
-        b"clock" => 16,
+        b"clock" | b"test-clock" => 16,
         b"rand" => 32,
         b"args" | b"cli-args" => 64,
         b"env" => 128,
@@ -807,6 +807,11 @@ fn read_manifest(
         match tag {
             b"env" => {
                 if !record.field(1).is_some_and(witchy_bind_env) {
+                    return fail();
+                }
+            }
+            b"test-clock" => {
+                if !record.field(1).is_some_and(super::clock_random::pin) {
                     return fail();
                 }
             }

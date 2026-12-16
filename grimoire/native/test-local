@@ -5,7 +5,7 @@ umask 077
 bin=$1
 shift
 usage() {
-    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--case-deadline-ms N]'
+    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--case-deadline-ms N]'
 }
 mode=auto
 case "${1:-}" in
@@ -23,7 +23,7 @@ validate_bindings() {
                 deadline_override=true
                 case "$1" in *=*) shift; continue ;; esac
                 ;;
-            --word|--bytes|--fixture|--read-dir|--write-dir) ;;
+            --word|--bytes|--fixture|--read-dir|--write-dir|--clock) ;;
             --list) selected=true; shift; continue ;;
             --case|--filter|--proof|--reject|--expect|--lemma) selected=true ;;
             *) return 2 ;;

@@ -102,7 +102,11 @@ grimoire test sample-lib --read-dir 'test.wy::loads:input=/absolute/input'
 grimoire test sample-lib --write-dir 'test.wy::saves:output=/absolute/output'
 ```
 
-The flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
+A case that takes `&Clock` gets a pinned clock, and its sleeps take no real
+time. Choose where it starts with `--clock CASE:SLOT=MS`, in milliseconds
+since the Unix epoch. [How time works in a test](../docs/package-tests.md#time)
+
+The directory flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
 path component must resolve directly, without a symbolic link. The runner
 opens the selected directory before starting the case and passes its descriptor
 with the declared right. Assertion failures include a source location and the

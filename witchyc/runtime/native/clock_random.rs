@@ -3,7 +3,11 @@
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
 
-use core::{ffi::c_int, mem::MaybeUninit};
+use core::{
+    ffi::{CStr, c_char, c_int},
+    mem::MaybeUninit,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+};
 
 #[repr(C)]
 pub(super) struct Timespec {
@@ -17,6 +21,51 @@ const _: () = {
     assert!(offset_of!(Timespec, seconds) == 0);
     assert!(offset_of!(Timespec, nanos) == 8);
 };
+
+/// A package test's clock. It is pinned at launch, before the guest can start
+/// a thread, and only by the `test-clock` record: the compiler writes one for
+/// a test image alone, and no grant document can spell it. Once pinned it
+/// moves only when a wait has nothing but timers left to wait for.
+static PINNED: AtomicBool = AtomicBool::new(false);
+static PINNED_NOW: AtomicU64 = AtomicU64::new(0);
+
+fn milliseconds(text: &CStr) -> Option<u64> {
+    let bytes = text.to_bytes();
+    if !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let value = core::str::from_utf8(bytes).ok()?.parse().ok()?;
+    (value <= i64::MAX as u64).then_some(value)
+}
+
+/// Pin the clock at the runner's instant for this case, or at the plan's.
+pub(super) fn pin(planned: &CStr) -> bool {
+    unsafe extern "C" {
+        fn getenv(name: *const c_char) -> *const c_char;
+    }
+    // SAFETY: a NUL-terminated name. The launch has not started a thread or
+    // changed its environment.
+    let chosen = unsafe { getenv(c"WITCHY_TEST_CLOCK_MS".as_ptr()) };
+    let start = if chosen.is_null() {
+        milliseconds(planned)
+    } else {
+        // SAFETY: getenv returned a live NUL-terminated value.
+        milliseconds(unsafe { CStr::from_ptr(chosen) })
+    };
+    let Some(start) = start else { return false };
+    PINNED_NOW.store(start, Relaxed);
+    PINNED.store(true, Relaxed);
+    true
+}
+
+pub(super) fn pinned() -> bool {
+    PINNED.load(Relaxed)
+}
+
+/// Move a pinned clock to `due`. It never moves back.
+pub(super) fn advance_to(due: u64) {
+    PINNED_NOW.fetch_max(due.min(i64::MAX as u64), Relaxed);
+}
 
 unsafe extern "C" {
     fn clock_gettime(clock: c_int, out: *mut Timespec) -> c_int;
@@ -46,6 +95,9 @@ pub(super) fn prepare_random() -> bool {
 extern "C" fn witchy_clock_now_ms(grant: u64) -> u64 {
     const CLOCK: u64 = 16;
     const REALTIME: c_int = 0;
+    if grant == CLOCK && pinned() {
+        return PINNED_NOW.load(Relaxed);
+    }
     let mut current = MaybeUninit::<Timespec>::uninit();
     if grant != CLOCK || unsafe { clock_gettime(REALTIME, current.as_mut_ptr()) } != 0 {
         trap();
@@ -103,4 +155,15 @@ extern "C" fn witchy_rand_next(grant: u64) -> u64 {
 fn clock_and_random_call_platform_adapters() {
     assert!(witchy_clock_now_ms(16) > 0);
     let _ = witchy_rand_next(32);
+}
+
+#[cfg(test)]
+#[test]
+fn a_pinned_instant_is_plain_decimal_milliseconds() {
+    assert_eq!(milliseconds(c"0"), Some(0));
+    assert_eq!(milliseconds(c"1767225600000"), Some(1_767_225_600_000));
+    assert_eq!(milliseconds(c"9223372036854775807"), Some(i64::MAX as u64));
+    for refused in [c"", c"+1", c"-1", c" 1", c"1 ", c"9223372036854775808", c"18446744073709551616"] {
+        assert_eq!(milliseconds(refused), None);
+    }
 }

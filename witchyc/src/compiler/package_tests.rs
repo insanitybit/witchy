@@ -25,6 +25,8 @@ enum Slot {
     Allocator,
     /// The same heap, owned: a fixture function takes it to keep in the record it returns.
     OwnedAllocator,
+    /// The case's own clock, pinned at a start the runner names or a fixed default.
+    Clock,
 }
 impl Slot {
     // The transport accepts these concrete host inputs. A checked Witchy provider can
@@ -53,6 +55,10 @@ impl Slot {
                 pointee: Pointee::Allocator,
             } => Some(Self::Allocator),
             Ty::Allocator => Some(Self::OwnedAllocator),
+            Ty::Borrow {
+                mutable: false,
+                pointee: Pointee::Host(Host::Clock),
+            } => Some(Self::Clock),
             _ => None,
         }
     }
@@ -60,8 +66,16 @@ impl Slot {
     fn object(self) -> bool {
         matches!(
             self,
-            Self::ReadDir | Self::WriteDir | Self::Allocator | Self::OwnedAllocator
+            Self::ReadDir | Self::WriteDir | Self::Allocator | Self::OwnedAllocator | Self::Clock
         )
+    }
+    /// What the runner supplies by itself, with no `CASE:SLOT=VALUE` binding.
+    fn supplied(self) -> bool {
+        matches!(self, Self::Allocator | Self::OwnedAllocator | Self::Clock)
+    }
+    /// The entry parameter that holds this slot's object.
+    fn entry(self) -> &'static str {
+        self.label().trim_start_matches('&')
     }
     fn directory_right(self) -> Option<&'static str> {
         match self {
@@ -78,12 +92,13 @@ impl Slot {
             Self::WriteDir => "&Dir<Write>",
             Self::Allocator => "&Allocator",
             Self::OwnedAllocator => "Allocator",
+            Self::Clock => "&Clock",
         }
     }
 }
 
 /// What a case or its fixture may take from the test host, as the refusal of anything else says.
-const EXTERNAL: &str = "`U64` (a word the runner passes), `&Console<Read>` (bytes the runner passes), `&Dir<Read>` or `&Dir<Write>` (a directory the runner binds) and `&Allocator` or, in a fixture function, `Allocator` (a fresh, bounded heap for each case)";
+const EXTERNAL: &str = "`U64` (a word the runner passes), `&Console<Read>` (bytes the runner passes), `&Dir<Read>` or `&Dir<Write>` (a directory the runner binds), `&Clock` (in native package tests: a clock pinned at a fixed start) and `&Allocator` or, in a fixture function, `Allocator` (a fresh, bounded heap for each case)";
 
 struct Case {
     declaration: String,
@@ -179,14 +194,23 @@ fn adapter(
     }
     code.push_str("fn main(control: Console<Read>, report: Console<Write>");
     for (i, d) in dirs.iter().enumerate() {
-        write!(code, ", object{i}: {}", d.label().trim_start_matches('&')).unwrap();
+        write!(code, ", object{i}: {}", d.entry()).unwrap();
     }
     code.push_str("):\n    let number = control.next_byte()\n");
     for &index in selected {
         let case = &cases[index];
         let start = code.len();
         writeln!(code, "    if number == {}:", case.number).unwrap();
-        let mut dir = 0;
+        // Cases that share an entry may each take only some of its objects: the
+        // nth slot of a kind is the nth object of that kind.
+        let mut taken = vec![false; dirs.len()];
+        let mut object = |slot: Slot| {
+            let at = (0..dirs.len())
+                .find(|&i| !taken[i] && dirs[i].entry() == slot.entry())
+                .expect("the entry holds each object its cases take");
+            taken[at] = true;
+            at
+        };
         let mut args = Vec::new();
         for (i, (_, slot)) in case.slots.iter().enumerate() {
             args.push(match slot {
@@ -195,8 +219,8 @@ fn adapter(
                     format!("word{i}")
                 }
                 Slot::Input => "&control".into(),
-                Slot::OwnedAllocator => { dir += 1; format!("object{}", dir - 1) }
-                _ => { dir += 1; format!("&object{}",dir-1) }
+                Slot::OwnedAllocator => format!("object{}", object(*slot)),
+                _ => format!("&object{}", object(*slot)),
             });
         }
         if let Some((_, name)) = &case.provider {
@@ -293,6 +317,8 @@ pub enum NativeTestInput<'a> {
     Fixture(&'a str),
     ReadDir(&'a str),
     WriteDir(&'a str),
+    /// Where the case's pinned clock starts, in milliseconds since the Unix epoch.
+    Clock(&'a str),
 }
 
 enum TestDirectory {
@@ -327,6 +353,7 @@ struct NativeRun<'a> {
 #[derive(Default)]
 struct RunCase {
     name: String,
+    clock: Option<u64>,
     group: usize,
     input: Option<Vec<u8>>,
     directories: Vec<TestDirectory>,
@@ -592,8 +619,11 @@ fn run_native_case(
     let mut command = Command::new(image);
     let (_scratch, directories) = case_directories(output, &case.directories).map_err(problem)?;
     inherit_case_directories(&mut command, &directories);
+    command.env_clear();
+    if let Some(start) = case.clock {
+        command.env("WITCHY_TEST_CLOCK_MS", start.to_string());
+    }
     let mut child = command
-        .env_clear()
         .stdin(Stdio::from(input))
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -1132,6 +1162,15 @@ fn build_snapshot(
         {
             return Err("case slot limit exceeded".into());
         }
+        let clocks = slots.iter().filter(|(_, s)| *s == Slot::Clock).count();
+        if clocks > 0 && (clocks > 1 || target == SuiteTarget::Wasm) {
+            let why = if clocks > 1 {
+                "a case has one clock: take one `&Clock`"
+            } else {
+                "a case that takes `&Clock` runs only as a native package test, where its clock is pinned"
+            };
+            return Err(diagnostic(crate::diagnostic::Diagnostic::new("W0401", f.span.clone(), why.to_owned())));
+        }
         let dirs = slots
             .iter()
             .filter(|(_, s)| s.object())
@@ -1185,8 +1224,10 @@ fn build_snapshot(
         if groups.len() > 1 && groups.keys().flatten().all(|slot| slot.directory_right().is_none()) {
             // These cases can share one adapter. A case receives only the
             // arguments its signature requests, even when the adapter owns a heap.
+            let mut shared = vec![Slot::Allocator];
+            if groups.keys().flatten().any(|slot| *slot == Slot::Clock) { shared.push(Slot::Clock); }
             groups.clear();
-            groups.insert(vec![Slot::Allocator], (0..cases.len()).collect());
+            groups.insert(shared, (0..cases.len()).collect());
         }
     }
     if schedule {
@@ -1528,7 +1569,7 @@ fn native_case_inputs(
         let spec = match binding {
             NativeTestInput::Word(spec) | NativeTestInput::Bytes(spec)
             | NativeTestInput::Fixture(spec) | NativeTestInput::ReadDir(spec)
-            | NativeTestInput::WriteDir(spec) => spec,
+            | NativeTestInput::WriteDir(spec) | NativeTestInput::Clock(spec) => spec,
         };
         let (target, value) = spec.split_once('=').ok_or("expected CASE:SLOT=VALUE")?;
         let (case, slot) = target.rsplit_once(':').ok_or("expected CASE:SLOT=VALUE")?;
@@ -1542,7 +1583,7 @@ fn native_case_inputs(
     let mut inputs = Vec::with_capacity(cases.len());
     for case in cases {
         if run.is_none() && case.slots.iter().any(|(_, kind)| {
-            !matches!(kind, Slot::Allocator | Slot::OwnedAllocator)
+            !kind.supplied()
         }) {
             inputs.push(None);
             continue;
@@ -1557,8 +1598,17 @@ fn native_case_inputs(
         let mut input = vec![case.number as u8];
         let mut bytes = Vec::new();
         let mut directories = Vec::new();
+        let mut clock = None;
         for (slot, kind) in &case.slots {
-            if matches!(kind, Slot::Allocator | Slot::OwnedAllocator) {
+            if *kind == Slot::Clock && let Some((binding, value)) = provided.remove(slot.as_str()) {
+                if !matches!(binding, NativeTestInput::Clock(_)) {
+                    return Err(format!("wrong provider for {id}:{slot}"));
+                }
+                clock = Some(value.parse::<u64>().ok()
+                    .filter(|ms| ms.to_string() == value && *ms <= i64::MAX as u64)
+                    .ok_or_else(|| format!("{id}:{slot} starts at a canonical decimal number of milliseconds since the Unix epoch"))?);
+            }
+            if kind.supplied() {
                 continue;
             }
             let key = format!("{id}:{slot}");
@@ -1597,7 +1647,7 @@ fn native_case_inputs(
         input.extend(bytes);
         inputs.push(Some(input));
         if let Some(run) = &mut run {
-            run.cases.push(RunCase { directories, enabled: true, ..RunCase::default() });
+            run.cases.push(RunCase { directories, clock, enabled: true, ..RunCase::default() });
         }
     }
     if let Some((case, _)) = providers.first_key_value() {
@@ -1628,6 +1678,9 @@ fn build_native_image(
     let dirs: Vec<_> = slots.iter().enumerate().filter_map(|(at, slot)| {
         slot.directory_right().map(|right| (at, right))
     }).collect();
+    if let Some(at) = slots.iter().position(|slot| *slot == Slot::Clock) {
+        writeln!(manifest, "[clock]\nobject{at} = true").unwrap();
+    }
     if !dirs.is_empty() {
         manifest.push_str("[flags]\n");
         for index in 0..dirs.len() {

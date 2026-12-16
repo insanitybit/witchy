@@ -85,7 +85,7 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     let read = start.elapsed();
     let (object, mut times) = super::compile(
         &snapshot.source, &starts(&snapshot.parts), session.as_deref_mut(), &gate,
-        launch.as_ref().map(|(text, digest)| super::Manifest { text, digest }),
+        launch.as_ref().map(|(text, digest)| super::Manifest { text, digest, test: false }),
     ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?;
     times.read_ns = read.as_nanos();
     let c = super::super::files::c_directories(&snapshot.parts)?;
@@ -138,7 +138,7 @@ pub(in crate::compiler) fn build_test_image(
             checked,
             measured,
             session.as_mut(),
-            Some(super::Manifest { text: manifest, digest: digest.as_str() }),
+            Some(super::Manifest { text: manifest, digest: digest.as_str(), test: true }),
             selected,
         )
         .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
@@ -188,7 +188,7 @@ pub(in crate::compiler) fn check_test_production(
             super::super::compiler_session::analyze_target(source, &offsets, target)
         }).map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         super::compile_checked(source, checked, measured, session.as_mut(),
-            launch.map(|(text, digest)| super::Manifest { text, digest }), selected)
+            launch.map(|(text, digest)| super::Manifest { text, digest, test: false }), selected)
             .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;

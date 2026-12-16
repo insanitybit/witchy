@@ -342,7 +342,17 @@ fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
             Target::Closed => timeout = 0,
         }
     }
-    if let Some(timer) = timer && timeout != 0 {
+    if let Some(timer) = timer && timeout != 0 && super::clock_random::pinned() {
+        // Nothing but time can end this wait, so time moves to the soonest
+        // timer. A socket or worker can still answer first: while one is
+        // pending the clock stands still, so no timeout overtakes real work.
+        if !has_socket && !has_worker {
+            super::clock_random::advance_to(timer);
+            timeout = 0;
+        } else if timer <= witchy_clock_now_ms(CLOCK) {
+            timeout = 0;
+        }
+    } else if let Some(timer) = timer && timeout != 0 {
         timeout = timer.saturating_sub(witchy_clock_now_ms(CLOCK)).min(timeout.into()) as u32;
     }
     if dial != u64::MAX && timeout != 0 {

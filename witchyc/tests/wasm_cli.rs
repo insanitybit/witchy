@@ -837,6 +837,10 @@ mod native_c_bindings;
 mod native_manifest;
 
 #[cfg(witchy_native_host)]
+#[path = "wasm_cli/native_package_clock.rs"]
+mod native_package_clock;
+
+#[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_exit_status.rs"]
 mod native_exit_status;
 

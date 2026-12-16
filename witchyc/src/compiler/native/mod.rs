@@ -121,7 +121,35 @@ impl Times {
 }
 
 /// A launch manifest selected for the build: its text and SHA-256.
-pub(super) struct Manifest<'a> { pub text: &'a str, pub digest: &'a str }
+pub(super) struct Manifest<'a> { pub text: &'a str, pub digest: &'a str,
+    /// The image is a package test's, so a `Clock` it is granted is pinned and
+    /// its waits take no time (runtime/native/clock_random.rs).
+    pub test: bool }
+
+/// Where a package test's clock starts unless the runner names another
+/// instant: 2026-01-01T00:00:00Z.
+const TEST_CLOCK_START_MS: u64 = 1_767_225_600_000;
+
+/// The clock grant of a test image, as the one record no grant document gives.
+fn pin_test_clock(wire: &[u8]) -> Vec<u8> {
+    let mut pinned = Vec::with_capacity(wire.len() + 32);
+    for line in wire.split_inclusive(|&byte| byte == b'\n') {
+        if line == b"clock\n" {
+            pinned.extend(format!("test-clock\t{TEST_CLOCK_START_MS}\n").bytes());
+        } else {
+            pinned.extend(line);
+        }
+    }
+    pinned
+}
+
+#[test]
+fn only_the_clock_record_of_a_test_plan_is_pinned() {
+    let wire = b"witchy-launch-plan\t1\t00\nenv\tclock\nclock\nrand\nend\n";
+    assert_eq!(pin_test_clock(wire),
+        b"witchy-launch-plan\t1\t00\nenv\tclock\ntest-clock\t1767225600000\nrand\nend\n");
+    assert_eq!(pin_test_clock(b"rand\nend\n"), b"rand\nend\n");
+}
 
 pub(super) struct NativeObject {
     bytes: Vec<u8>,
@@ -156,7 +184,7 @@ fn compile_checked(
     let launch = match manifest {
         None => None,
         Some(manifest) => Some({
-            let plan = super::launch_plan_checked(&checked.syntax, manifest.text, manifest.digest)
+            let mut plan = super::launch_plan_checked(&checked.syntax, manifest.text, manifest.digest)
                 .map_err(|errors| error(format_args!("the launch manifest does not fit main: {}", errors.join("; "))))?;
             // Linux ARM64 grants, in a launch plan, only what its native runtime has at all
             // (docs/native-trusted-executables.md, "Linux: the work list").
@@ -173,6 +201,7 @@ fn compile_checked(
                     }
                 }
             }
+            if manifest.test { plan.wire = pin_test_clock(&plan.wire); }
             plan
         }),
     };

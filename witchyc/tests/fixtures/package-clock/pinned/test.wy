@@ -1,0 +1,53 @@
+// A package test's clock is pinned: it starts at a fixed instant, moves only when every
+// task waits on a timer, and then moves at once. These cases would take hours by a real clock.
+import net
+import scheduler
+import tasks
+import testing
+
+const START: U64 = 1767225600000
+
+test fn starts_at_a_fixed_instant(clock: &Clock) -> Result<(), Failure>:
+    testing.eq_u64(clock.now_ms(), START)?
+    let mut spins: U64 = 0
+    for i in 0..1000000:
+        spins = spins ^ i
+    testing.ok(spins < 1048576)?
+    return testing.eq_u64(clock.now_ms(), START)
+
+test fn starts_where_the_runner_says(clock: &Clock, expected: U64) -> Result<(), Failure>:
+    return testing.eq_u64(clock.now_ms(), expected)
+
+fn nap(clock: Clock, ms: U64) -> U64 suspends:
+    let slept = clock.sleep(ms)
+    return clock.now_ms()
+
+test fn an_hour_passes_at_once(clock: &Clock, allocator: &Allocator) -> Result<(), Failure>:
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        return testing.ok(false)
+    let own = clock.share()
+    let Ok(woke): U64 = runtime.block_on(fn() -> U64: nap(own, 3600000)) else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(woke, START + 3600000)?
+    return testing.eq_u64(clock.now_ms(), START + 3600000)
+
+fn quiet(clock: Clock, ms: U64) suspends:
+    let slept = clock.sleep(ms)
+
+fn raced(allocator: Allocator, long: Clock, short: Clock) -> Result<U64, U64> suspends:
+    return race(&allocator, 4096, fn() -> (): quiet(long, 60000), fn() -> (): quiet(short, 250))
+
+test fn the_soonest_timer_comes_first(allocator: &Allocator, clock: &Clock) -> Result<(), Failure>:
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        return testing.ok(false)
+    let own = allocator.share()
+    let long = clock.share()
+    let short = clock.share()
+    let Ok(finished): Result<U64, U64> = runtime.block_on(fn() -> Result<U64, U64>: raced(own, long, short)) else Err(why):
+        return testing.ok(false)
+    let won = testing.set_up(finished)?
+    testing.eq_u64(won, 1)?
+    return testing.eq_u64(clock.now_ms(), START + 250)
+
+test fn takes_no_objects() -> Result<(), Failure>:
+    return testing.ok(true)

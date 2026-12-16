@@ -1,0 +1,4 @@
+import testing
+
+test fn both(left: &Clock, right: &Clock) -> Result<(), Failure>:
+    return testing.ok(true)

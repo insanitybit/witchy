@@ -8246,3 +8246,18 @@ describes the public operations and their progress guarantees.
   a timer and an unrelated stream make progress during a pending read.
   Wasm runs inline-capable jobs serially and returns work when independent
   execution is required.
+
+## A package test's clock is pinned (2026-12-15)
+
+- **Context:** a case could not take a `Clock`. With the real one, a test of a timeout would
+  be slow and its result would depend on when it ran.
+- **Decision:** a native case may take `&Clock`. It is the ordinary type, so the code under test
+  is unchanged. It starts at 2026-01-01T00:00:00Z, or where `--clock CASE:SLOT=MS` says, and moves
+  only when a wait has nothing but timers left, straight to the soonest one.
+- **Decision:** the clock stands still while a socket or a worker is pending. Moving it would let
+  every timeout win against real work. The case deadline remains real time, and ends a case that
+  spins on the clock or waits for work that never finishes.
+- **Decision:** the pinned clock is the launch plan record `test-clock`, which the compiler writes
+  only for a test image. No grant document can express it, and an ordinary executable ignores the
+  runner's `WITCHY_TEST_CLOCK_MS`.
+- **Not done:** the Wasm test host refuses these cases, and a case cannot move its clock by hand.

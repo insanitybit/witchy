@@ -1,0 +1,9 @@
+// Time stands still for code that never waits, so the runner's own deadline ends this case.
+import net
+import testing
+
+test fn spins(clock: &Clock) -> Result<(), Failure>:
+    let due = clock.now_ms() + 10
+    while clock.now_ms() < due:
+        ()
+    return testing.ok(true)
