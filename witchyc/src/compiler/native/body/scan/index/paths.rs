@@ -1,6 +1,6 @@
 //! Specialize a repeated helper on a small literal passed to its caller.
-//! The only extra operand is a word. A dynamic argument always supplies
-//! zero and therefore executes the original call.
+//! Direct callers can supply a word. Returned literals use a descriptor
+//! guard at entry. Unknown values keep the original call.
 use super::{
     BTreeMap, Body, I8, I64, Index, Input, InstBuilder, InstanceCall, IntCC, Layout, Logical,
     MemFlagsData, Plan, Private, Scalar, Stmt, Ty, Value, argument,
@@ -22,6 +22,7 @@ struct Site {
 pub(super) struct Masks {
     site: Site,
     outcome: Outcome,
+    guarded: bool,
     log_width: usize,
     table: BTreeMap<Arc<str>, [u64; 3]>,
 }
@@ -100,7 +101,9 @@ pub(super) fn plan(
         return;
     };
     let mut fuel = evaluate::Fuel::new(limit);
-    for (id, source, text) in &private.literals {
+    let direct = private.literals.iter().map(|site| (site, false));
+    let returned = private.returned_literals.iter().map(|site| (site, true));
+    for ((id, source, text), guarded) in direct.chain(returned) {
         let i = *id;
         if !fuel.admit() {
             break;
@@ -114,7 +117,10 @@ pub(super) fn plan(
             || private.inputs[i][*source] != Input::All
             || indexes.get(&i).is_some_and(|index| {
                 index.paths.as_ref().is_some_and(|paths| {
-                    paths.site.source != *source || paths.table.contains_key(text)
+                    paths.site.source != *source
+                        || paths.table.contains_key(text)
+                        || paths.guarded != guarded
+                        || (guarded && paths.table.len() >= 24)
                 })
             })
         {
@@ -159,12 +165,13 @@ pub(super) fn plan(
                 .get_or_insert_with(|| Masks {
                     site,
                     outcome,
+                    guarded,
                     log_width: 2,
                     table: BTreeMap::new(),
                 });
             if paths.site == site && paths.outcome == outcome {
                 // Share one guard across all literal inputs at this site.
-                while paths.log_width > 0 && masks[paths.log_width] == 0 {
+                while !guarded && paths.log_width > 0 && masks[paths.log_width] == 0 {
                     paths.log_width -= 1;
                 }
                 paths.table.insert(text.clone(), masks);
@@ -172,11 +179,35 @@ pub(super) fn plan(
             break;
         }
     }
+    if private.returned_literals.is_empty() {
+        return;
+    }
+    for index in indexes.values_mut() {
+        let Some(paths) = &mut index.paths else {
+            continue;
+        };
+        if !paths.guarded {
+            continue;
+        }
+        // Prefer wide discriminating prefixes when they cover enough
+        // alternatives. Every excluded literal falls back on a zero mask.
+        let width = (0..3)
+            .max_by_key(|&log| {
+                paths
+                    .table
+                    .values()
+                    .map(|m| m[log].count_ones() << log)
+                    .sum::<u32>()
+            })
+            .unwrap();
+        paths.log_width = width;
+        paths.table.retain(|_, masks| masks[width] != 0);
+    }
 }
 
 impl Index {
-    pub(in crate::compiler::native) fn uses_paths(&self) -> bool {
-        self.paths.is_some()
+    pub(in crate::compiler::native) fn takes_path_mask(&self) -> bool {
+        self.paths.as_ref().is_some_and(|p| !p.guarded)
     }
 
     pub(in crate::compiler::native::body) fn path_argument(
@@ -184,6 +215,9 @@ impl Index {
         call: &InstanceCall,
     ) -> Option<u64> {
         let paths = self.paths.as_ref()?;
+        if paths.guarded {
+            return None;
+        }
         Some(match &call.args[paths.site.source].kind {
             Logical::StaticStr(text) if text.len() <= 64 => paths
                 .table
@@ -195,6 +229,55 @@ impl Index {
 }
 
 impl Body<'_, '_> {
+    // The producer and every argument have already run. Compare both
+    // address and length. A subslice can start at the literal's address
+    // without exposing all the bytes used in partial evaluation.
+    pub(in crate::compiler::native::body) fn returned_mask(
+        &mut self,
+        index: &Index,
+    ) -> crate::compiler::native::Result<Option<Value>> {
+        let Some(paths) = &index.paths else {
+            return Ok(None);
+        };
+        let super::Local::Words(first, end) = self.locals[paths.site.source] else {
+            return Ok(None);
+        };
+        let n = paths.table.len();
+        let growth = 1 + n * 7;
+        if !paths.guarded
+            || end - first != 2
+            || n == 0
+            || self.loops.growth + growth + 40 > self.loops.available
+            || self.loops.visits + n + 1 > self.loops.visit_limit
+        {
+            return Ok(None);
+        }
+        let timer = self.loops.measure.then(std::time::Instant::now);
+        let data = self.fb.use_var(self.words[first]);
+        let len = self.fb.use_var(self.words[first + 1]);
+        let mut mask = self.constant(0);
+        for (text, choices) in &paths.table {
+            let address = self.literal_address(text)?;
+            let same = self.fb.ins().icmp(IntCC::Equal, data, address);
+            let full = self
+                .fb
+                .ins()
+                .icmp_imm_s(IntCC::Equal, len, text.len() as i64);
+            let matches = self.fb.ins().band(same, full);
+            let bits = self.constant(choices[paths.log_width]);
+            mask = self.fb.ins().select(matches, bits, mask);
+        }
+        self.loops.visits += n;
+        self.loops.scan_visits += n;
+        self.loops.growth += growth;
+        self.loops.path_growth += growth;
+        self.loops.descriptor_guards += n;
+        if let Some(t) = timer {
+            self.loops.scan_ns += t.elapsed().as_nanos();
+        }
+        Ok(Some(mask))
+    }
+
     pub(in crate::compiler::native::body) fn guarded_path(
         &mut self,
         call: &InstanceCall,

@@ -4,6 +4,28 @@ use crate::compiler::logical_body::{Binary, Bits, Expr, Ty, Value as Logical};
 use cranelift_module::Module;
 
 impl Body<'_, '_> {
+    pub(super) fn literal_address(&mut self, text: &std::sync::Arc<str>) -> Result<Value> {
+        use cranelift_module::DataDescription;
+
+        let data = if let Some(&data) = self.literals.get(text) {
+            data
+        } else {
+            let data = self.module.declare_anonymous_data(false, false).map_err(error)?;
+            let mut description = DataDescription::new();
+            // An empty slice still has a valid address.
+            description.define(if text.is_empty() {
+                Box::new([0])
+            } else {
+                text.as_bytes().into()
+            });
+            self.module.define_data(data, &description).map_err(error)?;
+            self.literals.insert(text.clone(), data);
+            data
+        };
+        let global = self.module.declare_data_in_func(data, self.fb.func);
+        Ok(self.fb.ins().symbol_value(I64, global))
+    }
+
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Vec<Value>> {
         if (self.reuse.offset.is_some() || self.reuse.invariant.is_some())
             && let Some(op) = super::unroll::Operation::of(expr)
@@ -94,25 +116,7 @@ impl Body<'_, '_> {
                 return Ok(vec![]);
             }
             Logical::StaticStr(text) => {
-                use cranelift_module::DataDescription;
-
-                let data = if let Some(&data) = self.literals.get(text) {
-                    data
-                } else {
-                    let data = self.module.declare_anonymous_data(false, false).map_err(error)?;
-                    let mut description = DataDescription::new();
-                    // An empty slice still has a valid address.
-                    description.define(if text.is_empty() {
-                        Box::new([0])
-                    } else {
-                        text.as_bytes().into()
-                    });
-                    self.module.define_data(data, &description).map_err(error)?;
-                    self.literals.insert(text.clone(), data);
-                    data
-                };
-                let global = self.module.declare_data_in_func(data, self.fb.func);
-                let address = self.fb.ins().symbol_value(I64, global);
+                let address = self.literal_address(text)?;
                 return Ok(vec![address, self.constant(text.len() as u64)]);
             }
             Logical::Widen(inner) | Logical::ProofUtf8(inner) => return self.expr(inner),

@@ -347,7 +347,7 @@ pub(super) fn lower(
     }
     if let Some(index) = &abi.index {
         if index.uses_index() { body.index_mask = args.next(); }
-        if index.uses_paths() { body.path_mask = args.next(); }
+        body.path_mask = if index.takes_path_mask() { args.next() } else { body.returned_mask(index)? };
     }
     // The synthetic logical EntryConsole assignment is emitted below using this value.
     if entry_function {

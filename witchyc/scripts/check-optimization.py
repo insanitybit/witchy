@@ -10269,6 +10269,37 @@ fn main(out: Console<Write>, input: Console<Read>):
         outcomes.append(checked_failures(b"6\n"))
     assert outcomes[0] == outcomes[1]
 
+    # The same entry point receives returned literals and shortened
+    # views with the very same address. Accesses beyond a view must fail.
+    producer = """fn markers(id: U64) -> &'static str:
+    if id == 0:
+        return "AB"
+    return "CD"
+
+"""
+    views = failing[:failing.index("fn main")] + producer + """fn main(out: Console<Write>, input: Console<Read>):
+    let data: [U8; 3] = [65; 3]
+    let mode = input.next_byte()
+    if mode == 0:
+        out.print_int(run(data.slice(), markers(0), 3))
+        out.print_int(run(data.slice(), markers(1), 3))
+    else if mode == 1:
+        out.print_int(run(data.slice(), markers(1).part(0, 1), 3))
+    else if mode == 2:
+        out.print_int(run(data.slice(), markers(1), 4))
+    else:
+        out.print_int(run(data.slice(), markers(0).part(0, 0), 1))
+"""
+    outcomes = []
+    for disabled in ("", "bytepaths"):
+        _, rows = byte_program(views, streams="input=buffered,output=local",
+                               WITCHY_NATIVE_OPT_DISABLE=disabled)
+        decisions = [r["decisions"] for r in rows if r["pass"] == "scan"
+                     and r["instance_key"].startswith("run@")]
+        assert any("descriptor-guards=2" in d for d in decisions) == (not disabled), decisions
+        outcomes.append(checked_failures(b"6\n12\n"))
+    assert outcomes[0] == outcomes[1]
+
 
 def check_dispatch_index():
     # Shared immutable source, early return, a step that can go past the

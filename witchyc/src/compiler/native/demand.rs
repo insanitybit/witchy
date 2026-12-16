@@ -321,6 +321,9 @@ pub(super) struct Private {
     tag_edges: Vec<(usize, usize)>,
     // Only small immutable inputs for bounded private-call evaluation.
     pub literals: Vec<LiteralSite>,
+    // Potential results of an argument-producing call. The actual
+    // descriptor must match before a caller can use a literal's facts.
+    pub returned_literals: Vec<LiteralSite>,
     pub inputs: Vec<Vec<Input>>,
     // Only ordinary private calls may acquire an extra byte index. None
     // means demand was disabled or a foreign operation prevents reuse.
@@ -376,6 +379,8 @@ struct Demand {
     tag_edges: Vec<(usize, usize)>,
     literal_limit: usize,
     literals: Vec<LiteralSite>,
+    literal_returns: Vec<(usize, std::sync::Arc<str>)>,
+    literal_sources: Vec<(usize, usize, usize)>,
     results: Vec<u64>,
     return_edges: BTreeMap<usize, Vec<ResultEdge>>,
     // A zero mask is meaningful only for a producer with a recorded caller.
@@ -485,6 +490,8 @@ pub(super) fn inputs(
         tag_edges: Vec::new(),
         literal_limit,
         literals: Vec::new(),
+        literal_returns: Vec::new(),
+        literal_sources: Vec::new(),
         results: vec![0; plan.instances.len()],
         return_edges: BTreeMap::new(),
         tracked: BTreeSet::new(),
@@ -752,10 +759,26 @@ pub(super) fn inputs(
             }
         }
     }
+    // The normal visit collected both sides. Cap the join as well as
+    // each input. Missing entries always use the original computation.
+    let mut returned_literals = Vec::new();
+    let mut remaining = literal_limit.saturating_mul(16);
+    'sources: for (target, slot, producer) in d.literal_sources {
+        for (owner, text) in &d.literal_returns {
+            if remaining == 0 || returned_literals.len() == literal_limit {
+                break 'sources;
+            }
+            remaining -= 1;
+            if *owner == producer {
+                returned_literals.push((target, slot, text.clone()));
+            }
+        }
+    }
     Ok(Private {
         bounds,
         tag_edges: d.tag_edges,
         literals: d.literals,
+        returned_literals,
         reuse_stack: adapters.is_some() && !d.task_stacks,
         adapters,
         short_slices,
@@ -1229,6 +1252,13 @@ impl Visit for Demand {
     }
 
     fn statement(&mut self, stmt: &Stmt) {
+        if self.literal_returns.len() < self.literal_limit
+            && let Stmt::Return(e, ..) = stmt
+            && let Value::StaticStr(text) = &e.kind
+            && (1..=64).contains(&text.len())
+        {
+            self.literal_returns.push((self.caller, text.clone()));
+        }
         // The ordinary visitor still visits every call and argument.
         // A constant result says nothing about effects or termination.
         if self.returns
@@ -1396,6 +1426,12 @@ impl Visit for Demand {
                 && !text.is_empty() && text.len() <= 64
             {
                 self.literals.push((target, i, text.clone()));
+            } else if self.literal_sources.len() < self.literal_limit
+                && let Value::Call(producer) = &arg.kind
+                && matches!(arg.ty, Ty::Borrow { mutable: false, pointee: Pointee::Slice(_) })
+                && let Some(source) = producer.instance
+            {
+                self.literal_sources.push((target, i, source as usize));
             }
             let dest = self.offsets[target] + i;
             self.connect(dest, arg);

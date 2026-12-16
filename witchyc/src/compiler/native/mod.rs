@@ -644,7 +644,7 @@ fn object(
                 }
                 if let Some(index) = &index {
                     if index.uses_index() { signature.params.push(AbiParam::new(I64)); }
-                    if index.uses_paths() { signature.params.push(AbiParam::new(I64)); }
+                    if index.takes_path_mask() { signature.params.push(AbiParam::new(I64)); }
                 }
                 (private_symbol(i, &function.name), Linkage::Local)
             };

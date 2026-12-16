@@ -44,6 +44,8 @@ pub(in crate::compiler::native) struct State {
     pub copied: usize,
     pub mapped: usize,
     pub map_extra: usize,
+    pub path_growth: usize,
+    pub descriptor_guards: usize,
     pub guarded_maps: usize,
     pub map_limits: usize,
     pub fold: bool,
