@@ -338,6 +338,24 @@ pub(super) struct Private {
 }
 
 impl Private {
+    // Cranelift's ordinary ARM64 convention supports eight integer
+    // returns. Use up to four for a private tagged result that would
+    // otherwise cross a call in memory. Short wrappers often inline
+    // their result slot away already. A loop makes that less likely.
+    // The task adapter shares its signature with ordinary callers.
+    pub(super) fn register_result(&self, plan: &Plan, index: usize, lanes: u32) -> bool {
+        if !(3..=4).contains(&lanes) || index == plan.main as usize
+            || self.results[index].is_some()
+            || !self.adapters.as_ref().is_some_and(|tasks| !tasks.contains(&index))
+        {
+            return false;
+        }
+        let f = &plan.instances[index].function;
+        !f.suspends && matches!(f.result, Ty::Sum(_))
+            && (f.body.len() > 8 || f.locals.len() > 16
+                || f.body.iter().any(|s| matches!(s, Stmt::While(..))))
+    }
+
     // A shared scalar guard may have been discovered via an unrelated
     // caller before the wrapper that needs it. Give these direct callees
     // a chance to register a short path before lowering the wrapper.

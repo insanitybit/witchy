@@ -349,6 +349,7 @@ struct Function {
     vector_pair_result: bool,
     bundle_args: bool,
     bundle_result: bool,
+    wide_result: bool,
     temporaries: bool,
     result: super::logical_body::Ty,
     shifts: bool,
@@ -369,6 +370,7 @@ impl Function {
         self.output_lanes > DIRECT_RESULT_WORDS
             && !self.vector_pair_result
             && !self.bundle_result
+            && !self.wide_result
             && self.result_fields.is_none()
     }
 }
@@ -617,13 +619,16 @@ fn object(
                 None
             };
             let bundle_result = bundle_return.is_some();
+            let wide_result = optimizer.wide_returns
+                && demanded.register_result(&plan, i, output_lanes);
+            debug_assert!(!wide_result || (!bundle_result && !vector_pair_result));
             let (name, linkage) = if i == plan.main as usize {
                 // The runtime provides one mask of checked launch grants.
                 signature.params.push(AbiParam::new(I64));
                 signature.returns.push(AbiParam::new(I64));
                 ("witchy_entry_status".into(), Linkage::Export)
             } else {
-                if carriers > DIRECT_RESULT_WORDS && !vector_pair_result && !bundle_result {
+                if carriers > DIRECT_RESULT_WORDS && !vector_pair_result && !bundle_result && !wide_result {
                     signature.params.push(AbiParam::new(I64));
                 }
                 for (index, ty) in function.params.iter().enumerate() {
@@ -664,7 +669,7 @@ fn object(
                     signature.returns.resize((n / 2) as usize, AbiParam::new(carrier));
                 } else if let Some(carrier) = pair {
                     signature.returns.push(AbiParam::new(carrier));
-                } else if carriers <= DIRECT_RESULT_WORDS {
+                } else if wide_result || carriers <= DIRECT_RESULT_WORDS {
                     signature.returns.resize(carriers as usize, AbiParam::new(I64));
                 }
             }
@@ -703,6 +708,7 @@ fn object(
                 vector_pair_result,
                 bundle_args,
                 bundle_result,
+                wide_result,
                 temporaries: optimizer.temporaries,
                 result: function.result,
                 shifts: optimizer.shifts,

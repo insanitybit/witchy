@@ -99,6 +99,7 @@ impl Report {
 pub(super) struct Pipeline {
     pub(super) arrays: usize,
     pub(super) array_abi: bool,
+    pub(super) wide_returns: bool,
     pub(super) temporaries: bool,
     pub(super) call_ranges: bool,
     pub(super) array_inline: bool,
@@ -315,6 +316,7 @@ impl Pipeline {
         let mut arrays = scan;
         let mut temporaries = literals;
         let mut array_abi = scan;
+        let mut wide_returns = literals && cfg!(target_arch = "aarch64");
         let mut array_inline = scan;
         let mut double = literals;
         let mut reductions = literals;
@@ -511,6 +513,7 @@ impl Pipeline {
                 "arrays" => arrays = false,
                 "temporaries" => temporaries = false,
                 "arrayabi" => array_abi = false,
+                "widereturns" => wide_returns = false,
                 "arrayinline" => array_inline = false,
                 "fixedloops" => fixed = false,
                 "double" => double = false,
@@ -626,6 +629,7 @@ impl Pipeline {
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             arrays: if arrays && pairs && aggregates && fixed && unroll.is_none() { cap(1 << 17) } else { 0 },
+            wide_returns: wide_returns && calls && returns && ceiling != 0,
             array_abi: array_abi && arrays && calls && ceiling != 0,
             array_inline: array_inline && calls,
             temporaries: temporaries && aggregates && ceiling != 0,
@@ -1872,9 +1876,16 @@ impl Pipeline {
                 }
                 detail.push_str(&result(decisions.results[index]));
             }
+            let registers = if self.wide_returns {
+                let lanes = layout.lanes(instance.function.result)?;
+                if decisions.register_result(plan, index, lanes) {
+                    write!(detail, ";return=registers({lanes})").unwrap();
+                    true
+                } else { false }
+            } else { false };
             let status = if !self.calls { "disabled" }
                 else if trace.is_empty() { "arguments-off" }
-                else if changed + projected > 0 { "applied" }
+                else if changed + projected > 0 || registers { "applied" }
                 else if nodes == 0 && !instance.function.locals.is_empty() { "budget" }
                 else { "unchanged" };
             report.row(contracts::CALLS, index, "signature", &detail, format_args!("{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0"))
