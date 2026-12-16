@@ -5489,6 +5489,16 @@ fn observe(word: &mut U64, n: U64):
         advance(word)
         *word = *word * 2
 
+fn reset(word: &mut U64, n: U64):
+    *word = n
+    for i in 0..n:
+        *word += 2
+
+fn initialized(word: &mut U64, n: U64):
+    advance(word)
+    for i in 0..n:
+        *word *= 2
+
 fn main(out: Console<Write>):
     let mut r = Record(97, 3)
     for i in 0..65:
@@ -5506,6 +5516,11 @@ fn main(out: Console<Write>):
         out.print_int(word)
     observe(&mut word, 4)
     out.print_int(word)
+    for i in 0..6:
+        reset(&mut word, i)
+        out.print_int(word)
+        initialized(&mut word, i)
+        out.print_int(word)
 """)
     value, tag = 97, 3
     expected = []
@@ -5546,6 +5561,8 @@ fn main(out: Console<Write>):
     for _ in range(4):
         word = (word + 1) * 2
     expected.append(word)
+    for i in range(6):
+        expected.extend([i * 3, (i * 3 + 1) << i])
     source.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     report = source.with_suffix(".tsv")
     on = body(source, "countdown", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
@@ -5558,6 +5575,7 @@ fn main(out: Console<Write>):
         status = {r["instance_key"].split("@")[0]: r["status"] for r in csv.DictReader(stream, delimiter="\t")
                   if r["pass"] == "wordstate"}
     assert status["generate"] == "applied" and status["observe"] == "no-match", status
+    assert status["reset"] == status["initialized"] == "applied", status
     off = body(source, "countdown", WITCHY_NATIVE_OPT_DISABLE="fieldcycle,wordstate", **isolated)
     # An initial read still occurs on the original path. The store
     # remains inside the loop so that early returns see the update.

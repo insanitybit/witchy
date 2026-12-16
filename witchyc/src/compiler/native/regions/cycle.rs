@@ -111,7 +111,7 @@ pub(in crate::compiler::native) fn forward(
     {
         return None;
     }
-    carry(f, flow, print, base, cell, jump, false)
+    carry(f, flow, print, base, cell, false)
 }
 
 // Private stack storage cannot overlap an incoming borrow. Only follow
@@ -143,8 +143,6 @@ pub(in crate::compiler::native) fn word(
     views: &[(Value, Root)],
     print: FuncId,
 ) -> Option<usize> {
-    let entry = f.layout.entry_block()?;
-    let first = f.layout.first_inst(entry)?;
     // Carry at most one word. Do not grow branch signatures for an
     // acyclic sequence or a read-only loan.
     let mut cycle = false;
@@ -176,7 +174,7 @@ pub(in crate::compiler::native) fn word(
         return None;
     }
     let (base, cell) = seed?;
-    carry(f, flow, print, base, cell, first, true)
+    carry(f, flow, print, base, cell, true)
 }
 
 fn carry(
@@ -185,7 +183,6 @@ fn carry(
     print: FuncId,
     base: Value,
     cell: Field,
-    before: Inst,
     allow_frame: bool,
 ) -> Option<usize> {
     let entry = f.layout.entry_block()?;
@@ -253,9 +250,12 @@ fn carry(
             }
         }
     }
-    if writes.is_empty() || incoming.contains_key(&entry) {
+    if reads.is_empty() || writes.is_empty() || incoming.contains_key(&entry) {
         return None;
     }
+    // We model the outgoing state of the entry block. In particular a
+    // store or mutating call before the loop can initialize the word.
+    let before = f.layout.last_inst(entry)?;
     let mut c = FuncCursor::new(f).at_inst(before);
     let initial = c.ins().load(cell.ty, flags, base, cell.start as i32);
     carry_field(f, entry, initial, &incoming, &writes, &reads, None);
