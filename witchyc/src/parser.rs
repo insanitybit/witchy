@@ -122,8 +122,8 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     // The program's own literals: what their `${...}` values may spell (interpolation.rs).
     interpolation::written_names(&tokens)?;
     let (separated, shared_private, renamer, module_constants) = private_types::separate(tokens, modules)?;
-    let (tokens, constants) = if module_constants {
-        constant::lift(separated, modules)?
+    let (tokens, constants) = if !module_constants.declarations.is_empty() {
+        constant::lift(separated, modules, module_constants)?
     } else {
         (separated, Default::default())
     };

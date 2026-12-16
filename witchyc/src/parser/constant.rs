@@ -10,12 +10,42 @@ use super::{Parser, Kind, Token};
 use crate::{ast::{Expr, Expression}, diagnostic::Diagnostic};
 use std::collections::BTreeMap;
 
-/// Take the top-level `let` lines out of `tokens` and evaluate them.
 /// Types every program can name without declaring them.
 pub(super) const BUILT_IN_TYPES: &[&str] = &["U8", "U16", "U32", "U64", "Usize", "I64", "Bool", "Console", "Allocator", "Allocation", "Dir", "File",
     "Clock", "Rand", "Env", "Args", "Net", "Socket", "Listener", "Group", "Task", "Exec", "Run", "Secret", "SecretStore", "Result"];
 
-pub(super) fn lift(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>, BTreeMap<String, Expression>), Diagnostic> {
+// Record positions during the type declaration walk. Disambiguating
+// shared type names can append a suffix but cannot move tokens or add
+// keywords. Check each candidate against the renamed tokens below.
+#[derive(Default)]
+pub(super) struct Sites {
+    pub(super) declarations: Vec<usize>,
+    pub(super) imports: Vec<usize>,
+}
+
+#[test]
+fn constant_sites_survive_renaming_and_exclude_locals() {
+    let library = "pub type Entry:\n    n: U64\npub let LIMIT = 10\n";
+    let source = format!("{library}import limits 0 1\n\
+        type Entry:\n    k: U64\n\
+        pub const fn step(n: U64) -> U64:\n    return n + 2\n\
+        const COUNT = step(limits.LIMIT)\n\
+        fn read() -> U64:\n    let local = COUNT\n    return local\n\
+        pub let NEXT = COUNT + 1\n");
+    let modules = [0, library.len()];
+    let tokens = crate::lexer::lex(&source).unwrap();
+    let (tokens, shared, _, sites) = super::private_types::separate(tokens, &modules).unwrap();
+    assert!(shared.contains_key("Entry"));
+    let (tokens, constants) = lift(tokens, &modules, sites).unwrap();
+    assert_eq!(constants.len(), 3);
+    assert!(matches!(constants.get("COUNT@1"), Some(Expression::Integer(12))));
+    assert!(matches!(constants.get("NEXT@1"), Some(Expression::Integer(13))));
+    assert!(tokens.windows(2).any(|w| word(w.first(), "pub") && word(w.get(1), "fn")));
+    assert!(tokens.windows(2).any(|w| word(w.first(), "let") && word(w.get(1), "local")));
+}
+
+/// Evaluate and remove module constants in declaration order.
+pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Result<(Vec<Token>, BTreeMap<String, Expression>), Diagnostic> {
     // Positions of the tokens that declare constants (`pub`, and each `let` line): left out of
     // what is kept, which is then moved, not copied (a copy per token was a profile's hot spot).
     let mut dropped = vec![false; tokens.len()];
@@ -29,29 +59,28 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>,
     let mut imports: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     // And by the name each file qualifies with: `limits.LIMIT`.
     let mut named: BTreeMap<usize, BTreeMap<String, usize>> = BTreeMap::new();
-    for at in 0..tokens.len() {
+    for at in sites.imports {
         if let (Kind::Name(word), Some(Kind::Name(module)), Some(Kind::Integer(target))) = (&tokens[at].kind, tokens.get(at + 1).map(|t| &t.kind), tokens.get(at + 2).map(|t| &t.kind))
-            && word == "import" && (at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent)) {
+            && word == "import" {
             let here = file(tokens[at].span.start);
             imports.entry(here).or_default().push(*target as usize);
             named.entry(here).or_default().insert(module.clone(), *target as usize);
         }
         // `import FILE`: a file that cannot be qualified, still imported (its `pub let` names).
         if let (Kind::Name(word), Some(Kind::Integer(target))) = (&tokens[at].kind, tokens.get(at + 1).map(|t| &t.kind))
-            && word == "import" && (at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent)) {
+            && word == "import" {
             imports.entry(file(tokens[at].span.start)).or_default().push(*target as usize);
         }
     }
     let mut functions = BTreeMap::new();
-    let mut public = false;
-    let (mut depth, mut at) = (0usize, 0usize);
-    while at < tokens.len() {
-        let start = at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent)
-            || (at >= 1 && matches!(&tokens[at - 1].kind, Kind::Name(p) if p == "pub") && (at == 1 || matches!(tokens[at - 2].kind, Kind::Newline | Kind::Dedent)));
-        // `pub let`: a constant is a value, visible wherever it is imported; drop the `pub`.
-        if depth == 0 && matches!(&tokens[at].kind, Kind::Name(p) if p == "pub") && matches!(tokens.get(at + 1).map(|t| &t.kind), Some(Kind::Name(l)) if l == "let" || (l == "const" && !word(tokens.get(at + 2), "fn")))
-            && (at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent)) { dropped[at] = true; at += 1; public = true; continue; }
-        if depth == 0 && start && word(tokens.get(at), "const") && word(tokens.get(at + 1), "fn") {
+    let mut through = 0;
+    for at in sites.declarations {
+        let public = at > 0 && word(tokens.get(at - 1), "pub");
+        let start = at - usize::from(public);
+        if start < through || (start > 0 && !matches!(tokens[start - 1].kind, Kind::Newline | Kind::Dedent)) {
+            continue;
+        }
+        if word(tokens.get(at), "const") && word(tokens.get(at + 1), "fn") {
             let here = file(tokens[at].span.start);
             let end = tokens[at + 2..].iter().position(|token| token.kind == Kind::Dedent)
                 .map_or(tokens.len(), |offset| at + 3 + offset);
@@ -81,63 +110,55 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>,
                 return Err(Diagnostic::new("W0100", signature, "duplicate const function"));
             }
             dropped[at] = true;
-            at += 1;
             continue;
         }
-        match &tokens[at].kind {
-            Kind::Indent => depth += 1,
-            Kind::Dedent => depth = depth.saturating_sub(1),
-            Kind::Name(word) if matches!(word.as_str(), "let" | "const") && depth == 0 && start => {
-                let end = tokens[at..].iter().position(|t| matches!(t.kind, Kind::Newline | Kind::End)).map_or(tokens.len(), |n| at + n);
-                let line = &tokens[at..end];
-                let span = tokens[at].span.clone();
-                let refuse = |message: &'static str| Diagnostic::new("W0100", span.clone(), message);
-                let Some(Kind::Name(name)) = line.get(1).map(|t| &t.kind) else { return Err(refuse("a module constant is `const NAME = value` or `let NAME = value`")); };
-                // A built-in type's name would be read as the constant where the type is written.
-                if BUILT_IN_TYPES.contains(&name.as_str()) {
-                    return Err(Diagnostic::new("W0100", line[1].span.clone(), "this name is a built-in type; give the constant another name"));
-                }
-                let (declared, value) = match line.get(2).map(|t| &t.kind) {
-                    Some(Kind::Symbol(":")) => match (line.get(3).map(|t| &t.kind), line.get(4).map(|t| &t.kind)) {
-                        (Some(Kind::Name(ty)), Some(Kind::Symbol("="))) => (Some(ty.clone()), 5),
-                        _ => return Err(refuse("a typed module constant is `const NAME: Type = value` or `let NAME: Type = value`")),
-                    },
-                    Some(Kind::Symbol("=")) => (None, 3),
-                    _ => return Err(refuse("a module constant is `const NAME = value` or `let NAME = value`")),
-                };
-                let here = file(span.start);
-                if homes.get(name).is_some_and(|h| h.iter().any(|(f, _)| *f == here)) { return Err(refuse("this module constant is already declared")); }
-                let mut expression: Vec<Token> = qualify(line[value..].to_vec(), &named, &homes, &file);
-                for token in &mut expression {
-                    match meant(token, here, &homes, &imports)? {
-                        Some(key) => token.kind = Kind::Name(key),
-                        // A constant's value names only constants, so a private one of an imported file is meant.
-                        None => if let Kind::Name(n) = &token.kind && homes.get(n).is_some_and(|h| h.iter().any(|(f, public)| !public && imports.get(&here).is_some_and(|i| i.contains(f)))) {
-                            return Err(Diagnostic::new("W0401", token.span.clone(), "this module constant is private to the file that declares it; that file offers it with `pub let`"));
-                        },
-                    }
-                }
-                let tail = tokens.get(end).map_or(span.clone(), |t| t.span.clone());
-                expression.push(Token { kind: Kind::Newline, span: tail.clone() });
-                expression.push(Token { kind: Kind::End, span: tail });
-                let mut parser = Parser { tokens: expression, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: constants.clone(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, immovable: Vec::new(), unmoved: Vec::new(), unmoved_pending: Vec::new(), unmoved_allowed: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() };
-                let parsed = parser.expression(0)?;
-                if !parser.at(&Kind::Newline) { return Err(refuse("a module constant's value ends at the end of its line")); }
-                let folded = evaluate(&parsed.kind, None, here, &functions, &mut 4096, 0).map_err(|message| Diagnostic::new("W0401", parsed.span.clone(), message))?;
-                match (declared.as_deref(), &folded) {
-                    (None | Some("U64"), Expression::Integer(_)) | (None | Some("Bool"), Expression::Bool(_)) => {}
-                    _ => return Err(refuse("a module constant is a U64 or a Bool, and its value must have the type written")),
-                }
-                constants.insert(format!("{name}@{here}"), folded);
-                homes.entry(name.clone()).or_default().push((here, std::mem::take(&mut public)));
-                let next = end + usize::from(end < tokens.len() && matches!(tokens[end].kind, Kind::Newline));
-                dropped[at..next].iter_mut().for_each(|d| *d = true);
-                at = next;
-                continue;
+        if word(tokens.get(at), "let") || word(tokens.get(at), "const") {
+            let end = tokens[at..].iter().position(|t| matches!(t.kind, Kind::Newline | Kind::End)).map_or(tokens.len(), |n| at + n);
+            let line = &tokens[at..end];
+            let span = tokens[at].span.clone();
+            let refuse = |message: &'static str| Diagnostic::new("W0100", span.clone(), message);
+            let Some(Kind::Name(name)) = line.get(1).map(|t| &t.kind) else { return Err(refuse("a module constant is `const NAME = value` or `let NAME = value`")); };
+            // A built-in type's name would be read as the constant where the type is written.
+            if BUILT_IN_TYPES.contains(&name.as_str()) {
+                return Err(Diagnostic::new("W0100", line[1].span.clone(), "this name is a built-in type; give the constant another name"));
             }
-            _ => {}
+            let (declared, value) = match line.get(2).map(|t| &t.kind) {
+                Some(Kind::Symbol(":")) => match (line.get(3).map(|t| &t.kind), line.get(4).map(|t| &t.kind)) {
+                    (Some(Kind::Name(ty)), Some(Kind::Symbol("="))) => (Some(ty.clone()), 5),
+                    _ => return Err(refuse("a typed module constant is `const NAME: Type = value` or `let NAME: Type = value`")),
+                },
+                Some(Kind::Symbol("=")) => (None, 3),
+                _ => return Err(refuse("a module constant is `const NAME = value` or `let NAME = value`")),
+            };
+            let here = file(span.start);
+            if homes.get(name).is_some_and(|h| h.iter().any(|(f, _)| *f == here)) { return Err(refuse("this module constant is already declared")); }
+            let mut expression: Vec<Token> = qualify(line[value..].to_vec(), &named, &homes, &file);
+            for token in &mut expression {
+                match meant(token, here, &homes, &imports)? {
+                    Some(key) => token.kind = Kind::Name(key),
+                    // A constant's value names only constants, so a private one of an imported file is meant.
+                    None => if let Kind::Name(n) = &token.kind && homes.get(n).is_some_and(|h| h.iter().any(|(f, public)| !public && imports.get(&here).is_some_and(|i| i.contains(f)))) {
+                        return Err(Diagnostic::new("W0401", token.span.clone(), "this module constant is private to the file that declares it; that file offers it with `pub let`"));
+                    },
+                }
+            }
+            let tail = tokens.get(end).map_or(span.clone(), |t| t.span.clone());
+            expression.push(Token { kind: Kind::Newline, span: tail.clone() });
+            expression.push(Token { kind: Kind::End, span: tail });
+            let mut parser = Parser { tokens: expression, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: constants.clone(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, immovable: Vec::new(), unmoved: Vec::new(), unmoved_pending: Vec::new(), unmoved_allowed: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() };
+            let parsed = parser.expression(0)?;
+            if !parser.at(&Kind::Newline) { return Err(refuse("a module constant's value ends at the end of its line")); }
+            let folded = evaluate(&parsed.kind, None, here, &functions, &mut 4096, 0).map_err(|message| Diagnostic::new("W0401", parsed.span.clone(), message))?;
+            match (declared.as_deref(), &folded) {
+                (None | Some("U64"), Expression::Integer(_)) | (None | Some("Bool"), Expression::Bool(_)) => {}
+                _ => return Err(refuse("a module constant is a U64 or a Bool, and its value must have the type written")),
+            }
+            constants.insert(format!("{name}@{here}"), folded);
+            homes.entry(name.clone()).or_default().push((here, public));
+            let next = end + usize::from(end < tokens.len() && matches!(tokens[end].kind, Kind::Newline));
+            dropped[start..next].fill(true);
+            through = next;
         }
-        at += 1;
     }
     let mut kept = tokens;
     let mut dropped = dropped.into_iter();

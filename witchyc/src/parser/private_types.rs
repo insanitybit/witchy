@@ -10,7 +10,7 @@
 //!
 //! A private type is never named from another file (`Program::private`), so only `pub`
 //! ones are reached by these rules.
-use super::{Kind, Token};
+use super::{Kind, Token, constant::Sites};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +30,7 @@ pub(super) struct Renamer {
 }
 
 /// The tokens with each such name made its declaring file's own, and the names so treated.
-pub(super) fn separate(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>, Shared, Renamer, bool), Diagnostic> {
+pub(super) fn separate(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>, Shared, Renamer, Sites), Diagnostic> {
     let (renamer, mut tokens, module_constants) = tables(tokens, modules)?;
     if renamer.shared.is_empty() { let shared = renamer.shared.clone(); return Ok((tokens, shared, renamer, module_constants)); }
     renamer.rename(&mut tokens)?;
@@ -38,7 +38,7 @@ pub(super) fn separate(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Tok
     Ok((tokens, shared, renamer, module_constants))
 }
 
-fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>, bool), Diagnostic> {
+fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>, Sites), Diagnostic> {
     let file = |start: usize| modules.iter().filter(|first| **first <= start).count().saturating_sub(1);
     let mut declared: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     // What each file imports, by the name it uses (`import NAME FILE`, written by bundling),
@@ -46,14 +46,16 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
     let mut imports: BTreeMap<(usize, String), usize> = BTreeMap::new();
     let mut from: BTreeMap<(usize, String), String> = BTreeMap::new();
     let mut depth = 0usize;
-    let mut module_constants = false;
+    let mut module_constants = Sites::default();
     let line_start = |tokens: &[Token], at: usize| at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent);
     for at in 0..tokens.len() {
         match &tokens[at].kind {
-            Kind::Name(word) if depth == 0 && matches!(word.as_str(), "let" | "const") => module_constants = true,
+            Kind::Name(word) if depth == 0 && matches!(word.as_str(), "let" | "const") => module_constants.declarations.push(at),
             Kind::Indent => depth += 1,
             Kind::Dedent => depth = depth.saturating_sub(1),
-            Kind::Name(word) if depth == 0 && word == "import" && line_start(&tokens, at) => {
+            Kind::Name(word) if word == "import" && line_start(&tokens, at) => {
+                module_constants.imports.push(at);
+                if depth != 0 { continue; }
                 if let (Some(Kind::Name(name)), Some(Kind::Integer(target))) = (tokens.get(at + 1).map(|t| &t.kind), tokens.get(at + 2).map(|t| &t.kind)) {
                     // One name, one module: `parts/a/x.wy` and `parts/b/x.wy` would both be `x`.
                     if let Some(other) = imports.insert((file(tokens[at].span.start), name.clone()), *target as usize) && other != *target as usize {
