@@ -768,6 +768,14 @@
         (rm Reg)
         (size VectorSize))
 
+       ;; Multiply by an indexed element without a tied input.
+       (VecFmulElem
+        (rd WritableReg)
+        (rn Reg)
+        (rm Reg)
+        (size VectorSize)
+        (idx u8))
+
        ;; A vector ALU op modifying a source register.
        (VecFmlaElem
         (alu_op VecALUModOp)
@@ -2647,6 +2655,12 @@
 (rule (vec_rrr_mod op src1 src2 src3 size)
       (let ((dst WritableReg (temp_writable_reg $I8X16))
             (_1 Unit (emit (MInst.VecRRRMod op dst src1 src2 src3 size))))
+        dst))
+
+(decl vec_fmul_elem (Reg Reg VectorSize u8) Reg)
+(rule (vec_fmul_elem x y size idx)
+      (let ((dst WritableReg (temp_writable_reg $I8X16))
+            (_1 Unit (emit (MInst.VecFmulElem dst x y size idx))))
         dst))
 
 ;; Helper for emitting `MInst.VecFmlaElem` instructions which use three registers,
@@ -6002,6 +6016,7 @@
 (attr MInst.VecRRPairLong (tag vector))
 (attr MInst.VecRRR (tag vector))
 (attr MInst.VecRRRMod (tag vector))
+(attr MInst.VecFmulElem (tag vector))
 (attr MInst.VecFmlaElem (tag vector))
 (attr MInst.VecMisc (tag vector))
 (attr MInst.VecLanes (tag vector))

@@ -519,6 +519,17 @@
 (rule -1 (lower (fmul ty @ (multi_lane _ _) rn rm))
       (vec_rrr (VecALUOp.Fmul) rn rm (vector_size ty)))
 
+;; Keep operand order, including when both operands are NaNs. A scalar
+;; occupies lane zero. A preceding extraction can name any source lane.
+(rule 1 (lower (fmul $F64X2 x (splat _ y)))
+      (vec_fmul_elem x y (VectorSize.Size64x2) 0))
+(rule 1 (lower (fmul $F32X4 x (splat _ y)))
+      (vec_fmul_elem x y (VectorSize.Size32x4) 0))
+(rule 2 (lower (fmul $F64X2 x (splat _ (extractlane _ y @ (value_type $F64X2) (u8_from_uimm8 n)))))
+      (vec_fmul_elem x y (VectorSize.Size64x2) n))
+(rule 2 (lower (fmul $F32X4 x (splat _ (extractlane _ y @ (value_type $F32X4) (u8_from_uimm8 n)))))
+      (vec_fmul_elem x y (VectorSize.Size32x4) n))
+
 (rule 1 (lower (fmul $F16 rn rm))
       (if-let true (use_fp16))
       (fpu_rrr (FPUOp2.Mul) rn rm (ScalarSize.Size16)))

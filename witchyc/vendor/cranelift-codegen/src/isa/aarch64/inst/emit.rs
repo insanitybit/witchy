@@ -3256,22 +3256,21 @@ impl MachInstEmit for Inst {
                 };
                 sink.put4(enc_vec_rrr(top11 | q << 9, rm, bit15_10, rn, rd));
             }
-            &Inst::VecFmlaElem {
-                rd,
-                ri,
-                rn,
-                rm,
-                alu_op,
-                size,
-                idx,
-            } => {
-                debug_assert_eq!(rd.to_reg(), ri);
+            &Inst::VecFmulElem { rd, rn, rm, size, idx }
+            | &Inst::VecFmlaElem { rd, rn, rm, size, idx, .. } => {
                 let idx = u32::from(idx);
 
                 let (q, _size) = size.enc_size();
-                let o2 = match alu_op {
-                    VecALUModOp::Fmla => 0b0,
-                    VecALUModOp::Fmls => 0b1,
+                let op = match *self {
+                    Inst::VecFmulElem { .. } => 0b100100,
+                    Inst::VecFmlaElem { ri, alu_op, .. } => {
+                        debug_assert_eq!(rd.to_reg(), ri);
+                        match alu_op {
+                            VecALUModOp::Fmla => 0b000100,
+                            VecALUModOp::Fmls => 0b010100,
+                            _ => unreachable!(),
+                        }
+                    }
                     _ => unreachable!(),
                 };
 
@@ -3288,7 +3287,7 @@ impl MachInstEmit for Inst {
                 };
 
                 let top11 = 0b000_011111_00 | (q << 9) | (size.enc_float_size() << 1) | l;
-                let bit15_10 = 0b000100 | (o2 << 4) | (h << 1);
+                let bit15_10 = op | (h << 1);
                 sink.put4(enc_vec_rrr(top11, rm, bit15_10, rn, rd));
             }
             &Inst::VecLoadReplicate {

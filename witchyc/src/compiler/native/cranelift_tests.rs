@@ -365,6 +365,51 @@ fn broadcast_keeps_the_selected_lane_in_vector_registers() {
 
 #[cfg(target_arch = "aarch64")]
 #[test]
+fn vector_multiply_uses_the_right_lane_without_a_broadcast() {
+    use cranelift_codegen::ir::types::{F32X4, F64X2};
+    let mut flags = settings::builder();
+    flags.set("regalloc_checker", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    // Mask out only the three register numbers. Include both the high
+    // and low selector bits, and distinguish FMUL from fused operations.
+    for (ty, encodings) in [
+        (F64X2, &[0x4fc09000_u32, 0x4fc09800][..]),
+        (F32X4, &[0x4f809000, 0x4fa09000, 0x4f809800, 0x4fa09800][..]),
+    ] {
+        for (lane, &expected) in encodings.iter().enumerate() {
+            for reversed in [false, true] {
+                let mut f = Function::new();
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                let [x, y] = std::array::from_fn(|_| {
+                    f.signature.params.push(AbiParam::new(ty));
+                    f.dfg.append_block_param(b, ty)
+                });
+                f.signature.returns.push(AbiParam::new(ty));
+                let mut c = FuncCursor::new(&mut f).at_bottom(b);
+                let s = c.ins().extractlane(y, lane as u8);
+                let v = c.ins().splat(ty, s);
+                let z = if reversed { c.ins().fmul(v, x) } else { c.ins().fmul(x, v) };
+                c.ins().return_(&[z]);
+                let mut context = Context::for_function(f);
+                context.set_disasm(true);
+                let code = context.compile(&*isa, &mut Default::default()).unwrap();
+                let asm = code.vcode.as_ref().unwrap();
+                let indexed = code.buffer.data().chunks_exact(4).any(|word| {
+                    u32::from_le_bytes(word.try_into().unwrap()) & 0xffe0_fc00 == expected
+                });
+                assert_eq!(indexed, !reversed, "{ty} lane {lane} {asm}");
+                assert_eq!(asm.contains("dup "), reversed, "{ty} lane {lane} {asm}");
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
 fn select_comparisons_share_only_identical_operands() {
     use cranelift_codegen::ir::{condcodes::IntCC, types::I32};
     let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
