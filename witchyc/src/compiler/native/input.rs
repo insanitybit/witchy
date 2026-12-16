@@ -12,7 +12,7 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 
 mod runs;
-pub(super) use runs::copy_runs;
+pub(super) use runs::{copy_runs, filtered};
 
 const SIZE: usize = 8192;
 const AT: i32 = 0;

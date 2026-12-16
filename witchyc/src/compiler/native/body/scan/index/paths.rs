@@ -368,7 +368,7 @@ impl Body<'_, '_> {
                 .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, width - 1);
             eligible = self.fb.ins().band(eligible, room);
         }
-        self.fb.ins().brif(eligible, read, &[], fallback, &[]);
+        let guard = self.fb.ins().brif(eligible, read, &[], fallback, &[]);
         self.switch_to(read);
         let address = self.fb.ins().iadd(base, cursor);
         use cranelift_codegen::ir::{
@@ -432,7 +432,12 @@ impl Body<'_, '_> {
             let bit = self.fb.ins().ushr(bits, n);
             self.fb.ins().band_imm_s(bit, 1)
         };
-        self.fb.ins().brif(skip, done, &known, fallback, &[]);
+        let branch = self.fb.ins().brif(skip, done, &known, fallback, &[]);
+        if packed && width == 2 && self.filtered.is_none() {
+            self.filtered = Some(crate::compiler::native::input::filtered::Site {
+                base, len, cursor, mask, mixed, guard, eligible, bytes, branch, skip,
+            });
+        }
         self.switch_to(fallback);
         // All arguments have already run in their original order.
         let inst = self.fb.ins().call(reference, args);

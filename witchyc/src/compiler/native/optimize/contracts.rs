@@ -21,6 +21,16 @@ pub(super) const STDIO: Contract = Contract {
     consumers: "lower,inline",
 };
 
+pub(super) const FILTERED: Contract = Contract {
+    name: "filtered",
+    requires: "guarded byte pair,scalar induction,private append",
+    reads: "initialized input,branch outcomes,stack descriptor",
+    writes: "packed copy,descriptor length,loop backedge",
+    invalidates: "control,arguments,definitions,uses",
+    charges: "function visits,walk length,expansion",
+    consumers: "late counts,frames,Cranelift",
+};
+
 pub(super) const TABLE_SEARCH: Contract = Contract {
     name: "tablesearch",
     requires: "bounded search,initialized word table,read-only comparison",

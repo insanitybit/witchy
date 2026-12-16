@@ -923,6 +923,9 @@ fn object(
             &mut placement, function.id, &lowered.roots, print)?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
+        if let Some(site) = lowered.filtered {
+            optimizer.filtered(&mut context.func, site, i)?;
+        }
         optimizer.table_search(&mut context.func, &lowered.comparisons, &lowered.bounds, i)?;
         optimizer.quotients(&mut context.func, i)?;
         optimizer.carries(&mut context.func, i)?;

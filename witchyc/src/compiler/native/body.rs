@@ -84,6 +84,7 @@ struct Body<'a, 'b> {
     return_slot: Option<Value>,
     index_mask: Option<Value>,
     path_mask: Option<Value>,
+    filtered: Option<super::input::filtered::Site>,
     prepared_index: Option<(scan::index::Request, Value)>,
     entry_grants: Option<Value>,
     frame_bytes: u32,
@@ -101,6 +102,7 @@ struct Body<'a, 'b> {
 pub(super) struct Lowered {
     pub divisions: divisors::Counts,
     pub comparisons: super::thresholds::Inputs,
+    pub filtered: Option<super::input::filtered::Site>,
     pub frame_bytes: u32,
     pub requires_aws_lc: bool,
     pub foreign: bool,
@@ -159,6 +161,7 @@ pub(super) fn lower(
         return_slot,
         index_mask: None,
         path_mask: None,
+        filtered: None,
         prepared_index: None,
         entry_grants: None,
         frame_bytes: 0,
@@ -369,6 +372,7 @@ pub(super) fn lower(
     Ok(Lowered {
         divisions: body.divisions.counts,
         comparisons: body.comparisons,
+        filtered: body.filtered,
         frame_bytes: body.frame_bytes,
         requires_aws_lc: body.requires_aws_lc,
         foreign: body.foreign,

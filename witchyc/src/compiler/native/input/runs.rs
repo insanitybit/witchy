@@ -76,9 +76,109 @@ struct Walk<'a> {
     stored: bool,
     consumed: bool,
     loaded: bool,
+    byte_offset: i32,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    fn new(
+        f: &'a Function,
+        header: Block,
+        base: Value,
+        cursor: Value,
+        byte: Option<u8>,
+        buffered: bool,
+    ) -> Self {
+        let mut terms: BTreeMap<_, _> = f
+            .dfg
+            .block_params(header)
+            .iter()
+            .map(|&p| (p, Term::State(p)))
+            .collect();
+        terms.insert(base, Term::Base);
+        terms.insert(cursor, Term::Cursor);
+        Self {
+            f,
+            terms,
+            stable: Vec::new(),
+            keys: Vec::new(),
+            byte,
+            room: None,
+            fields: Vec::new(),
+            output: None,
+            stored: false,
+            // Only a buffered stream needs a separate cursor store.
+            consumed: !buffered,
+            loaded: false,
+            byte_offset: if buffered { BYTES } else { 0 },
+        }
+    }
+
+    // Follow one scalar iteration. Every header argument must either
+    // survive unchanged, advance the slice cursor by one, or (for a
+    // stream) be fixed by a checked entry guard.
+    fn trace(
+        &mut self,
+        header: Block,
+        reader: Block,
+        mut edge: ir::BlockCall,
+        cursor: Option<Value>,
+    ) -> Option<()> {
+        let d = &self.f.dfg;
+        let pool = &d.value_lists;
+        let mut seen = BTreeSet::from([reader]);
+        let mut steps = 96;
+        loop {
+            let next = edge.block(pool);
+            let params = d.block_params(next);
+            if !seen.insert(next)
+                || seen.len() > 32
+                || params.len() > 12
+                || params.len() != edge.len(pool)
+            {
+                return None;
+            }
+            for (&p, a) in params.iter().zip(edge.args(pool)) {
+                let term = self.get(a.as_value()?)?;
+                if next != header {
+                    self.terms.insert(p, term);
+                } else if cursor == Some(p) {
+                    if term != Term::Consumed {
+                        return None;
+                    }
+                } else if term != self.get(p)? {
+                    let Term::Constant(c) = term else {
+                        return None;
+                    };
+                    self.stable.push((p, c));
+                }
+            }
+            if next == header {
+                break;
+            }
+            edge = self.edge(next, &mut steps)?;
+        }
+        self.stable.sort_unstable();
+        self.stable.dedup();
+        Some(())
+    }
+
+    fn descriptor(&self) -> Option<(Field, Field, Field)> {
+        let base = self.output?;
+        let (len, cap) = self.room?;
+        if !self.loaded
+            || !self.stored
+            || base == len
+            || base == cap
+            || len == cap
+            || base.0 != len.0
+            || base.0 != cap.0
+            || !self.fields.iter().all(|v| [base, len, cap].contains(v))
+        {
+            return None;
+        }
+        Some((base, len, cap))
+    }
+
     fn get(&self, v: Value) -> Option<Term> {
         let v = self.f.dfg.resolve_aliases(v);
         self.terms
@@ -122,7 +222,10 @@ impl Walk<'_> {
                 ..
             } if !self.stored && self.output.is_none() => {
                 let address = self.get(arg)?;
-                if ty == I8 && address == InputAddress && i32::from(offset) == BYTES && !self.loaded
+                if ty == I8
+                    && address == InputAddress
+                    && i32::from(offset) == self.byte_offset
+                    && !self.loaded
                 {
                     self.loaded = true;
                     return Some(Byte);
@@ -440,74 +543,21 @@ fn identify(f: &Function, reader: Block, state: DataId) -> Option<Plan> {
     {
         return None;
     }
-    let trace = |byte| -> Option<Walk<'_>> {
-        let mut edge = edge;
-        let mut w = Walk {
-            f,
-            terms: BTreeMap::from([(buffer, Term::Base), (at, Term::Cursor)]),
-            stable: Vec::new(),
-            keys: Vec::new(),
-            byte,
-            room: None,
-            fields: Vec::new(),
-            output: None,
-            stored: false,
-            consumed: false,
-            loaded: false,
-        };
-        for &p in d.block_params(header) {
-            if d.value_type(p) != I64 {
-                return None;
-            }
-            w.terms.insert(p, Term::State(p));
-        }
-        if edge.args(&d.value_lists).count() != 1
-            || edge.args(&d.value_lists).next()?.as_value()? != at
-        {
-            return None;
-        }
-        let mut seen = BTreeSet::from([reader]);
-        let mut steps = 96;
-        loop {
-            let next = edge.block(&d.value_lists);
-            if !seen.insert(next) || seen.len() > 32 || d.block_params(next).len() > 12 {
-                return None;
-            }
-            for (&p, a) in d.block_params(next).iter().zip(edge.args(&d.value_lists)) {
-                let term = w.get(a.as_value()?)?;
-                if next == header {
-                    match term {
-                        Term::State(v) if v == p => {}
-                        Term::Constant(c) => w.stable.push((p, c)),
-                        _ => return None,
-                    }
-                } else {
-                    w.terms.insert(p, term);
-                }
-            }
-            if next == header {
-                break;
-            }
-            edge = w.edge(next, &mut steps)?;
-        }
-
-        w.stable.sort_unstable();
-        w.stable.dedup();
-        Some(w)
-    };
-    let w = trace(None)?;
-    let base = w.output?;
-    let (len, cap) = w.room?;
-    if !w.stored
-        || base == len
-        || base == cap
-        || len == cap
-        || base.0 != len.0
-        || base.0 != cap.0
-        || !w.fields.iter().all(|v| [base, len, cap].contains(v))
+    if d.block_params(header)
+        .iter()
+        .any(|&p| d.value_type(p) != I64)
+        || edge.len(&d.value_lists) != 1
+        || edge.args(&d.value_lists).next()?.as_value()? != at
     {
         return None;
     }
+    let trace = |byte| -> Option<Walk<'_>> {
+        let mut w = Walk::new(f, header, buffer, at, byte, true);
+        w.trace(header, reader, edge, None)?;
+        Some(w)
+    };
+    let w = trace(None)?;
+    let (base, len, cap) = w.descriptor()?;
     // A separate walk with a known delimiter may prove that its entire
     // effect is advancing the input cursor. No extra state guard, load
     // from the descriptor, or append is allowed on that path.
@@ -538,6 +588,7 @@ fn identify(f: &Function, reader: Block, state: DataId) -> Option<Plan> {
 }
 
 mod emit;
+pub(in crate::compiler::native) mod filtered;
 
 pub(in crate::compiler::native) fn copy_runs(
     f: &mut Function,

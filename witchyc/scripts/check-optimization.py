@@ -10209,6 +10209,82 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
             assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == want
 
 
+def check_filtered():
+    # The same loop removes a two-byte token or a single-byte token.
+    # One destination starts empty and the other runs out of room
+    # between groups, so the scalar loop has to resume before growth.
+    text = """import console
+import vec
+
+fn token_at(b: &[U8], i: U64, sign: &[U8]) -> Result<U64, U64>:
+    let mut j: U64 = 0
+    let mut end = i
+    while j < sign.len():
+        if end == b.len() || b[end] != sign[j]:
+            return Err(0)
+        j += 1
+        end += 1
+    return Ok(end)
+
+fn strip(xs: &[U8], sep: &str, alloc: &Allocator, start: U64) -> Result<Vec<U8>, U64>:
+    let Ok(x): Vec<U8> = Vec.with_capacity(alloc, start) else Err(code):
+        return Err(code)
+    let mut dst = x
+    let mut pos: U64 = 0
+    while pos < xs.len():
+        match token_at(xs, pos, sep.as_bytes()):
+            Ok(last):
+                pos = last
+            Err(other):
+                if let Err(unused) = dst.push_mut(alloc, xs[pos]):
+                    dst.close()
+                    return Err(2)
+                pos += 1
+    return Ok(dst)
+
+fn main(src: Console<Read>, out: Console<Write>, alloc: Allocator):
+    let mut buf: Vec<U8> = Vec.new()
+    let mut seen = true
+    while seen:
+        match src.read_byte():
+            Ok(c):
+                if let Err(back) = buf.push_mut(&alloc, c):
+                    unreachable
+            Err(code):
+                seen = false
+    let Ok(a) = strip(buf.as_slice(), "ab", &alloc, 43) else Err(code):
+        unreachable
+    out.write_bytes(a.as_slice())
+    a.close()
+    let Ok(b) = strip(buf.as_slice(), "?", &alloc, 0) else Err(code):
+        unreachable
+    out.write_bytes(b.as_slice())
+    b.close()
+    buf.close()
+"""
+    counted = text.replace("let mut pos", "let mut n: U64 = 0\n    let mut pos")
+    counted = counted.replace("pos += 1", "n += 1\n                pos += 1")
+    counted = counted.replace("return Ok(dst)", "if n != dst.len():\n        unreachable\n    return Ok(dst)")
+    data = Path(tmp).resolve() / "bytes"
+    source = Path(tmp) / "strip.wy"
+    args = ("--allocator", "--input=" + str(data))
+    groups = b"".join(b"x" * (32 + n) + b"ab" + b"y" * (16 + n) + b"?" for n in range(16))
+    cases = (groups, b"", b"?", b"a", b"abab?" * 80, b"x" * 16 + b"ab",
+             b"x" * 17, b"a" * 15 + b"b?", bytes(range(256)) * 5 + b"aba?")
+    for program, disabled in ((text, ""), (text, "filtered"), (counted, "")):
+        source.write_text(program)
+        for i, raw in enumerate(cases):
+            data.write_bytes(raw)
+            expected = raw.replace(b"ab", b"") + raw.replace(b"?", b"")
+            if i == 0:
+                ir = inspected_functions(source, expected, *args, WITCHY_NATIVE_OPT_DISABLE=disabled)["strip"]
+                fast = arm_counts and not disabled and program == text
+                assert ("store.i8x16" in ir) == fast, ir
+                assert ("vhigh_bits" in ir) == fast, ir
+            else:
+                assert run(exe, "--output", *args).stdout == expected
+
+
 def check_byte_paths():
     # Exercise every byte pair, including hash collisions. A caller uses
     # a known literal, a different literal and a value passed via a relay.
@@ -12516,7 +12592,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_short_returns, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_short_returns, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

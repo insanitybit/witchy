@@ -104,6 +104,7 @@ pub(super) struct Pipeline {
     pub(super) array_inline: bool,
     pub(super) local_streams: bool,
     pub(super) runs_budget: usize,
+    filtered_budget: usize,
     pub(super) buffer_input: bool,
     output_budget: usize,
     worker_output: bool,
@@ -286,6 +287,7 @@ impl Pipeline {
         let mut sparse = literals;
         let mut local_streams = literals;
         let mut input_runs = literals;
+        let mut filtered = literals;
         let mut buffer_input = literals;
         let mut byte_output = literals;
         let mut worker_output = literals;
@@ -444,6 +446,7 @@ impl Pipeline {
                 "stream" => stream = false,
                 "stdio" => local_streams = false,
                 "inputruns" => input_runs = false,
+                "filtered" => filtered = false,
                 "byteinput" => buffer_input = false,
                 "byteoutput" => byte_output = false,
                 "workeroutput" => worker_output = false,
@@ -616,6 +619,7 @@ impl Pipeline {
             temporaries: temporaries && aggregates && ceiling != 0,
             call_ranges: call_ranges && calls && ceiling != 0,
             local_streams: local_streams && ceiling != 0,
+            filtered_budget: if filtered && prefix_keys && scan && lanes { cap(32768) } else { 0 },
             runs_budget: if input_runs && scan { cap(32768) } else { 0 },
             buffer_input: buffer_input && ceiling >= 32,
             worker_output,
@@ -1079,6 +1083,32 @@ impl Pipeline {
             && self.condition_budget != 0 && f.dfg.ext_funcs.len() <= 48
             && self.pending_condition(source, function)
             && Candidates::calls(f).any(|id| self.published_conditions.contains(&id))
+    }
+
+    pub(super) fn filtered(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        site: super::input::filtered::Site,
+        i: usize,
+    ) -> super::Result<()> {
+        use super::input::filtered;
+        let n = f.dfg.num_insts();
+        let visits = 256 + 3 * n;
+        if n > 2048 || self.filtered_budget < visits || self.expansion < filtered::GROWTH {
+            return Ok(());
+        }
+        self.filtered_budget -= visits;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let status = filtered::run(f, site);
+        let count = usize::from(status == "applied");
+        let growth = count * filtered::GROWTH;
+        self.expansion -= growth;
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            report.row(contracts::FILTERED, i, "post-linear", "", format_args!(
+                "{i}\t{status}\t{visits}\t{count}\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn input_runs(
