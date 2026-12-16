@@ -368,6 +368,16 @@ pub(super) const SPECIALIZE: Contract = Contract {
     consumers: "captures,edges",
 };
 
+pub(super) const LOAN_VALUES: Contract = Contract {
+    name: "loanvalues",
+    requires: "one pending caller,private direct call,plain initialized local",
+    reads: "checked loan,uses after inlining,physical parameters",
+    writes: "shared word argument,callee loads",
+    invalidates: "reader column,definitions,uses",
+    charges: "reader budget",
+    consumers: "call lowering,stack forwarding,Cranelift",
+};
+
 pub(super) const CAPTURES: Contract = Contract {
     name: "captures",
     requires: "inlined body",

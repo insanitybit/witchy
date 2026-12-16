@@ -96,6 +96,7 @@ impl Body<'_, '_> {
             args.push(addr);
             temporary = Some(addr);
         }
+        let mut by_value = None;
         for (i, arg) in call.args.iter().enumerate() {
             use super::super::demand::Input;
             let keep = callee.inputs[i];
@@ -109,6 +110,11 @@ impl Body<'_, '_> {
             }
             if keep == Input::Omit && super::super::demand::forwarded(arg).is_some() { continue; }
             let start = args.len();
+            if let super::super::inline::loan_reads::Passing::Word(slot) = callee.passing
+                && usize::from(slot) == i
+            {
+                by_value = Some(start);
+            }
             if keep == Input::All
                 && callee.bundle_args
                 && let Some((ty, _)) = super::lanes::carrier(self.layout, arg.ty)
@@ -130,6 +136,11 @@ impl Body<'_, '_> {
                 }
                 Input::All => {}
             }
+        }
+        // Read the final value of the initialized local at call entry,
+        // after every argument effect and before the call itself.
+        if let Some(column) = by_value {
+            args[column] = self.load_word(args[column]);
         }
         if let Some(index) = &callee.index {
             if index.uses_index() { args.push(self.index_argument(call)); }

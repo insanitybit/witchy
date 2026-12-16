@@ -1,6 +1,7 @@
-//! A private stack word can remain in SSA while a callee observes its
-//! storage. Keep the stores and the borrow itself. Check the callee's
-//! actual uses after inlining, including every forwarded block column.
+//! Keep a private stack word in SSA while a callee reads it. Normally the
+//! stores and the borrow remain. For an isolated private reader whose sole
+//! caller is still pending, we can also pass the word directly. Recheck the
+//! emitted uses after inlining, including every forwarded block column.
 use super::super::{Function as Abi, alias::Flow, demand::Input};
 use crate::compiler::{
     logical_body::{Pointee, Ty},
@@ -12,6 +13,58 @@ use cranelift_codegen::ir::{
 };
 use cranelift_module::FuncId;
 use std::collections::BTreeMap;
+
+// A source slot at every direct call must be an initialized plain local.
+// Keep this separate from Readers, which describes physical ABI columns.
+pub(in crate::compiler::native) struct Site {
+    pub caller: Option<usize>,
+    pub slot: u8,
+    valid: bool,
+}
+
+impl Site {
+    pub(in crate::compiler::native) fn new(ty: Ty, slot: usize) -> Option<Self> {
+        matches!(
+            ty,
+            Ty::Borrow {
+                mutable: false,
+                pointee: Pointee::Unsigned(Scalar::U64) | Pointee::I64,
+            }
+        )
+        .then_some(Self {
+            caller: None,
+            slot: u8::try_from(slot).ok()?,
+            valid: true,
+        })
+    }
+
+    pub(in crate::compiler::native) fn call(
+        &mut self,
+        caller: usize,
+        args: &[crate::compiler::logical_body::Expr],
+    ) {
+        use crate::compiler::logical_body::Value::Address;
+        if !self.valid {
+            return;
+        }
+        self.valid = self.caller.is_none_or(|prev| prev == caller)
+            && args.get(usize::from(self.slot)).is_some_and(|a| {
+                matches!(&a.kind,
+                Address(p) if !p.pointer && p.projections.is_empty()
+                    && matches!(p.root_ty, Ty::Unsigned(Scalar::U64) | Ty::I64))
+            });
+        self.caller = self.valid.then_some(caller);
+    }
+}
+
+// A callee can publish a word ABI only before its sole caller is lowered.
+// A previous caller, a cycle or an unused routine keeps the address ABI.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::compiler::native) enum Passing {
+    Pending,
+    Address,
+    Word(u8),
+}
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct Readers {
@@ -55,7 +108,18 @@ fn parameters(abi: &Abi, types: &[Ty]) -> u16 {
     }
 }
 
-fn checked(f: &Function, flow: &Flow, mut allowed: u16) -> u16 {
+fn checked(f: &Function, flow: &Flow, allowed: u16) -> u16 {
+    inspect(f, flow, allowed, None)
+}
+
+// Ask for the actual loads only for a single column about to be
+// promoted. That case also requires a body with no other writer.
+fn inspect(
+    f: &Function,
+    flow: &Flow,
+    mut allowed: u16,
+    mut loads: Option<&mut Vec<(Inst, Value)>>,
+) -> u16 {
     let d = &f.dfg;
     let entry = f.layout.entry_block().unwrap();
     let origin = |v: Value| match d.value_def(flow.resolved(f, v)) {
@@ -68,6 +132,9 @@ fn checked(f: &Function, flow: &Flow, mut allowed: u16) -> u16 {
             if allowed == 0 || d.user_stack_map_entries(i).is_some() {
                 return 0;
             }
+            if loads.is_some() && super::super::regions::clobber(d.insts[i].opcode()) {
+                return 0;
+            }
             match d.insts[i] {
                 Data::Load {
                     opcode: Op::Load,
@@ -76,9 +143,18 @@ fn checked(f: &Function, flow: &Flow, mut allowed: u16) -> u16 {
                     flags,
                 } if i32::from(offset) == 0
                     && d.value_type(d.first_result(i)) == I64
-                    && d.mem_flags[flags] == MemFlagsData::new() =>
+                    && (d.mem_flags[flags] == MemFlagsData::new()
+                        || loads.is_some()
+                            && d.mem_flags[flags].with_alias_region(None)
+                                == MemFlagsData::new()) =>
                 {
-                    read |= origin(arg);
+                    let bit = origin(arg);
+                    read |= bit;
+                    if allowed & bit != 0
+                        && let Some(list) = &mut loads
+                    {
+                        list.push((i, arg));
+                    }
                 }
                 Data::Jump { .. } | Data::Brif { .. } => {
                     if let Data::Brif { arg, .. } = d.insts[i] {
@@ -136,6 +212,52 @@ impl Readers {
         if mask != 0 {
             self.words.insert(abi.id, mask);
         }
+    }
+
+    // At the end of optimization the stored reader proof is only a filter.
+    // Recheck every use in the actual emitted body. Reject any possible
+    // writer or call and any use of the argument besides a plain word load.
+    // Task entry points and address-based inliner templates stay unchanged.
+    pub(in crate::compiler::native) fn pass_word(
+        &mut self,
+        f: &mut Function,
+        abi: &Abi,
+        slot: usize,
+        candidates: &super::Candidates,
+    ) -> Option<usize> {
+        let n = f.dfg.num_insts();
+        if n > self.remaining.min(256)
+            || candidates.bodies.contains_key(&abi.id)
+            || candidates.paths.contains_key(&abi.id)
+            || abi.inputs[slot] != Input::All
+        {
+            return None;
+        }
+        // parameters() already checked that every surviving input uses
+        // exactly one lane and that there is no implicit result pointer.
+        let column = abi.inputs[..slot]
+            .iter()
+            .filter(|&&p| p == Input::All)
+            .count();
+        if self.words.get(&abi.id)? & (1 << column) == 0 {
+            return None;
+        }
+        self.remaining -= n;
+        let flow = Flow::with_joins(f, true);
+        let mut loads = Vec::new();
+        if inspect(f, &flow, 1 << column, Some(&mut loads)) == 0 {
+            return None;
+        }
+        let count = loads.len();
+        for (i, arg) in loads {
+            let old = f.dfg.first_result(i);
+            f.dfg.clear_results(i);
+            f.dfg.change_to_alias(old, arg);
+            f.layout.remove_inst(i);
+        }
+        // The caller now passes data instead of storage in this column.
+        *self.words.get_mut(&abi.id).unwrap() &= !(1 << column);
+        Some(count)
     }
 
     fn mask(&self, f: &Function, name: &ExternalName) -> u16 {
@@ -202,7 +324,14 @@ mod tests {
     #[test]
     fn only_non_escaping_reads_of_a_single_origin_qualify() {
         for usage in [
-            "read", "join", "mixed", "return", "write", "narrow", "offset",
+            "read",
+            "join",
+            "mixed",
+            "return",
+            "write",
+            "narrow",
+            "offset",
+            "other-store",
         ] {
             let mut f = Function::new();
             f.signature.params.resize(3, AbiParam::new(I64));
@@ -238,6 +367,10 @@ mod tests {
                     pos.ins().store(flags, other, ptr, 0);
                     value
                 }
+                "other-store" => {
+                    pos.ins().store(flags, value, other, 0);
+                    value
+                }
                 "narrow" => {
                     pos.ins().load(I32, flags, ptr, 0);
                     value
@@ -246,8 +379,20 @@ mod tests {
                 _ => value,
             };
             pos.ins().return_(&[result]);
-            let mask = checked(&f, &Flow::new(&f), 3);
-            assert_eq!(mask, u16::from(matches!(usage, "read" | "join")), "{usage}");
+            let flow = Flow::with_joins(&f, true);
+            let mask = checked(&f, &flow, 3);
+            let direct = matches!(usage, "read" | "join");
+            assert_eq!(mask, u16::from(direct || usage == "other-store"), "{usage}");
+            let mut loads = Vec::new();
+            assert_eq!(
+                inspect(&f, &flow, 1, Some(&mut loads)),
+                u16::from(direct),
+                "{usage}"
+            );
+            if direct {
+                assert_eq!(loads.len(), 1);
+                assert_eq!(loads[0].1, ptr);
+            }
         }
     }
 }

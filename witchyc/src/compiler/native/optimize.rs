@@ -128,6 +128,7 @@ pub(super) struct Pipeline {
     broad_reuse: bool,
     regions: super::regions::Regions,
     regions_enabled: bool,
+    loan_values: bool,
     pub(super) loan_reads: super::inline::loan_reads::Readers,
     schedule_budget: Option<usize>,
     field_pairs: bool,
@@ -257,6 +258,7 @@ pub(super) struct Stats {
     pub special: super::inline::specialize::Work,
     pub capture_candidate: bool,
     pub slot_wrapper: bool,
+    pub word_user: bool,
     pub stream: bool,
     pub loads: usize,
     pub prepared: usize,
@@ -333,6 +335,7 @@ impl Pipeline {
         let mut fields = literals;
         let mut pressure = literals;
         let mut loan_reads = literals;
+        let mut loan_values = literals;
         let mut field_pairs = literals;
         let mut continuations = literals;
         let mut diamonds = literals;
@@ -570,6 +573,7 @@ impl Pipeline {
                 "fields" => fields = false,
                 "pressure" => pressure = false,
                 "loanreads" => loan_reads = false,
+                "loanvalues" => loan_values = false,
                 "fieldpairs" => field_pairs = false,
                 "continuations" => continuations = false,
                 "diamonds" => diamonds = false,
@@ -659,6 +663,7 @@ impl Pipeline {
             effects: effects.then(|| super::effects::Queries::new(ceiling, projections)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, overwrites, ceiling),
             regions_enabled: regions,
+            loan_values,
             loan_reads: super::inline::loan_reads::Readers::new(
                 if loan_reads && regions && captures && joined && effects { cap(65536) } else { 0 }
             ),
@@ -1723,6 +1728,25 @@ impl Pipeline {
         Ok(stats.parameters != 0)
     }
 
+    pub(super) fn loan_argument(
+        &mut self, i: usize, caller: usize, slot: u8, abi: &super::Function,
+        candidates: &Candidates, f: &mut cranelift_codegen::ir::Function,
+    ) -> super::Result<super::inline::loan_reads::Passing> {
+        use super::inline::loan_reads::Passing;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.loan_reads.remaining;
+        let removed = self.loan_reads.pass_word(f, abi, usize::from(slot), candidates);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.loan_reads.remaining;
+            let status = if removed.is_some() { "applied" } else { "address" };
+            let detail = format!("caller={caller},slot={slot}");
+            report.row(contracts::LOAN_VALUES, i, "private", &detail, format_args!(
+                "{i}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t0",
+                start.elapsed().as_nanos(), removed.unwrap_or(0))).map_err(error)?;
+        }
+        Ok(if removed.is_some() { Passing::Word(slot) } else { Passing::Address })
+    }
+
     pub(super) fn demand(
         &mut self,
         plan: &crate::compiler::instances::Plan,
@@ -1745,7 +1769,8 @@ impl Pipeline {
         let choose = |trace| inputs(
             plan, marker, layout, self.calls, self.local_budget, self.expression_budget,
             self.returns, self.result_budget, self.scan && (self.fold || self.rangescan),
-            self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.compact && self.expression_budget != 0, trace,
+            self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.compact && self.expression_budget != 0,
+            if self.loan_values && self.calls && selective { self.loan_reads.remaining.min(128) } else { 0 }, trace,
         );
         let Some(report) = &mut self.report else {
             return choose(None);
@@ -1755,7 +1780,7 @@ impl Pipeline {
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, 0, None)?)
         } else {
             None
         };
@@ -2572,7 +2597,11 @@ impl Pipeline {
         let cost = f.dfg.num_insts();
         // Avoid expanding lifetimes in large frames or revisiting
         // one-word carriers with no subword or aggregate fields.
-        let fragments = self.fragments && (self.broad_fragments
+        // A borrowed word can be initialized after entry. Check the
+        // incoming definitions on every path before promoting it.
+        let promote_word = stats.word_user && cost <= 512 && f.sized_stack_slots.len() <= 16;
+        stats.capture_candidate |= promote_word;
+        let fragments = self.fragments && (self.broad_fragments || promote_word
             || (f.sized_stack_slots.len() <= 4 && f.sized_stack_slots.values().any(|slot| {
                 let partial_word = slot.size > 1 && slot.size % 8 != 0;
                 // A captured byte next to a slice is padded to whole words.

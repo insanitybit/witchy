@@ -316,6 +316,7 @@ pub(super) struct Bound {
 }
 
 pub(super) struct Private {
+    pub word_sites: BTreeMap<usize, super::inline::loan_reads::Site>,
     pub bounds: BTreeMap<usize, Vec<Bound>>,
     // Ordinary calls returning sum types, in caller discovery order.
     tag_edges: Vec<(usize, usize)>,
@@ -380,6 +381,7 @@ enum ResultEdge {
 }
 
 struct Demand {
+    word_sites: BTreeMap<usize, super::inline::loan_reads::Site>,
     tag_limit: usize,
     tag_edges: Vec<(usize, usize)>,
     literal_limit: usize,
@@ -443,8 +445,10 @@ pub(super) fn inputs(
     literal_limit: usize,
     tag_limit: usize,
     zero_fields: bool,
+    word_limit: usize,
     mut trace: Option<&mut Vec<SignatureTrace>>,
 ) -> super::Result<Private> {
+    let mut word_sites = BTreeMap::new();
     let mut records = vec![];
     let mut constants = vec![];
     let mut offsets = vec![0];
@@ -457,6 +461,11 @@ pub(super) fn inputs(
             f.params.len()
         };
         for (j, ty) in f.params.iter().enumerate() {
+            if word_sites.len() < word_limit && f.params.len() <= 16 && !f.suspends
+                && let Some(site) = super::inline::loan_reads::Site::new(*ty, j)
+            {
+                word_sites.entry(i).or_insert(site);
+            }
             constants.push(
                 // Unsigned literals of every width have already passed the
                 // source range check and share the I64 private carrier.
@@ -491,6 +500,7 @@ pub(super) fn inputs(
     }
     let n = *offsets.last().unwrap();
     let mut d = Demand {
+        word_sites,
         tag_limit,
         tag_edges: Vec::new(),
         literal_limit,
@@ -781,6 +791,7 @@ pub(super) fn inputs(
     }
     Ok(Private {
         bounds,
+        word_sites: d.word_sites,
         tag_edges: d.tag_edges,
         literals: d.literals,
         returned_literals,
@@ -1403,6 +1414,9 @@ impl Visit for Demand {
             return;
         }
         let target = c.instance.expect("specialized call") as usize;
+        if let Some(site) = self.word_sites.get_mut(&target) {
+            site.call(self.caller, &c.args);
+        }
         if self.tag_edges.len() < self.tag_limit && matches!(c.result, Ty::Sum(_)) {
             self.tag_edges.push((self.caller, target));
         }

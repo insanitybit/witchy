@@ -324,6 +324,8 @@ pub(super) fn checked() -> bool {
 }
 
 struct Function {
+    passing: inline::loan_reads::Passing,
+    word_user: bool,
     arithmetic: Option<body::unroll::Arithmetic>,
     widen: Option<body::scan::fold::Widen>,
     stream: Option<body::scan::stream::Summary>,
@@ -668,6 +670,8 @@ fn object(
                 .declare_function(&name, linkage, &signature)
                 .map_err(error)?;
             Ok(Function {
+                passing: inline::loan_reads::Passing::Pending,
+                word_user: false,
                 index,
                 arithmetic: if function.result == super::logical_body::Ty::U64 && function.params.len() <= 4 {
                     optimizer.summarize_arithmetic(&plan, i)?
@@ -861,6 +865,7 @@ fn object(
         let revisit = optimizer.needs_condition_revisit(&instance.function, function, &context.func);
         let mut calls = optimizer.prepare_calls(&candidates, &mut context.func);
         calls.stream = stream;
+        calls.word_user = function.word_user;
         if i != plan.main as usize {
             let before = optimizer.special_leaf_budget;
             // Static dispatch needs literal forwarding. A tagged slot
@@ -962,6 +967,21 @@ fn object(
             candidates.partial(function.id, &context.func, frame, &lowered.roots, &mut optimizer.partial_budget);
         }
         let function_id = function.id;
+        functions[i].passing = if demanded.reuse_stack && i != plan.main as usize
+            && let Some(site) = demanded.word_sites.get(&i)
+            && let Some(caller) = site.caller
+            && caller != i && functions[caller].passing == inline::loan_reads::Passing::Pending
+            && demanded.adapters.as_ref().is_some_and(|a| !a.contains(&i))
+        {
+            let passing = optimizer.loan_argument(i, caller, site.slot, function, &candidates, &mut context.func)?;
+            if let inline::loan_reads::Passing::Word(_) = passing {
+                // The last use of a local's address may have disappeared.
+                functions[caller].word_user = true;
+            }
+            passing
+        } else {
+            inline::loan_reads::Passing::Address
+        };
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
         if local_output && grants & 1 != 0 {
