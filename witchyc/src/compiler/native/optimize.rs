@@ -145,6 +145,7 @@ pub(super) struct Pipeline {
     pub(super) special_leaf_budget: usize,
     edge_budget: usize,
     selects: bool,
+    select_steps: bool,
     select_budget: usize,
     columns: bool,
     column_budget: usize,
@@ -382,6 +383,7 @@ impl Pipeline {
         let mut edges = literals;
         let mut columns = literals;
         let mut selects = literals;
+        let mut select_steps = literals;
         let mut shortcuts = literals;
         let mut relays = literals;
         let mut captures = literals;
@@ -418,6 +420,7 @@ impl Pipeline {
                 "edges" => edges = false,
                 "columns" => columns = false,
                 "selects" => selects = false,
+                "selectsteps" => select_steps = false,
                 "shortcuts" => shortcuts = false,
                 "relays" => relays = false,
                 "fragments" => fragments = false,
@@ -660,6 +663,7 @@ impl Pipeline {
             columns: columns && scalar,
             column_budget: cap(1 << 18),
             selects: edges && selects,
+            select_steps,
             select_budget: if edges && selects { cap(1 << 18) } else { 0 },
             edge_budget: if edges { cap(1 << 20) } else { 0 },
             fragments: fragments && captures,
@@ -2334,7 +2338,7 @@ impl Pipeline {
     ) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
-        let (visits, changed) = super::edges::select_diamonds(f, &mut self.select_budget, decisions.as_mut());
+        let (visits, changed) = super::edges::select_diamonds(f, &mut self.select_budget, self.select_steps, decisions.as_mut());
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if !self.selects { "disabled" }
                 else if changed != 0 { "applied" }

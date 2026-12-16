@@ -1199,6 +1199,17 @@ fn guarded(x: U64) -> U64:
         n = 99 / x
     return n
 
+fn step(x: U64, y: U64) -> U64:
+    let mut v = y
+    if x < y:
+        v = U64.wrapping_add(x, 5)
+    return v
+
+fn checked(x: U64, take: Bool) -> U64:
+    if take:
+        return x + 1
+    return x
+
 fn main(console: Console<Write>):
     for i in 0..21:
         console.print_int(choose(i, 16, i > 4))
@@ -1206,10 +1217,15 @@ fn main(console: Console<Write>):
         console.print_int(quotient(i))
         console.print_int(bias(i))
         console.print_int(guarded(i))
+        console.print_int(step(i, 9))
+        console.print_int(checked(i, true))
+    console.print_int(checked(18446744073709551615, false))
 """)
     answers = []
     for i in range(21):
         answers.extend((i if i > 4 else 16, max(i, 11), 98 // i if i else 17, 21 if i > 12 else 7, 99 // i if i else 7))
+        answers.extend((i + 5 if i < 9 else 9, i + 1))
+    answers.append(2**64 - 1)
     expected = "".join(f"{v}\n" for v in answers).encode()
     for mode in ("auto", "selects", "compositional", "budget", "revisit"):
         opts = dict(WITCHY_NATIVE_ARGUMENTS="off", WITCHY_NATIVE_INLINING="off")
@@ -1220,10 +1236,10 @@ fn main(console: Console<Write>):
         result = run(compiler, "build", choices, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", **opts)
         assert run(exe, "--output").stdout == expected
-        for name in ("choose", "bias", "larger", "quotient", "guarded"):
+        for name in ("choose", "bias", "larger", "quotient", "guarded", "step", "checked"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
-            selected = name not in ("guarded", "quotient") and (
+            selected = name not in ("guarded", "quotient", "checked") and (
                 mode == "auto" or (mode == "revisit" and name != "larger")
             )
             if name == "larger":

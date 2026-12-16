@@ -411,7 +411,7 @@ pub(super) const GUARDS: Contract = Contract {
 pub(super) const SELECTS: Contract = Contract {
     name: "selects",
     requires: "finished flow queries",
-    reads: "diamonds,arguments,return signature",
+    reads: "diamonds,total integer steps,arguments,return signature",
     writes: "selects,successors,returns",
     invalidates: "flow,definitions",
     charges: "instruction visits",

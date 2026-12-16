@@ -870,6 +870,7 @@ fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
 pub(super) fn select_diamonds(
     f: &mut ir::Function,
     budget: &mut usize,
+    steps: bool,
     mut trace: Option<&mut String>,
 ) -> (usize, usize) {
     use cranelift_codegen::cursor::{Cursor, FuncCursor};
@@ -904,15 +905,25 @@ pub(super) fn select_diamonds(
                 _ => return None,
             };
             let start = f.layout.first_inst(arm)?;
-            if start != end
-                && (f.layout.next_inst(start) != Some(end)
-                    || d.insts[start].opcode() != Op::Iconst)
-            {
-                return None;
+            // Moving a step into the branch's block requires total
+            // arithmetic. In particular a checked update must already
+            // have lost both the overflow flag and the trap.
+            let step = if d.insts[start].opcode() == Op::Iconst {
+                f.layout.next_inst(start)?
+            } else {
+                start
+            };
+            if step != end {
+                if !steps || f.layout.next_inst(step) != Some(end)
+                    || !matches!(d.insts[step].opcode(), Op::Iadd | Op::Isub | Op::Band | Op::Bor | Op::Bxor)
+                    || !matches!(d.value_type(d.first_result(step)), ir::types::I32 | ir::types::I64)
+                {
+                    return None;
+                }
             }
-            Some((end, join))
+            Some((end, join, step != end))
         };
-        let [Some((left, join)), Some((right, other))] = arms.map(inspect) else {
+        let [Some((left, join, left_step)), Some((right, other, right_step))] = arms.map(inspect) else {
             continue;
         };
         // Two direct returns share the function's result signature. Never
@@ -936,25 +947,28 @@ pub(super) fn select_diamonds(
             }
             args.push((x, y));
         }
-        if args.len() != arity || selects > 2 {
+        // Avoid serializing a multi-output update through selects. In
+        // particular, a selected cursor can delay the next memory access.
+        let step = left_step || right_step;
+        if args.len() != arity || selects > if step { 1 } else { 2 } {
             continue;
         }
         let graph = cfg.get_or_insert_with(|| ControlFlowGraph::with_function(f));
         if arms.iter().any(|&arm| graph.pred_iter(arm).count() != 1) {
             continue;
         }
-        plans.push((b, term, arg, arms, join, args));
+        plans.push((b, term, arg, arms, join, args, step));
         if plans.len() == 16 {
             break;
         }
     }
     let count = plans.len();
-    for (b, term, arg, arms, join, args) in plans {
-        // Move only total constants. All other values were already
-        // available before the branch. Keep evaluation of its condition.
+    for (b, term, arg, arms, join, args, steps) in plans {
+        // Each arm has just this predecessor, no parameters and only
+        // total expressions. Preserve operand order within each arm.
         for arm in arms {
-            let start = f.layout.first_inst(arm).unwrap();
-            if f.dfg.insts[start].opcode() == Op::Iconst {
+            let last = f.layout.last_inst(arm).unwrap();
+            while let Some(start) = f.layout.first_inst(arm).filter(|&i| i != last) {
                 f.layout.remove_inst(start);
                 f.layout.insert_inst(start, term);
             }
@@ -983,6 +997,7 @@ pub(super) fn select_diamonds(
             }
             let kind = if join.is_some() { "select" } else { "select-return" };
             let _ = write!(log, "{b}={kind}");
+            if steps { log.push_str("+step"); }
         }
     }
     (size, count)
