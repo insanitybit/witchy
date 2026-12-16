@@ -187,10 +187,17 @@ impl Candidates {
         // Calls can be remapped by the CLIF inliner. A body that calls is copied with its
         // calls, and those are considered in turn: keep such wrappers smaller than leaves.
         let mut min_budget = (0, 0);
+        // A direct two-lane result can hide the same scalar operations
+        // as an inlined leaf. Price the whole group before admitting it.
+        // Keep the original checks and calls, even for unproved helpers.
+        let pair = !verified && !indirect_result && self.selective
+            && body.dfg.ext_funcs.len() == 1 && body.dfg.num_insts() <= *special_leaf_budget
+            && matches!(body.signature.returns.as_slice(), [r]
+                if matches!(r.value_type, ir::types::I64X2 | ir::types::F64X2));
         let price_wrapper = if indirect_result {
             *special_leaf_budget >= body.dfg.num_insts()
         } else {
-            verified
+            verified || pair
         };
         let limit = if body.dfg.ext_funcs.is_empty() {
             // Counting lanes replaces three mask operations with seven
@@ -202,7 +209,7 @@ impl Candidates {
         } else if self.selective && price_wrapper
             && let Some(size) = self.wrapper_cost(body, frame, indirect_result)
         {
-            if indirect_result { *special_leaf_budget -= body.dfg.num_insts(); }
+            if indirect_result || pair { *special_leaf_budget -= body.dfg.num_insts(); }
             min_budget = size;
             SMALL_LEAF
         } else {

@@ -12478,6 +12478,34 @@ fn roll(v: &mut [U64], factor: U64, seed: U64, n: U64) -> U64:
         width = 8 if arm_counts and not disabled else 4
         assert f"x{width}+offsets={2 * (width - 1)}" in row["decisions"], row
 
+    # Discover the shared wrapper before its second caller. It returns a
+    # two-lane value and calls a scalar leaf. Inlining both must leave the
+    # same carry chain as the direct loop, including every short tail.
+    direct = source.read_text()
+    wrapper = """fn step(word: U64, factor: U64, prev: U64) -> WideProduct:
+    let wide = U64.widening_mul(word, factor)
+    let result = U64.wrapping_add(wide.low, prev)
+    let overflow: U64 = if result < wide.low: 1 else: 0
+    return WideProduct(result, U64.wrapping_add(wide.high, overflow))
+
+"""
+    abstract = (direct[:direct.index("fn roll")] + wrapper
+                + direct[direct.index("fn roll"):direct.index("        let wide")]
+                + """        let pair = step(words[i], factor, prev)
+        prev = pair.high
+        words[i] = pair.low
+""" + direct[direct.index("    return prev"):])
+    source.write_text(abstract.replace("    let x:", """    let first = step(7, 9, 5)
+    out.print_int(first.low)
+    let x:"""))
+    for opts in ({}, {"WITCHY_NATIVE_INLINING": "baseline"},
+                 {"WITCHY_NATIVE_OPT_BUDGET": "0"}, {"WITCHY_NATIVE_OPT": "off"}):
+        code = inspected_functions(source, b"68\n" + output, **opts)["roll"]
+        if opts:
+            assert "call " in code, code
+        else:
+            assert "call " not in code and code.count("umulhi") >= 4, code
+
 
 def check_word_chains():
     source = Path(tmp) / "limbs.wy"

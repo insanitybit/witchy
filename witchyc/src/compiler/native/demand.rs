@@ -321,6 +321,7 @@ pub(super) struct Private {
     // Ordinary calls returning sum types, in caller discovery order.
     tag_edges: Vec<(usize, usize)>,
     guard_edges: Vec<(usize, usize)>,
+    pair_helpers: Vec<usize>,
     // Only small immutable inputs for bounded private-call evaluation.
     pub literals: Vec<LiteralSite>,
     // Potential results of an argument-producing call. The actual
@@ -370,6 +371,20 @@ impl Private {
         &mut self, plan: &Plan, leaves: &[bool], functions: &[super::Function],
     ) -> BTreeSet<usize> {
         let mut ready = BTreeSet::new();
+        // A scalar operation returning two lanes can itself wrap a leaf.
+        // Only promote small shared definitions that reverse discovery
+        // would otherwise emit after at least one consumer.
+        for target in std::mem::take(&mut self.pair_helpers) {
+            let instance = &plan.instances[target];
+            let f = &instance.function;
+            if target != plan.main as usize && functions[target].vector_pair_result
+                && !leaves[instance.definition.0 as usize] && !f.suspends
+                && f.params.len() <= 8 && f.locals.len() <= 24 && f.body.len() <= 16
+            {
+                ready.insert(target);
+                if ready.len() == 16 { break; }
+            }
+        }
         let edges = std::mem::take(&mut self.tag_edges);
         for &(caller, target) in &edges {
             let wrapper = &functions[target];
@@ -411,6 +426,7 @@ struct Demand {
     small_sum: bool,
     tag_edges: Vec<(usize, usize)>,
     guard_edges: Vec<(usize, usize)>,
+    pair_helpers: Vec<usize>,
     literal_limit: usize,
     literals: Vec<LiteralSite>,
     literal_returns: Vec<(usize, std::sync::Arc<str>)>,
@@ -531,6 +547,7 @@ pub(super) fn inputs(
         tag_limit,
         tag_edges: Vec::new(),
         guard_edges: Vec::new(),
+        pair_helpers: Vec::new(),
         small_sum: false,
         literal_limit,
         literals: Vec::new(),
@@ -825,6 +842,7 @@ pub(super) fn inputs(
         word_sites: d.word_sites,
         tag_edges: d.tag_edges,
         guard_edges: d.guard_edges,
+        pair_helpers: d.pair_helpers,
         literals: d.literals,
         returned_literals,
         reuse_stack: adapters.is_some() && !d.task_stacks,
@@ -1451,6 +1469,10 @@ impl Visit for Demand {
         }
         if self.tag_edges.len() < self.tag_limit && matches!(c.result, Ty::Sum(_)) {
             self.tag_edges.push((self.caller, target));
+        } else if target < self.caller && self.pair_helpers.len() < self.tag_limit
+            && matches!(c.result, Ty::Aggregate(_))
+        {
+            self.pair_helpers.push(target);
         } else if self.small_sum && target < self.caller && self.guard_edges.len() < self.tag_limit
             && matches!(c.result, Ty::Unsigned(_) | Ty::Bool)
         {
