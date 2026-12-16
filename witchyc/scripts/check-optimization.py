@@ -10282,6 +10282,15 @@ fn visit(cells: &[U8], name: &str) -> U64:
         at += 1
     return n
 
+fn mixed(s: &str, data: &[U8]) -> U64:
+    let mut i: U64 = 0
+    let mut total: U64 = 0
+    while i < data.len():
+        if token(i, data, s.as_bytes()):
+            total += i + 1
+        i += 1
+    return total
+
 fn main(out: Console<Write>):
     let mut data: [U8; 2] = [0; 2]
     for i in 0..65536:
@@ -10292,6 +10301,8 @@ fn main(out: Console<Write>):
         out.print_byte(U8.truncate(value(xs, "Qa!")))
         out.print_byte(U8.truncate(relay(xs, "zzz")))
         out.print_byte(U8.truncate(rate("AZa", xs)))
+        out.print_byte(U8.truncate(mixed("?", xs) + 4 * mixed("33", xs)
+            + 8 * mixed("xD", xs) + 16 * mixed("a", xs)))
     out.print_int(value(data.slice().part(0, 0), "jkm"))
     out.print_int(rate("", data.slice()))
     let mut row: [U8; 5] = [65; 5]
@@ -10316,6 +10327,10 @@ fn main(out: Console<Write>):
         for key in (b"AzQ", b"Qa!", b"zzz"):
             expected.append(pair(a, b, key))
         expected.append((rate(a, b, b"AZa") + rate(a, b, b"Q")) & 255)
+        # Both "?" and "33" hash to bucket 63. Neither may treat the
+        # width selector as proof that the helper can be skipped.
+        expected.append((a == 63) + 2 * (b == 63) + 4 * (a == b == 51)
+                        + 8 * ((a, b) == (120, 68)) + 16 * (a == 97) + 32 * (b == 97))
     expected += b"5\n194\n"
     for n in range(6):
         expected += f"{int(n >= 4)}\n{2 if n == 5 else 0}\n".encode()
@@ -10324,7 +10339,8 @@ fn main(out: Console<Write>):
         return {r["instance_key"].split("@")[0]: r["decisions"].split("=")[-1]
                 for r in rows if r["pass"] == "scan" and "byte-path" in r["decisions"]}
 
-    full = {"rate": "byte-path", "value": "byte-path2", "visit": "byte-path4"}
+    full = {"rate": "byte-path", "value": "byte-path2", "visit": "byte-path4",
+            "mixed": "byte-path-mixed"}
     for options, want in (({}, full),
                           (dict(WITCHY_NATIVE_OPT_BUDGET="32768"), full | {"visit": "byte-path2"}),
                           (dict(WITCHY_NATIVE_OPT_DISABLE="bytepaths"), {}),

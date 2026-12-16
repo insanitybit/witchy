@@ -89,7 +89,7 @@ pub(super) fn classify(
     max_log: usize,
     budget: &mut Fuel,
 ) -> Option<(Outcome, [u64; 3])> {
-    let limit = budget.remaining.min(4096);
+    let limit = budget.remaining.min(8192);
     let mut path = Path {
         plan,
         literal: bytes,
