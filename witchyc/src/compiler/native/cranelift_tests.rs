@@ -20,6 +20,40 @@ fn optimize(f: Function) -> Function {
 }
 
 #[test]
+fn a_shift_can_discard_every_extended_bit() {
+    use cranelift_codegen::ir::types::{I8, I16, I32};
+    for (wide, narrow) in [(I64, I32), (I32, I8), (I64, I16)] {
+        let width = i64::from(wide.bits());
+        let discarded = width - i64::from(narrow.bits());
+        for signed in [false, true] {
+            for k in [discarded - 1, discarded, width - 1, width + 1] {
+                let mut f = Function::new();
+                f.signature.params.push(AbiParam::new(wide));
+                f.signature.returns.push(AbiParam::new(wide));
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                let input = f.dfg.append_block_param(b, wide);
+                let mut c = FuncCursor::new(&mut f).at_bottom(b);
+                let field = c.ins().ireduce(narrow, input);
+                let word = if signed {
+                    c.ins().sextend(wide, field)
+                } else {
+                    c.ins().uextend(wide, field)
+                };
+                let shifted = c.ins().ishl_imm_s(word, k);
+                c.ins().return_(&[shifted]);
+                let f = optimize(f);
+                let direct = f.layout.block_insts(b).any(|i| {
+                    f.dfg.insts[i].opcode() == Opcode::Ishl
+                        && f.dfg.resolve_aliases(f.dfg.inst_args(i)[0]) == input
+                });
+                assert_eq!(direct, k % width >= discarded, "{signed} {k} {}", f.display());
+            }
+        }
+    }
+}
+
+#[test]
 fn cheap_vector_stays_in_calling_loop_but_leaves_inner_loop() {
     use cranelift_codegen::ir::{Signature, types::I8X16};
     for (call, splat) in [(false, true), (true, false), (true, true)] {

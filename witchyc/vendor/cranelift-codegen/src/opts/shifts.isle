@@ -1,5 +1,21 @@
 ;; rewrites for shifts and rotates: `ishl, `ushr`, `sshr`, `rotl, `rotr`
 
+;; When inserting a field in the high bits, the shift discards all
+;; bits added by extending the truncated operand. Exclude shift counts
+;; that wrap around the width of the source.
+(rule (simplify (ishl (fits_in_64 (ty_int wide))
+                      (uextend wide (ireduce narrow x @ (value_type wide)))
+                      amount @ (iconst_u _ k)))
+      (if-let true (u64_lt k (ty_bits_u64 wide)))
+      (if-let true (u64_lt_eq (u64_wrapping_sub (ty_bits_u64 wide) (ty_bits_u64 narrow)) k))
+      (ishl wide x amount))
+(rule (simplify (ishl (fits_in_64 (ty_int wide))
+                      (sextend wide (ireduce narrow x @ (value_type wide)))
+                      amount @ (iconst_u _ k)))
+      (if-let true (u64_lt k (ty_bits_u64 wide)))
+      (if-let true (u64_lt_eq (u64_wrapping_sub (ty_bits_u64 wide) (ty_bits_u64 narrow)) k))
+      (ishl wide x amount))
+
 ;; x>>0 == x<<0 == x rotr 0 == x rotl 0 == x.
 (rule (simplify (ishl ty
                       x
