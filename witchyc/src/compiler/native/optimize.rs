@@ -2096,6 +2096,7 @@ impl Pipeline {
             joined: self.joined,
             quotient: self.quotient,
             columns: self.columns,
+            stack_reads: self.unread && self.frame_budget.is_some(),
             cycles: self.carried && self.columns && self.induction.is_some(),
             bitfacts: self.bitfacts,
             intervals: self.intervals,

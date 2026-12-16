@@ -23,6 +23,31 @@ fn range(size: u32, base: i64, offset: i32, width: u32) -> Option<u64> {
     Some((u64::MAX << first) & (u64::MAX >> (63 - last)))
 }
 
+// A call can write the result area and the caller can then ignore some
+// fields. Dropping the loads needs only a proof that they cannot trap.
+// The address can escape here, unlike the test for dropping a store.
+pub(in crate::compiler::native) fn plain_read(f: &Function, i: Inst) -> bool {
+    let d = &f.dfg;
+    let Data::Load {
+        opcode: Op::Load,
+        arg,
+        offset,
+        flags,
+    } = d.insts[i]
+    else {
+        return false;
+    };
+    if d.mem_flags[flags].with_alias_region(None) != MemFlagsData::new() {
+        return false;
+    }
+    let Some((slot, base)) = field_address(d, arg, true) else {
+        return false;
+    };
+    let width = d.value_type(d.first_result(i)).bytes();
+    let data = &f.sized_stack_slots[slot];
+    data.key.is_none() && range(data.size, base, offset.into(), width).is_some()
+}
+
 pub(super) struct Accesses {
     reads: [u64; 64],
     stores: Vec<(Inst, StackSlot, u64)>,
@@ -135,6 +160,49 @@ mod tests {
             types::{I8, I64},
         },
     };
+
+    #[test]
+    fn unused_slot_loads_must_be_total() {
+        use super::super::super::{alias::Flow, scalar};
+        for enabled in [false, true] {
+            let mut f = Function::new();
+            let slot =
+                f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3));
+            let entry = f.dfg.make_block();
+            f.layout.append_block(entry);
+            let index = f.dfg.append_block_param(entry, I64);
+            let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+            let flags = MemFlagsData::new();
+            let base = c.ins().stack_addr(I64, slot, 0);
+            let offset = c.ins().iconst(I64, 8);
+            let field = c.ins().iadd(base, offset);
+            let dynamic = c.ins().iadd(base, index);
+            let result = c.ins().load(I64, flags, base, 0);
+            let dead = c.ins().load(I64, flags, field, 8);
+            let observed = [
+                result,
+                c.ins().load(I64, flags, field, 9),
+                c.ins().load(I8, flags, field, -9),
+                c.ins().load(I8, flags, dynamic, 0),
+                c.ins().load(I64, flags.with_aligned(true), field, 1),
+                c.ins().load(I64, flags, index, 0),
+            ];
+            c.ins().return_(&[result]);
+            let mut counts = scalar::Counts {
+                stack_reads: enabled,
+                ..Default::default()
+            };
+            let flow = Flow::new(&f);
+            scalar::run(&mut f, &flow, &mut counts, &mut 1000, true, false);
+            let live = |v| {
+                f.layout
+                    .inst_block(f.dfg.value_def(v).unwrap_inst())
+                    .is_some()
+            };
+            assert_eq!(live(dead), !enabled);
+            assert!(observed.into_iter().all(live));
+        }
+    }
 
     #[test]
     fn privacy_must_cover_all_uses_and_bytes() {

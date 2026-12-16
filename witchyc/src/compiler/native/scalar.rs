@@ -17,6 +17,7 @@ pub(super) struct Counts {
     pub folded: usize,
     pub dead: usize,
     pub removed_read: bool,
+    pub stack_reads: bool,
     pub branches: usize,
     pub repeated_checks: usize,
     pub sparse: bool,
@@ -1148,6 +1149,7 @@ pub(super) fn run_with_loans(
             // Forming an address has no observable effect. A discarded
             // fixed-view base can otherwise keep an empty branch alive.
             if f.dfg.insts[i].opcode() == Op::StackAddr
+                || (counts.stack_reads && super::frames::plain_read(f, i))
                 || (!loans.is_empty() && super::regions::plain_read(f, flow, loans, i))
             {
                 pure.push(i);
@@ -1429,7 +1431,9 @@ pub(super) fn run_with_loans(
         if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {
             remove_inputs(f, i, uses);
             f.layout.remove_inst(i);
-            if f.dfg.insts[i].opcode() == Op::Load {
+            if counts.stack_reads && super::frames::plain_read(f, i) {
+                record!("{i}=dead-slot-read");
+            } else if f.dfg.insts[i].opcode() == Op::Load {
                 counts.removed_read = true;
                 record!("{i}=dead-field-read");
             } else {
