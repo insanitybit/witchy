@@ -17,7 +17,7 @@ const RULES: [(u64, &CStr); 10] = [
     ),
     (128, c"Env requires --env=NAME[=VALUE]\n"),
     (16384, c"Grants requires --grant=Type.field=VALUE\n"),
-    (262144, c"Exec requires --exec=DIR:name,name\n"),
+    (262144, c"Exec requires --exec=DIR\n"),
 ];
 
 /// Return the first missing grant in diagnostic order. `args_fit` describes

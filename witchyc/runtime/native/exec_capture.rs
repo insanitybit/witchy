@@ -10,7 +10,7 @@ unsafe extern "C" {
 }
 
 /// How long a program has to stop the programs it started, in milliseconds.
-const STOP_GRACE: u64 = 500;
+const STOP_GRACE: u64 = 5000;
 
 /// Whether `child` has exited. It stays unreaped, so its number stays its own.
 fn has_exited(child: c_int) -> bool {
@@ -22,15 +22,17 @@ fn has_exited(child: c_int) -> bool {
     sys::waitid(1, child as u32, &mut seen, 4 | 1 | WNOWAIT) == 0 && seen.pid == child
 }
 
-/// Stop the program and its process group: it started in a session of its own. So did each
+/// Stop the program, and its process group when it `leads` a session of its own. So may each
 /// program it runs itself, which only it can stop: ask it first, then kill what is left.
-fn stop_live(child: c_int) {
+fn stop_live(child: c_int, leads: bool) {
     kill(child, 15);
     let until = now().saturating_add(STOP_GRACE);
     while !has_exited(child) && now() < until {
         sys::poll(&mut [], 2);
     }
-    kill(-child, 9);
+    if leads {
+        kill(-child, 9);
+    }
     kill(child, 9);
 }
 
@@ -45,7 +47,7 @@ pub(super) enum Status {
     TooLarge,
     TimedOut,
     Failed,
-    Gone,
+    Stopped,
 }
 
 pub(super) struct Capture {
@@ -67,11 +69,12 @@ fn reap(child: c_int, status: &mut c_int) {
     }
 }
 
-/// The caller owns stdout/stderr FDs and provides a mutable stdin FD; this
-/// routine closes stdin when it is finished. The child is always reaped.
+/// The caller owns the stdout and stderr FDs, each -1 when the child has the caller's own, and
+/// provides a mutable stdin FD; this routine closes stdin when it is finished. The child is
+/// always reaped. It `leads` a session of its own unless it shares the caller's terminal.
 pub(super) fn collect(
-    channel: c_int,
     child: c_int,
+    leads: bool,
     stdout: c_int,
     stderr: c_int,
     stdin: &mut c_int,
@@ -86,8 +89,9 @@ pub(super) fn collect(
         output: Buffer::EMPTY,
         errors: Buffer::EMPTY,
     };
+    let captured = stdout >= 0 || stderr >= 0;
     let mut input_at = 0usize;
-    let mut ended = [false; 2];
+    let mut ended = [stdout < 0, stderr < 0];
     let mut exited = false;
     let mut wait_status = 0;
     let deadline = now().saturating_add(u64::from(timeout_ms));
@@ -96,7 +100,9 @@ pub(super) fn collect(
         if !exited {
             if has_exited(child) {
                 exited = true;
-                stop_session(child);
+                if leads {
+                    stop_session(child);
+                }
                 reap(child, &mut wait_status);
                 after_exit = now().saturating_add(200);
                 if *stdin >= 0 {
@@ -107,7 +113,7 @@ pub(super) fn collect(
         }
         let time = now();
         if stopped() {
-            result.status = Status::Gone;
+            result.status = Status::Stopped;
             break;
         }
         if !exited && time >= deadline {
@@ -119,12 +125,6 @@ pub(super) fn collect(
             break;
         }
         let mut ready = [
-            // The in-process channel has no descriptor: the program is never gone.
-            PollFd {
-                fd: if channel == super::io_state::GUEST { -1 } else { channel },
-                events: 1,
-                returned: 0,
-            },
             PollFd {
                 fd: if ended[0] { -1 } else { stdout },
                 events: 1,
@@ -146,7 +146,7 @@ pub(super) fn collect(
             // Check once without waiting after reaping a fully drained child.
             0
         } else if ended[0] && ended[1] {
-            2
+            if captured { 2 } else { 10 }
         } else {
             limit.saturating_sub(time).min(50) as c_int
         };
@@ -155,12 +155,8 @@ pub(super) fn collect(
             result.status = Status::Failed;
             break;
         }
-        if polled > 0 && ready[0].returned & (0x10 | 0x08 | 0x20) != 0 {
-            result.status = Status::Gone;
-            break;
-        }
-        if polled > 0 && *stdin >= 0 && ready[3].returned != 0 {
-            let writable = ready[3].returned & 4 != 0;
+        if polled > 0 && *stdin >= 0 && ready[2].returned != 0 {
+            let writable = ready[2].returned & 4 != 0;
             let count = if writable {
                 sys::write(*stdin, &input[input_at..])
             } else {
@@ -177,10 +173,10 @@ pub(super) fn collect(
         }
         let mut scratch = [0u8; 16384];
         for stream in 0..2 {
-            if polled <= 0 || ready[stream + 1].returned == 0 || ready[stream + 1].fd < 0 {
+            if polled <= 0 || ready[stream].returned == 0 || ready[stream].fd < 0 {
                 continue;
             }
-            let count = sys::read(ready[stream + 1].fd, &mut scratch);
+            let count = sys::read(ready[stream].fd, &mut scratch);
             if count > 0 {
                 let total = result
                     .output
@@ -215,7 +211,7 @@ pub(super) fn collect(
         }
     }
     if !exited {
-        stop_live(child);
+        stop_live(child, leads);
         reap(child, &mut wait_status);
     }
     result.code = if wait_status & 0x7f == 0 {
@@ -239,18 +235,14 @@ mod tests {
     fn run(hang: bool, limit: u64) -> Capture {
         let mut output = [-1; 2];
         let mut errors = [-1; 2];
-        let mut channel = [-1; 2];
         assert_eq!(sys::pipe(&mut output), 0);
         assert_eq!(sys::pipe(&mut errors), 0);
-        assert_eq!(sys::socketpair(1, 1, 0, &mut channel), 0);
         let child = unsafe { fork() };
         assert!(child >= 0);
         if child == 0 {
             setsid();
             close(output[0]);
             close(errors[0]);
-            close(channel[0]);
-            close(channel[1]);
             if hang {
                 pause();
             }
@@ -262,8 +254,8 @@ mod tests {
         close(errors[1]);
         let mut stdin = -1;
         let result = collect(
-            channel[0],
             child,
+            true,
             output[0],
             errors[0],
             &mut stdin,
@@ -274,8 +266,6 @@ mod tests {
         );
         close(output[0]);
         close(errors[0]);
-        close(channel[0]);
-        close(channel[1]);
         result
     }
 
@@ -309,7 +299,7 @@ mod tests {
             }
         }
         assert_eq!(sys::read(ready[0], &mut [0; 1]), 1);
-        stop_live(child);
+        stop_live(child, true);
         let mut status = 0;
         reap(child, &mut status);
         assert_eq!((status & 0x7f, (status >> 8) & 0xff), (0, 9));

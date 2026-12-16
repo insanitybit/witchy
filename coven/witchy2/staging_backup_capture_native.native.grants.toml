@@ -11,7 +11,7 @@ state = { root = { from = "cwd" }, rights = ["Read"], policy = "data-only", lock
 destination = { path = { from = "arg", name = "history" }, mode = "create", sync = true }
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witchy-staging-sqlite"] }
+tools = true
 
 [args]
 args = { count = 2, max-bytes = 8192 }

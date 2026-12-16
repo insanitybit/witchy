@@ -1,1 +1,1 @@
-run: --exec={dir}/exec-bin:greet,lister,notes --deadline-ms=5000
+run: --exec={dir}/exec-bin --deadline-ms=5000

@@ -11,7 +11,7 @@ separate Witchy HTTPS origins.
 - [Publish the web catalog](witchy2/web/README.md)
 - [Develop and test Coven](witchy2/README.md)
 
-Every command is a native Witchy program behind a POSIX shell launcher. Install
+Every command is a native Witchy program. Install
 them into a fresh prefix with a [native compiler](../grimoire/native/README.md)
 built with AWS-LC (`WITCHY_NATIVE_AWS_LC_ROOT`):
 
@@ -54,10 +54,10 @@ coven tuf serve --mirror published --tls-key mirror.der --listen 127.0.0.1:8419 
 
 The native HTTPS mirror serves the published tree on IPv4 or IPv6 loopback.
 Use a private P-384 PKCS#8 DER key and install the public identity in
-`published/tls/authority` and `published/tls/chain`. With a CA file, the
-launcher verifies the chain, hostname, and signing key before it starts the listener.
-With `NOTIFY_SOCKET` set, the launcher reports readiness using `systemd-notify`
-and requires the CA file.
+`published/tls/authority` and `published/tls/chain`. With a CA file,
+`coven` verifies the chain, hostname, and signing key before it starts the listener.
+The [deployed mirror](deploy/witchy2/README.md) requires the CA file and reports readiness to
+systemd.
 
 Prepare the public chain with the same trust anchors and private key.
 

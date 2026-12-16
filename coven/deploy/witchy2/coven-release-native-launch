@@ -31,7 +31,6 @@ inventory="$runtime/WORKERS.sha384"
 digest=$(/usr/bin/sha384sum < "$inventory")
 [[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'release worker inventory pin differs'
 if ! (cd -- "$runtime" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
-    refuse 'a release worker or launcher differs from its pin'
+    refuse 'a release worker differs from its pin'
 fi
-export coven_installed_bin="$runtime"
-exec /bin/sh "$runtime/coven-native-launch" "$@"
+exec "$runtime/coven" "$@"

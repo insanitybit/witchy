@@ -45,20 +45,18 @@ build writer
 check "$(./writer | tr '\n' ' ')" "0 0 0 0 2 " "a writable directory: mkdir, create, rename, remove; .. refused"
 [ -f data/moved.txt ] && [ ! -e data/gone.txt ] && [ ! -e escape.txt ] && echo "ok   the writes landed inside, nothing outside" || { echo "FAIL write effects"; fail=1; }
 
-# Exec through the runner: only the granted program, no environment; a descendant that starts
+# Exec through the runner: the program by its plain name, no environment; a descendant that starts
 # its own session and is orphaned at once is still stopped (the runner is its subreaper).
 build exec
-check "$(./exec | tr '\n' ' ')" "hello, w (1) env=unset 0 " "Exec runs the granted program with nothing else"
-# The Exec builder's runtime: input, standard error, and settings that only narrow.
+check "$(./exec | tr '\n' ' ')" "hello, w (1) env=unset 0 " "Exec runs a program with nothing else"
+# The Exec builder's runtime: input, standard error, and limits.
 build builder
 check "$(./builder | tr '\n' ' ')" "read [in] args x warned 1 3 0 0 2 3 6 " "Exec input, standard error, and per-call settings"
-# Command.env and Command.cwd: a declared variable only, and a granted directory as the program's
+# Command.env and Command.cwd: variables, and a granted directory as the program's
 # working directory (its opened descriptor passed to the runner, never a path).
 mkdir -p ecdata && echo top > ecdata/marker
 build envcwd
-check "$(./envcwd | tr '\n' ' ')" "LANG=C TZ=unset HOME=unset USER=unset 1 top " "Exec variables only by declared name, and a granted directory to run in"
-sed 's/env = \["LANG", "TZ"\]/env = ["LANG", "LD_PRELOAD"]/' envcwd.grants.toml > ldpre.grants.toml && cp envcwd.wy ldpre.wy
-if $W build ldpre.wy -o ldpre --target=linux-arm64 --manifest=ldpre.grants.toml >/dev/null 2>&1; then echo "FAIL a plan declaring LD_PRELOAD was built"; fail=1; else echo "ok   a variable that loads code (LD_PRELOAD) cannot be declared"; fi
+check "$(./envcwd | tr '\n' ' ')" "LANG=C TZ=unset HOME=unset USER=unset 0 top " "Exec variables, and a granted directory to run in"
 build nnp
 check "$(./nnp)" "CapEff:0000000000000000 CapBnd:0000000000000000 CapAmb:0000000000000000 NoNewPrivs:1 " "a program run through Exec (launched as root) holds no_new_privs and no capability"
 provider=/awslc/lib/libaws_lc_fips_0_14_4_crypto.a
@@ -91,10 +89,6 @@ if [ -f "$provider" ]; then
   ./signer --key-fd 3 --secret-slot=targets:sign/witchy-2/targets:fd:3 3<seed >/dev/null 2>&1; check "$?" "2" "a development secret flag is refused beside the plan"
   head -c 31 seed > short
   ./signer --key-fd=3 3<short >/dev/null 2>&1; check "$?" "2" "a short seed is refused"
-  # Exec stays refused beside a secret.
-  printf '[launch]\nversion = 1\n[flags]\nkey-fd = { type = "fd", secret = true }\n[secrets]\ntargets = { use = "sign/witchy-2/targets", from = { from = "arg", name = "key-fd" } }\n[exec]\nexec = { dir = "/w/bin", programs = ["greet"] }\n' > sx.grants.toml
-  printf 'fn main(out: Console<Write>, targets: Signer, exec: Exec):\n    out.print_int(7)\n' > sx.wy
-  if $W build sx.wy -o sx --target=linux-arm64 --manifest=sx.grants.toml >/dev/null 2>&1; then echo "FAIL Exec beside a secret was built"; fail=1; else echo "ok   Exec beside a secret is refused when built"; fi
 fi
 
 # The broker's confinement itself (Landlock per root and port, seccomp), when the sources are

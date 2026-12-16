@@ -254,12 +254,11 @@ independently provisioned client CA roots and their SHA-384 pin. The CA
 file is the client's trust input.
 
 ```sh
-. "$bundle/pins/probe.env"
 runtime="$bundle/opt/coven"
+(cd -- "$runtime" && sha384sum --check --strict "$bundle/pins/probe.sha384") || exit
 for route in timestamp catalog; do
-  "$runtime/libexec/coven-mirror-check" --origin "https://$public_host" --route "$route" \
-    --ca-file "$ca_file" --ca-pin "$ca_pin" \
-    --executable-pin "$COVEN_MIRROR_CHECK_EXECUTABLE_PIN"
+  "$runtime/libexec/coven" mirror-check --origin "https://$public_host" --route "$route" \
+    --ca-file "$ca_file" --ca-pin "$ca_pin"
 done
 ```
 

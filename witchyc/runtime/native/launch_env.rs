@@ -171,18 +171,16 @@ pub(super) fn witchy_validate_secret_grants(
     }
     const SIGNER: u64 = 32768;
     const SECRET_STORE: u64 = 65536;
-    const EXEC: u64 = 262144;
     const TLS_SIGNER: u64 = super::tls_grant::TLS_SIGNER;
     const WRITES: u64 = 2048 | 4096 | 8192;
     let error = if overlaps_secret(witchy_secret_uses_env) {
         c"native secret source is also granted through Env\n"
-    } else if (required & TLS_SIGNER != 0) && (required | supplied) & (EXEC | WRITES) != 0 {
-        c"TLS signers require a launch without Exec or writable file and directory grants\n"
+    } else if (required & TLS_SIGNER != 0) && (required | supplied) & WRITES != 0 {
+        c"TLS signers require a launch without writable file and directory grants\n"
     } else if (required & (SIGNER | TLS_SIGNER) != 0 && !witchy_signers_bound())
         || (required & SECRET_STORE != 0 && supplied & SECRET_STORE == 0)
-        || (required & (SIGNER | SECRET_STORE) != 0 && required & EXEC != 0)
     {
-        c"native secrets require all slot bindings and cannot be combined with Exec\n"
+        c"native secrets require all slot bindings\n"
     } else {
         return true;
     };

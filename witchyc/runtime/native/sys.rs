@@ -531,13 +531,19 @@ pub(super) fn stderr_enabled() -> bool {
 /// left there, as Rust's standard library does at startup for a closed one: the numbers stay
 /// in use, so no file a program or a package's C code opens later is taken for one (SQLite
 /// refuses a database below 3). Before the sandbox, which then allows no open of the device.
-pub(super) fn reserve_standard_streams(output: bool, input: bool) -> bool {
+pub(super) fn reserve_standard_streams(output: bool, input: bool, starts_programs: bool) -> bool {
     unsafe extern "C" {
         fn open(path: *const core::ffi::c_char, flags: c_int, ...) -> c_int;
         safe fn dup2(from: c_int, to: c_int) -> c_int;
         safe fn close(fd: c_int) -> c_int;
     }
-    let granted = [input, output, stderr_enabled()];
+    // A program that may start others may give one its own streams, whichever are open.
+    let mut granted = [input, output, stderr_enabled()];
+    if starts_programs {
+        for (fd, granted) in (0..).zip(&mut granted) {
+            *granted |= descriptor_flags(fd) >= 0;
+        }
+    }
     if granted.iter().all(|&granted| granted) {
         return true;
     }
@@ -764,6 +770,15 @@ impl Stream {
     }
 }
 
+
+/// Zero when this user may execute the file at `path`.
+pub fn access_executable(path: &CStr) -> c_int {
+    unsafe extern "C" {
+        fn access(path: *const c_char, mode: c_int) -> c_int;
+    }
+    // SAFETY: `path` is a C string.
+    unsafe { access(path.as_ptr(), 1) }
+}
 
 /// The path `fd` was opened at now, as a C string at the front of `out`.
 /// False when the system cannot say, or the path does not fit.

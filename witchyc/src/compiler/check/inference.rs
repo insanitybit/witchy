@@ -16,7 +16,8 @@ impl Checker<'_> {
     pub(super) fn count(&mut self) -> Result<()> {
         self.nodes += 1;
         if self.nodes > 4096 {
-            Err(error("a function is at most 4096 operations, and this one goes past that here: move part of it into a function of its own"))
+            let name = self.signatures.iter().find(|(_, signature)| signature.definition == self.definition).map(|(name, _)| name.as_str()).unwrap_or("this one");
+            Err(error(format!("a function is at most 4096 operations, and `{name}` goes past that here: move part of it into a function of its own")))
         } else {
             Ok(())
         }

@@ -56,7 +56,7 @@ const HOST_FAMILIES: &[(&str, &[&str], fn(&Granted) -> bool)] = &[
     ("net_authorize", &["net_addr_byte", "net_only", "net_connect", "net_status", "net_send_u8", "net_recv_u8", "net_close", "net_accept", "net_send", "net_recv",
         "net_group", "net_group_add", "net_group_take", "net_wait", "net_try_recv", "net_try_send", "net_try_accept",
         "net_handle", "net_accepted_on"], |g| g.net),
-    ("exec_authorize", &["exec_name_byte", "exec_only", "exec_arg_byte", "exec_arg_end", "exec_run", "exec_status", "exec_out_u8", "exec_code", "exec_input_u8", "exec_deadline_ms", "exec_output_limit", "exec_err_u8", "exec_cwd", "exec_env_name_u8", "exec_env_value_u8", "exec_env_end"], |g| g.exec),
+    ("exec_authorize", &["exec_name_byte", "exec_command", "exec_arg_byte", "exec_arg_end", "exec_run", "exec_status", "exec_out_u8", "exec_code", "exec_input_u8", "exec_deadline_ms", "exec_output_limit", "exec_err_u8", "exec_cwd", "exec_env_name_u8", "exec_env_value_u8", "exec_env_end", "exec_share", "exec_cwd_u8", "exec_pass", "exec_directory_byte"], |g| g.exec),
     ("secret_authorize", &["secret_name_byte", "secret_get", "secret_status", "secret_byte", "secret_message_byte", "secret_hmac", "secret_digest_byte",
         "signer_public_key", "signer_sign", "tls_signer_sign", "secret_hmac_sha384", "mldsa87_signer_public_key", "mldsa87_signer_sign"], |g| g.secret),
     // The values of grantable capabilities: policy data, never authority.

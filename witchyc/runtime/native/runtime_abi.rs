@@ -40,14 +40,9 @@ mod errno;
 mod global;
 mod sys;
 mod env_names;
-mod exec_arguments;
 mod exec_spawn;
 mod exec_capture;
 mod exec_deadline;
-#[path = "../../src/compiler/exec_env_policy.rs"]
-mod exec_env_policy;
-mod exec_environment;
-mod exec_grant;
 mod exec_handles;
 mod exec_pending;
 mod exec_programs;

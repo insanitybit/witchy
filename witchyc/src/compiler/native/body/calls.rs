@@ -185,7 +185,7 @@ impl Body<'_, '_> {
                 };
                 let one = self.constant(1);
                 let offset = self.fb.ins().iadd_imm_s(code, -1);
-                let in_range = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThan, offset, 99);
+                let in_range = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThan, offset, 255);
                 let failure = self.fb.ins().select(in_range, code, one);
                 self.fb.ins().select(tag, failure, zero)
             }

@@ -87,7 +87,7 @@ def live_dispatch(root, coven, workers, audience, database, relay, listener, por
         command = [relay, "--private-input", "6", "1", "525000", root / "boot",
                    "--private-input", "7", "32", "32", root / "nonce", "1064960", "16384", listener,
                    "--binding", binding, "--identity", identity, "--key", tls_key,
-                   "--", "/bin/sh", workers / "coven-native-ci-dispatch", workers, "6", audience, database, "7"]
+                   "--", workers / "coven", "ci-dispatch", "6", audience, database, "7"]
     else:
         pin_value = pin((root / "configuration").read_bytes())
         env.update(COVEN_CI_CONFIG=str(root / "configuration"), COVEN_CI_CONFIG_PIN=pin_value,
@@ -222,7 +222,7 @@ def check(coven, workers=None, relay=None, listener=None, *, bundle=None, client
 
         def dispatch(payload):
             with (root / "boot").open("rb") as boot, (root / "nonce").open("rb") as seed:
-                command = ["/bin/sh", workers / "coven-native-ci-dispatch", workers, str(boot.fileno()), audience,
+                command = [workers / "coven", "ci-dispatch", str(boot.fileno()), audience,
                            database, str(seed.fileno())]
                 reply = subprocess.run(command, pass_fds=(boot.fileno(), seed.fileno()), env={}, capture_output=True,
                                        input=len(payload).to_bytes(4, "big") + payload, timeout=8)

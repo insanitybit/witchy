@@ -16,4 +16,4 @@ args = { count = 2, max-bytes = 32 }
 err = true
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witchyc"] }
+tools = true

@@ -50,6 +50,16 @@ mod window;
 pub(super) fn finish() -> bool {
     buffer::finish()
 }
+/// Write out what the program has printed so far, before another program prints to the same
+/// place.
+#[cfg(not(test))]
+pub(super) fn flush() -> bool {
+    buffer::flush() && (unsafe { STREAM }.is_null() || super::sys::Stream::stdout().flush() >= 0)
+}
+#[cfg(test)]
+pub(super) fn flush() -> bool {
+    true
+}
 /// The unit tests have no console buffer to flush.
 #[cfg(test)]
 #[allow(dead_code)]

@@ -17,6 +17,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 {
+    printf '%s\0%s\0%s\0-\0' "$source/coven.wy" "$destination/coven" "$source/coven.native.grants.toml"
     for entry in ci_configuration_native ci_challenge_native ci_frame_native ci_reply_native; do
         printf '%s\0%s\0%s\0-\0' "$source/$entry.wy" "$destination/$entry" "$source/$entry.native.grants.toml"
     done
@@ -28,5 +29,4 @@ mv -- "$destination/sqlite/ci-check-schema" "$destination/sqlite/ci-stage" "$des
 /bin/rm -rf -- "$destination/sqlite"
 cp -- "$relay" "$destination/witchy-local-relay"
 chmod 700 "$destination/witchy-local-relay"
-cp -- "$source/coven-native-ci-serve" "$source/coven-native-ci-dispatch" "$destination/"
 complete=yes

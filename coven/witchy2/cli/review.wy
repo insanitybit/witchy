@@ -1,0 +1,418 @@
+// Release review: the maintainer's commands, the review server, and the program the server runs
+// for each request.
+import "ci.wy"
+import "shell.wy"
+import "staging.wy"
+import "tuf.wy"
+import exec
+import sort
+import span
+import string
+import text
+import vec
+
+fn review_usage() -> Text:
+    return "usage: coven release set-policy POLICY --staging-dir DIR\n       coven release challenge|receipt|review-url SHA384 --staging-dir DIR\n       coven release approve CHALLENGE ASSERTION --staging-dir DIR\n       coven release enroll-start --package NAME [--package NAME ...] [--replace CREDENTIAL] --staging-dir DIR\n       coven release enroll-finish RESPONSE --staging-dir DIR"
+
+fn refuse(shell: &Shell, reason: &str) -> Result<(), U64>:
+    let message = shell.text("coven review: ${reason}")?
+    shell.complain(message.as_str())
+    return Err(2)
+
+// `refuse`, where a value was expected.
+fn bytes_or(shell: &Shell, replied: Result<Reply, U64>, reason: &str) -> Result<Vec<U8>, U64>:
+    let Reply(code, bytes) = replied?
+    if code != 0:
+        refuse(shell, reason)?
+    return Ok(bytes)
+
+type Session:
+    work: String
+    store: String
+    first: String
+
+// Run a store worker on `request` and keep its reply in the scratch directory as `name`.
+fn exchange(shell: &Shell, session: &Session, worker: &str, request: &[U8], name: &str) -> Result<Vec<U8>, U64>:
+    let replied = shell.reply(shell.command(worker).arg("--store").arg(session.store.as_str()).input(request))
+    let bytes = bytes_or(shell, replied, "native policy transaction stopped")?
+    keep(shell, session.work.as_str(), name, bytes.as_slice())?
+    return Ok(bytes)
+
+fn cli(shell: &Shell, session: &Session, action: &str) -> Result<Vec<U8>, U64>:
+    let worker = shell.command("review_cli_native").arg("--spool").arg(session.work.as_str()).arg("--").arg(action)
+    return bytes_or(shell, shell.reply(worker.arg(session.first.as_str())), "native review command refused")
+
+fn enrollment(shell: &Shell, session: &Session, action: &str) -> Result<Vec<U8>, U64>:
+    let worker = shell.command("enrollment_cli_native").arg("--spool").arg(session.work.as_str()).arg("--").arg(action)
+    return bytes_or(shell, shell.reply(worker), "native enrollment command refused")
+
+fn capture_document(shell: &Shell, session: &Session, path: &str, name: &str) -> Result<(), U64>:
+    let Ok(selected): String = shell.physical(path) else Err(_):
+        return refuse(shell, "cannot read the selected document")
+    let Ok(bytes): Vec<U8> = shell.bounded(selected.as_str(), 65536, "--regular-input") else Err(_):
+        return refuse(shell, "cannot read the selected document")
+    return keep(shell, session.work.as_str(), name, bytes.as_slice())
+
+// The packages an enrollment covers: sorted, each once, a line for each.
+fn scope(shell: &Shell, options: &Options) -> Result<String, U64>:
+    let mut names: Vec<String> = Vec.new()
+    for index in 0..options.flags.len():
+        let value = options.values.cell(index)
+        if options.flags.cell(index).equals_text("--replace") && value.byte_len() == 0:
+            refuse(shell, "replacement credential is absent")?
+        if !options.flags.cell(index).equals_text("--package"):
+            continue
+        let mut plain = value.byte_len() <= 64 && value.byte_or_end(0) >= 97 && value.byte_or_end(0) <= 122
+        for at in 0..value.byte_len():
+            let byte = value.byte_or_end(at)
+            if !(byte >= 97 && byte <= 122) && !(byte >= 48 && byte <= 57) && byte != 45:
+                plain = false
+        if !plain:
+            refuse(shell, "invalid enrollment package name")?
+        let name = shell.part(value, 0, value.byte_len())?
+        shell.add(&mut names, name)?
+    sort(&mut names)
+    let mut lines = String.new(shell.memory())?
+    for index in 0..names.len():
+        if index > 0 && names.cell(index).equals_text(names.cell(index - 1).as_str()):
+            continue
+        lines.push_text(shell.memory(), names.cell(index).as_str())?
+        lines.push_text(shell.memory(), "\n")?
+    return Ok(lines)
+
+pub fn review(shell: &Shell, action: &str, given: &Vec<String>) -> Result<(), U64>:
+    let enrolls = same(action.as_bytes(), "enroll-start".as_bytes())
+    let approves = same(action.as_bytes(), "approve".as_bytes())
+    let allowed: Text = if enrolls: "--staging-dir --package --replace" else: "--staging-dir"
+    let options = shell.options(given, allowed, 2, review_usage())?
+    let others: U64 = if approves: 2 else: 1
+    let count: U64 = if enrolls: 0 else: others
+    let mut complete = options.have("--staging-dir") && options.words.len() == count
+    for index in 0..options.words.len():
+        complete = complete && options.word(index).byte_len() != 0
+    if !complete:
+        return shell.invalid(review_usage())
+    let packages = scope(shell, &options)?
+    if enrolls && packages.byte_len() == 0:
+        return shell.invalid(review_usage())
+    let work = shell.scratch("coven-review-policy")?
+    let result = review_in(shell, action, &options, packages.as_str(), work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn review_in(shell: &Shell, action: &str, options: &Options, packages: &str, work: &str) -> Result<(), U64>:
+    let has_first = options.words.len() != 0
+    let first = if has_first: shell.text("${options.word(0)}")? else: shell.text("")?
+    let directory = options.value("--staging-dir")
+    if same(action.as_bytes(), "set-policy".as_bytes()):
+        let captured = shell.text("${work}")?
+        let unknown = shell.text("")?
+        let unplaced = Session(captured, unknown, first)
+        capture_document(shell, &unplaced, options.word(0), "policy")?
+        if let Err(code) = provision(shell, directory):
+            if code > 128:
+                return Err(code)
+            return refuse(shell, "could not initialize the private staging database")
+        let placed = shell.directory(directory)?
+        let spool = shell.text("${work}")?
+        let none = shell.text("")?
+        let policies = Session(spool, placed, none)
+        return set_policy(shell, &policies)
+    if shell.plain_link(directory)?:
+        return refuse(shell, "staging directory must not be a symbolic link")
+    let Ok(store): String = shell.directory(directory) else Err(_):
+        return refuse(shell, "initialize the staging database with coven release init")
+    let spool = shell.text("${work}")?
+    let session = Session(spool, store, first)
+    let answer = reviewed(shell, action, options, packages, &session)?
+    shell.print(answer.as_slice())
+    return Ok(())
+
+fn reviewed(shell: &Shell, action: &str, options: &Options, packages: &str, session: &Session) -> Result<Vec<U8>, U64>:
+    let work = session.work.as_str()
+    if same(action.as_bytes(), "enroll-start".as_bytes()):
+        keep(shell, work, "packages", packages.as_bytes())?
+        keep(shell, work, "replace", options.value("--replace").as_bytes())?
+        exchange(shell, session, "review-enrollment-policy", "{\"mode\":\"policy\"}\n".as_bytes(), "policy")?.discard()
+        let request = enrollment(shell, session, "issue-request")?
+        exchange(shell, session, "review-issue-challenge", request.as_slice(), "issued")?.discard()
+        return enrollment(shell, session, "issue-result")
+    if same(action.as_bytes(), "enroll-finish".as_bytes()):
+        capture_document(shell, session, options.word(0), "response")?
+        let read = enrollment(shell, session, "snapshot-request")?
+        exchange(shell, session, "review-enrollment-snapshot", read.as_slice(), "snapshot")?.discard()
+        let request = enrollment(shell, session, "commit-request")?
+        exchange(shell, session, "review-enroll", request.as_slice(), "committed")?.discard()
+        return enrollment(shell, session, "commit-result")
+    if same(action.as_bytes(), "receipt".as_bytes()):
+        let request = cli(shell, session, "receipt-request")?
+        exchange(shell, session, "review-receipt", request.as_slice(), "receipt")?.discard()
+        return cli(shell, session, "receipt")
+    if same(action.as_bytes(), "approve".as_bytes()):
+        capture_document(shell, session, options.word(1), "assertion")?
+        let read = cli(shell, session, "approve-snapshot")?
+        for attempt in 0..2:
+            exchange(shell, session, "review-snapshot", read.as_slice(), "snapshot")?.discard()
+            let request = cli(shell, session, "approve-request")?
+            let receipt = exchange(shell, session, "review-commit", request.as_slice(), "receipt")?
+            // Another approval by the same key came first: read the counter again, once.
+            if attempt == 0 && counted(receipt.as_slice(), "approval"):
+                continue
+            return cli(shell, session, "approve-result")
+        return Err(2)
+    let wanted = cli(shell, session, "staged-request")?
+    exchange(shell, session, "review-staged-release", wanted.as_slice(), "release")?.discard()
+    if same(action.as_bytes(), "challenge".as_bytes()):
+        let request = cli(shell, session, "issue-request")?
+        exchange(shell, session, "review-issue-challenge", request.as_slice(), "issued")?.discard()
+    return cli(shell, session, action)
+
+// Whether a transaction was refused only because the maintainer's counter moved during it.
+fn counted(reply: &[U8], phase: &str) -> Bool:
+    let reason: Text = "refused\nmaintainer counter changed during "
+    if !begins(reply, reason):
+        return false
+    let rest = reply.part(reason.byte_len(), reply.len())
+    return begins(rest, phase) && rest.len() <= phase.byte_len() + 1
+
+fn set_policy(shell: &Shell, session: &Session) -> Result<(), U64>:
+    for attempt in 0..2:
+        exchange(shell, session, "review-policy-snapshot", "R".as_bytes(), "snapshot")?.discard()
+        let framer = shell.command("review_policy_frame_native").arg("--spool").arg(session.work.as_str())
+        let write = bytes_or(shell, shell.reply(framer), "cannot frame the current and proposed policies")?
+        let reply = exchange(shell, session, "review-policy-install", write.as_slice(), "result")?
+        let Ok(status): String = line_of(shell, reply.as_slice(), 0) else Err(_):
+            return refuse(shell, "missing policy result")
+        let text = shell.without_newline(reply)?
+        let refused = status.equals_text("refused")
+        if !refused && !status.equals_text("committed"):
+            return refuse(shell, status.as_str())
+        let from = status.byte_len() + 1
+        if text.byte_len() <= from:
+            return refuse(shell, "incomplete policy receipt")
+        let rest = shell.part(&text, from, text.byte_len())?
+        if refused:
+            if attempt == 0 && rest.equals_text("release policy changed during installation"):
+                continue
+            return refuse(shell, rest.as_str())
+        if let Ok(_) = rest.find_byte(U8.truncate(10), 0):
+            return refuse(shell, "invalid policy receipt")
+        shell.line(rest.as_str())
+        return Ok(())
+    return Err(2)
+
+fn review_server_usage() -> Text:
+    return "usage: coven release review-serve --listen ADDRESS --staging-dir DIR --mirror DIR\n       --chain FILE --tls-key FILE --trust FILE --trust-pin SHA384 --root FILE --root-pin SHA384"
+
+pub fn serve_review(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let flags: Text = "--listen --staging-dir --mirror --chain --tls-key --trust --trust-pin --root --root-pin"
+    let options = shell.options(given, flags, 0, review_server_usage())?
+    if !options.have(flags):
+        return shell.invalid(review_server_usage())
+    let Ok(staging): String = shell.plain_directory(options.value("--staging-dir")) else Err(_):
+        return refuse(shell, "staging must be a private directory initialized by coven release init")
+    let Ok(mirror): String = shell.plain_directory(options.value("--mirror")) else Err(_):
+        return refuse(shell, "the published mirror must be a directory without a symbolic link")
+    let within = holds(shell, &staging, &mirror)?
+    let around = holds(shell, &mirror, &staging)?
+    if within || around:
+        return refuse(shell, "staging and the published mirror must be separate trees")
+    let Ok(chain): String = shell.physical(options.value("--chain")) else Err(_):
+        return refuse(shell, "cannot locate the TLS chain directory")
+    let Ok(key): String = shell.physical(options.value("--tls-key")) else Err(_):
+        return refuse(shell, "cannot locate the TLS key directory")
+    let Ok(trust): String = shell.physical(options.value("--trust")) else Err(_):
+        return refuse(shell, "cannot locate the release trust directory")
+    let Ok(root): String = shell.physical(options.value("--root")) else Err(_):
+        return refuse(shell, "cannot locate the initial root directory")
+    let work = shell.scratch("coven-review-serve")?
+    let sources = Sources(staging, mirror, chain, key, trust, root)
+    let result = serve_in(shell, &options, &sources, work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+type Sources:
+    staging: String
+    mirror: String
+    chain: String
+    key: String
+    trust: String
+    root: String
+
+// Whether `inner` is `outer` or inside it.
+fn holds(shell: &Shell, outer: &String, inner: &String) -> Result<Bool, U64>:
+    if outer.equals_text("/"):
+        return Ok(true)
+    let tree = shell.text("${outer.as_str()}/")?
+    return Ok(inner.equals_text(outer.as_str()) || inner.starts_with_text(tree.as_str()))
+
+fn serve_in(shell: &Shell, options: &Options, sources: &Sources, work: &str) -> Result<(), U64>:
+    let staging = sources.staging.as_str()
+    let root_pin = options.value("--root-pin")
+    let trust_pin = options.value("--trust-pin")
+    let reader = shell.command("review-challenge-policy").arg("--store").arg(staging)
+    let policy = bytes_or(shell, shell.reply(reader.input_text("{\"mode\":\"challenge-policy\"}\n")), "the staging policy is unavailable")?
+    keep(shell, work, "policy", policy.as_slice())?
+    let checker = shell.command("review-provenance-schema").arg("--store").arg(staging)
+    let schema = bytes_or(shell, shell.reply(checker.input_text("{\"mode\":\"provenance-schema\"}\n")), "the staging store is unavailable")?
+    let has_provenance = begins(schema.as_slice(), "committed\ntrue")
+    if !has_provenance && !begins(schema.as_slice(), "committed\nfalse"):
+        return refuse(shell, "the staging schema is unavailable")
+    let identity = shell.text("${work}/identity")?
+    let requests = shell.text("${work}/requests")?
+    shell.make_directory(identity.as_str())?
+    shell.make_directory(requests.as_str())?
+    let Ok(root): Vec<U8> = shell.bounded(sources.root.as_str(), 512000, "--regular-input") else Err(_):
+        return refuse(shell, "cannot read the initial TUF root")
+    keep(shell, work, "initial-root", root.as_slice())?
+    let Ok(trust): Vec<U8> = shell.bounded(sources.trust.as_str(), 262144, "--regular-input") else Err(_):
+        return refuse(shell, "cannot read release trust")
+    keep(shell, work, "release-trust", trust.as_slice())?
+    let Ok(chain): Vec<U8> = shell.bounded(sources.chain.as_str(), 65733, "--regular-input") else Err(_):
+        return refuse(shell, "cannot read the TLS chain")
+    keep(shell, identity.as_str(), "chain", chain.as_slice())?
+    let configure = shell.command("review_service_configuration_native").arg("--spool").arg(work).arg("--").arg("configure").arg(root_pin).arg(trust_pin)
+    let authority = bytes_or(shell, shell.reply(configure), "the staging policy, release trust, or initial root was refused")?
+    keep(shell, identity.as_str(), "authority", authority.as_slice())?
+    let assets: [Text; 3] = ["review.mjs", "enroll.mjs", "review.css"]
+    for name in assets:
+        let shipped = shell.text("review-web/${name}")?
+        let path = shell.installed(shipped.as_str())?
+        let body = shell.read(path.as_str())?
+        keep(shell, identity.as_str(), name, body.as_slice())?
+    let root_path = shell.text("${work}/initial-root")?
+    let trust_path = shell.text("${work}/release-trust")?
+    let database = shell.text("${staging}/coven-staging.sqlite3")?
+    let history = shell.text("${staging}/.review-baseline")?
+    let server = shell.installed("review-serve-native")?
+    let coven = shell.installed("coven")?
+    let provenance: Text = if has_provenance: "yes" else: "no"
+    let relay = shell.command("witchy-local-relay").arg("--worker-deadline-ms").arg("20000")
+    let held = relay.arg("--private-input").arg("6").arg("1").arg("512000").arg(root_path.as_str())
+    let both = held.arg("--private-input").arg("7").arg("1").arg("262144").arg(trust_path.as_str()).arg("65537").arg("20971520")
+    let bound = both.arg(server.as_str()).arg("--binding").arg(options.value("--listen")).arg("--identity").arg(identity.as_str()).arg("--key").arg(sources.key.as_str())
+    let each = bound.arg("--").arg(coven.as_str()).arg("review-dispatch").arg(database.as_str()).arg(provenance).arg(sources.mirror.as_str())
+    return shell.run(each.arg(history.as_str()).arg(root_pin).arg(trust_pin).arg(requests.as_str()))
+
+// What a request ends with when it has no reply: the single byte 1 or 2.
+const REFUSED: U64 = 1
+const UNAVAILABLE: U64 = 2
+
+// What answers one request that the server accepted. The relay runs it with the request as its
+// standard input, the initial root as descriptor 6 and the release trust as descriptor 7.
+pub fn dispatch_review(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    if given.len() != 7:
+        return Err(2)
+    let work = shell.scratch_in(given.cell(6).as_str(), "request")?
+    let store = shell.parent(given.cell(0))?
+    let spool = shell.text("${work.as_str()}")?
+    let request = Request(spool, store)
+    let result = requested(shell, given, &request)
+    shell.remove(work.as_str())
+    match result:
+        Ok(reply):
+            if reply.len() == 0:
+                shell.print_byte(2)
+            else:
+                shell.print(reply.as_slice())
+            return Ok(())
+        Err(code):
+            if code > 125:
+                return Err(code)
+            shell.print_byte(if code == REFUSED: REFUSED else: UNAVAILABLE)
+            return Ok(())
+
+type Request:
+    work: String
+    store: String
+
+fn put(shell: &Shell, request: &Request, name: &str, bytes: &[U8]) -> Result<(), U64>:
+    if let Err(code) = keep(shell, request.work.as_str(), name, bytes):
+        return Err(if code > 125: code else: UNAVAILABLE)
+    return Ok(())
+
+fn held(replied: Result<Reply, U64>, otherwise: U64) -> Result<Vec<U8>, U64>:
+    let Reply(code, bytes) = replied?
+    if code != 0:
+        return Err(otherwise)
+    return Ok(bytes)
+
+// Frame one phase of the request from the files before it.
+fn phase(shell: &Shell, request: &Request, name: &str, otherwise: U64) -> Result<Vec<U8>, U64>:
+    let framer = shell.command("review_browser_request_native").arg("--spool").arg(request.work.as_str())
+    return held(shell.reply(framer.arg("--").arg(name)), otherwise)
+
+fn transact(shell: &Shell, request: &Request, worker: &str, body: &[U8], name: &str) -> Result<Vec<U8>, U64>:
+    let bytes = held(shell.reply(shell.command(worker).arg("--store").arg(request.store.as_str()).input(body)), UNAVAILABLE)?
+    put(shell, request, name, bytes.as_slice())?
+    return Ok(bytes)
+
+fn checked(reply: &[U8]) -> Result<(), U64>:
+    if begins(reply, "committed\n") || begins(reply, "snapshot\n"):
+        return Ok(())
+    for index in 0..reply.len():
+        if U8.to_u64(reply[index]) == 10:
+            return Err(if begins(reply, "unavailable\n"): UNAVAILABLE else: REFUSED)
+    return Err(UNAVAILABLE)
+
+fn requested(shell: &Shell, given: &Vec<String>, request: &Request) -> Result<Vec<U8>, U64>:
+    let framer = shell.command("review_browser_request_native").arg("--spool").arg(request.work.as_str()).arg("--").arg("frame")
+    let frame = held(shell.reply(framer.share_input()), REFUSED)?
+    let body = frame.as_slice()
+    if body.len() < 2 || U8.to_u64(body[1]) != 10:
+        return Err(REFUSED)
+    put(shell, request, "frame", body)?
+    put(shell, request, "action", body.part(2, body.len()))?
+    if begins(body, "C"):
+        let policy = transact(shell, request, "review-challenge-policy", "{\"mode\":\"challenge-policy\"}\n".as_bytes(), "policy")?
+        checked(policy.as_slice())?
+        let wanted = phase(shell, request, "issue-request", REFUSED)?
+        let issued = transact(shell, request, "review-read-challenge", wanted.as_slice(), "transaction")?
+        checked(issued.as_slice())?
+        return phase(shell, request, "challenge-result", UNAVAILABLE)
+    if begins(body, "A"):
+        let read = phase(shell, request, "approve-snapshot", REFUSED)?
+        attempted(shell, request, "review-snapshot", read.as_slice(), "approve-request", "review-commit", "approval")?
+        return phase(shell, request, "approval-result", UNAVAILABLE)
+    if begins(body, "I"):
+        return inspected(shell, given, request)
+    return Err(REFUSED)
+
+// Read a snapshot and commit against it, once more if the maintainer's counter moved between.
+fn attempted(shell: &Shell, request: &Request, reader: &str, read: &[U8], frames: &str, writer: &str, counts: &str) -> Result<(), U64>:
+    for attempt in 0..2:
+        let snapshot = transact(shell, request, reader, read, "snapshot")?
+        checked(snapshot.as_slice())?
+        let wanted = phase(shell, request, frames, REFUSED)?
+        let transaction = transact(shell, request, writer, wanted.as_slice(), "transaction")?
+        if attempt == 0 && counted(transaction.as_slice(), counts):
+            continue
+        return checked(transaction.as_slice())
+    return Err(UNAVAILABLE)
+
+fn inspected(shell: &Shell, given: &Vec<String>, request: &Request) -> Result<Vec<U8>, U64>:
+    let has_provenance = given.cell(1).equals_text("yes")
+    let reader: Text = if has_provenance: "review-inspection-snapshot" else: "review-legacy-inspection-snapshot"
+    let frames: Text = if has_provenance: "inspect-snapshot" else: "legacy-inspect-snapshot"
+    let read = phase(shell, request, frames, REFUSED)?
+    attempted(shell, request, reader, read.as_slice(), "inspect-request", "review-inspect", "review")?
+    let inspection = phase(shell, request, "inspection-result", UNAVAILABLE)?
+    put(shell, request, "review", inspection.as_slice())?
+    let root = held(shell.reply(shell.command("/usr/bin/head").arg("-c").arg("512001").arg("/dev/fd/6").pass(6)), UNAVAILABLE)?
+    put(shell, request, "initial-root", root.as_slice())?
+    let trust = held(shell.reply(shell.command("/usr/bin/head").arg("-c").arg("262145").arg("/dev/fd/7").pass(7)), UNAVAILABLE)?
+    put(shell, request, "release-trust", trust.as_slice())?
+    let work = request.work.as_str()
+    let configure = shell.command("review_service_configuration_native").arg("--spool").arg(work).arg("--").arg("request")
+    let comparison = held(shell.reply(configure.arg(given.cell(4).as_str()).arg(given.cell(5).as_str())), UNAVAILABLE)?
+    let history = given.cell(3).as_str()
+    if shell.is("-L", history)?:
+        return Err(REFUSED)
+    if !shell.is("-d", history)?:
+        if let Err(_) = shell.make_directory(history):
+            if !shell.is("-d", history)?:
+                return Err(REFUSED)
+    let checkpoint = shell.command("review_checkpoint_native").cwd_path(history).arg("--spool").arg(work).arg("--").arg(given.cell(2).as_str())
+    let receipt = held(shell.reply(checkpoint.input(comparison.as_slice())), REFUSED)?
+    put(shell, request, "baseline-receipt", receipt.as_slice())?
+    return held(shell.reply(shell.command("review_comparison_native").arg("--spool").arg(work)), REFUSED)

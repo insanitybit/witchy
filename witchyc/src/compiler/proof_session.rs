@@ -734,7 +734,7 @@ impl Session {
         let phase = Instant::now();
         if let Some(binding) = &self.ready { binding.validate()?; }
         let configured = match &self.ready { Some(binding) => binding.root.clone(), None =>
-            PathBuf::from(std::env::var_os("WITCHY_WASM_LEAN_ROOT").ok_or_else(|| error("native diagnostic requires trusted Lean root"))?) };
+            crate::compiler::lean_root::configured().ok_or_else(|| error("native diagnostic requires trusted Lean root"))? };
         let helper = match &self.ready { Some(binding) => binding.helper.clone(), None => Native::configured_helper()? };
         if !configured.is_absolute() { return Err(error("native diagnostic root must be absolute")); }
         let root = io(fs::canonicalize(&configured))?;

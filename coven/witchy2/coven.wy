@@ -1,0 +1,124 @@
+// The `coven` command. Each subcommand reads its arguments here and runs the workers installed
+// beside this executable, giving each one only the files and directories it names.
+import "cli/ci.wy"
+import "cli/release.wy"
+import "cli/review.wy"
+import "cli/shell.wy"
+import "cli/staging.wy"
+import "cli/tuf.wy"
+import exec
+import span
+import string
+import text
+import vec
+
+// How each command is written: releases and CI, then TUF and the web catalog.
+fn usage() -> Text:
+    return "Usage: coven inspect RELEASE\n       coven pack PACKAGE [--manifest-pin SHA384]\n       coven stage BUNDLE --staging-dir DIR\n       coven release init --staging-dir DIR\n       coven release backup --staging-dir DIR --out BACKUP\n       coven release restore --backup BACKUP --backup-pin SHA384 --staging-dir DIR\n       coven release review-serve --listen ADDRESS --staging-dir DIR --mirror DIR --chain FILE --tls-key FILE --trust FILE --trust-pin PIN --root FILE --root-pin PIN\n       coven release set-policy POLICY --staging-dir DIR\n       coven release challenge|receipt|review-url SHA384 --staging-dir DIR\n       coven release approve CHALLENGE ASSERTION --staging-dir DIR\n       coven release enroll-start --package NAME [--package NAME ...] [--replace CREDENTIAL] --staging-dir DIR\n       coven release enroll-finish RESPONSE --staging-dir DIR\n       coven ci public-key --key SEED\n       coven ci stage BUNDLE --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]\n       coven ci receipt PACKAGE DIGEST --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]\n       coven ci serve --listen ADDRESS --chain FILE --tls-key FILE\n       coven tls-prepare --origin HTTPS_ORIGIN --fullchain PEM --ca-file PEM --key DER --out FILE\n       coven mirror-check --origin HTTPS_ORIGIN --ca-file PEM --ca-pin PIN [--route timestamp|catalog]"
+
+fn more_usage() -> Text:
+    return "       coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE\n       coven tuf seal SHA384 --staging-dir DIR --publisher-signature FILE --trust FILE --witness-key FILE --out FILE\n       coven tuf authorize [BUNDLE ...] --role ROLE --parent FILE --parent-pin PIN --trust FILE --trust-pin PIN --version N --valid-days N --key FILE [--key FILE ...] --out FILE\n       coven tuf rotate-policy [BUNDLE ...] --trust FILE --trust-pin PIN --policy FILE --out FILE\n       coven tuf publish --incoming DIR --mirror DIR --root FILE --root-pin PIN --trust FILE --trust-pin PIN\n       coven tuf serve --mirror DIR --tls-key FILE [--listen ADDRESS] [--tls-ca-file FILE] [--tls-ca-pin PIN]\n       coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]\n       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]\n       coven web publish --mirror DIR --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]"
+
+fn dispatch(shell: &Shell) -> Result<(), U64>:
+    let given = shell.words(0)?
+    let rest = shell.words(1)?
+    let further = shell.words(2)?
+    let result = selected(shell, word_at(&given, 0), word_at(&given, 1), &rest, &further)
+    return result
+
+fn selected(shell: &Shell, first: &str, second: &str, rest: &Vec<String>, further: &Vec<String>) -> Result<(), U64>:
+    if rest.len() == 0 && (is(first, "--help") || is(first, "-h")):
+        shell.line(usage())
+        shell.line(more_usage())
+        return Ok(())
+    if is(first, "release"):
+        return release_command(shell, second, further)
+    if is(first, "ci"):
+        return ci_command(shell, second, further)
+    if is(first, "tuf"):
+        return tuf_command(shell, second, further)
+    return other_command(shell, first, rest)
+
+fn other_command(shell: &Shell, name: &str, rest: &Vec<String>) -> Result<(), U64>:
+    if is(name, "inspect"):
+        return inspect(shell, rest, usage())
+    if is(name, "pack"):
+        return pack(shell, rest)
+    if is(name, "stage"):
+        return stage(shell, rest)
+    if is(name, "tls-prepare"):
+        return tls_prepare(shell, rest)
+    if is(name, "mirror-check"):
+        return mirror_check(shell, rest)
+    if is(name, "web"):
+        return web(shell, rest)
+    // What the two servers run for each request.
+    if is(name, "ci-dispatch"):
+        return dispatch_ci(shell, rest)
+    if is(name, "review-dispatch"):
+        return dispatch_review(shell, rest)
+    return misused(shell)
+
+fn release_command(shell: &Shell, name: &str, rest: &Vec<String>) -> Result<(), U64>:
+    if is(name, "init"):
+        return init(shell, rest)
+    let restores = is(name, "restore")
+    if restores || is(name, "backup"):
+        return recover(shell, rest, restores)
+    if is(name, "review-serve"):
+        return serve_review(shell, rest)
+    if one_of(name, "set-policy challenge receipt review-url approve enroll-start enroll-finish"):
+        return review(shell, name, rest)
+    return misused(shell)
+
+fn ci_command(shell: &Shell, name: &str, rest: &Vec<String>) -> Result<(), U64>:
+    let stages = is(name, "stage")
+    if stages || is(name, "receipt"):
+        return client(shell, rest, stages)
+    if is(name, "public-key"):
+        return public_key(shell, rest)
+    if is(name, "serve"):
+        return serve_ci(shell, rest)
+    return misused(shell)
+
+fn tuf_command(shell: &Shell, name: &str, rest: &Vec<String>) -> Result<(), U64>:
+    let fetches = is(name, "fetch")
+    if fetches || is(name, "catalog"):
+        return fetch(shell, rest, fetches, more_usage())
+    if is(name, "sign-package"):
+        return sign_package(shell, rest)
+    if is(name, "seal"):
+        return seal(shell, rest)
+    if is(name, "authorize"):
+        return authorize(shell, rest)
+    if is(name, "rotate-policy"):
+        return rotate_policy(shell, rest)
+    if is(name, "publish"):
+        return publish(shell, rest)
+    if is(name, "serve"):
+        return serve(shell, rest)
+    return misused(shell)
+
+fn misused(shell: &Shell) -> Result<(), U64>:
+    shell.complain(usage())
+    return shell.invalid(more_usage())
+
+fn word_at<'a>(given: &'a Vec<String>, index: U64) -> &'a str:
+    if index < given.len():
+        return given.cell(index).as_str()
+    return ""
+
+// Whether `word` is one of the words of `names`.
+fn one_of(word: &str, names: &str) -> Bool:
+    for name in Span.of(names.as_bytes()).words():
+        if name.same(Span.of(word.as_bytes())):
+            return true
+    return false
+
+fn is(word: &str, name: &str) -> Bool:
+    return same(word.as_bytes(), name.as_bytes())
+
+fn main(tools: Exec, out: Console<Write>, err: Stderr, env: Env, args: Args, allocator: Allocator) -> Result<(), U64>:
+    let shell = open_shell(tools, out, err, env, args, allocator)
+    shell.private()
+    return finish(dispatch(&shell))

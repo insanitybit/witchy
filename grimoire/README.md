@@ -1,8 +1,8 @@
 # Grimoire
 
 Grimoire is the Witchy project and package tool: `grimoire new`, `build`,
-`run`, `test`, `lock` and `review`. Its commands are native Witchy programs behind a
-POSIX shell launcher. [Install and use it](native/README.md)
+`run`, `test`, `lock` and `review`. Its commands are native Witchy programs.
+[Install and use it](native/README.md)
 
 | | |
 |---|---|

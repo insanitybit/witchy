@@ -25,9 +25,11 @@ fn run_output(args: &Args, allocator: &Allocator) -> Result<Bool, U64>:
     return Err(2)
 
 // The proof cache of the test run that started this worker, or nothing.
-fn test_proofs(config: &Env, allocator: &Allocator) -> Result<String, U64>:
-    if let Ok(directory) = config.get(allocator, "WITCHY_TEST_PROOF_CACHE"):
-        return Ok(directory)
+// A setting of the environment, or an empty String: the compiler then uses the Lean SDK its
+// installer chose, and keeps no proofs.
+fn setting(config: &Env, allocator: &Allocator, name: &str) -> Result<String, U64>:
+    if let Ok(value) = config.get(allocator, name):
+        return Ok(value)
     let Ok(none): String = String.new(allocator) else Err(_):
         return Err(1)
     return Ok(none)
@@ -47,13 +49,12 @@ fn main(args: Args, tools: Exec, config: Env, err: Stderr, project: Dir, out: Co
             project.close()
             err.line("an executable output needs a file name in the prepared directory")
             return Err(2)
-        let Ok(sdk): String = config.get(&allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):
+        let Ok(sdk): String = setting(&config, &allocator, "WITCHY_WASM_LEAN_ROOT") else Err(code):
             project.close()
-            err.line("the pinned Lean SDK is required")
-            return Err(1)
+            return Err(code)
         using sdk_root: String = sdk:
             if run:
-                let Ok(saved_proofs): String = test_proofs(&config, &allocator) else Err(code):
+                let Ok(saved_proofs): String = setting(&config, &allocator, "WITCHY_TEST_PROOF_CACHE") else Err(code):
                     project.close()
                     return Err(code)
                 using proofs: String = saved_proofs:

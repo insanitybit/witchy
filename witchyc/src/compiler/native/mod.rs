@@ -254,7 +254,7 @@ fn compile_with(
                     // linked only into a compiler built with it (WITCHY_NATIVE_AWS_LC_ROOT).
                     let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "private-seed" | "private-tls-key" | "private-tls-key-id" | "store" | "object");
                     if !secrets && !matches!(tag, "flag" | "output" | "stderr" | "allocator" | "clock" | "rand" | "env" | "args" | "cli-args" | "grant" | "net" | "net-arg"
-                        | "listen" | "listen-loopback-arg" | "listen-loopback-ready-arg" | "dir" | "locked-dir" | "locked-public-dir" | "read-alias" | "locked-link" | "locked-owner-file" | "file" | "input" | "exec" | "exec-env" | "write-file" | "write-file-sync" | "limit" | "limit-arg" | "identity" | "local-service" | "end") {
+                        | "listen" | "listen-loopback-arg" | "listen-loopback-ready-arg" | "dir" | "locked-dir" | "locked-public-dir" | "read-alias" | "locked-link" | "locked-owner-file" | "file" | "input" | "exec" | "write-file" | "write-file-sync" | "limit" | "limit-arg" | "identity" | "local-service" | "end") {
                         return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for {TARGET} (native secrets need a compiler built with the AWS-LC FIPS module)")));
                     }
                 }

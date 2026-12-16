@@ -340,97 +340,67 @@ serve: Allocator, Dir<Read>, Listener
 Nothing in it can write a file or dial out, and the parsing (`request`,
 `next_is`) can touch only the connection it is given.
 
-`Exec`: the sharpest authority, since what it starts runs outside the sandbox
-(book: capabilities-narrowing.md). The run grants names in one directory,
-`--exec=/abs/dir:greet,git`, and an `Exec` may run only those (`import exec`):
+`Exec`: the authority to run arbitrary code as the user (book: capabilities-narrowing.md). What
+it starts runs outside the sandbox and has its own idea of what is safe, so nothing here limits
+which program that is or tries to make one harmless. Only a sandbox around the whole run
+constrains it. Hold it where you would trust code with everything the user can do, and give the
+rest of the program something narrower. The run grants it with `--exec=/abs/dir` (`import exec`):
 
-- A name is a plain file name in the list. The host opens it from the granted
-  directory with `O_NOFOLLOW` (a link there is not followed), requires a
-  regular file with an execute bit, and copies it into a fresh private 0700
-  directory before starting it, so nothing can swap the program between the
-  check and the start (macOS has no `fexecve`, so the copy is the same on both
-  systems).
-- No shell: `exec.arg(text)` adds one argument, whole; `"world; rm -rf /"`
-  arrives as one argument and nothing interprets it. Arguments apply to the next
-  `run` only. The program gets an empty environment, no input unless a `Command`
-  gives it some, its standard error kept for the caller (`Run.read_error_text`), and
-  its own process group.
-- `exec.run("greet")` waits for the program and gives a `Run`: `code()`, and
-  what it wrote, by `next_byte()` or `read_text(allocator)`. A program still
-  running after two seconds is stopped with its whole group (`Err(TimedOut)`),
-  as is anything it left in that group once it exits. The host registers the
-  group before authorizing the executable to start and keeps its leader's
-  PID reserved through cleanup. A host deadline, shutdown signal, or closed
-  launcher lifeline stops the registered group. `--exec-bytes=N` bounds what all
-  programs together may hand back (1 MiB by default).
-- `exec.only("greet")` narrows to one name; it never widens.
+- A name without a `/` is a file in that directory. Any other name is a path. `PATH` is not read.
+- No shell: `exec.arg(text)` adds one argument, whole. `"world; rm -rf /"` arrives as one
+  argument and nothing interprets it. Arguments apply to the next `run` only.
+- The program starts with an empty environment and no input, and its output and error output are
+  kept for the caller, unless the command says otherwise. It has a process group of its own.
+- `exec.run("greet")` waits for the program and gives a `Run`: `code()`, what it wrote, by
+  `next_byte()` or `read_text(allocator)`, and its error output, by `next_error_byte()` or
+  `read_error_text(allocator)`.
 - `exec.command("greet")` configures one run (`host/exec-command.wy`):
 
   ```
   match exec.command("answer").arg("a b").input_text("in").deadline_ms(500).output_limit(200).run():
       Ok(run):
           ... run.code(), run.read_text(allocator), run.read_error_text(allocator)
-      Err(Wider):
-          ... a setting asked for more than the grant allows
+      Err(TimedOut):
+          ...
   ```
 
-  Each setting only narrows: `deadline_ms(n)` is at most a program's own two seconds
-  (more is `Err(Wider)`, 0 is `Err(InvalidName)`), and the run's own deadline still
-  applies; `output_limit(n)` is at most what the run grants all programs (`--exec-bytes`,
-  `[limits] exec-bytes`; more is `Err(Wider)`), counts standard output and error together,
-  and what is left of that budget still applies; `input(bytes)` / `input_text(text)` is
-  what the program reads on standard input, counted with the arguments against the 1 MiB
-  that may wait to be run. `env(name, value)` gives a program one variable, only of a name
-  the Exec grant declares (`env = ["LANG", "TZ"]` beside `dir` and `programs` in the grant
-  document, `--exec-env=LANG,TZ` for the engine): a plain upper-case name, a value without
-  NUL of at most 4096 bytes, each name once, at most 16; any other name fails the run with
-  `NotGranted` (a malformed or repeated one with `InvalidName`), and nothing else of any
-  environment reaches the program (`host/exec-command-env.wy`). `cwd(dir)` (a `Dir<Read>`,
-  or `cwd_writable` for a `Dir<Write>`; a full `Dir` is either) gives a granted directory up
-  to the run, which starts the program in it: the engine and the native runtime pass the
-  directory as the grant opened it (a descriptor, `fchdir` before exec), never a path, and
-  the handle is moved, so the program cannot use it after (`host/exec-command-cwd.wy`,
-  `exec-command-cwd-used.refused.wy`). Without one the program runs in its private
-  directory. A working directory is only where the program starts, not a limit on it: the
-  program runs with the user's authority (`cwd` with a `Dir<Read>` does not stop it writing
-  there or leaving it); the split by right only says which `Dir` the Witchy program gives up.
-  Variables that make a program load code or configuration from a path the Witchy program
-  chooses (`LD_*`, `DYLD_*`, `BASH_*`, `PATH`, `HOME`, ...) can never be declared: one list,
-  src/compiler/exec_env_refused.txt, read by the compiler, the native broker and the engine. A secret never meets either: Exec is refused beside a secret. A name the `Exec` may not run is refused by
-  `run` (`NotGranted`), also through an `only` narrowing. `Run` gains standard error:
-  `next_error_byte()`, `read_error_text(allocator)`.
+  `input(bytes)` / `input_text(text)` is what the program reads. `env(name, value)` gives it one
+  variable. A name that is empty, repeated or holds `=` or NUL fails the run with `InvalidName`.
+  `deadline_ms(n)` and `output_limit(n)` stop a program that runs too long or writes too much.
+  `cwd(dir)` (a `Dir<Read>`, or `cwd_writable` for a `Dir<Write>`) starts the program in a
+  directory the Witchy program holds, which it gives up. That is only where the program starts,
+  not a limit on it (`host/exec-command-cwd.wy`, `exec-command-cwd-used.refused.wy`).
+- A `Command` is `pub sealed`: only `wasm-exec.wy` builds one or takes its `Exec` out
+  (`exec-command-forged.refused.wy`, `exec-command-taken.refused.wy`). It is not copied, so it
+  runs once (`exec-command-copied.refused.wy`), and it is never stored in a Buffer or Vec
+  (`exec-command-stored.refused.wy`).
 
-  What keeps a `Command` from widening: it is `pub sealed type Command` owning an `Exec`
-  narrowed to its one program, exactly what `only` gives. Only `wasm-exec.wy` builds one or
-  takes its `Exec` out (`exec-command-forged.refused.wy`, `exec-command-taken.refused.wy`);
-  it is not copied, so it runs once (`exec-command-copied.refused.wy`); a value holding a
-  capability is never stored in a Buffer or Vec (`exec-command-stored.refused.wy`). It does
-  not borrow the `Exec` it came from, and that is the argued outcome of trying (decisions.md,
-  "Exec builder lifetime"): no record may hold a `&mut` (W0403), and a view holding `&Exec`
-  cannot use or hand on an owner it also holds, so a borrowing builder would have to keep its
-  arguments in the source `Exec`'s shared pending state, where two commands from one `Exec`
-  would mix. What it holds instead cannot widen anything: an `Exec` the library narrowed to
-  one program through the host's own `only` check, the same authority `only` already hands a
-  program as an owned value; capabilities do not expire, so outliving the borrow carries
-  nothing the program did not already have; and only `wasm-exec.wy` can build or open one. The same holds natively (`native_exec_command_builder_narrows_only`)
-  and on Linux (`tests/native-linux`, raw operations).
-- The program's directory may not overlap a writable grant (`--write-dir`, or
-  `--dir` with write rights): a `rename` there could otherwise put an existing
-  executable under a granted name. The engine refuses such a run before it
-  starts.
-- A run ended from outside stops its program too: the launcher sends SIGTERM,
-  and the engine kills the running program's group before it exits (SIGKILL
-  follows 200 ms later). A program never runs past the run's deadline.
+A native program can also give a command what is its own:
 
-What stays the caller's responsibility, from an independent review of this
-code: the module chooses every argument, so granting a general tool (`sh`,
-`env`, `find`, `xargs`, `git`) grants arbitrary commands; grant single-purpose
-programs. A program that daemonizes (`setsid`) leaves its group and is not
-stopped; the engine stops waiting for its output after 200 ms. A copied program
-loses files beside it (libraries found relative to it), and fails if the
-temporary directory is mounted `noexec`. A deadline that falls between a
-program's start and the engine recording its group can miss it (a window of
-microseconds). Pending arguments across all `Exec` values are bounded to 1 MiB.
+- `share_input()`, `share_output()`, `share_error()`: its standard streams. With shared output
+  the `Run` holds none.
+- `share_env()`: its environment, under any variable `env` sets.
+- `pass(fd)`: a descriptor it was started with. A program is given no other one.
+- `cwd_path(path)`: a directory to start in, by its path.
+
+A signal that asks a native program to stop (SIGHUP, SIGINT, SIGTERM) stops the command it is
+running and then ends it with status 128 plus the signal's number. After `exec.catch_stop()` the
+command answers `Err(Stopped(signal))` instead, once, so the program can clean up. After
+`exec.private_files()` what commands create is for this user alone, as with `umask 077`.
+`exec.directory(allocator)` is the directory plain names are in.
+
+The Wasm engine keeps limits of its own. A program still running after two seconds is stopped
+with its whole group (`Err(TimedOut)`), whatever the command asked for, as is anything it left in
+that group once it exits. `--exec-bytes=N` bounds what all programs together may hand back (1 MiB
+by default). It starts a private copy of the program, so one that looks for files beside itself
+does not find them, and it refuses the native settings above with `InvalidName`. A run ended from
+outside stops its program too: the launcher sends SIGTERM, and the engine kills the running
+program's group before it exits (SIGKILL follows 200 ms later).
+
+A program that daemonizes (`setsid`) leaves its group and is not stopped. The engine stops
+waiting for its output after 200 ms. A deadline that falls between a program's start and the
+engine recording its group can miss it (a window of microseconds). Pending arguments across all
+`Exec` values are bounded to 1 MiB.
 
 What a started program gets of the run's secrets. It inherits no descriptor from 3 up: the
 engine marks every descriptor it was started with close-on-exec before anything else runs,
@@ -456,9 +426,7 @@ Also from that review: receiving on a socket now counts every byte against
 a path by opening it for reading, so an entry without read permission cannot be
 renamed or removed.
 
-`host/exec.wy` checks all of this against `host/exec-bin/` (a script, a link
-to `/bin/ls`, a file without an execute bit); a two-second program was stopped
-and left no process behind. The book passes the binary's directory as a
+`host/exec.wy` checks the engine against `host/exec-bin/`. The book passes the binary's directory as a
 `Dir[Read]` beside the `Exec`; here every host operation has one capability as
 its receiver, so the directory is part of the `Exec` grant instead.
 

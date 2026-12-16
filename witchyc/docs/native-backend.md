@@ -341,7 +341,7 @@ admits descriptor sources only. Beside any `--dir` or `--write-file`, the runtim
 compares every file it opens to read or to append with the secrets' objects on the opened
 descriptor, before a byte moves, and stops the run on a match; replaces and creates write
 new files, and a replace, rename or remove of a name that is a secret's object is refused
-(docs/native-trusted-executables.md, "Secrets beside file grants"). A secret refuses `Exec`.
+(docs/native-trusted-executables.md, "Secrets beside file grants").
 `--secret-object=DEVICE:INODE` adds the identity of a file a
 launcher read a secret from, which no grant may then reach. A `File<Read>` or `Console<Read>` beside a
 secret is allowed when its opened object (device and inode, so names and hard
@@ -367,23 +367,18 @@ using environment, explicit descriptor, or inline sources. Each successful
 lookup has independent HMAC state. The store admits up to 64 bound names and
 128 successful lookups per run.
 
-Native `Exec` uses `--exec=DIR:name,name` on macOS, with the Wasmtime host as the
-reference. At launch the runtime opens the directory and each granted program in it,
-without following a link, and keeps the descriptors; a program that is missing then, not a
-regular executable file, or over 256 MiB is `NotFound`. A run starts exactly that program
-with `posix_spawn`, by its own path, on both macOS and Linux: arguments as given (at most
-64 of 4096 bytes), an empty environment unless the command gives one, `/dev/null` as input
-unless the command gives input bytes, its output and error output captured, no other
-descriptor, and a session and process group of its own. It runs in the caller's directory
-unless the command names a granted one. A program granted `Exec` installs no OS sandbox,
-since every program it starts would inherit it (and macOS refuses a second Seatbelt profile);
-a Witchy program it starts installs its own. A command has
-the deadline and output limit it asks for, or none, as a timeout on a spawned process
-would; when it is stopped, its process group is stopped with it. There is no per-run Exec
-budget. The runtime refuses any write through a directory or file grant that would touch a
-granted program's opened file, and a secret refuses `Exec`. The exec directory may not
-contain, or be inside, a writable directory grant. `only` narrows an `Exec` to one granted
-name.
+Native `Exec` uses `--exec=DIR`, with the Wasmtime host as the reference. It is the authority to
+run arbitrary code as the user ([what a command can ask for](wasm-capabilities.md)). At launch
+the runtime opens the directory that plain names are in. A run starts a program by its path with
+`posix_spawn`, on both macOS and Linux: arguments as given, an empty environment unless the
+command gives or shares one, `/dev/null` as input unless the command gives bytes or shares this
+program's, its output and error output captured unless they are shared, no other descriptor than
+the ones passed, and a session and process group of its own. It runs in the caller's directory
+unless the command names one. A program granted `Exec` installs no OS sandbox, since every
+program it starts would inherit it (and macOS refuses a second Seatbelt profile). A Witchy
+program it starts installs its own. A command has the deadline and output limit it asks for, or
+none, as a timeout on a spawned process would. When it is stopped, its process group is stopped
+with it.
 
 Native Linux currently implements a smaller subset.
 
@@ -565,8 +560,6 @@ witchyc="$COMPILER_TARGET/release/witchyc"
 - Landlock ABI 3 or newer (4 for network grants) denies new filesystem access
   covered by its rights. The ruleset allows only the granted roots and files,
   held as descriptors opened at launch, and TCP connect to the granted ports.
-  With `Exec`, it also allows the granted programs and the system paths a
-  started program runs from.
 - Seccomp allows the calls the runtime makes for its own file and network I/O,
   and process exit. `Console<Write>` adds writes to inherited stdout.
   `Allocator` adds heap growth, unmapping, and private anonymous read-write
@@ -1644,7 +1637,7 @@ satisfied:
   and no control byte (lines to 17 bytes); a record's width fits a line; an inherited descriptor's
   number is 3 to 1023 and is its one to four digits (6 bytes); an object identity is digits, a
   colon, digits, at most twenty a side (43 bytes).
-- launch arguments: the stated limits are at most 256 words and 65536 bytes (12 bytes); one limit
+- launch arguments: the stated limits are at most 65,536 words and 1 MiB (12 bytes); one limit
   is its digits' value and no more than its bound, for every bound (11 bytes); the runtime's UTF-8
   check agrees with `core::str::from_utf8` (5 bytes).
 - listener address: it is written whole or not at all, with the port's digits and brackets round

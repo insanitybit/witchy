@@ -1,5 +1,5 @@
 # Capabilities for resolving and staging a frozen TUF graph.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:93656789997cc7a6e56f5c346ff332d76b78c2162d1ba7d48cedc9fafc983d979a92919c3ead82ded8196e3a21f8111e
+<standard>/wasm-vec.wy: Allocator ; digest sha384:9f0c073930e7b8396c224b88e361dac51181c3cbcc33cd9460eeffcf14b69fd28ac931f16b93d7991d4c4312d8750062
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:3e4836e3a3c8765d3883015d633f5e9ba96122535f08ffcfe5b41ca3b81bb9b3f026218e94ccd117e9256d4290c480ea
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
@@ -14,7 +14,7 @@
 <standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:dfca73104fa0a2f3ac4d0751ceddae465085b343632a8362c40f615d80c7801a8d8d193643949d7c459631f2d058381a
 @package-paths: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
-<standard>/wasm-exec.wy: Allocator, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:e1fd928bd799669c80b7e57860613823f4337f8760134c9d08e4dcdcfd0977d15b5cd4d1765461a2a4bc48af828cb5f8
+<standard>/wasm-exec.wy: Allocator, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:eb00aa75bde2087676bac481d8fcbdda91ebe2091c74ab33eab8512df02e8805aa1b95c9460281ed917e08adb3738689
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read> ; no unchecked ; digest sha384:d9b1ffda0166a0931e0c8c5ce51ca0dbd453364236e1eecd744c3845b47e08058594eb893555aafad60b67618679b6e2
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60

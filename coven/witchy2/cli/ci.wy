@@ -1,0 +1,227 @@
+// `coven ci`: the runner's client, the server, and the program the server runs for each request.
+import "release.wy"
+import "shell.wy"
+import "tuf.wy"
+import exec
+import span
+import string
+import text
+import vec
+
+fn refuse(shell: &Shell, reason: &str) -> Result<(), U64>:
+    let message = shell.text("coven CI: ${reason}")?
+    shell.complain(message.as_str())
+    return Err(2)
+
+fn public_key_usage() -> Text:
+    return "usage: coven ci public-key --key SEED"
+
+pub fn public_key(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--key", 0, public_key_usage())?
+    if !options.have("--key"):
+        return shell.invalid(public_key_usage())
+    let key = shell.physical(options.value("--key"))?
+    let signer = shell.command("ci-sign-native").arg("--key").arg(key.as_str())
+    let Reply(code, bytes) = shell.reply(signer.input_text("{\"mode\":\"public-key\"}\n"))?
+    if code != 0:
+        return Err(2)
+    let public = shell.without_newline(bytes)?
+    let mut plain = public.byte_len() != 0
+    for index in 0..public.byte_len():
+        let byte = public.byte_or_end(index)
+        let letter = (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90)
+        if !letter && !(byte >= 48 && byte <= 57) && byte != 95 && byte != 45:
+            plain = false
+    if !plain:
+        shell.complain("coven: CI runner signer refused")
+        return Err(2)
+    if public.byte_len() != 3456:
+        shell.complain("coven: invalid CI runner public key")
+        return Err(2)
+    let answer = shell.text("{\"key\":\"${public.as_str()}\"}")?
+    shell.line(answer.as_str())
+    return Ok(())
+
+fn client_usage() -> Text:
+    return "usage: coven ci stage BUNDLE --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]\n       coven ci receipt PACKAGE DIGEST --origin HTTPS_ORIGIN --key SEED [--ca-file PEM] [--ca-pin PIN]"
+
+// Send a release, or ask for the receipt of one. The runner's token is standard input.
+pub fn client(shell: &Shell, given: &Vec<String>, stages: Bool) -> Result<(), U64>:
+    let count: U64 = if stages: 1 else: 2
+    let options = shell.options(given, "--origin --key --ca-file --ca-pin", count, client_usage())?
+    if !options.have("--origin --key") || options.words.len() != count:
+        return shell.invalid(client_usage())
+    let Ok(key): String = shell.physical(options.value("--key")) else Err(_):
+        return refuse(shell, "cannot locate the runner key directory")
+    let ca = authorities(shell, options.value("--ca-file"), true)?
+    let pinned = options.value("--ca-pin").byte_len() != 0
+    let reader = shell.command("ci_ca_native").arg("--ca-file").arg(ca.as_str())
+    let pin = if pinned: shell.text("${options.value("--ca-pin")}")? else: shell.answer(reader)?
+    if stages:
+        let Ok(bundle): String = shell.physical(options.word(0)) else Err(_):
+            return refuse(shell, "cannot locate the release directory")
+        return send(shell, &options, bundle.as_str(), "stage", ca.as_str(), pin.as_str(), key.as_str(), "", "")
+    // A receipt carries no release bytes. Give the same worker a private empty file.
+    let work = shell.scratch("coven-ci")?
+    let empty = shell.text("${work.as_str()}/empty")?
+    let mut result = shell.write(empty.as_str(), "".as_bytes())
+    if let Ok(_) = result:
+        result = send(shell, &options, empty.as_str(), "receipt", ca.as_str(), pin.as_str(), key.as_str(), options.word(0), options.word(1))
+    shell.remove(work.as_str())
+    return result
+
+fn send(shell: &Shell, options: &Options, bundle: &str, action: &str, ca: &str, pin: &str, key: &str, package: &str, digest: &str) -> Result<(), U64>:
+    let worker = shell.command("coven_ci_native").share_input().arg("--bundle").arg(bundle).arg("--").arg(action)
+    let bound = worker.arg(options.value("--origin")).arg(ca).arg(pin).arg(key)
+    return shell.run(bound.arg(package).arg(digest))
+
+fn ci_server_usage() -> Text:
+    return "usage: coven ci serve --listen ADDRESS --chain FILE --tls-key FILE\nSet COVEN_CI_CONFIG, COVEN_CI_CONFIG_PIN, COVEN_CI_JWKS, COVEN_CI_STAGING and COVEN_CI_NONCE_KEY."
+
+fn setting(shell: &Shell, name: &str) -> Result<String, U64>:
+    let value = shell.variable(name)?
+    if value.byte_len() == 0:
+        let message = shell.text("coven CI: set ${name}")?
+        shell.complain(message.as_str())
+        return Err(2)
+    return Ok(value)
+
+fn located(shell: &Shell, path: &str, reason: &str) -> Result<String, U64>:
+    if let Ok(found) = shell.physical(path):
+        return Ok(found)
+    refuse(shell, reason)?
+    return Err(2)
+
+pub fn serve_ci(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--listen --chain --tls-key", 0, ci_server_usage())?
+    if !options.have("--listen --chain --tls-key"):
+        return shell.invalid(ci_server_usage())
+    let config_name = setting(shell, "COVEN_CI_CONFIG")?
+    let pin = setting(shell, "COVEN_CI_CONFIG_PIN")?
+    let jwks_name = setting(shell, "COVEN_CI_JWKS")?
+    let staging_name = setting(shell, "COVEN_CI_STAGING")?
+    let nonce_name = setting(shell, "COVEN_CI_NONCE_KEY")?
+    let config = located(shell, config_name.as_str(), "cannot locate the configuration directory")?
+    let jwks = located(shell, jwks_name.as_str(), "cannot locate the OIDC key directory")?
+    let nonce = located(shell, nonce_name.as_str(), "cannot locate the nonce key directory")?
+    let key = located(shell, options.value("--tls-key"), "cannot locate the TLS key directory")?
+    let chain = located(shell, options.value("--chain"), "cannot locate the chain directory")?
+    let Ok(staging): String = shell.plain_directory(staging_name.as_str()) else Err(_):
+        return refuse(shell, "initialize the staging database with coven release init, in a directory that is not a symbolic link")
+    let work = shell.scratch("coven-ci-serve")?
+    let sources = Sources(config, pin, jwks, nonce, key, chain, staging)
+    let result = serve_in(shell, options.value("--listen"), &sources, work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+type Sources:
+    config: String
+    pin: String
+    jwks: String
+    nonce: String
+    key: String
+    chain: String
+    staging: String
+
+fn serve_in(shell: &Shell, listen: &str, sources: &Sources, work: &str) -> Result<(), U64>:
+    let relay = shell.command("witchy-local-relay").arg("open").arg("--owner-input").arg("6").arg("1").arg("262144").arg(sources.config.as_str())
+    let opened = relay.arg("--owner-input").arg("7").arg("1").arg("262144").arg(sources.jwks.as_str()).arg("--")
+    let reader = shell.installed("ci_configuration_native")?
+    let checker = opened.arg(reader.as_str()).arg("--config-fd").arg("6").arg("--jwks-fd").arg("7").arg("--").arg(sources.pin.as_str())
+    let Reply(refused, boot) = shell.reply(checker)?
+    if refused != 0:
+        return refuse(shell, "the native verifier refused the pinned CI configuration or OIDC keys")
+    keep(shell, work, "boot", boot.as_slice())?
+    // `valid configuration`, the authority, the audience, then the configuration itself.
+    let Ok(authority): String = line_of(shell, boot.as_slice(), 1) else Err(_):
+        return refuse(shell, "invalid native CI configuration receipt")
+    let Ok(audience): String = line_of(shell, boot.as_slice(), 2) else Err(_):
+        return refuse(shell, "invalid native CI configuration receipt")
+    if !begins(boot.as_slice(), "valid configuration\n"):
+        return refuse(shell, "invalid native CI configuration receipt")
+    let identity = shell.text("${work}/identity")?
+    shell.make_directory(identity.as_str())?
+    let host = shell.text("${authority.as_str()}\n")?
+    keep(shell, identity.as_str(), "authority", host.as_bytes())?
+    let Ok(certificates): Vec<U8> = shell.bounded(sources.chain.as_str(), 65733, "--regular-input") else Err(_):
+        return refuse(shell, "cannot read the TLS chain")
+    keep(shell, identity.as_str(), "chain", certificates.as_slice())?
+    // The first three bytes hold the size of the schema check's JSON header.
+    let mut request: Vec<U8> = Vec.filled(shell.memory(), 3, 0)?
+    let _ = request.set(2, U8.truncate(23))
+    request.extend_from_slice_mut(shell.memory(), "{\"mode\":\"check-schema\"}".as_bytes())?
+    let schema = shell.installed("ci-check-schema")?
+    let keyed = shell.command("witchy-local-relay").arg("open").arg("--private-input").arg("7").arg("32").arg("32").arg(sources.nonce.as_str()).arg("--")
+    let check = keyed.arg(schema.as_str()).arg("--store").arg(sources.staging.as_str()).arg("--nonce-key-fd").arg("7")
+    let Reply(stopped, ready) = shell.reply(check.input(request.as_slice()))?
+    let reply = shell.without_newline(ready)?
+    if stopped != 0 || !reply.equals_text("committed\nready"):
+        return refuse(shell, "CI staging schema unavailable. Run coven release init")
+    let placed = shell.text("${work}/boot")?
+    let database = shell.text("${sources.staging.as_str()}/coven-staging.sqlite3")?
+    let server = shell.installed("ci-serve-native")?
+    let coven = shell.installed("coven")?
+    let held = shell.command("witchy-local-relay").arg("--private-input").arg("6").arg("1").arg("525000").arg(placed.as_str())
+    let both = held.arg("--private-input").arg("7").arg("32").arg("32").arg(sources.nonce.as_str()).arg("1064960").arg("16384")
+    let bound = both.arg(server.as_str()).arg("--binding").arg(listen).arg("--identity").arg(identity.as_str()).arg("--key").arg(sources.key.as_str())
+    let each = bound.arg("--").arg(coven.as_str()).arg("ci-dispatch").arg("6").arg(audience.as_str()).arg(database.as_str()).arg("7")
+    return shell.run(each)
+
+// One line of a worker's reply, which must end in a line feed.
+pub fn line_of(shell: &Shell, bytes: &[U8], number: U64) -> Result<String, U64>:
+    let mut from: U64 = 0
+    let mut line: U64 = 0
+    for at in 0..bytes.len():
+        if U8.to_u64(bytes[at]) != 10:
+            continue
+        if line == number:
+            return String.from_utf8_bytes(shell.memory(), bytes.part(from, at))
+        line += 1
+        from = at + 1
+    return Err(1)
+
+// What answers one request that the server accepted. The relay runs it with the request as its
+// standard input, the checked configuration as descriptor `given[0]` and the nonce key as
+// descriptor `given[3]`. A reply of the single byte 2 is `unavailable`.
+pub fn dispatch_ci(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    if given.len() != 4:
+        return Err(2)
+    let boot = given.cell(0)
+    let key = given.cell(3)
+    let boot_fd = boot.span().parse_u64()?
+    let key_fd = key.span().parse_u64()?
+    let database = given.cell(2)
+    let store = shell.parent(database)?
+    let framer = shell.command("ci_frame_native").arg("--snapshot-fd").arg(boot.as_str()).pass(boot_fd).share_input()
+    let Reply(refused, frame) = shell.reply(framer)?
+    if refused != 0 && frame.len() != 0:
+        shell.print(frame.as_slice().part(0, 1))
+        return Ok(())
+    if refused != 0 || frame.len() == 0:
+        return unavailable(shell)
+    if begins(frame.as_slice(), "C"):
+        let challenger = shell.command("ci_challenge_native").arg("--nonce-key-fd").arg(key.as_str()).pass(key_fd)
+        return shell.run(challenger.arg("--").arg(given.cell(1).as_str()))
+    let stages = begins(frame.as_slice(), "S")
+    if !stages && !begins(frame.as_slice(), "R"):
+        return unavailable(shell)
+    // The frame worker already checked the exact request body and wrote the commit worker's
+    // header after its first byte.
+    let worker: Text = if stages: "ci-stage" else: "ci-receipt"
+    let commit = shell.command(worker).arg("--store").arg(store.as_str()).arg("--nonce-key-fd").arg(key.as_str()).pass(key_fd)
+    let Reply(stopped, transaction) = shell.reply(commit.input(frame.as_slice().part(1, frame.len())))?
+    if stopped != 0:
+        return unavailable(shell)
+    let work = shell.scratch_in("/tmp", "coven-ci-request")?
+    let result = reply_in(shell, work.as_str(), transaction.as_slice())
+    shell.remove(work.as_str())
+    return result
+
+fn unavailable(shell: &Shell) -> Result<(), U64>:
+    shell.print_byte(2)
+    return Ok(())
+
+fn reply_in(shell: &Shell, work: &str, transaction: &[U8]) -> Result<(), U64>:
+    keep(shell, work, "transaction", transaction)?
+    let path = shell.text("${work}/transaction")?
+    return shell.run(shell.command("ci_reply_native").arg("--transaction").arg(path.as_str()))

@@ -9,8 +9,8 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import time
 
+from blocked_worker import wait_for_worker
 from witchy_release import pack
 
 
@@ -98,10 +98,7 @@ def check_staging(coven):
             with subprocess.Popen(command(*stage), cwd=root, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pending:
                 try:
-                    deadline = time.monotonic() + 5
-                    while not list(scratch.glob("coven-staging.*/schema")):
-                        assert pending.poll() is None and time.monotonic() < deadline
-                        time.sleep(0.01)
+                    wait_for_worker(pending, "staging-schema", 10)
                     pending.terminate()
                     pending.wait(timeout=4)
                     stdout, _ = pending.communicate(timeout=1)

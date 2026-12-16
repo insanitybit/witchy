@@ -146,51 +146,6 @@ extern "C" fn witchy_io_root_close(_channel: c_int, writable: bool) -> c_int {
     io(|io| io.close_root(writable))
 }
 
-pub(super) fn witchy_io_exec_args(_channel: c_int, bytes: &[u8]) -> c_int {
-    io(|io| io.exec_append(27, bytes))
-}
-
-pub(super) fn witchy_io_exec_input(_channel: c_int, bytes: &[u8]) -> c_int {
-    io(|io| io.exec_append(30, bytes))
-}
-
-pub(super) fn witchy_io_exec_env(_channel: c_int, bytes: &[u8]) -> c_int {
-    io(|io| io.exec_append(31, bytes))
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_io_exec_cwd(_channel: c_int, source: u32, writable: bool) -> c_int {
-    io(|io| io.exec_cwd(source, writable))
-}
-
-pub(super) fn witchy_io_exec_run(
-    _channel: c_int,
-    program: u32,
-    timeout: u32,
-    budget: u32,
-    argc: u32,
-    code: &mut i64,
-    length: &mut u32,
-    error_length: &mut u32,
-) -> c_int {
-    let mut request = [0u8; 11];
-    request[0] = program as u8;
-    request[1..5].copy_from_slice(&timeout.to_be_bytes());
-    request[5..9].copy_from_slice(&budget.to_be_bytes());
-    request[9] = argc as u8;
-    if io_state::with(|io| io.exec_run(&mut request)) != Some(true) {
-        return 5;
-    }
-    *code = i64::from(u16::from_be_bytes([request[1], request[2]]));
-    *length = u32::from_be_bytes([request[3], request[4], request[5], request[6]]);
-    *error_length = u32::from_be_bytes([request[7], request[8], request[9], request[10]]);
-    i32::from(request[0])
-}
-
-pub(super) fn witchy_io_exec_out(_channel: c_int, bytes: &mut [u8]) -> c_int {
-    io_state::exec_output(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::net_access::{Stream, stream_operation};

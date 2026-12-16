@@ -4260,7 +4260,8 @@ and it was most of the noise in ordinary code.
 
 `fn main(...) -> Result<(), U64>` builds for Wasm as it did for native, so
 `?` works in `main` as in any function. `Ok(())` is status 0. `Err(code)`
-is a failed run with status `code` when it is 1 to 99, and 1 otherwise.
+is a failed run with status `code` when it is 1 to 255, and 1 otherwise
+(1 to 99 until 2026-12-16).
 The run finished in order, so what it wrote is still its output, and the
 host says `main returned Err(code)`. The module's `run` export is then
 `() -> (i32, i64)`, the result's tag and code, and the host's profile
@@ -8364,3 +8365,47 @@ describes the public operations and their progress guarantees.
   kept its connection open.
 - **Decision:** the macOS profile allows reading each directory a launch attached as a read alias.
   It did not once programs confined themselves, and `coven tuf publish` refused every mirror.
+
+## `Exec` is arbitrary code execution (2026-12-16)
+
+- **Context:** an `Exec` named the programs it could run and the variables it could give them, was
+  narrowed with `only`, and was refused beside a secret or a writable directory that held a
+  program. None of that bounded what a program did once started: it has no capabilities of its own
+  to check. The rules cost every caller, and Coven and Grimoire kept shell launchers because a
+  Witchy program could not do what a launcher does.
+- **Decision:** `Exec` runs any program as the user. The program lists, `only`, the declared
+  variables and their refusal list, and the refusals beside secrets and writable directories are
+  gone. The manifest says `[exec] tools = true`, and a review says it can run any program. Whoever
+  starts the program decides whether that is acceptable, and only a sandbox around it constrains
+  it. The caller decides which of its own parts get the capability.
+- **Decision:** what stays is what makes a spawned process predictable, not safe: arguments arrive
+  whole, no shell reads them, no descriptor leaks, the environment is empty unless given, a command
+  can have a deadline and an output limit, and stopping a program stops its command.
+- **Decision:** a native command can share this program's streams, environment and descriptors, and
+  start in a directory by path. There is no call that replaces the program with another. A front
+  end outlives its commands to remove what it staged, and sharing the streams covers the rest.
+- **Decision:** there is no way to hand a capability to a child Witchy process. With `Exec` a
+  program can already start anything with any flags, so a typed handover would promise a limit that
+  does not exist.
+- **Decision:** `main` can exit with any status from 1 to 255, since a front end passes on its
+  command's, and `Args` can ask for 65,536 words and 1 MiB.
+
+## Coven and Grimoire start without a shell (2026-12-16)
+
+- **Decision:** `coven` and `grimoire` are native programs that read their arguments and run the
+  workers beside them, sharing `coven/witchy2/cli/shell.wy`. A front end holds `Exec`, so it can do
+  what the user can. Confinement is in the workers, each of which has only the files and directories
+  it is given. The servers run `coven` again for each request, so there is one program to pin.
+- **Decision:** a front end names files with the operating system's programs (`realpath`, `stat`,
+  `mktemp`), by absolute path and with a fixed `PATH`. It holds no directory of its own, so a path
+  the user names can be anywhere.
+- **Decision:** the installed compiler reads the Lean SDK's path from `lean-root` beside itself when
+  `WITCHY_WASM_LEAN_ROOT` is not set. A launcher exported it before.
+- **Decision:** `coven tuf serve` no longer tells systemd that it is ready. The deployed mirror has
+  a service launcher of its own that does. A command that is told to stop exits with 128 plus the
+  signal's number, where some launchers said 1.
+- **Not done:** the installers and the deployment's service launchers, which check digests before
+  anything is started, are still shell scripts.
+- **Found on the way:** a program with about 700 different text literals did not compile, since one
+  generated function told all of them apart. It is now one function for each 512, and the limit is
+  the 4,096 it was meant to be.

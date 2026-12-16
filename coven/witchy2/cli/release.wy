@@ -1,0 +1,153 @@
+// Commands that read and write releases: `inspect`, `pack`, `tls-prepare`, `mirror-check`, and
+// the publisher's `tuf` commands.
+import "shell.wy"
+import exec
+import string
+import text
+import vec
+
+pub fn inspect(shell: &Shell, given: &Vec<String>, usage: &str) -> Result<(), U64>:
+    let options = shell.options(given, "", 1, usage)?
+    if options.words.len() != 1:
+        return shell.invalid(usage)
+    let bundle = shell.real(options.word(0))?
+    if !shell.is("-f", bundle.as_str())?:
+        shell.complain("coven: inspect requires a regular release file")
+        return Err(1)
+    return shell.run(shell.command("inspect_release_native").arg("--bundle").arg(bundle.as_str()))
+
+fn pack_usage() -> Text:
+    return "Usage: coven pack PACKAGE [--manifest-pin SHA384]"
+
+// Both workers read the directory by descriptor 3 in the launcher's place: they run in it. The
+// second checks the digest of the manifest that named the source before it follows any import.
+pub fn pack(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--manifest-pin", 1, pack_usage())?
+    if options.words.len() != 1 || options.flags.len() > 1:
+        return shell.invalid(pack_usage())
+    let package = options.word(0)
+    let pin = options.value("--manifest-pin")
+    if package.byte_len() == 0:
+        return shell.invalid(pack_usage())
+    let directory = shell.is("-d", package)?
+    let manifest = if directory: shell.text("${package}/witchy.toml")? else: shell.text("${package}")?
+    let resolved = shell.real(manifest.as_str())?
+    if options.flags.len() == 1 && (pin.byte_len() == 0 || !resolved.equals_text(package)):
+        shell.complain("coven: a manifest pin requires the absolute resolved manifest path and a SHA-384 pin")
+        return Err(2)
+    let leaf = after_last_slash(shell, &resolved)?
+    let root = shell.part(&resolved, 0, resolved.byte_len() - leaf.byte_len())?
+    let planner = shell.command("pack_release_native").cwd_path(root.as_str()).arg("--").arg(leaf.as_str()).arg(pin)
+    let plan = shell.answer(planner)?
+    let Ok(line): U64 = plan.find_byte(U8.truncate(10), 0) else Err(_):
+        return Err(1)
+    let captured = shell.part(&plan, 0, line)?
+    let source = shell.part(&plan, line + 1, plan.byte_len())?
+    let placed = shell.text("${root.as_str()}${source.as_str()}")?
+    let found = shell.real(placed.as_str())?
+    if !found.starts_with_text(root.as_str()):
+        shell.complain("coven: the package source must be inside the package directory")
+        return Err(1)
+    let entry = shell.part(&found, root.byte_len(), found.byte_len())?
+    let packer = shell.command("pack_release_native").cwd_path(root.as_str()).arg("--")
+    return shell.run(packer.arg(leaf.as_str()).arg(captured.as_str()).arg(entry.as_str()))
+
+pub fn after_last_slash(shell: &Shell, path: &String) -> Result<String, U64>:
+    let mut at = path.byte_len()
+    while at > 0 && path.byte_or_end(at - 1) != 47:
+        at -= 1
+    return shell.part(path, at, path.byte_len())
+
+fn sign_usage() -> Text:
+    return "usage: coven tuf sign-package BUNDLE --registry-id ID --key FILE --out FILE"
+
+pub fn sign_package(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--registry-id --key --out", 1, sign_usage())?
+    if options.words.len() != 1 || !options.have("--registry-id --key --out"):
+        return shell.invalid(sign_usage())
+    let signer = shell.command("tuf_publisher_sign_native").arg("--bundle").arg(options.word(0))
+    return shell.run(signer.arg("--key").arg(options.value("--key")).arg("--out").arg(options.value("--out")).arg("--").arg(options.value("--registry-id")))
+
+fn prepare_usage() -> Text:
+    return "usage: coven tls-prepare --origin HTTPS_ORIGIN --fullchain PEM --ca-file PEM --key DER --out FILE"
+
+pub fn tls_prepare(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--origin --fullchain --ca-file --key --out", 0, prepare_usage())?
+    if !options.have("--origin --fullchain --ca-file --key --out"):
+        return shell.invalid(prepare_usage())
+    let ca = shell.real(options.value("--ca-file"))?
+    let chain = shell.real(options.value("--fullchain"))?
+    let key = shell.physical(options.value("--key"))?
+    let work = shell.scratch("coven-tls-prepare")?
+    let result = tls_prepare_in(shell, &options, ca.as_str(), chain.as_str(), key.as_str(), work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn tls_prepare_in(shell: &Shell, options: &Options, ca: &str, chain: &str, key: &str, work: &str) -> Result<(), U64>:
+    let verifier = shell.bare("coven-tls-verify").arg("--ca-file").arg(ca).arg("--chain-file").arg(chain).arg("--key").arg(key)
+    let verified = shell.bytes(verifier.arg("--").arg(options.value("--origin")))?
+    let path = shell.text("${work}/verified")?
+    shell.write(path.as_str(), verified.as_slice())?
+    return shell.run(shell.bare("coven-tls-publish").arg("--verified-file").arg(path.as_str()).arg("--destination-file").arg(options.value("--out")))
+
+fn check_usage() -> Text:
+    return "usage: coven mirror-check --origin HTTPS_ORIGIN --ca-file PEM --ca-pin PIN [--route timestamp|catalog]"
+
+fn unchecked(shell: &Shell, reason: &str) -> Result<(), U64>:
+    let message = shell.text("coven mirror check: ${reason}")?
+    shell.complain(message.as_str())
+    return Err(2)
+
+pub fn mirror_check(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--origin --ca-file --ca-pin --route", 0, check_usage())?
+    if !options.have("--origin --ca-file --ca-pin"):
+        return shell.invalid(check_usage())
+    let origin = String.from_str(shell.memory(), options.value("--origin"))?
+    if !origin.starts_with_text("https://"):
+        return unchecked(shell, "mirror check requires an HTTPS origin")
+    // The worker checks the canonical origin. Limit the characters here before using the
+    // authority in a network grant and the request's JSON string.
+    let authority = shell.part(&origin, 8, origin.byte_len())?
+    let mut port = false
+    let mut plain = authority.byte_len() != 0 && authority.byte_len() <= 259
+    for index in 0..authority.byte_len():
+        let byte = authority.byte_or_end(index)
+        port = port || byte == 58
+        // Letters, digits, `:`, `-` and `.`.
+        if !(byte >= 97 && byte <= 122) && !(byte >= 48 && byte <= 58) && byte != 45 && byte != 46:
+            plain = false
+    if !plain:
+        return unchecked(shell, "invalid HTTPS authority")
+    let suffix: Text = if port: "" else: ":443"
+    let endpoint = shell.text("${authority.as_str()}${suffix}")?
+    let route_given = options.value("--route").byte_len() != 0
+    let route = if route_given: shell.text("${options.value("--route")}")? else: shell.text("timestamp")?
+    if !route.equals_text("timestamp") && !route.equals_text("catalog"):
+        return unchecked(shell, "route must be timestamp or catalog")
+    let pin = options.value("--ca-pin")
+    if !is_pin(pin):
+        return unchecked(shell, "invalid CA SHA-384 pin")
+    let Ok(ca): String = shell.real(options.value("--ca-file")) else Err(_):
+        return unchecked(shell, "cannot locate the CA file")
+    let request = shell.text("{\"ca_pin\":\"${pin}\",\"origin\":\"${origin.as_str()}\",\"route\":\"${route.as_str()}\"}\n")?
+    let checker = shell.bare("mirror-check-native").arg("--ca-file").arg(ca.as_str()).arg("--endpoint").arg(endpoint.as_str())
+    let Reply(code, bytes) = shell.reply(checker.input_text(request.as_str()))?
+    if code != 0:
+        return unchecked(shell, "native mirror checker failed")
+    let reply = shell.without_newline(bytes)?
+    if reply.equals_text("refused 7"):
+        return unchecked(shell, "HTTPS CA bundle does not match its pin")
+    let start: Text = "{\"content_length\":"
+    let end: Text = ",\"status\":200}"
+    if !reply.starts_with_text(start) || reply.byte_len() <= start.byte_len() + end.byte_len():
+        return unchecked(shell, "Witchy refused the mirror identity or route response")
+    let length = shell.part(&reply, start.byte_len(), reply.byte_len() - end.byte_len())?
+    let expected = shell.text("${start}${length.as_str()}${end}")?
+    let mut number = length.byte_len() <= 20 && length.byte_or_end(0) != 48
+    for index in 0..length.byte_len():
+        let byte = length.byte_or_end(index)
+        number = number && byte >= 48 && byte <= 57
+    if !number || !reply.equals_text(expected.as_str()):
+        return unchecked(shell, "invalid reply")
+    shell.line(reply.as_str())
+    return Ok(())

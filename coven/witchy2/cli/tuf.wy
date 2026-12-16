@@ -1,0 +1,408 @@
+// `coven tuf` and `coven web`: TUF metadata, the published mirror, and its readers.
+import "release.wy"
+import "shell.wy"
+import console
+import exec
+import string
+import text
+import vec
+
+const MAX_BUNDLES: U64 = 21620
+const MAX_KEYS: U64 = 224
+
+fn failed(shell: &Shell, message: &str) -> Result<(), U64>:
+    let text = shell.text("coven: ${message}")?
+    shell.complain(text.as_str())
+    return Err(1)
+
+// `fetch NAME VERSION` or `catalog`: the catalog's bytes are standard output unless `kept`.
+fn fetcher(shell: &Shell, given: &Vec<String>, fetches: Bool, usage: &str) -> Result<Command, U64>:
+    let options = shell.options(given, if fetches: "--registry --id --root --root-pin --trust --trust-pin --out --ca-file --ca-pin --expect-snapshot --expect-target --expect" else: "--registry --id --root --root-pin --trust --trust-pin --ca-file --ca-pin --expect-snapshot --expect-timestamp", 2, usage)?
+    let complete = options.have("--registry --id --root --root-pin --trust --trust-pin")
+    let expected: U64 = if fetches: 2 else: 0
+    if !complete || options.words.len() != expected || (fetches && options.value("--out").byte_len() == 0):
+        shell.complain(usage)
+        return Err(2)
+    let coordinate = if fetches: shell.text("${options.word(0)}/${options.word(1)}.coven")? else: shell.text("")?
+    let output = if fetches: shell.physical(options.value("--out"))? else: shell.text("")?
+    let root = shell.real(options.value("--root"))?
+    let trust = shell.real(options.value("--trust"))?
+    let ca = authorities(shell, options.value("--ca-file"), false)?
+    let trust_bytes = shell.read(trust.as_str())?
+    let size = shell.number(trust_bytes.len())?
+    let state = state_directory(shell)?
+    let guard = shell.text("${state.as_str()}/.native-client-lock")?
+    let client = shell.command("coven-fetch-native").arg("--state").arg(state.as_str()).arg("--guard").arg(guard.as_str())
+    let bound = client.arg("--root").arg(root.as_str()).arg("--trust").arg(trust.as_str()).arg("--")
+    let source = bound.arg(options.value("--registry")).arg(options.value("--id")).arg(options.value("--root-pin")).arg(options.value("--trust-pin"))
+    let target = source.arg(coordinate.as_str()).arg(ca.as_str()).arg(options.value("--ca-pin")).arg(output.as_str())
+    let proof = options.value(if fetches: "--expect-target" else: "--expect-timestamp")
+    return Ok(target.arg(options.value("--expect-snapshot")).arg(proof).arg(options.value("--expect")).arg(size.as_str()))
+
+// The PEM authorities to trust: the file chosen, or the system's.
+pub fn authorities(shell: &Shell, chosen: &str, from_environment: Bool) -> Result<String, U64>:
+    if chosen.byte_len() != 0:
+        return shell.real(chosen)
+    let named = shell.variable("SSL_CERT_FILE")?
+    if from_environment && named.byte_len() != 0:
+        if shell.is("-f", named.as_str())?:
+            let found = shell.real(named.as_str())?
+            return Ok(found)
+    if shell.is("-f", "/etc/ssl/certs/ca-certificates.crt")?:
+        return shell.real("/etc/ssl/certs/ca-certificates.crt")
+    if shell.is("-f", "/etc/ssl/cert.pem")?:
+        return shell.real("/etc/ssl/cert.pem")
+    shell.complain("coven: supply a PEM CA bundle with --ca-file")
+    return Err(2)
+
+fn state_directory(shell: &Shell) -> Result<String, U64>:
+    let base = shell.variable("XDG_STATE_HOME")?
+    let home = shell.variable("HOME")?
+    let named = base.byte_len() != 0
+    if !named && home.byte_len() == 0:
+        shell.complain("coven: set HOME or XDG_STATE_HOME")
+        return Err(2)
+    let state = if named: shell.text("${base.as_str()}/coven/tuf")? else: shell.text("${home.as_str()}/.local/state/coven/tuf")?
+    let lock = shell.text("${state.as_str()}/.native-client-lock")?
+    shell.run(shell.command("/bin/mkdir").arg("-p").arg("--").arg(lock.as_str()))?
+    return shell.directory(state.as_str())
+
+pub fn fetch(shell: &Shell, given: &Vec<String>, fetches: Bool, usage: &str) -> Result<(), U64>:
+    let client = fetcher(shell, given, fetches, usage)?
+    return shell.run(client)
+
+fn seal_usage() -> Text:
+    return "usage: coven tuf seal SHA384 --staging-dir DIR --publisher-signature FILE --trust FILE --witness-key FILE --out FILE"
+
+pub fn seal(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--staging-dir --publisher-signature --trust --witness-key --out", 1, seal_usage())?
+    if options.words.len() != 1 || !options.have("--staging-dir --publisher-signature --trust --witness-key --out"):
+        return shell.invalid(seal_usage())
+    if !is_pin(options.word(0)):
+        return shell.invalid(seal_usage())
+    let work = shell.scratch("coven-seal")?
+    let result = seal_in(shell, &options, work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn seal_in(shell: &Shell, options: &Options, work: &str) -> Result<(), U64>:
+    let digest = options.word(0)
+    let staging = options.value("--staging-dir")
+    let query = shell.text("{\"digest\":\"${digest.as_str()}\"}\n")?
+    let snapshot = shell.bytes(shell.command("tuf-seal-snapshot").arg("--store").arg(staging).input_text(query.as_str()))?
+    keep(shell, work, "snapshot", snapshot.as_slice())?
+    let trust = shell.bytes(shell.command("tuf_seal_capture_native").arg("--source").arg(options.value("--trust")))?
+    keep(shell, work, "trust", trust.as_slice())?
+    let signature = shell.bytes(shell.command("tuf_seal_capture_native").arg("--source").arg(options.value("--publisher-signature")))?
+    keep(shell, work, "publisher", signature.as_slice())?
+    let Reply(unframed, request) = shell.reply(shell.command("tuf_seal_records_native").arg("--stage").arg(work).arg("--").arg("request").arg(digest))?
+    if unframed != 0:
+        return failed(shell, "could not prepare the staged release evidence")
+    let target = shell.bytes(shell.command("tuf_witness_seal").arg("--witness-key").arg(options.value("--witness-key")).input(request.as_slice()))?
+    keep(shell, work, "target", target.as_slice())?
+    let Reply(refused, receipt) = shell.reply(shell.command("tuf_seal_records_native").arg("--stage").arg(work).arg("--").arg("receipt"))?
+    if refused != 0:
+        if begins(target.as_slice(), "refused key"):
+            return failed(shell, "wrong approval witness key")
+        if begins(target.as_slice(), "refused policy"):
+            return failed(shell, "active staging policy differs from the release trust file")
+        if begins(target.as_slice(), "refused digest"):
+            return failed(shell, "staged bytes do not match their digest")
+        return failed(shell, "approval witness refused the staged release")
+    keep(shell, work, "receipt", receipt.as_slice())?
+    let path = shell.text("${work}/receipt")?
+    // The publisher checks the same SQLite row under a write reservation before creating the
+    // final file. It reports the checked snapshot only on success.
+    let publisher = shell.command("tuf-seal-publish").arg("--store").arg(staging).arg("--receipt").arg(path.as_str())
+    let Reply(code, published) = shell.reply(publisher.arg("--out").arg(options.value("--out")).input_text(query.as_str()))?
+    if code != 0 || !same(snapshot.as_slice(), published.as_slice()):
+        return failed(shell, "could not publish the seal with the current evidence and an unused output path")
+    return Ok(())
+
+// Write a file of a scratch directory.
+pub fn keep(shell: &Shell, work: &str, name: &str, bytes: &[U8]) -> Result<(), U64>:
+    let path = shell.text("${work}/${name}")?
+    return shell.write(path.as_str(), bytes)
+
+pub fn same(left: &[U8], right: &[U8]) -> Bool:
+    return left.len() == right.len() && begins_bytes(left, right)
+
+fn begins_bytes(bytes: &[U8], start: &[U8]) -> Bool:
+    if bytes.len() < start.len():
+        return false
+    for index in 0..start.len():
+        if bytes[index] != start[index]:
+            return false
+    return true
+
+pub fn begins(bytes: &[U8], start: &str) -> Bool:
+    return begins_bytes(bytes, start.as_bytes())
+
+fn authorize_usage() -> Text:
+    return "usage: coven tuf authorize [BUNDLE ...] --role ROLE --parent FILE --parent-pin PIN --trust FILE --trust-pin PIN --version N --valid-days N --key FILE [--key FILE ...] --out FILE"
+
+pub fn authorize(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--role --parent --parent-pin --trust --trust-pin --version --valid-days --out --key", MAX_BUNDLES, authorize_usage())?
+    let mut keys: U64 = 0
+    for index in 0..options.flags.len():
+        if options.flags.cell(index).equals_text("--key"):
+            keys += 1
+    let complete = options.have("--role --parent --parent-pin --trust --trust-pin --version --valid-days --out")
+    if !complete || keys == 0 || keys > MAX_KEYS:
+        return shell.invalid(authorize_usage())
+    let work = shell.scratch("coven-authorize")?
+    let result = authorize_in(shell, &options, work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn capture(shell: &Shell, source: &str, work: &str, kind: &str, name: &str) -> Result<(), U64>:
+    let bytes = shell.bytes(shell.command("tuf_delegate_capture_native").arg("--source").arg(source).arg("--stage").arg(work).arg("--").arg(kind))?
+    return keep(shell, work, name, bytes.as_slice())
+
+fn records(shell: &Shell, work: &str, action: &str) -> Command:
+    return shell.command("tuf_delegate_records_native").arg("--stage").arg(work).arg("--").arg(action)
+
+fn authorize_in(shell: &Shell, options: &Options, work: &str) -> Result<(), U64>:
+    let role = options.value("--role")
+    let parent_pin = options.value("--parent-pin")
+    let trust_pin = options.value("--trust-pin")
+    capture(shell, options.value("--parent"), work, "parent", "parent.json")?
+    capture(shell, options.value("--trust"), work, "trust", "trust.json")?
+    let mut names = String.new(shell.memory())?
+    for index in 0..options.words.len():
+        let record = shell.bytes(shell.command("tuf_delegate_capture_native").arg("--source").arg(options.word(index)).arg("--stage").arg(work).arg("--").arg("bundle"))?
+        // A digest, a line feed, then the target's bytes.
+        if record.len() < 97 || U8.to_u64(record[96]) != 10:
+            return Err(1)
+        let mut name = shell.text("target-")?
+        for at in 0..96:
+            let byte = U8.to_u64(record[at])
+            if !(byte >= 48 && byte <= 57) && !(byte >= 97 && byte <= 102):
+                return Err(1)
+            name.push(shell.memory(), byte)?
+            names.push(shell.memory(), byte)?
+        names.push(shell.memory(), 10)?
+        keep(shell, work, name.as_str(), record.as_slice().part(97, record.len()))?
+    keep(shell, work, "bundles.txt", names.as_bytes())?
+    let count = shell.number(options.words.len())?
+    let planner = records(shell, work, "prepare").arg(role).arg(parent_pin).arg(trust_pin).arg(options.value("--version"))
+    let request = shell.bytes(planner.arg(options.value("--valid-days")).arg(count.as_str()))?
+    keep(shell, work, "request.json", request.as_slice())?
+    let prepared = shell.bytes(shell.command("tuf_delegate_prepare").arg("--stage").arg(work))?
+    keep(shell, work, "prepared", prepared.as_slice())?
+    let Reply(refused, unsigned) = shell.reply(records(shell, work, "unsigned"))?
+    if refused != 0:
+        if begins(prepared.as_slice(), "refused pin\n"):
+            return failed(shell, "parent TUF metadata or release trust does not match its pin")
+        if begins(prepared.as_slice(), "refused role\n"):
+            return failed(shell, "invalid delegated role, version, or validity period")
+        if begins(prepared.as_slice(), "refused evidence\n"):
+            return failed(shell, "Witchy release evidence rejected")
+        if begins(prepared.as_slice(), "refused target\n"):
+            return failed(shell, "target is outside the delegation, listed twice, or expires after its parent")
+        return failed(shell, "Witchy delegated TUF preparer refused")
+    keep(shell, work, "unsigned.json", unsigned.as_slice())?
+    let signing = shell.bytes(records(shell, work, "sign").arg(role).arg(parent_pin).arg(trust_pin))?
+    keep(shell, work, "request.json", signing.as_slice())?
+    let mut signatures: Vec<U8> = Vec.new()
+    for index in 0..options.flags.len():
+        if !options.flags.cell(index).equals_text("--key"):
+            continue
+        let reply = shell.bytes(shell.command("tuf_delegate_sign").arg("--stage").arg(work).arg("--key").arg(options.values.cell(index).as_str()))?
+        if begins(reply.as_slice(), "refused independent key\n"):
+            return failed(shell, "the delegated signing key must be independent of publisher and approval keys")
+        if begins(reply.as_slice(), "refused unassigned key\n"):
+            return failed(shell, "signing key is outside the TUF delegation")
+        if begins(reply.as_slice(), "refused target evidence\n"):
+            return failed(shell, "delegated target lacks matching verified release evidence")
+        if begins(reply.as_slice(), "refused"):
+            return failed(shell, "Witchy delegated TUF signer refused")
+        signatures.extend_from_slice_mut(shell.memory(), reply.as_slice())?
+    keep(shell, work, "signatures.raw", signatures.as_slice())?
+    let Reply(unsuitable, signed) = shell.reply(records(shell, work, "signatures"))?
+    if unsuitable != 0:
+        return failed(shell, "delegated TUF signing failed or the signing keys were repeated")
+    keep(shell, work, "signatures.json", signed.as_slice())?
+    let last = shell.bytes(records(shell, work, "finalize").arg(role).arg(parent_pin))?
+    keep(shell, work, "request.json", last.as_slice())?
+    return shell.run(shell.command("tuf_delegate_finalize_native").arg("--stage").arg(work).arg("--out").arg(options.value("--out")))
+
+fn rotate_usage() -> Text:
+    return "usage: coven tuf rotate-policy [BUNDLE ...] --trust FILE --trust-pin PIN --policy FILE --out FILE"
+
+pub fn rotate_policy(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--trust --trust-pin --policy --out", MAX_BUNDLES, rotate_usage())?
+    if !options.have("--trust --policy --out") || !is_pin(options.value("--trust-pin")):
+        return shell.invalid(rotate_usage())
+    let work = shell.scratch("coven-rotate-policy")?
+    let result = rotate_in(shell, &options, work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn rotate_in(shell: &Shell, options: &Options, work: &str) -> Result<(), U64>:
+    let count = shell.number(options.words.len())?
+    let request = shell.text("{\"count\":${count.as_str()},\"trust\":\"${options.value("--trust-pin")}\"}\n")?
+    capture(shell, options.value("--trust"), work, "trust", "trust.json")?
+    capture(shell, options.value("--policy"), work, "trust", "policy.json")?
+    for index in 0..options.words.len():
+        let number = shell.number(index)?
+        let name = shell.text("target-${number.as_str()}")?
+        capture(shell, options.word(index), work, "parent", name.as_str())?
+    let result = shell.bytes(shell.command("tuf_rotate_policy").arg("--stage").arg(work).input_text(request.as_str()))?
+    keep(shell, work, "result", result.as_slice())?
+    return shell.run(shell.command("tuf_rotate_publish_native").arg("--stage").arg(work).arg("--out").arg(options.value("--out")))
+
+fn publish_usage() -> Text:
+    return "usage: coven tuf publish --incoming DIR --mirror DIR --root FILE --root-pin PIN --trust FILE --trust-pin PIN"
+
+pub fn publish(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--incoming --mirror --root --root-pin --trust --trust-pin", 0, publish_usage())?
+    if !options.have("--incoming --mirror --root --root-pin --trust --trust-pin"):
+        return shell.invalid(publish_usage())
+    let identity = shell.identity(options.value("--mirror"))?
+    let work = shell.scratch("coven-publish")?
+    let result = publish_in(shell, &options, identity.as_str(), work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn publish_in(shell: &Shell, options: &Options, identity: &str, work: &str) -> Result<(), U64>:
+    let mirror = options.value("--mirror")
+    let source = shell.text("${work}/source")?
+    shell.make_directory(source.as_str())?
+    capture(shell, options.value("--root"), source.as_str(), "parent", "initial-root.json")?
+    capture(shell, options.value("--trust"), source.as_str(), "trust", "release-trust.json")?
+    let spool = shell.text("${work}/spool")?
+    while true:
+        shell.make_directory(spool.as_str())?
+        let reader = shell.command("tuf_prepare_repository_native").arg("--source").arg(source.as_str()).arg("--incoming").arg(options.value("--incoming"))
+        let bound = reader.arg("--published").arg(mirror).arg("--mirror-id").arg(identity).arg("--spool").arg(spool.as_str())
+        let prepared = shell.answer(bound.arg("--").arg(options.value("--root-pin")).arg(options.value("--trust-pin")))?
+        let Ok(line): U64 = prepared.find_byte(U8.truncate(10), 0) else Err(_):
+            return Err(1)
+        let baseline = shell.part(&prepared, 0, line)?
+        let receipt = shell.part(&prepared, line + 1, prepared.byte_len())?
+        let commit = shell.bytes(shell.command("tuf_pack_repository_commit").arg("--spool").arg(spool.as_str()).arg("--").arg(baseline.as_str()))?
+        let committer = shell.command("tuf_commit_repository").arg("--mirror").arg(mirror).arg("--mirror-id").arg(identity)
+        let Outcome(code, errors) = shell.outcome(committer.input(commit.as_slice()))?
+        if code == 0:
+            shell.line(receipt.as_str())
+            return Ok(())
+        if code != 2 || !same(errors.as_slice(), "coven: the published timestamp changed during preparation\n".as_bytes()):
+            shell.complain_bytes(errors.as_slice())
+            return Err(1)
+        // Another publication came first: prepare against what it published.
+        shell.remove(spool.as_str())
+    return Err(1)
+
+fn mirror_usage() -> Text:
+    return "usage: coven tuf serve --mirror DIR --tls-key FILE [--listen ADDRESS] [--tls-ca-file FILE] [--tls-ca-pin PIN]"
+
+fn unserved(shell: &Shell, reason: &str) -> Result<(), U64>:
+    let message = shell.text("coven mirror: ${reason}")?
+    shell.complain(message.as_str())
+    return Err(2)
+
+// Serve a published mirror. The listener prints `READY` once it accepts connections.
+pub fn serve(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--mirror --tls-key --listen --tls-ca-file --tls-ca-pin", 0, mirror_usage())?
+    if !options.have("--mirror --tls-key"):
+        return shell.invalid(mirror_usage())
+    let pin = options.value("--tls-ca-pin")
+    let authority = options.value("--tls-ca-file")
+    if pin.byte_len() != 0:
+        if authority.byte_len() == 0:
+            return unserved(shell, "a CA pin requires --tls-ca-file")
+        if !is_pin(pin):
+            return unserved(shell, "invalid TLS CA SHA-384 pin")
+    let mirror = options.value("--mirror")
+    let Ok(key): String = shell.physical(options.value("--tls-key")) else Err(_):
+        return unserved(shell, "cannot locate the TLS key directory")
+    let Ok(mirror_id): String = shell.identity(mirror) else Err(_):
+        return unserved(shell, "cannot identify the mirror directory")
+    let Ok(key_id): String = shell.identity(key.as_str()) else Err(_):
+        return unserved(shell, "cannot identify the TLS key")
+    let root_id = shell.identity("/")?
+    if mirror_id.equals_text(root_id.as_str()):
+        return unserved(shell, "the mirror directory cannot be the filesystem root")
+    if authority.byte_len() != 0:
+        let Ok(ca): String = shell.real(authority) else Err(_):
+            return unserved(shell, "cannot locate the TLS CA file")
+        let checker = shell.bare("mirror-serve-check").arg("--mirror").arg(mirror).arg("--published-id").arg(mirror_id.as_str())
+        let Reply(code, receipt) = shell.reply(checker.arg("--ca-file").arg(ca.as_str()).arg("--tls-key").arg(key.as_str()).arg("--tls-key-id").arg(key_id.as_str()))?
+        if code != 0:
+            return unserved(shell, "native TLS identity check failed")
+        // `verified`, a line feed, then the digest of the authorities.
+        if !begins(receipt.as_slice(), "verified\n"):
+            return unserved(shell, "native TLS identity check refused the certificate chain, hostname or signing key")
+        if receipt.len() != 57:
+            return unserved(shell, "invalid native TLS identity receipt")
+        if pin.byte_len() != 0:
+            let digest = hexadecimal(shell, receipt.as_slice().part(9, 57))?
+            let found = shell.text("sha384:${digest.as_str()}")?
+            if !found.equals_text(pin):
+                return unserved(shell, "mirror TLS CA bundle differs from its independent pin")
+    let chosen = options.value("--listen").byte_len() != 0
+    let listen = if chosen: shell.text("${options.value("--listen")}")? else: shell.text("127.0.0.1:8419")?
+    let listener = shell.bare("mirror-serve").arg("--mirror").arg(mirror).arg("--published-id").arg(mirror_id.as_str())
+    let bound = listener.arg("--binding").arg(listen.as_str())
+    let ready = bound.arg("--tls-key").arg(key.as_str()).arg("--tls-key-id").arg(key_id.as_str())
+    return shell.run(ready)
+
+fn hexadecimal(shell: &Shell, bytes: &[U8]) -> Result<String, U64>:
+    let mut text = String.new(shell.memory())?
+    for index in 0..bytes.len():
+        let byte = U8.to_u64(bytes[index])
+        text.push(shell.memory(), digit(byte / 16))?
+        text.push(shell.memory(), digit(byte % 16))?
+    return Ok(text)
+
+fn digit(value: U64) -> U64:
+    return if value < 10: 48 + value else: 87 + value
+
+fn web_usage() -> Text:
+    return "usage: coven web publish --mirror DIR --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]"
+
+// Publish the web catalog of one verified TUF snapshot into the mirror that serves it.
+pub fn web(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--mirror --registry --id --root --root-pin --trust --trust-pin --ca-file --ca-pin --expect-snapshot --expect-timestamp", 1, web_usage())?
+    if options.words.len() != 1:
+        return shell.invalid(web_usage())
+    let action = options.word(0)
+    if action.byte_len() != 7 || !begins(action.as_bytes(), "publish"):
+        return shell.invalid(web_usage())
+    // Everything but the mirror is `coven tuf catalog`'s.
+    let mut rest: Vec<String> = Vec.new()
+    for index in 0..options.flags.len():
+        let flag = options.flags.cell(index)
+        let value = options.values.cell(index)
+        if flag.equals_text("--mirror"):
+            continue
+        let word = shell.text("${flag.as_str()}=${value.as_str()}")?
+        shell.add(&mut rest, word)?
+    let mirror = options.value("--mirror")
+    if mirror.byte_len() == 0:
+        return shell.invalid(web_usage())
+    let identity = shell.identity(mirror)?
+    let client = fetcher(shell, &rest, false, web_usage())?
+    let catalog = shell.bytes(client)?
+    let mut request: Vec<U8> = Vec.new()
+    append(shell, &mut request, "coven-web 1\n".as_bytes())?
+    attach(shell, &mut request, catalog.as_slice())?
+    let assets: [Text; 5] = ["coven.css", "glamour-browser.mjs", "glamour-worker.mjs", "glamour-frame.html", "filter.wasm"]
+    for name in assets:
+        let path = shell.installed(name)?
+        let body = shell.read(path.as_str())?
+        attach(shell, &mut request, body.as_slice())?
+    let publisher = shell.command("web_publish_native").arg("--mirror").arg(mirror).arg("--mirror-id").arg(identity.as_str()).input(request.as_slice())
+    return shell.run(publisher)
+
+fn append(shell: &Shell, request: &mut Vec<U8>, bytes: &[U8]) -> Result<(), U64>:
+    request.extend_from_slice_mut(shell.memory(), bytes)?
+    return Ok(())
+
+// A body after its size on a line of its own.
+fn attach(shell: &Shell, request: &mut Vec<U8>, body: &[U8]) -> Result<(), U64>:
+    let size = shell.number(body.len())?
+    append(shell, request, size.as_bytes())?
+    append(shell, request, "\n".as_bytes())?
+    return append(shell, request, body)

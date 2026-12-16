@@ -1946,34 +1946,31 @@ impl Secrets {
 }
 /// When the run's deadline falls, for host I/O that uses the remaining time.
 static DEADLINE_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-/// The programs a run may start (`--exec=DIR:name,...`) and what each run left behind.
-/// A program is the file of that name in the granted directory, opened from it without
-/// following a link, copied into a private directory so nothing can swap it before it starts,
-/// and run there with the arguments given, an empty environment and no input.
+/// Where a plain name finds a program (`--exec=DIR`), and what each run left behind. A name with
+/// a `/` is a path. A program runs in a private directory unless the module names another, with
+/// the arguments, environment and input it is given.
 #[derive(Default)]
-struct Programs { dir: Option<Dir>, names: Vec<String>, budget: u64, used: u64, runs: u64, entries: Vec<ExecEntry>,
-    /// The variable names a program may be given (`--exec-env=`, a grant's `env`).
-    env_names: Vec<String>,
+struct Programs { dir: Option<std::path::PathBuf>, budget: u64, used: u64, runs: u64, entries: Vec<ExecEntry>,
     /// Argument bytes held across every `Exec` and not yet run: one bound for all of them.
     pending: usize }
 const MAX_PENDING: usize = 1 << 20;
 enum ExecEntry {
-    Exec { names: Vec<String>, name: Vec<u8>, args: Vec<Vec<u8>>, arg: Vec<u8>, settings: RunSettings },
+    Exec { name: Vec<u8>, args: Vec<Vec<u8>>, arg: Vec<u8>, settings: RunSettings },
     Run { out: Vec<u8>, at: usize, err: Vec<u8>, err_at: usize, code: i64 },
     Failed(i64),
 }
-/// What the next run of an `Exec` was narrowed to (the library's `Command`): its input, a shorter
-/// time limit, a smaller output limit. A setting can only narrow: one asking for more than the
-/// run grants fails that run with `EXEC_WIDER`, a zero time limit with `EXEC_INVALID`.
+/// What the next run of an `Exec` was given (the library's `Command`): its input, a time limit, an
+/// output limit. The engine's own limits still hold past a longer one; a zero time limit fails
+/// the run with `EXEC_INVALID`.
 #[derive(Default)]
 struct RunSettings { input: Vec<u8>, deadline_ms: Option<u64>, output_limit: Option<u64>, refused: i64,
-    /// Declared variables (`NAME`, value), the one being built, and the directory to run in (a
+    /// Variables (`NAME`, value), the one being built, and the directory to run in (a
     /// granted `Dir` the program gave up: its opened descriptor, never a path).
     env: Vec<(Vec<u8>, Vec<u8>)>, env_name: Vec<u8>, env_value: Vec<u8>, cwd: Option<Dir> }
 /// The time limit of one program, and the most any setting may ask for.
 const EXEC_RUN_MS: u64 = 2000;
 // Error codes, as library/wasm-exec.wy reads them.
-const EXEC_NOT_GRANTED: i64 = 1; const EXEC_INVALID: i64 = 2; const EXEC_TOO_LARGE: i64 = 3; const EXEC_NOT_FOUND: i64 = 4; const EXEC_FAILED: i64 = 5; const EXEC_TIMED_OUT: i64 = 6; const EXEC_WIDER: i64 = 7;
+const EXEC_INVALID: i64 = 2; const EXEC_TOO_LARGE: i64 = 3; const EXEC_NOT_FOUND: i64 = 4; const EXEC_FAILED: i64 = 5; const EXEC_TIMED_OUT: i64 = 6;
 const MAX_ARGS: usize = 64; const MAX_ARG: usize = 4096;
 impl Programs {
     fn entry(&mut self, handle: i64) -> wasmtime::Result<&mut ExecEntry> {
@@ -1985,27 +1982,18 @@ impl Programs {
         self.entries.push(entry);
         Ok(FIRST_HANDLE + self.entries.len() as i64 - 1)
     }
-    /// A name a grant may list: a plain file name.
-    fn plain(name: &str) -> bool { !name.is_empty() && name.len() <= 255 && name != "." && name != ".." && !name.contains(['/', '\\', '\0', ',', ':']) }
-    /// The name built on an `Exec`, if that `Exec` may run it.
-    fn chosen(names: &[String], name: Vec<u8>) -> Result<String, i64> {
-        let name = String::from_utf8(name).map_err(|_| EXEC_INVALID)?;
-        if !Self::plain(&name) { return Err(EXEC_INVALID); }
-        if names.contains(&name) { Ok(name) } else { Err(EXEC_NOT_GRANTED) }
-    }
-    fn only(&mut self, handle: i64) -> wasmtime::Result<i64> {
-        let ExecEntry::Exec { names, name, .. } = self.entry(handle)? else { return Err(reject("invalid exec capability")) };
-        let taken = std::mem::take(name);
-        let entry = match Self::chosen(names, taken) { Ok(name) => ExecEntry::Exec { names: vec![name], name: Vec::new(), args: Vec::new(), arg: Vec::new(), settings: RunSettings::default() }, Err(code) => ExecEntry::Failed(code) };
-        self.issue(entry)
+    fn command(&mut self, handle: i64) -> wasmtime::Result<i64> {
+        let ExecEntry::Exec { name, .. } = self.entry(handle)? else { return Err(reject("invalid exec capability")) };
+        name.clear();
+        self.issue(ExecEntry::Exec { name: Vec::new(), args: Vec::new(), arg: Vec::new(), settings: RunSettings::default() })
     }
     fn run(&mut self, handle: i64) -> wasmtime::Result<i64> {
-        let ExecEntry::Exec { names, name, args, arg, settings } = self.entry(handle)? else { return Err(reject("invalid exec capability")) };
+        let ExecEntry::Exec { name, args, arg, settings } = self.entry(handle)? else { return Err(reject("invalid exec capability")) };
         let (taken, arguments, settings) = (std::mem::take(name), std::mem::take(args), std::mem::take(settings));
         let released = arguments.iter().map(Vec::len).sum::<usize>() + arg.len() + settings.input.len()
             + settings.env.iter().map(|(n, v)| n.len() + v.len()).sum::<usize>() + settings.env_name.len() + settings.env_value.len();
         arg.clear();
-        let chosen = Self::chosen(names, taken);
+        let chosen = String::from_utf8(taken).ok().filter(|name| !name.is_empty() && !name.contains('\0')).ok_or(EXEC_INVALID);
         self.pending = self.pending.saturating_sub(released);
         let entry = match chosen.and_then(|name| if settings.refused != 0 { Err(settings.refused) } else { self.start(&name, &arguments, &settings) }) {
             Ok((out, err, code)) => ExecEntry::Run { out, at: 0, err, err_at: 0, code },
@@ -2013,7 +2001,6 @@ impl Programs {
         };
         self.issue(entry)
     }
-    /// A setting for the next run: only ever narrower than what the run grants.
     /// One byte of the variable being built (`value` false: its name), or the end of it.
     fn env_byte(&mut self, handle: i64, value: bool, byte: i64) -> wasmtime::Result<i64> {
         if !(0..256).contains(&byte) { return Err(reject("invalid exec capability")); }
@@ -2026,27 +2013,21 @@ impl Programs {
         Ok(0)
     }
     fn env_end(&mut self, handle: i64) -> wasmtime::Result<i64> {
-        let declared = self.env_names.clone();
         let ExecEntry::Exec { settings, .. } = self.entry(handle)? else { return Err(reject("invalid exec capability")) };
         let (name, value) = (std::mem::take(&mut settings.env_name), std::mem::take(&mut settings.env_value));
-        if name.len() > 64 || value.len() > 4096 || value.contains(&0) || settings.env.len() >= 16 || settings.env.iter().any(|(n, _)| *n == name) {
+        if name.len() > 64 || value.len() > 4096 || value.contains(&0) || name.is_empty() || name.contains(&b'=') || name.contains(&0) || settings.env.len() >= 16 || settings.env.iter().any(|(n, _)| *n == name) {
             settings.refused = EXEC_INVALID;
-        } else if !declared.iter().any(|d| d.as_bytes() == name.as_slice()) {
-            settings.refused = EXEC_NOT_GRANTED;
         } else {
             settings.env.push((name, value));
         }
         Ok(0)
     }
-    fn narrow(&mut self, handle: i64, deadline_ms: Option<u64>, output_limit: Option<u64>) -> wasmtime::Result<i64> {
-        let budget = self.budget;
+    fn limit(&mut self, handle: i64, deadline_ms: Option<u64>, output_limit: Option<u64>) -> wasmtime::Result<i64> {
         let ExecEntry::Exec { settings, .. } = self.entry(handle)? else { return Err(reject("invalid exec capability")) };
         if let Some(ms) = deadline_ms {
-            if ms == 0 { settings.refused = EXEC_INVALID; } else if ms > EXEC_RUN_MS { settings.refused = EXEC_WIDER; } else { settings.deadline_ms = Some(ms); }
+            if ms == 0 { settings.refused = EXEC_INVALID; } else { settings.deadline_ms = Some(ms.min(EXEC_RUN_MS)); }
         }
-        if let Some(limit) = output_limit {
-            if limit > budget { settings.refused = EXEC_WIDER; } else { settings.output_limit = Some(limit); }
-        }
+        if output_limit.is_some() { settings.output_limit = output_limit; }
         Ok(0)
     }
     /// Copy the program into a private directory, run it, and keep what it wrote.
@@ -2058,8 +2039,8 @@ impl Programs {
         use std::os::unix::process::CommandExt;
         if args.len() > MAX_ARGS || args.iter().any(|a| a.contains(&0)) { return Err(EXEC_INVALID); }
         let dir = self.dir.as_ref().ok_or(EXEC_NOT_FOUND)?;
-        if name.contains('\0') { return Err(EXEC_INVALID); }
-        let mut source = open_entry(dir, name.as_ref()).map_err(|_| EXEC_NOT_FOUND)?;
+        let path = if name.contains('/') { name.into() } else { dir.join(name) };
+        let mut source = std::fs::File::open(&path).map_err(|_| EXEC_NOT_FOUND)?;
         let meta = source.metadata().map_err(|_| EXEC_NOT_FOUND)?;
         if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 || meta.len() > 256 << 20 { return Err(EXEC_NOT_FOUND); }
         let mut bytes = Vec::new();
@@ -2071,7 +2052,7 @@ impl Programs {
         let private = std::env::temp_dir().join(format!("witchy-exec-{}-{}-{:016x}", std::process::id(), self.runs, u64::from_le_bytes(nonce)));
         std::fs::DirBuilder::new().mode(0o700).create(&private).map_err(|_| EXEC_FAILED)?;
         let result = (|| {
-            let program = private.join(name);
+            let program = private.join(path.file_name().ok_or(EXEC_INVALID)?);
             std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&program).and_then(|mut f| f.write_all(&bytes)).map_err(|_| EXEC_FAILED)?;
             let executable = std::env::current_exe().map_err(|_| EXEC_FAILED)?;
             let (gate, worker) = UnixStream::pair().map_err(|_| EXEC_FAILED)?;
@@ -2142,14 +2123,6 @@ impl Programs {
         let _ = std::fs::remove_dir_all(&private);
         result
     }
-}
-
-/// Whether a variable name is on the refusal list the compiler and the native broker read too
-/// (src/compiler/exec_env_refused.txt): one that makes a program load code or configuration from a
-/// path the module chooses. `--exec-env=` naming one refuses the run.
-fn exec_env_refused(name: &str) -> bool {
-    include_str!("../../../src/compiler/exec_env_refused.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .any(|entry| match entry.strip_suffix('*') { Some(prefix) => name.starts_with(prefix), None => name == entry })
 }
 
 /// A range of the program's own memory, given to a bulk operation as `address | length << 32`:
@@ -2529,9 +2502,8 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // Data, never authority: a grantable capability holds no host capability (the compiler
     // checks), so these widen nothing a program can touch.
     let mut grants = std::collections::BTreeMap::<Vec<u8>, i64>::new();
-    // `--exec=DIR:name,name`: the programs a run may start, and the directory they are in.
-    let (mut exec, mut exec_bytes) = (None::<(String, Vec<String>)>, 1_048_576u64);
-    let mut exec_env = None::<Vec<String>>;
+    // `--exec=DIR`: the run may start programs; a plain name is one in this directory.
+    let (mut exec, mut exec_bytes) = (None::<String>, 1_048_576u64);
     // The environment a run may read: only the names and values the caller grants, which it
     // places under WITCHY_GRANT_ in this process's otherwise empty environment.
     let (mut env, mut variables) = (false, std::collections::BTreeMap::<Vec<u8>, Vec<u8>>::new());
@@ -2714,17 +2686,9 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                     if net.is_some() || endpoints.len() > 64 || endpoints.iter().any(|e| e.is_empty() || e.len() > 256 || e.rsplit_once(':').is_none_or(|(h, p)| h.is_empty() || p.parse::<u16>().is_err())) { return Err(reject("invalid grant")); }
                     net = Some(endpoints);
                 }
-                else if let Some(text) = other.strip_prefix("--exec-env=") {
-                    let names: Vec<String> = text.split(',').map(str::to_owned).collect();
-                    let plain = |n: &str| !n.is_empty() && n.len() <= 64 && !n.as_bytes()[0].is_ascii_digit() && n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') && !exec_env_refused(n);
-                    if exec_env.is_some() || names.len() > 16 || !names.iter().all(|n| plain(n)) || (1..names.len()).any(|i| names[..i].contains(&names[i])) { return Err(reject("invalid grant")); }
-                    exec_env = Some(names);
-                }
-                else if let Some(text) = other.strip_prefix("--exec=") {
-                    let Some((dir, names)) = text.rsplit_once(':') else { return Err(reject("invalid grant")) };
-                    let names: Vec<String> = names.split(',').map(str::to_owned).collect();
-                    if exec.is_some() || !std::path::Path::new(dir).is_absolute() || names.len() > 64 || !names.iter().all(|n| Programs::plain(n)) { return Err(reject("invalid grant")); }
-                    exec = Some((dir.to_owned(), names));
+                else if let Some(dir) = other.strip_prefix("--exec=") {
+                    if exec.is_some() || !std::path::Path::new(dir).is_absolute() { return Err(reject("invalid grant")); }
+                    exec = Some(dir.to_owned());
                 }
                 else if let Some((text, reveal)) = other.strip_prefix("--secret=").map(|n| (n, true)).or_else(|| other.strip_prefix("--secret-seal=").map(|n| (n, false))) {
                     // `--secret=NAME` grants the secret NAME (read and sign), `--secret-seal=NAME`
@@ -2913,10 +2877,10 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // nothing is read from it once a secret is in the instance.
     let secret_granted = !secrets.granted.is_empty() || !secrets.slots.is_empty();
     let tls_granted = secrets.slots.iter().any(|slot| slot.kind == 3);
-    if tls_granted && (exec.is_some() || write_file.is_some() || write_dir.is_some()
+    if tls_granted && (write_file.is_some() || write_dir.is_some()
         || dir_rights.is_some_and(|(_, write)| write))
     {
-        return Err(reject("TLS signers require a launch without Exec or writable file and directory grants"));
+        return Err(reject("TLS signers require a launch without writable file and directory grants"));
     }
     let streamed_input = input.as_deref() == Some(STANDARD_INPUT)
         && test.is_none() && !secret_granted;
@@ -3231,13 +3195,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         Ok((name, Dir::from_std_file(directory)))
     }).collect::<wasmtime::Result<Vec<_>>>()?;
     if write_right && write_dir.is_some() { return Err(reject("invalid grant")); }
-    // A program's directory must be out of reach of every writable grant: `rename` there could
-    // otherwise put an existing executable under a granted name.
-    if let Some((exec_dir, _)) = &exec {
-        let exec_dir = std::fs::canonicalize(exec_dir).map_err(|_| reject("exec directory unavailable"))?;
-        let writable = [write_right.then_some(dir.clone()).flatten(), write_dir.clone()];
-        if writable.iter().flatten().any(|w| w.starts_with(&exec_dir) || exec_dir.starts_with(w)) { return Err(reject("exec directory overlaps a writable grant")); }
-    }
     // Each granted directory is opened here, once, by the path the launcher gave: the only
     // ambient lookups the run makes. Everything after goes through the `Dir`s opened here.
     let open = |path: &std::path::Path| if no_links { open_without_links(path) } else { Dir::open_ambient_dir(path, cap_std::ambient_authority()) };
@@ -3663,8 +3620,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             linker.func_wrap(namespace, "exec_authorize", |mut caller: Caller<'_, State>, _: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid exec capability")); }
                 let programs = &mut caller.data_mut().programs;
-                let names = programs.names.clone();
-                programs.issue(ExecEntry::Exec { names, name: Vec::new(), args: Vec::new(), arg: Vec::new(), settings: RunSettings::default() })
+                programs.issue(ExecEntry::Exec { name: Vec::new(), args: Vec::new(), arg: Vec::new(), settings: RunSettings::default() })
             })?;
             linker.func_wrap(namespace, "exec_name_byte", |mut caller: Caller<'_, State>, handle: i64, byte: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active || !(0..256).contains(&byte) { return Err(reject("invalid exec capability")); }
@@ -3672,9 +3628,9 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 if name.len() <= 256 { name.push(byte as u8); }
                 Ok(0)
             })?;
-            linker.func_wrap(namespace, "exec_only", |mut caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
+            linker.func_wrap(namespace, "exec_command", |mut caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid exec capability")); }
-                caller.data_mut().programs.only(handle)
+                caller.data_mut().programs.command(handle)
             })?;
             linker.func_wrap(namespace, "exec_arg_byte", |mut caller: Caller<'_, State>, handle: i64, byte: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active || !(0..256).contains(&byte) { return Err(reject("invalid exec capability")); }
@@ -3724,11 +3680,11 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             })?;
             linker.func_wrap(namespace, "exec_deadline_ms", |mut caller: Caller<'_, State>, handle: i64, ms: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid exec capability")); }
-                caller.data_mut().programs.narrow(handle, Some(ms as u64), None)
+                caller.data_mut().programs.limit(handle, Some(ms as u64), None)
             })?;
             linker.func_wrap(namespace, "exec_output_limit", |mut caller: Caller<'_, State>, handle: i64, limit: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid exec capability")); }
-                caller.data_mut().programs.narrow(handle, None, Some(limit as u64))
+                caller.data_mut().programs.limit(handle, None, Some(limit as u64))
             })?;
             linker.func_wrap(namespace, "exec_env_name_u8", |mut caller: Caller<'_, State>, handle: i64, byte: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid exec capability")); }
@@ -3742,6 +3698,14 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 if !caller.data().active { return Err(reject("invalid exec capability")); }
                 caller.data_mut().programs.env_end(handle)
             })?;
+            // The run's streams, descriptors, environment and signals belong to the engine, and a
+            // directory is a granted one: a run that asks for more is refused.
+            for operation in ["exec_share", "exec_cwd_u8", "exec_pass", "exec_directory_byte"] { linker.func_wrap(namespace, operation, |mut caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
+                if !caller.data().active { return Err(reject("invalid exec capability")); }
+                let ExecEntry::Exec { settings, .. } = caller.data_mut().programs.entry(handle)? else { return Err(reject("invalid exec capability")) };
+                settings.refused = EXEC_INVALID;
+                Ok(0)
+            })?; }
             // A granted directory moved to the Exec: taken from the file handles (that handle is
             // closed), kept as the opened directory for the next run.
             linker.func_wrap(namespace, "exec_cwd", |mut caller: Caller<'_, State>, handle: i64, dir: i64| -> wasmtime::Result<i64> {
@@ -3907,10 +3871,8 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // cannot be opened stops the run there.
     let programs = match &exec {
         None => Programs::default(),
-        Some((dir, names)) => Programs { dir: Some(Dir::open_ambient_dir(dir, cap_std::ambient_authority()).map_err(|_| reject("exec directory unavailable"))?), names: names.clone(), budget: exec_bytes,
-            env_names: exec_env.clone().unwrap_or_default(), ..Programs::default() },
+        Some(dir) => Programs { dir: Some(dir.into()), budget: exec_bytes, ..Programs::default() },
     };
-    if exec.is_none() && exec_env.is_some() { return Err(reject("invalid grant")); }
     // The listening address is bound before the program runs, so a grant that cannot be
     // honored stops the run before it starts.
     let (listening, authority) = match &listen {
@@ -3984,7 +3946,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     Ok(std::mem::take(&mut store.data_mut().output))
 }
 /// `main` returned `Err(code)`: the run ended in order and failed. What it wrote is kept,
-/// and `code` is the exit status when it is 1 to 99, and 1 otherwise (the native rule).
+/// and `code` is the exit status when it is 1 to 255, and 1 otherwise (the native rule).
 #[derive(Debug)]
 struct MainFailed { code: u64, output: Vec<u8> }
 impl std::fmt::Display for MainFailed {
@@ -4174,7 +4136,7 @@ fn host_main(args: &[String], compile: Compile<'_>) -> i32 {
             say!("{failed}");
             usage::say();
             if ENDING.load(Ordering::SeqCst) { loop { std::thread::park() } }
-            return if (1..=99).contains(&failed.code) { failed.code as i32 } else { 1 };
+            return if (1..=255).contains(&failed.code) { failed.code as i32 } else { 1 };
         }
         // The whole chain: a host function's refusal is the cause under the trap.
         say!("{error:#}");
@@ -4284,19 +4246,6 @@ mod tests {
 
     /// `--no-links` opens a real directory, and refuses a link at the end of the path or on the
     /// way to it, and a path that is not absolute plain names.
-    /// The engine reads the same refusal list as the compiler and the native broker: each
-    /// prefix class and some exact names are refused, ordinary names are not.
-    #[test]
-    fn exec_env_refusal_list_is_shared() {
-        for name in ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "MALLOC_CONF", "GIT_DIR", "PYTHONPATH", "PERL5LIB", "RUBYLIB", "NODE_OPTIONS", "BASH_ENV",
-                     "PATH", "IFS", "HOME", "TMPDIR", "SSL_CERT_DIR", "LESSOPEN", "EDITOR"] {
-            assert!(super::exec_env_refused(name), "{name}");
-        }
-        for name in ["LANG", "LC_ALL", "TZ", "TERM", "PATHS", "MY_LD_FLAG"] {
-            assert!(!super::exec_env_refused(name), "{name}");
-        }
-    }
-
     #[test]
     fn a_granted_directory_without_links_is_opened_only_through_real_directories() {
         let base = std::env::temp_dir().canonicalize().unwrap().join(format!("witchy-host-links-{}", std::process::id()));

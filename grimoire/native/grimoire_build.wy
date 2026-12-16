@@ -13,9 +13,11 @@ fn args_error(err: &Stderr) -> Result<(), U64>:
     return Err(2)
 
 // The proof cache of the test run that started this worker, or nothing.
-fn test_proofs(config: &Env, allocator: &Allocator) -> Result<String, U64>:
-    if let Ok(directory) = config.get(allocator, "WITCHY_TEST_PROOF_CACHE"):
-        return Ok(directory)
+// A setting of the environment, or an empty String: the compiler then uses the Lean SDK its
+// installer chose, and keeps no proofs.
+fn setting(config: &Env, allocator: &Allocator, name: &str) -> Result<String, U64>:
+    if let Ok(value) = config.get(allocator, name):
+        return Ok(value)
     let Ok(none): String = String.new(allocator) else Err(_):
         return Err(1)
     return Ok(none)
@@ -64,22 +66,20 @@ fn build_with_option(args: &Args, workspace: Dir, tools: &Exec, config: &Env, ou
         if !output.span().starts_with_text("/"):
             workspace.close()
             return args_error(err)
-        let Ok(saved_sdk): String = config.get(allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):
+        let Ok(saved_sdk): String = setting(config, allocator, "WITCHY_WASM_LEAN_ROOT") else Err(code):
             workspace.close()
-            err.line("the pinned Lean SDK is required")
-            return Err(1)
+            return Err(code)
         using sdk: String = saved_sdk:
-            let Ok(saved_proofs): String = test_proofs(config, allocator) else Err(code):
+            let Ok(saved_proofs): String = setting(config, allocator, "WITCHY_TEST_PROOF_CACHE") else Err(code):
                 workspace.close()
                 return Err(code)
             using proofs: String = saved_proofs:
                 return build.build_for_run(tools, err, out, allocator, workspace, sdk.as_str(), proofs.as_str(), output.as_str(), true, run_fallback)
 
 fn build_here(workspace: Dir, tools: &Exec, config: &Env, out: &Console<Write>, err: &Stderr, allocator: &Allocator, fallback: Bool) -> Result<(), U64>:
-    let Ok(saved_sdk): String = config.get(allocator, "WITCHY_WASM_LEAN_ROOT") else Err(_):
+    let Ok(saved_sdk): String = setting(config, allocator, "WITCHY_WASM_LEAN_ROOT") else Err(code):
         workspace.close()
-        err.line("the pinned Lean SDK is required")
-        return Err(1)
+        return Err(code)
     using sdk: String = saved_sdk:
         let built = build.build_local(tools, err, allocator, workspace, sdk.as_str(), fallback)
         built?

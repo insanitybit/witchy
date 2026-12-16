@@ -10,7 +10,7 @@ project_dir = { root = { from = "arg", name = "project-root" }, rights = ["Read"
 stage = { root = { from = "arg", name = "stage-root" }, rights = ["Write"] }
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["coven", "grimoire-stage-package"], env = ["XDG_STATE_HOME"] }
+tools = true
 
 [args]
 args = { count = 2, max-bytes = 8192 }

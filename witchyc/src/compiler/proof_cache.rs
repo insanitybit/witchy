@@ -271,7 +271,7 @@ impl Cache {
     /// entries are tied to the installation as it stands on disk.
     pub(super) fn standalone() -> Option<Self> {
         std::env::var_os(TESTS).filter(|named| !named.is_empty())?;
-        Self::for_tests(&installation(Path::new(&std::env::var_os("WITCHY_WASM_LEAN_ROOT")?))?)
+        Self::for_tests(&installation(&crate::compiler::lean_root::configured()?)?)
     }
     fn for_tests(binding: &str) -> Option<Self> {
         let named = std::env::var_os(TESTS).filter(|named| !named.is_empty())?;

@@ -9,9 +9,10 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import time
 
 from cryptography.hazmat.primitives.asymmetric import ec
+
+from blocked_worker import wait_for_worker
 
 
 def canonical(value):
@@ -103,10 +104,7 @@ def check(coven):
             writer.execute("BEGIN IMMEDIATE")
             with subprocess.Popen(command(initial), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pending:
                 try:
-                    deadline = time.monotonic() + 4
-                    while not list(scratch.glob("coven-review-policy.*/provision")):
-                        assert pending.poll() is None and time.monotonic() < deadline
-                        time.sleep(0.01)
+                    wait_for_worker(pending, "staging-schema", 10)
                     pending.terminate()
                     out, err = pending.communicate(timeout=4)
                     assert pending.returncode == 143 and not out, (pending.returncode, out, err)

@@ -1,6 +1,6 @@
-//! The request bytes awaiting a single Exec run: its arguments, input and
-//! environment, each grown as the program adds to it.
-use core::{ffi::c_void, ptr, slice};
+//! What a command collects before it runs: its arguments, input and environment, each grown as
+//! the program adds to it.
+use core::{ffi::{CStr, c_void}, ptr, slice};
 
 unsafe extern "C" {
     fn realloc(address: *mut c_void, size: usize) -> *mut c_void;
@@ -68,67 +68,78 @@ impl Drop for Buffer {
     }
 }
 
-pub(super) enum Kind {
-    Arguments,
-    Input,
-    Environment,
+/// The C strings of a program's arguments or environment, and the list of them it starts with.
+pub(super) struct Words {
+    text: Buffer,
+    count: usize,
 }
 
-pub(super) struct Pending {
-    arguments: Buffer,
-    input: Buffer,
-    environment: Buffer,
-}
-
-impl Pending {
+impl Words {
     pub(super) const EMPTY: Self = Self {
-        arguments: Buffer::EMPTY,
-        input: Buffer::EMPTY,
-        environment: Buffer::EMPTY,
+        text: Buffer::EMPTY,
+        count: 0,
     };
 
-    pub(super) fn append(&mut self, kind: Kind, bytes: &[u8]) -> bool {
-        match kind {
-            Kind::Arguments => &mut self.arguments,
-            Kind::Input => &mut self.input,
-            Kind::Environment => &mut self.environment,
-        }
-        .append(bytes)
-    }
-
-    pub(super) fn arguments(&self) -> &[u8] {
-        self.arguments.bytes()
-    }
-    pub(super) fn input(&self) -> &[u8] {
-        self.input.bytes()
-    }
-    pub(super) fn environment(&self) -> &[u8] {
-        self.environment.bytes()
+    /// Add one string. The caller has checked that it holds no NUL.
+    pub(super) fn push(&mut self, parts: &[&[u8]]) -> bool {
+        self.count += 1;
+        parts.iter().all(|part| self.text.append(part)) && self.text.append(&[0])
     }
 
     pub(super) fn clear(&mut self) {
-        self.arguments.clear();
-        self.input.clear();
-        self.environment.clear();
+        self.text.clear();
+        self.count = 0;
+    }
+
+    /// Whether one of these strings is `name` and a value.
+    pub(super) fn sets(&self, name: &[u8]) -> bool {
+        self.text
+            .bytes()
+            .split(|&byte| byte == 0)
+            .any(|entry| entry.strip_prefix(name).is_some_and(|rest| rest.starts_with(b"=")))
+    }
+
+    /// The addresses of `first`, when given, then of every string here, then a null. They last
+    /// as long as `first` and these words do unchanged.
+    pub(super) fn pointers(&self, first: Option<&CStr>) -> Option<Buffer> {
+        let mut list = Buffer::EMPTY;
+        let mut add = |address: usize| list.append(&address.to_ne_bytes());
+        if let Some(first) = first {
+            add(first.as_ptr().addr()).then_some(())?;
+        }
+        let text = self.text.bytes();
+        let mut at = 0;
+        for _ in 0..self.count {
+            let end = text.get(at..)?.iter().position(|&byte| byte == 0)?;
+            add(text[at..].as_ptr().addr()).then_some(())?;
+            at += end + 1;
+        }
+        add(0).then_some(())?;
+        Some(list)
     }
 }
 
 #[cfg(test)]
 #[test]
-fn keeps_all_three_streams_whatever_their_size_and_clears_them() {
-    let mut pending = Pending::EMPTY;
+fn a_buffer_grows_and_words_list_their_strings() {
+    let mut buffer = Buffer::EMPTY;
     let data = vec![0x41; 3 << 20];
-    assert!(pending.append(Kind::Arguments, &data));
-    assert!(pending.append(Kind::Input, b"x"));
-    assert!(pending.append(Kind::Environment, b"y"));
-    assert_eq!(pending.arguments().len(), 3 << 20);
-    assert_eq!(pending.input(), b"x");
-    assert_eq!(pending.environment(), b"y");
-    pending.clear();
-    assert!(
-        pending.arguments().is_empty()
-            && pending.input().is_empty()
-            && pending.environment().is_empty()
-    );
-    assert!(pending.append(Kind::Input, b"next"));
+    assert!(buffer.append(&data) && buffer.append(b"x"));
+    assert_eq!(buffer.bytes().len(), (3 << 20) + 1);
+    buffer.clear();
+    assert!(buffer.bytes().is_empty());
+    let mut words = Words::EMPTY;
+    assert!(words.push(&[b"LANG", b"=", b"C"]) && words.push(&[b""]));
+    let list = words.pointers(Some(c"first")).unwrap();
+    let addresses: Vec<usize> = list
+        .bytes()
+        .chunks(size_of::<usize>())
+        .map(|part| usize::from_ne_bytes(part.try_into().unwrap()))
+        .collect();
+    let read = |address: usize| unsafe { CStr::from_ptr(address as *const _) }.to_bytes();
+    assert_eq!(addresses.len(), 4);
+    assert_eq!(read(addresses[0]), b"first");
+    assert_eq!(read(addresses[1]), b"LANG=C");
+    assert_eq!(read(addresses[2]), b"");
+    assert_eq!(addresses[3], 0);
 }

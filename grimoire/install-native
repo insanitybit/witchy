@@ -21,8 +21,7 @@ fi
 coven=
 if [ "$#" -eq 4 ]; then
     coven=$(CDPATH='' cd -- "$4" && pwd -P)/bin/coven
-    if [ ! -x "$coven" ] || [ ! -x "${coven%/*}/coven-fetch-native" ] ||
-        ! LC_ALL=C grep -q "^coven_installed_bin='" "$coven"; then
+    if [ ! -x "$coven" ] || [ ! -x "${coven%/*}/coven-fetch-native" ]; then
         echo "registry builds require a native Coven installation" >&2
         exit 2
     fi
@@ -54,48 +53,28 @@ trap 'exit 1' HUP INT TERM
 bin="$stage/prefix/bin"
 mkdir -p -- "$bin"
 cp -- "$compiler" "$bin/witchyc"
-# Keep the selected SDK path beside the packaged commands as data.
-printf '%s' "$WITCHY_WASM_LEAN_ROOT" > "$bin/grimoire-lean-root"
-# Escape the literal for the embedded TOML plan, then for sed replacement.
-tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
-sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
-    "$source/grimoire_build.grants.toml" > "$stage/launch.toml"
-sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
-    "$source/review.grants.toml" > "$stage/review.toml"
+# The installed compiler reads the selected SDK's path from beside itself.
+printf '%s' "$WITCHY_WASM_LEAN_ROOT" > "$bin/lean-root"
 # Each program builds on its own: list them all, then build them side by side.
 {
+    printf '%s\0%s\0%s\0-\0' "$source/cli.wy" "$bin/grimoire" "$source/cli.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/grimoire.wy" "$bin/grimoire-scaffold" "$source/grimoire.grants.toml"
-    printf '%s\0%s\0%s\0-\0' "$source/grimoire_build.wy" "$bin/grimoire-build" "$stage/launch.toml"
+    printf '%s\0%s\0%s\0-\0' "$source/grimoire_build.wy" "$bin/grimoire-build" "$source/grimoire_build.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/grimoire_test_plan.wy" "$bin/grimoire-test-plan" "$source/grimoire_test_plan.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/client/publish.wy" "$stage/publish" "$source/client/publish.grants.toml"
-    printf '%s\0%s\0%s\0-\0' "$source/review.wy" "$bin/grimoire-review" "$stage/review.toml"
+    printf '%s\0%s\0%s\0-\0' "$source/review.wy" "$bin/grimoire-review" "$source/review.grants.toml"
     if [ -n "$coven" ]; then
         for worker in prepare_frozen:grimoire-prepare-frozen publish_frozen:grimoire-publish-frozen \
             resolve_tuf:grimoire-resolve-tuf stage_package:grimoire-stage-package \
             build_prepared:grimoire-build-prepared create_tuf_lock:grimoire-create-tuf-lock \
             publish_tuf_lock:grimoire-publish-tuf-lock commit_tuf_lock:grimoire-commit-tuf-lock; do
             name=${worker%%:*}
-            sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
-                "$source/$name.grants.toml" > "$stage/$name.toml"
-            printf '%s\0%s\0%s\0-\0' "$source/$name.wy" "$bin/${worker#*:}" "$stage/$name.toml"
+            printf '%s\0%s\0%s\0-\0' "$source/$name.wy" "$bin/${worker#*:}" "$source/$name.grants.toml"
         done
     fi
 } | "$source/../../t/build-witchy-programs" "$bin/witchyc" native
-cp -- "$source/launch" "$bin/grimoire"
-chmod 700 "$bin/grimoire"
-cp -- "$source/review-installed" "$bin/grimoire-review-installed"
-cp -- "$source/run-local" "$bin/grimoire-run-local"
-cp -- "$source/run-child" "$bin/grimoire-run-child"
-cp -- "$source/workers" "$bin/grimoire-workers"
-cp -- "$source/test-local" "$bin/grimoire-test-local"
-cp -- "$source/project-directory" "$bin/grimoire-project-directory"
-
-if [ -n "$coven" ]; then
-    cp -- "$coven" "$bin/coven"
-    cp -- "$source/build-installed" "$bin/grimoire-build-installed"
-    cp -- "$source/build-frozen" "$bin/grimoire-build-frozen"
-    cp -- "$source/lock-installed" "$bin/grimoire-lock-installed"
-fi
+# Coven finds its workers beside the file this link leads to.
+if [ -n "$coven" ]; then ln -s -- "$coven" "$bin/coven"; fi
 
 # Move the complete prefix into place with an exclusive directory rename.
 if ! "$stage/publish" --parent "$parent" --parent-id "$parent_id" -- "${stage##*/}" "$leaf"; then

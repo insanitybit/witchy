@@ -594,7 +594,8 @@ fn confine_in_process(output: bool, input: bool) -> bool {
     }
     let mut kept = [-1; 64];
     let held = held_descriptors(&mut kept);
-    if !witchy_close_inherited_keeping(output, input, &kept[..held]) {
+    // A program that may start others keeps the descriptors it was started with, to pass on.
+    if !exec && !witchy_close_inherited_keeping(output, input, &kept[..held]) {
         perror(c"native sandbox descriptor cleanup");
         return false;
     }
@@ -620,9 +621,7 @@ fn held_descriptors(out: &mut [c_int; 64]) -> usize {
     keep(super::net_access::local_service::descriptor());
     keep(super::file_grant::descriptor());
     super::read_aliases::descriptors().into_iter().for_each(&mut keep);
-    let mut programs = [-1; super::exec_programs::MAX_PROGRAMS];
-    let count = super::exec_programs::witchy_exec_descriptors(&mut programs);
-    programs[..count].iter().copied().for_each(&mut keep);
+    keep(super::exec_programs::descriptor());
     used
 }
 
@@ -645,7 +644,7 @@ extern "C" fn witchy_confine(
         perror(c"native sandbox process setup");
         return false;
     }
-    if !sys::reserve_standard_streams(output, input) {
+    if !sys::reserve_standard_streams(output, input, super::exec_programs::configured()) {
         return false;
     }
     // witchy_launch_console has already installed the stdout buffer
@@ -666,7 +665,7 @@ extern "C" fn witchy_install_sandbox(output: bool, allocator: bool) -> bool {
         perror(c"native sandbox process setup");
         return false;
     }
-    if !sys::reserve_standard_streams(output, false) || !restrict_filesystem() {
+    if !sys::reserve_standard_streams(output, false, false) || !restrict_filesystem() {
         return false;
     }
     if close_range(3, u32::MAX) != 0 {

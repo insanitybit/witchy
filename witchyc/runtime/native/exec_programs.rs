@@ -1,246 +1,168 @@
-//! Open and retain the exact executable identities granted to the program.
-#[cfg(target_os = "linux")]
-use super::linux_stat::stat;
-#[cfg(target_os = "macos")]
-use super::seatbelt::stat;
+//! Where `Exec` finds a program. `Exec` is the authority to run arbitrary code as the user, so
+//! nothing here restricts which program that is: a name with a `/` is a path, as given or from
+//! the current directory, and a plain name is a file in the grant's directory.
 use super::global::Global;
 use super::sys;
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{CStr, c_int};
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
 }
 
-const PROGRAM_LIMIT: i64 = 256 << 20;
-pub(super) const MAX_PROGRAMS: usize = 16;
-
 #[cfg(target_os = "macos")]
-const OPEN_FLAGS: c_int = 0x0100_0000 | 0x2000_0000 | 0x4;
+const DIRECTORY: c_int = 0x0110_0000;
 #[cfg(target_os = "linux")]
-const OPEN_FLAGS: c_int = 0o2000000 | super::sys::linux_abi::O_NOFOLLOW | 0o4000;
+const DIRECTORY: c_int = sys::linux_abi::O_DIRECTORY | 0o2000000;
 
-#[derive(Copy, Clone)]
-pub(super) struct Program {
-    pub(super) name: [u8; 256],
-    pub(super) fd: c_int,
-    device: u64,
-    inode: u64,
-}
-impl Program {
-    const EMPTY: Self = Self {
-        name: [0; 256],
-        fd: -1,
-        device: 0,
-        inode: 0,
-    };
-}
-
-#[derive(Copy, Clone)]
-struct Programs {
-    entries: [Program; MAX_PROGRAMS],
-    count: usize,
-    configured: bool,
-    granted: bool,
-}
-
-impl Programs {
-    const EMPTY: Self = Self {
-        entries: [Program::EMPTY; MAX_PROGRAMS],
-        count: 0,
-        configured: false,
-        granted: false,
-    };
-    fn guarded(&self) -> bool {
-        self.granted || self.count != 0
-    }
-    fn protected(&self, device: u64, inode: u64) -> bool {
-        (self.granted && !self.configured)
-            || self.entries[..self.count]
-                .iter()
-                .any(|entry| entry.fd != -1 && entry.device == device && entry.inode == inode)
-    }
-}
-
-// Initialization finishes before the program runs; later uses only read.
-// Publication can check a protected identity concurrently with Exec. A read must
-// leave the table untouched, including any borrow tracking on the runtime thread.
-static PROGRAMS: Global<Programs> = Global::new(Programs::EMPTY);
+/// The grant's directory, or -1 without a grant. Set at launch, before the program runs.
+static GRANTED: Global<c_int> = Global::new(-1);
 
 pub(super) fn configured() -> bool {
-    PROGRAMS.get().configured
+    GRANTED.get() >= 0
 }
 
-pub(super) fn program(index: usize) -> Option<Program> {
-    let programs = PROGRAMS.get();
-    programs
-        .entries
-        .get(index)
-        .copied()
-        .filter(|program| index < programs.count && program.fd >= 0)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_exec_granted() {
-    let mut programs = PROGRAMS.get();
-    programs.granted = true;
-    PROGRAMS.set(programs);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_exec_guarded() -> bool {
-    PROGRAMS.get().guarded()
-}
-
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_exec_program(device: u64, inode: u64) -> bool {
-    PROGRAMS.get().protected(device, inode)
-}
-
-/// Writes the open program descriptors to the front of `out`; returns how many.
-pub(super) fn witchy_exec_descriptors(out: &mut [c_int]) -> usize {
-    let programs = PROGRAMS.get();
-    let mut count = 0;
-    for entry in &programs.entries[..programs.count] {
-        if entry.fd >= 0
-            && let Some(slot) = out.get_mut(count)
-        {
-            *slot = entry.fd;
-            count += 1;
-        }
-    }
-    count
-}
-
-/// The launcher's and the decoder fuzz driver's entry (the driver,
-/// `tests/fixtures/native-sandbox/exec-fuzz.rs`, links the archive by this
-/// symbol). `names` holds `count` pointers, each null or a live C string.
-#[unsafe(export_name = "witchy_exec_setup")]
-pub(super) unsafe extern "C" fn setup_from_table(
-    directory: c_int,
-    names: *const *const c_char,
-    count: u32,
-) -> bool {
-    if directory < 0
-        || count as usize > MAX_PROGRAMS
-
-        || (count != 0 && names.is_null())
-    {
-        return false;
-    }
-    let mut table = [c""; MAX_PROGRAMS];
-    for (index, slot) in table[..count as usize].iter_mut().enumerate() {
-        // SAFETY: the caller's table has `count` entries; a non-null entry is a live C string.
-        let name = unsafe { *names.add(index) };
-        if name.is_null() {
-            return false;
-        }
-        *slot = unsafe { CStr::from_ptr(name) };
-    }
-    witchy_exec_setup(directory, &table[..count as usize])
+pub(super) fn descriptor() -> c_int {
+    GRANTED.get()
 }
 
 /// `directory` is owned on success.
-pub(super) fn witchy_exec_setup(directory: c_int, names: &[&CStr]) -> bool {
-    if directory < 0 || names.len() > MAX_PROGRAMS {
+pub(super) fn configure(directory: c_int) -> bool {
+    if directory < 0 || configured() {
         return false;
     }
-    if names.iter().any(|name| !super::exec_environment::witchy_exec_plain(name.to_bytes())) {
+    GRANTED.set(directory);
+    true
+}
+
+/// Open the directory at `path`.
+pub(super) fn open_directory(path: &CStr) -> c_int {
+    above_streams(sys::open(path, DIRECTORY))
+}
+
+fn above_streams(fd: c_int) -> c_int {
+    if !(0..=2).contains(&fd) {
+        return fd;
+    }
+    let moved = sys::duplicate_close_on_exec(fd, 3);
+    close(fd);
+    moved
+}
+
+/// Open the directory that holds this executable, where an installation keeps the programs that
+/// belong together. A link to the executable leads to the directory of the file itself.
+pub(super) fn own_directory() -> c_int {
+    let mut path = [0u8; 4097];
+    if !executable(&mut path) {
+        return -1;
+    }
+    let end = path.iter().position(|&byte| byte == 0).unwrap_or(0);
+    let Some(slash) = path[..end].iter().rposition(|&byte| byte == b'/') else {
+        return -1;
+    };
+    path[slash.max(1)] = 0;
+    CStr::from_bytes_until_nul(&path).map_or(-1, open_directory)
+}
+
+#[cfg(target_os = "macos")]
+fn executable(out: &mut [u8; 4097]) -> bool {
+    unsafe extern "C" {
+        fn _NSGetExecutablePath(out: *mut core::ffi::c_char, size: *mut u32) -> c_int;
+    }
+    let mut named = [0u8; 4097];
+    let mut size = named.len() as u32;
+    // SAFETY: the call writes at most `size` bytes, its NUL included.
+    if unsafe { _NSGetExecutablePath(named.as_mut_ptr().cast(), &mut size) } != 0 {
         return false;
     }
-    let mut programs = PROGRAMS.get();
-    for (index, name) in names.iter().enumerate() {
-        let bytes = name.to_bytes();
-        let entry = &mut programs.entries[index];
-        entry.name[..bytes.len()].copy_from_slice(bytes);
-        entry.name[bytes.len()] = 0;
-        #[cfg(target_os = "macos")]
-        let mut fd = sys::openat(directory, name, OPEN_FLAGS);
-        #[cfg(target_os = "linux")]
-        let mut fd = super::linux_stat::openat_no_symlinks(directory, name, OPEN_FLAGS);
-        if (0..=2).contains(&fd) {
-            let moved = sys::duplicate_close_on_exec(fd, 3);
-            close(fd);
-            fd = moved;
-        }
-        let info = if fd >= 0 { stat(fd) } else { None };
-        let accepted = info.as_ref().is_some_and(|info| {
-            info.mode & 0o170000 == 0o100000
-                && info.mode & 0o111 != 0
-                && info.size <= PROGRAM_LIMIT
-        });
-        if fd >= 0 && !accepted {
-            close(fd);
-            fd = -1;
-        }
-        entry.fd = fd;
-        entry.device = info
-            .as_ref()
-            .filter(|_| accepted)
-            .map_or(0, |info| info.device as u64);
-        entry.inode = info.filter(|_| accepted).map_or(0, |info| info.inode);
+    let Ok(named) = CStr::from_bytes_until_nul(&named) else {
+        return false;
+    };
+    // The open follows links, so the descriptor's path is the file's own.
+    let fd = sys::open(named, 0x0100_0000);
+    let found = sys::descriptor_path(fd, out);
+    if fd >= 0 {
+        close(fd);
     }
-    programs.count = names.len();
-    close(directory);
-    programs.configured = true;
-    PROGRAMS.set(programs);
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn executable(out: &mut [u8; 4097]) -> bool {
+    unsafe extern "C" {
+        fn readlink(path: *const core::ffi::c_char, out: *mut core::ffi::c_char, size: usize) -> isize;
+    }
+    // SAFETY: the call writes at most the size given, which leaves room for a NUL.
+    let length = unsafe {
+        readlink(c"/proc/self/exe".as_ptr(), out.as_mut_ptr().cast(), out.len() - 1)
+    };
+    if length <= 0 || length as usize >= out.len() - 1 {
+        return false;
+    }
+    out[length as usize] = 0;
+    true
+}
+
+/// Write the path of the program `name` to `out`, NUL included. It is absolute, so a command's
+/// own directory never changes which program it runs.
+pub(super) fn path(name: &[u8], out: &mut [u8; 8192]) -> bool {
+    if name.is_empty() || name.contains(&0) {
+        return false;
+    }
+    let mut base = [0u8; 4097];
+    let mut at = 0;
+    if name[0] != b'/' {
+        let found = if name.contains(&b'/') {
+            let here = sys::open(c".", DIRECTORY);
+            let found = sys::descriptor_path(here, &mut base);
+            if here >= 0 {
+                close(here);
+            }
+            found
+        } else {
+            sys::descriptor_path(descriptor(), &mut base)
+        };
+        if !found {
+            return false;
+        }
+        at = base.iter().position(|&byte| byte == 0).unwrap_or(0);
+        out[..at].copy_from_slice(&base[..at]);
+        out[at] = b'/';
+        at += 1;
+    }
+    let Some(place) = out.get_mut(at..at + name.len() + 1) else {
+        return false;
+    };
+    place[..name.len()].copy_from_slice(name);
+    place[name.len()] = 0;
     true
 }
 
 #[cfg(test)]
 pub(super) fn clear_test_programs() {
-    let programs = PROGRAMS.get();
-    for entry in &programs.entries[..programs.count] {
-        if entry.fd >= 0 {
-            assert_eq!(close(entry.fd), 0);
-        }
+    let held = GRANTED.get();
+    if held >= 0 {
+        assert_eq!(close(held), 0);
     }
-    PROGRAMS.set(Programs::EMPTY);
+    GRANTED.set(-1);
 }
 
 #[cfg(test)]
 #[test]
-fn unconfigured_grant_fails_closed() {
-    let mut programs = Programs::EMPTY;
-    assert!(!programs.guarded());
-    programs.granted = true;
-    assert!(programs.guarded());
-    assert!(programs.protected(1, 2));
-    programs.configured = true;
-    assert!(!programs.protected(1, 2));
-}
-
-#[cfg(test)]
-#[test]
-fn setup_records_opened_executable_identity() {
+fn a_plain_name_is_in_the_grants_directory_and_a_path_is_a_path() {
     let _grants = super::global::test_grants();
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-    let root = std::env::temp_dir().join(format!("witchy-exec-programs-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let program = root.join("helper");
-    std::fs::write(&program, b"test").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink("helper", root.join("link")).unwrap();
-    let root_name = CString::new(root.as_os_str().as_bytes()).unwrap();
-    let name = CString::new("helper").unwrap();
-    let link = CString::new("link").unwrap();
-    #[cfg(target_os = "macos")]
-    const DIR_FLAGS: c_int = 0x0010_0000 | 0x0100_0000;
-    #[cfg(target_os = "linux")]
-    const DIR_FLAGS: c_int = super::sys::linux_abi::O_DIRECTORY | 0o2000000;
-    let fd = sys::open(&root_name, DIR_FLAGS);
-    assert!(fd >= 0);
-    assert!(witchy_exec_setup(fd, &[name.as_c_str(), link.as_c_str()]));
-    assert!(self::program(1).is_none());
-    let mut descriptors = [-1];
-    assert_eq!(witchy_exec_descriptors(&mut descriptors), 1);
-    let info = stat(descriptors[0]).unwrap();
-    assert!(witchy_exec_program(info.device as u64, info.inode));
-    assert!(!witchy_exec_program(
-        info.device as u64,
-        info.inode.wrapping_add(1)
-    ));
+    assert!(configure(own_directory()));
+    let resolve = |name: &str| {
+        let mut out = [0u8; 8192];
+        path(name.as_bytes(), &mut out)
+            .then(|| CStr::from_bytes_until_nul(&out).unwrap().to_str().unwrap().to_owned())
+    };
+    let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let name = own.file_name().unwrap().to_str().unwrap();
+    assert_eq!(resolve(name).as_deref(), own.to_str());
+    assert_eq!(resolve("/bin/ls").as_deref(), Some("/bin/ls"));
+    assert_eq!(resolve("../tool").as_deref(), here.join("../tool").to_str());
+    assert_eq!(resolve(""), None);
+    assert_eq!(resolve("a\0b"), None);
     clear_test_programs();
-    std::fs::remove_dir_all(root).unwrap();
 }

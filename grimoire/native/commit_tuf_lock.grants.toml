@@ -8,7 +8,7 @@ lock-root = { type = "path", required = true }
 gate = { root = { from = "arg", name = "lock-root" }, rights = ["Read"], lock-ms = 30000 }
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["grimoire-publish-tuf-lock"] }
+tools = true
 
 [args]
 args = { count = 2, max-bytes = 8192 }

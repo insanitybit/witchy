@@ -2,11 +2,11 @@
 set -eu
 umask 077
 
-if [ "$#" -ne 4 ]; then
-    printf '%s\n' 'usage: t/build-coven-recovery-native WITCHYC LOCAL_RELAY NEW_DIRECTORY INSTALLED_WORKER_DIRECTORY' >&2
+if [ "$#" -ne 3 ]; then
+    printf '%s\n' 'usage: t/build-coven-recovery-native WITCHYC LOCAL_RELAY NEW_DIRECTORY' >&2
     exit 2
 fi
-compiler=$1 relay=$2 destination=$3 installed=$4
+compiler=$1 relay=$2 destination=$3
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 source=$root/coven/witchy2
 mkdir -- "$destination"
@@ -21,22 +21,18 @@ mbx build --release --locked --manifest-path "$root/witchyc/tools/staging-sqlite
     --bin witchy-staging-sqlite --target-dir "$destination/host"
 cp -- "$destination/host/release/witchy-staging-sqlite" "$destination/"
 /bin/rm -rf -- "$destination/host"
-tool_path=$(printf '%s' "$installed" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
-sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
-    "$source/staging_backup_capture_native.native.grants.toml" > "$destination/capture.toml"
 {
+    printf '%s\0%s\0%s\0-\0' "$source/coven.wy" "$destination/coven" "$source/coven.native.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/staging_backup_archive_native.wy" "$destination/staging_backup_archive_native" \
         "$source/staging_backup_archive_native.native.grants.toml"
     printf '%s\0%s\0%s\0%s\0' "$source/staging_backup_manifest.wy" "$destination/staging_backup_manifest" \
         "$source/staging_backup_manifest.native.grants.toml" "$source/staging_backup_manifest.policy"
     printf '%s\0%s\0%s\0-\0' "$source/staging_backup_capture_native.wy" "$destination/staging_backup_capture_native" \
-        "$destination/capture.toml"
+        "$source/staging_backup_capture_native.native.grants.toml"
 } | "$root/t/build-witchy-programs" "$compiler" native
-rm -- "$destination/capture.toml"
 "$root/t/build-coven-sqlite-workers" "$compiler" "$destination/sqlite" staging-recovery-check staging-recovery-clear
 mv -- "$destination/sqlite/staging-recovery-check" "$destination/sqlite/staging-recovery-clear" "$destination/"
 /bin/rm -rf -- "$destination/sqlite"
 cp -- "$relay" "$destination/witchy-local-relay"
 chmod 700 "$destination/witchy-local-relay"
-cp -- "$source/coven-native-staging-recovery" "$destination/"
 complete=yes

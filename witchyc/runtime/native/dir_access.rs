@@ -55,8 +55,6 @@ pub(super) fn require_root_output_sync() {
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
-    safe fn witchy_exec_guarded() -> bool;
-    safe fn witchy_exec_program(device: u64, inode: u64) -> bool;
     safe fn _exit(code: c_int) -> !;
 }
 
@@ -116,14 +114,10 @@ fn witchy_io_secret_objects(devices: &[u64], inodes: &[u64]) {
     }
 }
 
-fn secret_identity(info: &Stat) -> bool {
+fn protected_identity(info: &Stat) -> bool {
     SECRET_OBJECTS
         .iter()
         .any(|(device, inode)| device == info.device as u64 && inode == info.inode)
-}
-
-fn protected_identity(info: &Stat) -> bool {
-    secret_identity(info) || witchy_exec_program(info.device as u64, info.inode)
 }
 
 /// The caller passes a validated relative path with its NUL; the path ends at
@@ -219,7 +213,7 @@ fn witchy_io_open_rooted(
         return -1;
     }
     if let Some(info) = stat(fd) {
-        if secret_identity(&info) {
+        if protected_identity(&info) {
             _exit(3)
         }
         let file_kind = match info.mode & 0o170000 {
@@ -488,16 +482,14 @@ fn check_publication_directory(fd: c_int, base: &Stat, depth: u32) -> bool {
     }
 }
 
-// Fail closed if a moved tree contains a secret or granted executable, or if
-// it cannot be scanned. This applies even to non-data-only directory grants.
-fn protected_tree_mode(
+// Fail closed if a moved tree contains a secret, or if it cannot be scanned. This applies even to non-data-only directory grants.
+fn protected_tree(
     parent: c_int,
     name: &CStr,
     depth: u32,
     remaining: &mut u32,
-    programs: bool,
 ) -> u8 {
-    if SECRET_OBJECTS.is_empty() && (!programs || !witchy_exec_guarded()) {
+    if SECRET_OBJECTS.is_empty() {
         return 0;
     }
     if depth == 0 || *remaining == 0 {
@@ -508,9 +500,7 @@ fn protected_tree_mode(
         Ok(info) => info,
         Err(error) => return if error == 2 { 0 } else { 5 },
     };
-    if secret_identity(&info)
-        || (programs && witchy_exec_program(info.device as u64, info.inode))
-    {
+    if protected_identity(&info) {
         return 2;
     }
     if info.mode & 0o170000 != 0o040000 {
@@ -536,17 +526,13 @@ fn protected_tree_mode(
         if matches!(child.to_bytes(), b"." | b"..") {
             continue;
         }
-        let code = protected_tree_mode(fd, child, depth - 1, remaining, programs);
+        let code = protected_tree(fd, child, depth - 1, remaining);
         if code != 0 {
             break code;
         }
     };
     drop(dir);
     result
-}
-
-fn protected_tree(parent: c_int, name: &CStr, depth: u32, remaining: &mut u32) -> u8 {
-    protected_tree_mode(parent, name, depth, remaining, true)
 }
 
 /// Record all secret source identities before confinement, then reject
@@ -573,7 +559,7 @@ pub(super) unsafe fn prepare_secret_protection(write_dir: *const c_char, write_f
                 return false;
             }
             let mut remaining = 65536;
-            let code = protected_tree_mode(fd, c".", 64, &mut remaining, false);
+            let code = protected_tree(fd, c".", 64, &mut remaining);
             close(fd);
             return code == 0;
         }
@@ -938,7 +924,7 @@ fn remove_file(parent: c_int, leaf: &CStr) -> u8 {
     const ENOENT: c_int = 2;
     match entry_stat(parent, leaf) {
         Ok(info) if info.mode & 0o170000 != 0o100000 => return 4,
-        Ok(info) if secret_identity(&info) => return 2,
+        Ok(info) if protected_identity(&info) => return 2,
         Ok(_) => {}
         Err(ENOENT) => return 1,
         Err(_) => return 5,
@@ -1003,7 +989,7 @@ fn append_output(parent: c_int, name: &CStr, staged: c_int, scratch: &mut [u8; 1
     }
     let code = match stat(fd).zip(stat(parent)) {
         Some((target, _)) if target.mode & 0o170000 != 0o100000 => 4,
-        Some((target, _)) if secret_identity(&target) => _exit(3),
+        Some((target, _)) if protected_identity(&target) => _exit(3),
         Some((target, dir))
             if target.links != 1 || target.device != dir.device || protected_identity(&target) =>
         {

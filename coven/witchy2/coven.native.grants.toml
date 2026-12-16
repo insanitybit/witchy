@@ -1,0 +1,14 @@
+[launch]
+version = 1
+
+[args]
+args = { count = 65536, max-bytes = 1048576, command-line = true }
+
+[env]
+env = ["HOME", "TMPDIR", "XDG_STATE_HOME", "SSL_CERT_FILE", "COVEN_CI_CONFIG", "COVEN_CI_CONFIG_PIN", "COVEN_CI_JWKS", "COVEN_CI_STAGING", "COVEN_CI_NONCE_KEY"]
+
+[stderr]
+err = true
+
+[exec]
+tools = true

@@ -32,8 +32,9 @@ check_pin() {
     digest=$(/usr/bin/sha384sum < "$directory/$worker")
     [[ "sha384:${digest%% *}" == "$expected" ]] || refuse "executable pin differs for $worker"
 }
+check_pin coven "${COVEN_TUF_COMMAND_EXECUTABLE_PIN:-}"
 check_pin tuf_delegate_capture_native "${COVEN_TUF_CAPTURE_EXECUTABLE_PIN:-}"
 check_pin tuf_prepare_repository_native "${COVEN_TUF_PREPARE_EXECUTABLE_PIN:-}"
 check_pin tuf_pack_repository_commit "${COVEN_TUF_PACK_EXECUTABLE_PIN:-}"
 check_pin tuf_commit_repository "${COVEN_TUF_COMMIT_EXECUTABLE_PIN:-}"
-exec /bin/sh "$directory/coven-native-publish" "$directory" "$@"
+exec "$directory/coven" tuf publish "$@"

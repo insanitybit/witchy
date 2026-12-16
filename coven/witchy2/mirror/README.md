@@ -34,9 +34,9 @@ coven tuf serve --mirror ./published --listen 127.0.0.1:8419 \
   --tls-key /path/to/server-key.pkcs8.der
 ```
 
-Supervised startup with `NOTIFY_SOCKET` requires the independently
-provisioned PEM trust bundle, `--tls-ca-file`. The deployed unit also requires
-the independent SHA-384 pin of that file, `--tls-ca-pin`.
+With `--tls-ca-file`, a PEM trust bundle, `coven` checks the chain, name and key before
+it listens. The deployed unit requires that file and its independent SHA-384 pin,
+`--tls-ca-pin`.
 
 [`coven web publish`](../web/README.md) adds the catalog and package pages on
 the same origin. The listener reads one bounded table and checks the SHA-384 of the
@@ -49,7 +49,7 @@ The publication operator owns this tree and its local route table.
 
 The provided grants bind a loopback listener. The mirror accepts its own
 connections and serves them one at a time, with a read-only tree and an
-opaque TLS signer. Under systemd, the launcher reports readiness only after
+opaque TLS signer. The deployed service launcher reports readiness only after
 the listener binds. See [the Linux deployment units](../../deploy/witchy2/README.md) for
 public TCP ingress that keeps TLS in Witchy.
 

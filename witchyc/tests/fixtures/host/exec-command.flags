@@ -1,2 +1,2 @@
-run: --exec={dir}/exec-command-bin:answer,nap
+run: --exec={dir}/exec-command-bin
 run-wasm: --exec-bytes=4096 --deadline-ms=10000

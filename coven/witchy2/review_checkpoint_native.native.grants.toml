@@ -11,7 +11,7 @@ state = { root = { from = "cwd" }, rights = ["Read"], policy = "data-only", lock
 destination = { path = { from = "cwd", path = "history" }, sync = true }
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["tuf_review_baseline"] }
+tools = true
 
 [args]
 args = { count = 1, max-bytes = 4096 }

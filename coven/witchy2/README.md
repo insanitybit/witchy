@@ -1,6 +1,6 @@
 # Coven's programs
 
-Native Witchy programs and the POSIX shell launchers that start them. Install
+Native Witchy programs. `coven.wy` reads the command line and starts the rest. Install
 them with [`coven/install-native`](../install-native).
 
 - [Releases over TUF](tuf.md): sign, seal, authorize, publish, fetch

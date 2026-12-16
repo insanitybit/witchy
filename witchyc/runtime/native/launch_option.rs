@@ -34,7 +34,6 @@ pub(super) fn classify(arg: &[u8]) -> u32 {
         _ if arg.starts_with(b"--input-id=") => 38,
         _ if arg.starts_with(b"--net=") => 42,
         _ if arg.starts_with(b"--listen=") => 43,
-        _ if arg.starts_with(b"--exec-env=") => 45,
         _ if arg.starts_with(b"--exec=") => 46,
         _ => 0,
     }

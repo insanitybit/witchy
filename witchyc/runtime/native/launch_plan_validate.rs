@@ -27,12 +27,12 @@ fn fields(line: &[u8]) -> Option<([&[u8]; MAX_FIELDS], usize)> {
 fn record_width(tag: &[u8]) -> Option<usize> {
     Some(match tag {
         b"flag" => 6,
-        b"args" | b"cli-args" | b"store" | b"object" | b"identity" => 3,
-        b"env" | b"grant" | b"net" | b"net-arg" | b"listen-loopback-arg" | b"listen-loopback-ready-arg" | b"listen" | b"exec-env" | b"locked-link" | b"locked-owner-file" | b"test-clock" => 2,
+        b"args" | b"cli-args" | b"exec" | b"store" | b"object" | b"identity" => 3,
+        b"env" | b"grant" | b"net" | b"net-arg" | b"listen-loopback-arg" | b"listen-loopback-ready-arg" | b"listen" | b"locked-link" | b"locked-owner-file" | b"test-clock" => 2,
         b"output" | b"stderr" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,
         b"file" | b"input" | b"secret" | b"private-seed" | b"private-tls-key" | b"read-alias" => 5,
-        b"exec" | b"local-service" => 4,
+        b"local-service" => 4,
         b"write-file" | b"write-file-sync" | b"private-tls-key-id" => 6,
         b"locked-dir" | b"locked-public-dir" => 8,
         _ => return None,

@@ -48,9 +48,8 @@ impl Sdk {
     pub(super) fn snapshot(measurements: &mut Measurements) -> Result<Self> {
         let phase = Instant::now();
         // The operator supplies a trusted installation that stays immutable during checking.
-        let configured = std::env::var_os("WITCHY_WASM_LEAN_ROOT")
+        let configured = crate::compiler::lean_root::configured()
             .ok_or_else(|| error("scalar proof requires trusted operator WITCHY_WASM_LEAN_ROOT"))?;
-        let configured = PathBuf::from(configured);
         if !configured.is_absolute() {
             return Err(error("trusted Lean installation must be absolute"));
         }

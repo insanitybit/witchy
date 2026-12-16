@@ -1,5 +1,5 @@
-// Running programs through `Exec`: only the names granted, each the file of that name in
-// the granted directory. Arguments arrive whole (no shell), the environment is empty.
+// Running programs through `Exec`: a plain name is the file of that name in the directory the
+// grant names, and a name with a `/` is a path. Arguments arrive whole (no shell).
 import console
 import exec
 
@@ -13,8 +13,6 @@ fn say(console: &Console<Write>, allocator: &Allocator, ran: Result<Run, ExecErr
                 Err(e):
                     console.line("unreadable")
             console.print_int(run.code())
-        Err(NotGranted):
-            console.line("not granted")
         Err(NotFound):
             console.line("not found")
         Err(InvalidName):
@@ -29,14 +27,13 @@ fn main(console: Console<Write>, allocator: Allocator, exec: Exec):
     say(&console, &allocator, exec.run("greet"))
     // Each run starts with no arguments.
     say(&console, &allocator, exec.run("greet"))
-    say(&console, &allocator, exec.run("sh"))
-    say(&console, &allocator, exec.run("../bin/greet"))
-    // A link in the directory is never followed; a file that is not executable is not run.
-    say(&console, &allocator, exec.run("lister"))
+    say(&console, &allocator, exec.run(""))
+    say(&console, &allocator, exec.run("absent"))
+    // A file that is not executable is not run.
     say(&console, &allocator, exec.run("notes"))
-    match exec.only("greet"):
-        Ok(narrow):
-            say(&console, &allocator, narrow.run("lister"))
-            say(&console, &allocator, narrow.run("greet"))
-        Err(e):
-            console.line("no narrowing")
+    say(&console, &allocator, exec.run("/usr/bin/true"))
+    // Two commands being built do not mix.
+    let first = exec.command("greet").arg("one")
+    let second = exec.command("greet").arg("two").arg("three")
+    say(&console, &allocator, first.run())
+    say(&console, &allocator, second.run())

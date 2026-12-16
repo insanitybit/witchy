@@ -16,7 +16,7 @@ broken proof. [Install and use native Grimoire](grimoire/native/README.md)
 - [`witchyc/`](witchyc/) contains the compiler, [standard library](witchyc/docs/standard-library.md), proof tooling, and target tests. Within `src/compiler/`, the [checker](witchyc/src/compiler/check/), [Wasm emitter](witchyc/src/compiler/emit/), and [scalar proof generator](witchyc/src/compiler/scalar_vc/) are organized by responsibility.
 - [`witchyc/runtime/`](witchyc/runtime/) holds the native guest runtime. The compiler builds it as a separate Rust archive and links it into native executables. Cranelift lowering lives in [`src/compiler/native/`](witchyc/src/compiler/native/). The [Wasmtime host](witchyc/tools/wasmtime-host/) is a separate executable.
 - [`grimoire/`](grimoire/) contains the project tool. Grimoire builds, reviews, runs, tests, and locks packages.
-- [`coven/`](coven/) contains the registry, its operator tools, and its web and deployment code. Both are written in Witchy, behind POSIX shell launchers.
+- [`coven/`](coven/) contains the registry, its operator tools, and its web and deployment code. Both are written in Witchy.
 
 Install [mise](https://mise.jdx.dev/installing-mise.html), then run these
 commands from the checkout. The build also needs the platform's C/C++ toolchain

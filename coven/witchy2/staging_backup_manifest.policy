@@ -1,5 +1,5 @@
 # Reviewed capabilities for Coven staging backup and recovery.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:93656789997cc7a6e56f5c346ff332d76b78c2162d1ba7d48cedc9fafc983d979a92919c3ead82ded8196e3a21f8111e
+<standard>/wasm-vec.wy: Allocator ; digest sha384:9f0c073930e7b8396c224b88e361dac51181c3cbcc33cd9460eeffcf14b69fd28ac931f16b93d7991d4c4312d8750062
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:3e4836e3a3c8765d3883015d633f5e9ba96122535f08ffcfe5b41ca3b81bb9b3f026218e94ccd117e9256d4290c480ea
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9

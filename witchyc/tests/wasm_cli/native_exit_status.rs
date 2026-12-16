@@ -12,7 +12,9 @@ fn native_entry_returns_its_status_after_writing_output() {
         2:
             return Err(99)
         3:
-            return Err(124)
+            return Err(255)
+        4:
+            return Err(256)
         _:
             return Err(0)
 
@@ -21,9 +23,9 @@ fn main(args: Args, out: Console<Write>) -> Result<(), U64>:
     command(args.raw_count())?
     return Ok(())
 "#).unwrap();
-    fs::write(fixture.0.join("tool.grants.toml"), "[launch]\nversion = 1\n[args]\nargs = { count = 4, max-bytes = 8 }\n").unwrap();
+    fs::write(fixture.0.join("tool.grants.toml"), "[launch]\nversion = 1\n[args]\nargs = { count = 5, max-bytes = 8 }\n").unwrap();
     fixture.native_program("tool.wy", "tool", Some("tool.grants.toml"));
-    for (count, expected) in [0, 37, 99, 1, 1].into_iter().enumerate() {
+    for (count, expected) in [0, 37, 99, 255, 1, 1].into_iter().enumerate() {
         let mut run = Command::new(fixture.0.join("tool"));
         run.env_clear();
         if count != 0 {
@@ -132,7 +134,7 @@ fn native_exec_takes_the_command_deadline_it_asks_for() {
         out.print_int(run.raw_status())
 "#).unwrap();
     fs::write(fixture.0.join("launch.toml"), format!(
-        "[launch]\nversion = 1\n[stderr]\nerr = true\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n",
+        "[launch]\nversion = 1\n[stderr]\nerr = true\n[exec]\nexec = {{ dir = \"{}\" }}\n",
         bin.canonicalize().unwrap().display(),
     )).unwrap();
     fixture.native_program("tool.wy", "tool", Some("launch.toml"));
@@ -147,12 +149,4 @@ fn native_exec_takes_the_command_deadline_it_asks_for() {
     // A command's deadline is the program's own: the launch sets no ceiling.
     assert_eq!(run.stdout, b"0\n0\n", "{run:?}");
     assert_eq!(fs::read(&diagnostics).unwrap(), b"9\n");
-
-    let program = bin.join("true");
-    let before = fs::read(&program).unwrap();
-    let writer = fs::OpenOptions::new().write(true).open(&program).unwrap();
-    let refused = Command::new(&tool).env_clear().stderr(writer).output().unwrap();
-    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
-    assert!(refused.stdout.is_empty(), "{refused:?}");
-    assert_eq!(fs::read(program).unwrap(), before);
 }

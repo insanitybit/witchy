@@ -185,8 +185,7 @@ provider. The launcher reads the inherited descriptor and imports the
 key before the program runs. The sandboxed program signs through the
 handle for each connection it accepts. The key's source file is protected
 by the native broker's descriptor identity checks. Launches with a
-`TlsSigner` require read-only file and directory grants and exclude
-`Exec`.
+`TlsSigner` require read-only file and directory grants.
 
 ```sh
 witchyc build examples/https-server.wy -o echo --target=macos-arm64

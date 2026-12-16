@@ -50,17 +50,22 @@ select_private_compiler() {
     [[ -x "$relay" ]] || { echo 'build witchy-local-relay with t/bootstrap-native or set WITCHY_LOCAL_RELAY' >&2; exit 2; }
 }
 
+# The command that reads a role's arguments and runs the workers beside it.
+build_command() {
+    "$compiler" build "$src/coven.wy" -o "$1/coven" \
+        "--target=$native_target" "--manifest=$src/coven.native.grants.toml"
+}
+
 build_private_ci() {
     local workers
-    local -a launchers entries
+    local -a entries
     workers="$prefix/libexec/coven-ci"
     "$src/../../t/build-coven-ci-native" "$compiler" "$relay" "$workers"
     chmod 0755 "$workers"
-    launchers=(coven-native-ci-serve coven-native-ci-dispatch)
-    entries=(witchy-local-relay ci-serve-native ci_configuration_native ci_challenge_native ci_frame_native ci_reply_native
+    entries=(coven witchy-local-relay ci-serve-native ci_configuration_native ci_challenge_native ci_frame_native ci_reply_native
              ci-check-schema ci-stage ci-receipt)
-    (cd -- "$workers" && chmod 0755 "${entries[@]}" && chmod 0644 "${launchers[@]}" &&
-        hash "${entries[@]}" "${launchers[@]}" > WORKERS.sha384)
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" &&
+        hash "${entries[@]}" > WORKERS.sha384)
     pin "$workers/WORKERS.sha384" COVEN_CI_EXECUTABLES_PIN > "$tree/pins/ci.env"
     install -m 0755 "$deploy/coven-ci-native-launch" "$prefix/libexec/"
     install -m 0644 "$deploy/coven-ci-native.service" "$tree/systemd/coven-ci.service"
@@ -70,17 +75,16 @@ build_private_ci() {
 
 build_private_review() {
     local workers
-    local -a launchers entries assets
+    local -a entries assets
     workers="$prefix/libexec/coven-review"
-    "$src/../../t/build-coven-review-native" "$compiler" "$relay" "$workers" /opt/coven/libexec/coven-review
-    launchers=(coven-native-review-serve coven-native-review-dispatch)
-    entries=(witchy-local-relay review-serve-native review_service_configuration_native review_browser_request_native
+    "$src/../../t/build-coven-review-native" "$compiler" "$relay" "$workers"
+    entries=(coven witchy-local-relay review-serve-native review_service_configuration_native review_browser_request_native
              review_comparison_native review_checkpoint_native tuf_review_baseline review-challenge-policy review-provenance-schema
              review-read-challenge review-inspection-snapshot review-legacy-inspection-snapshot review-inspect review-snapshot review-commit)
     assets=(review-web/review.mjs review-web/review.css review-web/enroll.mjs)
     chmod 0755 "$workers" "$workers/review-web"
-    (cd -- "$workers" && chmod 0755 "${entries[@]}" && chmod 0644 "${launchers[@]}" "${assets[@]}" &&
-        hash "${entries[@]}" "${launchers[@]}" "${assets[@]}" > WORKERS.sha384)
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" && chmod 0644 "${assets[@]}" &&
+        hash "${entries[@]}" "${assets[@]}" > WORKERS.sha384)
     pin "$workers/WORKERS.sha384" COVEN_REVIEW_EXECUTABLES_PIN > "$tree/pins/review.env"
     install -m 0755 "$deploy/coven-review-native-launch" "$prefix/libexec/"
     install -m 0644 "$deploy/coven-review-native.service" "$tree/systemd/coven-review.service"
@@ -92,20 +96,19 @@ build_private_recovery() {
     local workers
     local -a entries
     workers="$prefix/libexec/coven-recovery"
-    "$src/../../t/build-coven-recovery-native" "$compiler" "$relay" "$workers" /opt/coven/libexec/coven-recovery
-    entries=(witchy-local-relay witchy-staging-sqlite staging_backup_archive_native staging_backup_capture_native
+    "$src/../../t/build-coven-recovery-native" "$compiler" "$relay" "$workers"
+    entries=(coven witchy-local-relay witchy-staging-sqlite staging_backup_archive_native staging_backup_capture_native
              staging_backup_manifest staging-recovery-check staging-recovery-clear)
     chmod 0755 "$workers"
-    (cd -- "$workers" && chmod 0755 "${entries[@]}" && chmod 0644 coven-native-staging-recovery &&
-        hash "${entries[@]}" coven-native-staging-recovery > WORKERS.sha384)
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" &&
+        hash "${entries[@]}" > WORKERS.sha384)
     pin "$workers/WORKERS.sha384" COVEN_RECOVERY_EXECUTABLES_PIN > "$tree/pins/recovery.env"
     install -m 0755 "$deploy/coven-recovery-native-launch" "$prefix/libexec/"
 }
 
 build_private_staging() {
     local workers="$prefix/libexec/coven-staging" entry
-    local -a launchers=(coven-native-staging coven-native-review)
-    local -a entries=(witchy-local-relay staging_install_native staging_frame_native review_policy_frame_native
+    local -a entries=(coven witchy-local-relay staging_install_native staging_frame_native review_policy_frame_native
                      review_cli_native enrollment_cli_native review-snapshot review-commit)
     local -a sqlite_workers=(staging-schema stage-candidate review-policy-snapshot review-policy-install
                               review-staged-release review-issue-challenge review-receipt review-enrollment-policy
@@ -115,9 +118,7 @@ build_private_staging() {
     install -m 0755 "$deploy/coven-private-native-launch" "$prefix/bin/coven"
     install -m 0755 "$relay" "$workers/witchy-local-relay"
     cp -- "$prefix/libexec/coven-review/"{review-snapshot,review-commit} "$workers/"
-    for entry in "${launchers[@]}"; do
-        install -m 0644 "$src/$entry" "$workers/"
-    done
+    build_command "$workers"
     for entry in staging_install_native staging_frame_native review_policy_frame_native review_cli_native enrollment_cli_native; do
         "$compiler" build "$src/$entry.wy" -o "$workers/$entry" \
             "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
@@ -125,7 +126,7 @@ build_private_staging() {
     "$src/../../t/build-coven-sqlite-workers" "$compiler" "$stage/staging-sqlite" "${sqlite_workers[@]}"
     for entry in "${sqlite_workers[@]}"; do mv -- "$stage/staging-sqlite/$entry" "$workers/"; done
     (cd -- "$workers" && chmod 0755 "${entries[@]}" "${sqlite_workers[@]}" &&
-        hash "${entries[@]}" "${sqlite_workers[@]}" "${launchers[@]}" > WORKERS.sha384)
+        hash "${entries[@]}" "${sqlite_workers[@]}" > WORKERS.sha384)
     pin "$workers/WORKERS.sha384" COVEN_STAGING_EXECUTABLES_PIN > "$tree/pins/provision.env"
 }
 
@@ -151,8 +152,8 @@ if [[ "$role" == mirror ]]; then
         "--target=$native_target" "--manifest=$src/mirror-tls-check.native.grants.toml"
     "$compiler" build "$src/mirror_check.wy" -o "$prefix/libexec/mirror-check-native" \
         "--target=$native_target" "--manifest=$src/mirror-check.native.grants.toml"
-    install -m 0755 "$src/coven-native-mirror-check" "$prefix/libexec/coven-mirror-check"
-    pin "$prefix/libexec/mirror-check-native" COVEN_MIRROR_CHECK_EXECUTABLE_PIN > "$tree/pins/probe.env"
+    build_command "$prefix/libexec"
+    (cd -- "$prefix" && hash libexec/coven libexec/mirror-check-native) > "$tree/pins/probe.sha384"
     {
         pin "$prefix/libexec/coven-mirror" COVEN_MIRROR_EXECUTABLE_PIN
         pin "$prefix/libexec/coven-mirror-tls-check" COVEN_MIRROR_TLS_CHECK_PIN
@@ -176,10 +177,7 @@ elif [[ "$role" == runner ]]; then
     workers="$prefix/libexec/coven-runner"
     mkdir -p "$prefix/bin" "$workers"
     install -m 0755 "$deploy/coven-runner-native-launch" "$prefix/bin/coven"
-    launchers=(coven-native-launch coven-native-pack coven-native-ci)
-    for entry in "${launchers[@]}"; do
-        install -m 0644 "$src/$entry" "$workers/"
-    done
+    build_command "$workers"
     for entry in pack_release_native ci_ca_native; do
         "$compiler" build "$src/$entry.wy" -o "$workers/$entry" \
             "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
@@ -189,24 +187,23 @@ elif [[ "$role" == runner ]]; then
         "$compiler" build "$src/${entry/-/_}.wy" -o "$workers/$entry-native" \
             "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
     done
-    sed 's|{ from = "home", path = ".local/witchy/bin" }|"/opt/coven/libexec/coven-runner"|' \
-        "$src/coven_ci_native.native.grants.toml" > "$stage/runner.grants.toml"
     "$compiler" build "$src/coven_ci_native.wy" -o "$workers/coven_ci_native" \
-        "--target=$native_target" "--manifest=$stage/runner.grants.toml"
-    entries=(pack_release_native ci_ca_native ci-sign-native ci-post-native coven_ci_native)
-    (cd -- "$workers" && chmod 0755 "${entries[@]}" && hash "${launchers[@]}" "${entries[@]}" > WORKERS.sha384)
+        "--target=$native_target" "--manifest=$src/coven_ci_native.native.grants.toml"
+    entries=(coven pack_release_native ci_ca_native ci-sign-native ci-post-native coven_ci_native)
+    (cd -- "$workers" && chmod 0755 "${entries[@]}" && hash "${entries[@]}" > WORKERS.sha384)
     pin "$workers/WORKERS.sha384" COVEN_CI_RUNNER_EXECUTABLES_PIN > "$tree/pins/runner.env"
 elif [[ "$role" == publisher ]]; then
     workers="$prefix/libexec/coven-publisher"
     mkdir -p "$prefix/bin" "$workers"
     install -m 0755 "$deploy/coven-publisher-native-launch" "$prefix/bin/coven"
-    install -m 0644 "$src/coven-native-publish" "$workers/"
+    build_command "$workers"
     for entry in tuf_delegate_capture_native tuf_prepare_repository_native \
         tuf_pack_repository_commit tuf_commit_repository; do
         "$compiler" build "$src/$entry.wy" -o "$workers/$entry" \
             "--target=$native_target" "--manifest=$src/$entry.native.grants.toml"
     done
     {
+        pin "$workers/coven" COVEN_TUF_COMMAND_EXECUTABLE_PIN
         pin "$workers/tuf_delegate_capture_native" COVEN_TUF_CAPTURE_EXECUTABLE_PIN
         pin "$workers/tuf_prepare_repository_native" COVEN_TUF_PREPARE_EXECUTABLE_PIN
         pin "$workers/tuf_pack_repository_commit" COVEN_TUF_PACK_EXECUTABLE_PIN
@@ -216,10 +213,7 @@ elif [[ "$role" == release ]]; then
     workers="$prefix/libexec/coven-release"
     mkdir -p "$prefix/bin" "$workers"
     install -m 0755 "$deploy/coven-release-native-launch" "$prefix/bin/coven"
-    launchers=(coven-native-launch coven-native-seal coven-native-authorize coven-native-rotate-policy)
-    for entry in "${launchers[@]}"; do
-        install -m 0644 "$src/$entry" "$workers/"
-    done
+    build_command "$workers"
     entries=(tuf_publisher_sign_native tuf_witness_seal tuf_seal_capture_native tuf_seal_records_native
              tuf_delegate_capture_native tuf_delegate_records_native tuf_delegate_prepare tuf_delegate_sign
              tuf_delegate_finalize_native tuf_rotate_policy tuf_rotate_publish_native)
@@ -229,7 +223,7 @@ elif [[ "$role" == release ]]; then
     done
     "$src/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish
     mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" "$workers/"
-    (cd -- "$workers" && hash "${launchers[@]}" "${entries[@]}" tuf-seal-snapshot tuf-seal-publish > WORKERS.sha384)
+    (cd -- "$workers" && hash coven "${entries[@]}" tuf-seal-snapshot tuf-seal-publish > WORKERS.sha384)
     pin "$workers/WORKERS.sha384" COVEN_RELEASE_EXECUTABLES_PIN > "$tree/pins/release.env"
 fi
 

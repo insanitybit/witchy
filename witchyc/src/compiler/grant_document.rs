@@ -304,14 +304,9 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
                 review.push(format!("{name}: Env, reading only {}", if names.is_empty() { "nothing".into() } else { names.join(", ") }));
             }
             ("exec", Value::Table(table)) => {
-                let (Some(Value::Text(dir)), Some(Value::List(programs))) = (table.get("dir"), table.get("programs")) else { wrong("programs are `{ dir = \"/path\", programs = [\"name\"] }`"); continue };
-                let names: Option<Vec<&str>> = programs.iter().map(|p| if let Value::Text(t) = p { (!t.is_empty() && !t.contains(['/', ',', ':'])).then_some(t.as_str()) } else { None }).collect();
-                let Some(names) = names.filter(|n| !n.is_empty()) else { wrong("each program is a plain name in its directory"); continue };
-                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "dir" | "programs" | "env")) { wrong(&format!("programs are `{{ dir = \"/path\", programs = [\"name\"], env = [\"NAME\"] }}`, without `{other}`")); continue; }
-                let env = match exec_env(table.get("env")) { Ok(env) => env, Err(why) => { wrong(&why); continue } };
-                flags.push(format!("--exec={}:{}", path(dir), names.join(",")));
-                if !env.is_empty() { flags.push(format!("--exec-env={}", env.join(","))); }
-                review.push(format!("{name}: Exec, running only {} from {}{}", names.join(", "), path(dir), exec_env_review(&env)));
+                let (Some(Value::Text(dir)), 1) = (table.get("dir"), table.len()) else { wrong("an Exec is `{ dir = \"/path\" }`, where it finds a program given by a plain name"); continue };
+                flags.push(format!("--exec={}", path(dir)));
+                review.push(format!("{name}: Exec, {EXEC_AUTHORITY}; a plain name is a program in {}", path(dir)));
             }
             // A fixed secret (`main(signing: Secret<Seal>)`): its one use, which must be the
             // type's, and where its bytes come from. The flag names the source, never a value.
@@ -598,57 +593,14 @@ pub(super) fn secret_use(ty: &str, table: &BTreeMap<String, Value>) -> Result<St
     })
 }
 
-/// An Exec grant's declared variable names (`env = ["LANG", "TZ"]`): the only variables a
-/// program may be given, each value from the program (`Command.env`). At most 16 plain names
-/// (an upper-case letter or `_`, then upper-case letters, digits or `_`, at most 64 bytes), each
-/// once. Empty when the entry declares none: programs then get an empty environment.
-pub(in crate::compiler) fn exec_env(value: Option<&Value>) -> Result<Vec<String>, String> {
-    let Some(value) = value else { return Ok(Vec::new()) };
-    let Value::List(items) = value else { return Err("`env` is a list of variable names, as `env = [\"LANG\", \"TZ\"]`".into()) };
-    let mut names = Vec::new();
-    for item in items {
-        let Value::Text(name) = item else { return Err("each `env` entry is a variable name in quotes".into()) };
-        let plain = super::exec_env_policy::plain_name(name.as_bytes());
-        if !plain { return Err(format!("`env` names `{}`: a program's variable is a plain upper-case name (letters, digits, `_`; no `=`)", name.escape_debug())); }
-        if exec_env_loads_code(name) { return Err(format!("`env` names `{name}`: a variable that makes a program load code or configuration from a path the Witchy program chooses is never given to a program (src/compiler/exec_env_refused.txt)")); }
-        if names.contains(name) { return Err(format!("`env` names `{name}` twice")); }
-        names.push(name.clone());
-    }
-    if names.len() > 16 { return Err("`env` declares at most 16 names".into()); }
-    Ok(names)
-}
-
-/// Whether a variable name is on the refusal list (src/compiler/exec_env_refused.txt): one that makes
-/// a program load code or configuration from a path the Witchy program chooses.
-pub(in crate::compiler) fn exec_env_loads_code(name: &str) -> bool {
-    super::exec_env_policy::loads_code(name.as_bytes())
-}
-
-pub(in crate::compiler) fn exec_env_review(names: &[String]) -> String {
-    if names.is_empty() { String::new() } else { format!("; a program may be given only the variables {} (values from the program, which can change what the program does)", names.join(", ")) }
-}
+/// What a grant review says of every Exec.
+pub(in crate::compiler) const EXEC_AUTHORITY: &str = "which can run any program as the launching user, outside this program's sandbox";
 
 #[cfg(test)]
 mod tests {
     use super::{check, parse, Parameter, Value};
     fn parameter(name: &str, ty: &str) -> Parameter { Parameter { name: name.into(), ty: ty.into(), grantable: false } }
     /// `[paths] links = false` asks the engine to open granted paths without following links.
-    /// The refusal list (exec_env_refused.txt): every prefix class and some exact names are
-    /// refused in a document; ordinary names, and names that only share a prefix with an exact
-    /// entry, are not.
-    #[test]
-    fn exec_env_refuses_names_that_load_code() {
-        let declared = |name: &str| super::exec_env(Some(&Value::List(vec![Value::Text(name.into())])));
-        for name in ["LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "MALLOC_CONF", "GIT_SSH_COMMAND", "PYTHONPATH", "PERL5OPT", "RUBYOPT",
-                     "NODE_OPTIONS", "BASH_ENV", "BASH_FUNC_X", "PATH", "IFS", "ENV", "HOME", "SHELL", "TMPDIR", "GCONV_PATH", "JAVA_TOOL_OPTIONS",
-                     "_JAVA_OPTIONS", "OPENSSL_CONF", "SSL_CERT_FILE", "CURL_CA_BUNDLE", "LESSOPEN", "PAGER", "EDITOR", "VISUAL", "RESOLV_HOST_CONF"] {
-            assert!(declared(name).is_err_and(|e| e.contains("load code or configuration")), "{name}");
-        }
-        for name in ["LANG", "LC_ALL", "TZ", "TERM", "COLUMNS", "PATHS", "HOMEPAGE", "MY_LD_FLAG"] {
-            assert_eq!(declared(name).unwrap(), vec![name.to_string()], "{name}");
-        }
-    }
-
     #[test]
     fn a_document_can_refuse_links_on_granted_paths() {
         let granted = check(&parse("[paths]\nlinks = false\n[dirs]\ndata = { root = \"/srv/data\" }\n").unwrap(), &[parameter("data", "Dir<Read>")], std::path::Path::new("/")).unwrap();

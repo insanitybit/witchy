@@ -11,7 +11,7 @@ bundle = { from = "arg", name = "bundle" }
 input = { stdin = true }
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["ci-sign-native", "ci-post-native"] }
+tools = true
 
 [args]
 args = { count = 7, max-bytes = 12288 }

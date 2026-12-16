@@ -39,8 +39,8 @@ impl Family {
             Self::Args => &[ArgsCount, ArgsSelect, ArgsByte],
             Self::Net => &[NetAddrByte, NetOnly, NetConnect, NetStatus, NetSendByte, NetRecvByte, NetClose, NetAccept, NetSend, NetRecv,
                 NetGroup, GroupAdd, GroupTake, NetWait, NetTryRecv, NetTrySend, NetTryAccept, NetHandle, NetAcceptedOn],
-            Self::Exec => &[ExecNameByte, ExecOnly, ExecArgByte, ExecArgEnd, ExecRun, ExecStatus, ExecOutByte, ExecCode,
-                ExecInputByte, ExecDeadline, ExecOutputLimit, ExecErrByte, ExecCwd, ExecEnvNameByte, ExecEnvValueByte, ExecEnvEnd],
+            Self::Exec => &[ExecNameByte, ExecCommand, ExecArgByte, ExecArgEnd, ExecRun, ExecStatus, ExecOutByte, ExecCode,
+                ExecInputByte, ExecDeadline, ExecOutputLimit, ExecErrByte, ExecCwd, ExecEnvNameByte, ExecEnvValueByte, ExecEnvEnd, ExecShare, ExecCwdByte, ExecPass, ExecDirectoryByte],
             Self::Secrets => &[SecretNameByte, SecretGet, SecretStatus, SecretByte, SecretMessageByte, SecretHmac,
                 SecretDigestByte, SignerPublicKey, SignerSign, TlsSignerSign, SecretHmacSha384, Mldsa87SignerPublicKey, Mldsa87SignerSign],
             Self::Grants => &[GrantNameByte, GrantLookup],
@@ -119,10 +119,10 @@ impl HostOp {
             Self::NetTryRecv => "net_try_recv", Self::NetTrySend => "net_try_send", Self::NetTryAccept => "net_try_accept",
             Self::NetHandle => "net_handle", Self::NetAcceptedOn => "net_accepted_on",
             Self::Poll => "reactor_poll",
-            Self::ExecNameByte => "exec_name_byte", Self::ExecOnly => "exec_only", Self::ExecArgByte => "exec_arg_byte", Self::ExecArgEnd => "exec_arg_end",
+            Self::ExecNameByte => "exec_name_byte", Self::ExecCommand => "exec_command", Self::ExecArgByte => "exec_arg_byte", Self::ExecArgEnd => "exec_arg_end",
             Self::ExecRun => "exec_run", Self::ExecStatus => "exec_status", Self::ExecOutByte => "exec_out_u8", Self::ExecCode => "exec_code",
             Self::ExecInputByte => "exec_input_u8", Self::ExecDeadline => "exec_deadline_ms", Self::ExecOutputLimit => "exec_output_limit", Self::ExecErrByte => "exec_err_u8",
-            Self::ExecCwd => "exec_cwd", Self::ExecEnvNameByte => "exec_env_name_u8", Self::ExecEnvValueByte => "exec_env_value_u8", Self::ExecEnvEnd => "exec_env_end",
+            Self::ExecCwd => "exec_cwd", Self::ExecEnvNameByte => "exec_env_name_u8", Self::ExecEnvValueByte => "exec_env_value_u8", Self::ExecEnvEnd => "exec_env_end", Self::ExecShare => "exec_share", Self::ExecCwdByte => "exec_cwd_u8", Self::ExecPass => "exec_pass", Self::ExecDirectoryByte => "exec_directory_byte",
             Self::SecretNameByte => "secret_name_byte", Self::SecretGet => "secret_get", Self::SecretStatus => "secret_status", Self::SecretByte => "secret_byte",
             Self::SecretMessageByte => "secret_message_byte", Self::SecretHmac => "secret_hmac", Self::SecretDigestByte => "secret_digest_byte",
             Self::SecretHmacSha384 => "secret_hmac_sha384",
@@ -151,9 +151,9 @@ impl HostOp {
             Self::NetAddrByte | Self::NetOnly | Self::NetConnect | Self::NetStatus | Self::NetSendByte | Self::NetRecvByte | Self::NetClose | Self::NetAccept | Self::NetSend | Self::NetRecv
                 | Self::NetGroup | Self::GroupAdd | Self::GroupTake | Self::NetWait | Self::NetTryRecv | Self::NetTrySend | Self::NetTryAccept
                 | Self::NetHandle | Self::NetAcceptedOn => Family::Net,
-            Self::ExecNameByte | Self::ExecOnly | Self::ExecArgByte | Self::ExecArgEnd | Self::ExecRun | Self::ExecStatus | Self::ExecOutByte | Self::ExecCode
+            Self::ExecNameByte | Self::ExecCommand | Self::ExecArgByte | Self::ExecArgEnd | Self::ExecRun | Self::ExecStatus | Self::ExecOutByte | Self::ExecCode
                 | Self::ExecInputByte | Self::ExecDeadline | Self::ExecOutputLimit | Self::ExecErrByte
-                | Self::ExecCwd | Self::ExecEnvNameByte | Self::ExecEnvValueByte | Self::ExecEnvEnd => Family::Exec,
+                | Self::ExecCwd | Self::ExecEnvNameByte | Self::ExecEnvValueByte | Self::ExecEnvEnd | Self::ExecShare | Self::ExecCwdByte | Self::ExecPass | Self::ExecDirectoryByte => Family::Exec,
             Self::SecretNameByte | Self::SecretGet | Self::SecretStatus | Self::SecretByte | Self::SecretMessageByte | Self::SecretHmac | Self::SecretDigestByte
                 | Self::SignerPublicKey | Self::SignerSign | Self::TlsSignerSign | Self::SecretHmacSha384
                 | Self::Mldsa87SignerPublicKey | Self::Mldsa87SignerSign => Family::Secrets,

@@ -5,7 +5,7 @@ version = 1
 args = { count = 3, max-bytes = 8192 }
 
 [dirs]
-project = { root = { from = "fd", number = 3 }, rights = ["Read"] }
+project = { root = { from = "cwd" }, rights = ["Read"] }
 
 [stderr]
 err = true

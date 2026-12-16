@@ -155,7 +155,7 @@ extern "C" fn witchy_confine(
     }
 
     // After the checks above, which report on the caller's stderr.
-    if !sys::reserve_standard_streams(output, input) {
+    if !sys::reserve_standard_streams(output, input, super::exec_programs::configured()) {
         Stream::stderr().put(c"native sandbox could not reserve the standard streams\n");
         return false;
     }
@@ -168,7 +168,9 @@ extern "C" fn witchy_confine(
     }
     let mut kept = [-1; KEPT];
     let held = held_descriptors(&mut kept);
-    if !super::seatbelt_fds::witchy_close_inherited_keeping(output, input, &kept[..held]) {
+    // It keeps the descriptors it was started with, to pass to them.
+    if !super::exec_programs::configured()
+        && !super::seatbelt_fds::witchy_close_inherited_keeping(output, input, &kept[..held]) {
         Stream::stderr().put(c"native sandbox descriptor cleanup failed\n");
         return false;
     }
@@ -187,11 +189,11 @@ const PARAMETER_NAMES: [&CStr; PARAMETERS] = [
     c"P12", c"P13", c"P14", c"P15", c"P16", c"P17", c"P18", c"P19", c"P20", c"P21", c"P22",
     c"P23",
 ];
-const KEPT: usize = 13 + super::read_aliases::CAPACITY + super::exec_programs::MAX_PROGRAMS;
+const KEPT: usize = 13 + super::read_aliases::CAPACITY + 1;
 
 /// The descriptors the program keeps through confinement: what the
 /// I/O state holds, the launch lock, the service, the granted file, read
-/// aliases and granted programs.
+/// aliases and the directory of the programs it may name.
 fn held_descriptors(out: &mut [c_int; KEPT]) -> usize {
     let io = super::net_access::grant_descriptors();
     out[..5].copy_from_slice(&io);
@@ -200,9 +202,8 @@ fn held_descriptors(out: &mut [c_int; KEPT]) -> usize {
     out[7] = super::file_grant::descriptor();
     let aliases = super::read_aliases::descriptors();
     out[8..8 + aliases.len()].copy_from_slice(&aliases);
-    let used = 8 + aliases.len()
-        + super::exec_programs::witchy_exec_descriptors(&mut out[8 + aliases.len()..]);
-    used
+    out[8 + aliases.len()] = super::exec_programs::descriptor();
+    9 + aliases.len()
 }
 
 /// Build the profile of the launch's grants and apply it to this process.

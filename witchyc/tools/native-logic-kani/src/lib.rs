@@ -29,18 +29,12 @@ mod directory;
 mod env_names;
 #[path = "../../../runtime/native/errno.rs"]
 mod errno;
-#[path = "../../../runtime/native/exec_arguments.rs"]
-mod exec_arguments;
 #[path = "../../../runtime/native/exec_spawn.rs"]
 mod exec_spawn;
 #[path = "../../../runtime/native/exec_capture.rs"]
 mod exec_capture;
 #[path = "../../../runtime/native/exec_deadline.rs"]
 mod exec_deadline;
-#[path = "../../../src/compiler/exec_env_policy.rs"]
-mod exec_env_policy;
-#[path = "../../../runtime/native/exec_environment.rs"]
-mod exec_environment;
 #[path = "../../../runtime/native/exec_pending.rs"]
 mod exec_pending;
 #[path = "../../../runtime/native/exec_programs.rs"]
@@ -95,25 +89,19 @@ mod tls_grant;
 
 #[cfg(kani)]
 mod proofs {
-    use super::{env_names, exec_arguments, exec_deadline, file_identity};
+    use super::{env_names, exec_deadline, file_identity};
 
-    /// A command's deadline is never past the launch's, and is the default when none is asked.
+    /// A command that asks for a deadline never gets a longer one, and is never left without one
+    /// unless it asked for more than 49 days.
     #[kani::proof]
-    fn a_command_deadline_is_within_the_launch() {
+    fn a_command_gets_the_deadline_it_asks_for() {
         let requested: u64 = kani::any();
-        let remaining: Option<u64> = kani::any();
-        let chosen = exec_deadline::command_ms(requested, remaining);
-        if let Some(remaining) = remaining {
-            assert!(chosen <= remaining);
+        let chosen = exec_deadline::command_ms(requested);
+        if requested != 0 && requested < u64::from(exec_deadline::NONE) {
+            assert!(u64::from(chosen) == requested);
+        } else {
+            assert!(chosen == exec_deadline::NONE);
         }
-        assert!(
-            chosen
-                <= if requested == 0 {
-                    exec_deadline::DEFAULT_MS
-                } else {
-                    requested
-                }
-        );
     }
 
     /// A name that is accepted is not empty, starts with no digit and has only
@@ -130,40 +118,6 @@ mod proofs {
             let at: usize = kani::any();
             kani::assume(at < length);
             assert!(name[at] == b'_' || name[at].is_ascii_alphanumeric());
-        }
-    }
-
-    /// Accepted arguments are exactly `count` texts that each end in a zero and
-    /// together are the whole buffer: every offset starts one, inside it.
-    #[kani::proof]
-    #[kani::unwind(10)]
-    fn argument_offsets_start_each_argument() {
-        let bytes: [u8; 7] = kani::any();
-        let length: usize = kani::any();
-        kani::assume(length <= bytes.len());
-        let pending = &bytes[..length];
-        let count: usize = kani::any();
-        let mut out = [0; 64];
-        if exec_arguments::offsets(pending, count, &mut out) {
-            kani::cover!(count == 7, "seven empty arguments");
-            kani::cover!(count == 2 && out[1] == 4);
-            assert!(count <= length && (count == 0 || pending[length - 1] == 0));
-            let mut zeros = 0;
-            let mut at = 0;
-            while at < length {
-                zeros += usize::from(pending[at] == 0);
-                at += 1;
-            }
-            assert_eq!(zeros, count);
-            let index: usize = kani::any();
-            kani::assume(index < count);
-            let start = out[index];
-            assert!(start < length);
-            if index == 0 {
-                assert_eq!(start, 0);
-            } else {
-                assert!(out[index - 1] < start && pending[start - 1] == 0);
-            }
         }
     }
 

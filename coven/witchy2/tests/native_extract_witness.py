@@ -12,6 +12,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
+from blocked_worker import wait_for_worker
+
 
 def wire(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
@@ -95,11 +97,8 @@ def seal_installed(coven, root, claim, payload, policy, approval, trust, publish
         writer.execute("BEGIN IMMEDIATE")
         with subprocess.Popen([*command[:-1], cancelled], cwd=root, env=flags["env"],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pending:
-            deadline = time.monotonic() + 15
             try:
-                while not list(root.glob("coven-seal.*/published")):
-                    assert pending.poll() is None and time.monotonic() < deadline, "seal failed before the publication wait"
-                    time.sleep(0.01)
+                wait_for_worker(pending, "tuf-seal-publish", 15)
                 pending.terminate()
                 pending.communicate(timeout=5)
                 assert pending.returncode

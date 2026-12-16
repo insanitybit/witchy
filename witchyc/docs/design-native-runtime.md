@@ -74,7 +74,7 @@ Today each program process sends its I/O through a broker process; in the target
 | Stdin | Read whole before `main` | Descriptor 0, read as asked |
 | Console and stdout | Charged against an output budget | Descriptor 1 behind a library buffer, like Rust's `BufWriter` |
 | `Net`, `Listener` | Broker dials, binds and accepts | Program calls `connect`, `bind` and `accept`. The granted endpoint list is checked in-process at connect, like `cap-net`'s pool |
-| `Exec` | Supervisor runs a private copy of the program | `posix_spawn` of the granted program, with descriptors the caller passes |
+| `Exec` | Supervisor runs a private copy of the program | `posix_spawn` of any program, with the streams and descriptors the caller passes |
 
 **Launch.** The launcher reads the grant manifest, opens each granted handle, installs the sandbox, then calls `main` with the capabilities. Launcher and program are one process; nothing else runs beside it. Policy checks such as the one-link rule become `fstat` calls at open time.
 

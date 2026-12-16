@@ -484,95 +484,55 @@ fn native_console_input_refuses_files_with_more_than_one_link() {
 }
 
 /// A program over the raw Exec operations (no library import, so no proof checker): each step
-/// runs a name, through `exec` or a narrowed handle, and prints the output and exit code, or
-/// 100 plus the error code (1 not granted, 2 invalid, 3 too large, 4 not found, 6 timed out).
-fn exec_program(steps: &[(&str, &[&str], bool, Option<u32>)]) -> String {
+/// runs a name and prints the output and exit code, or 1000 plus the error code (2 invalid, 3 too
+/// large, 4 not found, 6 timed out, 128 and a signal for stopped). `shared` is a `raw_share` value.
+struct Step<'a> { name: &'a str, args: &'a [&'a str], env: &'a [(&'a str, &'a str)], share: &'a [u64], pass: Option<u32>, deadline_ms: Option<u32> }
+fn step<'a>(name: &'a str, args: &'a [&'a str]) -> Step<'a> { Step { name, args, env: &[], share: &[], pass: None, deadline_ms: None } }
+fn line(source: &mut String, text: String) { source.push_str(&format!("    {text}\n")); }
+fn bytes(source: &mut String, index: usize, operation: &str, text: &str) {
+    for byte in text.bytes() { line(source, format!("command{index}.{operation}(U8.truncate({byte}))")); }
+}
+fn exec_program(steps: &[Step]) -> String {
     let mut source = String::from("fn main(out: Console<Write>, exec: Exec):\n    out.print_int(7)\n");
-    for (index, (name, args, narrowed, deadline_ms)) in steps.iter().enumerate() {
-        let mut receiver = "exec".to_string();
-        if *narrowed {
-            for byte in name.bytes() { source.push_str(&format!("    exec.raw_name_byte(U8.truncate({byte}))\n")); }
-            source.push_str(&format!("    let only{index} = exec.raw_only()\n    out.print_int(only{index}.raw_status())\n"));
-            receiver = format!("only{index}");
-        }
-        for arg in *args {
-            for byte in arg.bytes() { source.push_str(&format!("    {receiver}.raw_arg_byte(U8.truncate({byte}))\n")); }
-            source.push_str(&format!("    {receiver}.raw_arg_end()\n"));
-        }
-        for byte in name.bytes() { source.push_str(&format!("    {receiver}.raw_name_byte(U8.truncate({byte}))\n")); }
-        if let Some(ms) = deadline_ms {
-            source.push_str(&format!("    {receiver}.raw_deadline_ms({ms})\n"));
-        }
-        source.push_str(&format!("    let run{index} = {receiver}.raw_run()\n    let status{index} = run{index}.raw_status()\n    if status{index} == 0:\n        let mut byte{index} = run{index}.raw_out_byte()\n        while byte{index} < 256:\n            out.print_byte(U8.truncate(byte{index}))\n            byte{index} = run{index}.raw_out_byte()\n        out.print_int(run{index}.raw_code())\n    else:\n        out.print_int(100 + status{index})\n"));
+    for (index, step) in steps.iter().enumerate() {
+        let run = format!("run{index}");
+        line(&mut source, format!("let command{index} = exec.raw_command()"));
+        bytes(&mut source, index, "raw_name_byte", step.name);
+        for arg in step.args { bytes(&mut source, index, "raw_arg_byte", arg); line(&mut source, format!("command{index}.raw_arg_end()")); }
+        for (name, value) in step.env { bytes(&mut source, index, "raw_env_name_byte", name); bytes(&mut source, index, "raw_env_value_byte", value); line(&mut source, format!("command{index}.raw_env_end()")); }
+        for share in step.share { line(&mut source, format!("command{index}.raw_share({share})")); }
+        if let Some(ms) = step.deadline_ms { line(&mut source, format!("command{index}.raw_deadline_ms({ms})")); }
+        if let Some(fd) = step.pass { line(&mut source, format!("command{index}.raw_pass({fd})")); }
+        line(&mut source, format!("let {run} = command{index}.raw_run()\n    if {run}.raw_status() == 0:\n        let mut byte{index} = {run}.raw_out_byte()\n        while byte{index} < 256:\n            out.print_byte(U8.truncate(byte{index}))\n            byte{index} = {run}.raw_out_byte()\n        out.print_int({run}.raw_code())\n    else:\n        out.print_int(1000 + {run}.raw_status())"));
     }
     source
 }
 
-/// Exec through the broker, with the Wasmtime host's exec fixture as the reference
-/// (tests/fixtures/host/exec.wy): only the granted names, each the file of that name opened
-/// without a link, arguments whole, no environment, no input, no inherited descriptor,
-/// stopped with its process group.
-/// The Exec builder natively, from a launch plan. The shared program checks
-/// input, standard error and narrowing. Only Wasm caps the requested limits.
+/// The Exec library natively, from launch plans: the same programs and output as the Wasm fixtures.
 #[test]
-fn native_exec_command_builder_narrows_only() {
-    use std::os::unix::fs::PermissionsExt;
+fn native_exec_library_matches_the_wasm_fixtures() {
     let fixture = Fixture::new();
     let fixtures = Path::new("tests/fixtures/host");
-    fs::create_dir(fixture.0.join("bin")).unwrap();
-    let bin = fixture.0.join("bin").canonicalize().unwrap();
-    for name in ["answer", "nap"] {
-        fs::write(bin.join(name), fs::read_to_string(fixtures.join("exec-command-bin").join(name)).unwrap()).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-    }
     // The library's text and Vec code is proved: this needs the proof checker, as
     // wasm_cli.rs's proof tests do.
     let Some(binding) = std::env::var_os("WITCHY_WASM_TEST_READY_BINDING") else {
         eprintln!("skipped: WITCHY_WASM_TEST_READY_BINDING is not set, and the library's Vec code is proved");
         return;
     };
-    let source = fs::read_to_string(fixtures.join("exec-command.wy")).unwrap();
-    let expected = fs::read_to_string(fixtures.join("exec-command.native.expected")).unwrap();
-    let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"answer\", \"nap\"] }}\n", bin.display());
-    fs::write(fixture.0.join("command.wy"), &source).unwrap();
-    fs::write(fixture.0.join("command.grants.toml"), &manifest).unwrap();
-    let mut command = Command::new(super::compiler_path());
-    command.args(["build", "command.wy", "-o", "command", "--target=macos-arm64", "--manifest=command.grants.toml"])
-        .current_dir(&fixture.0).env("WITCHY_WASM_READY_BINDING", binding);
-    if let Some(lean) = std::env::var_os("WITCHY_WASM_TEST_LEAN_ROOT") { command.env("WITCHY_WASM_LEAN_ROOT", lean); }
-    let turn = super::share_library_proofs(&mut command);
-    let built = command.output().unwrap();
-    drop(turn);
-    assert!(built.status.success(), "{built:?}");
-    let ran = run(&fixture, "command", &[]);
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{ran:?}");
-}
-
-/// `Command.env` and `Command.cwd` natively, from a launch plan: the same programs and output as
-/// the Wasm fixtures `host/exec-command-env.wy` and `host/exec-command-cwd.wy`. The variable names
-/// are the document's (`env` on the Exec entry), shown in the review; the directory is a granted
-/// one, given to the run as its opened descriptor.
-#[test]
-fn native_exec_command_env_and_cwd() {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(binding) = std::env::var_os("WITCHY_WASM_TEST_READY_BINDING") else {
-        eprintln!("skipped: WITCHY_WASM_TEST_READY_BINDING is not set, and the library's Vec code is proved");
-        return;
-    };
-    let fixture = Fixture::new();
-    let fixtures = Path::new("tests/fixtures/host");
-    fs::create_dir_all(fixture.0.join("bin")).unwrap();
-    fs::create_dir_all(fixture.0.join("data/sub")).unwrap();
-    fs::write(fixture.0.join("data/marker"), "top\n").unwrap();
-    fs::write(fixture.0.join("data/sub/marker"), "below\n").unwrap();
     let root = fixture.0.canonicalize().unwrap();
     let bin = root.join("bin");
-    for name in ["where", "showenv"] {
-        fs::write(bin.join(name), fs::read_to_string(fixtures.join("exec-command-bin").join(name)).unwrap()).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(root.join("data/sub")).unwrap();
+    fs::write(root.join("data/marker"), "top\n").unwrap();
+    fs::write(root.join("data/sub/marker"), "below\n").unwrap();
+    for (from, name) in [("exec-bin", "greet"), ("exec-command-bin", "answer"), ("exec-command-bin", "nap"), ("exec-command-bin", "where"), ("exec-command-bin", "showenv")] {
+        write_exec_fixture(&bin.join(name), &fs::read_to_string(fixtures.join(from).join(name)).unwrap());
     }
-    let build = |name: &str, manifest: String| {
-        fs::write(root.join(format!("{name}.wy")), fs::read_to_string(fixtures.join(format!("exec-command-{name}.wy"))).unwrap()).unwrap();
+    fs::write(bin.join("notes"), "not a program\n").unwrap();
+    for (name, extra) in [("exec", ""), ("exec-command", ""), ("exec-command-env", ""),
+        ("exec-command-cwd", "[dirs]\ndata = { root = { from = \"cwd\", path = \"data\" }, rights = [\"Read\"] }\n")] {
+        let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\" }}\n{extra}", bin.display());
+        fs::write(root.join(format!("{name}.wy")), fs::read_to_string(fixtures.join(format!("{name}.wy"))).unwrap()).unwrap();
         fs::write(root.join(format!("{name}.grants.toml")), manifest).unwrap();
         let mut command = Command::new(super::compiler_path());
         command.args(["build", &format!("{name}.wy"), "-o", name, "--target=macos-arm64", &format!("--manifest={name}.grants.toml")])
@@ -584,61 +544,8 @@ fn native_exec_command_env_and_cwd() {
         assert!(built.status.success(), "{built:?}");
         let ran = Command::new(root.join(name)).current_dir(&root).output().unwrap();
         assert!(ran.status.success(), "{ran:?}");
-        assert_eq!(String::from_utf8_lossy(&ran.stdout), fs::read_to_string(fixtures.join(format!("exec-command-{name}.expected"))).unwrap(), "{ran:?}");
-    };
-    let cwd_plan = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"where\"] }}\n[dirs]\ndata = {{ root = {{ from = \"cwd\", path = \"data\" }}, rights = [\"Read\"] }}\n", bin.display());
-    std::thread::scope(|scope| {
-        // The manifests and executables use separate names in this fixture.
-        let cwd = scope.spawn(|| build("cwd", cwd_plan));
-        let env_plan = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"showenv\"], env = [\"LANG\", \"TZ\"] }}\n", bin.display());
-        build("env", env_plan);
-        let plan = fixture.run(&["native-plan", "env.wy", "env.grants.toml"]);
-        assert!(plan.status.success(), "{plan:?}");
-        assert!(String::from_utf8_lossy(&plan.stdout).contains("only the variables LANG, TZ (values from the program, which can change what the program does)"), "{plan:?}");
-        for bad in ["env = [\"lang\"]", "env = [\"A=B\"]", "env = [\"TZ\", \"TZ\"]", "env = \"TZ\"", "env = [\"LD_PRELOAD\"]", "env = [\"DYLD_INSERT_LIBRARIES\"]", "env = [\"BASH_ENV\"]", "env = [\"PATH\"]"] {
-            fs::write(root.join("bad.grants.toml"), format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"showenv\"], {bad} }}\n", bin.display())).unwrap();
-            let refused = fixture.run(&["native-plan", "env.wy", "bad.grants.toml"]);
-            assert!(!refused.status.success(), "{bad}: {refused:?}");
-        }
-        // The manifest runs check the proved Command library.
-        // Development launch flags are admitted before guest code and this probe
-        // checks that the admitted names reach the child through the raw broker.
-        let raw = exec_program(&[("showenv", &[], true, None)]);
-        let invoke = "    let run0 = only0.raw_run()\n";
-        let (setup, output) = raw.split_once(invoke).unwrap();
-        let mut source = setup.to_owned();
-        for (name, value) in [("LANG", "C.UTF-8"), ("TZ", "UTC")] {
-            for byte in name.bytes() {
-                source.push_str(&format!("    only0.raw_env_name_byte(U8.truncate({byte}))\n"));
-            }
-            for byte in value.bytes() {
-                source.push_str(&format!("    only0.raw_env_value_byte(U8.truncate({byte}))\n"));
-            }
-            source.push_str("    only0.raw_env_end()\n");
-        }
-        source.push_str(invoke);
-        source.push_str(output);
-        fs::write(root.join("env-dev.wy"), source).unwrap();
-        fixture.runtime_program("env-dev.wy", "env-dev", None);
-        let grant = format!("--exec={}:showenv", bin.display());
-        for names in ["LD_PRELOAD", "LANG,DYLD_INSERT_LIBRARIES", "PATH", "BASH_ENV", "GIT_DIR", "HOME"] {
-            let ran = Command::new(root.join("env-dev")).current_dir(&root).args(["--output", &grant, &format!("--exec-env={names}")]).output().unwrap();
-            refused(&ran, "invalid --exec-env");
-        }
-        let allowed = Command::new(root.join("env-dev")).current_dir(&root).args(["--output", &grant, "--exec-env=LANG,TZ"]).output().unwrap();
-        assert!(allowed.status.success(), "{allowed:?}");
-        assert_eq!(allowed.stdout, b"7\n0\nLANG=C.UTF-8 TZ=UTC HOME=unset USER=unset\n0\n", "{allowed:?}");
-        cwd.join().unwrap();
-    });
-}
-
-#[test]
-fn native_exec_runs_only_granted_programs_with_nothing_else() {
-    std::thread::scope(|scope| {
-        let selection = scope.spawn(assert_exec_name_selection);
-        assert_exec_deadlines();
-        selection.join().unwrap();
-    });
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), fs::read_to_string(fixtures.join(format!("{name}.expected"))).unwrap(), "{name}: {ran:?}");
+    }
 }
 
 fn write_exec_fixture(path: &Path, script: &str) {
@@ -647,120 +554,83 @@ fn write_exec_fixture(path: &Path, script: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn assert_exec_name_selection() {
-    let fixture = Fixture::new();
-    let fixtures = Path::new("tests/fixtures/host");
-    fs::create_dir(fixture.0.join("bin")).unwrap();
-    // Native path grants never follow a link, and the temporary directory is under one.
-    let bin = fixture.0.join("bin").canonicalize().unwrap();
-    write_exec_fixture(&bin.join("greet"), &fs::read_to_string(fixtures.join("exec-bin/greet")).unwrap());
-    symlink("/bin/ls", bin.join("lister")).unwrap();
-    fs::write(bin.join("notes"), "not a program\n").unwrap();
-    // As exec.wy: arguments whole, each run starts with none, ungranted and invalid names,
-    // a link never followed, a non-executable not run, a narrowed Exec runs its one name.
-    let source = exec_program(&[("greet", &["world; rm -rf /"], false, None), ("greet", &[], false, None), ("sh", &[], false, None), ("../bin/greet", &[], false, None),
-        ("lister", &[], false, None), ("notes", &[], false, None), ("greet", &[], true, None)]);
-    let expected = "7\nhello, world; rm -rf / (1)\n0\nhello,  (0)\n0\n101\n102\n104\n104\n0\nhello,  (0)\n0\n";
-    fs::write(fixture.0.join("exec.wy"), &source).unwrap();
-    fixture.runtime_program("exec.wy", "exec-dev", None);
-    let grant = format!("--exec={}:greet,lister,notes", bin.display());
-    let dev = Command::new(fixture.0.join("exec-dev")).args(["--output", &grant]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&dev.stdout), expected, "{dev:?}");
-    refused(&Command::new(fixture.0.join("exec-dev")).args(["--output"]).output().unwrap(), "Exec requires");
-    // A narrowed Exec cannot run another granted name.
-    let narrow = exec_program(&[("greet", &[], true, None)]).replace("    only0.raw_name_byte(U8.truncate(103))\n    only0.raw_name_byte(U8.truncate(114))\n    only0.raw_name_byte(U8.truncate(101))\n    only0.raw_name_byte(U8.truncate(101))\n    only0.raw_name_byte(U8.truncate(116))\n", "    only0.raw_name_byte(U8.truncate(115))\n    only0.raw_name_byte(U8.truncate(104))\n");
-    fs::write(fixture.0.join("narrow.wy"), &narrow).unwrap();
-    fixture.runtime_program("narrow.wy", "narrow", None);
-    let narrowed = Command::new(fixture.0.join("narrow")).args(["--output", &format!("--exec={}:greet,sh", bin.display())]).output().unwrap();
-    assert_eq!(narrowed.stdout, b"7\n0\n101\n", "{narrowed:?}");
-    // The same program, manifest-bound: the programs and directory are the plan's.
-    let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"greet\", \"lister\", \"notes\"] }}\n", bin.canonicalize().unwrap().display());
-    runtime_program(&fixture, "exec", &source, &manifest);
-    let manifested = run(&fixture, "exec", &[]);
-    assert_eq!(String::from_utf8_lossy(&manifested.stdout), expected, "{manifested:?}");
-    refused(&run(&fixture, "exec", &[&grant]), "not a declared argument");
-    let plan = fixture.run(&["native-plan", "exec.wy", "exec.grants.toml"]);
-    assert!(String::from_utf8_lossy(&plan.stdout).contains("Exec, running only greet, lister, notes"), "{plan:?}");
-    // The program run is the file opened at start: replacing the name afterwards changes nothing
-    // within this launch (checked by the launch identity, not by name).
-}
-
-fn assert_exec_deadlines() {
+/// A plain name is a program beside the executable (`true`), reached through a link to it as well,
+/// or in the plan's directory; a name with a `/` is a path from the current directory.
+#[test]
+fn native_exec_finds_programs_by_name_and_by_path() {
     let fixture = Fixture::new();
     let root = fixture.0.canonicalize().unwrap();
-    let bin = root.join("bin");
-    fs::create_dir(&bin).unwrap();
-    // What a child receives: no variable, no descriptor past the standard three, no input;
-    // a run past the deadline it asked for is stopped with its process group.
-    write_exec_fixture(&bin.join("probe"), "#!/bin/sh\necho \"home=${HOME-unset} secret=${SECRET-unset}\"\nfor fd in 3 4 5 6 7 8 9; do if [ -e /dev/fd/$fd ]; then echo \"open $fd\"; fi; done\nread line && echo \"read $line\"\nexit 3\n");
-    write_exec_fixture(&bin.join("slow"), "#!/bin/sh\n/bin/sleep 10 &\nexec /bin/sleep 10\n");
-    write_exec_fixture(&bin.join("loud"), "#!/bin/sh\necho 0123456789\n");
-    let source = exec_program(&[("probe", &[], false, None), ("slow", &[], false, Some(900)), ("loud", &[], false, None)]);
-    fs::write(fixture.0.join("probe.wy"), source).unwrap();
-    fixture.runtime_program("probe.wy", "probe", None);
+    for dir in ["installed", "elsewhere", "links"] { fs::create_dir(root.join(dir)).unwrap(); }
+    write_exec_fixture(&root.join("installed/tool"), "#!/bin/sh\necho \"installed $#\"\n");
+    write_exec_fixture(&root.join("elsewhere/tool"), "#!/bin/sh\necho \"elsewhere $#\"\n");
+    fs::write(root.join("installed/notes"), "not a program\n").unwrap();
+    let source = exec_program(&[step("tool", &["a b; c", ""]), step("./elsewhere/tool", &[]), step("/usr/bin/true", &[]), step("notes", &[]), step("absent", &[]), step("", &[])]);
+    let expected = "7\ninstalled 2\n0\nelsewhere 0\n0\n0\n1004\n1004\n1002\n";
+    runtime_program(&fixture, "beside", &source, "[launch]\nversion = 1\n[exec]\nexec = true\n");
+    fs::rename(root.join("beside"), root.join("installed/beside")).unwrap();
+    symlink("../installed/beside", root.join("links/beside")).unwrap();
+    for path in ["installed/beside", "links/beside"] {
+        let ran = Command::new(root.join(path)).current_dir(&root).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{path}: {ran:?}");
+    }
+    let plan = fixture.run(&["native-plan", "beside.wy", "beside.grants.toml"]);
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("can run any program as the launching user"), "{plan:?}");
+    runtime_program(&fixture, "named", &source, "[launch]\nversion = 1\n[exec]\nexec = { dir = { from = \"cwd\", path = \"installed\" } }\n");
+    let ran = Command::new(root.join("named")).current_dir(&root).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{ran:?}");
+    fixture.runtime_program("beside.wy", "dev", None);
+    let dev = Command::new(root.join("dev")).current_dir(&root).args(["--output", &format!("--exec={}/installed", root.display())]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&dev.stdout), expected, "{dev:?}");
+    refused(&Command::new(root.join("dev")).arg("--output").output().unwrap(), "Exec requires");
+}
+
+/// A child has no variable, descriptor or input but what it is given, and one past its deadline is
+/// stopped with everything in its process group.
+#[test]
+fn native_exec_gives_a_program_only_what_the_command_says() {
+    let fixture = Fixture::new();
+    let root = fixture.0.canonicalize().unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
+    write_exec_fixture(&root.join("bin/probe"), "#!/bin/sh\necho \"given=${GIVEN-unset} secret=${SECRET-unset}\"\nfor fd in 3 4 5 6 7 8 9; do if [ -e /dev/fd/$fd ]; then echo \"open $fd\"; fi; done\nread line && echo \"read $line\"\nexit 3\n");
+    write_exec_fixture(&root.join("bin/slow"), "#!/bin/sh\n/bin/sleep 10 &\nexec /bin/sleep 10\n");
+    let source = exec_program(&[
+        step("probe", &[]),
+        Step { env: &[("GIVEN", "1")], share: &[3], ..step("probe", &[]) },
+        Step { env: &[("SECRET", "replaced")], share: &[3], ..step("probe", &[]) },
+        Step { share: &[1, 2], ..step("probe", &[]) },
+        Step { pass: Some(4), ..step("probe", &[]) },
+        Step { pass: Some(9), ..step("probe", &[]) },
+        Step { deadline_ms: Some(900), ..step("slow", &[]) },
+    ]);
+    runtime_program(&fixture, "run", &source, "[launch]\nversion = 1\n[exec]\nexec = { dir = { from = \"cwd\", path = \"bin\" } }\n");
     let started = std::time::Instant::now();
-    let ran = Command::new("/bin/sh").current_dir(&fixture.0).env("SECRET", "s3cret")
-        .args(["-c", &format!("exec ./probe --output --exec={}:probe,slow,loud 3<probe.wy 4<probe.wy </dev/zero", bin.display())])
-        .output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "7\nhome=unset secret=unset\n3\n106\n0123456789\n0\n", "{ran:?}");
+    let ran = Command::new("/bin/sh").current_dir(&root).env("SECRET", "s3cret")
+        .args(["-c", "echo typed | ./run 3<run.wy 4<run.wy"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "7\ngiven=unset secret=unset\n3\ngiven=1 secret=s3cret\n3\ngiven=unset secret=replaced\n3\ngiven=unset secret=unset\nread typed\n3\ngiven=unset secret=unset\nopen 4\n3\n1002\n1006\n", "{ran:?}");
     assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
 }
 
-fn assert_exec_write_grants_are_disjoint(overlap: &Path, probe: &Path) {
-    let fixture = Fixture::new();
-    let base = fixture.0.canonicalize().unwrap();
-    let bin = base.join("bin");
-    fs::create_dir(&bin).unwrap();
-    fs::copy(probe, bin.join("probe")).unwrap();
-    // Scan of b924e73a: by identity, every writable grant in either direction.
-    let exec_grant = format!("--exec={}:probe", bin.display());
-    for root in [base.display().to_string(), bin.display().to_string()] {
-        refused(&Command::new(overlap).args(["--output", &exec_grant, &format!("--dir={root}"), "--dir-rights=write"]).output().unwrap(), "overlaps a writable");
-    }
-    fs::create_dir(bin.join("inner")).unwrap();
-    refused(&Command::new(overlap).args(["--output", &exec_grant, &format!("--dir={}", bin.join("inner").display()), "--dir-rights=write"]).output().unwrap(), "overlaps a writable");
-    fs::create_dir(fixture.0.join("elsewhere")).unwrap();
-    let apart = Command::new(overlap).args(["--output", &exec_grant, &format!("--dir={}", base.join("elsewhere").display()), "--dir-rights=write"]).output().unwrap();
-    assert_eq!(apart.stdout, MARK, "{apart:?}");
-    let written = "fn main(exec: Exec, result: File<Write>, console: Console<Write>):\n    console.print_int(7)\n    result.raw_abandon()\n";
-    fs::write(fixture.0.join("written.wy"), written).unwrap();
-    fixture.runtime_program("written.wy", "written", None);
-    for target in [bin.join("probe"), bin.join("new"), base.join("program")] {
-        refused(&Command::new(fixture.0.join("written")).args(["--output", &exec_grant, &format!("--write-file={}", target.display())]).output().unwrap(), "overlaps a writable");
-    }
-    let manifest = format!("[launch]\nversion = 1\n[flags]\nresult = {{ type = \"path\" }}\n[exec]\nexec = {{ dir = \"{}\", programs = [\"probe\"] }}\n[files]\nresult = {{ from = \"arg\", name = \"result\" }}\n", bin.display());
-    assert!(build(&fixture, "written-manifest", written, &manifest).status.success());
-    refused(&run(&fixture, "written-manifest", &["--result", &bin.join("probe").display().to_string()]), "overlaps a writable");
-    assert_eq!(run(&fixture, "written-manifest", &["--result", "elsewhere/out"]).stdout, MARK);
-}
-
-/// Scan of df5fe687: everything the guest sends the broker is hostile. The Exec request decoder
-/// is fuzzed directly with random, truncated and oversized requests and argument counts.
+/// A signal to stop ends the program running and then this one, as 128 and the signal; one that
+/// asked to catch it hears of it from the run and goes on.
 #[test]
-fn native_exec_request_decoder_survives_hostile_requests() {
+fn native_exec_stops_the_program_it_runs_when_asked_to_stop() {
     let fixture = Fixture::new();
-    let driver = fixture.0.join("exec-fuzz");
-    let source = "tests/fixtures/native-sandbox/exec-fuzz.rs";
-    fixture.rust_probe(&driver, source, &[], || {
-        #[cfg(not(witchy_native_sanitized))]
-        let mut compiler = Command::new(option_env!("RUSTC").unwrap_or("rustc"));
-        #[cfg(witchy_native_sanitized)]
-        let mut compiler = Command::new(env!("WITCHY_NATIVE_SANITIZER_RUSTC"));
-        #[cfg(witchy_native_sanitized)]
-        compiler.args(["-Zsanitizer=address", "-C", concat!("linker=", env!("WITCHY_NATIVE_SANITIZER_CLANG")),
-            "-C", "link-arg=--ld-path=/usr/bin/ld"]);
-        let built = compiler
-            .args(["--edition=2024", "-Copt-level=2", "-C", concat!("link-arg=", env!("OUT_DIR"), "/", env!("WITCHY_NATIVE_ARCHIVE_FILE")),
-                source, "-o"])
-            .arg(&driver).output().unwrap();
-        assert!(built.status.success(), "{built:?}");
-    });
-    let ran = Command::new(&driver).current_dir(&fixture.0).output().unwrap();
-    assert!(ran.status.success(), "{ran:?}");
-    let text = String::from_utf8_lossy(&ran.stdout);
-    let counts: Vec<u64> = text.split_whitespace().skip(1).map(|n| n.parse().unwrap()).collect();
-    assert!(counts.len() == 3 && counts.iter().all(|n| *n > 0), "{text}");
-    assert_eq!(counts[0] + counts[1], 60_000, "{text}");
+    let root = fixture.0.canonicalize().unwrap();
+    write_exec_fixture(&root.join("wait"), "#!/bin/sh\necho $$ >started.tmp\nmv started.tmp started\nexec /bin/sleep 20\n");
+    let plain = exec_program(&[step("wait", &[]), step("/bin/echo", &["after"])]);
+    let catching = plain.replacen("    out.print_int(7)\n", "    out.print_int(7)\n    exec.raw_share(4)\n", 1);
+    for (name, source, output, code) in [("plain", plain.as_str(), "7\n", 143), ("catching", &catching, "7\n1143\nafter\n0\n", 0)] {
+        runtime_program(&fixture, name, source, "[launch]\nversion = 1\n[exec]\nexec = true\n");
+        let _ = fs::remove_file(root.join("started"));
+        let running = Command::new(root.join(name)).current_dir(&root).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !root.join("started").exists() { assert!(std::time::Instant::now() < until); std::thread::sleep(std::time::Duration::from_millis(5)); }
+        let child = fs::read_to_string(root.join("started")).unwrap();
+        assert!(Command::new("/bin/kill").args(["-TERM", &running.id().to_string()]).status().unwrap().success());
+        let ended = running.wait_with_output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&ended.stdout).as_ref(), ended.status.code()), (output, Some(code)), "{name}: {ended:?}");
+        assert!(!Command::new("/bin/kill").args(["-0", child.trim()]).output().unwrap().status.success(), "{name}: the child is still running");
+    }
 }
 
 /// A written file in a launch plan: its directory is resolved as a directory source is (links,
@@ -976,70 +846,6 @@ fn secrets_beside_writable_directories_by_descriptor() {
     key.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, b"K", "the key's inode was written");
     assert!(stopped > 0, "no run reached the key's inode through a moved name: the race did not run");
-}
-
-/// Review of 5fccb36f: an exec directory under an unreadable ancestor passed the overlap check
-/// (the walk up stopped early and read as "not inside") and the guest appended to a granted
-/// program; a secret sat beside Exec; a program that left its group outlived the run; the
-/// run's private directory was left behind with what the program wrote.
-#[test]
-fn exec_review_findings_stay_closed() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new();
-    let root = fixture.0.canonicalize().unwrap();
-    let bin = root.join("locked/bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("prog"), "#!/bin/sh\necho original\n").unwrap();
-    fs::set_permissions(bin.join("prog"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o300)).unwrap();
-    // A writable root above an unreadable ancestor of the exec directory: refused.
-    let overlap = "fn main(exec: Exec, dir: Dir<Write>, console: Console<Write>):\n    console.print_int(7)\n";
-    fs::write(fixture.0.join("overlap.wy"), overlap).unwrap();
-    fixture.runtime_program("overlap.wy", "overlap", None);
-    let overlap = fixture.0.join("overlap");
-    let grant = format!("--exec={}:prog", bin.display());
-    refused(&Command::new(&overlap).args(["--output", &grant, &format!("--dir={}", root.display()), "--dir-rights=write"]).output().unwrap(), "overlaps a writable");
-    assert_exec_write_grants_are_disjoint(&overlap, &bin.join("prog"));
-    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
-}
-
-/// A secret beside Exec is refused at build and at launch: a program it starts runs outside the
-/// sandbox with the user's authority.
-#[cfg(witchy_native_aws_lc)]
-#[test]
-fn secrets_are_refused_beside_exec() {
-    let fixture = Fixture::new();
-    let source = "fn main(out: Console<Write>, token: Secret<Seal>, exec: Exec):\n    out.print_int(7)\n";
-    let manifest = "[launch]\nversion = 1\n[secrets]\ntoken = { use = \"seal\", from = \"env:TOKEN\" }\n[exec]\nexec = { dir = \"/usr/bin\", programs = [\"true\"] }\n";
-    let built = build(&fixture, "tool", source, manifest);
-    assert!(!built.status.success() && String::from_utf8_lossy(&built.stderr).contains("cannot be combined with Exec"), "{built:?}");
-    fs::write(fixture.0.join("dev.wy"), source).unwrap();
-    fixture.runtime_program("dev.wy", "dev", None);
-    refused(&Command::new(fixture.0.join("dev")).env("TOKEN", "t").args(["--output", "--secret-slot=token:seal:env:TOKEN", "--exec=/usr/bin:true"]).output().unwrap(), "cannot be combined with Exec");
-}
-
-/// The launch plan's directory descriptor determines whether it overlaps the Exec directory.
-#[test]
-fn manifest_exec_checks_its_granted_directory_for_overlap() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new();
-    let root = fixture.0.canonicalize().unwrap();
-    fs::create_dir_all(root.join("data")).unwrap();
-    fs::create_dir_all(root.join("bin")).unwrap();
-    fs::write(root.join("bin/greet"), "#!/bin/sh\nprintf g\n").unwrap();
-    fs::set_permissions(root.join("bin/greet"), fs::Permissions::from_mode(0o755)).unwrap();
-    // A combined Dir beside Exec launches, checked on the launch's own descriptor; the exec
-    // directory inside it is still refused.
-    let source = "fn main(out: Console<Write>, exec: Exec, data: Dir):\n    out.print_int(7)\n";
-    let plan = |exec_dir: &Path| format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"greet\"] }}\n[dirs]\ndata = {{ root = {{ from = \"cwd\", path = \"data\" }}, rights = [\"Read\", \"Write\"] }}\n", exec_dir.display());
-    assert!(build(&fixture, "combined", source, &plan(&root.join("bin"))).status.success());
-    fs::create_dir_all(root.join("(launch plan directory)")).unwrap();
-    let ran = Command::new(fixture.0.join("combined")).current_dir(&root).output().unwrap();
-    assert_eq!(ran.stdout, b"7\n", "{ran:?}");
-    fs::create_dir_all(root.join("data/bin")).unwrap();
-    fs::copy(root.join("bin/greet"), root.join("data/bin/greet")).unwrap();
-    assert!(build(&fixture, "inside", source, &plan(&root.join("data/bin"))).status.success());
-    refused(&Command::new(fixture.0.join("inside")).current_dir(&root).output().unwrap(), "overlaps a writable");
 }
 
 /// Scan of Grimoire's placement commit: a launcher that checked a root binds it. `identity =

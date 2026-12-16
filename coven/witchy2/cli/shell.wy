@@ -1,0 +1,428 @@
+// What a command-line front end needs to read its arguments and run the workers installed
+// beside it. A front end holds `Exec`, so it can do whatever the person who started it can: the
+// confinement is in the workers, each of which is given only the files and directories named here.
+//
+// Every function that can end the command answers `Err(status)`, the status to exit with. 0 is
+// a command that is finished, such as `--help`.
+import args
+import console
+import env
+import exec
+import span
+import string
+import text
+import vec
+
+pub sealed type Shell:
+    tools: Exec
+    out: Console<Write>
+    err: Stderr
+    env: Env
+    args: Args
+    allocator: Allocator
+
+// What a command wrote to its standard output, and the status it exited with.
+pub type Reply:
+    code: U64
+    bytes: Vec<U8>
+
+// What a command wrote to its standard error, and the status it exited with.
+pub type Outcome:
+    code: U64
+    errors: Vec<U8>
+
+pub fn open_shell(tools: Exec, out: Console<Write>, err: Stderr, env: Env, args: Args, allocator: Allocator) -> Shell:
+    // Scratch directories are removed before a command that was told to stop ends.
+    tools.catch_stop()
+    return Shell(tools, out, err, env, args, allocator)
+
+// The status `main` returns for what a command answered.
+pub fn finish(result: Result<(), U64>) -> Result<(), U64>:
+    if let Err(status) = result:
+        if status != 0:
+            return Err(status)
+    return Ok(())
+
+impl Shell:
+    // From now on only this user can read or enter what workers create.
+    pub fn private(shell: &Shell):
+        shell.tools.private_files()
+
+    pub fn memory(shell: &Shell) -> &Allocator:
+        return &shell.allocator
+
+    // The words this command was started with, from the one at `from`.
+    pub fn words(shell: &Shell, from: U64) -> Result<Vec<String>, U64>:
+        let mut words: Vec<String> = Vec.new()
+        for index in from..shell.args.count():
+            let Ok(word): String = shell.args.get(&shell.allocator, index) else Err(_):
+                return Err(1)
+            shell.add(&mut words, word)?
+        return Ok(words)
+
+    pub fn add(shell: &Shell, words: &mut Vec<String>, word: String) -> Result<(), U64>:
+        if let Err(_) = words.push_mut(&shell.allocator, word):
+            return Err(1)
+        return Ok(())
+
+    // A text with its `${...}` parts filled in.
+    pub fn text<F: Format>(shell: &Shell, message: F) -> Result<String, U64>:
+        let mut made = String.new(&shell.allocator)?
+        made.push_format(&shell.allocator, message)?
+        return Ok(made)
+
+    pub fn part(shell: &Shell, text: &String, from: U64, to: U64) -> Result<String, U64>:
+        return text.slice(&shell.allocator, from, to)
+
+    pub fn number(shell: &Shell, value: U64) -> Result<String, U64>:
+        let mut made = String.new(&shell.allocator)?
+        made.push_decimal(&shell.allocator, value)?
+        return Ok(made)
+
+    // A variable of the environment, or an empty String.
+    pub fn variable(shell: &Shell, name: &str) -> Result<String, U64>:
+        if let Ok(value) = shell.env.get(&shell.allocator, name):
+            return Ok(value)
+        return Ok(String.new(&shell.allocator)?)
+
+    // Whether a variable is there, even if it is empty.
+    pub fn has_variable(shell: &Shell, name: &str) -> Bool:
+        if let Ok(value) = shell.env.get(&shell.allocator, name):
+            value.discard()
+            return true
+        return false
+
+    pub fn line(shell: &Shell, text: &str):
+        shell.out.line(text)
+
+    pub fn print(shell: &Shell, bytes: &[U8]):
+        shell.out.write_bytes(bytes)
+
+    pub fn print_byte(shell: &Shell, value: U64):
+        let byte: [U8; 1] = [U8.truncate(value)]
+        shell.out.write_bytes(&byte)
+
+    pub fn complain(shell: &Shell, text: &str):
+        for index in 0..text.byte_len():
+            if let Ok(byte) = text.byte_at(index):
+                shell.err.print_byte(byte)
+        shell.err.print_byte(U8.truncate(10))
+
+    pub fn complain_bytes(shell: &Shell, bytes: &[U8]):
+        for index in 0..bytes.len():
+            shell.err.print_byte(bytes[index])
+
+    // The command was not understood: how it is written, on standard error.
+    pub fn invalid(shell: &Shell, usage: &str) -> Result<(), U64>:
+        shell.complain(usage)
+        return Err(2)
+
+    // A worker installed beside this executable, or the program at a path. It has this command's
+    // environment.
+    pub fn command(shell: &Shell, name: &str) -> Command:
+        return shell.tools.command(name).share_env()
+
+    // As `command`, with no environment.
+    pub fn bare(shell: &Shell, name: &str) -> Command:
+        return shell.tools.command(name)
+
+    // A program of the operating system, whichever of its directories it is in.
+    pub fn system(shell: &Shell, name: &str) -> Command:
+        return shell.command("/usr/bin/env").env("PATH", "/usr/bin:/bin").env("LC_ALL", "C").arg(name)
+
+    // Run a command to its end and answer the status it exited with.
+    pub fn start(shell: &Shell, command: Command) -> Result<U64, U64>:
+        return shell.ended(command.share_output().run())
+
+    fn ended(shell: &Shell, ran: Result<Run, ExecError>) -> Result<U64, U64>:
+        let run = shell.ran(ran)?
+        return Ok(run.code())
+
+    fn ran(shell: &Shell, ran: Result<Run, ExecError>) -> Result<Run, U64>:
+        match ran:
+            Ok(run):
+                return Ok(run)
+            Err(Stopped(signal)):
+                return Err(128 + signal)
+            Err(NotFound):
+                shell.complain("a program this command runs is not installed")
+                return Err(127)
+            Err(_):
+                shell.complain("could not run a program")
+                return Err(126)
+
+    // Whether `path`, without any slashes at its end, is a link.
+    pub fn plain_link(shell: &Shell, path: &str) -> Result<Bool, U64>:
+        let mut end = path.byte_len()
+        while end > 1 && byte_before(path, end) == 47:
+            end -= 1
+        let named = String.from_str(&shell.allocator, path)?
+        let plain = shell.part(&named, 0, end)?
+        return shell.is("-L", plain.as_str())
+
+    // As `directory`, for a path that is not itself a link.
+    pub fn plain_directory(shell: &Shell, path: &str) -> Result<String, U64>:
+        if shell.plain_link(path)?:
+            return Err(1)
+        return shell.directory(path)
+
+    // Run a command that must succeed, or end with the status it exited with.
+    pub fn run(shell: &Shell, command: Command) -> Result<(), U64>:
+        let code = shell.start(command)?
+        if code != 0:
+            return Err(code)
+        return Ok(())
+
+    // Run a command and keep its standard output. Its standard error is this command's.
+    pub fn reply(shell: &Shell, command: Command) -> Result<Reply, U64>:
+        return shell.kept(command.share_error())
+
+    // As `reply`, with what the command says on standard error dropped.
+    pub fn quiet(shell: &Shell, command: Command) -> Result<Reply, U64>:
+        return shell.kept(command)
+
+    fn kept(shell: &Shell, command: Command) -> Result<Reply, U64>:
+        let run = shell.ran(command.run())?
+        let mut bytes: Vec<U8> = Vec.with_capacity(&shell.allocator, 256)?
+        while true:
+            let Ok(byte): U8 = run.next_byte() else Err(_):
+                break
+            if let Err(_) = bytes.push_mut(&shell.allocator, byte):
+                return Err(1)
+        return Ok(Reply(run.code(), bytes))
+
+    // Run a command whose standard output is not wanted, keeping what it says went wrong.
+    pub fn outcome(shell: &Shell, command: Command) -> Result<Outcome, U64>:
+        let run = shell.ran(command.run())?
+        let mut errors: Vec<U8> = Vec.with_capacity(&shell.allocator, 64)?
+        while true:
+            let Ok(byte): U8 = run.next_error_byte() else Err(_):
+                break
+            if let Err(_) = errors.push_mut(&shell.allocator, byte):
+                return Err(1)
+        return Ok(Outcome(run.code(), errors))
+
+    // The path of a file installed beside this executable.
+    pub fn installed(shell: &Shell, name: &str) -> Result<String, U64>:
+        let Ok(directory): String = shell.tools.directory(&shell.allocator) else Err(_):
+            return Err(1)
+        return shell.text("${directory.as_str()}/${name}")
+
+    // The standard output of a command that must succeed.
+    pub fn bytes(shell: &Shell, command: Command) -> Result<Vec<U8>, U64>:
+        let Reply(code, bytes) = shell.reply(command)?
+        if code != 0:
+            return Err(code)
+        return Ok(bytes)
+
+    // The standard output of a command that must succeed, as text without its last line feed.
+    pub fn answer(shell: &Shell, command: Command) -> Result<String, U64>:
+        let bytes = shell.bytes(command)?
+        return shell.without_newline(bytes)
+
+    pub fn without_newline(shell: &Shell, bytes: Vec<U8>) -> Result<String, U64>:
+        let Ok(text): String = String.from_utf8(bytes) else Err(_):
+            return Err(1)
+        if text.byte_len() != 0 && text.byte_or_end(text.byte_len() - 1) == 10:
+            return shell.part(&text, 0, text.byte_len() - 1)
+        return Ok(text)
+
+    // Whether `test FLAG PATH` holds: `-f` a file, `-d` a directory, `-L` a link, `-e` anything.
+    pub fn is(shell: &Shell, flag: &str, path: &str) -> Result<Bool, U64>:
+        return Ok(shell.start(shell.command("/bin/test").arg(flag).arg(path))? == 0)
+
+    // Whether nothing at all has this name, not even a link that leads nowhere.
+    pub fn absent(shell: &Shell, path: &str) -> Result<Bool, U64>:
+        if shell.is("-e", path)?:
+            return Ok(false)
+        let link = shell.is("-L", path)?
+        return Ok(!link)
+
+    // The directory at `path`, by a path that goes through no link.
+    pub fn directory(shell: &Shell, path: &str) -> Result<String, U64>:
+        if !shell.is("-d", path)?:
+            return Err(1)
+        let Reply(code, bytes) = shell.quiet(shell.command("/bin/pwd").arg("-P").cwd_path(path))?
+        if code != 0:
+            return Err(1)
+        return shell.without_newline(bytes)
+
+    // `path` with its directory resolved and its last name as it is, so a worker can refuse a
+    // link there.
+    pub fn physical(shell: &Shell, path: &str) -> Result<String, U64>:
+        let mut end = path.byte_len()
+        while end > 1 && byte_before(path, end) == 47:
+            end -= 1
+        let mut slash = end
+        while slash > 0 && byte_before(path, slash) != 47:
+            slash -= 1
+        let named = String.from_str(&shell.allocator, path)?
+        let leaf = shell.part(&named, slash, end)?
+        if leaf.equals_text("") || leaf.equals_text(".") || leaf.equals_text(".."):
+            return shell.directory(path)
+        let parent = if slash == 0: shell.text(".")? else: shell.part(&named, 0, slash)?
+        let found = shell.directory(parent.as_str())?
+        if found.equals_text("/"):
+            return shell.text("/${leaf.as_str()}")
+        return shell.text("${found.as_str()}/${leaf.as_str()}")
+
+    // The directory that holds the object at an absolute path.
+    pub fn parent(shell: &Shell, path: &String) -> Result<String, U64>:
+        let mut slash = path.byte_len()
+        while slash > 1 && path.byte_or_end(slash - 1) != 47:
+            slash -= 1
+        let end = if slash > 1: slash - 1 else: slash
+        return shell.part(path, 0, end)
+
+    // The file `path` names, through any links.
+    pub fn real(shell: &Shell, path: &str) -> Result<String, U64>:
+        return shell.answer(shell.system("realpath").arg("--").arg(path))
+
+    // `DEVICE:INODE` of the object at `path`.
+    pub fn identity(shell: &Shell, path: &str) -> Result<String, U64>:
+        let Reply(code, bytes) = shell.quiet(shell.system("stat").arg("-c").arg("%d:%i").arg("--").arg(path))?
+        if code == 0:
+            return shell.without_newline(bytes)
+        return shell.answer(shell.system("stat").arg("-f").arg("%d:%i").arg("--").arg(path))
+
+    // A new directory that only this user can enter, under TMPDIR.
+    pub fn scratch(shell: &Shell, name: &str) -> Result<String, U64>:
+        let chosen = shell.variable("TMPDIR")?
+        if chosen.byte_len() == 0:
+            return shell.scratch_in("/tmp", name)
+        let made = shell.scratch_in(chosen.as_str(), name)
+        return made
+
+    pub fn scratch_in(shell: &Shell, parent: &str, name: &str) -> Result<String, U64>:
+        let pattern = shell.text("${parent}/${name}.XXXXXX")?
+        let made = shell.answer(shell.system("mktemp").arg("-d").arg(pattern.as_str()))?
+        return shell.directory(made.as_str())
+
+    pub fn remove(shell: &Shell, path: &str):
+        if let Err(_) = shell.start(shell.command("/bin/rm").arg("-rf").arg("--").arg(path)):
+            return
+
+    // Write a file whose name nothing has yet.
+    pub fn write_new(shell: &Shell, path: &str, bytes: &[U8]) -> Result<(), U64>:
+        if !shell.absent(path)?:
+            let message = shell.text("${path} already exists")?
+            shell.complain(message.as_str())
+            return Err(1)
+        return shell.write(path, bytes)
+
+    // Make a directory that only this user can enter.
+    pub fn make_directory(shell: &Shell, path: &str) -> Result<(), U64>:
+        return shell.run(shell.command("/bin/mkdir").arg("-m").arg("700").arg("--").arg(path))
+
+    pub fn read(shell: &Shell, path: &str) -> Result<Vec<U8>, U64>:
+        return shell.bytes(shell.command("/bin/cat").arg("--").arg(path))
+
+    // Read a file of at most `most` bytes through the relay, which refuses one that is not what
+    // `kind` says: `--regular-input` a plain file, `--owner-input` a plain file of this user's.
+    pub fn bounded(shell: &Shell, path: &str, most: U64, kind: &str) -> Result<Vec<U8>, U64>:
+        let limit = shell.number(most)?
+        let over = shell.number(most + 1)?
+        let relay = shell.command("witchy-local-relay").arg("open").arg(kind).arg("6").arg("1").arg(limit.as_str()).arg(path)
+        let bytes = shell.bytes(relay.arg("--").arg("/usr/bin/head").arg("-c").arg(over.as_str()).arg("/dev/fd/6"))?
+        if bytes.len() > most:
+            return Err(1)
+        return Ok(bytes)
+
+    pub fn write(shell: &Shell, path: &str, bytes: &[U8]) -> Result<(), U64>:
+        let Reply(code, echoed) = shell.reply(shell.system("tee").arg("--").arg(path).input(bytes))?
+        if code != 0:
+            return Err(code)
+        return Ok(())
+
+fn byte_before(text: &str, end: U64) -> U64:
+    if let Ok(byte) = text.byte_at(end - 1):
+        return U8.to_u64(byte)
+    return 0
+
+// The flags and other words of a command line.
+pub type Options:
+    flags: Vec<String>
+    values: Vec<String>
+    words: Vec<String>
+
+impl Shell:
+    // Read `--name value` and `--name=value` for the names `allowed`, and up to `most` other
+    // words. `--` ends the flags. A request for help is answered here, and anything else is
+    // refused with `usage`.
+    pub fn options(shell: &Shell, given: &Vec<String>, allowed: &str, most: U64, usage: &str) -> Result<Options, U64>:
+        let mut flags: Vec<String> = Vec.new()
+        let mut values: Vec<String> = Vec.new()
+        let mut words: Vec<String> = Vec.new()
+        let mut plain = false
+        let mut index = 0
+        while index < given.len():
+            let word = given.cell(index)
+            index += 1
+            if plain || !word.starts_with_text("-"):
+                if words.len() == most:
+                    shell.complain(usage)
+                    return Err(2)
+                let copy = String.from_str(&shell.allocator, word.as_str())?
+                shell.add(&mut words, copy)?
+                continue
+            if word.equals_text("--help") || word.equals_text("-h"):
+                shell.line(usage)
+                return Err(0)
+            if word.equals_text("--"):
+                plain = true
+                continue
+            let equals: U64 = if let Ok(at) = word.find_byte(U8.truncate(61), 0): at else: word.byte_len()
+            let name = shell.part(word, 0, equals)?
+            if !one_of(&name, allowed) || (equals == word.byte_len() && index == given.len()):
+                shell.complain(usage)
+                return Err(2)
+            let separate = equals == word.byte_len()
+            let value = if separate: shell.part(given.cell(index), 0, given.cell(index).byte_len())? else: shell.part(word, equals + 1, word.byte_len())?
+            if separate:
+                index += 1
+            shell.add(&mut flags, name)?
+            shell.add(&mut values, value)?
+        return Ok(Options(flags, values, words))
+
+// Whether `name` is one of the words of `allowed`.
+fn one_of(name: &String, allowed: &str) -> Bool:
+    for word in Span.of(allowed.as_bytes()).words():
+        if word.same(name.span()):
+            return true
+    return false
+
+impl Options:
+    // The value last given for `flag`, or an empty text.
+    pub fn value<'a>(options: &'a Options, flag: &str) -> &'a str:
+        let mut index = options.flags.len()
+        while index > 0:
+            index -= 1
+            if options.flags.cell(index).equals_text(flag):
+                return options.values.cell(index).as_str()
+        return ""
+
+    pub fn word(options: &Options, index: U64) -> &str:
+        return options.words.cell(index).as_str()
+
+    // Whether every flag named in `flags` has a value.
+    pub fn have(options: &Options, flags: &str) -> Bool:
+        for word in Span.of(flags.as_bytes()).words():
+            let Ok(flag): &str = word.as_str() else Err(_):
+                return false
+            if options.value(flag).byte_len() == 0:
+                return false
+        return true
+
+// Whether `text` is `sha384:` and 96 lowercase hexadecimal digits.
+pub fn is_pin(text: &str) -> Bool:
+    let prefix = "sha384:"
+    if text.byte_len() != 103:
+        return false
+    for index in 0..7:
+        if byte_before(text, index + 1) != byte_before(prefix, index + 1):
+            return false
+    for index in 7..103:
+        let value = byte_before(text, index + 1)
+        if !(value >= 48 && value <= 57) && !(value >= 97 && value <= 102):
+            return false
+    return true

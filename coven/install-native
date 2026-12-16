@@ -38,7 +38,6 @@ if [ ! -x "$relay" ] && [ -z "${WITCHY_LOCAL_RELAY:-}" ]; then
     relay=$stage/relay-target/release/witchy-local-relay
 fi
 test -x "$relay"
-tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 # Each program builds on its own: list them all, then build them side by side.
 {
     for entry in inspect_release_native pack_release_native tuf_publisher_sign_native tuf_witness_seal tuf_seal_capture_native tuf_seal_records_native \
@@ -48,17 +47,9 @@ tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
         tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
         tuf_checkpoint_root_cursor tuf_get tuf_extract ci_ca_native coven_ci_native staging_install_native staging_frame_native \
         review_policy_frame_native review_cli_native enrollment_cli_native; do
-        manifest=$source/$entry.native.grants.toml
         output=$stage/bin/$entry
-        case "$entry" in
-            tuf_fetch_staged|coven_fetch_native|coven_ci_native)
-                sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
-                    "$manifest" > "$stage/$entry.toml"
-                manifest=$stage/$entry.toml
-                ;;
-        esac
         if [ "$entry" = coven_fetch_native ]; then output=$stage/bin/coven-fetch-native; fi
-        printf '%s\0%s\0%s\0-\0' "$source/$entry.wy" "$output" "$manifest"
+        printf '%s\0%s\0%s\0-\0' "$source/$entry.wy" "$output" "$source/$entry.native.grants.toml"
     done
     while read -r entry name grants; do
         printf '%s\0%s\0%s\0-\0' "$source/$entry.wy" "$stage/bin/$name" "$source/$grants.native.grants.toml"
@@ -75,9 +66,9 @@ PROGRAMS
 "$compiler" build "$source/web/filter.wy" -o "$stage/bin/filter.wasm"
 "$source/../../t/build-coven-ci-native" "$compiler" "$relay" "$stage/ci"
 mv -- "$stage/ci/"* "$stage/bin/"
-"$source/../../t/build-coven-review-native" "$compiler" "$relay" "$stage/review" "$prefix/bin"
+"$source/../../t/build-coven-review-native" "$compiler" "$relay" "$stage/review"
 mv -- "$stage/review/"* "$stage/bin/"
-"$source/../../t/build-coven-recovery-native" "$compiler" "$relay" "$stage/recovery" "$prefix/bin"
+"$source/../../t/build-coven-recovery-native" "$compiler" "$relay" "$stage/recovery"
 mv -- "$stage/recovery/"* "$stage/bin/"
 "$source/../../t/build-coven-sqlite-workers" "$compiler" "$stage/sqlite" tuf-seal-snapshot tuf-seal-publish \
     staging-schema stage-candidate review-policy-snapshot review-policy-install \
@@ -88,31 +79,10 @@ mv -- "$stage/sqlite/tuf-seal-snapshot" "$stage/sqlite/tuf-seal-publish" \
     "$stage/sqlite/review-policy-snapshot" "$stage/sqlite/review-policy-install" \
     "$stage/sqlite/review-staged-release" "$stage/sqlite/review-issue-challenge" "$stage/sqlite/review-receipt" \
     "$stage/sqlite/review-enrollment-policy" "$stage/sqlite/review-enrollment-snapshot" "$stage/sqlite/review-enroll" "$stage/bin/"
-# Exec may open a private copy of the launcher. Bind the installation's
-# directory as a shell literal so that copy uses the same pinned tools.
-quoted_bin=$(printf '%s' "$prefix/bin" | sed "s/'/'\\\\''/g")
-{
-    IFS= read -r shebang
-    printf '%s\n' "$shebang"
-    printf "coven_installed_bin='%s'\n" "$quoted_bin"
-    cat
-} < "$source/coven-native-launch" > "$stage/bin/coven"
-chmod 700 "$stage/bin/coven"
-cp -- "$source/coven-native-pack" "$stage/bin/coven-native-pack"
-cp -- "$source/coven-native-seal" "$stage/bin/coven-native-seal"
-cp -- "$source/coven-native-authorize" "$stage/bin/coven-native-authorize"
-cp -- "$source/coven-native-rotate-policy" "$stage/bin/coven-native-rotate-policy"
-cp -- "$source/coven-native-publish" "$stage/bin/coven-native-publish"
-cp -- "$source/coven-native-serve" "$stage/bin/coven-native-serve"
-cp -- "$source/coven-native-tls-prepare" "$stage/bin/coven-native-tls-prepare"
-cp -- "$source/coven-native-mirror-check" "$stage/bin/coven-native-mirror-check"
-cp -- "$source/coven-native-ci" "$stage/bin/coven-native-ci"
-cp -- "$source/coven-native-staging" "$stage/bin/coven-native-staging"
-cp -- "$source/coven-native-review" "$stage/bin/coven-native-review"
-cp -- "$source/coven-native-web" "$stage/bin/coven-native-web"
 for asset in coven.css glamour-browser.mjs glamour-worker.mjs glamour-frame.html; do
     cp -- "$source/web/$asset" "$stage/bin/$asset"
 done
+test -x "$stage/bin/coven"
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

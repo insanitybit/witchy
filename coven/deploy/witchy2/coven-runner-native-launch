@@ -25,8 +25,7 @@ expected=${COVEN_CI_RUNNER_EXECUTABLES_PIN:-}
 digest=$(/usr/bin/sha384sum < "$runtime/WORKERS.sha384")
 [[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'runner inventory pin differs'
 if ! (cd -- "$runtime" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
-    refuse 'a runner worker or launcher differs from its pin'
+    refuse 'a runner worker differs from its pin'
 fi
 
-export coven_installed_bin="$runtime"
-exec /bin/sh "$runtime/coven-native-launch" "$@"
+exec "$runtime/coven" "$@"

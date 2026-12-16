@@ -18,7 +18,7 @@ roots = { from = "arg", name = "root" }
 trust = { from = "arg", name = "trust" }
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["tuf_fetch_staged", "tuf_prepare_cache"] }
+tools = true
 
 [args]
 args = { count = 12, max-bytes = 10240 }

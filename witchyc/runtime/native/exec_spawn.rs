@@ -1,19 +1,19 @@
-//! Running explicitly granted programs, in the program's own process.
+//! Starting a program for `Exec` and waiting for it.
 use super::{
     deadline::{SignalAction, SignalSet},
-    exec_arguments,
     exec_capture::{self, Capture, Status},
-    exec_environment,
-    exec_pending::{Kind, Pending},
-    exec_programs,
-    global::State,
+    exec_pending::{Buffer, Words},
     sys,
 };
 use core::{
-    ffi::{c_char, c_int},
+    ffi::{CStr, c_char, c_int},
     ptr,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicI32, Ordering},
 };
+
+/// The signals that ask this program to stop: a closed terminal, Ctrl-C and `kill`.
+const STOPS: [c_int; 3] = [1, 2, 15];
+const PIPE: c_int = 13;
 
 unsafe extern "C" {
     fn sigaction(signal: c_int, action: *const SignalAction, old: *mut SignalAction) -> c_int;
@@ -22,18 +22,23 @@ unsafe extern "C" {
     safe fn _exit(code: c_int) -> !;
 }
 
-/// Start the program at `path` in a session of its own, with `input` (or
-/// `/dev/null`), `output` and `errors` as its standard streams, no other
-/// descriptor, default signal handling, and `cwd` as its directory when given.
+/// Start the program at `path` with `input` (or `/dev/null`), `output` and `errors` as its
+/// standard streams, no other descriptor than those `passed`, default signal handling, and `cwd` as its directory
+/// when given. It leads a session of its own unless it shares the caller's terminal.
 /// The process id, or -1.
-fn spawn(
-    path: &[u8],
-    argv: &[*const c_char],
-    env: &[*const c_char],
+///
+/// # Safety
+/// `argv` and `env` are lists of live C strings that end in a null.
+unsafe fn spawn(
+    path: &CStr,
+    argv: *const *const c_char,
+    env: *const *const c_char,
     input: c_int,
     output: c_int,
     errors: c_int,
     cwd: c_int,
+    passed: &[c_int],
+    shares_terminal: bool,
 ) -> c_int {
     // Opaque storage for either system's spawn types.
     #[repr(C, align(16))]
@@ -66,18 +71,41 @@ fn spawn(
         fn sigaddset(set: *mut SignalSet, signal: c_int) -> c_int;
         #[cfg(target_os = "linux")]
         fn posix_spawn_file_actions_addclosefrom_np(actions: *mut Opaque, from: c_int) -> c_int;
+        #[cfg(target_os = "linux")]
+        fn posix_spawn_file_actions_addclose(actions: *mut Opaque, fd: c_int) -> c_int;
+        #[cfg(target_os = "macos")]
+        fn posix_spawn_file_actions_addinherit_np(actions: *mut Opaque, fd: c_int) -> c_int;
     }
     // Linux has no close-on-exec default: every descriptor from 3 up is closed.
     #[cfg(target_os = "macos")]
-    let close_rest = |_: &mut Opaque| true;
+    let close_rest = |actions: &mut Opaque| {
+        // SAFETY: the actions are initialized.
+        passed.iter().all(|&fd| unsafe { posix_spawn_file_actions_addinherit_np(actions, fd) == 0 })
+    };
     #[cfg(target_os = "linux")]
-    let close_rest = |actions: &mut Opaque| unsafe { posix_spawn_file_actions_addclosefrom_np(actions, 3) == 0 };
+    let close_rest = |actions: &mut Opaque| {
+        let end = passed.iter().fold(3, |end, &fd| end.max(fd + 1));
+        // A descriptor duplicated to its own number stays open.
+        // SAFETY: the actions are initialized.
+        (3..end).all(|fd| unsafe {
+            if passed.contains(&fd) {
+                posix_spawn_file_actions_adddup2(actions, fd, fd) == 0
+            } else {
+                posix_spawn_file_actions_addclose(actions, fd) == 0
+            }
+        }) && unsafe { posix_spawn_file_actions_addclosefrom_np(actions, end) == 0 }
+    };
     const SETSIGDEF: i16 = 0x04;
     const SETSIGMASK: i16 = 0x08;
     #[cfg(target_os = "macos")]
-    const FLAGS: i16 = SETSIGDEF | SETSIGMASK | 0x0400 /* SETSID */ | 0x4000 /* CLOEXEC_DEFAULT */;
+    const FLAGS: i16 = SETSIGDEF | SETSIGMASK | 0x4000 /* CLOEXEC_DEFAULT */;
+    #[cfg(target_os = "macos")]
+    const SETSID: i16 = 0x0400;
     #[cfg(target_os = "linux")]
-    const FLAGS: i16 = SETSIGDEF | SETSIGMASK | 0x80 /* SETSID */;
+    const FLAGS: i16 = SETSIGDEF | SETSIGMASK;
+    #[cfg(target_os = "linux")]
+    const SETSID: i16 = 0x80;
+    let flags = if shares_terminal { FLAGS } else { FLAGS | SETSID };
     let mut actions = Opaque([0; 512]);
     let mut attributes = Opaque([0; 512]);
     let mut defaults = super::deadline::empty_signal_set();
@@ -95,11 +123,11 @@ fn spawn(
         }
         let ready = sigemptyset(&mut defaults) == 0
             && sigemptyset(&mut mask) == 0
-            && sigaddset(&mut defaults, 13) == 0
-            && sigaddset(&mut defaults, 15) == 0
+            && sigaddset(&mut defaults, PIPE) == 0
+            && STOPS.iter().all(|&stop| sigaddset(&mut defaults, stop) == 0)
             && posix_spawnattr_setsigdefault(&mut attributes, &defaults) == 0
             && posix_spawnattr_setsigmask(&mut attributes, &mask) == 0
-            && posix_spawnattr_setflags(&mut attributes, FLAGS) == 0
+            && posix_spawnattr_setflags(&mut attributes, flags) == 0
             && if input >= 0 {
                 posix_spawn_file_actions_adddup2(&mut actions, input, 0) == 0
             } else {
@@ -112,11 +140,11 @@ fn spawn(
         let started = ready
             && posix_spawn(
                 &mut pid,
-                path.as_ptr().cast(),
+                path.as_ptr(),
                 &actions,
                 &attributes,
-                argv.as_ptr(),
-                env.as_ptr(),
+                argv,
+                env,
             ) == 0;
         posix_spawnattr_destroy(&mut attributes);
         posix_spawn_file_actions_destroy(&mut actions);
@@ -124,63 +152,76 @@ fn spawn(
     }
 }
 
-struct Spawner {
-    pending: Pending,
-    cwd: c_int,
-    capture: Option<Capture>,
-    output_at: usize,
-}
-impl Spawner {
-    const EMPTY: Self = Self {
-        pending: Pending::EMPTY,
-        cwd: -1,
-        capture: None,
-        output_at: 0,
-    };
-}
-static SPAWNER: State<Spawner> = State::new(Spawner::EMPTY);
-static STOPPED: AtomicBool = AtomicBool::new(false);
-extern "C" fn request_stop(_: c_int) {
-    STOPPED.store(true, Ordering::Relaxed);
-}
-fn stopped() -> bool {
-    STOPPED.load(Ordering::Relaxed)
+/// The signal that asked this program to stop and has not been answered yet, or 0.
+static STOPPED: AtomicI32 = AtomicI32::new(0);
+/// Whether the program answers such a signal itself (`Exec.catch_stop`).
+static CAUGHT: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_stop(signal: c_int) {
+    STOPPED.store(signal, Ordering::Relaxed);
 }
 
+fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed) != 0
+}
+
+fn install(signal: c_int, handler: usize) -> Option<SignalAction> {
+    let mut action = SignalAction::new(handler);
+    let mut previous = SignalAction::new(0);
+    // SAFETY: both actions are live, and `request_stop` only stores a number.
+    (unsafe { sigemptyset(&mut action.mask) == 0 && sigaction(signal, &action, &mut previous) == 0 })
+        .then_some(previous)
+}
+
+/// From here on a signal that asks the program to stop no longer ends it: the current command,
+/// or the next one, is stopped and answers with the signal.
+pub(super) fn catch_stop() -> bool {
+    let handler = request_stop as *const () as usize;
+    CAUGHT.store(true, Ordering::Relaxed);
+    STOPS.iter().all(|&signal| {
+        install(signal, handler).is_some_and(|previous| {
+            // A signal the caller ignores stays ignored, as `nohup` asks.
+            previous.handler != 1 || install(signal, 1).is_some()
+        })
+    })
+}
+
+/// What commands create from here on is for this user alone, unless they choose otherwise.
+pub(super) fn private_files() {
+    unsafe extern "C" {
+        safe fn umask(mask: core::ffi::c_uint) -> core::ffi::c_uint;
+    }
+    umask(0o077);
+}
+
+/// The handlers of one command: a stop reaches the command first, and a command that closes its
+/// input early does not end this program.
 struct Signals {
-    term: SignalAction,
-    pipe: SignalAction,
+    previous: [Option<SignalAction>; 4],
 }
 impl Signals {
     fn install() -> Option<Self> {
-        let mut stop = SignalAction::new(request_stop as *const () as usize);
-        let mut ignore = SignalAction::new(1);
-        let mut previous = SignalAction::new(0);
-        let mut piped = SignalAction::new(0);
-        if unsafe {
-            sigemptyset(&mut stop.mask) != 0
-                || sigemptyset(&mut ignore.mask) != 0
-                || sigaction(15, &stop, &mut previous) != 0
-        } {
-            return None;
-        }
-        if unsafe { sigaction(13, &ignore, &mut piped) } != 0 {
-            unsafe {
-                sigaction(15, &previous, ptr::null_mut());
+        let mut held = Self { previous: [const { None }; 4] };
+        held.previous[3] = Some(install(PIPE, 1)?);
+        if !CAUGHT.load(Ordering::Relaxed) {
+            for (slot, &signal) in held.previous.iter_mut().zip(&STOPS) {
+                let previous = install(signal, request_stop as *const () as usize)?;
+                if previous.handler == 1 {
+                    install(signal, 1)?;
+                }
+                *slot = Some(previous);
             }
-            return None;
         }
-        Some(Self {
-            term: previous,
-            pipe: piped,
-        })
+        Some(held)
     }
 }
 impl Drop for Signals {
     fn drop(&mut self) {
-        unsafe {
-            sigaction(15, &self.term, ptr::null_mut());
-            sigaction(13, &self.pipe, ptr::null_mut());
+        for (previous, signal) in self.previous.iter().zip([STOPS[0], STOPS[1], STOPS[2], PIPE]) {
+            if let Some(previous) = previous {
+                // SAFETY: the action is the one this signal had before.
+                unsafe { sigaction(signal, previous, ptr::null_mut()) };
+            }
         }
     }
 }
@@ -191,22 +232,22 @@ struct Pipes {
     input: [c_int; 2],
 }
 impl Pipes {
-    fn new(with_input: bool) -> Option<Self> {
+    fn new(output: bool, errors: bool, with_input: bool) -> Option<Self> {
         let mut result = Self {
             out: [-1; 2],
             err: [-1; 2],
             input: [-1; 2],
         };
-        if sys::pipe(&mut result.out) != 0
-            || sys::pipe(&mut result.err) != 0
+        if (output && sys::pipe(&mut result.out) != 0)
+            || (errors && sys::pipe(&mut result.err) != 0)
             || (with_input && sys::pipe(&mut result.input) != 0)
         {
             return None;
         }
-        sys::set_close_on_exec(result.out[0]);
-        sys::set_close_on_exec(result.err[0]);
-        if with_input {
-            sys::set_close_on_exec(result.input[1]);
+        for fd in [result.out[0], result.err[0], result.input[1]] {
+            if fd >= 0 {
+                sys::set_close_on_exec(fd);
+            }
         }
         Some(result)
     }
@@ -227,281 +268,148 @@ impl Drop for Pipes {
     }
 }
 
-fn run_program(
-    spawner: &mut Spawner,
-    channel: c_int,
-    index: usize,
-    timeout: u32,
-    asked: u32,
-    argc: usize,
-) -> (u8, i64) {
-    spawner.capture = None;
-    spawner.output_at = 0;
-    let mut offsets = [0; 64];
-    if !exec_arguments::offsets(spawner.pending.arguments(), argc, &mut offsets)
-        || !exec_environment::valid_values(spawner.pending.environment())
-    {
-        return (2, 0);
-    }
-    let Some(program) = exec_programs::program(index) else {
-        return (4, 0);
-    };
-    // The program runs from the file opened at launch, by the path that file has now.
-    let mut executable = [0u8; 1025];
-    if !super::sys::descriptor_path(program.fd, &mut executable) {
-        return (5, 0);
-    }
+/// One command, as the program configured it.
+pub(super) struct Command<'a> {
+    pub(super) path: &'a CStr,
+    pub(super) arguments: &'a Words,
+    pub(super) environment: &'a Words,
+    /// Add this program's own variables that `environment` does not set.
+    pub(super) inherits_environment: bool,
+    pub(super) input: &'a [u8],
+    pub(super) shares_input: bool,
+    pub(super) shares_output: bool,
+    pub(super) shares_errors: bool,
+    /// A directory to start in, or -1 for this program's own.
+    pub(super) cwd: c_int,
+    /// Descriptors this program was started with that the command has as well.
+    pub(super) passed: &'a [c_int],
+    pub(super) deadline_ms: u32,
+    pub(super) output_limit: u64,
+}
 
-    let args = spawner.pending.arguments();
-    let mut argv = [ptr::null::<c_char>(); 66];
-    argv[0] = program.name.as_ptr().cast();
-    for i in 0..argc {
-        // `exec_arguments::offsets` put every offset inside `args`.
-        argv[i + 1] = args[offsets[i]..].as_ptr().cast();
+/// What a command that could not be run, or did not finish, answers: a code of
+/// library/wasm-exec.wy, or 128 and the signal that stopped it.
+pub(super) const TOO_LARGE: u8 = 3;
+pub(super) const NOT_FOUND: u8 = 4;
+pub(super) const FAILED: u8 = 5;
+pub(super) const TIMED_OUT: u8 = 6;
+
+fn own_environment() -> *const *const c_char {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            safe fn _NSGetEnviron() -> *const *const *const c_char;
+        }
+        // SAFETY: the C runtime's variable, set before `main`.
+        unsafe { *_NSGetEnviron() }
     }
-    let environment = spawner.pending.environment();
-    let mut env = [ptr::null::<c_char>(); 17];
-    let (mut at, mut count) = (0, 0);
-    while at < environment.len() {
-        env[count] = environment[at..].as_ptr().cast();
-        let Some(end) = environment[at..].iter().position(|&byte| byte == 0) else {
-            return (2, 0);
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            static environ: *const *const c_char;
+        }
+        // SAFETY: as above.
+        unsafe { environ }
+    }
+}
+
+/// The list of variables `command` starts with.
+fn environment(command: &Command<'_>) -> Option<Buffer> {
+    let mut list = Buffer::EMPTY;
+    let mut own = own_environment();
+    while command.inherits_environment && !own.is_null() {
+        // SAFETY: the list ends in a null, and each entry before it is a C string.
+        let entry = unsafe {
+            let entry = *own;
+            own = own.add(1);
+            if entry.is_null() {
+                break;
+            }
+            CStr::from_ptr(entry)
         };
-        at += end + 1;
-        count += 1;
+        let text = entry.to_bytes();
+        let name = &text[..text.iter().position(|&byte| byte == b'=').unwrap_or(text.len())];
+        if !command.environment.sets(name) {
+            list.append(&entry.as_ptr().addr().to_ne_bytes()).then_some(())?;
+        }
     }
-    let input = spawner.pending.input();
-    let Some(mut pipes) = Pipes::new(!input.is_empty()) else {
-        return (5, 0);
+    list.append(command.environment.pointers(None)?.bytes()).then_some(list)
+}
+
+fn run_program(command: &Command<'_>) -> Result<Capture, u8> {
+    let argv = command.arguments.pointers(Some(command.path)).ok_or(FAILED)?;
+    let env = environment(command).ok_or(FAILED)?;
+    if sys::access_executable(command.path) != 0 {
+        return Err(NOT_FOUND);
+    }
+    let sends = !command.input.is_empty() && !command.shares_input;
+    let mut pipes = Pipes::new(!command.shares_output, !command.shares_errors, sends).ok_or(FAILED)?;
+    if command.shares_output && !super::console::flush() {
+        return Err(FAILED);
+    }
+    // SAFETY: both lists end in a null, and their strings are borrowed by `command`.
+    let child = unsafe {
+        spawn(
+            command.path,
+            argv.bytes().as_ptr().cast(),
+            env.bytes().as_ptr().cast(),
+            if command.shares_input { 0 } else { pipes.input[0] },
+            if command.shares_output { 1 } else { pipes.out[1] },
+            if command.shares_errors { 2 } else { pipes.err[1] },
+            command.cwd,
+            command.passed,
+            command.shares_input,
+        )
     };
-    let child = spawn(
-        &executable,
-        &argv,
-        &env,
-        if input.is_empty() { -1 } else { pipes.input[0] },
-        pipes.out[1],
-        pipes.err[1],
-        spawner.cwd,
-    );
     Pipes::close_at(&mut pipes.out, 1);
     Pipes::close_at(&mut pipes.err, 1);
-    if !input.is_empty() {
-        Pipes::close_at(&mut pipes.input, 0);
-    }
+    Pipes::close_at(&mut pipes.input, 0);
     if child < 0 {
-        return (5, 0);
+        return Err(FAILED);
     }
     #[cfg(target_os = "macos")]
     const NONBLOCK: c_int = 4;
     #[cfg(target_os = "linux")]
     const NONBLOCK: c_int = 0o4000;
-    sys::set_status_flags(pipes.out[0], NONBLOCK);
-    sys::set_status_flags(pipes.err[0], NONBLOCK);
-    if pipes.input[1] >= 0 {
-        sys::set_status_flags(pipes.input[1], NONBLOCK);
+    for fd in [pipes.out[0], pipes.err[0], pipes.input[1]] {
+        if fd >= 0 {
+            sys::set_status_flags(fd, NONBLOCK);
+        }
     }
-    let allowed = u64::from(asked);
     let capture = exec_capture::collect(
-        channel,
         child,
+        !command.shares_input,
         pipes.out[0],
         pipes.err[0],
         &mut pipes.input[1],
-        input,
-        allowed,
-        timeout,
+        command.input,
+        command.output_limit,
+        command.deadline_ms,
         stopped,
     );
-    let status = match capture.status {
-        Status::Success => 0,
-        Status::TooLarge => 3,
-        Status::TimedOut => 6,
-        Status::Failed => 5,
-        Status::Gone => {
-            drop(pipes);
-            _exit(2)
-        }
-    };
-    let code = capture.code;
-    if status == 0 {
-        spawner.capture = Some(capture);
+    match capture.status {
+        Status::Success => Ok(capture),
+        Status::TooLarge => Err(TOO_LARGE),
+        Status::TimedOut => Err(TIMED_OUT),
+        // `run` names the signal.
+        Status::Failed | Status::Stopped => Err(FAILED),
     }
-    (status, code)
 }
 
-fn run(
-    spawner: &mut Spawner,
-    channel: c_int,
-    index: usize,
-    timeout: u32,
-    asked: u32,
-    argc: usize,
-) -> (u8, i64) {
-    let Some(signals) = Signals::install() else {
-        return (5, 0);
-    };
-    let result = run_program(spawner, channel, index, timeout, asked, argc);
+/// Run `command` to its end. A signal that asks this program to stop stops the command first;
+/// then it ends this program as well, unless the program catches it.
+pub(super) fn run(command: &Command<'_>) -> Result<Capture, u8> {
+    let signals = Signals::install().ok_or(FAILED)?;
+    let result = if stopped() { Err(FAILED) } else { run_program(command) };
     drop(signals);
-    if stopped() {
-        _exit(2)
-    }
-    result
-}
-
-pub(super) fn set_cwd_here(fd: c_int) -> bool {
-    SPAWNER.with(|spawner| {
-        if spawner.cwd >= 0 {
-            close(spawner.cwd);
+    match STOPPED.swap(0, Ordering::Relaxed) {
+        0 => result,
+        signal if CAUGHT.load(Ordering::Relaxed) => Err(128 + signal as u8),
+        signal => {
+            super::console::flush();
+            _exit(128 + signal)
         }
-        spawner.cwd = fd;
-    });
-    true
-}
-
-pub(super) fn witchy_exec_set_cwd(fd: c_int) -> bool {
-    set_cwd_here(fd)
-}
-
-/// Serve one Exec request in this process. The first `count` bytes of
-/// `buffer` are the request; the answer replaces the front of `buffer` and
-/// its length is returned. `None` refuses the request.
-pub(super) fn request_here(
-    channel: c_int,
-    operation: u8,
-    buffer: &mut [u8],
-    count: usize,
-) -> Option<usize> {
-    if !exec_programs::configured() {
-        return None;
     }
-    // A run forks, and neither the fork nor the program it starts may find the
-    // state marked in use. So the state is moved out, served from here, and
-    // moved back; nothing `serve` calls comes back to this function.
-    let mut spawner = SPAWNER.with(|held| core::mem::replace(held, Spawner::EMPTY));
-    let answer = serve(&mut spawner, channel, operation, buffer, count);
-    // The value left behind owns nothing, so it is forgotten, not dropped.
-    SPAWNER.with(|held| core::mem::forget(core::mem::replace(held, spawner)));
-    answer
-}
-
-fn serve(
-    spawner: &mut Spawner,
-    channel: c_int,
-    operation: u8,
-    buffer: &mut [u8],
-    count: usize,
-) -> Option<usize> {
-    match operation {
-        27 | 30 | 31 => spawner
-            .pending
-            .append(
-                match operation {
-                    27 => Kind::Arguments,
-                    30 => Kind::Input,
-                    _ => Kind::Environment,
-                },
-                buffer.get(..count)?,
-            )
-            .then_some(0),
-        28 => {
-            if count != 11 {
-                return None;
-            }
-            let packet = buffer.get_mut(..11)?;
-            if packet[10] != 0 {
-                return None;
-            }
-            let index = packet[0] as usize;
-            let timeout = u32::from_be_bytes([packet[1], packet[2], packet[3], packet[4]]);
-            let asked = u32::from_be_bytes([packet[5], packet[6], packet[7], packet[8]]);
-            let argc = packet[9] as usize;
-            let (status, code) = run(spawner, channel, index, timeout, asked, argc);
-            spawner.pending.clear();
-            if spawner.cwd >= 0 {
-                close(spawner.cwd);
-                spawner.cwd = -1;
-            }
-            let (out, err) = if status == 0 {
-                spawner.capture.as_ref().map_or((0, 0), |capture| {
-                    (
-                        capture.output.bytes().len() as u32,
-                        capture.errors.bytes().len() as u32,
-                    )
-                })
-            } else {
-                (0, 0)
-            };
-            packet[0] = status;
-            packet[1..3].copy_from_slice(&(code as u16).to_be_bytes());
-            packet[3..7].copy_from_slice(&out.to_be_bytes());
-            packet[7..11].copy_from_slice(&err.to_be_bytes());
-            Some(11)
-        }
-        29 => {
-            let Some(capture) = spawner.capture.as_ref() else {
-                return Some(0);
-            };
-            let out = capture.output.bytes();
-            let err = capture.errors.bytes();
-            let total = out.len() + err.len();
-            if spawner.output_at > total {
-                return None;
-            }
-            let amount = (total - spawner.output_at).min(buffer.len());
-            let mut copied = 0;
-            if spawner.output_at < out.len() {
-                let first = (out.len() - spawner.output_at).min(amount);
-                buffer[..first].copy_from_slice(&out[spawner.output_at..spawner.output_at + first]);
-                copied = first;
-            }
-            if copied < amount {
-                let start = spawner.output_at.saturating_sub(out.len());
-                buffer[copied..amount].copy_from_slice(&err[start..start + amount - copied]);
-            }
-            spawner.output_at += amount;
-            Some(amount)
-        }
-        _ => None,
-    }
-}
-
-/// See `request_here`.
-pub(super) fn witchy_exec_request(
-    channel: c_int,
-    operation: u8,
-    buffer: &mut [u8],
-    count: usize,
-) -> Option<usize> {
-    request_here(channel, operation, buffer, count)
-}
-
-/// The decoder fuzz driver's entry: `tests/fixtures/native-sandbox/exec-fuzz.rs`
-/// links the archive by this symbol. `bytes` has `capacity` writable bytes
-/// whose first `count` are the request, and `reply` is writable.
-#[unsafe(export_name = "witchy_exec_request")]
-unsafe extern "C" fn request_from_raw(
-    channel: c_int,
-    operation: u8,
-    bytes: *mut u8,
-    count: usize,
-    capacity: usize,
-    reply: *mut usize,
-) -> bool {
-    if reply.is_null() || (bytes.is_null() && (count != 0 || capacity != 0)) {
-        return false;
-    }
-    let buffer = if capacity == 0 {
-        &mut [][..]
-    } else {
-        // SAFETY: the caller supplies `capacity` writable bytes at `bytes`.
-        unsafe { core::slice::from_raw_parts_mut(bytes, capacity) }
-    };
-    let answer = witchy_exec_request(channel, operation, buffer, count);
-    // SAFETY: the caller supplies a writable `reply`.
-    unsafe {
-        *reply = answer.unwrap_or(0);
-    }
-    answer.is_some()
 }
 
 #[cfg(test)]
@@ -516,90 +424,34 @@ fn subprocess_helper() {
 
 #[cfg(test)]
 #[test]
-fn executes_granted_program_and_enforces_timeout() {
-    let _grants = super::global::test_grants();
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let executable = std::env::current_exe().unwrap();
-    let parent = CString::new(executable.parent().unwrap().as_os_str().as_bytes()).unwrap();
-    let name = CString::new(executable.file_name().unwrap().as_bytes()).unwrap();
-    let directory = sys::open(&parent, 0x0110_0000);
-    assert!(directory >= 0);
-    assert!(exec_programs::witchy_exec_setup(directory, &[name.as_c_str()]));
-    assert!(exec_environment::witchy_exec_env_names(c"TERM"));
-    let mut channel = [-1; 2];
-    assert_eq!(sys::socketpair(1, 1, 0, &mut channel), 0);
-    let mut argument = *b"--exact\0exec_spawn::subprocess_helper\0--nocapture\0";
-    let count = argument.len();
-    assert!(witchy_exec_request(channel[0], 27, &mut argument, count).is_some());
-    let mut environment = *b"TERM=xterm\0";
-    let count = environment.len();
-    assert!(witchy_exec_request(channel[0], 31, &mut environment, count).is_some());
-    let mut packet = [0u8; 11];
-    packet[1..5].copy_from_slice(&1000u32.to_be_bytes());
-    packet[5..9].copy_from_slice(&1024u32.to_be_bytes());
-    packet[9] = 3;
-    let count = packet.len();
-    assert_eq!(witchy_exec_request(channel[0], 28, &mut packet, count), Some(11));
-    assert_eq!(packet[0], 0, "run failed with status {}", packet[0]);
-    assert_eq!(
-        u16::from_be_bytes([packet[1], packet[2]]),
-        0,
-        "packet {packet:?}"
-    );
-    let mut output = [0u8; 1024];
-    let reply = witchy_exec_request(channel[0], 29, &mut output, 0).unwrap();
-    assert!(
-        output[..reply]
-            .windows(b"witchy-exec-hello".len())
-            .any(|window| window == b"witchy-exec-hello")
-    );
-    let mut sleep = *b"--exact\0exec_spawn::subprocess_helper\0--nocapture\0";
-    let count = sleep.len();
-    assert!(witchy_exec_request(channel[0], 27, &mut sleep, count).is_some());
-    let mut environment = *b"TERM=slow\0";
-    let count = environment.len();
-    assert!(witchy_exec_request(channel[0], 31, &mut environment, count).is_some());
-    packet = [0; 11];
-    packet[1..5].copy_from_slice(&50u32.to_be_bytes());
-    packet[5..9].copy_from_slice(&1024u32.to_be_bytes());
-    packet[9] = 3;
-    let count = packet.len();
-    assert!(witchy_exec_request(channel[0], 28, &mut packet, count).is_some());
-    assert_eq!(packet[0], 6);
-    close(channel[0]);
-    close(channel[1]);
-    let state = super::io_state::Io::new(&[], -1, -1, -1, false, -1, None, false, u64::MAX, 0, -1).unwrap();
-    super::io_state::start(state);
-    let channel = [super::io_state::GUEST];
-    let arguments = b"--exact\0exec_spawn::subprocess_helper\0--nocapture\0";
-    assert_eq!(
-        super::io_calls::witchy_io_exec_args(channel[0], arguments),
-        0
-    );
-    let (mut code, mut out_len, mut err_len) = (0, 0, 0);
-    assert_eq!(
-        super::io_calls::witchy_io_exec_run(
-            channel[0],
-            0,
-            1000,
-            1024,
-            3,
-            &mut code,
-            &mut out_len,
-            &mut err_len,
-        ),
-        0
-    );
-    assert_eq!(code, 0);
-    let mut output = [0; 1024];
-    let count = super::io_calls::witchy_io_exec_out(channel[0], &mut output);
-    assert_eq!(count as u32, out_len + err_len);
-    assert!(
-        output[..count as usize]
-            .windows(b"witchy-exec-hello".len())
-            .any(|window| window == b"witchy-exec-hello")
-    );
-    super::io_state::stop();
-    super::exec_programs::clear_test_programs();
+fn runs_a_program_by_path_and_enforces_its_deadline() {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let own = CString::new(std::env::current_exe().unwrap().as_os_str().as_bytes()).unwrap();
+    let mut arguments = Words::EMPTY;
+    for word in [b"--exact".as_slice(), b"exec_spawn::subprocess_helper", b"--nocapture"] {
+        assert!(arguments.push(&[word]));
+    }
+    let start = |path: &CStr, term: &[u8], deadline_ms| {
+        let mut environment = Words::EMPTY;
+        assert!(environment.push(&[b"TERM=", term]));
+        run(&Command {
+            path,
+            arguments: &arguments,
+            environment: &environment,
+            inherits_environment: false,
+            input: b"",
+            shares_input: false,
+            shares_output: false,
+            shares_errors: false,
+            cwd: -1,
+            passed: &[],
+            deadline_ms,
+            output_limit: 1024,
+        })
+    };
+    let ran = start(&own, b"xterm", 10_000).ok().unwrap();
+    assert_eq!(ran.code, 0);
+    assert!(ran.output.bytes().windows(17).any(|part| part == b"witchy-exec-hello"));
+    assert_eq!(start(&own, b"slow", 50).err(), Some(TIMED_OUT));
+    assert_eq!(start(c"/nonexistent/program", b"xterm", 50).err(), Some(NOT_FOUND));
 }

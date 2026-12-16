@@ -92,7 +92,7 @@ An `Args` grant normally binds the words following a literal `--`. A native
 command-line program can use `[args]` with
 `args = { count = 16, max-bytes = 4096, command-line = true }` to bind every
 word after the executable name, including any `--`. Count, byte and UTF-8
-checks still apply. A command-line grant cannot be combined with `[flags]`.
+checks still apply. The most a manifest can ask for is 65,536 words and 1 MiB. A command-line grant cannot be combined with `[flags]`.
 The manifest can use fixed paths, inherited descriptors, and other sources
 that need no launch flags.
 
@@ -109,7 +109,7 @@ linked regular file. A Wasm build refuses `Stderr`.
 ## Process status
 
 A native `main` may return `Result<(), U64>`. `Ok(())` exits with status 0.
-`Err(code)` exits with `code` in the range 1 through 99, or status 1 for any
+`Err(code)` exits with `code` in the range 1 through 255, or status 1 for any
 other value. Output is flushed after a normal return. A unit entry returns
 status 0 on normal completion. WebAssembly's entry
 continues to require unit.
@@ -156,9 +156,9 @@ checked `main`, before proof work:
   requires separate roots, and the runtime follows no symbolic links.
   An alias can take the process's one public directory lock with
   `lock-public-ms`, which also checks the published metadata and targets.
-- `[exec] NAME = { dir = SOURCE, programs = ["name"] }`: 1 to 16 plain names, fixed in the
-  plan; the directory is a literal, home, cwd or descriptor source, never an argument, so no
-  argument can choose or add a program.
+- `[exec] NAME = true`: the program can run any program as the user. A plain name is one beside
+  this executable, after any links that lead to it. `[exec] NAME = { dir = SOURCE }` looks for
+  plain names in another directory. Either way a name with a `/` is a path.
 - A `File<Read>` holds its opened descriptor, read through an 8 KiB read-ahead buffer, with
   no size cap. A written file and a file opened through a writable directory have no size
   cap either.
@@ -184,8 +184,7 @@ checked `main`, before proof work:
   regular file or directory at the output name is refused.
   Combinations the runtime cannot keep apart are refused: two parameters of one
   kind (other than secrets and user capabilities), any directory pair other than one
-  `Dir<Read>` with one `Dir<Write>`, data-only with two directories, and native secrets with
-  `Exec`. A secret beside a `File<Read>`, `Console<Read>`, a directory of any rights or a written
+  `Dir<Read>` with one `Dir<Write>`, and data-only with two directories. A secret beside a `File<Read>`, `Console<Read>`, a directory of any rights or a written
   file is allowed (see "Secrets beside file grants"); the runtime refuses the launch when that
   file or input is a secret's source or declared object (device and inode), and stops the run
   when a directory open reaches one. One secret source reaches one slot, and a secret's variable
@@ -394,15 +393,9 @@ are in tests/native-linux/manifest-checks.sh and tests/wasm_cli/native_linux.rs.
   before reading all of it never blocks the run), a time limit and an output limit for that one
   command, and standard error (a second pipe; output and error both count against the command's
   output limit).
-- **Exec variables and working directory**: an Exec entry may declare `env = ["LANG", "TZ"]`
-  (the executable's own document; plain upper-case names, at most 16, each once): the plan
-  carries them as an `exec-env` record, the review says "only the variables LANG, TZ (values
-  from the program)", and `Command.env` gives only those names; the runtime checks every entry
-  before the run (declared, once, value without NUL and at most 4096 bytes). `Command.cwd` moves
-  a granted `Dir` to the run: the runtime duplicates its opened descriptor and the program starts
-  in it. A directory can only be one this launch already opened under its grant checks (the
-  program directory never overlaps a writable grant, and Exec is refused beside a secret), so no
-  new check is needed and none is keyed to a path.
+- **Exec variables and working directory**: `Command.env` gives a program any variable, and
+  `share_env` this program's own. `Command.cwd` moves a granted `Dir` to the run: the runtime
+  duplicates its opened descriptor and the program starts in it. `cwd_path` names any directory.
 - **Signing on Linux** uses the AWS-LC FIPS module (aws-lc-fips-sys 0.14.4).
   [`build-aws-lc.sh`](../tests/native-linux/build-aws-lc.sh) builds the pinned
   dependency graph offline with MBX, CMake, a C compiler, Perl, and Go.

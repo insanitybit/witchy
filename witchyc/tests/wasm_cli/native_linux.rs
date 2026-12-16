@@ -88,7 +88,7 @@ fn linux_directory_broker_protects_files_and_secrets() {
 }
 
 #[test]
-fn linux_exec_retains_the_granted_executable_identity() {
+fn linux_exec_finds_programs_by_name_and_by_path() {
     let fixture = Fixture::new();
     let executable = fixture.0.join("exec-program-tests");
     success(
@@ -108,7 +108,7 @@ fn linux_exec_retains_the_granted_executable_identity() {
     );
     assert!(
         String::from_utf8_lossy(&output)
-            .contains("setup_records_opened_executable_identity ... ok")
+            .contains("a_plain_name_is_in_the_grants_directory_and_a_path_is_a_path ... ok")
     );
 }
 

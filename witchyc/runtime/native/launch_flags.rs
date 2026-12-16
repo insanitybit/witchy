@@ -264,8 +264,6 @@ struct NativeLaunch {
     paths: PathFlags,
     words: u32,
     arg_bytes: u32,
-    exec_dir: *const c_char,
-    exec_env_seen: bool,
     dir_fd: c_int,
     write_dir_fd: c_int,
     file_fd: c_int,
@@ -307,8 +305,6 @@ impl NativeLaunch {
             },
             words: 0,
             arg_bytes: 0,
-            exec_dir: null,
-            exec_env_seen: false,
             dir_fd: -1,
             write_dir_fd: -1,
             file_fd: -1,
@@ -358,35 +354,13 @@ impl NativeLaunch {
                 self.measure_sandbox = true;
                 return 1;
             }
-            45 if required & 262144 != 0 && !self.exec_env_seen => {
-                if !super::exec_environment::witchy_exec_env_names(after(text, 11)) {
-                    say(c"invalid --exec-env=NAME,NAME grant\n", err);
+            46 if required & 262144 != 0 && self.exec_fd < 0 => {
+                let directory = after(text, 7);
+                self.exec_fd = super::exec_programs::open_directory(directory);
+                if self.exec_fd < 0 {
+                    say(c"invalid --exec=DIR grant\n", err);
                     return -1;
                 }
-                self.exec_env_seen = true;
-                return 1;
-            }
-            46 if required & 262144 != 0 && self.exec_dir.is_null() => {
-                // The option is `--exec=` and its value, so the value starts
-                // seven bytes in.
-                let value = arg.wrapping_add(7);
-                let bytes = after(text, 7).to_bytes();
-                let Some(colon) = bytes.iter().rposition(|&b| b == b':').filter(|&n| n != 0) else {
-                    say(c"invalid --exec=DIR:name,name grant\n", err);
-                    return -1;
-                };
-                // SAFETY: the names start after the colon, within the option,
-                // which lasts for the life of the process.
-                if !unsafe { super::exec_handles::bind_programs(value.wrapping_add(colon + 1)) } {
-                    say(c"invalid --exec=DIR:name,name grant\n", err);
-                    return -1;
-                }
-                // SAFETY: the colon is a byte of the option, which is writable,
-                // and `text` is not read again.
-                unsafe {
-                    value.add(colon).write(0);
-                }
-                self.exec_dir = value;
                 *grants |= 262144;
                 return 1;
             }
@@ -475,7 +449,6 @@ impl NativeLaunch {
         #[cfg(witchy_native_aws_lc)]
         use super::launch_env::witchy_validate_secret_grants;
         unsafe extern "C" {
-            safe fn witchy_exec_granted();
             safe fn witchy_io_output(parent: c_int, exclusive: bool);
             safe fn close(fd: c_int) -> c_int;
         }
@@ -540,43 +513,9 @@ impl NativeLaunch {
             say(c"native secrets: the writable directory grant holds a secret's object, or could not be walked completely; refused\n", err);
             return 2;
         }
-        if grants & 262144 != 0 {
-            let fd = if self.exec_fd >= 0 {
-                self.exec_fd
-            } else {
-                // SAFETY: as above, for the exec directory.
-                super::exec_grant::open_directory(
-                    (!self.exec_dir.is_null()).then(|| unsafe { CStr::from_ptr(self.exec_dir) }),
-                )
-            };
-            // SAFETY: as above, for the writable directory and the output.
-            if fd < 0
-                || !unsafe {
-                    super::exec_grant::separated_from_writes(
-                        fd,
-                        (!paths.write_dir.is_null()).then(|| CStr::from_ptr(paths.write_dir)),
-                        writable_fd,
-                        (!paths.output.is_null()).then(|| CStr::from_ptr(paths.output)),
-                        self.output_fd,
-                    )
-                }
-            {
-                if fd >= 0 {
-                    close(fd);
-                }
-                say(
-                    c"the exec directory could not be opened or overlaps a writable grant\n",
-                    err,
-                );
-                return 2;
-            }
-            witchy_exec_granted();
-            let (programs, count) = super::exec_handles::program_names();
-            // SAFETY: program_names returns the table of live launch names.
-            if !unsafe { super::exec_programs::setup_from_table(fd, programs, count) } {
-                close(fd);
-                return 2;
-            }
+        if grants & 262144 != 0 && !super::exec_programs::configure(self.exec_fd) {
+            say(c"the directory of the programs Exec runs could not be opened\n", err);
+            return 2;
         }
         if grants & super::stderr_grant::GRANT != 0 {
             if !admit_stderr() {
@@ -641,7 +580,7 @@ fn admit_stderr() -> bool {
     let Some(info) = stat(2) else { return false };
     stderr_direction_safe() && !super::secret_guard::secret(&info)
         && (u32::from(info.mode) & TYPE != REGULAR
-            || (info.links == 1 && !super::exec_programs::witchy_exec_program(info.device as u64, info.inode)))
+            || info.links == 1)
 }
 
 fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
@@ -827,10 +766,10 @@ fn read_manifest(
                         .filter(|&n| n <= max)
                         .map(|n| n as u32)
                 };
-                let Some(words) = parse(record.field(1), 256) else {
+                let Some(words) = parse(record.field(1), super::launch_args::MAX_WORDS as u64) else {
                     return fail();
                 };
-                let Some(bytes) = parse(record.field(2), 65536) else {
+                let Some(bytes) = parse(record.field(2), super::launch_args::MAX_BYTES as u64) else {
                     return fail();
                 };
                 mac.words = words;
@@ -1073,26 +1012,16 @@ fn read_manifest(
                 mac.output_exclusive = mode == b"create";
                 mac.paths.output = OUTPUT_NAME.as_ptr();
             }
-            b"exec-env" => {
-                if mac.exec_env_seen
-                    || !record
-                        .field(1)
-                        .is_some_and(super::exec_environment::witchy_exec_env_names)
-                {
-                    return fail();
-                }
-                mac.exec_env_seen = true;
-            }
             b"exec" => {
-                let fd = match (record.field(1), record.field(2)) {
-                    (Some(kind), Some(value)) => {
-                        witchy_launch_open(launch, 0, kind, value, c"-", c"-")
-                    }
-                    _ => -1,
+                let (Some(kind), Some(value)) = (record.field(1), record.field(2)) else {
+                    return fail();
                 };
-                // SAFETY: the field is null or writable text in the plan's
-                // copy, which lasts for the life of the process.
-                if fd < 0 || !unsafe { super::exec_handles::bind_programs(record.raw(3)) } {
+                let fd = if kind.to_bytes() == b"self" {
+                    super::exec_programs::own_directory()
+                } else {
+                    witchy_launch_open(launch, 0, kind, value, c"-", c"-")
+                };
+                if fd < 0 {
                     return fail();
                 }
                 mac.exec_fd = fd;

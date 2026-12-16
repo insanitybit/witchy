@@ -6,8 +6,8 @@ mod hardware_trap;
 use super::global::{Global, State, Table};
 use core::ffi::CStr;
 
-const MAX_WORDS: usize = 256;
-const MAX_BYTES: usize = 65536;
+pub(super) const MAX_WORDS: usize = 65536;
+pub(super) const MAX_BYTES: usize = 1 << 20;
 const ARGS: u64 = 64;
 
 // Launcher bindings and guest selections occur on one thread and never suspend.
@@ -45,9 +45,9 @@ fn word(index: usize) -> Option<(usize, usize)> {
     }
     let start = index
         .checked_sub(1)
-        .and_then(|i| ENDS.iter().nth(i))
+        .and_then(|i| ENDS.get(i))
         .unwrap_or(0);
-    let end = ENDS.iter().nth(index)?;
+    let end = ENDS.get(index)?;
     (start <= end && end <= MAX_BYTES).then_some((start, end))
 }
 

@@ -14,6 +14,6 @@ expected=${COVEN_RECOVERY_EXECUTABLES_PIN:-}
 digest=$(/usr/bin/sha384sum < "$runtime/WORKERS.sha384")
 [[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'recovery worker inventory pin differs'
 if ! (cd -- "$runtime" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
-    refuse 'a recovery worker or launcher differs from its pin'
+    refuse 'a recovery worker differs from its pin'
 fi
-exec /bin/sh "$runtime/coven-native-staging-recovery" "$runtime" "$@"
+exec "$runtime/coven" release "$@"

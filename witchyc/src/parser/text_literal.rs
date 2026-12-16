@@ -8,6 +8,9 @@ use std::fmt::Write;
 /// runner packs a literal's number in twelve bits (library/wasm-test-runner.wy).
 pub(super) const COUNT: usize = 4096;
 pub(super) const TYPE: &str = "Text";
+/// The literals one generated function tells apart: a function is at most 4,096 operations, and
+/// each literal costs about five.
+const GROUP: usize = 512;
 
 /// `subject` is one of `low..high`: return `leaf` of the one it is, by halving.
 fn dispatch(out: &mut String, indent: usize, subject: &str, low: usize, high: usize, leaf: &dyn Fn(usize) -> String) {
@@ -27,7 +30,17 @@ pub(super) fn definitions(texts: &[String]) -> String {
         out.push_str("        return static_utf8_literal(0)\n");
     } else {
         let _ = writeln!(out, "        if self.id >= {}:\n            return static_utf8_literal({})", texts.len(), texts.len());
-        dispatch(&mut out, 8, "self.id", 0, texts.len(), &|index| format!("static_utf8_literal({index})"));
+        let literal = |index: usize| format!("static_utf8_literal({index})");
+        if texts.len() <= GROUP {
+            dispatch(&mut out, 8, "self.id", 0, texts.len(), &literal);
+        } else {
+            let _ = writeln!(out, "        let group = self.id / {GROUP}");
+            dispatch(&mut out, 8, "group", 0, texts.len().div_ceil(GROUP), &|group| format!("self.literals_{group}()"));
+            for (group, low) in (0..texts.len()).step_by(GROUP).enumerate() {
+                let _ = writeln!(out, "\n    fn literals_{group}(self: Text) -> &'static str:");
+                dispatch(&mut out, 8, "self.id", low, texts.len().min(low + GROUP), &literal);
+            }
+        }
     }
     out.push_str("\n    fn byte_len(self: &Text) -> U64:\n        return (*self).as_str().len()\n");
     // Every module's borrowed UTF-8 reads its length and bytes by the names a String's have.
@@ -50,6 +63,10 @@ mod tests {
         assert!(source.starts_with("type Text:\n    id: U64\n"));
         assert!(source.contains("        if self.id >= 3:\n            return static_utf8_literal(3)\n"), "{source}");
         assert!(source.contains("            return static_utf8_literal(0)\n"), "{source}");
+        // More than one function can tell apart: each group has its own.
+        let many = super::definitions(&vec![String::new(); super::GROUP + 1]);
+        assert!(many.contains("            return self.literals_0()\n        return self.literals_1()\n"), "{many}");
+        assert!(many.contains("    fn literals_1(self: Text) -> &'static str:\n        return static_utf8_literal(512)\n"), "{many}");
         // No literal at all: the type still exists and every read is empty.
         assert!(super::definitions(&[]).contains("        return static_utf8_literal(0)\n"));
     }

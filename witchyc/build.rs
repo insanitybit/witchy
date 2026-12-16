@@ -45,12 +45,10 @@ fn main() {
         root
     });
     println!("cargo:rerun-if-changed=runtime/native");
-    println!("cargo:rerun-if-changed=src/compiler/exec_env_policy.rs");
     println!("cargo:rerun-if-changed=src/compiler/local_service_protocol.rs");
     println!("cargo:rerun-if-changed=src/compiler/pkix.rs");
     println!("cargo:rerun-if-changed=src/compiler/pkix/ffi.rs");
     println!("cargo:rerun-if-changed=src/compiler/tls_signature.rs");
-    println!("cargo:rerun-if-changed=src/compiler/exec_env_refused.txt");
     println!("cargo:rustc-check-cfg=cfg(witchy_native_sanitized)");
     println!("cargo:rerun-if-env-changed=WITCHY_NATIVE_SANITIZER_RUSTC");
     let sanitizer_rustc = env::var_os("WITCHY_NATIVE_SANITIZER_RUSTC");

@@ -1,6 +1,5 @@
-// A helper given an `Exec` narrowed to `greet` alone runs it once per name, keeps each
-// greeting, and the greetings are printed sorted. It can start nothing else: `lister` is
-// refused to it. Exec and allocation errors meet in one `?`.
+// A helper runs `greet` once per name, keeps each greeting, and the greetings are printed
+// sorted. Exec and allocation errors meet in one `?`.
 import console
 import exec
 import sort
@@ -22,18 +21,8 @@ fn greetings(greet: &Exec, allocator: &Allocator, names: &[Text]) -> Result<Vec<
         return Ok(kept)
 
 fn main(console: Console<Write>, allocator: Allocator, exec: Exec):
-    let Ok(greet): Exec = exec.only("greet") else Err(e):
-        console.line("no narrowing")
-        return
-    match greet.run("lister"):
-        Ok(run):
-            console.line("lister ran")
-        Err(NotGranted):
-            console.line("lister refused")
-        Err(_):
-            console.line("lister failed")
     let names: [Text; 3] = ["zoe", "adam", "mia"]
-    match greetings(&greet, &allocator, &names):
+    match greetings(&exec, &allocator, &names):
         Ok(made):
             let mut all = made
             sort(&mut all)

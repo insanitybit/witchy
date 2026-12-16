@@ -37,9 +37,10 @@ fn setting(root: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let project = std::fs::metadata(root).ok()?;
     let born = project.created().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
-    let proofs = ["WITCHY_WASM_LEAN_ROOT", "WITCHY_WASM_READY_BINDING", "WITCHY_PROOF_CACHE"]
+    let proofs = ["WITCHY_WASM_READY_BINDING", "WITCHY_PROOF_CACHE"]
         .map(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
-    let text = format!("{} {} {:?} {born:?} {:?} {proofs:?} {:?}", build_identity().ok()?, crate::parser::debug_build(), project.dev(), project.ino(), super::changes::backend_switches());
+    let sdk = crate::compiler::lean_root::configured();
+    let text = format!("{} {} {:?} {born:?} {:?} {sdk:?} {proofs:?} {:?}", build_identity().ok()?, crate::parser::debug_build(), project.dev(), project.ino(), super::changes::backend_switches());
     proof_digest::bytes(text.as_bytes()).ok()
 }
 
@@ -83,10 +84,10 @@ impl<'a> Recording<'a> {
         // The programs that decided what to run, and the prover. These are too large to read
         // each time, and installed once: which file it is, and its times, answer for it.
         if let Some(tools) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
-            for name in ["grimoire-test-plan", "grimoire-test-local"] { observed::identity(&tools.join(name)); }
+            for name in ["grimoire-test-plan", "grimoire"] { observed::identity(&tools.join(name)); }
         }
-        if let Some(root) = std::env::var_os("WITCHY_WASM_LEAN_ROOT").filter(|root| !root.is_empty()) {
-            observed::identity(&Path::new(&root).join("bin/lean"));
+        if let Some(root) = crate::compiler::lean_root::configured() {
+            observed::identity(&root.join("bin/lean"));
         }
         if let Some(binding) = std::env::var_os("WITCHY_WASM_READY_BINDING").filter(|path| !path.is_empty())
             && let Ok(text) = std::fs::read_to_string(&binding)

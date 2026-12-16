@@ -56,6 +56,10 @@ pub(in super::super) fn finish() -> bool {
     length().load(Ordering::Acquire) == 0 || drain(true, &[])
 }
 
+pub(in super::super) fn flush() -> bool {
+    length().load(Ordering::Acquire) == 0 || drain(false, &[])
+}
+
 pub(super) extern "C" fn on_exit() {
     finish();
 }

@@ -10,10 +10,6 @@ mod clock_random;
 mod deadline;
 #[path = "../../../runtime/native/exec_capture.rs"]
 mod exec_capture;
-/// The in-process channel number the runtime gives its in-process I/O.
-mod io_state {
-    pub(super) const GUEST: core::ffi::c_int = 0x3fff_fff0;
-}
 #[path = "../../../runtime/native/exec_pending.rs"]
 mod exec_pending;
 #[path = "../../../runtime/native/linux_stat.rs"]

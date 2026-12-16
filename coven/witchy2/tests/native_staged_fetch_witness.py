@@ -19,7 +19,7 @@ from native_download_witness import test_certificates
 
 def build(compiler, source, output, manifest):
     subprocess.run([compiler, "build", source, "-o", output, "--target=native",
-                    f"--manifest={manifest}"], check=True, timeout=50)
+                    f"--manifest={manifest}"], check=True, timeout=180)
 
 
 def check(coordinator, fixture, work):
@@ -354,9 +354,6 @@ if __name__ == "__main__":
                      "tuf_checkpoint_timestamp", "tuf_checkpoint_root_file", "tuf_checkpoint_root_cursor",
                      "tuf_get", "tuf_extract"):
             build(compiler, coven / f"{name}.wy", tools / name, coven / f"{name}.native.grants.toml")
-        manifest = work / "coordinator.toml"
-        plan = (coven / "tuf_fetch_staged.native.grants.toml").read_text()
-        manifest.write_text(plan.replace('{ from = "home", path = ".local/witchy/bin" }', json.dumps(str(tools))))
-        coordinator = work / "fetch-staged"
-        build(compiler, coven / "tuf_fetch_staged.wy", coordinator, manifest)
+        coordinator = tools / "tuf_fetch_staged"
+        build(compiler, coven / "tuf_fetch_staged.wy", coordinator, coven / "tuf_fetch_staged.native.grants.toml")
         check(coordinator, fixture, work)

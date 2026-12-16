@@ -44,7 +44,7 @@ const RESERVED: &[&str] = &[
     "no-links", "secret", "secret-seal", "secret-slot", "secret-object", "grant", "write-file", "write-dir",
     "data-only", "dir-id", "dir-rights", "dir", "file",
     "env", "args", "arg", "rand", "clock", "input", "input-stdin", "deadline-ms", "output-bytes", "input-bytes",
-    "input-id", "fs-entries", "fs-bytes", "net-bytes", "net", "listen", "exec", "exec-env", "exec-bytes", "exec-deadline-ms", "exec-processes", "help", "version",
+    "input-id", "fs-entries", "fs-bytes", "net-bytes", "net", "listen", "exec", "exec-bytes", "exec-deadline-ms", "exec-processes", "help", "version",
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -460,12 +460,12 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                             Some(Value::Bool(value)) => Some(*value),
                             _ => None,
                         };
-                        number("count", 16, 256).zip(number("max-bytes", 4096, 65_536)).zip(command_line)
+                        number("count", 16, 65_536).zip(number("max-bytes", 4096, 1 << 20)).zip(command_line)
                     }
                     _ => None,
                 };
                 let Some(((count, bytes), command_line)) = admission else {
-                    wrong("an Args is `true` or a table with `count` (0 to 256), `max-bytes` (0 to 65536) and the boolean `command-line`");
+                    wrong("an Args is `true` or a table with `count` (0 to 65536), `max-bytes` (0 to 1048576) and the boolean `command-line`");
                     continue;
                 };
                 if command_line && !flags.is_empty() {
@@ -622,25 +622,19 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 }
                 records.push(binding);
             }
-            // The programs are the binary author's, by name; the directory is the author's
-            // too (no argument chooses it), opened without a link, and each program in it is
-            // opened when the executable starts.
-            ("exec", Value::Table(table)) => {
-                if let Some(other) = table.keys().find(|k| !matches!(k.as_str(), "dir" | "programs" | "env")) { wrong(&format!("programs are `{{ dir = SOURCE, programs = [\"name\"], env = [\"NAME\"] }}`, without `{other}`")); continue; }
-                let env = match super::exec_env(table.get("env")) { Ok(env) => env, Err(why) => { wrong(&why); continue } };
-                let (Some(dir), Some(Value::List(programs))) = (table.get("dir"), table.get("programs")) else { wrong("programs are `{ dir = SOURCE, programs = [\"name\"] }`"); continue };
-                let names: Option<Vec<String>> = programs.iter().map(|p| match p {
-                    Value::Text(t) if !t.is_empty() && t.len() <= 255 && t != "." && t != ".." && !t.contains(['/', '\\', ',', ':']) && !t.chars().any(|c| c.is_control() || c.is_whitespace()) => Some(t.clone()),
-                    _ => None,
-                }).collect();
-                let Some(names) = names.filter(|n| !n.is_empty() && n.len() <= 16) else { wrong("1 to 16 programs, each a plain name in its directory"); continue };
-                if (1..names.len()).any(|i| names[..i].contains(&names[i])) { wrong("a program is listed once"); continue; }
-                if matches!(dir, Value::Table(t) if t.get("from") == Some(&Value::Text("arg".into()))) { wrong("the programs' directory is the binary author's: an argument cannot choose it"); continue; }
-                let dir = match resolve(&mut flags, name, dir, Want::Path) { Ok(d) => d, Err(why) => { wrong(&why); continue } };
-                let environment = if env.is_empty() { "no environment".to_string() } else { format!("only the variables {} (values from the program, which can change what the program does)", env.join(", ")) };
-                review.push(format!("{name}: Exec, running only {} from {} (each opened at start, run with {environment}, no input unless given and its own session and process group)", names.join(", "), dir.2));
-                records.push(vec!["exec".into(), dir.0, dir.1, names.join(",")]);
-                if !env.is_empty() { records.push(vec!["exec-env".into(), env.join(",")]); }
+            // Exec is the authority to run anything as the user. The entry says only where a
+            // program given by a plain name is: beside this executable, or in a directory.
+            ("exec", value) => {
+                let (record, place) = match value {
+                    Value::Bool(true) => (vec!["exec".into(), "self".into(), "-".into()], "beside this executable".to_string()),
+                    Value::Table(table) if table.len() == 1 && table.contains_key("dir") => match resolve(&mut flags, name, &table["dir"], Want::Path) {
+                        Ok(dir) => (vec!["exec".into(), dir.0, dir.1], format!("in {}", dir.2)),
+                        Err(why) => { wrong(&why); continue }
+                    },
+                    _ => { wrong("an Exec is `true`, or `{ dir = SOURCE }` to find a program given by a plain name somewhere other than beside this executable"); continue }
+                };
+                review.push(format!("{name}: Exec, {}; a plain name is a program {place}", super::EXEC_AUTHORITY));
+                records.push(record);
             }
             ("user_caps", Value::Table(table)) => {
                 if table.get("type") != Some(&Value::Text(ty.to_string())) { wrong(&format!("main takes a {ty}: the entry says `type = \"{ty}\"`")); continue; }
@@ -686,19 +680,14 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if !records.iter().any(|r| r[0] == "locked-dir") && records.iter().any(|r| r[0] == "locked-link") {
         errors.push("link-in-locked-directory requires a directory with lock-ms".into());
     }
-    let secrets = kinds.keys().any(|k| matches!(*k, "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "SecretStore"));
     // A read file and an input are single objects opened at launch and compared with the
     // secrets' sources there; a directory reaches objects later, by name.
     // Every open through a directory, to read or to append, is compared with the secrets'
     // objects on the opened descriptor before a byte moves; a replace, a create and a rename
     // write only new files and move names. So writable directories and written files are
     // allowed beside secrets (docs/native-trusted-executables.md, "Secrets").
-    // A program Exec starts runs unsandboxed as the user: it could read a secret's file, or the
-    // process's environment as other processes see it (review of 5fccb36f).
-    if kinds.contains_key("TlsSigner") && kinds.keys().any(|k| matches!(*k, "Exec" | "Dir" | "Dir<Write>" | "File<Write>")) {
-        errors.push("TLS signers require a launch without Exec or writable file and directory grants".into());
-    } else if secrets && kinds.contains_key("Exec") {
-        errors.push("native secrets cannot be combined with Exec: a program it starts runs outside the sandbox with the user's authority".into());
+    if kinds.contains_key("TlsSigner") && kinds.keys().any(|k| matches!(*k, "Dir" | "Dir<Write>" | "File<Write>")) {
+        errors.push("TLS signers require a launch without writable file and directory grants".into());
     }
     // One source, one route.
     for (i, (slot, kind, value)) in secret_sources.iter().enumerate() {
@@ -924,9 +913,7 @@ cursor = { path = { from = "cwd", path = "root.json" }, mode = "replace-link" }
         assert!(refused("", &[parameter("server", "Listener")]).contains("grants none"));
         assert!(refused("[files]\nout = { from = \"fd\", number = 4 }\n", &[parameter("out", "File<Write>")]).contains("named by a path"));
         assert!(refused("[files]\nout = { path = \"/tmp/x\", mode = \"append\" }\n", &[parameter("out", "File<Write>")]).contains("`mode`"));
-        assert!(refused("[flags]\nd = { type = \"path\" }\n[exec]\nrun = { dir = { from = \"arg\", name = \"d\" }, programs = [\"git\"] }\n", &[parameter("run", "Exec")]).contains("an argument cannot choose it"));
-        assert!(refused("[exec]\nrun = { dir = \"/usr/bin\", programs = [\"../sh\"] }\n", &[parameter("run", "Exec")]).contains("plain name"));
-        assert!(refused("[exec]\nrun = { dir = \"/usr/bin\", programs = [\"git\", \"git\"] }\n", &[parameter("run", "Exec")]).contains("listed once"));
+        assert!(refused("[exec]\nrun = { dir = \"/usr/bin\", programs = [\"git\"] }\n", &[parameter("run", "Exec")]).contains("an Exec is `true`"));
         assert!(refused("[dirs]\na = { root = \"/a\" }\nb = { root = \"/b\" }\n", &[parameter("a", "Dir<Read>"), parameter("b", "Dir<Read>")]).contains("a native launch binds one"));
         assert!(refused("[dirs]\na = { root = \"/a\" }\nb = { root = \"/b\" }\n", &[parameter("a", "Dir"), parameter("b", "Dir<Read>")]).contains("combines only one Dir<Read> with one Dir<Write>"));
         // A directory bound to a launcher's identity argument.
@@ -970,7 +957,7 @@ cursor = { path = { from = "cwd", path = "root.json" }, mode = "replace-link" }
         assert!(wire.contains("secret\tissuer\tsign/tls13/server-p384\tfd\t3\n"), "{wire}");
         assert!(refused(&tls.replace("fd:3", "env:KEY"), &server).contains("never a variable"));
         let writable = [parameter("socket", "Listener"), parameter("issuer", "TlsSigner"), parameter("data", "Dir<Write>")];
-        assert!(refused(&format!("{tls}[dirs]\ndata = {{ root = \"/srv\" }}\n"), &writable).contains("without Exec or writable"));
+        assert!(refused(&format!("{tls}[dirs]\ndata = {{ root = \"/srv\" }}\n"), &writable).contains("without writable"));
     }
 
     #[test]

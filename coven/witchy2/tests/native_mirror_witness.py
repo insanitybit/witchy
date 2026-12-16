@@ -221,26 +221,22 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
         assert request("POST", "/metadata/timestamp.json")[0] == 405
         assert request("GET", "/metadata/does-not-exist.json")[0] == 404
         if bundle is not None:
-            name, checker_pin = (bundle / "pins/probe.env").read_text().strip().split("=")
-            assert name == "COVEN_MIRROR_CHECK_EXECUTABLE_PIN"
+            subprocess.run(["sha384sum", "--check", "--strict", "--quiet", bundle / "pins/probe.sha384"],
+                           cwd=libexec.parent, check=True)
             checker = [
-                libexec / "coven-mirror-check", "--origin", f"https://{authority}",
-                "--ca-file", trust, "--ca-pin", ca_pin, "--executable-pin", checker_pin,
+                libexec / "coven", "mirror-check", "--origin", f"https://{authority}",
+                "--ca-file", trust, "--ca-pin", ca_pin,
             ]
             for route, size in (("timestamp", len(stamp)), ("catalog", len(catalog))):
                 expected = f'{{"content_length":{size},"status":200}}\n'.encode()
                 checked = subprocess.run(checker + ["--route", route], cwd=root, env=environment,
                                          capture_output=True, timeout=8)
                 assert checked.returncode == 0 and checked.stdout == expected, checked
-            for argument, message in (
-                ("--ca-pin", b"CA bundle does not match its pin"),
-                ("--executable-pin", b"executable pin differs"),
-            ):
-                rejected = subprocess.run(checker + [argument, "sha384:" + "0" * 96], cwd=root,
-                                          env=environment, capture_output=True, timeout=8)
-                assert rejected.returncode and not rejected.stdout and message in rejected.stderr, rejected
-            assert not list(root.glob("coven-mirror-check.*")), "the checker left staging files"
-            print("Native bundled checker verified both HEAD routes and refused bad pins")
+            rejected = subprocess.run(checker + ["--ca-pin", "sha384:" + "0" * 96], cwd=root,
+                                      env=environment, capture_output=True, timeout=8)
+            assert rejected.returncode and not rejected.stdout, rejected
+            assert b"CA bundle does not match its pin" in rejected.stderr, rejected
+            print("Native bundled checker verified both HEAD routes and refused a bad CA pin")
         print("Native mirror identity preflight, directory binding, verified HTTPS, and refusal cases passed")
     except BaseException:
         print(log.read_text(), file=sys.stderr)

@@ -20,12 +20,8 @@ case "${1:-}:${2:-}" in
     ci:serve) shift 2; exec "$runtime/coven-ci-native-launch" "$@" ;;
     release:review-serve) shift 2; exec "$runtime/coven-review-native-launch" "$@" ;;
     release:backup|release:restore) shift; exec "$runtime/coven-recovery-native-launch" "$@" ;;
-    stage:*) helper=coven-native-staging ;;
-    release:init) shift; helper=coven-native-staging ;;
-    release:set-policy|release:review-url|release:challenge|release:approve|release:receipt|release:enroll-start|release:enroll-finish)
-        shift
-        helper=coven-native-review
-        ;;
+    stage:*|release:init) ;;
+    release:set-policy|release:review-url|release:challenge|release:approve|release:receipt|release:enroll-start|release:enroll-finish) ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -35,6 +31,6 @@ expected=${COVEN_STAGING_EXECUTABLES_PIN:-}
 digest=$(/usr/bin/sha384sum < "$workers/WORKERS.sha384")
 [[ "sha384:${digest%% *}" == "$expected" ]] || refuse 'staging worker inventory pin differs'
 if ! (cd -- "$workers" && /usr/bin/sha384sum --check --strict --quiet WORKERS.sha384 >/dev/null); then
-    refuse 'a staging worker or launcher differs from its pin'
+    refuse 'a staging worker differs from its pin'
 fi
-exec /bin/sh "$workers/$helper" "$workers" "$@"
+exec "$workers/coven" "$@"

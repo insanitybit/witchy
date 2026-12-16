@@ -250,15 +250,13 @@ SHA-384 digest for every staged release file. Use the resolver's package
 list and `packages/` directory beside the entry source. The compiler
 checks the full release inventory again before publishing the executable.
 
-Build the worker with the native compiler from the bootstrap. Its launch
-manifest binds `witchyc` in `~/.local/witchy/bin` for the default install.
-When preparing another prefix, bind that prefix's compiler directory in the
-manifest before compiling the worker.
+Build the worker with the native compiler from the bootstrap. It runs the
+`witchyc` beside itself, so build it into the directory that holds the compiler.
 
 ```sh
-witchyc build grimoire/native/build_prepared.wy -o "$work/grimoire-build-prepared" \
+witchyc build grimoire/native/build_prepared.wy -o "$tools/grimoire-build-prepared" \
   --target=native --manifest=grimoire/native/build_prepared.grants.toml
-"$work/grimoire-build-prepared" --project-root "$prepared" -- program
+"$tools/grimoire-build-prepared" --project-root "$prepared" -- program
 ```
 
 The worker passes only the designated Lean SDK variable to the bound compiler.

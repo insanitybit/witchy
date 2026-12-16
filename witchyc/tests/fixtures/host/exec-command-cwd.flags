@@ -1,1 +1,1 @@
-run: --exec={dir}/exec-command-bin:where --dir={dir}/exec-command-data
+run: --exec={dir}/exec-command-bin --dir={dir}/exec-command-data

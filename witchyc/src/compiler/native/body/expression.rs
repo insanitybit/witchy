@@ -441,7 +441,7 @@ impl Body<'_, '_> {
                 use crate::compiler::host::HostOp;
                 let mode = match op {
                     HostOp::ExecNameByte => 0,
-                    HostOp::ExecOnly => 1,
+                    HostOp::ExecCommand => 1,
                     HostOp::ExecArgByte => 2,
                     HostOp::ExecArgEnd => 3,
                     HostOp::ExecRun => 4,
@@ -456,12 +456,16 @@ impl Body<'_, '_> {
                     HostOp::ExecEnvNameByte => 13,
                     HostOp::ExecEnvValueByte => 14,
                     HostOp::ExecEnvEnd => 15,
+                    HostOp::ExecShare => 16,
+                    HostOp::ExecCwdByte => 17,
+                    HostOp::ExecPass => 18,
+                    HostOp::ExecDirectoryByte => 19,
                     _ => return Err(error("unsupported native exec operation")),
                 };
                 let location = self.locate(receiver)?;
                 let handle = self.read_location(location)?[0];
                 let mode = self.constant(mode);
-                let value = if matches!(op, HostOp::ExecNameByte | HostOp::ExecArgByte | HostOp::ExecInputByte | HostOp::ExecDeadline | HostOp::ExecOutputLimit | HostOp::ExecCwd | HostOp::ExecEnvNameByte | HostOp::ExecEnvValueByte) { self.one(&operands[0])? } else { self.constant(0) };
+                let value = if matches!(op, HostOp::ExecNameByte | HostOp::ExecArgByte | HostOp::ExecInputByte | HostOp::ExecDeadline | HostOp::ExecOutputLimit | HostOp::ExecCwd | HostOp::ExecShare | HostOp::ExecCwdByte | HostOp::ExecPass | HostOp::ExecDirectoryByte | HostOp::ExecEnvNameByte | HostOp::ExecEnvValueByte) { self.one(&operands[0])? } else { self.constant(0) };
                 let result = self.runtime_value(super::storage::Runtime::Exec, &[mode, handle, value])?;
                 if expr.ty == Ty::Unit {
                     return Ok(vec![]);

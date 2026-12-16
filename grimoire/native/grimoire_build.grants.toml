@@ -14,4 +14,4 @@ workspace = { root = { from = "cwd" }, rights = ["Read", "Write"] }
 config = ["WITCHY_WASM_LEAN_ROOT", "WITCHY_TEST_PROOF_CACHE"]
 
 [exec]
-tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witchyc"], env = ["WITCHY_WASM_LEAN_ROOT", "WITCHY_TEST_PROOF_CACHE"] }
+tools = true

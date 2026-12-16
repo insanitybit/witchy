@@ -34,11 +34,3 @@ mod threads {
         f()
     }
 }
-#[unsafe(no_mangle)]
-extern "C" fn witchy_exec_guarded() -> bool {
-    false
-}
-#[unsafe(no_mangle)]
-extern "C" fn witchy_exec_program(_device: u64, _inode: u64) -> bool {
-    false
-}

@@ -1,0 +1,92 @@
+// The project a command is about, and the workers that act on it.
+import "../../../coven/witchy2/cli/shell.wy"
+import exec
+import span
+import string
+import text
+import vec
+
+pub type Project:
+    // The project's directory, by a path that goes through no link.
+    root: String
+    // Where the command was started.
+    invocation: String
+    // Where a test run keeps the proofs it has checked, or empty: nothing else keeps them.
+    proofs: String
+
+// The directory of the project named on the command line: itself, or its `witchy.toml`.
+pub fn enter(shell: &Shell, named: &str) -> Result<Project, U64>:
+    if named.byte_len() == 0:
+        shell.complain("a project path must not be empty")
+        return Err(2)
+    let given = shell.text("${named}")?
+    let absolute = given.starts_with_text("/")
+    let path = if absolute: shell.text("${named}")? else: shell.text("./${named}")?
+    let mut end = path.byte_len()
+    if ends_with(&path, "/witchy.toml"):
+        // A directory can itself be named witchy.toml.
+        if !shell.is("-d", path.as_str())?:
+            let file = shell.is("-f", path.as_str())?
+            let link = shell.is("-L", path.as_str())?
+            if !file || link:
+                shell.complain("the project manifest must be a regular witchy.toml file")
+                return Err(2)
+            end -= 12
+    let chosen = shell.part(&path, 0, end)?
+    let at_root = end == 0
+    let Ok(root): String = shell.directory(if at_root: "/" else: chosen.as_str()) else Err(_):
+        let message = shell.text("could not enter the project directory ${named}")?
+        shell.complain(message.as_str())
+        return Err(1)
+    let invocation = shell.directory(".")?
+    let none = shell.text("")?
+    return Ok(Project(root, invocation, none))
+
+pub fn ends_with(text: &String, end: &str) -> Bool:
+    if text.byte_len() < end.byte_len():
+        return false
+    return text.span().part(text.byte_len() - end.byte_len(), text.byte_len()).equals_text(end)
+
+// A worker installed beside this executable, started in the project.
+pub fn worker(shell: &Shell, project: &Project, name: &str) -> Command:
+    return shell.command(name).env("WITCHY_TEST_PROOF_CACHE", project.proofs.as_str()).cwd_path(project.root.as_str())
+
+// Whether Grimoire was installed with native Coven, and so can fetch registry packages.
+pub fn has_coven(shell: &Shell) -> Result<Bool, U64>:
+    let resolver = shell.installed("grimoire-resolve-tuf")?
+    return shell.is("-x", resolver.as_str())
+
+// Where Coven keeps what it knows of each registry.
+pub fn state_directory(shell: &Shell, project: &Project) -> Result<String, U64>:
+    let chosen = shell.variable("XDG_STATE_HOME")?
+    let home = shell.variable("HOME")?
+    let named = chosen.byte_len() != 0
+    if !named && home.byte_len() == 0:
+        shell.complain("set HOME or XDG_STATE_HOME")
+        return Err(2)
+    let state = if named: shell.text("${chosen.as_str()}")? else: shell.text("${home.as_str()}/.local/state")?
+    if state.starts_with_text("/"):
+        return Ok(state)
+    return shell.text("${project.invocation.as_str()}/${state.as_str()}")
+
+// The text before the first line feed.
+pub fn first_line(shell: &Shell, text: &String) -> Result<String, U64>:
+    let end: U64 = if let Ok(at) = text.find_byte(U8.truncate(10), 0): at else: text.byte_len()
+    return shell.part(text, 0, end)
+
+// The last name of a path.
+pub fn leaf(shell: &Shell, path: &String) -> Result<String, U64>:
+    let mut at = path.byte_len()
+    while at > 0 && path.byte_or_end(at - 1) != 47:
+        at -= 1
+    return shell.part(path, at, path.byte_len())
+
+// A source's path without its `.wy`.
+pub fn stem(shell: &Shell, source: &String) -> Result<String, U64>:
+    let end = if ends_with(source, ".wy"): source.byte_len() - 3 else: source.byte_len()
+    return shell.part(source, 0, end)
+
+// Whether two files hold the same bytes.
+pub fn same_file(shell: &Shell, left: &str, right: &str) -> Result<Bool, U64>:
+    let code = shell.start(shell.command("/usr/bin/cmp").arg("-s").arg(left).arg(right))?
+    return Ok(code == 0)

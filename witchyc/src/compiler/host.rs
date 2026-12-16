@@ -271,9 +271,8 @@ pub(super) enum HostOp {
     NetAcceptedOn,
     /// Add one byte to the name of the program being chosen. 0.
     ExecNameByte,
-    /// An `Exec` that may run only the program named, if this one may. Always a new handle;
-    /// `ExecStatus` says whether it failed.
-    ExecOnly,
+    /// An `Exec` with nothing configured yet, for a command of its own. Always a new handle.
+    ExecCommand,
     /// Add one byte to the argument being built. 0.
     ExecArgByte,
     /// The argument built is complete; the next starts empty. 0.
@@ -281,7 +280,7 @@ pub(super) enum HostOp {
     /// Run the program named with the arguments built, wait for it, and hold what it wrote to
     /// its standard output. Always a new handle; `ExecStatus` says whether it failed.
     ExecRun,
-    /// 0, or the error code an `ExecOnly` or `ExecRun` failed with.
+    /// 0, or the error code an `ExecRun` failed with.
     ExecStatus,
     /// The next byte the program wrote, or 256 at the end.
     ExecOutByte,
@@ -304,9 +303,22 @@ pub(super) enum HostOp {
     ExecEnvNameByte,
     /// One byte of that variable's value. 0.
     ExecEnvValueByte,
-    /// The variable built is complete: a name the grant does not declare, or a malformed one,
-    /// fails the next run (1 or 2). 0.
+    /// The variable built is complete; a malformed one fails the next run (2). 0.
     ExecEnvEnd,
+    /// What the next run's program has of this program's own: 1 its standard input, 2 its
+    /// standard output and error, 3 its environment. 4 asks instead that a signal to stop be
+    /// answered by the run (128 and the signal) rather than end this program; 5 is its standard
+    /// error alone. Native only. 0.
+    ExecShare,
+    /// Append one byte to the path of the directory the next run's program starts in. Native
+    /// only. 0.
+    ExecCwdByte,
+    /// The next run's program has this descriptor, which the launch gave this one, by the same
+    /// number. Native only. 0.
+    ExecPass,
+    /// The byte at an index of the path of the directory a plain name is a program of, or 256
+    /// past its end. Native only.
+    ExecDirectoryByte,
     /// Add one byte to the name of the secret being looked up. 0.
     SecretNameByte,
     /// The secret of the name built, if the run grants it: with both rights (operand 0, the
@@ -444,7 +456,7 @@ impl HostOp {
             ("raw_connect", Host::Net) => (Self::NetConnect, Operand::None, Out::Handle(Host::Socket)),
             ("raw_accept", Host::Listener) => (Self::NetAccept, Operand::None, Out::Handle(Host::Socket)),
             ("raw_name_byte", Host::Exec) => (Self::ExecNameByte, Operand::Given(Scalar::U8), Out::Nothing),
-            ("raw_only", Host::Exec) => (Self::ExecOnly, Operand::None, Out::Handle(Host::Exec)),
+            ("raw_command", Host::Exec) => (Self::ExecCommand, Operand::None, Out::Handle(Host::Exec)),
             ("raw_arg_byte", Host::Exec) => (Self::ExecArgByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_arg_end", Host::Exec) => (Self::ExecArgEnd, Operand::None, Out::Nothing),
             ("raw_run", Host::Exec) => (Self::ExecRun, Operand::None, Out::Handle(Host::Run)),
@@ -461,6 +473,10 @@ impl HostOp {
             ("raw_env_name_byte", Host::Exec) => (Self::ExecEnvNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_env_value_byte", Host::Exec) => (Self::ExecEnvValueByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_env_end", Host::Exec) => (Self::ExecEnvEnd, Operand::None, Out::Nothing),
+            ("raw_cwd_byte", Host::Exec) => (Self::ExecCwdByte, Operand::Given(Scalar::U8), Out::Nothing),
+            ("raw_pass", Host::Exec) => (Self::ExecPass, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_directory_byte", Host::Exec) => (Self::ExecDirectoryByte, Operand::Given(Scalar::U64), Out::Number),
+            ("raw_share", Host::Exec) => (Self::ExecShare, Operand::Given(Scalar::U64), Out::Nothing),
             ("raw_name_byte", Host::SecretStore) => (Self::SecretNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             // The full secret, which the run must have granted for reading; or its sealing view,
             // whichever way it was granted. The host is told which and checks it.

@@ -1,0 +1,14 @@
+[launch]
+version = 1
+
+[args]
+args = { count = 65536, max-bytes = 1048576, command-line = true }
+
+[env]
+env = ["HOME", "TMPDIR", "XDG_STATE_HOME", "XDG_CACHE_HOME", "WITCHY_PROOF_CACHE", "WITCHY_TEST_PROOF_CACHE", "WITCHY_WASM_LEAN_ROOT", "WITCHY_WASM_READY_BINDING"]
+
+[stderr]
+err = true
+
+[exec]
+tools = true

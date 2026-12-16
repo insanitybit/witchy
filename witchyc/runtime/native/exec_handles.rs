@@ -1,95 +1,92 @@
-//! Guest-visible Exec capabilities and run handles. Spawner operations are
-//! serialized by the guest thread; handles are never recycled in a run.
+//! Guest-visible Exec capabilities and run handles. The guest thread makes
+//! every call; handles are never recycled in a run.
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
 
-use super::io_calls::{
-    witchy_io_exec_args, witchy_io_exec_env, witchy_io_exec_input,
-    witchy_io_exec_out, witchy_io_exec_run,
-};
-use super::global::{State, Table};
-use super::{exec_pending::Buffer, file_reader};
+use super::global::State;
+use super::exec_pending::{Buffer, Words};
+use super::exec_spawn::{self, Command, FAILED, NOT_FOUND};
+use super::{exec_programs, file_reader};
 use core::{
-    ffi::{CStr, c_char, c_int, c_void},
+    ffi::{CStr, c_int, c_void},
     mem::size_of,
-    ptr,
 };
 
+/// The error code of a name or setting no program can be given.
+const INVALID: u8 = 2;
 const EXEC: u64 = 262144;
 const HANDLE_BASE: u64 = 1 << 24;
 const MAX_HANDLES: usize = 4096;
-const CHUNK: usize = 16384;
 
 unsafe extern "C" {
     static witchy_entry_grants: u64;
     fn malloc(size: usize) -> *mut c_void;
-    safe fn witchy_io_exec_cwd(channel: c_int, source: u32, writable: bool) -> c_int;
+    safe fn close(fd: c_int) -> c_int;
     safe fn witchy_directory(op: u64, handle: u64, value: u64) -> u64;
 }
 
+/// The most descriptors one command is passed.
+const MAX_PASSED: usize = 8;
+
 struct Entry {
     kind: u8,
-    allowed: u32,
-    name: [u8; 256],
-    name_len: usize,
-    args: Buffer,
-    argc: u32,
-    invalid: bool,
-    arg: [u8; 4097],
-    arg_len: usize,
+    /// The program's name, the argument being built, and the variable being built.
+    name: Buffer,
+    argument: Buffer,
+    variable: Buffer,
+    value: Buffer,
+    arguments: Words,
+    environment: Words,
+    inherits_environment: bool,
+    input: Buffer,
+    shares_input: bool,
+    shares_output: bool,
+    shares_errors: bool,
+    deadline: u64,
+    output_limit: Option<u64>,
+    /// Why the next run cannot start, or 0.
+    refused: u8,
+    /// A granted directory to run in, or a path to one.
+    cwd: u64,
+    directory: Buffer,
+    passed: [c_int; MAX_PASSED],
+    /// What a run left: its exit code and its output.
+    code: i64,
     output: Buffer,
     output_at: usize,
     errors: Buffer,
     errors_at: usize,
-    code: i64,
-    input: Buffer,
-    deadline: u64,
-    output_limit: u64,
-    limited: bool,
-    refused: u8,
-    cwd: u64,
-    env: Buffer,
-    env_count: u32,
-    env_name: [u8; 65],
-    env_name_len: usize,
-    env_value: [u8; 4097],
-    env_value_len: usize,
 }
 
 impl Entry {
     const fn new(kind: u8) -> Self {
         Self {
             kind,
-            allowed: 0,
-            name: [0; 256],
-            name_len: 0,
-            args: Buffer::EMPTY,
-            argc: 0,
-            invalid: false,
-            arg: [0; 4097],
-            arg_len: 0,
+            name: Buffer::EMPTY,
+            argument: Buffer::EMPTY,
+            variable: Buffer::EMPTY,
+            value: Buffer::EMPTY,
+            arguments: Words::EMPTY,
+            environment: Words::EMPTY,
+            inherits_environment: false,
+            input: Buffer::EMPTY,
+            shares_input: false,
+            shares_output: false,
+            shares_errors: false,
+            deadline: 0,
+            output_limit: None,
+            refused: 0,
+            cwd: 0,
+            directory: Buffer::EMPTY,
+            passed: [-1; MAX_PASSED],
+            code: 0,
             output: Buffer::EMPTY,
             output_at: 0,
             errors: Buffer::EMPTY,
             errors_at: 0,
-            code: 0,
-            input: Buffer::EMPTY,
-            deadline: 0,
-            output_limit: 0,
-            limited: false,
-            refused: 0,
-            cwd: 0,
-            env: Buffer::EMPTY,
-            env_count: 0,
-            env_name: [0; 65],
-            env_name_len: 0,
-            env_value: [0; 4097],
-            env_value_len: 0,
         }
     }
 }
-
-static PROGRAMS: Table<*const c_char, 16> = Table::new(ptr::null());
 
 /// Every handle's entry. An entry is allocated once and never freed; its place
 /// here is empty before it is issued and while `witchy_exec` works on it.
@@ -155,7 +152,6 @@ fn take(handle: u64) -> (usize, &'static mut Entry) {
         }
         if !HANDLES.with(|handles| handles.rooted) {
             let root = allocate(1);
-            root.allowed = (1u32 << PROGRAMS.len()) - 1;
             HANDLES.with(|handles| {
                 handles.entries[0] = Some(root);
                 handles.rooted = true;
@@ -187,27 +183,6 @@ fn put(index: usize, entry: &'static mut Entry) {
     HANDLES.with(|handles| handles.entries[index] = Some(entry));
 }
 
-fn chosen(entry: &mut Entry) -> Result<u32, u8> {
-    let length = entry.name_len;
-    entry.name_len = 0;
-    if length > 255
-        || !super::exec_environment::witchy_exec_plain(&entry.name[..length])
-        || !super::launch_args::valid_utf8(&entry.name[..length])
-    {
-        return Err(2);
-    }
-    for (index, name) in PROGRAMS.iter().enumerate() {
-        if !name.is_null() && unsafe { CStr::from_ptr(name) }.to_bytes() == &entry.name[..length] {
-            return if entry.allowed & (1 << index) != 0 {
-                Ok(index as u32)
-            } else {
-                Err(1)
-            };
-        }
-    }
-    Err(1)
-}
-
 fn close_cwd(entry: &mut Entry) {
     if entry.cwd != 0 {
         witchy_directory(3, entry.cwd, 0);
@@ -216,37 +191,37 @@ fn close_cwd(entry: &mut Entry) {
 }
 
 fn reset(entry: &mut Entry) {
-    entry.args.clear();
-    entry.input.clear();
-    entry.env.clear();
+    for buffer in [&mut entry.name, &mut entry.argument, &mut entry.variable, &mut entry.value, &mut entry.input, &mut entry.directory] {
+        buffer.clear();
+    }
+    entry.arguments.clear();
+    entry.environment.clear();
     close_cwd(entry);
-    entry.arg_len = 0;
-    entry.argc = 0;
-    entry.invalid = false;
+    entry.inherits_environment = false;
+    entry.shares_input = false;
+    entry.shares_output = false;
+    entry.shares_errors = false;
+    entry.passed = [-1; MAX_PASSED];
     entry.deadline = 0;
-    entry.output_limit = 0;
-    entry.limited = false;
+    entry.output_limit = None;
     entry.refused = 0;
-    entry.env_count = 0;
-    entry.env_name_len = 0;
-    entry.env_value_len = 0;
 }
 
-fn send(channel: c_int, bytes: &[u8], send: fn(c_int, &[u8]) -> c_int) {
-    for part in bytes.chunks(CHUNK) {
-        if send(channel, part) != 0 {
-            trap();
-        }
+fn start(entry: &mut Entry) -> Result<u64, u8> {
+    if entry.refused != 0 {
+        return Err(entry.refused);
     }
-}
-
-fn start(entry: &mut Entry, program: u32) -> u64 {
-    if entry.invalid || entry.refused != 0 {
-        let code = if entry.refused != 0 { entry.refused } else { 2 };
-        reset(entry);
-        return failed(code);
+    let mut path = [0u8; 8192];
+    if entry.name.bytes().is_empty() || entry.name.bytes().contains(&0) {
+        return Err(INVALID);
     }
-    let channel = file_reader::channel();
+    if !exec_programs::path(entry.name.bytes(), &mut path) {
+        return Err(NOT_FOUND);
+    }
+    let Ok(path) = CStr::from_bytes_until_nul(&path) else {
+        return Err(INVALID);
+    };
+    let mut cwd = -1;
     if entry.cwd != 0 {
         let slots = super::dir_access::SLOTS as u64;
         let source = if matches!(entry.cwd, 1024 | 4096 | 8192) {
@@ -254,55 +229,59 @@ fn start(entry: &mut Entry, program: u32) -> u64 {
         } else {
             (entry.cwd % slots) as u32
         };
-        let result = witchy_io_exec_cwd(channel, source, entry.cwd == 4096);
+        let writable = entry.cwd == 4096;
+        cwd = super::io_state::with(|io| io.directory(source, writable)).unwrap_or(-1);
         close_cwd(entry);
-        if result != 0 {
-            reset(entry);
-            return failed(5);
+        if cwd < 0 {
+            return Err(FAILED);
         }
     }
-    send(channel, entry.env.bytes(), witchy_io_exec_env);
-    send(channel, entry.input.bytes(), witchy_io_exec_input);
-    send(channel, entry.args.bytes(), witchy_io_exec_args);
-    let timeout = super::exec_deadline::command_ms(entry.deadline);
-    let allowed = if entry.limited { entry.output_limit } else { u64::MAX };
-    let budget = allowed.min(u64::from(u32::MAX - 1)) as u32;
-    let (mut code, mut out, mut err) = (0i64, 0u32, 0u32);
-    let status = witchy_io_exec_run(
-        channel,
-        program,
-        timeout as u32,
-        budget,
-        entry.argc,
-        &mut code,
-        &mut out,
-        &mut err,
-    );
-    reset(entry);
-    if status != 0 {
-        return failed(status as u8);
+    if !entry.directory.bytes().is_empty() {
+        if entry.directory.bytes().contains(&0) || !entry.directory.append(&[0]) {
+            return Err(INVALID);
+        }
+        cwd = CStr::from_bytes_until_nul(entry.directory.bytes()).map_or(-1, exec_programs::open_directory);
+        if cwd < 0 {
+            return Err(NOT_FOUND);
+        }
     }
-    if out > budget || err > budget - out {
+    let passed = entry.passed.iter().position(|&fd| fd < 0).unwrap_or(MAX_PASSED);
+    let ran = exec_spawn::run(&Command {
+        path,
+        arguments: &entry.arguments,
+        environment: &entry.environment,
+        inherits_environment: entry.inherits_environment,
+        input: entry.input.bytes(),
+        shares_input: entry.shares_input,
+        shares_output: entry.shares_output,
+        shares_errors: entry.shares_errors,
+        cwd,
+        passed: &entry.passed[..passed],
+        deadline_ms: super::exec_deadline::command_ms(entry.deadline),
+        output_limit: entry.output_limit.unwrap_or(u64::MAX),
+    });
+    if cwd >= 0 {
+        close(cwd);
+    }
+    let capture = ran?;
+    let run = allocate(2);
+    run.code = capture.code;
+    run.output = capture.output;
+    run.errors = capture.errors;
+    Ok(issue(run))
+}
+
+fn path_of_programs(path: &mut [u8; 4097]) -> &[u8] {
+    if !super::sys::descriptor_path(exec_programs::descriptor(), path) {
+        return &[];
+    }
+    CStr::from_bytes_until_nul(path).map_or(&[], CStr::to_bytes)
+}
+
+fn push(buffer: &mut Buffer, value: u64) {
+    if value > 255 || !buffer.append(&[value as u8]) {
         trap();
     }
-    let run = allocate(2);
-    run.code = code;
-    let mut chunk = [0u8; CHUNK];
-    for (length, buffer) in [
-        (out as usize, &mut run.output),
-        (err as usize, &mut run.errors),
-    ] {
-        let mut remaining = length;
-        while remaining != 0 {
-            let want = remaining.min(CHUNK);
-            let got = witchy_io_exec_out(channel, &mut chunk[..want]);
-            if got <= 0 || got as usize > want || !buffer.append(&chunk[..got as usize]) {
-                trap();
-            }
-            remaining -= got as usize;
-        }
-    }
-    issue(run)
 }
 
 #[unsafe(no_mangle)]
@@ -314,268 +293,129 @@ extern "C" fn witchy_exec(op: u64, handle: u64, value: u64) -> u64 {
 }
 
 fn operate(op: u64, entry: &mut Entry, value: u64) -> u64 {
+    // What each kind of handle answers: 1 an `Exec`, 2 a finished run, 3 a failure.
+    if op != 5 && entry.kind != if matches!(op, 6 | 7 | 11) { 2 } else { 1 } {
+        trap();
+    }
     match op {
-        0 => {
-            if entry.kind != 1 || value > 255 {
-                trap();
-            }
-            if entry.name_len <= 255 {
-                entry.name[entry.name_len] = value as u8;
-                entry.name_len += 1;
-            }
-            0
-        }
+        0 => push(&mut entry.name, value),
         1 => {
-            if entry.kind != 1 {
-                trap();
-            }
-            match chosen(entry) {
-                Err(code) => failed(code),
-                Ok(index) => {
-                    let next = allocate(1);
-                    next.allowed = 1 << index;
-                    issue(next)
-                }
-            }
+            // A command of its own, so two being configured at once do not mix.
+            entry.name.clear();
+            return issue(allocate(1));
         }
-        2 => {
-            if entry.kind != 1 || value > 255 {
-                trap();
-            }
-            if entry.arg_len <= 4096 {
-                entry.arg[entry.arg_len] = value as u8;
-                entry.arg_len += 1;
-            }
-            0
-        }
+        2 => push(&mut entry.argument, value),
         3 => {
-            if entry.kind != 1 {
+            if entry.argument.bytes().contains(&0) {
+                entry.refused = INVALID;
+            } else if !entry.arguments.push(&[entry.argument.bytes()]) {
                 trap();
             }
-            let length = entry.arg_len;
-            if length > 4096 || entry.arg[..length].contains(&0) || entry.argc >= 64 {
-                entry.invalid = true;
-            } else if !entry.args.append(&entry.arg[..length]) || !entry.args.append(&[0]) {
-                trap();
-            }
-            entry.argc = entry.argc.saturating_add(1);
-            entry.arg_len = 0;
-            0
+            entry.argument.clear();
         }
         4 => {
-            if entry.kind != 1 {
-                trap();
-            }
-            match chosen(entry) {
-                Ok(program) => start(entry, program),
-                Err(code) => {
-                    reset(entry);
-                    failed(code)
-                }
-            }
+            let result = start(entry);
+            reset(entry);
+            return result.unwrap_or_else(failed);
         }
-        5 => {
-            if entry.kind == 3 {
-                entry.code as u64
-            } else {
-                0
-            }
-        }
+        5 => return if entry.kind == 3 { entry.code as u64 } else { 0 },
         6 | 11 => {
-            if entry.kind != 2 {
-                trap();
-            }
             let (buffer, at) = if op == 6 {
                 (&entry.output, &mut entry.output_at)
             } else {
                 (&entry.errors, &mut entry.errors_at)
             };
-            match buffer.bytes().get(*at) {
+            return match buffer.bytes().get(*at) {
                 Some(&byte) => {
                     *at += 1;
                     u64::from(byte)
                 }
                 None => 256,
-            }
+            };
         }
-        7 => {
-            if entry.kind != 2 {
-                trap();
-            }
-            entry.code as u64
-        }
-        8 => {
-            if entry.kind != 1 || value > 255 {
-                trap();
-            }
-            if !entry.input.append(&[value as u8]) {
-                trap();
-            }
-            0
-        }
-        9 => {
-            if entry.kind != 1 {
-                trap();
-            }
-            if value == 0 {
-                entry.refused = 2;
-            } else {
-                entry.deadline = value;
-            }
-            0
-        }
-        10 => {
-            if entry.kind != 1 {
-                trap();
-            }
-            entry.output_limit = value;
-            entry.limited = true;
-            0
-        }
+        7 => return entry.code as u64,
+        8 => push(&mut entry.input, value),
+        9 if value == 0 => entry.refused = INVALID,
+        9 => entry.deadline = value,
+        10 => entry.output_limit = Some(value),
         12 => {
-            if entry.kind != 1 {
-                trap();
-            }
             if (1..=5).contains(&value) {
-                entry.refused = 2;
+                entry.refused = INVALID;
                 return 0;
             }
             witchy_directory(2, value, 0);
             close_cwd(entry);
             entry.cwd = value;
-            0
         }
-        13 | 14 => {
-            if entry.kind != 1 || value > 255 {
-                trap();
-            }
-            if op == 13 && entry.env_name_len <= 64 {
-                entry.env_name[entry.env_name_len] = value as u8;
-                entry.env_name_len += 1;
-            }
-            if op == 14 && entry.env_value_len <= 4096 {
-                entry.env_value[entry.env_value_len] = value as u8;
-                entry.env_value_len += 1;
-            }
-            0
-        }
+        13 => push(&mut entry.variable, value),
+        14 => push(&mut entry.value, value),
         15 => {
-            if entry.kind != 1 {
+            let (name, value) = (entry.variable.bytes(), entry.value.bytes());
+            if name.is_empty() || name.contains(&b'=') || name.contains(&0) || value.contains(&0) || entry.environment.sets(name) {
+                entry.refused = INVALID;
+            } else if !entry.environment.push(&[name, b"=", value]) {
                 trap();
             }
-            let (name, value) = (entry.env_name_len, entry.env_value_len);
-            entry.env_name_len = 0;
-            entry.env_value_len = 0;
-            if name > 64
-                || value > 4096
-                || entry.env_value[..value].contains(&0)
-                || entry.env_count == 16
-            {
-                entry.refused = 2;
-                return 0;
+            entry.variable.clear();
+            entry.value.clear();
+        }
+        16 => match value {
+            1 => entry.shares_input = true,
+            2 => (entry.shares_output, entry.shares_errors) = (true, true),
+            5 => entry.shares_errors = true,
+            3 => entry.inherits_environment = true,
+            6 => exec_spawn::private_files(),
+            4 if exec_spawn::catch_stop() => {}
+            _ => trap(),
+        },
+        17 => push(&mut entry.directory, value),
+        // The directory a plain name is a program of, a byte at a time, then 256.
+        19 => {
+            let mut path = [0u8; 4097];
+            return match path_of_programs(&mut path).get(value as usize) {
+                Some(&byte) => u64::from(byte),
+                None => 256,
+            };
+        }
+        18 => {
+            let number = c_int::try_from(value).unwrap_or(-1);
+            match entry.passed.iter_mut().find(|fd| **fd < 0 || **fd == number) {
+                Some(place) if (3..1024).contains(&number) && super::sys::descriptor_flags(number) >= 0 => *place = number,
+                _ => entry.refused = INVALID,
             }
-            if !super::exec_environment::witchy_exec_env_declared(&entry.env_name[..name]) {
-                entry.refused = 1;
-                return 0;
-            }
-            if !entry.env.append(&entry.env_name[..name])
-                || !entry.env.append(b"=")
-                || !entry.env.append(&entry.env_value[..value])
-                || !entry.env.append(&[0])
-            {
-                trap();
-            }
-            entry.env_count += 1;
-            0
         }
         _ => trap(),
     }
-}
-
-/// `names` must remain live for the program's execution. It is split in place.
-pub(super) unsafe fn bind_programs(names: *mut c_char) -> bool {
-    if names.is_null() || !PROGRAMS.is_empty() {
-        return false;
-    }
-    let mut starts = [0usize; 16];
-    let mut ends = [0usize; 16];
-    let mut count = 0;
-    {
-        let bytes = unsafe { CStr::from_ptr(names) }.to_bytes();
-        if bytes.is_empty() {
-            return false;
-        }
-        let mut start = 0;
-        for end in 0..=bytes.len() {
-            if end != bytes.len() && bytes[end] != b',' {
-                continue;
-            }
-            let part = &bytes[start..end];
-            if count == 16
-                || !super::exec_environment::witchy_exec_plain(part)
-                || (0..count).any(|i| &bytes[starts[i]..ends[i]] == part)
-            {
-                return false;
-            }
-            starts[count] = start;
-            ends[count] = end;
-            count += 1;
-            start = end + 1;
-        }
-    }
-    for index in 0..count {
-        if index + 1 != count {
-            unsafe {
-                names.add(ends[index]).write(0);
-            }
-        }
-        PROGRAMS.push(unsafe { names.add(starts[index]) });
-    }
-    true
-}
-
-pub(super) fn program_names() -> (*const *const c_char, u32) {
-    (PROGRAMS.as_ptr(), PROGRAMS.len() as u32)
+    0
 }
 
 #[cfg(test)]
 #[test]
-fn guest_handles_run_only_a_granted_program() {
+fn guest_handles_run_a_program_by_name() {
     let _grants = super::global::test_grants();
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use super::sys;
     let executable = std::env::current_exe().unwrap();
-    let parent = CString::new(executable.parent().unwrap().as_os_str().as_bytes()).unwrap();
-    let mut name = CString::new(executable.file_name().unwrap().as_bytes())
-        .unwrap()
-        .into_bytes_with_nul();
-    let fd = sys::open(&parent, 0x0110_0000);
-    assert!(fd >= 0);
-    assert!(unsafe { bind_programs(name.as_mut_ptr().cast()) });
-    let granted = CStr::from_bytes_with_nul(&name).unwrap();
-    assert!(super::exec_programs::witchy_exec_setup(fd, &[granted]));
+    let name = executable.file_name().unwrap().as_encoded_bytes().to_vec();
+    assert!(exec_programs::configure(exec_programs::own_directory()));
     let state = super::io_state::Io::new(&[], -1, -1, -1, false, -1, None, false, u64::MAX, 0, -1).unwrap();
     super::io_state::start(state);
     file_reader::bind_channel(super::io_state::GUEST);
-    for byte in b"not-granted" {
-        witchy_exec(0, EXEC, u64::from(*byte));
-    }
-    let refused = witchy_exec(4, EXEC, 0);
-    assert_eq!(witchy_exec(5, refused, 0), 1);
+    let send = |op, text: &[u8]| {
+        for byte in text {
+            witchy_exec(op, EXEC, u64::from(*byte));
+        }
+    };
+    send(0, b"not-a-program-here");
+    let missing = witchy_exec(4, EXEC, 0);
+    assert_eq!(witchy_exec(5, missing, 0), u64::from(NOT_FOUND));
     for arg in [
         b"--exact".as_slice(),
         b"exec_spawn::subprocess_helper",
         b"--nocapture",
     ] {
-        for byte in arg {
-            witchy_exec(2, EXEC, u64::from(*byte));
-        }
+        send(2, arg);
         witchy_exec(3, EXEC, 0);
     }
-    for &byte in &name[..name.len() - 1] {
-        witchy_exec(0, EXEC, u64::from(byte));
-    }
+    send(0, &name);
     let run = witchy_exec(4, EXEC, 0);
     assert_eq!(witchy_exec(5, run, 0), 0);
     assert_eq!(witchy_exec(7, run, 0), 0);
@@ -593,5 +433,5 @@ fn guest_handles_run_only_a_granted_program() {
             .any(|part| part == b"witchy-exec-hello")
     );
     super::io_state::stop();
-    super::exec_programs::clear_test_programs();
+    exec_programs::clear_test_programs();
 }

@@ -1,0 +1,127 @@
+// A private copy of a project beside the registry packages its lock names.
+import "../../../coven/witchy2/cli/shell.wy"
+import "project.wy"
+import exec
+import span
+import string
+import text
+import vec
+
+// Fetch and stage the locked packages. Answers the compiler's list of them, each path relative
+// to `packages`.
+fn resolve(shell: &Shell, project: &Project, captured: &str, packages: &str) -> Result<String, U64>:
+    let state = state_directory(shell, project)?
+    let resolver = worker(shell, project, "grimoire-resolve-tuf").arg("--project-root").arg(captured).arg("--stage-root").arg(packages)
+    let bytes = shell.bytes(resolver.arg("--").arg(project.root.as_str()).arg(state.as_str()))?
+    let Ok(list): String = String.from_utf8(bytes) else Err(_):
+        return Err(1)
+    return Ok(list)
+
+// The list with its paths relative to a source `back` from the directory that holds `packages`.
+fn rebased(shell: &Shell, list: &String, back: &str, packages: &str) -> Result<String, U64>:
+    let mut made = String.new(shell.memory())?
+    let mark: Text = ": packages/"
+    let mut line_from: U64 = 0
+    let mut done = false
+    for at in 0..list.byte_len():
+        let byte = list.byte_or_end(at)
+        let here = !done && at + mark.byte_len() <= list.byte_len()
+        if here && list.span().part(at, at + mark.byte_len()).equals_text(mark):
+            let before = shell.part(list, line_from, at)?
+            made.push_text(shell.memory(), before.as_str())?
+            made.push_text(shell.memory(), ": ")?
+            made.push_text(shell.memory(), back)?
+            made.push_text(shell.memory(), packages)?
+            made.push_text(shell.memory(), "/")?
+            line_from = at + 2
+            done = true
+        if byte == 10:
+            let rest = shell.part(list, line_from, at + 1)?
+            made.push_text(shell.memory(), rest.as_str())?
+            line_from = at + 1
+            done = false
+    let last = shell.part(list, line_from, list.byte_len())?
+    made.push_text(shell.memory(), last.as_str())?
+    return Ok(made)
+
+// Copy the project into `stage/app` and fetch its packages beside its entry, whose path is the
+// answer.
+pub fn stage_project(shell: &Shell, project: &Project, stage: &str, reviews: Bool) -> Result<String, U64>:
+    let app = shell.text("${stage}/app")?
+    shell.make_directory(app.as_str())?
+    let mut preparer = worker(shell, project, "grimoire-prepare-frozen").arg("--project-root").arg(project.root.as_str()).arg("--stage-root").arg(app.as_str())
+    if reviews:
+        preparer = preparer.arg("--").arg("review")
+    let prepared = shell.answer(preparer)?
+    let entry = first_line(shell, &prepared)?
+    let placed = shell.text("${app.as_str()}/${entry.as_str()}")?
+    let beside = shell.parent(&placed)?
+    let packages = shell.scratch_in(beside.as_str(), ".grimoire-deps")?
+    let list = resolve(shell, project, app.as_str(), packages.as_str())?
+    let name = leaf(shell, &packages)?
+    let sidecar = rebased(shell, &list, "", name.as_str())?
+    let source = stem(shell, &placed)?
+    let path = shell.text("${source.as_str()}.packages")?
+    shell.write_new(path.as_str(), sidecar.as_bytes())?
+    return Ok(entry)
+
+// Build the project's private copy as `stage/app/program`.
+pub fn build_staged(shell: &Shell, project: &Project, stage: &str, runs: Bool) -> Result<Command, U64>:
+    let entry = stage_project(shell, project, stage, false)?
+    let app = shell.text("${stage}/app")?
+    let builder = worker(shell, project, "grimoire-build-prepared").arg("--project-root").arg(app.as_str()).arg("--")
+    if runs:
+        return Ok(builder.arg("--run").arg("program"))
+    return Ok(builder.arg("program"))
+
+fn changed(shell: &Shell, message: &str) -> Result<(), U64>:
+    shell.complain(message)
+    return Err(2)
+
+// Copy a package suite and its production entry, and give both the packages of one lock.
+pub fn stage_suite(shell: &Shell, project: &Project, work: &str, stage: &str, entry: &String, grants: &String) -> Result<(), U64>:
+    shell.make_directory(stage)?
+    let mut preparer = worker(shell, project, "grimoire-prepare-frozen").arg("--project-root").arg(project.root.as_str()).arg("--stage-root").arg(stage).arg("--").arg("package")
+    if entry.byte_len() != 0:
+        preparer = preparer.arg(entry.as_str())
+    if grants.byte_len() != 0:
+        preparer = preparer.arg(grants.as_str())
+    shell.run(preparer)?
+    let planned = shell.text("${work}/project-manifest-snapshot")?
+    let staged_manifest = shell.text("${stage}/witchy.toml")?
+    if !same_file(shell, planned.as_str(), staged_manifest.as_str())?:
+        return changed(shell, "project manifest changed after test planning")
+    let sources = shell.bytes(shell.system("find").arg(".").arg("-type").arg("f").arg("-print0").cwd_path(stage))?
+    let inventory = shell.text("${work}/package-source-files")?
+    shell.write(inventory.as_str(), sources.as_slice())?
+    let packages = shell.scratch_in(stage, ".grimoire-deps")?
+    let list = resolve(shell, project, stage, packages.as_str())?
+    let manifest = shell.text("${project.root.as_str()}/witchy.toml")?
+    let lock = shell.text("${project.root.as_str()}/witchy.lock")?
+    let staged_lock = shell.text("${stage}/witchy.lock")?
+    let manifest_kept = same_file(shell, manifest.as_str(), staged_manifest.as_str())?
+    let lock_kept = same_file(shell, lock.as_str(), staged_lock.as_str())?
+    if !manifest_kept || !lock_kept:
+        return changed(shell, "project manifest or frozen lock changed during resolution")
+    let named = shell.text("${work}/package-registry-roots")?
+    let roots = shell.read(named.as_str())?
+    let name = leaf(shell, &packages)?
+    let suite = shell.text("${stage}/test")?
+    attach(shell, &suite, &list, "", name.as_str(), roots.as_slice())?
+    if entry.byte_len() == 0:
+        return Ok(())
+    let mut back = String.new(shell.memory())?
+    for at in 0..entry.byte_len():
+        if entry.byte_or_end(at) == 47:
+            back.push_text(shell.memory(), "../")?
+    let placed = shell.text("${stage}/${entry.as_str()}")?
+    let source = stem(shell, &placed)?
+    return attach(shell, &source, &list, back.as_str(), name.as_str(), roots.as_slice())
+
+// Write a source's package list and the packages its project names itself.
+fn attach(shell: &Shell, source: &String, list: &String, back: &str, packages: &str, roots: &[U8]) -> Result<(), U64>:
+    let sidecar = rebased(shell, list, back, packages)?
+    let path = shell.text("${source.as_str()}.packages")?
+    shell.write_new(path.as_str(), sidecar.as_bytes())?
+    let direct = shell.text("${source.as_str()}.direct")?
+    return shell.write_new(direct.as_str(), roots)

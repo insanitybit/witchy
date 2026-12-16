@@ -4,7 +4,6 @@
 
 use super::dir_access::{self, Bases, IO_ERROR, Open, Output, Slots, Staged};
 use super::net_access::Endpoint;
-use super::exec_spawn::{witchy_exec_request, witchy_exec_set_cwd};
 use super::global::State;
 use core::ffi::{CStr, c_int};
 
@@ -225,39 +224,6 @@ impl Io {
         }
     }
 
-    /// Set the next Exec command's directory: the root, or a directory slot.
-    pub(super) fn exec_cwd(&mut self, source: u32, writable: bool) -> c_int {
-        let taken = self.directory(source, writable);
-        if taken < 0 || !witchy_exec_set_cwd(taken) {
-            return IO_ERROR;
-        }
-        0
-    }
-
-    /// Add `bytes` to the next Exec command's arguments (27), input (30) or
-    /// environment (31).
-    pub(super) fn exec_append(&mut self, operation: u8, bytes: &[u8]) -> c_int {
-        let Some(place) = self.scratch.get_mut(..bytes.len()) else {
-            return IO_ERROR;
-        };
-        place.copy_from_slice(bytes);
-        match witchy_exec_request(-1, operation, &mut self.scratch, bytes.len()) {
-            Some(_) => 0,
-            None => IO_ERROR,
-        }
-    }
-
-    /// Run the Exec command described by the 11-byte `request`, and write
-    /// the 11-byte answer over it.
-    pub(super) fn exec_run(&mut self, request: &mut [u8; 11]) -> bool {
-        self.scratch[..11].copy_from_slice(request);
-        if witchy_exec_request(-1, 28, &mut self.scratch, 11) != Some(11) {
-            return false;
-        }
-        request.copy_from_slice(&self.scratch[..11]);
-        true
-    }
-
     /// Close what the state holds.
     fn finish(&mut self) {
         for (slot, output) in self.outputs.iter_mut().enumerate() {
@@ -273,13 +239,5 @@ impl Io {
                 *fd = -1;
             }
         }
-    }
-}
-
-/// Fill `out` from the last Exec command's captured output.
-pub(super) fn exec_output(out: &mut [u8]) -> c_int {
-    match witchy_exec_request(-1, 29, out, 0) {
-        Some(count) => count as c_int,
-        None => IO_ERROR,
     }
 }

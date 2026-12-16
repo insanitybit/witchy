@@ -1,0 +1,225 @@
+// `grimoire build`, `run`, `lock` and `review`.
+import "../../../coven/witchy2/cli/shell.wy"
+import "frozen.wy"
+import "project.wy"
+import exec
+import string
+import text
+import vec
+
+// What a local worker answers for a project whose manifest names registry packages.
+const FROZEN: U64 = 75
+
+fn build_usage() -> Text:
+    return "usage: grimoire build [PROJECT]"
+
+// The project is the only word, or the directory the command was started in.
+fn only_project(shell: &Shell, given: &Vec<String>, usage: &str) -> Result<Project, U64>:
+    if given.len() > 1:
+        shell.complain(usage)
+        return Err(2)
+    if given.len() == 0:
+        return enter(shell, ".")
+    return enter(shell, given.cell(0).as_str())
+
+pub fn build(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let project = only_project(shell, given, build_usage())?
+    if !has_coven(shell)?:
+        return shell.run(worker(shell, &project, "grimoire-build"))
+    let code = shell.start(worker(shell, &project, "grimoire-build").arg("--frozen-fallback").arg("."))?
+    if code != FROZEN:
+        if code != 0:
+            return Err(code)
+        return Ok(())
+    shell.private()
+    let target = shell.text("${project.root.as_str()}/target")?
+    if !shell.is("-d", target.as_str())?:
+        if let Err(made) = shell.make_directory(target.as_str()):
+            if made > 128:
+                return Err(made)
+    let held = shell.is("-d", target.as_str())?
+    let link = shell.is("-L", target.as_str())?
+    if !held || link:
+        shell.complain("target must be a project directory")
+        return Err(1)
+    let work = shell.scratch_in(target.as_str(), ".grimoire-build")?
+    let result = build_into(shell, &project, target.as_str(), &work)
+    shell.remove(work.as_str())
+    return result
+
+fn build_into(shell: &Shell, project: &Project, target: &str, work: &String) -> Result<(), U64>:
+    let builder = build_staged(shell, project, work.as_str(), false)?
+    shell.run(builder)?
+    let name = leaf(shell, work)?
+    shell.run(worker(shell, project, "grimoire-publish-frozen").arg("--target-root").arg(target).arg("--").arg(name.as_str()))?
+    shell.line("target/main")
+    return Ok(())
+
+// Build the project's program as `program`, a path inside the private directory `work`. The
+// answer is how its launch plan takes arguments and input.
+pub fn build_program(shell: &Shell, project: &Project, work: &str, program: &str) -> Result<String, U64>:
+    let frozen = has_coven(shell)?
+    let flag: Text = if frozen: "--run-frozen-fallback" else: "--run-output"
+    let Reply(code, bytes) = shell.reply(worker(shell, project, "grimoire-build").arg(flag).arg(program))?
+    if code == 0:
+        let local = shell.without_newline(bytes)?
+        return first_line(shell, &local)
+    if code != FROZEN || !frozen:
+        return Err(code)
+    let stage = shell.scratch_in(work, "frozen")?
+    let builder = build_staged(shell, project, stage.as_str(), true)?
+    let answer = shell.answer(builder)?
+    let built = shell.text("${stage.as_str()}/app/program")?
+    shell.run(shell.command("/bin/mv").arg("--").arg(built.as_str()).arg(program))?
+    return first_line(shell, &answer)
+
+// The command that starts a built program in its project with no environment, as its launch plan
+// lets it be started. `mode` is what `build_program` answered.
+pub fn program_command(shell: &Shell, project: &Project, program: &str, mode: &String, given: &Vec<String>, from: U64) -> Result<Command, U64>:
+    let separated = mode.starts_with_text("separated ")
+    let has_words = from < given.len()
+    if mode.starts_with_text("none ") && has_words:
+        shell.complain("the project launch plan grants no arguments")
+        return Err(2)
+    let mut command = shell.bare(program).cwd_path(project.root.as_str())
+    if separated && has_words:
+        command = command.arg("--")
+    for index in from..given.len():
+        command = command.arg(given.cell(index).as_str())
+    return Ok(command)
+
+// Whether a program's launch plan reads standard input.
+pub fn reads_input(mode: &String) -> Bool:
+    return ends_with(mode, " stdin")
+
+pub fn run(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let named = given.len() != 0 && !given.cell(0).equals_text("--")
+    let project = enter(shell, if named: given.cell(0).as_str() else: ".")?
+    let mut from: U64 = if named: 1 else: 0
+    if from < given.len():
+        if !given.cell(from).equals_text("--"):
+            return shell.invalid("usage: grimoire run [PROJECT] [-- ARGS...]")
+        from += 1
+    shell.private()
+    let work = shell.scratch("grimoire-run")?
+    let result = run_in(shell, &project, given, from, work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn run_in(shell: &Shell, project: &Project, given: &Vec<String>, from: U64, work: &str) -> Result<(), U64>:
+    let program = shell.text("${work}/program")?
+    let mode = build_program(shell, project, work, program.as_str())?
+    let command = program_command(shell, project, program.as_str(), &mode, given, from)?
+    if reads_input(&mode):
+        return shell.run(command.share_input())
+    return shell.run(command)
+
+fn lock_usage() -> Text:
+    return "usage: grimoire lock [PROJECT]"
+
+// Resolve outside the writer lock. Only the compare and publication hold it.
+pub fn lock(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    if !has_coven(shell)?:
+        return shell.invalid("registry locking requires Grimoire installed with native Coven")
+    if given.len() != 0:
+        if given.cell(0).starts_with_text("-"):
+            return shell.invalid(lock_usage())
+    let project = only_project(shell, given, lock_usage())?
+    shell.private()
+    let scope = shell.text("${project.root.as_str()}/.grimoire")?
+    let gate = shell.text("${scope.as_str()}/lock-writer")?
+    let outside = shell.is("-L", scope.as_str())?
+    let elsewhere = shell.is("-L", gate.as_str())?
+    if outside || elsewhere:
+        shell.complain("the lock directory must be inside the project")
+        return Err(1)
+    shell.run(shell.command("/bin/mkdir").arg("-p").arg("--").arg(gate.as_str()))?
+    let work = shell.scratch_in(scope.as_str(), "lock-update")?
+    let result = lock_in(shell, &project, gate.as_str(), &work)
+    shell.remove(work.as_str())
+    return result
+
+fn lock_in(shell: &Shell, project: &Project, gate: &str, work: &String) -> Result<(), U64>:
+    let state = state_directory(shell, project)?
+    let root = project.root.as_str()
+    let creator = worker(shell, project, "grimoire-create-tuf-lock").arg("--project-root").arg(root).arg("--stage-root").arg(work.as_str())
+    let made = shell.bytes(creator.arg("--").arg(root).arg(state.as_str()))?
+    let binding = shell.text("${work.as_str()}/binding")?
+    let mut request = shell.read(binding.as_str())?
+    request.extend_from_slice_mut(shell.memory(), made.as_slice())?
+    let path = shell.text("${work.as_str()}/request")?
+    shell.write(path.as_str(), request.as_slice())?
+    let name = leaf(shell, work)?
+    let placed = shell.text(".grimoire/${name.as_str()}/request")?
+    shell.run(worker(shell, project, "grimoire-commit-tuf-lock").arg("--lock-root").arg(gate).arg("--").arg(root).arg(placed.as_str()))?
+    shell.line("witchy.lock")
+    return Ok(())
+
+fn review_usage() -> Text:
+    return "usage: grimoire review [PROJECT] [--accept | --write-policy [--replace]]"
+
+// Review a project in place. With locked packages, review a private copy staged with them and
+// publish the policy only if the project's is still the one reviewed.
+pub fn review(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let mut mode: Text = "show"
+    let mut named: U64 = given.len()
+    let mut step: U64 = 0
+    for index in 0..given.len():
+        let word = given.cell(index)
+        if word.equals_text("-h") || word.equals_text("--help"):
+            shell.line(review_usage())
+            return Ok(())
+        if word.equals_text("--accept") && step == 0:
+            mode = "accept"
+            step = 2
+        else if word.equals_text("--write-policy") && step == 0:
+            mode = "write"
+            step = 1
+        else if word.equals_text("--replace") && step == 1:
+            mode = "replace"
+            step = 2
+        else:
+            if word.starts_with_text("-") || word.byte_len() == 0 || named != given.len():
+                return shell.invalid(review_usage())
+            named = index
+    let chosen = named != given.len()
+    let project = enter(shell, if chosen: given.cell(named).as_str() else: ".")?
+    shell.private()
+    let root = project.root.as_str()
+    let code = shell.start(worker(shell, &project, "grimoire-review").arg("--project-root").arg(root).arg("--tree-root").arg(root).arg("--").arg(mode))?
+    if code != FROZEN:
+        if code != 0:
+            return Err(code)
+        return Ok(())
+    if !has_coven(shell)?:
+        return shell.invalid("reviewing registry packages requires Grimoire installed with native Coven")
+    let work = shell.scratch("grimoire-review")?
+    let result = review_in(shell, &project, mode, work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+fn review_in(shell: &Shell, project: &Project, mode: &str, work: &str) -> Result<(), U64>:
+    let entry = stage_project(shell, project, work, true)?
+    let source = stem(shell, &entry)?
+    let accepted = shell.text("${work}/accepted/${source.as_str()}.policy")?
+    let directory = shell.parent(&accepted)?
+    shell.run(shell.command("/bin/mkdir").arg("-p").arg("--").arg(directory.as_str()))?
+    let tree = shell.text("${work}/app")?
+    let written = shell.text("${work}/accepted")?
+    let reviewer = worker(shell, project, "grimoire-review").arg("--project-root").arg(written.as_str()).arg("--tree-root").arg(tree.as_str())
+    shell.run(reviewer.arg("--").arg(mode).arg("frozen"))?
+    if !shell.is("-f", accepted.as_str())?:
+        return Ok(())
+    let reviewed = shell.text("${work}/app/${source.as_str()}.policy")?
+    let current = shell.text("${project.root.as_str()}/${source.as_str()}.policy")?
+    let had = shell.is("-e", reviewed.as_str())?
+    let unchanged = if had: same_file(shell, reviewed.as_str(), current.as_str())? else: shell.absent(current.as_str())?
+    if !unchanged:
+        shell.complain("the policy changed during its review; nothing was written")
+        return Err(1)
+    // Moved from beside it, so the project never holds part of a policy.
+    let pattern = shell.text("${current.as_str()}.XXXXXX")?
+    let next = shell.answer(shell.system("mktemp").arg(pattern.as_str()))?
+    let bytes = shell.read(accepted.as_str())?
+    shell.write(next.as_str(), bytes.as_slice())?
+    return shell.run(shell.command("/bin/mv").arg("-f").arg("--").arg(next.as_str()).arg(current.as_str()))

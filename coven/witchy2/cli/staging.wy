@@ -1,0 +1,287 @@
+// The private staging store: `release init`, `stage`, `release backup` and `release restore`.
+import "shell.wy"
+import "tuf.wy"
+import exec
+import span
+import string
+import text
+import vec
+
+fn init_usage() -> Text:
+    return "usage: coven release init --staging-dir DIR\n       coven stage BUNDLE --staging-dir DIR"
+
+fn refuse(shell: &Shell, reason: &str) -> Result<(), U64>:
+    let message = shell.text("coven staging: ${reason}")?
+    shell.complain(message.as_str())
+    return Err(2)
+
+pub fn init(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--staging-dir", 0, init_usage())?
+    if !options.have("--staging-dir"):
+        return shell.invalid(init_usage())
+    return provision(shell, options.value("--staging-dir"))
+
+// Make the staging directory and its database, or check the ones that are there.
+pub fn provision(shell: &Shell, directory: &str) -> Result<(), U64>:
+    let Ok(staging): String = shell.physical(directory) else Err(_):
+        return refuse(shell, "cannot locate the staging parent")
+    let work = shell.scratch("coven-staging")?
+    let result = provision_in(shell, staging.as_str(), work.as_str())
+    shell.remove(work.as_str())
+    return result
+
+pub fn stage(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let options = shell.options(given, "--staging-dir", 1, init_usage())?
+    if options.words.len() != 1 || !options.have("--staging-dir"):
+        return shell.invalid(init_usage())
+    let Ok(bundle): String = shell.physical(options.word(0)) else Err(_):
+        return refuse(shell, "cannot locate the candidate directory")
+    let Ok(staging): String = shell.physical(options.value("--staging-dir")) else Err(_):
+        return refuse(shell, "cannot locate the staging parent")
+    let Reply(unread, request) = shell.reply(shell.command("staging_frame_native").arg("--bundle").arg(bundle.as_str()))?
+    if unread != 0:
+        return refuse(shell, "cannot read the candidate bundle")
+    provision(shell, staging.as_str())?
+    let Reply(stopped, staged) = shell.reply(shell.command("stage-candidate").arg("--store").arg(staging.as_str()).input(request.as_slice()))?
+    if stopped != 0:
+        return refuse(shell, "native candidate worker stopped")
+    let reply = shell.without_newline(staged)?
+    if reply.equals_text("invalid candidate"):
+        return refuse(shell, "invalid canonical package candidate")
+    let Ok(line): U64 = reply.find_byte(U8.truncate(10), 0) else Err(_):
+        return refuse(shell, "invalid candidate receipt")
+    let status = shell.part(&reply, 0, line)?
+    let rest = shell.part(&reply, line + 1, reply.byte_len())?
+    if status.equals_text("refused"):
+        return refuse(shell, rest.as_str())
+    if !status.equals_text("committed") || rest.byte_len() == 0:
+        return refuse(shell, "invalid candidate receipt")
+    if let Ok(_) = rest.find_byte(U8.truncate(10), 0):
+        return refuse(shell, "invalid candidate receipt")
+    shell.line(rest.as_str())
+    return Ok(())
+
+fn schema(shell: &Shell, store: &str) -> Result<(), U64>:
+    let Reply(code, bytes) = shell.reply(shell.command("staging-schema").arg("--store").arg(store))?
+    if code != 0:
+        return refuse(shell, "native staging schema worker stopped")
+    if !same(bytes.as_slice(), "staging schema ready\n".as_bytes()):
+        return refuse(shell, "native staging schema refused")
+    return Ok(())
+
+fn provision_in(shell: &Shell, directory: &str, work: &str) -> Result<(), U64>:
+    if !shell.is("-d", directory)?:
+        if let Err(_) = shell.make_directory(directory):
+            if !shell.is("-d", directory)?:
+                return refuse(shell, "cannot provision the staging directory")
+    if shell.is("-L", directory)?:
+        return refuse(shell, "staging directory must not be a symbolic link")
+    let database = shell.text("${directory}/coven-staging.sqlite3")?
+    if !shell.absent(database.as_str())?:
+        return schema(shell, directory)
+    let entries = shell.bytes(shell.command("/bin/ls").arg("-A").arg("--").arg(directory))?
+    if entries.len() != 0 && !same(entries.as_slice(), "coven-staging.sqlite3\n".as_bytes()):
+        return refuse(shell, "initialize staging in a separate empty directory")
+    let Ok(identity): String = shell.identity(directory) else Err(_):
+        return refuse(shell, "cannot identify the staging directory")
+    let prepared = shell.text("${work}/prepared")?
+    let file = shell.text("${work}/prepared/coven-staging.sqlite3")?
+    shell.make_directory(prepared.as_str())?
+    shell.write(file.as_str(), "".as_bytes())?
+    schema(shell, prepared.as_str())?
+    let installer = shell.command("staging_install_native").arg("--directory").arg(directory).arg("--directory-id").arg(identity.as_str())
+    let Reply(code, installed) = shell.reply(installer.arg("--prepared").arg(file.as_str()))?
+    if code != 0:
+        return refuse(shell, "cannot install the private staging database")
+    if same(installed.as_slice(), "existing\n".as_bytes()):
+        return schema(shell, directory)
+    if !same(installed.as_slice(), "installed\n".as_bytes()):
+        return refuse(shell, "invalid native staging installation receipt")
+    return Ok(())
+
+fn recovery_usage() -> Text:
+    return "usage: coven release backup --staging-dir DIR --out BACKUP\n       coven release restore --backup BACKUP --backup-pin SHA384 --staging-dir NEW_DIRECTORY"
+
+fn stop(shell: &Shell, reason: &str) -> Result<(), U64>:
+    let message = shell.text("coven recovery: ${reason}")?
+    shell.complain(message.as_str())
+    return Err(2)
+
+pub fn recover(shell: &Shell, given: &Vec<String>, restores: Bool) -> Result<(), U64>:
+    let flags: Text = if restores: "--staging-dir --backup --backup-pin" else: "--staging-dir --out"
+    let options = shell.options(given, flags, 0, recovery_usage())?
+    if !options.have(flags):
+        return shell.invalid(recovery_usage())
+    let from: Text = if restores: "--backup" else: "--staging-dir"
+    let to: Text = if restores: "--staging-dir" else: "--out"
+    let Ok(source): String = shell.physical(options.value(from)) else Err(_):
+        return stop(shell, "cannot locate the source directory")
+    let Ok(destination): String = shell.physical(options.value(to)) else Err(_):
+        return stop(shell, "cannot locate the destination's parent")
+    let held = shell.is("-d", source.as_str())?
+    let link = shell.is("-L", source.as_str())?
+    if !held || link:
+        return stop(shell, "source must be a directory without a symbolic link")
+    let inside = shell.text("${source.as_str()}/")?
+    if destination.equals_text(source.as_str()) || destination.starts_with_text(inside.as_str()):
+        return stop(shell, "backup and staging directories must be separate")
+    if !shell.absent(destination.as_str())?:
+        return stop(shell, "backup or recovery destination already exists")
+    let above = shell.parent(&destination)?
+    let work = shell.scratch_in(above.as_str(), ".coven-recovery")?
+    let result = recover_in(shell, &options, source.as_str(), destination.as_str(), work.as_str(), restores)
+    shell.remove(work.as_str())
+    return result
+
+fn recover_in(shell: &Shell, options: &Options, source: &str, destination: &str, work: &str, restores: Bool) -> Result<(), U64>:
+    let prepared = shell.text("${work}/complete")?
+    shell.make_directory(prepared.as_str())?
+    if restores:
+        restore(shell, source, work, prepared.as_str(), options.value("--backup-pin"))?
+        return publish_archive(shell, prepared.as_str(), destination)
+    let pin = backup(shell, source, prepared.as_str())?
+    publish_archive(shell, prepared.as_str(), destination)?
+    let receipt = shell.text("{\"pin\":\"${pin.as_str()}\"}")?
+    shell.line(receipt.as_str())
+    return Ok(())
+
+fn publish_archive(shell: &Shell, prepared: &str, destination: &str) -> Result<(), U64>:
+    let Reply(code, said) = shell.reply(shell.command("witchy-staging-sqlite").arg("publish").arg(prepared).arg(destination))?
+    if code != 0:
+        return stop(shell, "could not publish the staging archive")
+    return Ok(())
+
+// Check a store's schema (`C`), or also remove its outstanding challenges (`R`).
+fn recovery_schema(shell: &Shell, store: &str, clears: Bool) -> Result<(), U64>:
+    let worker: Text = if clears: "staging-recovery-clear" else: "staging-recovery-check"
+    let action: Text = if clears: "R" else: "C"
+    let Reply(code, reply) = shell.reply(shell.command(worker).arg("--store").arg(store).input_text(action))?
+    if code != 0:
+        return stop(shell, "staging schema check or challenge cleanup stopped")
+    if !same(reply.as_slice(), "recovery database ready\n".as_bytes()):
+        return stop(shell, "invalid Coven staging schema or challenge cleanup refused")
+    return Ok(())
+
+// `sha384:` and the digest of a file.
+fn hash_file(shell: &Shell, path: &str) -> Result<String, U64>:
+    let installed = shell.is("-x", "/usr/bin/sha384sum")?
+    let hasher = if installed: shell.command("/usr/bin/sha384sum") else: shell.command("/usr/bin/shasum").arg("-a").arg("384")
+    let answer = shell.answer(hasher.arg("--").arg(path))?
+    if answer.byte_len() < 96:
+        return Err(1)
+    let digest = shell.part(&answer, 0, 96)?
+    let pin = shell.text("sha384:${digest.as_str()}")?
+    if !is_pin(pin.as_str()):
+        return Err(1)
+    return Ok(pin)
+
+fn hash(shell: &Shell, path: &str, reason: &str) -> Result<String, U64>:
+    if let Ok(pin) = hash_file(shell, path):
+        return Ok(pin)
+    stop(shell, reason)?
+    return Err(2)
+
+// The first lines of a worker's reply, which has exactly this many.
+fn lines(shell: &Shell, bytes: Vec<U8>, count: U64) -> Result<Vec<String>, U64>:
+    let text = shell.without_newline(bytes)?
+    let mut lines: Vec<String> = Vec.new()
+    let mut from: U64 = 0
+    for at in 0..text.byte_len() + 1:
+        if at == text.byte_len() || text.byte_or_end(at) == 10:
+            let line = shell.part(&text, from, at)?
+            shell.add(&mut lines, line)?
+            from = at + 1
+    if lines.len() != count:
+        return Err(1)
+    return Ok(lines)
+
+fn backup(shell: &Shell, source: &str, prepared: &str) -> Result<String, U64>:
+    recovery_schema(shell, source, false)?
+    let history = shell.text("${source}/.review-baseline")?
+    if shell.is("-L", history.as_str())?:
+        stop(shell, "comparison history must be an owner-only directory")?
+    if !shell.is("-d", history.as_str())?:
+        shell.make_directory(history.as_str())?
+    let held = shell.text("${prepared}/history")?
+    let database = shell.text("${source}/coven-staging.sqlite3")?
+    let copy = shell.text("${prepared}/coven-staging.sqlite3")?
+    let capture = shell.command("staging_backup_capture_native").cwd_path(history.as_str()).arg("--history").arg(held.as_str())
+    let Reply(code, receipt) = shell.reply(capture.arg("--").arg(database.as_str()).arg(copy.as_str()))?
+    if code != 0:
+        stop(shell, "could not capture the staging database and review history")?
+    if !same(receipt.as_slice(), "staged\n".as_bytes()) && !same(receipt.as_slice(), "staged".as_bytes()):
+        stop(shell, "native backup capture refused")?
+    recovery_schema(shell, prepared, false)?
+    let database_pin = hash(shell, copy.as_str(), "cannot hash the backup database")?
+    let kept = shell.is("-f", held.as_str())?
+    let history_pin = if kept: hash(shell, held.as_str(), "cannot hash the review history")? else: shell.text("")?
+    let quoted = if kept: shell.text("\"${history_pin.as_str()}\"")? else: shell.text("null")?
+    let request = shell.text("{\"mode\":\"create\",\"database\":\"${database_pin.as_str()}\",\"review_history\":${quoted.as_str()}}\n")?
+    let Reply(failed, made) = shell.reply(shell.command("staging_backup_manifest").input_text(request.as_str()))?
+    if failed != 0:
+        stop(shell, "manifest worker stopped")?
+    let Ok(parts): Vec<String> = lines(shell, made, 2) else Err(_):
+        stop(shell, "invalid native backup manifest")?
+        return Err(2)
+    keep(shell, prepared, "manifest.json", parts.cell(1).as_bytes())?
+    let manifest = shell.text("${prepared}/manifest.json")?
+    let found = hash(shell, manifest.as_str(), "invalid native backup pin")?
+    if !found.equals_text(parts.cell(0).as_str()):
+        stop(shell, "invalid native backup pin")?
+    return Ok(found)
+
+// Read a file that this user owns and nobody else can read, of at most `most` bytes.
+fn capture_private(shell: &Shell, path: &str, most: U64, reason: &str) -> Result<Vec<U8>, U64>:
+    if let Ok(bytes) = shell.bounded(path, most, "--owner-input"):
+        return Ok(bytes)
+    stop(shell, reason)?
+    return Err(2)
+
+fn restore(shell: &Shell, source: &str, work: &str, prepared: &str, pin: &str) -> Result<(), U64>:
+    let given = shell.text("${source}/manifest.json")?
+    let manifest = capture_private(shell, given.as_str(), 1024, "invalid private backup manifest")?
+    keep(shell, work, "manifest", manifest.as_slice())?
+    let Reply(unframed, request) = shell.reply(shell.command("staging_backup_archive_native").arg("--spool").arg(work).arg("--").arg("verify-request").arg(pin))?
+    if unframed != 0:
+        return stop(shell, "cannot frame the backup manifest")
+    let Reply(stopped, verified) = shell.reply(shell.command("staging_backup_manifest").input(request.as_slice()))?
+    if stopped != 0:
+        return stop(shell, "manifest worker stopped")
+    keep(shell, work, "verified", verified.as_slice())?
+    let Reply(refused, expected) = shell.reply(shell.command("staging_backup_archive_native").arg("--spool").arg(work).arg("--").arg("expected"))?
+    if refused != 0:
+        return stop(shell, "staging backup manifest differs from its independent pin or format")
+    let Ok(pins): Vec<String> = lines(shell, expected, 2) else Err(_):
+        return stop(shell, "invalid native backup pins")
+    let has_history = pins.cell(1).byte_len() != 0
+    let listing = shell.bytes(shell.command("/bin/ls").arg("-A").arg("--").arg(source))?
+    let names = shell.without_newline(listing)?
+    for name in names.span().lines():
+        if name.equals_text("history"):
+            if !has_history:
+                return stop(shell, "unexpected review history in the staging backup")
+        else if !name.equals_text("coven-staging.sqlite3") && !name.equals_text("manifest.json"):
+            return stop(shell, "unexpected files in the Coven staging backup")
+    let database = shell.text("${source}/coven-staging.sqlite3")?
+    let copy = shell.text("${prepared}/coven-staging.sqlite3")?
+    let Reply(uncopied, copied) = shell.reply(shell.command("witchy-staging-sqlite").arg("copy").arg(database.as_str()).arg(copy.as_str()))?
+    if uncopied != 0:
+        return stop(shell, "cannot read the private backup database")
+    let found = hash(shell, copy.as_str(), "staging backup database differs from its manifest")?
+    if !found.equals_text(pins.cell(0).as_str()):
+        return stop(shell, "staging backup database differs from its manifest")
+    let Reply(damaged, checked) = shell.reply(shell.command("witchy-staging-sqlite").arg("verify").arg(copy.as_str()))?
+    if damaged != 0:
+        return stop(shell, "staging backup database integrity check failed")
+    recovery_schema(shell, prepared, true)?
+    if has_history:
+        let held = shell.text("${source}/history")?
+        let history = capture_private(shell, held.as_str(), 2113728, "invalid private review history")?
+        let baseline = shell.text("${prepared}/.review-baseline")?
+        let placed = shell.text("${prepared}/.review-baseline/history")?
+        shell.make_directory(baseline.as_str())?
+        shell.write(placed.as_str(), history.as_slice())?
+        let digest = hash(shell, placed.as_str(), "cannot hash the review history")?
+        if !digest.equals_text(pins.cell(1).as_str()):
+            return stop(shell, "review baseline checkpoint differs from its backup manifest")
+    return Ok(())
