@@ -307,7 +307,13 @@ fn copies(
     folded
 }
 
-fn expand(f: &mut Function, p: Plan, offsets: bool, chain: Option<&chain::Chain>) -> usize {
+fn expand(
+    f: &mut Function,
+    p: Plan,
+    offsets: bool,
+    chain: Option<&chain::Chain>,
+    width: usize,
+) -> usize {
     let fast = f.dfg.make_block();
     f.layout.insert_block(fast, p.test);
     let params = f.dfg.block_params(p.test).to_vec();
@@ -328,16 +334,16 @@ fn expand(f: &mut Function, p: Plan, offsets: bool, chain: Option<&chain::Chain>
             .map(|&k| values[k].into())
             .collect::<Vec<BlockArg>>()
     };
-    // Ordinarily floor(n / WIDTH) * WIDTH never exceeds n. For a
+    // Ordinarily floor(n / width) * width never exceeds n. For a
     // carry chain peel one limb and count down the remaining complete
     // groups with a non-flag-setting branch. If n is zero even the
     // wrapped difference is unused. Both paths leave the scalar tail.
     let countdown = chain.map(|_| f.dfg.append_block_param(fast, I64));
     let initial: Vec<BlockArg> = p.initial.iter().copied().map(Into::into).collect();
     let mut pos = FuncCursor::new(f).at_inst(p.entry);
-    let mask = pos.ins().iconst(I64, -(WIDTH as i64));
+    let mask = pos.ins().iconst(I64, -(width as i64));
     let stop = if chain.is_some() {
-        let eligible = pos.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, p.end, WIDTH as i64);
+        let eligible = pos.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, p.end, width as i64);
         let first = pos.func.dfg.make_block();
         pos.func.layout.insert_block(first, fast);
         pos.ins().brif(eligible, first, &[], p.test, &initial);
@@ -356,11 +362,11 @@ fn expand(f: &mut Function, p: Plan, offsets: bool, chain: Option<&chain::Chain>
         stop
     };
     f.layout.remove_inst(p.entry);
-    let folded = copies(f, &p, offsets, chain, fast, &mut args, WIDTH);
+    let folded = copies(f, &p, offsets, chain, fast, &mut args, width);
     let mut pos = FuncCursor::new(f).at_bottom(fast);
     let mut back = carried(&args);
     let more = if let Some(left) = countdown {
-        let more = pos.ins().iadd_imm_s(left, -(WIDTH as i64));
+        let more = pos.ins().iadd_imm_s(left, -(width as i64));
         back.push(more.into());
         more
     } else {
@@ -394,10 +400,18 @@ pub(super) fn run(
         block = f.layout.next_block(b);
         let Some(p) = plan(f, b) else { continue };
         let mut chain = chains.then(|| chain::Chain::find(f, &p)).flatten();
-        let normal = p.body.len() * WIDTH + 5;
+        // With a single read and a high product, ARM64 can keep
+        // the intermediate carries in flags across the entire group.
+        let product = chains && offsets && chain.is_none() && p.body.len() <= 24
+            && p.body.iter().any(|&inst| f.dfg.insts[inst].opcode() == Op::Umulhi)
+            && p.body.iter().any(|&inst| f.dfg.insts[inst].opcode() == Op::Isplit)
+            && f.dfg.block_params(b).iter().zip(&p.back).filter(|(x, y)| x != y).count() <= 2
+            && p.body.iter().filter(|&&inst| f.dfg.insts[inst].opcode() == Op::Load).count() == 1;
+        let width = if product && p.body.len() * 8 + 5 <= room { 8 } else { WIDTH };
+        let normal = p.body.len() * width + 5;
         // Substituting a result and a flag costs at most four extra
         // instructions per limb. Budget the peeled limb and its guard.
-        let wide = (p.body.len() + 4) * (WIDTH + 1) + 8;
+        let wide = (p.body.len() + 4) * (width + 1) + 8;
         if wide > room {
             chain = None;
         }
@@ -405,13 +419,13 @@ pub(super) fn run(
         if growth > room {
             continue;
         }
-        let folded = expand(f, p, offsets, chain.as_ref());
+        let folded = expand(f, p, offsets, chain.as_ref(), width);
         if let Some(out) = sites.as_deref_mut() {
             use std::fmt::Write as _;
             if !out.is_empty() {
                 out.push(',');
             }
-            write!(out, "{b}x{WIDTH}").unwrap();
+            write!(out, "{b}x{width}").unwrap();
             if let Some(c) = chain {
                 out.push_str(if c.add { "+carry" } else { "+borrow" });
             }
