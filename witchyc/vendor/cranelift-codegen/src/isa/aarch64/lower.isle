@@ -3038,6 +3038,15 @@
 
 ;;; Rules for `insertlane` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+;; Assemble two doubles by keeping the low scalar and inserting the high
+;; one. An insert into lane zero can exchange sources only for a splat.
+(rule 2 (lower (insertlane $F64X2 (splat _ x) y (u8_from_uimm8 1)))
+      (mov_vec_elem x y 1 0 (VectorSize.Size64x2)))
+(rule 2 (lower (insertlane $F64X2 (splat _ x) y (u8_from_uimm8 0)))
+      (mov_vec_elem y x 1 0 (VectorSize.Size64x2)))
+(rule 2 (lower (insertlane $F64X2 (scalar_to_vector _ x) y (u8_from_uimm8 1)))
+      (mov_vec_elem x y 1 0 (VectorSize.Size64x2)))
+
 (rule 1 (lower (insertlane _ vec @ (value_type vty)
                          val @ (value_type (ty_int _))
                          (u8_from_uimm8 lane)))

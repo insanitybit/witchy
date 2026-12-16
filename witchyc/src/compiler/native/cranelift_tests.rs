@@ -20,6 +20,32 @@ fn optimize(f: Function) -> Function {
 }
 
 #[test]
+fn scalar_register_class_round_trips_preserve_the_original_value() {
+    use cranelift_codegen::ir::{
+        Endianness,
+        types::{F32, I32},
+    };
+    for (ty, via) in [(F32, I32), (I32, F32), (F64, I64), (I64, F64)] {
+        let mut f = Function::new();
+        f.signature.params.push(AbiParam::new(ty));
+        f.signature.returns.push(AbiParam::new(ty));
+        f.signature.returns.push(AbiParam::new(via));
+        let b = f.dfg.make_block();
+        f.layout.append_block(b);
+        let x = f.dfg.append_block_param(b, ty);
+        let mut c = FuncCursor::new(&mut f).at_bottom(b);
+        let flags = MemFlagsData::new();
+        let y = c.ins().bitcast(via, flags.with_endianness(Endianness::Big), x);
+        let z = c.ins().bitcast(ty, flags.with_endianness(Endianness::Little), y);
+        c.ins().return_(&[z, y]);
+        let f = optimize(f);
+        let ret = f.dfg.inst_args(f.layout.last_inst(b).unwrap());
+        assert_eq!(f.dfg.resolve_aliases(ret[0]), x, "{}", f.display());
+        assert_eq!(f.dfg.value_type(ret[1]), via);
+    }
+}
+
+#[test]
 fn a_shift_can_discard_every_extended_bit() {
     use cranelift_codegen::ir::types::{I8, I16, I32};
     for (wide, narrow) in [(I64, I32), (I32, I8), (I64, I16)] {
@@ -360,6 +386,45 @@ fn broadcast_keeps_the_selected_lane_in_vector_registers() {
                 .any(|line| line.contains("dup ") && line.contains(&select)),
             "{asm}"
         );
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn build_double_pairs_directly_when_both_lanes_are_defined() {
+    use cranelift_codegen::ir::types::{F32X4, F64X2};
+    let mut flags = settings::builder();
+    flags.set("regalloc_checker", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    for (ty, lane, zeroed) in [
+        (F64X2, 0, false),
+        (F64X2, 1, false),
+        (F64X2, 1, true),
+        (F32X4, 1, false),
+    ] {
+        let mut f = Function::new();
+        let b = f.dfg.make_block();
+        f.layout.append_block(b);
+        f.signature.params.resize(2, AbiParam::new(ty.lane_type()));
+        f.signature.returns.push(AbiParam::new(ty));
+        let [x, y] = std::array::from_fn(|_| f.dfg.append_block_param(b, ty.lane_type()));
+        let mut c = FuncCursor::new(&mut f).at_bottom(b);
+        let base = if zeroed {
+            c.ins().scalar_to_vector(ty, x)
+        } else {
+            c.ins().splat(ty, x)
+        };
+        let z = c.ins().insertlane(base, y, lane);
+        c.ins().return_(&[z]);
+        let mut ctx = Context::for_function(f);
+        ctx.set_disasm(true);
+        let code = ctx.compile(&*isa, &mut Default::default()).unwrap();
+        let asm = code.vcode.as_ref().unwrap();
+        assert_eq!(asm.contains("dup "), ty == F32X4, "{asm}");
+        assert!(asm.contains("[1]"), "{asm}");
     }
 }
 

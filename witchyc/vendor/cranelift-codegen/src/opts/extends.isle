@@ -1,3 +1,11 @@
+;; Crossing register classes twice with the same scalar width preserves
+;; every bit, including NaN payloads. With one lane on both sides the byte
+;; order flag is immaterial. Lane-count changes require separate handling.
+(rule (simplify (bitcast $F64 _ (bitcast $I64 _ x @ (value_type $F64)))) (subsume x))
+(rule (simplify (bitcast $I64 _ (bitcast $F64 _ x @ (value_type $I64)))) (subsume x))
+(rule (simplify (bitcast $F32 _ (bitcast $I32 _ x @ (value_type $F32)))) (subsume x))
+(rule (simplify (bitcast $I32 _ (bitcast $F32 _ x @ (value_type $I32)))) (subsume x))
+
 ;; Chained `uextend` and `sextend`.
 (rule (simplify (uextend ty (uextend _intermediate_ty x)))
       (uextend ty x))
