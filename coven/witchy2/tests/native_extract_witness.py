@@ -236,6 +236,7 @@ if __name__ == "__main__":
     parser.add_argument("aws_lc_library", type=Path)
     parser.add_argument("export", type=Path, nargs="?")
     parser.add_argument("--coven", type=Path, help="also exercise seal through the installed native CLI")
+    parser.add_argument("--payload-size", type=int, default=1 << 20)
     args = parser.parse_args()
     exercise(args.extractor.resolve(), args.aws_lc_library.resolve(),
-             args.export.resolve() if args.export else None, coven=args.coven.resolve() if args.coven else None)
+             args.export.resolve() if args.export else None, payload_size=args.payload_size, coven=args.coven.resolve() if args.coven else None)

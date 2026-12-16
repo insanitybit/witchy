@@ -26,7 +26,7 @@ def check(selector, checkpoint, fixture, cache):
         request = wire({"coordinate": coordinate, "registry": "test", "root": pin(bootstrap),
                         "trust": pin(trust), "root_version": version, "root_size": len(bootstrap),
                         "trust_size": len(trust), "mode": "refresh"}) + b"\n" + bootstrap + trust
-        result = subprocess.run([selector, "--cache-dir", stage], input=request, env={},
+        result = subprocess.run([selector], input=request, cwd=cache, env={},
                                 capture_output=True, timeout=22)
         assert not result.returncode and not result.stderr and result.stdout.startswith(kind + b"\n"), result
         return result.stdout

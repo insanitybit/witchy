@@ -136,8 +136,7 @@ download and CI request workers use this method before JSON parsing.
   before the program starts, within 16 MiB, as before. The deadline holds while the program
   waits for input. One of the two, not both. In a grant
   document: `[input]` with `input = "requests.txt"` (a file, from the document's directory) or
-  `input = { stdin = true }`; under Grimoire each is a `grant: input:` line and
-  `[run] input-bytes` its limit. Without the flag nothing is read from a terminal or a pipe.
+  `input = { stdin = true }`. Without the flag nothing is read from a terminal or a pipe.
 - A module whose emitted functions hold the grant imports `read_u8` and `read_run`, both of type
   `(i64) -> (i64)`, after the print imports (a module built before `read_run` imports `read_u8`
   alone, and still runs). A module that only imports the library

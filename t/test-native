@@ -1,0 +1,139 @@
+#!/bin/sh
+# Test native Coven and Grimoire: their Witchy package suites, then the witnesses, which drive
+# the installed commands from outside. With no prefixes, install both from this checkout first.
+set -eu
+CDPATH= cd -- "$(dirname -- "$0")/.."
+root=$(pwd -P)
+usage='usage: t/test-native [-k PATTERN] [--with COVEN_PREFIX GRIMOIRE_PREFIX]'
+pattern= coven= grimoire=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -k) if [ "$#" -lt 2 ]; then echo "$usage" >&2; exit 2; fi; pattern=$2; shift 2 ;;
+        --with) if [ "$#" -lt 3 ]; then echo "$usage" >&2; exit 2; fi; coven=$(realpath -- "$2"); grimoire=$(realpath -- "$3"); shift 3 ;;
+        *) echo "$usage" >&2; exit 2 ;;
+    esac
+done
+: "${WITCHY_WASM_LEAN_ROOT:?set WITCHY_WASM_LEAN_ROOT to the pinned Lean SDK (t/bootstrap --proofs)}"
+crypto=
+for candidate in "${WITCHY_NATIVE_AWS_LC_ROOT:+$WITCHY_NATIVE_AWS_LC_ROOT/lib/}"libaws_lc_fips_*_crypto.* \
+    "$root"/witchyc/target/release/libaws_lc_fips_*_crypto.*; do
+    case "$candidate" in *.a) continue ;; esac
+    if [ -f "$candidate" ]; then crypto=$candidate; break; fi
+done
+work=$(mktemp -d)
+work=$(CDPATH= cd -- "$work" && pwd -P)
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+compiler=$root/witchyc/target/release/witchyc
+if [ -z "$coven" ]; then
+    coven=$work/coven
+    grimoire=$work/grimoire
+    coven/install-native "$coven" "$compiler"
+    grimoire/install-native "$grimoire" "$compiler" --coven-prefix "$coven"
+else
+    compiler=$grimoire/bin/witchyc
+fi
+bin=$coven/bin
+failed=0 ran=0
+
+# Run one check, whose output is shown only when it fails.
+check() {
+    name=$1
+    shift
+    case "$name" in *"$pattern"*) ;; *) return 0 ;; esac
+    ran=$((ran + 1))
+    if "$@" > "$work/output" 2>&1; then
+        printf 'ok %s\n' "$name"
+    else
+        failed=$((failed + 1))
+        printf 'FAILED %s\n' "$name"
+        cat "$work/output"
+    fi
+}
+python() {
+    mise exec -- uv run --quiet --no-project --managed-python --python 3.15.2 \
+        --with-requirements "$root/coven/witchy2/tests/requirements.txt" python "$@"
+}
+witness() {
+    name=$1
+    shift
+    check "$name" python "$root/coven/witchy2/tests/native_${name}_witness.py" "$@"
+}
+
+for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror grimoire/examples/package-tests; do
+    check "package $package" "$grimoire/bin/grimoire" test "$package"
+done
+check install sh grimoire/tests/native_install_witness.sh "$compiler"
+grimoire_witness() {
+    name=$1
+    shift
+    check "$name" python "$root/grimoire/tests/native_${name}_witness.py" "$@"
+}
+grim=$grimoire/bin
+grimoire_witness scaffold "$grim/grimoire-scaffold"
+grimoire_witness stage "$grim/grimoire-stage-package" "$grim/grimoire-build-prepared"
+case tuf_lock in
+    *"$pattern"*)
+        "$compiler" build grimoire/native/read_tuf_lock.wy -o "$work/read-tuf-lock" --target=native \
+            --manifest=grimoire/native/read_tuf_lock.grants.toml
+        ;;
+esac
+grimoire_witness tuf_lock "$work/read-tuf-lock" "$grim/grimoire-stage-package" "$grim/grimoire-build-prepared"
+
+case mirror in
+    *"$pattern"*)
+        # The deployed listener and identity check take their keys by descriptor.
+        "$compiler" build coven/witchy2/mirror_https.wy -o "$work/mirror" --target=native \
+            --manifest=coven/witchy2/mirror-https.native.grants.toml
+        "$compiler" build coven/witchy2/mirror_tls_check.wy -o "$work/mirror-check" --target=native \
+            --manifest=coven/witchy2/mirror-tls-check.native.grants.toml
+        ;;
+esac
+witness mirror "$work/mirror" "$work/mirror-check"
+witness commit_repository "$bin/tuf_commit_repository" --packer "$bin/tuf_pack_repository_commit"
+witness pack "$bin/coven"
+witness staging "$bin/coven"
+witness enrollment "$bin/coven"
+witness review_commands "$bin/coven"
+witness review_policy "$bin/coven"
+witness review_comparison "$bin/review_comparison_native"
+witness review_browser "$bin/coven" "$bin" "$bin/review_browser_request_native"
+witness staging_sqlite "$bin/witchy-staging-sqlite"
+witness staging_backup_capture "$bin/staging_backup_capture_native" "$bin/staging_backup_manifest"
+witness staging_recovery "$bin/coven" "$bin/coven"
+witness ci_bootstrap "$bin/ci_configuration_native" "$bin/ci_challenge_native" "$bin/ci_frame_native"
+witness ci_dispatch "$bin/coven"
+witness cache_lock "$compiler"
+if [ -z "$crypto" ]; then
+    echo 'the signing witnesses need a shared AWS-LC library: set WITCHY_NATIVE_AWS_LC_ROOT' >&2
+    failed=$((failed + 1))
+else
+    tests=$root/coven/witchy2/tests
+    python "$tests/native_extract_witness.py" "$bin/tuf_extract" "$crypto" "$work/release" > /dev/null
+    python "$tests/native_selector_witness.py" generate "$crypto" "$work/fixture" "$work/release" > /dev/null
+    # A release that leaves room for the standard library in a whole program's source.
+    python "$tests/native_extract_witness.py" "$bin/tuf_extract" "$crypto" "$work/small-release" --payload-size 65536 > /dev/null
+    python "$tests/native_selector_witness.py" generate "$crypto" "$work/small-fixture" "$work/small-release" > /dev/null
+    witness extract "$bin/tuf_extract" "$crypto" --coven "$bin/coven"
+    witness publisher "$bin/coven" "$crypto"
+    witness delegate "$bin" "$bin/tuf_extract" "$crypto" --coven "$bin/coven"
+    witness policy_rotation "$bin/tuf_rotate_policy" "$bin/tuf_extract" "$crypto" --coven "$bin/coven"
+    witness prepare_repository "$bin/tuf_prepare_repository_native" "$bin/tuf_extract" "$crypto" \
+        --packer "$bin/tuf_pack_repository_commit" --committer "$bin/tuf_commit_repository" --coven "$bin/coven"
+    witness ci_client "$bin" "$bin/ci-serve-native" "$crypto"
+    witness selector check "$bin/tuf_fetch_staged_selector" "$work/fixture"
+    witness checkpoint "$bin/tuf_checkpoint_timestamp" "$work/fixture"
+    witness selection_checkpoint "$bin/tuf_fetch_staged_selector" "$bin/tuf_checkpoint_selection" "$work/fixture"
+    witness root_cursor "$bin/tuf_checkpoint_root_cursor" "$work/fixture"
+    witness download "$compiler" "$work/release"
+    witness staged_fetch "$compiler" "$work/fixture"
+    witness client "$bin/coven" "$work/fixture"
+    grimoire_witness resolve_tuf "$grim/grimoire-resolve-tuf" "$grim/grimoire-build-prepared" "$work/small-fixture" "$grim/grimoire" \
+        --creator "$grim/grimoire-create-tuf-lock" --lock-command "$grim/grimoire"
+    witness review_baseline "$bin/tuf_review_baseline" "$work/fixture"
+    witness review_checkpoint "$bin/review_checkpoint_native" "$work/fixture"
+    witness review_service "$bin/coven" "$work/fixture"
+fi
+printf '%d checks, %d failed\n' "$ran" "$failed"
+if [ "$ran" -eq 0 ]; then echo "no check matches $pattern" >&2; exit 1; fi
+test "$failed" -eq 0

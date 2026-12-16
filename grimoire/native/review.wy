@@ -1,0 +1,256 @@
+// Hold a project to the policy beside its entry. The compiler judges the program and prints a
+// policy; this worker decides whether the project keeps it.
+//
+// `tree` is what is judged and `project` is where a policy is written. Both are the project
+// itself, unless it has locked packages: then `tree` is a private copy staged with them and
+// `project` another private directory, from which the launcher publishes the policy.
+import args
+import console
+import exec
+import fs
+import option
+import span
+import string
+import "@toml"
+import "diagnostics.wy"
+import "project.wy"
+
+type Mode:
+    Show
+    Accept
+    Write
+    Replace
+
+type Entry:
+    source: String
+    policy: String
+    grants: Option<String>
+
+impl Entry:
+    fn close(entry: Entry):
+        let Entry(source, policy, grants) = entry
+        source.close()
+        policy.close()
+        if let Some(path) = grants:
+            path.close()
+
+fn mode_of(args: &Args, allocator: &Allocator) -> Result<Mode, U64>:
+    let Ok(saved): String = args.get(allocator, 0) else Err(_):
+        return Err(2)
+    using name: String = saved:
+        if name.span().equals_text("show"):
+            return Ok(Show)
+        if name.span().equals_text("accept"):
+            return Ok(Accept)
+        if name.span().equals_text("write"):
+            return Ok(Write)
+        if name.span().equals_text("replace"):
+            return Ok(Replace)
+        return Err(2)
+
+fn policy_path(source: &String, allocator: &Allocator) -> Result<String, U64>:
+    let path = source.span()
+    if !path.ends_with_text(".wy"):
+        return Err(1)
+    using mut policy: String = String.with_capacity(allocator, path.len() + 4)?:
+        policy.push_utf8_slice(allocator, path.part(0, path.len() - 3).as_bytes())?
+        policy.push_text(allocator, ".policy")?
+        return Ok(policy)
+
+// The executable's entry. Status 75 asks the launcher to stage the locked packages first.
+fn entry_of<G: Brand>(doc: &Doc<G>, frozen: Bool, err: &Stderr, allocator: &Allocator) -> Result<Entry, U64>:
+    if let Some(section) = doc.get(doc.root(), "dependencies"):
+        let Some(dependencies) = doc.table(section) else None:
+            err.line("invalid [dependencies] in witchy.toml")
+            return Err(1)
+        if !frozen && doc.table_len(dependencies) != 0:
+            return Err(75)
+    let Ok(entry): String = project.run_entry(doc, allocator) else Err(_):
+        err.line("review requires an executable: [run].entry in witchy.toml")
+        return Err(1)
+    using source: String = entry:
+        let Ok(path): String = policy_path(&source, allocator) else Err(_):
+            err.line("[run].entry must be a .wy file")
+            return Err(1)
+        using policy: String = path:
+            let Ok(grants): Option<String> = project.grant_document(doc, allocator) else Err(_):
+                err.line("invalid [grants] in witchy.toml")
+                return Err(1)
+            return Ok(Entry(source, policy, grants))
+
+fn read_entry(tree: &Dir<Read>, frozen: Bool, err: &Stderr, allocator: &Allocator) -> Result<Entry, U64>:
+    let Ok(text): String = project.read_control(tree, allocator, "witchy.toml") else Err(_):
+        err.line("could not read witchy.toml")
+        return Err(1)
+    let Ok(manifest): Toml = Toml.parse_1_0(allocator, text) else Err(_):
+        err.line("witchy.toml is invalid TOML")
+        return Err(1)
+    brand manifest.doc() as doc:
+        let entry = entry_of(&doc, frozen, err, allocator)
+        manifest.close()
+        return entry
+
+// The policy a directory holds now, or None where there is none.
+fn policy_in(dir: &Dir<Read>, path: &str, err: &Stderr, allocator: &Allocator) -> Result<Option<String>, U64>:
+    match project.read_control(dir, allocator, path):
+        Ok(text):
+            return Ok(Some(text))
+        Err(NotFound):
+            return Ok(None)
+        Err(_):
+            err.line("could not read the policy beside the entry")
+            return Err(1)
+
+fn same(before: &Option<String>, now: &Option<String>) -> Bool:
+    match before:
+        Some(old):
+            match now:
+                Some(new):
+                    return old.span().equals_text(new.as_str())
+                None:
+                    return false
+        None:
+            match now:
+                Some(_):
+                    return false
+                None:
+                    return true
+
+fn show_errors(done: &Run, err: &Stderr):
+    let mut next = done.raw_err_byte()
+    while next < 256:
+        err.print_byte(U8.truncate(next))
+        next = done.raw_err_byte()
+
+// One question to the compiler, asked in the tree it judges: its answer and exit status.
+fn ask(tools: &Exec, tree: &Dir<Read>, flag: &str, frozen: Bool, source: &String, err: &Stderr, allocator: &Allocator) -> Result<Answer, U64>:
+    let Ok(here): Dir<Read> = tree.try_clone() else Err(_):
+        err.line("could not open the reviewed project")
+        return Err(1)
+    let mut command = tools.command("witchyc").arg("review").arg(flag)
+    if frozen:
+        command = command.arg("--frozen-packages")
+    let Ok(done): Run = command.arg_string(source).cwd(here).deadline_ms(120000).run() else Err(_):
+        err.line("could not execute the native Witchy compiler")
+        return Err(1)
+    let Ok(text): String = done.read_text(allocator) else Err(_):
+        err.line("could not read the compiler's review")
+        return Err(1)
+    show_errors(&done, err)
+    return Ok(Answer(text, done.code()))
+
+type Answer:
+    text: String
+    code: U64
+
+// What a run would be granted, from the launch document, checked against `main`.
+fn show_grants(tools: &Exec, tree: &Dir<Read>, entry: &Entry, out: &Console<Write>, err: &Stderr) -> Result<(), U64>:
+    let Some(document) = &entry.grants else None:
+        return Ok(())
+    let Ok(here): Dir<Read> = tree.try_clone() else Err(_):
+        return Err(1)
+    out.line("")
+    out.line("The grants of a run:")
+    let Ok(done): Run = tools.command("witchyc").arg("native-plan").arg_string(&entry.source).arg_string(document).cwd(here).deadline_ms(120000).run() else Err(_):
+        err.line("could not execute the native Witchy compiler")
+        return Err(1)
+    let mut next = done.raw_out_byte()
+    while next < 256:
+        out.print_byte(U8.truncate(next))
+        next = done.raw_out_byte()
+    show_errors(&done, err)
+    if done.code() != 0:
+        err.line("a run would be refused: the launch document does not fit main")
+        return Err(1)
+    return Ok(())
+
+fn show(tools: &Exec, tree: &Dir<Read>, entry: &Entry, frozen: Bool, missing: Bool, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let answer = ask(tools, tree, "--show", frozen, &entry.source, err, allocator)?
+    let Answer(text, code) = answer
+    out.write_string(&text)
+    text.close()
+    if code > 1:
+        return Err(1)
+    let granted = show_grants(tools, tree, entry, out, err)
+    if missing:
+        let draft = ask(tools, tree, "--draft", frozen, &entry.source, err, allocator)?
+        let Answer(proposed, _) = draft
+        out.line("")
+        out.line("There is no policy. This draft is what the program uses now; `grimoire review --write-policy` writes it:")
+        out.write_string(&proposed)
+        proposed.close()
+        return Err(1)
+    if code != 0:
+        return Err(1)
+    granted?
+    out.line("")
+    out.line("fits the policy")
+    return Ok(())
+
+// Replace the project's policy, unless it changed since it was judged.
+fn keep(project_dir: &Dir<Write>, tree: &Dir<Read>, path: &str, before: &Option<String>, text: &String, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let now = policy_in(tree, path, err, allocator)?
+    let unchanged = same(before, &now)
+    if let Some(current) = now:
+        current.close()
+    if !unchanged:
+        err.line("the policy changed during its review; nothing was written")
+        return Err(1)
+    if let Err(_) = project_dir.write_text(path, text):
+        err.line("could not write the policy")
+        return Err(1)
+    return Ok(())
+
+fn change(project_dir: &Dir<Write>, tree: &Dir<Read>, tools: &Exec, flag: &str, frozen: Bool, entry: &Entry, before: &Option<String>, done: Text, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let answer = ask(tools, tree, flag, frozen, &entry.source, err, allocator)?
+    let Answer(saved, code) = answer
+    using text: String = saved:
+        if code != 0:
+            err.line("the policy is unchanged")
+            return Err(1)
+        keep(project_dir, tree, entry.policy.as_str(), before, &text, err, allocator)?
+        out.write_string(&entry.policy)
+        out.line(done)
+        return Ok(())
+
+fn act(mode: Mode, project_dir: &Dir<Write>, tree: &Dir<Read>, tools: &Exec, frozen: Bool, entry: &Entry, before: &Option<String>, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let mut missing = false
+    if let None = before:
+        missing = true
+    match mode:
+        Show:
+            return show(tools, tree, entry, frozen, missing, out, err, allocator)
+        Accept:
+            if missing:
+                err.line("there is no policy to accept: `grimoire review --write-policy` drafts one")
+                return Err(1)
+            return change(project_dir, tree, tools, "--accept", frozen, entry, before, ": accepted; its digests are of this code", out, err, allocator)
+        Write:
+            if !missing:
+                err.line("the policy exists: edit it, `--accept` this code, or draft it again with `--write-policy --replace`")
+                return Err(1)
+            return change(project_dir, tree, tools, "--draft", frozen, entry, before, ": a draft of what the program uses now; review and narrow each line", out, err, allocator)
+        Replace:
+            return change(project_dir, tree, tools, "--draft", frozen, entry, before, ": drafted again from what the program uses now; review and narrow each line", out, err, allocator)
+
+fn review(args: &Args, project_dir: &Dir<Write>, tree: &Dir<Read>, tools: &Exec, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let frozen = args.count() == 2
+    let Ok(mode): Mode = mode_of(args, allocator) else Err(code):
+        err.line("usage: grimoire-review --project-root DIRECTORY --tree-root DIRECTORY -- show|accept|write|replace [frozen]")
+        return Err(code)
+    let entry = read_entry(tree, frozen, err, allocator)?
+    let found = policy_in(tree, entry.policy.as_str(), err, allocator)
+    let Ok(before): Option<String> = found else Err(code):
+        entry.close()
+        return Err(code)
+    let result = act(mode, project_dir, tree, tools, frozen, &entry, &before, out, err, allocator)
+    entry.close()
+    if let Some(text) = before:
+        text.close()
+    return result
+
+fn main(args: Args, project: Dir<Write>, tree: Dir<Read>, tools: Exec, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = review(&args, &project, &tree, &tools, &out, &err, &allocator)
+    project.close()
+    tree.close()
+    return result

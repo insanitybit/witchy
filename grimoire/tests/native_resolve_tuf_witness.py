@@ -15,7 +15,6 @@ repository = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(repository / "coven/witchy2/tests"))
 from native_download_witness import test_certificates
 from native_selector_witness import pin
-sys.path.insert(0, str(repository / "grimoire"))
 from witchy_release import parse_payload
 
 

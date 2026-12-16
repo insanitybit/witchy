@@ -1,0 +1,28 @@
+<standard>/: *
+test.wy: Allocator ; no unchecked
+base64url.wy: Allocator ; no unchecked
+canonical.wy: Allocator ; no unchecked
+coordinate.wy: Allocator ; no unchecked
+expiry.wy: nothing ; no unchecked
+metadata.wy: Allocator ; no unchecked
+origin.wy: nothing ; no unchecked
+package.wy: Allocator ; no unchecked
+package_imports.wy: Allocator ; no unchecked
+package_paths.wy: nothing ; no unchecked
+package_record.wy: Allocator ; no unchecked
+release_trust.wy: Allocator ; no unchecked
+@webauthn: nothing ; no unchecked ; digest sha384:cd12823dff097149672eaecaa3e6c3f3ea6d92c5fbf38dc8892ee0c5b5bc180975e98b167a49b1d567839bc3764a173f
+@webauthn/cose.wy: nothing ; no unchecked ; digest sha384:fa865178c5dda9b0cc2e805e56466913b5deefff9dcec917c258b44504fdbe783131c95d0b9354d438aaccaae67c6e46
+public_key.wy: Allocator ; no unchecked
+signatures.wy: Allocator ; no unchecked
+root.wy: Allocator ; no unchecked
+webauthn.wy: Allocator ; no unchecked
+attestations.wy: Allocator ; no unchecked
+delegations.wy: Allocator ; no unchecked
+generation.wy: Allocator ; no unchecked
+publication_files.wy: Allocator ; no unchecked
+publication_roots.wy: Allocator ; no unchecked
+target_path.wy: Allocator ; no unchecked
+publication_targets.wy: Allocator ; no unchecked
+publication.wy: Allocator ; no unchecked
+tuf.wy: Allocator ; no unchecked

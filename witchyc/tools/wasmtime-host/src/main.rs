@@ -28,8 +28,6 @@ pub mod said {
 macro_rules! say { ($($arg:tt)*) => { crate::said::line(&format!($($arg)*)) } }
 mod profile;
 mod test_batch;
-#[cfg(feature = "resident")]
-mod resident;
 mod sha;
 mod mldsa_signer;
 mod local_service;
@@ -212,11 +210,7 @@ mod sys {
     /// list is the system's own (`/dev/fd`); a process that cannot list it does not run. The
     /// listing is read whole and closed before any number is looked at, so the descriptors the
     /// listing itself used are closed by then and are not taken for inherited ones.
-    ///
-    /// `own`: descriptors the host itself holds for its own use before this is called (only
-    /// the resident runner's, `resident.rs`): marked close-on-exec like the rest, but never
-    /// taken for ones the process was started with, so no secret flag can name them.
-    pub fn close_inherited_on_exec(own: &[u32]) -> std::io::Result<()> {
+    pub fn close_inherited_on_exec() -> std::io::Result<()> {
         let mut listed = Vec::new();
         for entry in std::fs::read_dir("/dev/fd")? {
             let Some(number) = entry?.file_name().to_str().and_then(|n| n.parse::<c_int>().ok()) else { return Err(std::io::Error::other("unexpected /dev/fd entry")) };
@@ -229,7 +223,6 @@ mod sys {
             // descriptor that is closed now (the listing's own) is not an error.
             if unsafe { fcntl(number, 1) } < 0 { continue; }
             check(unsafe { fcntl(number, 2, 1 as c_int) })?;
-            if own.contains(&(number as u32)) { continue; }
             inherited.push(number as u32);
         }
         let _ = INHERITED.set(std::sync::Mutex::new(inherited));
@@ -2490,10 +2483,9 @@ fn function_name(bytes: &[u8], index: u32) -> Option<String> {
 }
 
 /// The engine settings for a run: what the run's flags and the module's memory decide, and
-/// nothing else. `resident`: a runner that forks (`resident.rs`) handles traps with signals,
-/// which a forked process inherits (Wasmtime's Mach ports do not survive `fork`), and compiles
-/// on one thread, so the process it forks from never has another.
-fn engine_config(unmetered: bool, reservation: u64, resident: bool) -> Config {
+/// nothing else. `session`: a test session (`test_batch.rs`) handles traps with signals and
+/// compiles on one thread.
+fn engine_config(unmetered: bool, reservation: u64, session: bool) -> Config {
     let mut config = Config::new();
     #[cfg(feature = "guest-profile")]
     config.epoch_interruption(profile_guest::wanted());
@@ -2502,7 +2494,7 @@ fn engine_config(unmetered: bool, reservation: u64, resident: bool) -> Config {
         .wasm_memory64(false).wasm_multi_memory(true).wasm_simd(true)
         .wasm_bulk_memory(false)
         .wasm_relaxed_simd(false).wasm_tail_call(false);
-    if resident { config.macos_use_mach_ports(false).parallel_compilation(false); }
+    if session { config.macos_use_mach_ports(false).parallel_compilation(false); }
     config
 }
 /// Compiling for one run: a new engine and module from the exact bytes, every time.
@@ -2512,7 +2504,7 @@ fn compile_fresh(unmetered: bool, reservation: u64, bytes: &[u8]) -> wasmtime::R
     Ok((engine, module))
 }
 /// `args`: the command line, the program's name first. `compile`: how the admitted bytes become
-/// a module (`compile_fresh`, or the resident runner's, which may reuse one compiled from the
+/// a module (`compile_fresh`, or the test session's, which may reuse one compiled from the
 /// same bytes with the same settings).
 type Compile<'a> = &'a mut dyn FnMut(bool, u64, &[u8]) -> wasmtime::Result<(Engine, Module)>;
 fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8>>, compile: Compile<'_>, mut test: Option<test_batch::Invocation<'_>>) -> wasmtime::Result<Vec<u8>> {
@@ -4086,18 +4078,15 @@ fn main() {
         if let Err(error) = test_batch::serve() { say!("test host: {error}"); std::process::exit(2); }
         return;
     }
-    #[cfg(feature = "resident")]
-    if let Some(code) = resident::serve_if_asked() { std::process::exit(code); }
-    let code = host_main(&args, &[], &mut compile_fresh);
+    let code = host_main(&args, &mut compile_fresh);
     if code != 0 { std::process::exit(code); }
 }
 /// One run, from the process's start to its exit status: what `main` does with the command
-/// line, and what the resident runner's forked process does with a request's (`resident.rs`).
-/// `own`: descriptors the host holds for itself (`close_inherited_on_exec`).
-fn host_main(args: &[String], own: &[u32], compile: Compile<'_>) -> i32 {
+/// line.
+fn host_main(args: &[String], compile: Compile<'_>) -> i32 {
     // First, while this is the only thread: no program a module starts inherits a descriptor
     // this process was started with, or reads a secret's variable from this process.
-    if sys::close_inherited_on_exec(own).is_err() { say!("cannot list the descriptors this process was started with (/dev/fd)"); return 1; }
+    if sys::close_inherited_on_exec().is_err() { say!("cannot list the descriptors this process was started with (/dev/fd)"); return 1; }
     let variables = take_secret_variables(args);
     // On Linux, no process of the same user may read this one's memory or initial environment
     // (`/proc/PID/mem`, `environ`, ptrace), whatever the Yama setting: a program the module
@@ -4569,7 +4558,7 @@ mod tests {
         assert_eq!(said::prefixed("limit reached: x"), "witchy: limit reached: x\n");
         assert_eq!(said::prefixed("a trap\n  0: frame\n\ngrimoire: grant: all\n"), "witchy: a trap\nwitchy:   0: frame\nwitchy: \nwitchy: grimoire: grant: all\n");
         assert_eq!(said::prefixed(""), "witchy: \n");
-        let sources = [("main.rs", include_str!("main.rs")), ("profile.rs", include_str!("profile.rs")), ("resident.rs", include_str!("resident.rs")), ("test_batch.rs", include_str!("test_batch.rs")), ("sha.rs", include_str!("sha.rs"))];
+        let sources = [("main.rs", include_str!("main.rs")), ("profile.rs", include_str!("profile.rs")), ("test_batch.rs", include_str!("test_batch.rs")), ("sha.rs", include_str!("sha.rs"))];
         // Spelled in pieces, so this test is not itself a use.
         let ways = [["epr", "int"].concat(), ["std", "err()"].concat(), ["dbg", "!("].concat(), ["io::Std", "err"].concat()];
         let mut uses = Vec::new();

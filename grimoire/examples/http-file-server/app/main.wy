@@ -35,7 +35,7 @@ fn serve(allocator: &Allocator, clock: &Clock, site: &Dir<Read>, socket: Socket)
         Err(why):
             return 3
 
-// Serves until the run's deadline stops it.
+// Serves until it is stopped.
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock, site: Dir<Read>):
     // Seen at once: `grimoire run` passes standard output on a line at a time.
     console.line("serving")

@@ -1,2 +1,5 @@
+[launch]
+version = 1
+
 [files]
-config = "settings.conf"
+config = { from = "cwd", path = "settings.conf" }

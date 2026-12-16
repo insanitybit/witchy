@@ -1,10 +1,4 @@
-[run]
-entry = "main.wy"
-deadline-ms = 300000
-fuel-per-connection = 20000000
-net-bytes = "unlimited"
-file-bytes = "unlimited"
-
-[grants]
-document = "mirror.grants.toml"
-allocator = true
+[package]
+name = "coven-mirror-paths"
+version = "0.1.0"
+source = "paths.wy"

@@ -93,7 +93,7 @@ fn check_checkout(source: &Dir<Read>, path: &str) -> Result<(), U64>:
         Err(_):
             return Err(3)
 
-fn source_policy(source: &Dir<Read>, stage: &Dir<Write>, entry: &String, allocator: &Allocator) -> Result<(), U64>:
+fn source_policy(source: &Dir<Read>, stage: &Dir<Write>, entry: &String, drafting: Bool, allocator: &Allocator) -> Result<(), U64>:
     using mut sidecar: String = String.new(allocator)?:
         let path = entry.span()
         let stem = path.part(0, path.len() - 3)
@@ -103,6 +103,9 @@ fn source_policy(source: &Dir<Read>, stage: &Dir<Write>, entry: &String, allocat
         sidecar.clear()
         sidecar.push_utf8_slice(allocator, stem.as_bytes())?
         sidecar.push_text(allocator, ".policy")?
+        // A review may be of a project whose policy is still to be drafted.
+        if drafting && !source.exists(sidecar.as_str()):
+            return Ok(())
         if let Err(_) = copy_text(source, stage, sidecar.as_str(), allocator):
             return Err(4)
         return Ok(())
@@ -114,7 +117,7 @@ fn copy_grants(source: &Dir<Read>, stage: &Dir<Write>, grants: &String, allocato
         return copy_text(source, stage, grants.as_str(), allocator)
     return Ok(())
 
-fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, drafting: Bool, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     using entry: String = project.run_entry(doc, allocator)?:
         let granted = project.grant_document(doc, allocator)?
         let Some(document) = granted else None:
@@ -123,7 +126,7 @@ fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, out: 
             if !entry.span().ends_with_text(".wy") || !safe_path(entry.span()) || !safe_path(grants.span()):
                 return Err(2)
             copy_sources(source, stage, 0, source.exists("test.wy"), allocator)?
-            source_policy(source, stage, &entry, allocator)?
+            source_policy(source, stage, &entry, drafting, allocator)?
             copy_grants(source, stage, &grants, allocator)?
             copy_text(source, stage, "witchy.lock", allocator)?
             out.write_string(&entry)
@@ -147,7 +150,7 @@ fn prepare_suite(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, allocator:
             let path = name.span()
             if !path.ends_with_text(".wy") || !safe_path(path) || path.equals_text("test.wy") || path.starts_with_text("tests/"):
                 return Err(2)
-            source_policy(source, stage, &name, allocator)?
+            source_policy(source, stage, &name, false, allocator)?
     if args.count() == 3:
         let Ok(grants): String = args.get(allocator, 2) else Err(_):
             return Err(2)
@@ -157,6 +160,15 @@ fn prepare_suite(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, allocator:
         return Err(5)
     return copy_text(source, stage, "witchy.lock", allocator)
 
+fn for_review(args: &Args, allocator: &Allocator) -> Bool:
+    if args.count() != 1:
+        return false
+    let Ok(mode): String = args.get(allocator, 0) else Err(_):
+        return false
+    let review = mode.span().equals_text("review")
+    mode.close()
+    return review
+
 fn snapshot(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, out: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let Ok(saved): String = project.read_control(source, allocator, "witchy.toml") else Err(_):
         return Err(1)
@@ -165,11 +177,12 @@ fn snapshot(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, out: &Console<W
         return Err(code)
     let Ok(tree): Toml = Toml.parse_1_0(allocator, saved) else Err(_):
         return Err(2)
-    if args.count() != 0:
+    let drafting = for_review(args, allocator)
+    if args.count() != 0 && !drafting:
         tree.close()
         return prepare_suite(args, source, stage, allocator)
     brand tree.doc() as doc:
-        let result = prepare(&doc, source, stage, out, allocator)
+        let result = prepare(&doc, source, stage, drafting, out, allocator)
         tree.close()
         return result
 
@@ -179,7 +192,7 @@ fn main(args: Args, source: Dir<Read>, stage: Dir<Write>, out: Console<Write>, e
     stage.close()
     if let Err(code) = result:
         if code == 2:
-            if args.count() == 0:
+            if args.count() == 0 || for_review(&args, &allocator):
                 err.line("frozen builds require a local source entry and launch document in witchy.toml")
             else:
                 err.line("frozen package tests require local source and grant paths")

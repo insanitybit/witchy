@@ -1,8 +1,0 @@
-import "tuf/fetch_select.wy"
-import fs
-import time
-
-fn main(source: Dir<Read>, input: Console<Read>, output: Console<Write>, clock: Clock, allocator: Allocator):
-    let selected = select(&source, &source, &input, &output, clock.now_ms(), &allocator)
-    source.close()
-    report_select_failure(selected, &output)

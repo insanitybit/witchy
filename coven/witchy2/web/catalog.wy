@@ -1,0 +1,36 @@
+// The catalog `coven tuf catalog` verified, held to the alphabets its pages are written in.
+import "../mirror/paths.wy"
+import json_tree
+import span
+import string
+import vec
+
+pub fn field<'a>(object: &'a Json, name: Text) -> Result<Span<'a>, U64>:
+    let value = object.field(name)?
+    let text = value.text()?
+    return Ok(text.span())
+
+pub fn pin(value: Span) -> Bool:
+    return value.len() == 103 && value.starts_with_text("sha384:") && paths.digest_name(value.part(7, 103))
+
+pub fn registry_id(value: Span) -> Bool:
+    if value.is_empty() || value.len() > 64 || value.byte_or_end(0) == '.' || value.byte_or_end(0) == '-':
+        return false
+    for byte in value.as_bytes():
+        let lower = *byte >= 'a' && *byte <= 'z'
+        let digit = *byte >= '0' && *byte <= '9'
+        if !lower && !digit && *byte != '.' && *byte != '-':
+            return false
+    return true
+
+// `/packages/NAME/VERSION/`, if that is a page the mirror serves.
+pub fn package_route(name: Span, version: Span, allocator: &Allocator) -> Result<String, U64>:
+    using mut path: String = String.with_capacity(allocator, 112)?:
+        path.push_text(allocator, "/packages/")?
+        path.push_utf8_slice(allocator, name.as_bytes())?
+        path.push_text(allocator, "/")?
+        path.push_utf8_slice(allocator, version.as_bytes())?
+        path.push_text(allocator, "/")?
+        if !paths.package_page(path.span().part(10, path.byte_len())):
+            return Err(1)
+        return Ok(path)

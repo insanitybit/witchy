@@ -114,14 +114,14 @@ def exercise(worker):
 
 
 def exercise_pipeline(reader, stager, builder):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "coven/witchy2/tests"))
     import witchy_release
 
     with TemporaryDirectory() as path:
         root = Path(path).resolve()
-        prepared, staged, payload_file = root / "prepared", root / "staged", root / "payload"
-        prepared.mkdir()
-        staged.mkdir()
+        prepared, payload_file = root / "prepared", root / "payload"
+        staged = prepared / "packages/dependency"
+        staged.mkdir(parents=True)
         source = b"pub fn quantity() -> U64:\n    return 42\n"
         payload = witchy_release.pack("dependency", "1.2.3", {}, "root.wy", {"root.wy": source})
         payload_file.write_bytes(payload)
@@ -139,7 +139,7 @@ def exercise_pipeline(reader, stager, builder):
             [stager, "--payload-file", payload_file, "--stage-root", staged, "--", name, version, locked_digest, requires_pin],
             env={}, timeout=8,
         ).decode().strip()
-        (prepared / "main.packages").write_text(f"{name} {version}: ../staged/{entry} ; requires\n")
+        (prepared / "main.packages").write_text(f"{name} {version}: packages/{name}/{entry} ; requires\n")
         (prepared / "main.policy").write_text(
             "<standard>/: *\nmain.wy: Console<Write>\n"
             f"@{name}: nothing ; no unchecked ; digest {witchy_release.digest_of(source)}\n"

@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 
 from native_extract_witness import SigningOracle, pin, wire
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from witchy_release import pack
 
 

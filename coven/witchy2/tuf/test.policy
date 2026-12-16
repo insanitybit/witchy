@@ -11,5 +11,5 @@ package_imports.wy: Allocator ; no unchecked
 package_paths.wy: nothing ; no unchecked
 package_record.wy: Allocator ; no unchecked
 release_trust.wy: Allocator ; no unchecked
-@webauthn: nothing ; no unchecked ; digest sha384:54a4fef3280dd616d86a69943378fd661b7813aa1062ae69361b5b246837404831c4450b698a90c97bc47bae4abefd0e
-@webauthn/cose.wy: nothing ; no unchecked ; digest sha384:35ac282f06ec89d858e72dc58db2b8a01c6a4e844929c57a6ce5e08a8f60a2c1cdc6a764ab65de688d2b0be8afa3a299
+@webauthn: nothing ; no unchecked ; digest sha384:cd12823dff097149672eaecaa3e6c3f3ea6d92c5fbf38dc8892ee0c5b5bc180975e98b167a49b1d567839bc3764a173f
+@webauthn/cose.wy: nothing ; no unchecked ; digest sha384:fa865178c5dda9b0cc2e805e56466913b5deefff9dcec917c258b44504fdbe783131c95d0b9354d438aaccaae67c6e46

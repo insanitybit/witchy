@@ -1,4 +1,4 @@
 [package]
-name = "coven-codec"
+name = "coven-service"
 version = "0.1.0"
-source = "witchy2.wy"
+source = "service.wy"

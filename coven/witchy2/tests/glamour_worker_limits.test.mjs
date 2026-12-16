@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createContext, runInContext } from "node:vm";
 
-const worker = readFileSync(new URL("../../../grimoire/glamour-worker.mjs", import.meta.url), "utf8");
+const worker = readFileSync(new URL("../web/glamour-worker.mjs", import.meta.url), "utf8");
 const header = [0, 97, 115, 109, 1, 0, 0, 0];
 
 function inspect(sections) {

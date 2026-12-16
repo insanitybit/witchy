@@ -709,7 +709,7 @@ fn run_native_case(
         let mut answer = Vec::new();
         stdout.by_ref().take(4096).read_to_end(&mut answer).map(|_| answer)
     });
-    // Starting the process and its sandbox gets a second, as in package_tests.py.
+    // Starting the process and its sandbox gets a second.
     let limit = Instant::now() + Duration::from_millis(1000 + u64::from(deadline_ms));
     let status = loop {
         if let Some(status) = child.try_wait().map_err(problem)? { break status; }

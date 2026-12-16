@@ -9,8 +9,27 @@ unsafe extern "C" {
     safe fn kill(pid: c_int, signal: c_int) -> c_int;
 }
 
-/// Stop the program and its process group: it started in a session of its own.
+/// How long a program has to stop the programs it started, in milliseconds.
+const STOP_GRACE: u64 = 500;
+
+/// Whether `child` has exited. It stays unreaped, so its number stays its own.
+fn has_exited(child: c_int) -> bool {
+    let mut seen = SignalInfo::zeroed();
+    #[cfg(target_os = "macos")]
+    const WNOWAIT: c_int = 0x20;
+    #[cfg(target_os = "linux")]
+    const WNOWAIT: c_int = 0x01000000;
+    sys::waitid(1, child as u32, &mut seen, 4 | 1 | WNOWAIT) == 0 && seen.pid == child
+}
+
+/// Stop the program and its process group: it started in a session of its own. So did each
+/// program it runs itself, which only it can stop: ask it first, then kill what is left.
 fn stop_live(child: c_int) {
+    kill(child, 15);
+    let until = now().saturating_add(STOP_GRACE);
+    while !has_exited(child) && now() < until {
+        sys::poll(&mut [], 2);
+    }
     kill(-child, 9);
     kill(child, 9);
 }
@@ -75,12 +94,7 @@ pub(super) fn collect(
     let mut after_exit = 0;
     while !ended[0] || !ended[1] || !exited {
         if !exited {
-            let mut seen = SignalInfo::zeroed();
-            #[cfg(target_os = "macos")]
-            const WNOWAIT: c_int = 0x20;
-            #[cfg(target_os = "linux")]
-            const WNOWAIT: c_int = 0x01000000;
-            if sys::waitid(1, child as u32, &mut seen, 4 | 1 | WNOWAIT) == 0 && seen.pid == child {
+            if has_exited(child) {
                 exited = true;
                 stop_session(child);
                 reap(child, &mut wait_status);
@@ -272,6 +286,35 @@ mod tests {
         assert_eq!(result.code, 7);
         assert_eq!(result.output.bytes(), b"hello");
         assert_eq!(result.errors.bytes(), b"bad");
+    }
+
+    #[test]
+    fn asks_a_program_to_stop_before_killing_it() {
+        extern "C" fn stop(_: c_int) {
+            _exit(9);
+        }
+        unsafe extern "C" {
+            fn signal(signal: c_int, handler: usize) -> usize;
+        }
+        let mut ready = [-1; 2];
+        assert_eq!(sys::pipe(&mut ready), 0);
+        let child = unsafe { fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            setsid();
+            unsafe { signal(15, stop as *const () as usize) };
+            sys::write(ready[1], b"r");
+            loop {
+                pause();
+            }
+        }
+        assert_eq!(sys::read(ready[0], &mut [0; 1]), 1);
+        stop_live(child);
+        let mut status = 0;
+        reap(child, &mut status);
+        assert_eq!((status & 0x7f, (status >> 8) & 0xff), (0, 9));
+        close(ready[0]);
+        close(ready[1]);
     }
 
     #[test]

@@ -183,6 +183,54 @@ pub(super) fn draft_policy(uses: &[FileUse], digests: &[(String, String)]) -> Re
     Ok(out)
 }
 
+/// Code the program's author did not write: a package's files and the standard library's.
+fn foreign(file: &str) -> bool { file.starts_with(['@', '<']) }
+
+/// `review --draft`: `draft_policy` for the author of a program. A digest says "this text is the
+/// one that was reviewed", which is for code from elsewhere. The program's own files change in
+/// every edit, and what holds them is the capability list on their line, so they get no digest.
+/// A locked package's file that nothing imports is pinned too: it may use nothing.
+pub(super) fn draft_for_author(uses: &[FileUse], digests: &[(String, String)]) -> Result<String, String> {
+    let pinned = digests.iter().filter(|(name, _)| foreign(name)).cloned().collect::<Vec<_>>();
+    let mut out = draft_policy(uses, &pinned)?;
+    for (name, digest) in pinned.iter().filter(|(name, _)| !uses.iter().any(|used| used.file == *name)) {
+        out.push_str(&format!("{name}: nothing ; no unchecked ; digest {digest}\n"));
+    }
+    Ok(out)
+}
+
+/// `review --accept`: the policy with every digest set to this code, and what does not fit it
+/// then. A package's line without a digest gets one. A file in no line gets a `nothing` line if
+/// `main` reaches no function in it; one with reached code is left for its author, whose decision
+/// its authority is. No line's capabilities change.
+pub(super) fn accept(uses: &[FileUse], files: &[(String, String)], policy: &str) -> Result<(String, Vec<String>), String> {
+    let rules = rules(policy)?;
+    let placeholder = format!(" ; digest sha384:{}", "0".repeat(96));
+    let bare = files.iter().filter(|(name, _)| name.starts_with('@')).filter_map(|(name, _)| rule_for(&rules, name))
+        .filter(|rule| rule.digest.is_none()).map(|rule| rule.prefix.as_str()).collect::<BTreeSet<_>>();
+    let mut text = String::new();
+    for line in policy.lines() {
+        let (code, comment) = line.split_once('#').map_or((line, None), |(code, comment)| (code, Some(comment)));
+        let code = code.trim_end();
+        let prefix = code.trim().rsplit_once(": ").map(|(prefix, _)| prefix.trim()).or_else(|| code.trim().strip_suffix(':').map(str::trim));
+        if !prefix.is_some_and(|prefix| bare.contains(prefix)) { text.push_str(line); text.push('\n'); continue; }
+        text.push_str(code);
+        if code.ends_with(':') { text.push_str(" nothing"); }
+        text.push_str(&placeholder);
+        if let Some(comment) = comment { text.push_str(&format!("  #{comment}")); }
+        text.push('\n');
+    }
+    for (name, _) in files {
+        let reached = uses.iter().any(|used| used.file == *name && used.functions > 0);
+        if reached || rule_for(&rules, name).is_some() { continue; }
+        text.push_str(&format!("{name}: nothing ; no unchecked{}\n", if foreign(name) { placeholder.as_str() } else { "" }));
+    }
+    let (accepted, _) = repin(files, &[], &text)?;
+    let mut violations = check_policy(uses, &accepted)?;
+    violations.extend(check_digests(files, &accepted)?);
+    Ok((accepted, violations))
+}
+
 /// `wasm-caps --policy`: each file is held to the line of the policy that matches it most
 /// closely (a line ending in `/` matches what is under it, any other line one path exactly): `prefix: Allocator, Console<Write>`, `prefix: nothing`, or `prefix: *` (anything), and
 /// `; no unchecked` forbids unchecked memory operations there. A file no line covers is a
@@ -695,6 +743,29 @@ fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
         let (repinned, changed) = super::repin(&files, &legacy, &old).unwrap();
         assert_eq!(changed.len(), 1);
         assert!(super::check_digests(&files, &repinned).unwrap().is_empty() && repinned.contains("digest sha384:"), "{repinned}");
+    }
+    /// Accepting pins a package's code and lines for files that do nothing; it grants nothing.
+    #[test]
+    fn accepting_pins_packages_and_never_grants() {
+        let pin = |digit: &str| format!("sha384:{}", digit.repeat(96));
+        let used = |file: &str, functions: usize, authority: &[&str]| super::FileUse { file: file.into(), functions, authority: authority.iter().map(|s| s.to_string()).collect(), unchecked: Vec::new(), contracts: 0, unproved: Vec::new() };
+        let files = ["main.wy", "limits.wy", "@net", "@net/unused.wy"].iter().enumerate().map(|(i, name)| (name.to_string(), pin(&(i + 1).to_string()))).collect::<Vec<_>>();
+        let uses = vec![used("main.wy", 2, &["Console<Write>"]), used("limits.wy", 0, &[]), used("@net", 1, &["Net"])];
+        let (text, violations) = super::accept(&uses, &files, "main.wy: Console<Write>\n@net: Net  # reviewed").unwrap();
+        assert!(violations.is_empty(), "{violations:?}");
+        assert_eq!(text, format!("main.wy: Console<Write>\n@net: Net ; digest {}  # reviewed\nlimits.wy: nothing ; no unchecked\n@net/unused.wy: nothing ; no unchecked ; digest {}\n", pin("3"), pin("4")));
+        assert!(super::check_release_digests(&files[2..], &text).unwrap().is_empty());
+        // Accepted again, it does not change.
+        assert_eq!(super::accept(&uses, &files, &text).unwrap().0, text);
+        // A package that reaches further than its line, or that has no line, is not accepted.
+        let wider = super::accept(&uses, &files, "main.wy: Console<Write>\n@net: Allocator\n").unwrap().1;
+        assert_eq!(wider, vec!["@net can use Net, which the policy does not allow".to_string()]);
+        let missing = super::accept(&uses, &files, "main.wy: Console<Write>\n").unwrap().1;
+        assert_eq!(missing, vec!["@net is in no line of the policy".to_string()]);
+        // A draft pins what came from elsewhere, and the program fits it.
+        let draft = super::draft_for_author(&uses, &files).unwrap();
+        assert!(draft.contains("main.wy: Console<Write> ; no unchecked\n") && draft.contains(&format!("@net/unused.wy: nothing ; no unchecked ; digest {}\n", pin("4"))), "{draft}");
+        assert!(super::check_policy(&uses, &draft).unwrap().is_empty() && super::check_digests(&files, &draft).unwrap().is_empty());
     }
     /// A file imported through `..` is named by where it is, and a call chain of any depth is followed.
     #[test]

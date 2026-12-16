@@ -6,9 +6,9 @@ CDPATH= cd -- "$script_dir/.."
 
 export CARGO_TARGET_DIR="$PWD/witchyc/target"
 case "${1:-}" in
-    rust|python|borrowck) suite=$1; shift ;;
+    rust|native|borrowck) suite=$1; shift ;;
     "") suite=all ;;
-    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [Grimoire test options] | borrowck]" >&2; exit 2 ;;
+    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | native [-k PATTERN] [--with COVEN_PREFIX GRIMOIRE_PREFIX] | borrowck]" >&2; exit 2 ;;
 esac
 
 # Only the CLI integration tests select external proof tools. Avoid
@@ -34,40 +34,6 @@ unit_selection() {
 if [ "$suite" = rust ] && unit_selection "$@"; then
     unset WITCHY_WASM_READY_BINDING WITCHY_WASM_LEAN_ROOT
     exec t/compiler-cargo test "$@"
-fi
-
-# Give small selections an MBX reservation near their actual size.
-# Count ordinary test definitions for literal -k filters only. Unittest
-# still discovers every case, including generated and inherited methods.
-# Send the count through the exit status while locating proof tools.
-# Zero means unknown or broad, so the ordinary default applies.
-estimate_pid=
-if [ "$suite" = python ] && [ "${1:-}" = -k ]; then
-    perl -e '
-        my @filters;
-        while (@ARGV) {
-            exit unless shift eq "-k" && @ARGV;
-            my $pattern = shift;
-            exit if index($pattern, "*") >= 0;
-            push @filters, $pattern;
-        }
-        my $count = 0;
-        for my $path (glob "grimoire/tests/*.py") {
-            my ($module) = $path =~ m{/([^/]+)\.py$};
-            open my $file, "<", $path or exit;
-            local $/;
-            my $source = <$file>;
-            my $class = "";
-            while ($source =~ /^(?:class (\w+)|    def (test_\w+))/mg) {
-                if (defined $1) { $class = $1; next; }
-                my $name = "$module.$class.$2";
-                ++$count if grep { index($name, $_) >= 0 } @filters;
-                exit if $count >= 16;
-            }
-        }
-        exit $count;
-    ' -- "$@" &
-    estimate_pid=$!
 fi
 
 proof_tools=$(t/dev-cache-dir proof-checker)
@@ -156,7 +122,7 @@ runtime_tests() {
 host_tests() {
     CARGO_TARGET_DIR="$host_target" mise exec -- mbx test --release --locked \
         --manifest-path witchyc/tools/wasmtime-host/Cargo.toml || return
-    # The tests build the host; Grimoire then needs its crypto library beside it (t/build).
+    # The tests build the host, which needs its crypto library beside it (t/build).
     if [ "$(uname -s)" = Darwin ]; then
         mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
             t/publish-host-library.py "$host_target/release"
@@ -173,7 +139,7 @@ if [ "$suite" = borrowck ]; then
     borrowck_tests 0:20000 || status=$?
     exit "$status"
 fi
-if [ "$suite" != python ]; then
+if [ "$suite" != native ]; then
     host_pid=
     if [ "$#" -eq 0 ]; then
         host_target="$PWD/witchyc/tools/wasmtime-host/target"
@@ -230,99 +196,9 @@ if [ "$suite" = all ] && [ ! -e "$dev_cache/borrowck-passed/$inputs" ]; then
     fi
 fi
 if [ "$suite" != rust ]; then
-    # The default host suite runs eligible launches in a resident engine, which
-    # reuses compiled modules. The process boundary suite and the HTTP witness
-    # exercise the regular launch path.
-    resident=1
-    jobs=
-    next_jobs=
-    for option do
-        if [ -n "$next_jobs" ]; then
-            jobs=$option
-            next_jobs=
-            continue
-        fi
-        case "$option" in
-            --process-boundaries)
-                # Six cases can use at most six workers by default.
-                resident=0
-                if [ -z "$jobs" ]; then jobs=6; fi
-                ;;
-            --http-witness) resident=0 ;;
-            -j|--jobs) next_jobs=1 ;;
-            -j?*) jobs=${option#-j} ;;
-            --jobs=*) jobs=${option#--jobs=} ;;
-        esac
-    done
-    if [ "$resident" -eq 1 ] && [ -z "${WITCHY_WASMTIME_RESIDENT:-}" ]; then
-        # The resident engine shares the host's build: only the host crate itself is
-        # compiled again. Both builds write release/witchy-wasmtime-host, so copy the
-        # resident one out and then put the regular host back.
-        # Both builds are skipped when nothing the host is built from is newer than
-        # the resident engine copied out last time.
-        # Prune the separate t/build --parallel output tree before
-        # descending into it, even when running just one test.
-        resident_engine="$PWD/target/resident-engine"
-        resident_binary="$resident_engine/witchy-wasmtime-host"
-        host_build() {
-            mise exec -- mbx build --release --locked \
-                --manifest-path witchyc/tools/wasmtime-host/Cargo.toml "$@"
-        }
-        if [ ! -x "$resident_binary" ] || [ ! -x "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" ] ||
-           [ -n "$(find witchyc/tools/wasmtime-host mise.toml \
-               -path 'witchyc/tools/wasmtime-host/target' -prune -o \
-               -newer "$resident_binary" -print -quit)" ]; then
-            host_build --features resident
-            mkdir -p "$resident_engine"
-            cp "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" "$resident_binary.new"
-            host_build
-            if [ "$(uname -s)" = Darwin ]; then
-                mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
-                    t/publish-host-library.py "$CARGO_TARGET_DIR/release"
-                cp "$CARGO_TARGET_DIR"/release/libaws_lc_fips_*_crypto.dylib "$resident_engine/"
-            fi
-            # Last, so an interrupted build is not taken as current.
-            mv "$resident_binary.new" "$resident_binary"
-        fi
-        export WITCHY_WASMTIME_RESIDENT="$resident_binary"
-    fi
-    if [ -n "${WITCHY_WASM_TEST_LEAN_ROOT:-}" ]; then
-        export WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-$WITCHY_WASM_TEST_LEAN_ROOT}"
-    fi
-    if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}" ]; then
-        export WITCHY_WASM_READY_BINDING="${WITCHY_WASM_READY_BINDING:-$WITCHY_WASM_TEST_READY_BINDING}"
-    fi
-    if [ -n "$estimate_pid" ]; then
-        estimate=0
-        wait "$estimate_pid" || estimate=$?
-        case "$estimate" in
-            [1-9]|1[0-5]) jobs=$estimate ;;
-        esac
-    fi
-    # Limit the reservation for focused runs, including explicit selections.
-    # Leave option validation and error messages to the suite's parser.
-    if [ "$jobs" = 1 ]; then
-        cpus=1
-    else
-        cpus=$(getconf _NPROCESSORS_ONLN)
-        # A request for every CPU can wait minutes behind even a small
-        # reservation. Other MBX activity is only a hint. MBX still
-        # grants the actual capacity and the runner honors that limit.
-        if [ -z "$jobs" ] && [ "$cpus" -gt 11 ] && pgrep -x mbx >/dev/null 2>&1; then
-            cpus=$((cpus * 3 / 4))
-            if [ "$cpus" -lt 10 ]; then cpus=10; fi
-        fi
-        if [ "$cpus" -gt 16 ]; then cpus=16; fi
-        case "$jobs" in
-            [2-9]|1[0-5]) if [ "$jobs" -lt "$cpus" ]; then cpus=$jobs; fi ;;
-        esac
-    fi
-    mise exec -- mbx reserve --cpus "$cpus" -- \
-        uv run --no-project --managed-python --python 3.15.2 python grimoire/tests/run.py "$@" || status=$?
-    if [ "$#" -eq 0 ]; then
-        # The Wasm package test runner through the real launcher, apart from the timed suite.
-        mise exec -- uv run --no-project --managed-python --python 3.15.2 \
-            python grimoire/tests/test_native_packages.py || status=$?
-    fi
+    # The package suites and witnesses of installed native Coven and Grimoire.
+    export WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-${WITCHY_WASM_TEST_LEAN_ROOT:-}}"
+    t/compiler-cargo build --bin witchyc --bin witchy-local-relay || exit
+    t/test-native "$@" || status=$?
 fi
 exit "$status"

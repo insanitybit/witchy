@@ -104,7 +104,7 @@ def exercise(executable, fixture, scratch):
     root = (fixture / "root").read_bytes()
     trust = (fixture / "trust").read_bytes()
     target = (fixture / "target").read_bytes()
-    cache = scratch / "cache"
+    cache = scratch / "fetch-stage"
     copytree(fixture / "cache-2", cache)
     root_next = cache / "root_history/2.root.json"
     latest_root = root_next.read_bytes()
@@ -120,8 +120,8 @@ def exercise(executable, fixture, scratch):
     def request(*, coordinate=COORDINATE, mode="select"):
         body = {"coordinate": coordinate, "registry": "test", "root": pin(root), "trust": pin(trust),
                 "root_version": 2, "root_size": len(root), "trust_size": len(trust), "mode": mode}
-        return subprocess.run([executable, "--cache-dir", cache], input=wire(body) + b"\n" + root + trust,
-                              env={}, capture_output=True, timeout=22)
+        return subprocess.run([executable], input=wire(body) + b"\n" + root + trust,
+                              cwd=scratch, env={}, capture_output=True, timeout=22)
 
     def expect(wanted, **kwargs):
         result = request(**kwargs)
@@ -153,7 +153,7 @@ def exercise(executable, fixture, scratch):
     snapshot_path.write_bytes(snapshot)
     expect(expected)
 
-    checkpoint = cache / "coven-fetch-history"
+    checkpoint = scratch / "coven-fetch-history"
     history = f"2\n{pin(latest_root)}\n{len(timestamp)}\n".encode() + timestamp + snapshot
     checkpoint.write_bytes(history)
     expect(expected)

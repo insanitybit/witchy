@@ -1,4 +1,4 @@
-"""Exercise the standalone Witchy scaffolder and a copy with a small entry budget."""
+"""Exercise the standalone Witchy scaffolder."""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,12 +12,12 @@ def tree(project):
             for item in project.rglob("*")}
 
 
-def exercise(binary, limited):
+def exercise(binary):
     with TemporaryDirectory() as directory:
         workspace = Path(directory).resolve()
 
-        def run(*words, executable=binary):
-            return subprocess.run([executable, "new", *words], cwd=workspace,
+        def run(*words, cwd=workspace):
+            return subprocess.run([binary, "new", *words], cwd=cwd,
                                   env={"PATH": "/nonexistent"}, capture_output=True, timeout=5)
 
         app = {"witchy.toml", "main.grants.toml", "main.policy", "main.wy"}
@@ -57,19 +57,20 @@ def exercise(binary, limited):
         assert sorted(result.returncode for result in results) == [0, 1], results
         assert tree(workspace / "fixture-race").keys() == app
 
-        failure = run("fixture-interrupted", "--service", executable=limited)
-        assert failure.returncode == 1 and not failure.stdout and b"could not write the project" in failure.stderr, failure
-        assert not (workspace / "fixture-interrupted").exists()
-        assert not list(workspace.glob(".grimoire-*"))
+        closed = workspace / "closed"
+        closed.mkdir(mode=0o500)
+        failure = run("fixture-refused", "--service", cwd=closed)
+        assert failure.returncode == 1 and not failure.stdout and failure.stderr, failure
+        assert not list(closed.iterdir()) and not list(workspace.glob(".grimoire-*"))
 
         maximum_name = "a" * 63 + "0"
         accepted = run(maximum_name, "--service")
         assert accepted.returncode == 0, accepted
         assert b"content-length: 76" in (workspace / maximum_name / "reply.wy").read_bytes()
-    print("Scaffold shapes, prior-state preservation, concurrent creation, and failure cleanup passed")
+    print("Scaffold shapes, prior-state preservation, concurrent creation, and an unwritable folder passed")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: native_scaffold_witness.py GRIMOIRE GRIMOIRE_WITH_THREE_ENTRIES")
-    exercise(*(Path(arg).resolve() for arg in sys.argv[1:]))
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: native_scaffold_witness.py GRIMOIRE")
+    exercise(Path(sys.argv[1]).resolve())

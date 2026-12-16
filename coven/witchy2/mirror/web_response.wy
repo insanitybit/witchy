@@ -46,5 +46,5 @@ fn prepare_asset(root: &Dir<Read>, selection: WebSelection, route: WebRoute, out
 
 fn prepare_body(root: &Dir<Read>, selection: WebSelection, route: WebRoute, bootstrap: Option<&Integrity>, output: &mut [U8], allocator: &Allocator) -> Result<WebReply, U64>:
     let size = read_web_asset(root, selection.digest, route, output, allocator)?
-    let head = web_head(route, size, bootstrap, selection.framed, allocator)?
+    let head = web_head(route, size, bootstrap, allocator)?
     return Ok(WebReply(head, size))

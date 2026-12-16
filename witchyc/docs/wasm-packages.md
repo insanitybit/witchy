@@ -100,5 +100,4 @@ is allowed anything. Details: docs/wasm-capabilities.md.
 ## Not yet
 
 - The compiler fetches nothing. A list names what is already on disk. Grimoire fetches
-  verified copies from a local Coven registry and writes the list (Grimoire's
-  `examples/registry`).
+  verified copies from a Coven registry and writes the list.

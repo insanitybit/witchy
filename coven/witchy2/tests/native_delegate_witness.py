@@ -16,7 +16,7 @@ from native_extract_witness import SigningOracle, exercise, pin, wire
 
 def check_delegation(workers, extractor, library, coven):
     with TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         export = root / 'fixture'
         stage = root / 'stage'
         stage.mkdir(mode=0o700)
@@ -68,13 +68,20 @@ def check_delegation(workers, extractor, library, coven):
             key, signature = signed
             assert key.decode() == expected and len(signature) == 9254, (key, signature[:20])
             signatures.append({'keyid': expected, 'sig': signature.decode()})
-        final_request = {'role': 'lib', 'parent_pin': pin(parent)}
+        (stage / 'request.json').write_bytes(wire({'role': 'lib', 'parent_pin': pin(parent)}))
         (stage / 'signatures.json').write_bytes(wire(signatures[:1]))
-        assert run('finalize', final_request) == b'refused threshold\n'
+        finalized = root / 'finalized.json'
+        def finalize():
+            return subprocess.run([workers / 'tuf_delegate_finalize_native', '--stage', stage, '--out', finalized],
+                                  env={}, capture_output=True, timeout=15)
+        refused = finalize()
+        assert refused.returncode == 2 and not refused.stdout and b'threshold not met' in refused.stderr, refused
+        assert not finalized.exists()
         (stage / 'signatures.json').write_bytes(wire(signatures))
-        approved = run('finalize', final_request)
+        approved = finalize()
+        assert (approved.returncode, approved.stdout, approved.stderr) == (0, b'', b''), approved
         wanted = wire({'signed': json.loads(unsigned)['signed'], 'signatures': signatures})
-        assert approved == b'finalized\n' + wanted, approved[:100]
+        assert finalized.read_bytes() == wanted
         listed = json.loads(wanted)['signed']['targets']['lib/1.0.0.coven']
         assert listed['length'] == len(target) and listed['hashes'] == {'sha384': target_pin}, listed
         if coven:

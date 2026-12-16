@@ -310,6 +310,8 @@ impl Profile {
             && (write < 0 || self.allow_path(BOTH, write, true))
             && (output < 0 || self.allow_path(BOTH, output, true))
             && (staging < 0 || self.allow_path(BOTH, staging, true))
+            && super::read_aliases::descriptors().into_iter()
+                .all(|alias| alias < 0 || self.allow_path(READ, alias, true))
             && (listener < 0 || self.push(b"(allow network-inbound network-bind (local ip))\n"))
             && (super::net_access::dial_ports().1 == 0
                 || self.push(b"(allow network-outbound (remote ip))\n"))

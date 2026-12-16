@@ -7,8 +7,7 @@
 | `--heap-pages=N` | 3 | 3 to 16384 | Pages of program memory. The heap starts at byte 98304. |
 | `--stack-bytes=N` | 16384 | Multiples of 8, 1024 to 65536 | Call frame bytes below byte 66560. |
 
-Grimoire reads `heap-pages` and `stack-bytes` from `[run]` and passes them with
-the grant review. Compiler sessions use `prepare-grants INPUT DOCUMENT TEXT
+Compiler sessions use `prepare-grants INPUT DOCUMENT TEXT
 [PAGES STACK]` and apply the reviewed sizes when publishing the module.
 
 Allocations return an error when the requested extent cannot fit. Boxes and

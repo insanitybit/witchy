@@ -1,2 +1,0 @@
-build: --heap-pages=16
-run: --memory-pages=20 --unmetered --input={dir}/fasta.expected

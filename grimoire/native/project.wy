@@ -87,6 +87,26 @@ pub type LaunchPlan:
     arguments: Text
     input: Text
 
+fn project_source<G: Brand>(doc: &Doc<G>, source: Item<G>) -> Bool:
+    let Some(table) = doc.table(source) else None:
+        return false
+    let Some(field) = doc.get(table, "from") else None:
+        return false
+    let Some(from) = doc.str(field) else None:
+        return false
+    return Span.of(from.as_bytes()).equals_text("cwd")
+
+// Files the program reads. One it writes names its path in a table of its own.
+fn local_files<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
+    let Some(files) = doc.table(section) else None:
+        return false
+    let mut next = doc.first(files)
+    while let Some(item) = next:
+        if !project_source(doc, item):
+            return false
+        next = doc.next(item)
+    return true
+
 fn local_dirs<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
     let Some(dirs) = doc.table(section) else None:
         return false
@@ -96,13 +116,7 @@ fn local_dirs<G: Brand>(doc: &Doc<G>, section: Item<G>) -> Bool:
             return false
         let Some(source) = doc.get(grant, "root") else None:
             return false
-        let Some(root) = doc.table(source) else None:
-            return false
-        let Some(from_field) = doc.get(root, "from") else None:
-            return false
-        let Some(from) = doc.str(from_field) else None:
-            return false
-        if !Span.of(from.as_bytes()).equals_text("cwd"):
+        if !project_source(doc, source):
             return false
         next = doc.next(item)
     return true
@@ -157,6 +171,9 @@ fn local_launch<G: Brand>(doc: &Doc<G>, plan: &mut LaunchPlan) -> Result<(), Pla
             plan.input = "stdin"
         else if key.equals_text("dirs"):
             if !local_dirs(doc, item):
+                return Err(PlanRun)
+        else if key.equals_text("files"):
+            if !local_files(doc, item):
                 return Err(PlanRun)
         else if key.equals_text("listen"):
             if !local_listeners(doc, item):

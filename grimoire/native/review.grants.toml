@@ -1,0 +1,19 @@
+[launch]
+version = 1
+
+[flags]
+project-root = { type = "path", required = true }
+tree-root = { type = "path", required = true }
+
+[dirs]
+project = { root = { from = "arg", name = "project-root" }, rights = ["Write"] }
+tree = { root = { from = "arg", name = "tree-root" }, rights = ["Read"] }
+
+[args]
+args = { count = 2, max-bytes = 32 }
+
+[stderr]
+err = true
+
+[exec]
+tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witchyc"] }

@@ -3,8 +3,7 @@
 Coven stores a packed candidate by the SHA-384 of its canonical bytes.
 A separate maintainer ceremony uses WebAuthn to approve those exact bytes.
 The staged candidate and assertion evidence live in a private SQLite store.
-The loopback registry API and the Glamour catalog continue to use their
-existing signed-snapshot protocol.
+Approved candidates are sealed and published [over TUF](tuf.md).
 
 ## Maintainer browser review
 
@@ -100,11 +99,7 @@ independently from the CI origin.
 ## Local operator workflow
 
 Use an owner-only staging directory on a trusted local filesystem.
-Use the installed `coven` command with a matching Witchy Wasm host.
-The examples below build workers locally. For a compiler-free operator
-machine, provision the [pinned workers](#operate-without-a-compiler).
-The [hashed Python lock](approval-requirements.txt) supplies the test fixtures
-and interoperability checks. The following commands assume an authenticated
+Use the installed `coven` command. The following commands assume an authenticated
 local operator and out-of-band enrollment of each package maintainer.
 
 ```sh
@@ -192,62 +187,6 @@ includes the local staging and approval workers. Load the verified
 operator command. It selects the worker inventory for `coven stage` and
 `coven release` commands such as policy changes, challenge issuance, approval,
 receipt retrieval, and enrollment.
-
-### Operate with Wasm workers
-
-Build and check the workers on a trusted build machine. Install the Wasm
-files on the operator machine and provision their SHA-384 pins independently.
-Choose the primary worker by command and pass `--module FILE --module-pin PIN`.
-
-| `coven release` command | Primary worker | Additional challenge worker |
-| --- | --- | --- |
-| `set-policy` | `review_set_policy.wasm` | |
-| `enroll-start` | `review_enroll.wasm` | `review_issue_challenge.wasm` |
-| `enroll-finish` | `review_enroll.wasm` | |
-| `review-url`, `approve` | `review_commit.wasm` | |
-| `challenge` | `review_commit.wasm` | `review_issue_challenge.wasm` |
-| `receipt` | `review_receipt.wasm` | |
-
-For a locally packed candidate, `coven stage` also accepts
-`--module FILE --module-pin PIN` with `stage_candidate.wasm`. The same
-operator machine can use [pinned publisher and witness workers](tuf.md#sign-and-seal-without-a-compiler).
-
-For `enroll-start` and `challenge`, pass the additional worker as
-`--challenge-module FILE --challenge-pin PIN`. Coven requires both worker
-pairs when either is supplied. This is the local issuer, separate from the
-pinned browser issuer that cannot read candidate records.
-
-```sh
-src="$prefix/libexec/coven"
-for worker in review_set_policy review_enroll review_commit review_issue_challenge review_receipt; do
-  witchyc wasm-caps --policy "$src/$worker.policy" "$src/$worker.wy"
-  case "$worker" in
-    review_set_policy|review_issue_challenge) heap=128 ;;
-    *) heap=64 ;;
-  esac
-  witchyc build "$src/$worker.wy" -o "$worker.wasm" \
-    --heap-pages="$heap" --stack-bytes=65536
-done
-witchyc wasm-caps --policy "$src/stage_candidate.policy" "$src/stage_candidate.wy"
-witchyc build "$src/stage_candidate.wy" -o stage_candidate.wasm \
-  --heap-pages=96 --stack-bytes=65536
-```
-
-On the operator machine, provision the store separately using
-[pinned `coven release init`](ci-staging.md#run-the-staging-service).
-Pinned staging and policy installation use the existing store. Schema
-provisioning has its own worker and grant.
-
-```sh
-coven release set-policy --staging-dir "$COVEN_RELEASE_STAGING" \
-  --module "$policy_module" --module-pin "$policy_pin" verified-policy.json
-coven release enroll-start --staging-dir "$COVEN_RELEASE_STAGING" \
-  --module "$enroll_module" --module-pin "$enroll_pin" \
-  --challenge-module "$issuer_module" --challenge-pin "$issuer_pin" \
-  --package demo > enrollment-request.json
-coven release enroll-finish --staging-dir "$COVEN_RELEASE_STAGING" \
-  --module "$enroll_module" --module-pin "$enroll_pin" enrollment-response.json
-```
 
 ## Approval evidence
 

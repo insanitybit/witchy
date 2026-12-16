@@ -64,16 +64,17 @@ the edit because `answer` no longer satisfies its postcondition.
 
 ## Project commands
 
-Pass a project directory or its `witchy.toml` to `build`, `run`, `test`, or
-`lock`. Both relative and absolute project paths work.
+Pass a project directory or its `witchy.toml` to `build`, `run`, `test`,
+`review`, or `lock`. Both relative and absolute project paths work.
 
 `new` creates executable, library, service and tool scaffolds. The default
 executable scaffold uses a native launch manifest. `build` checks proofs and
 places the executable at `target/main` in the project. `run` builds a fresh
 artifact in a private temporary directory, starts it in the project
 directory, and forwards its exit status. Pass program arguments after
-`--`. The run plan supports console input, arguments, directories rooted
-in the project, and loopback listeners. `test` runs the executable cases in `[[test]]`
+`--`. The run plan supports console input, arguments, directories and read-only files
+of the project, and loopback listeners. For a program that takes a secret or a path
+of the operator's, `build` it and start `target/main` with the flags its manifest declares. `test` runs the executable cases in `[[test]]`
 from `witchy.toml`. It checks exact stdout bytes, accepts optional stdin and
 arguments, and compiles each case project once per suite.
 
@@ -118,8 +119,7 @@ path component must resolve directly, without a symbolic link. The runner
 opens the selected directory before starting the case and passes its descriptor
 with the declared right. Assertion failures include a source location and the
 comparison. Cases using operator directories report only the line, column,
-and reason for the failed comparison. The full package test command line
-remains available through the existing installer.
+and reason for the failed comparison.
 
 Use `grimoire test PROJECT --list` for case IDs and their input slots.
 Run one package case with `--case ID` or match full IDs with a case-sensitive
@@ -143,6 +143,29 @@ grimoire test sample-lib --reject tests/reject/upper.wy --expect W0402@2:13 --le
 
 Grimoire checks the consumer against the package's reviewed dependencies.
 The compiler checks the consumer in memory and emits a JSON report.
+
+## Review what a program can use
+
+The policy beside an entry, `main.policy`, says what each source file may use, and
+every build applies it.
+
+```sh
+grimoire review sample
+```
+
+`review` prints what each file can reach now and what the launch manifest grants a run.
+It exits with status 1 when the program does not fit its policy, saying why. With no
+policy, it prints a draft.
+
+- `--write-policy` writes that draft. Narrow it: it allows what the program already does.
+- `--accept` updates the digests of packages to the code you reviewed. It changes no
+  capability, and refuses while a file uses more than its line allows.
+- `--write-policy --replace` drafts an existing policy again.
+
+A project with registry dependencies is reviewed against its locked releases. Each
+command refuses to write if the policy changed while it was reading.
+
+## Run a service
 
 To build and run the generated HTTP service, use:
 
@@ -180,6 +203,8 @@ check failure preservation in a temporary workspace, run:
 grimoire/tests/native_install_witness.sh witchyc/target/release/witchyc
 ```
 
+`t/test native` runs that and every other check of Grimoire and Coven.
+
 ## Building with frozen registry dependencies
 
 Install native Coven and bind its prefix when you install Grimoire. Both
@@ -195,8 +220,7 @@ Run `grimoire lock PROJECT` to create or refresh `witchy.lock`. The
 native command reads explicit registry trust from `witchy.toml`, follows
 requirements from signed release payloads, and retains the existing pins
 for unchanged versions. It updates the lock only if the project manifest
-and previous lock still match the bytes it examined. Toolchain pinning
-and explicit snapshot recovery still use the existing CLI.
+and previous lock still match the bytes it examined.
 
 With a frozen TUF lock and reviewed policy, use the same `grimoire build`,
 `grimoire run`, and `grimoire test` commands. Grimoire snapshots the local
@@ -301,8 +325,7 @@ manifest. Pass a captured project directory and an empty private staging
 directory. Pass the corresponding absolute project path and the absolute
 Coven state directory after `--`. The caller owns the stage and can use
 the listing in its prepared build after checking the project's reviewed
-package policy. The installed Grimoire build entry point still needs that
-policy and preparation integration.
+package policy.
 
 The native resolver witness fetches a signed HTTPS fixture and builds a
 proof-checked executable from its staged files. It also checks refusal

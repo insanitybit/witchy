@@ -67,7 +67,7 @@ The release verifier checks the complete package record before using its
 digest. For multi-file packages it checks canonical paths and dependencies,
 the file table and every file's SHA-384, and the import closure from the entry.
 Single-file packages retain their opaque body and canonical header.
-[Package format](../README.md#coven-for-witchy-2)
+[Package format](../README.md)
 
 The preparation program accepts a read grant over a tree containing
 `incoming/`, `published/`, `initial-root.json`, and `release-trust.json`.

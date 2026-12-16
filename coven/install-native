@@ -43,7 +43,7 @@ tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 {
     for entry in inspect_release_native pack_release_native tuf_publisher_sign_native tuf_witness_seal tuf_seal_capture_native tuf_seal_records_native \
         tuf_delegate_capture_native tuf_delegate_records_native tuf_delegate_prepare tuf_delegate_sign tuf_delegate_finalize_native \
-        tuf_prepare_repository_native tuf_pack_repository_commit tuf_commit_repository \
+        tuf_prepare_repository_native tuf_pack_repository_commit tuf_commit_repository web_publish_native \
         tuf_rotate_policy tuf_rotate_publish_native coven_fetch_native tuf_prepare_cache tuf_fetch_staged tuf_fetch_staged_selector \
         tuf_checkpoint_selection tuf_checkpoint_timestamp tuf_checkpoint_root_file \
         tuf_checkpoint_root_cursor tuf_get tuf_extract ci_ca_native coven_ci_native staging_install_native staging_frame_native \
@@ -72,6 +72,7 @@ ci_sign ci-sign-native ci-sign
 ci_post ci-post-native ci-post
 PROGRAMS
 } | "$source/../../t/build-witchy-programs" "$compiler" native
+"$compiler" build "$source/web/filter.wy" -o "$stage/bin/filter.wasm"
 "$source/../../t/build-coven-ci-native" "$compiler" "$relay" "$stage/ci"
 mv -- "$stage/ci/"* "$stage/bin/"
 "$source/../../t/build-coven-review-native" "$compiler" "$relay" "$stage/review" "$prefix/bin"
@@ -108,6 +109,10 @@ cp -- "$source/coven-native-mirror-check" "$stage/bin/coven-native-mirror-check"
 cp -- "$source/coven-native-ci" "$stage/bin/coven-native-ci"
 cp -- "$source/coven-native-staging" "$stage/bin/coven-native-staging"
 cp -- "$source/coven-native-review" "$stage/bin/coven-native-review"
+cp -- "$source/coven-native-web" "$stage/bin/coven-native-web"
+for asset in coven.css glamour-browser.mjs glamour-worker.mjs glamour-frame.html; do
+    cp -- "$source/web/$asset" "$stage/bin/$asset"
+done
 mkdir -- "$prefix"
 claimed=yes
 mv -- "$stage/bin" "$prefix/bin"

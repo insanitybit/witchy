@@ -25,8 +25,8 @@ pub fn read_web_asset(root: &Dir<Read>, expected: Span, route: WebRoute, output:
         return Err(503)
     return Ok(length)
 
-// Match the browser code shipped by Grimoire, independently of the route table.
-fn shipped_script(route: WebRoute, digest: Span) -> Bool:
+// Match the browser code Coven ships, independently of the route table.
+pub fn shipped_script(route: WebRoute, digest: Span) -> Bool:
     match route:
         Bootstrap:
             return digest.equals_text("f0b355c6c76d69b565c8cde73739635bd0e14f25af043be57ea1ad755a227ca93e4c0eda01fe96148d480a2a5fef933d")

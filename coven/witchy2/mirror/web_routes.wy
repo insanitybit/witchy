@@ -41,30 +41,25 @@ pub fn asset_limit(route: WebRoute) -> U64:
 
 pub type WebSelection<'a>:
     timestamp: Span<'a>
-    framed: Bool
     digest: Span<'a>
     bootstrap: Span<'a>
 
 pub fn select_web_asset<'a>(table: Span<'a>, path: Span<'a>) -> Result<WebSelection<'a>, U64>:
     let Ok(header): Halves = table.split(10) else Err(rest):
         return Err(503)
-    let checked = header.head.equals_text("coven-web-https-4")
-    let framed = checked || header.head.equals_text("coven-web-https-3")
-    if !framed && !header.head.equals_text("coven-web-https-2"):
+    if !header.head.equals_text("coven-web-https-4"):
         return Err(503)
     let Ok(publication): Halves = header.tail.split(10) else Err(rest):
         return Err(503)
     if !paths.digest_name(publication.head):
         return Err(503)
-    if checked:
-        let Ok(rows): Halves = publication.tail.split(10) else Err(rest):
-            return Err(503)
-        if !paths.digest_name(rows.head) || !matches_sha384(rows.tail.as_bytes(), rows.head):
-            return Err(503)
-        return select_rows(publication.head, rows.tail, path, framed)
-    return select_rows(publication.head, publication.tail, path, framed)
+    let Ok(rows): Halves = publication.tail.split(10) else Err(rest):
+        return Err(503)
+    if !paths.digest_name(rows.head) || !matches_sha384(rows.tail.as_bytes(), rows.head):
+        return Err(503)
+    return select_rows(publication.head, rows.tail, path)
 
-fn select_rows<'a>(timestamp: Span<'a>, entries: Span<'a>, path: Span<'a>, framed: Bool) -> Result<WebSelection<'a>, U64>:
+fn select_rows<'a>(timestamp: Span<'a>, entries: Span<'a>, path: Span<'a>) -> Result<WebSelection<'a>, U64>:
     let mut rows = entries
     let empty = rows.part(0, 0)
     let mut previous = empty
@@ -86,10 +81,6 @@ fn select_rows<'a>(timestamp: Span<'a>, entries: Span<'a>, path: Span<'a>, frame
                 if packages == 64:
                     return Err(503)
                 packages += 1
-            Frame:
-                if !framed:
-                    return Err(503)
-                fixed += 1
             Bootstrap:
                 bootstrap = fields.tail
                 fixed += 1
@@ -99,10 +90,9 @@ fn select_rows<'a>(timestamp: Span<'a>, entries: Span<'a>, path: Span<'a>, frame
             digest = fields.tail
         previous = fields.head
         rows = row.tail
-    let expected = if framed: 6 else: 5
-    if fixed != expected:
+    if fixed != 6:
         return Err(503)
-    return Ok(WebSelection(timestamp, framed, digest, bootstrap))
+    return Ok(WebSelection(timestamp, digest, bootstrap))
 
 // The installer sorts ASCII paths. Strict ordering rejects duplicates
 // of every route, including routes other than the one being requested.

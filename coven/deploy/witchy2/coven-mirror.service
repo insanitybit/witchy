@@ -1,15 +1,17 @@
 [Unit]
-Description=Coven read-only Witchy HTTPS mirror
+Description=Coven read-only native Witchy HTTPS mirror
 
 [Service]
 Type=notify
-NotifyAccess=main
+NotifyAccess=all
 TimeoutStartSec=20s
 User=coven-mirror
 Group=coven-mirror
-Environment=WITCHY_WASMTIME_HOST=/opt/coven/bin/witchy-wasmtime-host
+WorkingDirectory=/srv/coven
 EnvironmentFile=/etc/coven/mirror.env
-ExecStart=/opt/coven/bin/coven tuf serve --mirror /srv/coven/published --tls-key /etc/coven/keys/mirror.der --module /opt/coven/libexec/coven-mirror.wasm --module-pin ${COVEN_MIRROR_MODULE_PIN} --tls-ca-file /etc/coven/mirror-ca.pem --tls-ca-pin=${COVEN_MIRROR_TLS_CA_PIN} --tls-check-module /opt/coven/libexec/coven-mirror-tls-check.wasm --tls-check-pin ${COVEN_MIRROR_TLS_CHECK_PIN}
+LoadCredential=mirror.der:/etc/coven/keys/mirror.der
+LoadCredential=mirror-ca.pem:/etc/coven/mirror-ca.pem
+ExecStart=/opt/coven/libexec/coven-mirror-native-launch
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=5s

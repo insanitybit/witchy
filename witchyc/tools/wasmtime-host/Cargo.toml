@@ -27,6 +27,3 @@ zeroize = "=1.9.2"
 # A development build only: WITCHY_GUEST_PROFILE=1 samples the guest's call stack every 100 µs
 # and prints where the run spent its time. The default host has none of it.
 guest-profile = []
-# Test suites only: `--resident=fd:N` runs many runs, each in a process forked from one resident
-# process that keeps compiled modules (src/resident.rs). A default build has none of it.
-resident = []

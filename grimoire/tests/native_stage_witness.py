@@ -7,7 +7,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "coven/witchy2/tests"))
 import witchy_release
 
 
@@ -22,16 +22,16 @@ def requirements_pin(requires):
     )
 
 
-def exercise(binary, limited):
+def exercise(binary):
     with TemporaryDirectory() as directory:
         workspace = Path(directory).resolve()
         payload_path = workspace / "payload"
         name, version = "fixture-package", "1.2.3"
 
         def run(root, payload, *, lock_name=name, lock_version=version, pin=None,
-                requires_pin=None, executable=binary):
+                requires_pin=None):
             return subprocess.run(
-                [executable, "--payload-file", payload_path, "--stage-root", root, "--",
+                [binary, "--payload-file", payload_path, "--stage-root", root, "--",
                  lock_name, lock_version, pin or witchy_release.digest_of(payload),
                  requires_pin or requirements_pin({"peer": "0.1.0"} if payload == second else {})],
                 env={}, capture_output=True, timeout=5,
@@ -96,7 +96,7 @@ def exercise(binary, limited):
         oversized = first + bytes(1 << 20)
         payload_path.write_bytes(oversized)
         refused = run(root, oversized)
-        assert refused.returncode == 2 and not refused.stdout and not list(root.iterdir()), refused
+        assert refused.returncode == 1 and not refused.stdout and not list(root.iterdir()), refused
 
         payload_path.write_bytes(second)
         root = folder("symlink")
@@ -114,8 +114,9 @@ def exercise(binary, limited):
         assert list(root.iterdir()) == [root / "files"]
         assert staged_files(root / "files") == sources
 
-        root = folder("rollback")
-        refused = run(root, second, executable=limited)
+        root = folder("closed")
+        root.chmod(0o500)
+        refused = run(root, second)
         assert refused.returncode == 3 and not refused.stdout and not list(root.iterdir()), refused
     print("Native release staging matched both formats, rejected invalid releases and preserved prior trees")
 
@@ -123,9 +124,9 @@ def exercise(binary, limited):
 def exercise_build(stager, builder):
     with TemporaryDirectory() as directory:
         root = Path(directory).resolve()
-        bundle, staged, prepared = root / "payload", root / "staged", root / "prepared"
-        staged.mkdir()
-        prepared.mkdir()
+        bundle, prepared = root / "payload", root / "prepared"
+        staged = prepared / "packages/fixture-package"
+        staged.mkdir(parents=True)
         name, version = "fixture-package", "1.2.3"
         sources = {
             "main.wy": b'import "lib/helper.wy"\n\npub fn answer() -> U64:\n    return helper.number()\n',
@@ -147,7 +148,7 @@ def exercise_build(stager, builder):
             'fn main(out: Console<Write>):\n    out.print_int(fixture_package.answer())\n'
         )
         entry = admitted.stdout.decode().strip()
-        (prepared / "main.packages").write_text(f"{name} {version}: ../staged/{entry} ; requires\n")
+        (prepared / "main.packages").write_text(f"{name} {version}: packages/{name}/{entry} ; requires\n")
         (prepared / "main.policy").write_text(
             "<standard>/: *\nmain.wy: Console<Write>\n"
             f"@{name}: nothing ; no unchecked ; digest {witchy_release.digest_of(sources['main.wy'])}\n"
@@ -174,9 +175,9 @@ def exercise_build(stager, builder):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4):
-        raise SystemExit("usage: native_stage_witness.py STAGER STAGER_WITH_TWO_ENTRIES [BUILD_PREPARED]")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: native_stage_witness.py STAGER [BUILD_PREPARED]")
     tools = tuple(Path(arg).resolve() for arg in sys.argv[1:])
-    exercise(*tools[:2])
-    if len(tools) == 3:
-        exercise_build(tools[0], tools[2])
+    exercise(tools[0])
+    if len(tools) == 2:
+        exercise_build(*tools)

@@ -45,8 +45,8 @@ Linux architecture.
 WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh runner ./runner-release
 ```
 
-Use the [independent archive digest procedure](../README.md#build-and-install-the-runtime)
-to verify and extract `coven-runner-native.tar`. Install the extracted
+Use the [independent archive digest procedure](../README.md#install-the-runtime)
+to verify and extract `coven-runner.tar`. Install the extracted
 `opt/coven` as the root-owned runtime tree on the runner. This role has no
 systemd services. Keep the runtime and configuration writable only by
 operators and the signing seed readable only by the dedicated runner user.

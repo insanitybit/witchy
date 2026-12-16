@@ -1,11 +1,11 @@
 # Drafted from what each file uses now: review it, narrow it, keep it beside the program.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:c5bb7652af61d01f9e45d3fdae24d27b5c08b7807fb084ef020520592bbb53074f345f1546829a82e055ad827d453aef
-<standard>/wasm-vec-text.wy: Allocator ; digest sha384:a103e037aa26ed7f92d52cb3615212963dd623e6c651bf093fc19586f59ea8ff1c6394632ccb53bfd74e9633a06cec5c
+<standard>/wasm-vec.wy: Allocator ; digest sha384:93656789997cc7a6e56f5c346ff332d76b78c2162d1ba7d48cedc9fafc983d979a92919c3ead82ded8196e3a21f8111e
+<standard>/wasm-vec-text.wy: Allocator ; digest sha384:3e4836e3a3c8765d3883015d633f5e9ba96122535f08ffcfe5b41ca3b81bb9b3f026218e94ccd117e9256d4290c480ea
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
-<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:9030f9c7820ae6f01ad1e38847f671143f78d5e0748e315ea5d6d15b658198a65a8df563f0d4be8ba0efceffa639871b
-<standard>/wasm-fs.wy: Dir<Read>, File<Read> ; no unchecked ; digest sha384:7e9b4fc6ca0323651b4d6ac45cd5abe41168f4edd0da40bd33d001626d552e7d648946ee17b339787fb345e1704f85fc
-<standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:dcacd60b8d26c148873d91d468ecb659f8886426427b4d85122daf5bdea4e640f3250deb5a6a6f52ff53757199c668da
+<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:f36ac913e94eaf29790564f620f02468da1a497f05eaf815692667dad42776f8f5b10d4073f85b0ac50095efe3706213
+<standard>/wasm-fs.wy: Dir<Read>, File<Read> ; no unchecked ; digest sha384:d9b1ffda0166a0931e0c8c5ce51ca0dbd453364236e1eecd744c3845b47e08058594eb893555aafad60b67618679b6e2
+<standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:afc19f09ccb158c6854eb385ff376e92c1b4cf91738ae4f8afcfd33262c505381391d507d4f404da031c70ab591ecd6f
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
 <standard>/wasm-console.wy: nothing ; no unchecked ; digest sha384:7418dc835d36ec74f4477eeb427e2225b96c91a182fe810d63fe4f45e824d001918a3b8daa8ea7aa88c452c90b40b6d3
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
@@ -15,20 +15,20 @@
 <standard>/wasm-net.wy: Listener, Socket ; no unchecked ; digest sha384:e0c8edb9f00c7048c3f23acc2ba95cc359fd32ec8ccb86e0cf2aa0c5884a692d02781ae0b2b6d5a576c701992b4fb56f
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
-<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
+<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:dfca73104fa0a2f3ac4d0751ceddae465085b343632a8362c40f615d80c7801a8d8d193643949d7c459631f2d058381a
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:0d67b01c013299cd1f9dd589ace5f9574d318825794046eeb8578e797fe0cfd29ffd3d94161d283901b1d5cacb07acc4
 <standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:1ed85a9e5a1a8edd9ff8c549dd5d40dfb3f7ed37d966ae2e4b05a6ab8ae632b83f88367878e994ece4d9e74257785ab0
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:4b903b60773d9cb0ff2908e6bff018c0ba3801c39f2e289298f3764ff825f081943fd74557ee8c4a10172dfa96209323
 mirror/identity.wy: Dir<Read> ; no unchecked ; digest sha384:830ce10177ae0c6c8715ad25712a72ba9045124237ff0ca6de87f13366287dab1d199d112f18dde071abf0a654a4a1a7
 mirror/paths.wy: nothing ; no unchecked ; digest sha384:d82837f824ae27688039b9a51c752cbb0c19447a639d5e1df2c216e5a223254fe8576673b5e782075cf2a45068410317
 mirror/routes.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:7197fe2e667a875e043da5ff204e21fec4e67d9ae346e1fa5708b459909501429e1f129cd7d709b681973961a79470f1
-mirror/web_routes.wy: nothing ; no unchecked ; digest sha384:0099e32714fe554b799b5657b046e25fbe74c941417f3e41f9fb0ac748573e33f6ee6ba33c099f5a1c523b9b21934375
+mirror/web_routes.wy: nothing ; no unchecked ; digest sha384:f75ad4e284db5a866603643f8b8f16669acce1da4fbe8eb14e08388969e30eb5fd4006904a7e8bf0212064ca386ec579
 <standard>/wasm-crypto.wy: Rand, TlsSigner ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
-mirror/web_assets.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:7cec0bad2db11e2b445a5e0b88b9aa29dfd0a8d92fef1c936e5d97ff5fe1305a34f417d6607eeb1f69c63b003bdb8d13
+mirror/web_assets.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:9c8d7ba9c580fdec4b14ef284b5fb39a0c9a047c44cae73af9e3ef5f4f41ffc04f35ad90e5b7bf7f4788acc47c7d9c48
 review/integrity.wy: Allocator ; no unchecked ; digest sha384:d6641675376bceb0155bd09ef58fb31a03d2fcda22b51fa63ec2de89168e63aa7d0c5a6130326359a8a6584746b78c15
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:ece77e765f2746bd5d5a89a297be802fead61869e2e3bdf2b4f8d5839494b264a182076e03040e3593a043a62ed42770
-mirror/web_headers.wy: Allocator ; no unchecked ; digest sha384:adae31d2bdde44f55e10206510cb8f264d6f2a31c3b37f160b093dbd5ed03520b0d6b0bc0e76572d044fba42ae9894ed
-mirror/web_response.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:5d0557ff02daead3924bd8282ec89a47df6ac57245c5cf51bdf402ceba5c3f9a14dfbbbca27b3ec4d1cef966196662e0
+mirror/web_headers.wy: Allocator ; no unchecked ; digest sha384:4ef14ccb1420056630948c3fc9f199a2bd7c3d85547647ef76cb37545e7da86cb85bc71954addf16e499d359987dc45f
+mirror/web_response.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:aa05ea67b56edc4b48a8e7cab03b140da06c3684e5ecfc02ac91938df2d4a39848ded25f04a52613a1df9ec87115792e
 <standard>/wasm-tls-certificates.wy: Allocator ; no unchecked ; digest sha384:24451394e655587c020d6d188ef5aef1b04b0cd58d6bd8a2bf0d526f888840124671694ef7f8cbeadfed0245c2786355
 <standard>/wasm-tls-hello.wy: nothing ; no unchecked ; digest sha384:a9c7cfc48cacd7e197a5c3e1e1e1d46c30ad621e773b7cd37740c177cd7038389e2239d21e86b879077cdbe0fa293f24
 <standard>/wasm-tls-kdf.wy: nothing ; no unchecked ; digest sha384:cc8554afba379567e4ac066a3ef72830be3cd6766c6d1f811f2e6772f39e36a5f7a32de5938702338c1c8f875e2a87b9
@@ -47,7 +47,7 @@ mirror/web_response.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:5d05
 <standard>/wasm-tls.wy: Allocator, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:203143247dae00dc3b1a95f32880f3d57d0443aefaa802a204302057cfb6f6331a4e57bff7aa212775aa17ad2560e304
 <standard>/wasm-tls-server-socket.wy: Allocator, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:a78f3ec784ed983a48246d55f780b997ce3de305da15460e7d8483e34ab8ecf5e199ecde0fd2f30c60bff0ce18ea2850
 mirror_https.wy: Allocator, Dir<Read>, File<Read>, Listener, Rand, Socket, TlsSigner ; no unchecked ; digest sha384:dc06166192d9477ed85d3c6683355189721b9d7d369e75c75bf5a5211fe2d7603456af54056c517829dc7c8733bcbf28
-<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:14a023121e1b3c5d94e9cedb600049ae31c48dbf1c27645590e3bb794ec15a85fb71817b780f320d5c6dbe04ff6da925
+<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:56ecdd57a7e150aff96d9183ad966b9833e939f6eda9baaa48d788d100e7b7b940ba9f3b1b86c96080b95a9ab06320d5
 response_fields.wy: Allocator ; no unchecked ; digest sha384:82f8165c6d6802a41cf9882292912200aabdf63c73038f152b8320ac25a4e627d937d27b58a4327f3aecce93067ca14c
 <standard>/wasm-https.wy: Socket ; no unchecked ; digest sha384:c3f8d857021f0261af4f8df6c392b32bd662c19d6083ac04fdd26ff4a9fd3f50fb9e0417c30917bbe3aa1d43c07f5b45
 <standard>/wasm-https-fs.wy: File<Read>, Socket ; no unchecked ; digest sha384:9670fbcceeb9590f3c8c7e3ef4a57926fd882cab5da1528631706e44618b51287013a2d537ed9643f06e7cf118a1dd91

@@ -1,6 +1,6 @@
 use std::{env, fs, process::ExitCode};
 
-const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml [--manifest-digest=SHA256|--reviewed-manifest-stdin]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc <wasm-effects|native-effects> [--check INSTANCE noalloc|noblock|nosuspend|noreentry] FILE\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc emit-core FILE\n       witchyc emit-core --batch FILE...\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
+const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml [--manifest-digest=SHA256|--reviewed-manifest-stdin]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc <wasm-effects|native-effects> [--check INSTANCE noalloc|noblock|nosuspend|noreentry] FILE\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc emit-core FILE\n       witchyc emit-core --batch FILE...\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc review <--show|--draft|--accept> [--frozen-packages] FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
 
 #[global_allocator]
 static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -449,6 +449,26 @@ fn run() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(errors) => { for e in errors { eprintln!("error: {e}"); } ExitCode::FAILURE }
+        };
+    }
+    // A native program and the policy beside it (docs/wasm-capabilities.md): exit 1 if it does
+    // not fit. A draft or an accepted policy is printed for the caller to keep.
+    if let [command, mode, rest @ ..] = args.as_slice() && command == "review" {
+        use witchy_two::compiler::Review;
+        let mode = match mode.as_str() { "--show" => Some(Review::Show), "--draft" => Some(Review::Draft), "--accept" => Some(Review::Accept), _ => None };
+        let (frozen, input) = match rest {
+            [input] => (false, Some(input)),
+            [flag, input] if flag == "--frozen-packages" => (true, Some(input)),
+            _ => (false, None),
+        };
+        let (Some(mode), Some(input)) = (mode, input) else { eprintln!("{USAGE}"); return ExitCode::from(2); };
+        return match witchy_two::compiler::review(input.as_ref(), mode, frozen) {
+            Ok((text, violations)) => {
+                if mode != Review::Accept || violations.is_empty() { print!("{text}"); }
+                for violation in &violations { eprintln!("{violation}"); }
+                if violations.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Err(error) => { eprintln!("{error}"); ExitCode::from(2) }
         };
     }
     // A program held to a per-file authority policy: exit 1 and the violations if it does not fit.

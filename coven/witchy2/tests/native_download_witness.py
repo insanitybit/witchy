@@ -63,10 +63,9 @@ def exercise(compiler, work, signed_fixture=None):
             return binary
 
         downloader = build("download", manifest)
-        default = build("default", manifest.replace("write-file-bytes = 2097152\n", ""))
         destination = work / "sealed"
 
-        def respond(server, address, body, status, early_close):
+        def respond(server, address, body, status):
             connection, _ = server.accept()
             with connection:
                 connection.settimeout(5)
@@ -79,12 +78,7 @@ def exercise(compiler, work, signed_fixture=None):
                         request.extend(part)
                     assert request.startswith(f"GET {PACKAGE_PATH} HTTP/1.1\r\nHost: {address}\r\n".encode())
                     tls.sendall(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n".encode())
-                    try:
-                        tls.sendall(body)
-                    except (ssl.SSLEOFError, BrokenPipeError, ConnectionResetError):
-                        if early_close:
-                            return
-                        raise
+                    tls.sendall(body)
                     try:
                         tls.unwrap().close()
                     except (ssl.SSLEOFError, ConnectionResetError):
@@ -96,9 +90,9 @@ def exercise(compiler, work, signed_fixture=None):
                                   input=json.dumps(request, separators=(",", ":")).encode() + b"\n",
                                   env={}, capture_output=True, timeout=16)
 
-        def download(binary, body, length, status="200 OK", early_close=False, server=listener):
+        def download(binary, body, length, status="200 OK", server=listener):
             address = f"localhost:{server.getsockname()[1]}"
-            peer = workers.submit(respond, server, address, body, status, early_close)
+            peer = workers.submit(respond, server, address, body, status)
             result = run(binary, {"origin": f"https://{address}", "path": PACKAGE_PATH, "length": length},
                          ["--mirror-endpoint", address])
             try:
@@ -134,8 +128,6 @@ def exercise(compiler, work, signed_fixture=None):
                    "ca_pin": "sha384:" + "0" * 96}
         rejected = run(downloader, request, ["--mirror-endpoint", endpoint])
         assert (rejected.returncode, rejected.stdout, rejected.stderr) == (0, b"refused 7\n", b""), rejected
-        assert not destination.exists()
-        assert download(default, large, LIMIT, early_close=True) == b"refused 6\n"
         assert not destination.exists()
         assert download(downloader, b"short", 6).startswith(b"refused ")
         assert not destination.exists()

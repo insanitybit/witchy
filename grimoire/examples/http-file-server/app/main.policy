@@ -1,5 +1,5 @@
-# What each file of main.wy may use. The compiler applies it to every build; grimoire stages it
-# beside the entry with the verified registry copy of @httpd.
+# What each file of main.wy may use. The compiler applies it to every build.
+# The same policy holds for a checkout (main.packages) and a registry release.
 <standard>/: *
 main.wy: *
 # The file server package is given connections, a read-only directory, a clock and memory: it

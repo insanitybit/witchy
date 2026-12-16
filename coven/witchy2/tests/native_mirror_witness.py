@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
         (published / relative).mkdir(parents=True, exist_ok=True)
     stamp = b'{"native":true}\n'
     (published / "metadata/timestamp.json").write_bytes(stamp)
-    source = Path(__file__).resolve().parents[3] / "grimoire"
+    source = Path(__file__).resolve().parents[1] / "web"
     catalog = b"<!doctype html><title>Disposable Coven catalog</title>\n"
     web_assets = published / "web/assets"
     web_assets.mkdir(parents=True)
@@ -82,6 +82,7 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
         "/": catalog,
         "/coven.css": b"body {}\n",
         "/filter.wasm": b"\0asm",
+        "/glamour-frame.html": (source / "glamour-frame.html").read_bytes(),
         "/glamour-browser.mjs": (source / "glamour-browser.mjs").read_bytes(),
         "/glamour-worker.mjs": (source / "glamour-worker.mjs").read_bytes(),
     }
@@ -91,7 +92,8 @@ with tempfile.TemporaryDirectory(prefix="native-mirror-") as name:
         (web_assets / digest).write_bytes(content)
         rows.append(f"{route} {digest}\n")
     (published / "web/routes").write_text(
-        f"coven-web-https-2\n{hashlib.sha384(stamp).hexdigest()}\n" + "".join(rows)
+        f"coven-web-https-4\n{hashlib.sha384(stamp).hexdigest()}\n"
+        f"{hashlib.sha384(''.join(rows).encode()).hexdigest()}\n" + "".join(rows)
     )
     conf = root / "leaf.conf"
     conf.write_text("[v3_leaf]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")

@@ -4,7 +4,7 @@ Run `grimoire test .` in a package with a `test.wy`. Import other test members f
 
 ```sh
 grimoire test examples/package-tests --list
-grimoire test examples/package-tests --filter '*::adds' --json
+grimoire test examples/package-tests --filter '*::adds'
 ```
 
 A case can select a fixture with `using` and a local or import-qualified function name. The compiler reads the case’s checked parameter labels, types and borrow modes. The provider returns a record with a field for each parameter. Owned fields can be lent to the case and borrowed fields can be passed through. When a case takes ownership, the adapter opens the fixture once and moves its fields into the call. Normal sealing and loan checks apply. An incompatible field fails at the case declaration during compilation.
@@ -28,11 +28,11 @@ A case's parameters, or those of the fixture function it names with `using`, com
 | Parameter | What the case gets |
 | --- | --- |
 | `&Allocator` (in a fixture function also `Allocator`, to keep in the record it returns) | a heap of the case's own: every case runs in a fresh store with the default three-page program memory and private allocator memory, so it starts empty, a case cannot exhaust another's, and running out is an ordinary `Err`, not a trap |
-| `U64` | a word the runner passes (`--word`, `offer_word`, a session's `args`) |
-| `&Console<Read>` | bytes the runner passes (`--bytes`, `offer_bytes`) |
+| `U64` | a word the runner passes (`--word`) |
+| `&Console<Read>` | bytes the runner passes (`--bytes`) |
 | `&Clock` | a pinned clock of the case's own (`--clock`, [below](#time)) |
 | `&Rand` | real randomness, as a release executable draws it |
-| `&Dir<Read>`, `&Dir<Write>` | a directory the runner binds (`--read-dir`, `--fixture`, `offer_directory`, ...) |
+| `&Dir<Read>`, `&Dir<Write>` | a directory the runner binds (`--read-dir`, `--write-dir`, `--fixture`) |
 
 So code that uses `Vec`, `String` or `HashMap` is tested natively:
 
@@ -47,7 +47,7 @@ Diagnostics name your files (`tests/samples.wy:12:5`), not the staged copy the s
 
 ## One command, and the time a case gets
 
-`grimoire test .` runs the native cases and then each executable the manifest declares with `[[test]]` (name, project, exact stdout, and optionally `stdin`: the text given as its standard input when its grant document grants `[input] ... = { stdin = true }`; empty otherwise), and fails if either fails. With a selecting flag (`--case`, `--filter`, `--list`, `--json`, ...) it runs the native cases only; `--projects` runs only the declared executables.
+`grimoire test .` runs the native cases and then each executable the manifest declares with `[[test]]` (name, project, exact stdout, and optionally `stdin`: the text given as its standard input when its grant document grants `[input] ... = { stdin = true }`; empty otherwise), and fails if either fails. With a selecting flag (`--case`, `--filter`, `--list`) it runs the native cases only; `--projects` runs only the declared executables.
 
 A case may run for 100 ms. That is the time the host measures inside the case: the host's own start and the module's compilation, which the first case of a run triggers, are not charged to it. Set another limit, from 25 to 4000 ms, for a run with `--case-deadline-ms N` or for the package in its manifest:
 
@@ -112,7 +112,7 @@ always test fn round_trips(random: &Rand) -> Result<(), Failure>:
     return testing.eq_u64(values.decode(values.encode(n)), n)
 ```
 
-These also always run: a case given a real directory to write to (`--write-dir`), a case that calls a package's C code, and the executables declared with `[[test]]`. Delete `target` to forget every result. The Wasm runner runs every case: it generates no machine code and links nothing, so a skip would save it little.
+These also always run: a case given a real directory to write to (`--write-dir`), a case that calls a package's C code, and the executables declared with `[[test]]`. Delete `target` to forget every result.
 
 When nothing at all has changed, `grimoire test` does not check or prove the program again either. After a run in which every selected case passed and could be skipped, it keeps the list of files that run read in `target/test-runs`, including those it looked for and did not find, with a hash of each. If you ask for the same thing again and every answer is the same, it prints the same cases as `(cached)`. Change any of those files, the options, the compiler or the Lean executable and the suite is checked as usual. Use `--fresh` to check, prove and run everything regardless.
 
@@ -128,44 +128,25 @@ Set `WITCHY_TEST_PROOF_CACHE` to an absolute path to put the directory elsewhere
 
 ## Supplying resources
 
-The default runner binds empty, scalar or explicitly provided slots and reports every selected case. An optional `main(tests: Tests, grants: TestGrants)` can offer named fixtures to selected descriptors. Collection opens no resources. Each bind checks all required slots against the compiler catalog. Running the successful binding consumes its ticket. The supervisor reports an omitted invocation as unrun.
+A case whose parameters need a value names it on the command line, after the project path:
 
-```witchy
-for case in tests.collect():
-    grants.offer_directory(case, "left", "roles", "publisher")
-    grants.offer_directory(case, "right", "roles", "reviewer")
-    match grants.bind(case):
-        Bound(invocation):
-            invocation.run()
-        Blocked(slot):
-            continue
-```
+| Flag | Supplies |
+| --- | --- |
+| `--word CASE:SLOT=DECIMAL` | a `U64` |
+| `--bytes CASE:SLOT=HEX` | a `&Console<Read>` |
+| `--fixture CASE:SLOT=NAME:HEX` | a private temporary directory holding one file |
+| `--read-dir CASE:SLOT=PATH`, `--write-dir CASE:SLOT=PATH` | a directory of yours, with that right |
+| `--clock CASE:SLOT=MS` | where a pinned clock starts |
 
-Here the operator supplies `--read-root roles=/absolute/tree`. Both subdirectories must be inside that root. Each slot keeps the selected object's filesystem identity and right until the host opens it. A missing root, a symlink or a different right blocks the invocation. An explicit `--read-dir 'test.wy::roles:left=/absolute/object'` pins one case slot. The write variants authorize write operations. An unselected case opens no objects.
+A directory's path must resolve without a symbolic link. A slot left without a value blocks its case, and the run fails. An unselected case opens nothing.
 
-A suite can use `grants.has_root("roles")` to choose an offered root or an authored synthetic alternative. The query checks the name without opening the directory. Choosing the real root still requires its right and object identity to pass binding.
+## Properties and proofs
 
-For disposable fixtures use `offer_fixture(case, "left", "role", "01")`. For public data use `offer_bytes` or `offer_word`. Offers match an external parameter’s label and transport type. The command-line equivalents are `--fixture CASE:SLOT=FILENAME:HEX`, `--bytes CASE:SLOT=HEX` and `--word CASE:SLOT=DECIMAL`. Explicit session inputs override scalar or byte defaults. Ordinary user-defined record types stay inside the guest and use the usual type and ownership rules.
+Import `prop` for deterministic trials, record derives, custom strategies and shrinking in Witchy.
 
-## Sessions, properties and proofs
+`grimoire test PROJECT --proof DECLARATION` reports a declaration's obligations and runs no case. For an isolated ordinary consumer under `tests/reject/`, pass `--reject tests/reject/upper.wy --expect W0402@2:13 --lemma upper`. A matching expected refusal publishes nothing and runs nothing. The failure of an unrelated obligation or a missing checker cannot satisfy this expectation.
 
-`grimoire test . --session` sends a version-1 JSON line with an artifact ID. Send `{"op":"list"}` to read the selected cases. Each case lists the parameters that the test receives and the external slots that binding requires. Run a batch by sending one line such as the following.
-
-```json
-{"op":"run","entries":[{"id":"one","case":"test.wy::adds"},{"id":"again","case":"test.wy::adds"}]}
-```
-
-Exit 0 means the selected run completed successfully. Assertions and target traps exit 1. Blocked, unrun, interrupted, admission and budget failures exit 2.
-
-Each response identifies the request and case. A final `done` line counts outcomes and gives cumulative Wasmtime compilations and stores. Reuse that process for another batch. Use `--artifact ID` to pin a separate session. Paths may be used for intentional case pins, glob selection and diagnostics. The selected suite can schedule up to 64 requests per batch. Each dispatched input starts in a fresh store. The default suite budget is five seconds including admission and cleanup. An ordinary invocation has a 100 ms limit (above), metered fuel and bounded linear memory. List and proof modes execute zero guests.
-
-Import `prop` for deterministic trials, record derives, custom strategies and shrinking in Witchy. Use `--property CASE --seed 42 --trials 32 --save-replay failure.json` for isolated U64 trials and `--replay failure.json` for exact replay under the pinned artifact. The optional `--coverage` session returns bounded per-input guest edge IDs and a map for each module. Coverage requires public hermetic bindings. A working byte-driven client ships beside the Coven decoder.
-
-`--proof DECLARATION` selects obligations from the ordinary checked inventory. For an isolated ordinary consumer under `tests/reject/`, pass `--reject tests/reject/upper.wy --expect W0402@2:13 --lemma upper`. A matching expected refusal publishes no artifact and executes no guest. The failure of an unrelated obligation or a missing checker cannot satisfy this expectation.
-
-Authenticated single-source dependency releases currently contain production source only. Selecting one with `--dependency NAME` reports that its test suite is unavailable. A project containing only legacy `[[test]]` entries still runs them with `grimoire test .`. Select those entries explicitly with `--projects` when a native suite is present.
-
-For local dependencies, a test entry can add package roots in `test.packages` under the reviewed `test.policy`. The production entry's package list and policy still govern ordinary source. For registry dependencies the supervisor uses Grimoire's frozen, authenticated lock resolution.
+A registry release contains production source only, so a dependency's tests do not run from one. For local dependencies, a test entry can add package roots in `test.packages` under the reviewed `test.policy`. The production entry's package list and policy still govern ordinary source.
 
 ## The `testing` library
 
@@ -180,4 +161,4 @@ For local dependencies, a test entry can add package roots in `test.packages` un
 | `testing.eq_bytes(actual: &[U8], expected: &[U8])` | same bytes | 5 `byte_mismatch`, 6 `length_mismatch` | `eq_bytes: the byte at index 2 is not the expected 65 (0x41)`; `eq_bytes: got 3 bytes, expected 6; ...` |
 | `testing.set_up(made: Result<T, U64>) -> Result<T, Failure>` | `Ok` (and gives the value: `let items = testing.set_up(Vec.with_capacity(allocator, 4))?`) | 7 `set_up_failed` | `set_up: the step answered Err(1)` |
 
-Each check returns `Result<(), Failure>` (but `set_up`). `Failure` has four `U64` fields: `reason` (which check, as above), `site` (where it was called), `actual` and `expected`. A failed case prints one line: `assertion test.wy::doubles u64_mismatch {... 'line': 5, 'column': 12 ...} eq_u64: got 42, expected 43`; with `--json` the same is `reason`, `site`, `actual`, `expected` and `detail`. Checks compose with `?` in a test that returns `Result<(), Failure>`.
+Each check returns `Result<(), Failure>` (but `set_up`). `Failure` has four `U64` fields: `reason` (which check, as above), `site` (where it was called), `actual` and `expected`. A failed case prints one line: `assertion test.wy::doubles u64_mismatch {... 'line': 5, 'column': 12 ...} eq_u64: got 42, expected 43`. Checks compose with `?` in a test that returns `Result<(), Failure>`.

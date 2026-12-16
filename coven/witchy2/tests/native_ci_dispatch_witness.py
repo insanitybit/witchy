@@ -23,7 +23,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from witchy_release import pack
 
 

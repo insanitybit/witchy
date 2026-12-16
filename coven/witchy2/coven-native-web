@@ -1,0 +1,60 @@
+#!/bin/sh
+# Publish the web catalog of one verified TUF snapshot into the mirror that serves it.
+set -eu
+umask 077
+export LC_ALL=C
+
+bin=$1
+shift
+
+usage() {
+    printf '%s\n' 'usage: coven web publish --mirror DIR --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
+}
+
+if [ "$#" -eq 0 ]; then usage >&2; exit 2; fi
+case "$1" in
+    --help|-h) usage; exit 0 ;;
+    publish) shift ;;
+    *) usage >&2; exit 2 ;;
+esac
+# Everything but the mirror is `coven tuf catalog`'s: rotate the arguments, taking ours out.
+mirror= count=$#
+while [ "$count" -gt 0 ]; do
+    case "$1" in
+        --help|-h) usage; exit 0 ;;
+        --*=*) flag=${1%%=*}; value=${1#*=}; shift; count=$((count - 1)) ;;
+        --*)
+            if [ "$count" -lt 2 ]; then usage >&2; exit 2; fi
+            flag=$1; value=$2; shift 2; count=$((count - 2)) ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    case "$flag" in
+        --mirror) mirror=$value ;;
+        --registry|--id|--root|--root-pin|--trust|--trust-pin|--ca-file|--ca-pin|--expect-snapshot|--expect-timestamp)
+            set -- "$@" "$flag" "$value" ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+if [ -z "$mirror" ]; then usage >&2; exit 2; fi
+case "$mirror" in
+    /*) ;;
+    *) mirror=$PWD/$mirror ;;
+esac
+if ! mirror_id=$(/usr/bin/stat -c '%d:%i' "$mirror" 2>/dev/null); then
+    mirror_id=$(/usr/bin/stat -f '%d:%i' "$mirror")
+fi
+
+work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-web.XXXXXX")
+trap '/bin/rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+"$bin/coven" tuf catalog "$@" > "$work/catalog"
+{
+    printf 'coven-web 1\n'
+    for body in "$work/catalog" "$bin/coven.css" "$bin/glamour-browser.mjs" "$bin/glamour-worker.mjs" \
+        "$bin/glamour-frame.html" "$bin/filter.wasm"; do
+        size=$(/usr/bin/wc -c < "$body")
+        printf '%d\n' "$size"
+        /bin/cat -- "$body"
+    done
+} > "$work/request"
+"$bin/web_publish_native" --mirror "$mirror" --mirror-id "$mirror_id" < "$work/request"

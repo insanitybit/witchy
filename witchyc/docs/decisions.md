@@ -8347,3 +8347,20 @@ describes the public operations and their progress guarantees.
 - **Decision:** entries are stored after the installation has been confirmed unchanged, also for
   requests that passed before one was refused. A refusal itself is not stored, because its
   explanation needs the started installation.
+
+## Coven and Grimoire are native Witchy alone (2026-12-15)
+
+- **Context:** each tool existed twice: the native Witchy programs, and Python with Wasm programs
+  beside it, which also held the first registry. Nobody relies on either, so nothing is migrated.
+- **Decision:** the Python tools, the first registry and the Wasm deployments are deleted. Local
+  review and the web catalog, which only Python had, are now native programs. Python remains in the
+  tests and the build scripts. The compiler's Wasm backend and its host stay.
+- **Decision:** what has no native form is dropped, not stubbed: secrets, pins and outside paths in
+  `grimoire run` (build, then run the program with its own flags), `lock --toolchain`, and recovery
+  of a lost TUF snapshot (delete `witchy.lock` and lock again).
+- **Decision:** a program stopped by a signal, or by its caller's deadline, is sent `SIGTERM`, and
+  `SIGKILL` 500 ms later if it is still there. Killing it at once left running what it had itself
+  started, because each program is started in a session of its own: a cancelled `coven tuf fetch`
+  kept its connection open.
+- **Decision:** the macOS profile allows reading each directory a launch attached as a read alias.
+  It did not once programs confined themselves, and `coven tuf publish` refused every mirror.

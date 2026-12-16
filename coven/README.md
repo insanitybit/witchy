@@ -1,13 +1,23 @@
 # Coven
 
 Coven is the Witchy package registry. Package authors and consumers use
-`grimoire`. Production distribution serves a signed TUF repository and the
-Glamour catalog from a Witchy HTTPS mirror. CI and maintainer review use
+`grimoire`. Distribution serves a signed TUF repository and its web
+catalog from a Witchy HTTPS mirror. CI and maintainer review use
 separate Witchy HTTPS origins.
 
 - [Deploy the public mirror](deploy/witchy2/README.md)
 - [Deploy private CI staging and maintainer review](deploy/witchy2/PRIVATE.md)
 - [Authorize, publish, and fetch TUF releases](witchy2/tuf.md)
+- [Publish the web catalog](witchy2/web/README.md)
+- [Develop and test Coven](witchy2/README.md)
+
+Every command is a native Witchy program behind a POSIX shell launcher. Install
+them into a fresh prefix with a [native compiler](../grimoire/native/README.md)
+built with AWS-LC (`WITCHY_NATIVE_AWS_LC_ROOT`):
+
+```sh
+coven/install-native "$HOME/.local/coven-native" witchyc/target/release/witchyc
+```
 
 The native Coven installer includes `coven pack PACKAGE`,
 `coven inspect RELEASE`, `coven tuf sign-package`, `coven tuf seal`,
@@ -102,17 +112,3 @@ See the [browser review instructions](witchy2/approval.md#maintainer-browser-rev
 Use `coven release backup` and `coven release restore` for private staging
 archives. The backup prints the SHA-384 manifest pin required for restore.
 See the [staging recovery instructions](deploy/witchy2/PRIVATE.md#back-up-and-recover-private-staging).
-
-## Local registry
-
-The loopback registry is available for fixtures and local development.
-
-```sh
-coven serve --store ./store --port 8787
-```
-
-The server creates a private storage directory if needed. Its HTTP endpoint is `http://127.0.0.1:8787`. Consumers configure that URL and their trust anchors. The operator bootstraps the first snapshot against the private store. Subsequent snapshots can be signed from the operator's own machine over the loopback API. Keep the installed proof binding and Wasmtime host available to each tool that runs the registry guests.
-
-[Service API and administration](witchy2/service.md) · [Signing roles, rotation and rollback rules](witchy2/README.md) · [Glamour web UI and security model](witchy2/web/README.md) · [Private candidate staging and release approval](witchy2/approval.md)
-
-The earlier web and publishing examples remain under `coven-web/` and `coven-publish-demo/`. The Witchy 2 server and its guests live in `witchy2/`.

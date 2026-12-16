@@ -34,7 +34,7 @@ The record layer reads and writes both TLS 1.3 AES-GCM suites. Read and write
 epochs own their sequence state and start at zero for fresh directional
 keys. Install each directional key once and close its epoch when finished.
 Witchy validates framing, derives the nonce, tracks sequences, and checks
-authenticated content type and padding. The Wasm host provides only the AES
+authenticated content type and padding. The runtime provides only the AES
 operation through AWS-LC. A failed tag leaves guest output bytes untouched
 and closes the read epoch. The write epoch stops at 2²⁴ records to leave
 margin for AES-GCM's key usage limit. [TLS record protocol](https://www.rfc-editor.org/rfc/rfc9846.html#section-5)

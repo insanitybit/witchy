@@ -22,8 +22,7 @@ def check_preparation(worker, extractor, library, packer=None, committer=None, c
         generate(generated, library, root / 'release')
         source = root / 'source'
         source.mkdir(mode=0o700)
-        (source / 'published').mkdir()
-        incoming = source / 'incoming'
+        incoming = root / 'incoming'
         metadata = incoming / 'metadata'
         metadata.mkdir(parents=True)
         active = generated / 'cache-2'
@@ -38,18 +37,24 @@ def check_preparation(worker, extractor, library, packer=None, committer=None, c
         package = incoming / 'targets' / 'lib'
         package.mkdir(parents=True)
         (package / target_name).write_bytes(target)
-        pins = sha384((generated / 'root').read_bytes()).digest() + sha384((generated / 'trust').read_bytes()).digest()
+        pins = ['sha384:' + sha384((generated / name).read_bytes()).hexdigest() for name in ('root', 'trust')]
+        published = root / 'published'
+        published.mkdir()
+        published.chmod(0o755)
+        identity = published.stat()
 
         def run(name):
             spool = root / name
             spool.mkdir(mode=0o700)
-            done = subprocess.run([worker, '--source', source, '--spool', spool], input=pins,
+            done = subprocess.run([worker, '--source', source, '--incoming', incoming, '--published', published,
+                                   '--mirror-id', f'{identity.st_dev}:{identity.st_ino}', '--spool', spool, '--', *pins],
                                   env={}, capture_output=True, timeout=30)
-            assert not done.returncode and not done.stderr, done
-            return spool, done.stdout
+            return spool, done
 
         spool, result = run('accepted')
-        assert result == b'verified 2 2 1\n', result
+        assert (result.returncode, result.stderr) == (0, b''), result
+        # The baseline of an empty mirror, then the receipt.
+        assert result.stdout == b'-\n{"snapshot":2,"targets":1,"timestamp":2}\n', result
         assert (spool / 'targets' / 'lib' / target_name).read_bytes() == target
         snapshot = (active / 'snapshot.json').read_bytes()
         assert len(snapshot) > 1 << 20 and len(target) > 1 << 20
@@ -62,7 +67,8 @@ def check_preparation(worker, extractor, library, packer=None, committer=None, c
             (package / target_name).write_bytes(target)
         (package / target_name).write_bytes(b'x' * len(target))
         refused, result = run('refused')
-        assert result.startswith(b'refused: ') and not (refused / 'metadata' / 'timestamp.json').exists(), result
+        assert result.returncode == 1 and not result.stdout and result.stderr.startswith(b'coven: '), result
+        assert not (refused / 'metadata' / 'timestamp.json').exists(), result
         print('Native publication staged exact multi-megabyte release metadata and refused a corrupt target before staging the timestamp')
 
 

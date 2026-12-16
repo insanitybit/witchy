@@ -18,7 +18,7 @@ WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh mirror ./mirror-release
 ```
 
 Use the archive verification and installation below with
-`mirror-release/coven-mirror-native.tar`. The bundle provides the native
+`mirror-release/coven-mirror.tar`. The bundle provides the native
 Witchy listener, the TLS identity checker, the HTTPS probe, and the systemd unit and launcher.
 Install the two executable pins from `pins/mirror.env` and add the
 independently provisioned `COVEN_MIRROR_TLS_CA_PIN`. Systemd supplies the
@@ -33,7 +33,7 @@ client, runs the bundled probe, and checks the launcher's readiness notification
 
 ## Install the runtime
 
-Transfer `mirror-release/coven-mirror-native.tar` and provision its SHA-384 digest
+Transfer `mirror-release/coven-mirror.tar` and provision its SHA-384 digest
 through the trusted release channel. The build records the digest in
 `SHA384SUMS`. On the destination set `archive_pin` to the independently
 provisioned `sha384:<digest>` value. Verify the archive before extracting it
@@ -41,7 +41,7 @@ into a private empty directory. Use a new `/opt/coven` on first install.
 
 ```sh
 set -e
-archive=./coven-mirror-native.tar
+archive=./coven-mirror.tar
 printf '%s  %s\n' "${archive_pin#sha384:}" "$archive" | sha384sum --check --strict
 bundle=$(mktemp -d)
 tar --same-permissions --no-same-owner -xf "$archive" -C "$bundle"
@@ -59,10 +59,10 @@ socket. The archive carries no TLS identity, registry trust or stored data.
 ## Prepare the public tree
 
 - Publish the TUF repository under `/srv/coven/published`. To serve its
-  catalog, run `coven web install ./site/dist --mirror /srv/coven/published`.
+  catalog, run [`coven web publish`](#refresh-the-public-catalog).
   Use the separate [publisher archive](#publish-from-an-operator-machine)
   to publish from an operator machine without the compiler.
-  Publication and site installs run as the publication operator. The
+  Both publications run as the publication operator. The
   mirror account needs only read and traverse access to the public tree.
 - Create a system user and group named `coven-mirror`. Provision the
   P-384 PKCS#8 DER key at `/etc/coven/keys/mirror.der`, owned by that user
@@ -82,7 +82,7 @@ operator machine's architecture, using the pinned native compiler and Lean SDK.
 WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh publisher ./publisher-release
 ```
 
-Transfer `coven-publisher-native.tar` and provision its SHA-384 digest through
+Transfer `coven-publisher.tar` and provision its SHA-384 digest through
 the trusted release channel. Verify the archive as described under
 [Install the runtime](#install-the-runtime) and extract it into a private
 operator directory. The launcher checks the executable pins before starting
@@ -115,7 +115,7 @@ package.
 WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh release ./release-workers
 ```
 
-Transfer `coven-release-native.tar` and verify its independently provisioned
+Transfer `coven-release.tar` and verify its independently provisioned
 SHA-384 digest before extracting it into a private directory. The
 archive contains the native workers for package signing, approval sealing,
 delegated authorization, and policy rotation. Before a release operation,
@@ -139,38 +139,20 @@ into the public tree.
 
 ## Refresh the public catalog
 
-First publish the signed TUF metadata. Build the Glamour catalog against
-that publication with `grimoire web build` and install it with
-`coven web install`. The installer holds the publication lock while it
-matches the timestamp and snapshot, installs the asset bodies, and
-replaces the route table. The new route table pins the entire published
-timestamp file by its SHA-384 digest.
-New framed catalogs also pin the exact route rows with a SHA-384 digest.
-The mirror checks that routes appear once in installer order and that
-the table includes all fixed routes for its profile. A malformed
-or incomplete table returns a bodyless `503` with `Cache-Control: no-store`
-on catalog routes. TUF metadata and package downloads keep their own
-route handling.
+After each TUF publication or timestamp renewal, publish the catalog from an
+[installed native Coven](../../README.md) as the publication operator.
 
-The installer and HTTPS mirror both check the shipped Glamour bootstrap,
-worker, and frame against their own pins. A generation receipt or route
-table cannot authorize different executable assets. Upgrade the Grimoire
-and Coven runtimes together when these shipped assets change, then rebuild
-and install the catalog with the matching tools.
+```sh
+coven web publish --mirror /srv/coven/published --registry "https://$public_host" \
+  --id "$registry_id" --root "$root_file" --root-pin "$root_pin" \
+  --trust "$trust_file" --trust-pin "$trust_pin"
+```
 
-After a publication or timestamp renewal, the HTTPS mirror returns
-`503` with `Cache-Control: no-store` for stale catalog routes until a
-matching catalog is installed. TUF metadata and package routes stay
-available. A browser request that already checked the old timestamp
-can finish with the matching old asset. If a loaded catalog loses
-access to a filter asset, it keeps all rows visible and reports that
-filtering is unavailable.
-
-Update the mirror runtime before installing a newly formatted table.
-The current mirror accepts both earlier route-table profiles. Reinstall
-the checked catalog with the new launcher to add the row digest. A catalog
-built against the current timestamp can be reused. Rebuild it if the
-publication has changed.
+Until then the mirror returns `503` with `Cache-Control: no-store` on catalog
+routes. TUF metadata and package routes stay available. A malformed or
+incomplete route table has the same effect. The mirror pins the browser code it
+serves, so upgrade the mirror runtime and the operator's Coven together.
+[What the catalog serves](../../witchy2/web/README.md)
 
 ## Prepare or renew the TLS identity
 
@@ -287,34 +269,29 @@ length as JSON without downloading the body. Check the catalog route
 after installing the catalog. The probe needs no compiler, signing key,
 or registry state.
 
-Use the verified client bundle from the next section to authenticate the
-publication. Obtain `snapshot_pin` and `timestamp_pin` from the
-signed publication through the trusted release channel. Supply the
-independent TUF root and release-trust files and pins for that registry.
+From an [installed native Coven](../../README.md), authenticate the publication.
+Obtain `snapshot_pin` and `timestamp_pin` from the signed publication through
+the trusted release channel. Supply the independent TUF root and release-trust
+files and pins for that registry.
 
 ```sh
-WITCHY_WASMTIME_HOST="$prefix/bin/witchy-wasmtime-host" \
-  "$prefix/bin/coven" tuf catalog --registry "https://$public_host" --id "$registry_id" \
+coven tuf catalog --registry "https://$public_host" --id "$registry_id" \
   --root "$root_file" --root-pin "$root_pin" --trust "$trust_file" --trust-pin "$trust_pin" \
   --expect-snapshot "$snapshot_pin" --expect-timestamp "$timestamp_pin" >/dev/null
 ```
 
 For a private CA, add `--ca-file "$ca_file" --ca-pin "$ca_pin"`.
-Use `--ca-pin` alone to pin the bytes read from the default PEM path.
-The HTTPS catalog receipt includes the effective PEM digest as `ca_pin`.
-The Glamour build pins that bundle for the renderer, browser filter, and
-final catalog recheck. The command verifies the signed metadata and its expiry before checking
+The command verifies the signed metadata and its expiry before checking
 the exact digests. A timestamp renewal requires the new timestamp pin
-even if the snapshot is unchanged. The fresh-consumer workflow below
-also verifies the package bodies it builds from.
+even if the snapshot is unchanged. To check package bodies as well, lock and
+build a sample project against the origin as described in
+[Consume releases through Grimoire](../../witchy2/tuf.md#consume-releases-through-grimoire).
 
-The forwarder limits concurrent forwarding. The mirror applies its
-worker, fuel, byte and deadline limits. TCP forwarding preserves the
+The forwarder limits concurrent forwarding. TCP forwarding preserves the
 client's SNI and TLS stream. The Witchy listener sees the local forwarder
 as the peer address.
 
 The mirror uses read-only grants for the public tree and an opaque TLS signer.
-The launcher keeps a lifeline open for the Wasm host and closes it on shutdown.
 The deployment does not run a compiler, contact the CI service, or open the
 maintainer database.
 
@@ -337,276 +314,5 @@ for pid in "$mirror_pid" "$proxy_pid"; do
     grep -Eq '^CapEff:[[:blank:]]+0+$' "/proc/$pid/status"
 done
 ```
-
-### Verify from a fresh consumer
-
-From a separate consumer machine, [install the pinned client bundle](../../../grimoire/docs/coven-http.md#install-from-a-pinned-client-bundle)
-with the four TUF workers and select the trusted proof checker. Use the
-public HTTPS origin in the project's registry settings. Provision its
-TUF root and release-trust files and their pins through the trusted
-release channel. Provision the SHA-384 pin of the approved PEM bundle
-through the same channel and set `ca-pin` in the consumer manifest. Set
-`ca-file` when provisioning a separate PEM file. With `ca-pin` alone,
-Grimoire requires the default bundle selected on the consumer to match
-the independent pin, including when `SSL_CERT_FILE` selects the file.
-An approved platform bundle update requires reissuing the manifest and
-CA pin through the trusted release channel. Run `grimoire lock` with the
-updated manifest to verify the approved bundle and record its new pin
-while preserving the existing snapshot floor.
-
-Use a sample executable that imports a signed library with a transitive
-dependency and has known output. [Consumer manifest and trust settings](../../witchy2/tuf.md#consume-releases-through-grimoire)
-
-Provision an `expected.json` release inventory independently of the
-mirror and the run under test. Prepare it from the reviewed project
-sources, signed release inputs, and signed snapshots. Prepare the
-expected run snapshot version through the same trusted channel. The
-inventory contains these fields.
-
-| Field | Value |
-| --- | --- |
-| `registry` | The exact HTTPS `url`, registry `id`, `root-pin`, `trust-pin`, and independently provisioned `ca-pin`. The CA pin covers either the configured PEM file or the approved platform PEM bundle. |
-| `snapshots` | A map from decimal version strings to SHA-384 digests of the exact signed snapshot documents. Include both the locked snapshot and the expected run snapshot if they differ. |
-| `packages` | A map keyed by package name, including transitive dependencies. Each value has `version`, `requires` (an array of locked requirements such as `helper 1.0.0`), and the `digest`, `target`, `publisher`, and `source` pins for the signed package, sealed target, publisher public key bytes, and entry source. For a multi-file package, include a `files` map from each source path to its digest. |
-| `sources` | A map from each project source path, relative to the entry file's directory, to its digest. |
-| `manifest` | The SHA-384 digest of the exact reviewed project manifest, including its chosen registry trust and grant settings. |
-| `grants` | The SHA-384 digest of the exact reviewed grant document. If the manifest specifies no grant document, use the digest of zero bytes. |
-| `stdout` | Exact expected UTF-8 output, including the final newline if the program writes one. |
-
-Supply a separate `toolchain.json` for the selected client platform.
-It contains `compiler` and `host` pins for the exact `bin/witchyc` and
-`bin/witchy-wasmtime-host` bytes in the independently pinned client
-bundle. Include a `host-libraries` object mapping each bundled crypto
-library filename to its pin. Use an empty object for the Linux bundle
-when it has no separate crypto library. Compute these digests from the
-trusted bundle contents before distributing the pins.
-
-Write each digest as `sha384:` followed by 96 lowercase hexadecimal
-characters. Copy `coven/witchy2/tests/check_deployed_tuf_run.py` from
-the reviewed checkout to the consumer. It uses the Python standard
-library. The audit compares the exact bytes of the local manifest,
-provisioned trust files, listed project sources, grant document, and
-capability policy with their independent pins. It requires regular files
-and bounds its reads. It checks the entry name and compares the manifest
-and TUF registry identity with the run record and lock. The audit
-compares the independent CA pin with the manifest, the lock, and the
-effective PEM digest in the run record. When the manifest supplies a PEM path, the
-audit also checks the file directly.
-
-On the consumer, lock the toolchain and inspect the source and
-capability policy for the full graph. First run the reviewed installer's
-read-only bundle verification with the independent bundle pin. Use that
-prefix for Grimoire, and select its Coven, compiler, and Wasmtime host
-for the commands. Use `grimoire review --write-policy`
-to draft a missing policy, then review it before building. Set
-`policy_pin` to the SHA-384 pin of the exact approved policy bytes.
-Set `expected_snapshot` to the version from the trusted release channel.
-Set `expected_snapshot_pin` to its signed snapshot digest from the
-independently provisioned `expected.json` inventory. Set `manifest_pin`
-and `grants_pin` to that inventory's `manifest` and `grants` fields.
-
-```sh
-python /path/to/install.py --verify-bundle /path/to/witchy-client.zip \
-  --bundle-pin "$bundle_pin" --prefix "$prefix" &&
-export PATH="$prefix/bin:$PATH" COVEN="$prefix/bin/coven" \
-  WITCHYC="$prefix/bin/witchyc" WITCHY_WASMTIME_HOST="$prefix/bin/witchy-wasmtime-host" &&
-grimoire lock --toolchain &&
-python /path/to/check_deployed_tuf_run.py /path/to/expected.json . "$expected_snapshot" \
-  --toolchain /path/to/toolchain.json --policy-pin "$policy_pin" --preflight &&
-grimoire review &&
-grimoire build -o target/deployment.wasm &&
-module_pin=$(python -c 'import hashlib, sys; print("sha384:" + hashlib.file_digest(sys.stdin.buffer, "sha384").hexdigest())' \
-  < target/deployment.wasm) &&
-grimoire run --tuf-snapshot "$expected_snapshot" "$expected_snapshot_pin" \
-  --launch-pins "$manifest_pin" "$grants_pin" \
-  --module-pin "$module_pin" --record run.json > run.stdout &&
-python /path/to/check_deployed_tuf_run.py /path/to/expected.json . "$expected_snapshot" \
-  --toolchain /path/to/toolchain.json --policy-pin "$policy_pin" \
-  --built-module target/deployment.wasm
-```
-
-Preflight compares the local inputs and lock with the independently
-approved inventory before building or running the program. With the
-default issuer bundle, run the check in the same environment and working
-directory as Grimoire so it checks the same PEM file. The module pin
-makes Grimoire refuse a rebuild that differs from the retained Wasm
-before Wasmtime starts the program. The TUF snapshot pin requires the
-mirror to serve the approved signed snapshot for the entire dependency
-graph during the run, even when the existing lock allows a newer snapshot.
-Grimoire also checks the launch pins against the exact manifest and grant
-document bytes it captures, before reading secrets or building. The
-post-run audit binds the output and retained Wasm to the run record.
-
-Retain both inventories, the reviewed policy and its pin, `witchy.lock`,
-`target/deployment.wasm`, `run.json`, and `run.stdout`. The checker verifies
-that the build record corresponds to the lock and matches the trusted
-compiler, host, registry,
-snapshot, package graph, source digests, manifest, grant document,
-capability policy, and output. It verifies the host-library pins in the
-lock, which Grimoire checks before running. It also requires the recorded
-module digest to match the SHA-384 pin checked by the host. The
-`--built-module` check confirms that the retained build and the module
-admitted during the separate recorded run have identical bytes. Grimoire
-captures the build inputs before starting the module and publishes the
-record only after successful execution. The checker requires the completion
-field.
-An unsuccessful run leaves any prior record intact. Run the checker
-only after the current `grimoire run` exits successfully.
-A newer snapshot can satisfy the existing lock when both snapshots appear
-in the inventory and the pinned releases remain unchanged. Grimoire
-authenticates metadata and packages during resolution. Run the audit
-on the trusted consumer that produced the record and output.
-
-### Reproduce the consumer check on a disposable systemd VM
-
-On the build machine, set `WITCHYC`, `WITCHY_WASMTIME_HOST`, and the
-trusted proof checker environment. Use the fixture Python environment
-from the [approval tests](../../witchy2/approval.md).
-
-```sh
-scratch=$(mktemp -d)
-python coven/witchy2/tests/tuf_https_witness.py \
-  --export-systemd-fixture "$scratch/fixture" --fixture-port 18443
-```
-
-The export uses fresh synthetic signing keys and a fixture CA. It writes
-`published/` for snapshot 1, `published-new/` for snapshot 2, and
-`mirror.der` for the guest's test TLS key. Point the disposable VM's
-mirror at the first publication and its test key using the installation
-steps above. The leaf names `localhost` and uses a P-384 key. Its RSA intermediate
-is served with the leaf. The separately provisioned ECDSA root is in
-the fixture's `project/ca.pem`. Install that PEM bundle as
-`/etc/coven/mirror-ca.pem` on the VM and provision it separately to the
-consumer. The guest's unmodified public socket listens on port 443.
-For a separate consumer, keep the fixture's external port at 18443 and
-forward it to the guest's public socket over SSH. Run this on the
-consumer with `test_guest` set to the disposable VM's SSH host.
-
-```sh
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18443:127.0.0.1:443 "$test_guest"
-```
-
-The consumer uses the fixture origin `https://localhost:18443` and
-still checks the TLS name and chain with its separately supplied CA.
-The guest ingress forwards the encrypted bytes into the private
-mirror namespace. For a consumer on the guest itself, use a separate
-account and export with `--fixture-port 443` for the canonical
-`https://localhost` origin. Add `--platform-ca-file /path/to/ca-bundle.pem`
-to exercise the platform PEM input alongside the fixture root. Keep
-`mirror.der` on the test server side and remove it after the run.
-
-Add `--fixture-default-ca` to test the pinned default CA path. The
-export omits `ca-file` from the project manifest and records the
-manifest and PEM digests in `expected.json`. On the consumer, point
-`SSL_CERT_FILE` at the independently provisioned fixture `ca.pem` using
-an absolute path before locking, reviewing, building, or running.
-Use the same bundle for all four operations.
-
-Send a copy of `project/` and `expected.json` separately to the consumer.
-Prepare `toolchain.json` from the trusted bundle for the consumer's platform.
-In a fresh, unprivileged consumer account, install the independently
-pinned client bundle for its platform and provision the
-[trusted proof checker](../../../grimoire/docs/coven-http.md#install-from-a-pinned-client-bundle).
-For Linux ARM64, the full Lean SDK can be provisioned from a verified
-archive before the test. The Linux fixture uses a VM with two vCPUs and
-4 GiB of RAM and keeps the extracted SDK on the guest's local disk. Set
-`WITCHY_WASM_LEAN_ROOT` to the absolute SDK directory and run the
-installer's proof self-check. The standalone checker fingerprints the
-full SDK before and after proof checking. Both reads count toward the
-build time. [Proof phase measurements](../../../witchyc/docs/wasm-phase-measurements.md)
-
-Put the installed `bin/` on `PATH`. In the copied project, run:
-
-```sh
-grimoire lock --toolchain &&
-grimoire review --write-policy &&
-grimoire review
-```
-
-Review the generated policy before recording `policy_pin`. Set
-`expected_snapshot_pin` to the digest for version 1 from `expected.json`,
-and set `manifest_pin` and `grants_pin` from that inventory. Then
-preflight, build, run, and audit the fixture.
-
-```sh
-python /path/to/check_deployed_tuf_run.py /path/to/expected.json . 1 \
-  --toolchain /path/to/toolchain.json --policy-pin "$policy_pin" --preflight &&
-grimoire build -o target/deployment.wasm &&
-module_pin=$(python -c 'import hashlib, sys; print("sha384:" + hashlib.file_digest(sys.stdin.buffer, "sha384").hexdigest())' \
-  < target/deployment.wasm) &&
-grimoire run --tuf-snapshot 1 "$expected_snapshot_pin" \
-  --launch-pins "$manifest_pin" "$grants_pin" \
-  --module-pin "$module_pin" --record run.json > run.stdout &&
-python /path/to/check_deployed_tuf_run.py /path/to/expected.json . 1 \
-  --toolchain /path/to/toolchain.json --policy-pin "$policy_pin" \
-  --built-module target/deployment.wasm
-```
-
-Save copies of `witchy.lock` and the successful `run.json`. On the
-disposable consumer, change the manifest and grant document one at a
-time, restoring each after its test. Repeat the pinned run with the
-original approved pins. Both changes must be refused with no guest
-output and the same successful record. Repeat with a wrong module pin
-and verify the same result.
-
-Publish the fixture's second snapshot and timestamp. Repeat the pinned
-run with the original snapshot pair. The mirror now serves snapshot 2,
-so Grimoire must refuse before guest execution. Use fresh Grimoire state
-for this check so the observed refusal is for the supplied pin. Repeat with version 1 and the digest of snapshot 2 to
-check that both parts of the expected snapshot are enforced. Both
-refusals must preserve the successful record.
-
-Run again with the existing lock, passing version 2 and its approved
-digest to `--tuf-snapshot` and `2` to the checker. Verify that the lock
-is byte-for-byte unchanged. Run `grimoire lock` to advance to snapshot 2,
-then repeat the recorded run and the checker.
-After saving the updated lock, restore the first signed timestamp. Run a
-build in fresh state and cache directories with the snapshot 2 project lock
-still in place. Expect a rollback refusal and verify that the lock is
-byte-for-byte unchanged and the requested output is absent.
-
-```sh
-state=$(mktemp -d)
-cache=$(mktemp -d)
-XDG_STATE_HOME="$state" XDG_CACHE_HOME="$cache" grimoire build -o refused-rollback.wasm
-```
-
-Restore snapshot 2 and change a sealed package in the disposable mirror's
-public tree without changing its name or length. Repeat the build with
-fresh directories and a fresh output path. Expect a release evidence
-refusal. Restore the sealed package before using the mirror again.
-
-### Build the fixture catalog on the detached client
-
-Add `--web` to the fixture export command to publish a signed Glamour
-release alongside the sample project dependencies. After advancing the
-mirror to snapshot 2, follow the [Glamour catalog build](../../witchy2/web/README.md)
-with the detached tools. Use the fixture's HTTPS origin, registry ID,
-root, release trust, and CA pins. Lock and review both the catalog and
-its browser project before building. Hand the checked `dist/` directory
-to the publication operator to install against snapshot 2.
-
-Use the same separately provisioned CA to fetch the catalog, sandboxed
-frame, and filter Wasm. Compare their bodies with `index.html`,
-`glamour-frame.html`, and `filter.wasm` from the checked generation.
-The catalog CSP requires Trusted Types for script and the frame CSP
-includes `sandbox allow-scripts`.
-
-### Check cancellation with a separate test identity
-
-Export a second synthetic fixture for the cancellation test. Its key
-belongs to the local listener started by the witness. The deployed mirror
-keeps its own test key. Run the check as the test consumer using the
-pinned installation. It closes HTTPS when the launcher exits or the
-resolution deadline expires. The check also verifies that the incomplete
-response never becomes a root revision, release, or lock.
-
-```sh
-python coven/witchy2/tests/tuf_https_witness.py \
-  --export-systemd-fixture "$scratch/cancellation-fixture"
-python coven/witchy2/tests/check_tuf_cancellation.py "$scratch/cancellation-fixture" /path/to/installed/bin/grimoire
-```
-
-Remove both synthetic test keys when the fixture services have stopped.
 
 For the separate CI and maintainer origins, see the [private deployment units](PRIVATE.md).

@@ -152,15 +152,14 @@ send, a receive, and from `accept`, which then takes no connection from the queu
 answers after its whole two-second wait), 4 `Refused`, 5 `Io`, 6 `TimedOut`, 7 `WouldBlock`.
 The byte-at-a-time calls (`next_byte`) have no codes and only fail.
 
-`--usage` (Grimoire always passes it) makes the engine's last line `limit: used: ...`, each
+`--usage` makes the engine's last line `limit: used: ...`, each
 count beside its limit: see docs/decisions.md, 2026-11-22, "What a run used".
 
 ## Data names (`--data-only`)
 
-A launcher that grants a directory as data (Grimoire does, for every `[dirs]` grant) passes
+A launcher that grants a directory as data passes
 `--data-only`, and the engine then says which names a path may have, not which it may not.
-This is the one statement of the rule; Grimoire's scan of the directory before a launch
-applies the same one.
+This is the one statement of the rule.
 
 - **A data name** is 1 to 255 bytes, each an ASCII letter, a digit, `-`, `_` or `.`, and the
   first is not `.`, nor is the last (some filesystems open `a.wy.` as `a.wy`; review of
@@ -267,7 +266,7 @@ namespaces of methods, as the two consoles are.
   `read_text` answers `OutOfMemory` (an `FsError`, not "no such file") when the heap
   does not have it. With the default heap that is somewhere between 33 KiB (read) and
   48 KiB (refused), measured by the second dogfooding report. A larger file is read a
-  window at a time with `open` and `read_some`, or the run is given a larger heap. (`[run] heap-pages` under Grimoire: docs/wasm-memory-sizes.md).
+  window at a time with `open` and `read_some`, or the run is given a larger heap. See docs/wasm-memory-sizes.md.
 - `list` gives the names as one `String`, a line each.
 - Paths are `Text` literals in `open`, `create`, `dir` and the rest; a path held in
   a `String` (a name from `list`) goes to `open_path`, `read_text_path`,

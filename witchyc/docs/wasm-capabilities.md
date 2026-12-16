@@ -445,7 +445,7 @@ not run: the Linux path is untested here). What stays: on macOS the engine's mem
 value it read, readable by a same-user process with debugger rights; the launcher that started the engine with a variable still has its own copy, and its
 own initial environment, unless it took it out too; overwriting keeps the value's length (the
 bytes become NUL). A launcher should deliver a secret on a private descriptor (`fd:N`) rather
-than in the engine's environment (Grimoire does: "Grimoire launches"). Isolation from all of
+than in the engine's environment. Isolation from all of
 this needs a program running as another user or in a sandbox of its own, or no `Exec` grant.
 `host/secret-slot-exec-child.wy` starts a program that looks for canaries in every descriptor
 it inherited and in the engine's environment as `ps -E` or `/proc` shows it, and finds none
@@ -469,7 +469,7 @@ caller's own variable `NAME` (or `--secret=NAME=VALUE`, for tests) and reaches
 the engine only in its environment, never on its command line; or from a
 descriptor the engine was started with: `--secret=NAME@fd:N` and
 `--secret-seal=NAME@fd:N` (N from 3 to 1023), which is how a launcher hands one
-over on a pipe of its own (Grimoire does: "Grimoire launches"). The program
+over on a pipe of its own. The program
 still asks for `NAME`; only where the engine reads it changes.
 
 A store's descriptor is a source exactly as a fixed secret's `fd:` is (below): the
@@ -488,7 +488,7 @@ descriptor (`secret-store-fd-input-alias`), a `--file` that is its file by any n
 are refused as for a slot (the messages say "a secret slot's source" for both). A
 store secret's name granted through `--env` is still refused
 (`secret-store-fd-env-overlap`). There is no `--secret-object` for a store's
-secret: Grimoire reads a store's secrets only from variables, which have no file; a
+secret: a
 launcher that gives the engine a store secret's file directly as `fd:N` gets the
 check on that file from the descriptor itself. `secret-store-fd.wy` signs with a
 sealed key from a pipe and reads and signs with a token from a file, each giving
@@ -541,8 +541,8 @@ token = { use = "reveal-bytes", from = "env:REPO_TOKEN", also_from = ["fd:3"] }
   signs, is not a fixed secret's use.
 - `from` is the source, required: `env:NAME`, a variable of the engine's process, or `fd:N`
   (3 to 1023), a descriptor it was started with, read to its end. `also_from` lists further
-  sources the author allows; the engine never selects among them, the launcher does
-  (`grimoire run --bind NAME=SOURCE`). No other field is accepted.
+  sources the author allows; the engine never selects among them, the launcher does.
+  No other field is accepted.
 - A source belongs to one slot: it is refused when another slot lists it, when an `env:NAME`
   is also granted through `[env]`, or when it is a `SecretStore` secret's variable.
 - A fixed secret's entry that no parameter takes is an error, not an over-grant warning.
@@ -633,7 +633,7 @@ What stays: between the check and the rename a process outside the engine (or on
 through `Exec`) can still move things; nothing in the module can, as it runs one step at a time.
 
 `--secret-object=SLOT:DEV:INO` names the file a launcher read slot SLOT's value from, when it
-hands the value over on a pipe (Grimoire does): the device and inode, never a path or value.
+hands the value over on a pipe: the device and inode, never a path or value.
 The engine adds it to the objects above, so a read, write, removal or rename of that file
 through any grant, under any name, is refused as if it were the slot's own descriptor. It is
 accepted only for a slot whose source is `fd:` (an `env:` value has no file), once per slot, and
@@ -650,42 +650,6 @@ and stops on that slot within the deadline; `secret-slot-exec-child.wy` is under
 A store's secret (`--secret=NAME`) is taken out of the environment the same way, and a
 variable that is both a store's secret and granted through `Env` is refused
 (`secret-store-env-overlap.traps.wy`): taken out, `Env` would otherwise read it as absent.
-Grimoire reads each source itself and hands the engine a private descriptor ("Grimoire
-launches").
-
-#### Grimoire launches
-
-`grimoire run` (the Grimoire repository) launches a program with fixed secrets. Before it
-fetches or builds anything, it reads the executable's own grant document's `[secrets]`,
-selects each slot's source (`from`, or `--bind NAME=SOURCE` naming one of `from` and
-`also_from`), and reads every value itself, with the engine's bounds (64 KiB; a descriptor
-must end within five seconds); any failure stops it with the slot and the kind of failure. It
-takes every variable outside the toolchain's out of its own process when it starts, as the
-engine does, so no fetch, check or build step is given one or can read it from Grimoire; an
-`env:` source the toolchain is given (the named `WITCHY_*` variables the compiler and its
-proof helper read, `PATH`, ...) is refused. Two `fd:` sources that are the same file or
-pipe (device and inode) are refused, as is a `--file` grant that is an `fd:` source's file
-(by device and inode, so a hard link too), checked when Grimoire starts the engine. That is a
-pre-check: a name can become the key's file after it. It then gives the engine each value on a fresh pipe of its own, passing only those
-descriptors, and rewrites the slot's flag to `fd:N`: the engine's environment is empty and its
-arguments name descriptors, never a value. For a slot it read from a regular file it adds
-`--secret-object=SLOT:DEV:INO`, so the engine itself refuses that file through every grant, at
-each open and write (Grimoire's `secret_run.py` replaces the granted file with a hard link to
-the key after Grimoire's check, during the build, and the engine refuses it). `wasm-grants` must propose exactly the slots
-Grimoire read, with the same use and declared source, or the run stops before the build.
-
-It launches a `SecretStore` the same way (`[secrets] store = { TOKEN = "seal" }`). Each store
-secret's source is the launch variable of its name, read by Grimoire before anything is
-fetched or built (`secret TOKEN: missing input (env:TOKEN)` otherwise), and given to the engine
-on a fresh pipe: `wasm-grants`' `--secret-seal=TOKEN` becomes `--secret-seal=TOKEN@fd:N`, so the
-engine reads no variable and its environment stays empty. Refused before anything runs, by
-one source, one route: a name the toolchain is given or any `WITCHY_` name; a name that is also
-a slot's `env:` source (in `from` or `also_from`); a name, or a slot's `env:` source, also
-granted through the document's `[env]` (the compiler and engine refuse these too, but only after
-the fetch). The `[files]` gate applies whenever the program takes any secret, a store's
-included. `wasm-grants` must propose exactly the store secrets Grimoire read, with the same use;
-a store table no `SecretStore` parameter takes stops the run before the build, since its values
-were read for nothing. A store secret and a slot may share a name: each has its own pipe.
 
 Not yet: TLS; an
 allocator with a budget (that needs the allocator's trusted helpers to keep a

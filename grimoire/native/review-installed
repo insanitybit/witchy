@@ -1,0 +1,60 @@
+#!/bin/sh
+# Review a project in place. With locked packages, review a private copy staged with them and
+# publish the policy only if the project's is still the one reviewed.
+set -eu
+umask 077
+bin=$1
+shift
+usage() {
+    printf '%s\n' 'usage: grimoire review [PROJECT] [--accept | --write-policy [--replace]]'
+}
+mode=show
+project=
+for option do
+    case "$mode:$option" in
+        *:-h|*:--help) usage; exit 0 ;;
+        show:--accept) mode=accept ;;
+        show:--write-policy) mode=write ;;
+        write:--replace) mode=replace ;;
+        *:-*) usage >&2; exit 2 ;;
+        *)
+            if [ -n "$project" ] || [ -z "$option" ]; then usage >&2; exit 2; fi
+            project=$option
+            ;;
+    esac
+done
+case "$bin" in /*) ;; *) bin=$PWD/$bin ;; esac
+invocation=$PWD
+. "$bin/grimoire-project-directory"
+enter_project "${project:-.}"
+. "$bin/grimoire-workers"
+project=$(pwd -P)
+if run_worker "$bin/grimoire-review" --project-root "$project" --tree-root "$project" -- "$mode"; then exit 0; fi
+if [ "$status" -ne 75 ]; then exit "$status"; fi
+if [ ! -f "$bin/grimoire-build-frozen" ]; then
+    printf '%s\n' 'reviewing registry packages requires Grimoire installed with native Coven' >&2
+    exit 2
+fi
+. "$bin/grimoire-build-frozen"
+author=$project
+parent=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
+work=$(/usr/bin/mktemp -d "$parent/grimoire-review.XXXXXX")
+stage_frozen "$author" "$work" -- review
+policy=${entry%.wy}.policy
+/bin/mkdir -p -- "$work/accepted/$policy"
+/bin/rmdir -- "$work/accepted/$policy"
+run_worker "$bin/grimoire-review" --project-root "$work/accepted" --tree-root "$work/app" -- "$mode" frozen
+if [ ! -f "$work/accepted/$policy" ]; then exit 0; fi
+if [ -e "$work/app/$policy" ]; then
+    same() { /usr/bin/cmp -s "$work/app/$policy" "$author/$policy"; }
+else
+    same() { [ ! -e "$author/$policy" ] && [ ! -L "$author/$policy" ]; }
+fi
+if ! same; then
+    printf '%s\n' 'the policy changed during its review; nothing was written' >&2
+    exit 1
+fi
+# Moved from beside it, so the project never holds part of a policy.
+next=$(/usr/bin/mktemp "$author/$policy.XXXXXX")
+/bin/cat -- "$work/accepted/$policy" > "$next"
+/bin/mv -f -- "$next" "$author/$policy"

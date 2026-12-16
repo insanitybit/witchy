@@ -28,11 +28,11 @@ including `.review-baseline/history`.
 ## Upgrade CI staging independently
 
 ```sh
-WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh ci-native ./ci-release
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh ci ./ci-release
 ```
 
 Provision the archive SHA-384 through an independent channel and verify
-`coven-ci-native.tar` before installing it. The archive contains the CI
+`coven-ci.tar` before installing it. The archive contains the CI
 workers and launcher under `opt/coven/libexec`, and the CI service and ingress
 units under `systemd`. Give the deployment account read and execute access to
 the verified files under root ownership. Add the verified archive's
@@ -52,10 +52,10 @@ Use the same pinned compiler, relay, Lean SDK, and native crypto provider
 used for CI staging to build the review runtime.
 
 ```sh
-WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh review-native ./review-release
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh review ./review-release
 ```
 
-Verify `coven-review-native.tar` against a SHA-384 pin provisioned through
+Verify `coven-review.tar` against a SHA-384 pin provisioned through
 an independent channel. The archive supplies its own workers under
 `opt/coven/libexec/coven-review`, the launcher, and the review systemd
 and ingress units. Install the verified files under root ownership at the
@@ -131,7 +131,7 @@ sudo -u coven-staging env COVEN_STAGING_EXECUTABLES_PIN="$COVEN_STAGING_EXECUTAB
 ```
 
 The local challenge issuer has a different scope from the browser challenge
-worker. Distribute [pinned publisher and witness workers](../../witchy2/tuf.md#sign-and-seal-without-a-compiler)
+worker. Distribute [pinned publisher and witness workers](../../witchy2/tuf.md#approve-and-seal-a-candidate)
 to the release signing machines.
 
 ## Start the private services
@@ -200,10 +200,10 @@ includes the recovery workers. For an independent upgrade, build the recovery
 archive with the same pinned Linux toolchain used for review.
 
 ```sh
-WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh recovery-native ./recovery-release
+WITCHYC=/path/to/witchyc coven/deploy/witchy2/build-runtime.sh recovery ./recovery-release
 ```
 
-Verify `coven-recovery-native.tar` against its independently supplied
+Verify `coven-recovery.tar` against its independently supplied
 SHA-384 digest and install its files under root ownership at their archive
 paths. Provision the verified archive's `COVEN_RECOVERY_EXECUTABLES_PIN`
 from `pins/recovery.env` in the operator environment. Store the backup on

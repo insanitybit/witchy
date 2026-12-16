@@ -54,8 +54,12 @@ case "${1:-}" in
         printf '%s\n' 'registry locking requires Grimoire installed with native Coven' >&2
         exit 2
         ;;
+    review)
+        shift
+        exec /bin/sh "$bin/grimoire-review-installed" "$bin" "$@"
+        ;;
     --help|-h)
-        printf '%s\n' 'usage: grimoire new NAME [--lib|--exe|--service|--tool] or grimoire lock [PROJECT] or grimoire build [PROJECT] or grimoire run [PROJECT] [-- ARGS...] or grimoire test [--package|--projects] [PROJECT]'
+        printf '%s\n' 'usage: grimoire new NAME [--lib|--exe|--service|--tool] or grimoire lock [PROJECT] or grimoire build [PROJECT] or grimoire run [PROJECT] [-- ARGS...] or grimoire test [--package|--projects] [PROJECT] or grimoire review [PROJECT] [--accept | --write-policy [--replace]]'
         ;;
     *)
         exec "$bin/grimoire-scaffold" "$@"

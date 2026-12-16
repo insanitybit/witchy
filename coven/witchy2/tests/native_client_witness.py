@@ -1,5 +1,6 @@
 """Fetch an exact signed package through an installed native Coven command."""
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -180,6 +181,7 @@ def check(client, fixture, work):
                        "snapshot_version": 2, "timestamp": timestamp}
             assert (listing.returncode, listing.stdout, listing.stderr) == (0, wire(catalog) + b"\n", b""), listing
             assert routes[catalog_begin:] == routes[1:6]
+            check_web(client, catalog_args, responses["/metadata/timestamp.json"], entries, snapshot, environment, work)
             catalog_args[-1] = pin(b"another timestamp")
             refused = subprocess.run(catalog_args, env=environment, cwd=work, capture_output=True, timeout=30)
             assert refused.returncode and not refused.stdout, refused
@@ -188,6 +190,55 @@ def check(client, fixture, work):
             stopped.set()
             running.result(timeout=8)
     print("Installed native Coven fetched the exact package and catalog without Python or Wasmtime on PATH")
+
+
+def check_web(client, catalog_args, timestamp, entries, snapshot, environment, work):
+    """Publish the catalog into a mirror, and check every served body against the route table."""
+    mirror = work / "web mirror"
+    (mirror / "metadata").mkdir(parents=True)
+    publish = [client, "web", "publish", "--mirror", mirror, *catalog_args[3:]]
+
+    def run():
+        return subprocess.run(publish, env=environment, cwd=work, capture_output=True, timeout=30)
+
+    # The mirror has moved on since the catalog: nothing is installed for it.
+    (mirror / "metadata/timestamp.json").write_bytes(timestamp + b" ")
+    stale = run()
+    assert stale.returncode == 2 and b"run it again" in stale.stderr and not (mirror / "web").exists(), stale
+    (mirror / "metadata/timestamp.json").write_bytes(timestamp)
+    for _ in range(2):
+        published = run()
+        assert (published.returncode, published.stderr) == (0, b""), published
+        assert published.stdout == f"published {len(entries)} package pages\n".encode(), published
+    version, stamp, rows_digest, rows = (mirror / "web/routes").read_text().split("\n", 3)
+    assert (version, stamp) == ("coven-web-https-4", hashlib.sha384(timestamp).hexdigest())
+    assert rows_digest == hashlib.sha384(rows.encode()).hexdigest()
+    table = dict(row.split(" ") for row in rows.splitlines())
+    pages = {f"/packages/{entry['name']}/{entry['version']}/": entry for entry in entries}
+    assert list(table) == sorted(table) and set(table) == {
+        "/", "/coven.css", "/filter.wasm", "/glamour-browser.mjs", "/glamour-frame.html", "/glamour-worker.mjs", *pages}
+    bodies = {route: (mirror / "web/assets" / name).read_bytes() for route, name in table.items()}
+    assert all(hashlib.sha384(bodies[route]).hexdigest() == name for route, name in table.items())
+    assert {path.name for path in (mirror / "web/assets").iterdir()} == set(table.values())
+    web = Path(__file__).resolve().parents[1] / "web"
+    for route, body in bodies.items():
+        if (web / route[1:]).is_file():
+            assert body == (web / route[1:]).read_bytes(), route
+
+    def integrity(route):
+        return "sha384-" + base64.b64encode(hashlib.sha384(bodies[route]).digest()).decode()
+
+    index = bodies["/"].decode()
+    assert snapshot in index and index.count("<tr><td>") == len(entries)
+    assert f'src="/glamour-browser.mjs" integrity="{integrity("/glamour-browser.mjs")}"' in index
+    assert f"script-src '{integrity('/glamour-browser.mjs')}'" in index
+    assert f'name="glamour-island-sha384" content="{table["/filter.wasm"]}"' in index
+    assert f'name="glamour-worker-sha384" content="{table["/glamour-worker.mjs"]}"' in index
+    for route, entry in pages.items():
+        page = bodies[route].decode()
+        assert f'<a href="{route}">{entry["name"]}</a></td><td>{entry["version"]}</td>' in index
+        assert entry["target"] in page and "<script" not in page
+        assert f'href="/coven.css" integrity="{integrity("/coven.css")}"' in page and '"/coven.css"' in index
 
 
 if __name__ == "__main__":

@@ -7,8 +7,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from coven_release_review import differences
+from release_review import differences
 from witchy_release import digest_of, parse_payload, record
 
 

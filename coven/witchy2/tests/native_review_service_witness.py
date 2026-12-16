@@ -17,11 +17,10 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from coven_release_review import differences
+from release_review import differences
 from native_review_commands_witness import canonical, b64
 from witchy_release import digest_of, parse_payload, record
 

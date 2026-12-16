@@ -1,0 +1,182 @@
+// Publish Coven's catalog: render the verified catalog's pages, install every body under its own
+// digest, then replace the route table. The launcher sends the catalog `coven tuf catalog`
+// printed and the five shipped assets, and holds the mirror's publication lock for this process.
+import "mirror/web_assets.wy"
+import "mirror/web_routes.wy"
+import "web/catalog.wy"
+import "web/page.wy"
+import console
+import console_bytes
+import fs
+import json_tree
+import sort
+import span
+import string
+import text
+import vec
+
+fn main(mirror: Dir, input: Console<Read>, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    let result = publish(&mirror, &input, &allocator)
+    mirror.close()
+    let Ok(pages): U64 = result else Err(code):
+        if code == 2:
+            report(&err, "coven: the mirror's timestamp is not the catalog's; run it again\n")
+        else if code == 3:
+            report(&err, "coven: the web catalog holds at most 64 releases\n")
+        else if code == 4:
+            report(&err, "coven: an asset is not the one the mirror serves\n")
+        else:
+            report(&err, "coven: web publication refused\n")
+        return Err(code)
+    out.write("published ")
+    out.write_u64(pages)
+    out.line(" package pages")
+    return Ok(())
+
+fn report(err: &Stderr, message: Text):
+    for index in 0..message.byte_len():
+        if let Ok(byte) = message.byte_at(index):
+            err.print_byte(byte)
+
+fn blob(input: &Console<Read>, limit: U64, last: Bool, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    let Ok(header): String = input.read_text_frame(allocator, 8) else Err(_):
+        return Err(1)
+    using size: String = header:
+        let length = size.span().parse_u64()?
+        if length == 0 || length > limit:
+            return Err(1)
+        using mut bytes: Vec<U8> = Vec.filled(allocator, length, 0)?:
+            let read = if last: input.read_exact_to_end(bytes.as_mut_slice()) else: input.read_exact(bytes.as_mut_slice())
+            if let Err(_) = read:
+                return Err(1)
+            return Ok(bytes)
+
+fn publish(mirror: &Dir, input: &Console<Read>, allocator: &Allocator) -> Result<U64, U64>:
+    let Ok(header): String = input.read_text_frame(allocator, 16) else Err(_):
+        return Err(1)
+    using format: String = header:
+        if !format.equals_text("coven-web 1"):
+            return Err(1)
+    let wire = blob(input, 65536, false, allocator)?
+    let Ok(text): String = String.from_utf8(wire) else Err(raw):
+        raw.close()
+        return Err(1)
+    using source: String = text:
+        using catalog: Json = json_tree(&source, allocator)?:
+            using stylesheet: Vec<U8> = blob(input, asset_limit(Stylesheet), false, allocator)?:
+                using bootstrap: Vec<U8> = blob(input, asset_limit(Bootstrap), false, allocator)?:
+                    using worker: Vec<U8> = blob(input, asset_limit(Worker), false, allocator)?:
+                        using frame: Vec<U8> = blob(input, asset_limit(Frame), false, allocator)?:
+                            using filter: Vec<U8> = blob(input, asset_limit(Filter), true, allocator)?:
+                                return with_assets(mirror, &catalog, stylesheet.as_slice(), bootstrap.as_slice(), worker.as_slice(), frame.as_slice(), filter.as_slice(), allocator)
+
+fn with_assets(mirror: &Dir, catalog: &Json, stylesheet: &[U8], bootstrap: &[U8], worker: &[U8], frame: &[U8], filter: &[U8], allocator: &Allocator) -> Result<U64, U64>:
+    let code = Scripts(Span.of(stylesheet), Span.of(bootstrap), Span.of(worker), Span.of(filter))
+    return install(mirror, catalog, &code, Span.of(frame), allocator)
+
+fn install(mirror: &Dir, catalog: &Json, code: &Scripts, frame: Span, allocator: &Allocator) -> Result<U64, U64>:
+    let registry = field(catalog, "registry")?
+    let snapshot = field(catalog, "snapshot")?
+    let timestamp = field(catalog, "timestamp")?
+    if !registry_id(registry) || !pin(snapshot) || !pin(timestamp):
+        return Err(1)
+    let releases = catalog.field("releases")?
+    let count = releases.len()?
+    if count > 64:
+        return Err(3)
+    current(mirror, timestamp.part(7, 103), allocator)?
+    make(mirror, "web")?
+    make(mirror, "web/assets")?
+    using mut rows: Vec<String> = Vec.with_capacity(allocator, count + 6)?:
+        add(mirror, &mut rows, "/coven.css", code.stylesheet, allocator)?
+        add(mirror, &mut rows, "/glamour-browser.mjs", code.bootstrap, allocator)?
+        add(mirror, &mut rows, "/glamour-worker.mjs", code.worker, allocator)?
+        add(mirror, &mut rows, "/glamour-frame.html", frame, allocator)?
+        add(mirror, &mut rows, "/filter.wasm", code.filter, allocator)?
+        using mut index: String = String.with_capacity(allocator, 4096)?:
+            page.open_catalog(&mut index, allocator, code, registry, snapshot)?
+            for at in 0..count:
+                let release = releases.item(at)?
+                let name = field(release, "name")?
+                let version = field(release, "version")?
+                let target = field(release, "target")?
+                if !pin(target):
+                    return Err(1)
+                using path: String = package_route(name, version, allocator)?:
+                    page.catalog_row(&mut index, allocator, name, version)?
+                    using mut body: String = String.with_capacity(allocator, 2048)?:
+                        page.package_page(&mut body, allocator, code.stylesheet, name, version, target)?
+                        add(mirror, &mut rows, path.as_str(), body.span(), allocator)?
+            page.close_catalog(&mut index, allocator, code)?
+            add(mirror, &mut rows, "/", index.span(), allocator)?
+        sort(&mut rows)
+        write_table(mirror, &rows, timestamp.part(7, 103), allocator)?
+        return Ok(count)
+
+// The catalog was read over the network: its timestamp must be the one published here now.
+fn current(mirror: &Dir<Read>, expected: Span, allocator: &Allocator) -> Result<(), U64>:
+    using mut bytes: Vec<U8> = Vec.filled(allocator, 16384, 0)?:
+        if let Err(_) = require_web_timestamp(mirror, expected, bytes.as_mut_slice()):
+            return Err(2)
+        return Ok(())
+
+fn make(mirror: &Dir<Write>, path: &str) -> Result<(), U64>:
+    match mirror.make_dir(path):
+        Ok:
+            return Ok(())
+        Err(AlreadyExists):
+            return Ok(())
+        Err(_):
+            return Err(1)
+
+// Install one body and its row. The mirror refuses to serve a body over its route's limit, or
+// browser code other than its own, so neither is published.
+fn add(mirror: &Dir, rows: &mut Vec<String>, path: &str, body: Span, allocator: &Allocator) -> Result<(), U64>:
+    let route = web_route(Span.of(path.as_bytes()))?
+    if body.is_empty() || body.len() > asset_limit(route):
+        return Err(1)
+    using mut row: String = String.with_capacity(allocator, 212)?:
+        row.push_text(allocator, path)?
+        row.push_text(allocator, " ")?
+        page.push_hash(&mut row, allocator, body.as_bytes())?
+        let at = path.as_bytes().len() + 1
+        let digest = row.span().part(at, at + 96)
+        if !shipped_script(route, digest):
+            return Err(4)
+        using mut name: String = String.with_capacity(allocator, 107)?:
+            name.push_text(allocator, "web/assets/")?
+            name.push_utf8_slice(allocator, digest.as_bytes())?
+            store(mirror, &name, body)?
+        if let Err(full) = rows.push_mut(allocator, row):
+            full.close()
+            return Err(1)
+        return Ok(())
+
+// A body is named by its digest. Writing it again replaces a copy that was damaged.
+fn store(mirror: &Dir<Write>, name: &String, body: Span) -> Result<(), U64>:
+    let Ok(file): File<Write> = mirror.create(name.as_str()) else Err(_):
+        return Err(1)
+    if let Err(_) = file.write_bytes(body.as_bytes()):
+        file.abandon()
+        return Err(1)
+    if let Err(_) = file.finish():
+        return Err(1)
+    return Ok(())
+
+fn write_table(mirror: &Dir<Write>, rows: &Vec<String>, timestamp: Span, allocator: &Allocator) -> Result<(), U64>:
+    using mut entries: String = String.with_capacity(allocator, 4096)?:
+        for row in rows:
+            entries.push_string(allocator, row)?
+            entries.push_text(allocator, "\n")?
+        using mut table: String = String.with_capacity(allocator, entries.byte_len() + 256)?:
+            table.push_text(allocator, "coven-web-https-4\n")?
+            table.push_utf8_slice(allocator, timestamp.as_bytes())?
+            table.push_text(allocator, "\n")?
+            page.push_hash(&mut table, allocator, entries.as_bytes())?
+            table.push_text(allocator, "\n")?
+            table.push_string(allocator, &entries)?
+            if table.byte_len() > 16384:
+                return Err(1)
+            if let Err(_) = mirror.write_text("web/routes", &table):
+                return Err(1)
+            return Ok(())

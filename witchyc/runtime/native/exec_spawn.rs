@@ -319,7 +319,7 @@ fn run_program(
         Status::Failed => 5,
         Status::Gone => {
             drop(pipes);
-            _exit(0)
+            _exit(2)
         }
     };
     let code = capture.code;

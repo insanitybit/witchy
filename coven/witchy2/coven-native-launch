@@ -30,7 +30,8 @@ usage() {
         '       coven tuf publish --incoming DIR --mirror DIR --root FILE --root-pin PIN --trust FILE --trust-pin PIN' \
         '       coven tuf serve --mirror DIR --tls-key FILE [--listen ADDRESS] [--tls-ca-file FILE] [--tls-ca-pin PIN]' \
         '       coven tuf fetch NAME VERSION --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN --out FILE [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-target PIN] [--expect PIN]' \
-        '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
+        '       coven tuf catalog --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]' \
+        '       coven web publish --mirror DIR --registry HTTPS_ORIGIN --id ID --root FILE --root-pin PIN --trust FILE --trust-pin PIN [--ca-file FILE] [--ca-pin PIN] [--expect-snapshot PIN] [--expect-timestamp PIN]'
 }
 
 if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
@@ -108,6 +109,10 @@ fi
 if [ "${1:-}" = mirror-check ]; then
     shift
     exec /bin/sh "$bin/coven-native-mirror-check" "$@"
+fi
+if [ "${1:-}" = web ]; then
+    shift
+    exec /bin/sh "$bin/coven-native-web" "$bin" "$@"
 fi
 if [ "${1:-}" = tuf ] && [ "${2:-}" = seal ]; then
     shift 2

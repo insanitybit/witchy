@@ -17,7 +17,6 @@ import subprocess
 import sys
 import threading
 from tempfile import TemporaryDirectory
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from witchy_release import pack
 
 bin_path = Path(sys.argv[1]).resolve()

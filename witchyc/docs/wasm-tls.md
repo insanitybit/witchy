@@ -2,7 +2,7 @@
 
 Coven uses this TLS implementation for the public TUF mirror and its CI
 and review HTTPS endpoints. The mirror and installed Grimoire workflow
-are exercised together by the [Coven HTTPS witness](../../coven/witchy2/tuf.md#verify-an-installed-client-against-the-https-mirror).
+are exercised together by the [Coven HTTPS witness](../../coven/witchy2/README.md).
 
 ## Client
 

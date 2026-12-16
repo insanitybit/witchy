@@ -132,5 +132,4 @@ the product's launch rules to the returned flags, then send
 `build-checked TICKET INPUT OUTPUT` or `release TICKET`. A build consumes its ticket.
 Source, imports, grant document, policy and checker selection are checked at publication.
 A client that needs cancellation-safe delivery can stage the result in its own private
-directory and rename it after receiving success. Coven and Grimoire ship a Python client
-for this protocol. Existing single-command entry points continue to work.
+directory and rename it after receiving success. Existing single-command entry points continue to work.

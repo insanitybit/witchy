@@ -1,5 +1,0 @@
-grantable capability Load:
-    connections: U64
-
-fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load: Load):
-    console.print_int(42)

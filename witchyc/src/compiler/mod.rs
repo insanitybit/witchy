@@ -501,6 +501,41 @@ fn caps_policy_of(policy: &std::path::Path, source: &str, parts: &[files::Part])
     violations.extend(caps::check_digests(&files::digests(parts, &base)?, &text)?);
     Ok(violations)
 }
+/// What `witchyc review` is asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Review { Show, Draft, Accept }
+
+/// `witchyc review`: a native program against the policy beside it, judged as its build judges
+/// it, and with `frozen` every file of each locked package, imported or not. `Show` is what each
+/// file uses and what does not fit; `Draft` a policy the program fits now; `Accept` the policy
+/// with its digests set to this code, and only if the program then fits. Returns the text and the
+/// violations. Nothing is written: the caller owns the policy.
+pub fn review(input: &std::path::Path, mode: Review, frozen: bool) -> Result<(String, Vec<String>), String> {
+    let target = crate::parser::Target::native_host().ok_or("review needs a supported native compiler host")?;
+    let read = if frozen { files::BuildInput::read_frozen } else { files::BuildInput::read };
+    let snapshot = read(input)?;
+    let (source, parts) = (&snapshot.source, &snapshot.parts);
+    let (checked, _) = compiler_session::analyze_target(source, &files::starts(parts), target)
+        .map_err(|e| files::render(source, parts, &e))?;
+    let (logical, main_parameters) = for_caps(checked, source, parts);
+    let base = beside(input);
+    let names = files::names(parts, &base);
+    let uses = caps::file_uses(&logical, main_parameters, &names);
+    let releases = if frozen { Some(files::frozen_release_digests(input)?) } else { None };
+    let digests = files::merge_release_digests(files::digests(parts, &base)?, releases.as_deref())?;
+    if mode == Review::Draft { return Ok((caps::draft_for_author(&uses, &digests)?, Vec::new())); }
+    let path = input.with_extension("policy");
+    let Some(policy) = &snapshot.policy else {
+        return Ok((caps::by_file(&logical, main_parameters, &names), vec![format!("{} is missing", path.display())]));
+    };
+    if mode == Review::Accept { return caps::accept(&uses, &digests, policy); }
+    let mut violations = caps::check_policy(&uses, policy)?;
+    violations.extend(caps::check_digests(&digests, policy)?);
+    if let Some(releases) = &releases {
+        for found in caps::check_release_digests(releases, policy)? { if !violations.contains(&found) { violations.push(found); } }
+    }
+    Ok((caps::by_file(&logical, main_parameters, &names), violations))
+}
 /// The directory a file is in (`.` for a bare name).
 fn beside(path: &std::path::Path) -> std::path::PathBuf {
     match path.parent() { Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(), _ => std::path::PathBuf::from(".") }
@@ -721,9 +756,12 @@ fn checked_for_caps(input: &std::path::Path) -> Result<(logical_body::Program, u
 /// `checked_for_caps` of a bundle already read: a build checks its policy against the very
 /// text it compiles (automated review: reading the files again could judge other bytes).
 fn checked_bundle(source: &str, parts: &[files::Part]) -> Result<(logical_body::Program, usize), String> {
-    let render = |e: Diagnostic| files::render(&source, &parts, &e);
     // With each file's bounds, as a build parses it: privacy and qualified names depend on them.
-    let (checked, _) = wasm::analyze(source, &files::starts(parts)).map_err(render)?;
+    let (checked, _) = wasm::analyze(source, &files::starts(parts)).map_err(|e| files::render(source, parts, &e))?;
+    Ok(for_caps(checked, source, parts))
+}
+/// A checked program and its grant, with each closure named by where it is written.
+fn for_caps(checked: std::sync::Arc<compiler_session::CheckedSource>, source: &str, parts: &[files::Part]) -> (logical_body::Program, usize) {
     let (syntax,mut logical) = checked.into_parts();
     let main_parameters = caps::main_grant(&syntax);
     // A closure is reported by where it is written (`a closure (at main.wy:12:9)`), not by the
@@ -745,7 +783,7 @@ fn checked_bundle(source: &str, parts: &[files::Part]) -> Result<(logical_body::
     // the type parameters of the function it is written in are given (until 2026-12-09 the
     // impls kept the old name, and a closure generic over such a parameter reported nothing).
     for (old, new) in records { logical.types.rename_record(&old, &new); logical.impls.rename_owner(&old, &new); }
-    Ok((logical, main_parameters))
+    (logical, main_parameters)
 }
 
 /// `witchyc emit-core FILE`: each function of the program's own files in the core language of

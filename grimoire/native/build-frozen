@@ -6,17 +6,23 @@ resolve_frozen() {
     run_worker "$bin/grimoire-resolve-tuf" --project-root "$2" --stage-root "$3" -- "$1" "$state"
 }
 
-build_frozen() {
+stage_frozen() {
     frozen=$2
+    project=$1
+    shift 2
     /bin/mkdir -- "$frozen/app"
-    run_worker "$bin/grimoire-prepare-frozen" --project-root "$1" --stage-root "$frozen/app" > "$frozen/entry"
+    run_worker "$bin/grimoire-prepare-frozen" --project-root "$project" --stage-root "$frozen/app" "$@" > "$frozen/entry"
     IFS= read -r entry < "$frozen/entry"
     sidecar=$frozen/app/${entry%.wy}.packages
     deps=$(/usr/bin/mktemp -d "${sidecar%/*}/.grimoire-deps.XXXXXX")
-    resolve_frozen "$1" "$frozen/app" "$deps" > "$frozen/list"
+    resolve_frozen "$project" "$frozen/app" "$deps" > "$frozen/list"
     # The resolver emits paths relative to its staging root. Rebase them beside the
     # consumer's entry without reserving any name in the author's source tree.
     (set -C; /usr/bin/sed "s|: packages/|: ${deps##*/}/packages/|" "$frozen/list" > "$sidecar")
+}
+
+build_frozen() {
+    stage_frozen "$1" "$2"
     if [ "$3" = run ]; then
         run_worker "$bin/grimoire-build-prepared" --project-root "$frozen/app" -- --run program
     else

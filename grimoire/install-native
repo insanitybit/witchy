@@ -60,12 +60,15 @@ printf '%s' "$WITCHY_WASM_LEAN_ROOT" > "$bin/grimoire-lean-root"
 tool_path=$(printf '%s' "$prefix/bin" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
     "$source/grimoire_build.grants.toml" > "$stage/launch.toml"
+sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
+    "$source/review.grants.toml" > "$stage/review.toml"
 # Each program builds on its own: list them all, then build them side by side.
 {
     printf '%s\0%s\0%s\0-\0' "$source/grimoire.wy" "$bin/grimoire-scaffold" "$source/grimoire.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/grimoire_build.wy" "$bin/grimoire-build" "$stage/launch.toml"
     printf '%s\0%s\0%s\0-\0' "$source/grimoire_test_plan.wy" "$bin/grimoire-test-plan" "$source/grimoire_test_plan.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/client/publish.wy" "$stage/publish" "$source/client/publish.grants.toml"
+    printf '%s\0%s\0%s\0-\0' "$source/review.wy" "$bin/grimoire-review" "$stage/review.toml"
     if [ -n "$coven" ]; then
         for worker in prepare_frozen:grimoire-prepare-frozen publish_frozen:grimoire-publish-frozen \
             resolve_tuf:grimoire-resolve-tuf stage_package:grimoire-stage-package \
@@ -80,6 +83,7 @@ sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
 } | "$source/../../t/build-witchy-programs" "$bin/witchyc" native
 cp -- "$source/launch" "$bin/grimoire"
 chmod 700 "$bin/grimoire"
+cp -- "$source/review-installed" "$bin/grimoire-review-installed"
 cp -- "$source/run-local" "$bin/grimoire-run-local"
 cp -- "$source/run-child" "$bin/grimoire-run-child"
 cp -- "$source/workers" "$bin/grimoire-workers"

@@ -14,8 +14,7 @@ fn main(store: Dir<Write>, input: Console<Read>, output: Console<Write>, allocat
 fn run(db: &Sqlite, input: &Console<Read>, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     let empty: Vec<U8> = Vec.filled(allocator, snapshot_capacity(), 0)?
     let mut reply = empty
-    let size = hold_snapshot(db, input, reply.as_mut_slice(), allocator)
-    db.release()
+    let size = read_snapshot(db, input, reply.as_mut_slice(), allocator)
     let checked = emit_snapshot(size, reply.as_slice(), output)
     reply.close()
     return checked

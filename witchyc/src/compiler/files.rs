@@ -732,7 +732,12 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                     }
                     if let Some(BundleScope::Test(root, _) | BundleScope::Frozen(root)) = scope {
                         let base = owner.map_or(root, |p| p.root.as_path());
-                        let mut walk = path.parent().unwrap().to_path_buf();
+                        // Imports above checked every step of the importer's own path, so its
+                        // `..` may be resolved by name: `tests/../review` is `review`.
+                        let mut walk = PathBuf::new();
+                        for component in path.parent().unwrap().components() {
+                            if component == std::path::Component::ParentDir { walk.pop(); } else { walk.push(component); }
+                        }
                         let mut escaped = Path::new(&relative).is_absolute();
                         for component in Path::new(&relative).components() {
                             match component {

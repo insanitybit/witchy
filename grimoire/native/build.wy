@@ -34,7 +34,7 @@ fn reject_plan(error: PlanError, err: &Stderr) -> Result<BuildPlan, U64>:
         PlanExec:
             err.line("grimoire grants no program to run")
         PlanRun:
-            err.line("run requires a local launch plan with project directories and loopback listeners")
+            err.line("run requires a local launch plan with project directories, files it reads from the project, and loopback listeners")
         PlanSnapshot:
             err.line("could not retain the project's native launch manifest")
     return Err(1)

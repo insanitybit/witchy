@@ -1,0 +1,88 @@
+// The catalog's pages. Every name, version, digest and registry written here has passed
+// `catalog.wy`, whose alphabets hold no character HTML gives a meaning.
+import crypto
+import encoding
+import span
+import string
+
+pub fn push_hash(text: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>:
+    let mut hash: [U8; 48] = [0; 48]
+    if let Err(_) = crypto.sha384(bytes, hash.slice_mut()):
+        return Err(1)
+    return push_hex(text, allocator, hash.slice())
+
+fn push_integrity(text: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>:
+    let mut hash: [U8; 48] = [0; 48]
+    if let Err(_) = crypto.sha384(bytes, hash.slice_mut()):
+        return Err(1)
+    text.push_text(allocator, "sha384-")?
+    return push_base64(text, allocator, hash.slice())
+
+pub fn push_span(text: &mut String, allocator: &Allocator, value: Span) -> Result<(), U64>:
+    return text.push_utf8_slice(allocator, value.as_bytes())
+
+// The browser code a page runs: only the catalog has any.
+pub type Scripts<'a>:
+    stylesheet: Span<'a>
+    bootstrap: Span<'a>
+    worker: Span<'a>
+    filter: Span<'a>
+
+fn open(text: &mut String, allocator: &Allocator, stylesheet: Span) -> Result<(), U64>:
+    text.push_text(allocator, "<meta name=\"color-scheme\" content=\"dark\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"stylesheet\" href=\"/coven.css\" integrity=\"")?
+    push_integrity(text, allocator, stylesheet.as_bytes())?
+    return text.push_text(allocator, "\">\n</head><body><header class=\"site-header\"><div class=\"site-bar\"><a class=\"wordmark\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span>Coven</a></div></header>")
+
+fn policy(text: &mut String, allocator: &Allocator) -> Result<(), U64>:
+    return text.push_text(allocator, "</title>\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'; style-src 'self'")
+
+pub fn open_catalog(text: &mut String, allocator: &Allocator, code: &Scripts, registry: Span, snapshot: Span) -> Result<(), U64>:
+    text.push_text(allocator, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Coven")?
+    policy(text, allocator)?
+    text.push_text(allocator, "; script-src '")?
+    push_integrity(text, allocator, code.bootstrap.as_bytes())?
+    text.push_text(allocator, "'; worker-src 'none'; frame-src 'self'; connect-src 'self'\">\n<meta name=\"glamour-island-sha384\" content=\"")?
+    push_hash(text, allocator, code.filter.as_bytes())?
+    text.push_text(allocator, "\">\n<meta name=\"glamour-worker-sha384\" content=\"")?
+    push_hash(text, allocator, code.worker.as_bytes())?
+    text.push_text(allocator, "\">\n")?
+    open(text, allocator, code.stylesheet)?
+    text.push_text(allocator, "<main class=\"catalog-page\"><header class=\"page-intro\"><h1>Package registry</h1><p class=\"snapshot\">Verified TUF snapshot <code>")?
+    push_span(text, allocator, snapshot)?
+    text.push_text(allocator, "</code> of <code>")?
+    push_span(text, allocator, registry)?
+    text.push_text(allocator, "</code></p></header><section class=\"catalog-panel\" aria-label=\"Published packages\"><div class=\"filter-bar\"><label for=\"catalog-filter\">Filter packages</label>\n<input type=\"search\" id=\"catalog-filter\" maxlength=\"64\" disabled placeholder=\"Search by name\" data-glamour-filter=\"catalog\" aria-describedby=\"filter-status\">\n<p id=\"filter-status\" role=\"status\" hidden></p></div>")?
+    return text.push_text(allocator, "<div id=\"catalog\"><table><thead><tr><th scope=\"col\">Package</th><th scope=\"col\">Version</th></tr></thead><tbody>")
+
+pub fn catalog_row(text: &mut String, allocator: &Allocator, name: Span, version: Span) -> Result<(), U64>:
+    text.push_text(allocator, "<tr><td><a href=\"/packages/")?
+    push_span(text, allocator, name)?
+    text.push_text(allocator, "/")?
+    push_span(text, allocator, version)?
+    text.push_text(allocator, "/\">")?
+    push_span(text, allocator, name)?
+    text.push_text(allocator, "</a></td><td>")?
+    push_span(text, allocator, version)?
+    return text.push_text(allocator, "</td></tr>")
+
+pub fn close_catalog(text: &mut String, allocator: &Allocator, code: &Scripts) -> Result<(), U64>:
+    text.push_text(allocator, "</tbody></table></div></section></main>\n<script type=\"module\" src=\"/glamour-browser.mjs\" integrity=\"")?
+    push_integrity(text, allocator, code.bootstrap.as_bytes())?
+    return text.push_text(allocator, "\"></script></body></html>\n")
+
+pub fn package_page(text: &mut String, allocator: &Allocator, stylesheet: Span, name: Span, version: Span, target: Span) -> Result<(), U64>:
+    text.push_text(allocator, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>")?
+    push_span(text, allocator, name)?
+    text.push_text(allocator, " ")?
+    push_span(text, allocator, version)?
+    text.push_text(allocator, " · Coven")?
+    policy(text, allocator)?
+    text.push_text(allocator, "\">\n")?
+    open(text, allocator, stylesheet)?
+    text.push_text(allocator, "<main class=\"package-page\"><h1>")?
+    push_span(text, allocator, name)?
+    text.push_text(allocator, "</h1><dl><dt>Version</dt><dd>")?
+    push_span(text, allocator, version)?
+    text.push_text(allocator, "</dd></dl><dl><dt>Sealed target digest</dt><dd>")?
+    push_span(text, allocator, target)?
+    return text.push_text(allocator, "</dd></dl><a href=\"/\">Back to Coven</a></main>\n</body></html>\n")

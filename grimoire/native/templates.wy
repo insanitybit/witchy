@@ -47,13 +47,13 @@ pub fn app_write(index: U64, file: &File<Write>, allocator: &Allocator, name: &S
                 "version = 1\n\n",
                 "# Add grants here when main takes capabilities beyond its output.\n",
                 "# [dirs]\n",
-                "# data = { root = \"data\", rights = [\"Read\", \"Write\"] }   # main(data: Dir)\n",
+                "# data = { root = { from = \"cwd\", path = \"data\" }, rights = [\"Read\", \"Write\"] }   # main(data: Dir)\n",
                 "# [listen]\n",
                 "# listener = \"127.0.0.1:8080\"                          # main(listener: Listener)\n",
                 "# [clock]\n",
                 "# clock = true                                         # main(clock: Clock)\n",
                 "# [input]\n",
-                "# input = { stdin = true }                             # main(input: Console<Read>, allocator: Allocator); or a file: input = \"requests.txt\"\n",
+                "# input = { stdin = true }                             # main(input: Console<Read>, allocator: Allocator); or a file: input = { from = \"cwd\", path = \"requests.txt\" }\n",
             ]
             return render(file, allocator, name, module, parts.slice())
         2:
