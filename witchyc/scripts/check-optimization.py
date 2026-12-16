@@ -12749,6 +12749,23 @@ fn main(out: Console<Write>):
     for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "splitrecursion"}, {"WITCHY_NATIVE_OPT": "off"},
                  {"WITCHY_NATIVE_CHECKED": "1"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
         body(src, "scatter", **opts)
+    # Both calls see the same SSA arguments but return different offsets.
+    # Share only the entry test. Keep the effects and both result values.
+    same = program.replace("seed + 2", "seed").replace("seed * 3", "seed")
+    src.write_text(same)
+    src.with_suffix(".expected").write_bytes(b"7\n8\n3\n3\n3\n3\n3\n9\n9\n")
+    code, _ = reported_body(src, "scatter", "splitrecursion", "pre-codegen",
+                            decision="guarded-base+shared-test")
+    assert code.count("call fn") == 2 and code.count("store") >= 6, code
+    for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "splitrecursion"}, {"WITCHY_NATIVE_OPT": "off"}):
+        body(src, "scatter", **opts)
+    # The second invocation may choose a different arm even though
+    # both operate on the same buffer.
+    src.write_text(same.replace("let b = scatter(state, depth - 1", "let b = scatter(state, 0"))
+    src.with_suffix(".expected").write_bytes(b"5\n6\n3\n3\n3\n3\n7\n1\n1\n")
+    code, decision = reported_body(src, "scatter", "splitrecursion", "pre-codegen")
+    assert "shared-test" not in decision, (code, decision)
+    src.with_suffix(".expected").write_bytes(expected)
     # A store before the test cannot be duplicated on the recursive edge.
     src.write_text(program.replace("    if depth", "    state[7] = seed\n    if depth"))
     code, decision = reported_body(src, "scatter", "splitrecursion", "pre-codegen")

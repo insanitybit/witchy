@@ -15,6 +15,7 @@ use std::borrow::Cow;
 struct Base {
     body: Function,
     sites: [Inst; 2],
+    shared: bool,
 }
 
 impl Inline for Base {
@@ -35,6 +36,100 @@ impl Inline for Base {
             InlineCommand::KeepCall
         }
     }
+}
+
+// Consecutive calls on the very same SSA inputs choose the same arm.
+// Only cheap_entry operations are repeated here. In particular the
+// branch cannot observe writes performed by the first call. Always
+// evaluate both calls in order and keep their results distinct.
+fn shared_test(f: &mut Function, sites: [Inst; 2], base_on_true: bool) -> Option<[Inst; 2]> {
+    let d = &f.dfg;
+    let entry = f.layout.entry_block()?;
+    let term = f.layout.last_inst(entry)?;
+    let Data::Brif { arg, .. } = d.insts[term] else {
+        return None;
+    };
+    if f.layout.next_inst(sites[0]) != Some(sites[1])
+        || !d
+            .inst_args(sites[0])
+            .iter()
+            .zip(d.inst_args(sites[1]))
+            .all(|(&a, &b)| d.resolve_aliases(a) == d.resolve_aliases(b))
+    {
+        return None;
+    }
+    let step = f.layout.inst_block(sites[0])?;
+    let rest = f.layout.next_inst(sites[1])?;
+    let mut map = d
+        .block_params(entry)
+        .iter()
+        .copied()
+        .zip(d.inst_args(sites[0]).iter().copied())
+        .collect::<Vec<_>>();
+    // Map the absolute entry operands to their call-site values. Every
+    // operand is an input or the result of an earlier entry instruction.
+    let test: Vec<_> = f
+        .layout
+        .block_insts(entry)
+        .take_while(|&i| i != term)
+        .collect();
+    let lookup = |map: &[(Value, Value)], value| map.iter().find(|p| p.0 == value).unwrap().1;
+    let [base, recursive, join] = [(); 3].map(|_| f.dfg.make_block());
+    f.layout.split_block(join, rest);
+    f.layout.insert_block(base, join);
+    f.layout.insert_block(recursive, join);
+    for i in sites {
+        f.layout.remove_inst(i);
+    }
+    for i in test {
+        let copy = f.dfg.clone_inst(i);
+        for index in 0..f.dfg.inst_args(copy).len() {
+            let v = f.dfg.resolve_aliases(f.dfg.inst_args(copy)[index]);
+            f.dfg.inst_args_mut(copy)[index] = lookup(&map, v);
+        }
+        f.layout.append_inst(copy, step);
+        map.push((f.dfg.first_result(i), f.dfg.first_result(copy)));
+    }
+    let cond = lookup(&map, f.dfg.resolve_aliases(arg));
+    let (yes, no) = if base_on_true {
+        (base, recursive)
+    } else {
+        (recursive, base)
+    };
+    FuncCursor::new(f)
+        .at_bottom(step)
+        .ins()
+        .brif(cond, yes, &[], no, &[]);
+    let mut emit = |block| {
+        let mut args = Vec::new();
+        let calls = sites.map(|site| {
+            let copy = f.dfg.clone_inst(site);
+            f.set_srcloc(copy, f.srcloc(site));
+            f.layout.append_inst(copy, block);
+            args.extend(
+                f.dfg
+                    .inst_results(copy)
+                    .iter()
+                    .copied()
+                    .map(super::BlockArg::from),
+            );
+            copy
+        });
+        FuncCursor::new(f).at_bottom(block).ins().jump(join, &args);
+        calls
+    };
+    let copies = emit(base);
+    emit(recursive);
+    for site in sites {
+        let old = f.dfg.inst_results(site).to_vec();
+        f.dfg.clear_results(site);
+        for result in old {
+            let ty = f.dfg.value_type(result);
+            let param = f.dfg.append_block_param(join, ty);
+            f.dfg.change_to_alias(result, param);
+        }
+    }
+    Some(copies)
 }
 
 fn plan(f: &mut Function, id: FuncId, room: &mut usize) -> Option<Base> {
@@ -122,10 +217,25 @@ fn plan(f: &mut Function, id: FuncId, room: &mut usize) -> Option<Base> {
     for (i, flags) in plain {
         *d.insts[i].memflags_mut().unwrap() = flags;
     }
-    let d = &f.dfg;
     let mut body = f.clone();
-    for b in f.layout.blocks() {
-        if b == step {
+    // The shared path adds one guard, two copies of the calls and
+    // two continuation jumps before the ordinary inline expansion.
+    let extra = f.layout.block_insts(entry).count() + 4;
+    let grouped = if growth + extra <= *room {
+        shared_test(f, sites, step == b)
+    } else {
+        None
+    };
+    if grouped.is_some() {
+        let term = body.layout.last_inst(entry).unwrap();
+        body.dfg.insts[term] = Data::Jump {
+            opcode: Op::Jump,
+            destination: blocks[usize::from(step == a)],
+        };
+    }
+    let body_blocks: Vec<_> = body.layout.blocks().collect();
+    for b in body_blocks {
+        if b == step && grouped.is_none() {
             for i in f.layout.block_insts(b) {
                 body.layout.remove_inst(i);
             }
@@ -133,12 +243,25 @@ fn plan(f: &mut Function, id: FuncId, room: &mut usize) -> Option<Base> {
             body.layout.remove_block_and_insts(b);
         }
     }
+    *room -= growth;
+    if let Some(sites) = grouped {
+        *room -= extra;
+        return Some(Base {
+            body,
+            sites,
+            shared: true,
+        });
+    }
+    let d = &f.dfg;
     let mut c = FuncCursor::new(&mut body).at_bottom(step);
     let call = c.ins().call(func_ref, d.block_params(entry));
     let results = c.func.dfg.inst_results(call).to_vec();
     c.ins().return_(&results);
-    *room -= growth;
-    Some(Base { body, sites })
+    Some(Base {
+        body,
+        sites,
+        shared: false,
+    })
 }
 
 pub(in crate::compiler::native) fn expose(
@@ -146,7 +269,7 @@ pub(in crate::compiler::native) fn expose(
     id: FuncId,
     fuel: &mut usize,
     room: &mut usize,
-) -> Result<bool> {
+) -> Result<Option<&'static str>> {
     let f = &mut ctx.func;
     let cost = f.dfg.num_insts() + f.dfg.num_values();
     if cost > 768
@@ -160,12 +283,17 @@ pub(in crate::compiler::native) fn expose(
         || !f.dfg.jump_tables.is_empty()
         || !f.dfg.exception_tables.is_empty()
     {
-        return Ok(false);
+        return Ok(None);
     }
     *fuel -= cost;
     let Some(base) = plan(f, id, room) else {
-        return Ok(false);
+        return Ok(None);
+    };
+    let decision = if base.shared {
+        "guarded-base+shared-test"
+    } else {
+        "guarded-base"
     };
     ctx.inline(base).map_err(error)?;
-    Ok(true)
+    Ok(Some(decision))
 }

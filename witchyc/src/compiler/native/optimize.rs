@@ -1498,7 +1498,7 @@ impl Pipeline {
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let growth = room - self.expansion;
             let visits = before - *fuel;
-            let (status, decision) = if applied { ("applied", "guarded-base") } else { ("no-split", "") };
+            let (status, decision) = if let Some(why) = applied { ("applied", why) } else { ("no-split", "") };
             report.row(contracts::RECURSIVE_ENTRY, index, "pre-codegen", decision, format_args!(
                 "{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
             )).map_err(error)?;
