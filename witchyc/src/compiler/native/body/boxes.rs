@@ -191,7 +191,16 @@ impl Body<'_, '_> {
             TokenTake => {
                 let pointer = self.one(&args[0])?;
                 let pointer = cell(self, pointer, 1)?;
-                self.load_typed(pointer, element)
+                // Taking a cell requires an exclusive token for this
+                // initialized element. Its bytes are accessible here,
+                // but the proof licenses neither motion nor reuse
+                // across a write. Keep the checked transition above.
+                let mut flags = super::MemFlagsData::new();
+                if self.loops.token_reads && !self.check_allocations {
+                    self.loops.takes = true;
+                    flags.set_notrap();
+                }
+                self.load_cells(pointer, element, flags)
             }
             TokenBorrow | TokenBorrowMut => {
                 let pointer = self.one(&args[0])?;

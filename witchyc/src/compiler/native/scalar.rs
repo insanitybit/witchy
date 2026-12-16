@@ -1148,8 +1148,10 @@ pub(super) fn run_with_loans(
             counts.visits += 1;
             // Forming an address has no observable effect. A discarded
             // fixed-view base can otherwise keep an empty branch alive.
-            if f.dfg.insts[i].opcode() == Op::StackAddr
-                || (counts.stack_reads && super::frames::plain_read(f, i))
+            if matches!(f.dfg.insts[i].opcode(), Op::StackAddr | Op::Ishl | Op::Ushr | Op::Sshr)
+                || (counts.stack_reads && (super::frames::plain_read(f, i)
+                    || matches!(f.dfg.insts[i], Data::Load { opcode: Op::Load, flags, .. }
+                        if f.dfg.mem_flags[flags].with_alias_region(None) == ir::MemFlagsData::new().with_notrap())))
                 || (!loans.is_empty() && super::regions::plain_read(f, flow, loans, i))
             {
                 pure.push(i);
@@ -1433,6 +1435,8 @@ pub(super) fn run_with_loans(
             f.layout.remove_inst(i);
             if counts.stack_reads && super::frames::plain_read(f, i) {
                 record!("{i}=dead-slot-read");
+            } else if matches!(f.dfg.insts[i], Data::Load { flags, .. } if f.dfg.mem_flags[flags].notrap()) {
+                record!("{i}=dead-proved-read");
             } else if f.dfg.insts[i].opcode() == Op::Load {
                 counts.removed_read = true;
                 record!("{i}=dead-field-read");

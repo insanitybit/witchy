@@ -257,6 +257,7 @@ pub(super) struct Stats {
     pub visits: usize,
     pub special: super::inline::specialize::Work,
     pub capture_candidate: bool,
+    pub takes: bool,
     pub slot_wrapper: bool,
     pub word_user: bool,
     pub stream: bool,
@@ -1393,7 +1394,7 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+    pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize, stage: &str) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let mut exposed_return = false;
@@ -1406,7 +1407,7 @@ impl Pipeline {
                 else if f.dfg.num_blocks() > 1024 { "size" }
                 else if result.is_none() { "budget" }
                 else { "unchanged" };
-            report.row(contracts::LINEAR, index, "post-simplify", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
+            report.row(contracts::LINEAR, index, stage, decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         if exposed_return && self.revisit && self.selects {
@@ -1981,6 +1982,7 @@ impl Pipeline {
             fusion: self.fusion && self.numeric_budget != 0,
             overwrite_maps: self.overwrite_maps,
             empty_allocations: self.empty_allocations,
+            token_reads: self.unread && self.scalar && self.frame_budget.is_some(),
             destinations: self.destinations,
             numeric_helpers: self.mapcall_budget != 0,
             numeric_fuel: self.numeric_budget.min(1024),
@@ -2596,6 +2598,13 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let f = &mut context.func;
         let cost = f.dfg.num_insts();
+        let token_fields = stats.takes && self.fragments && cost <= self.fragment_budget
+            && cost <= 128 && (1..=8).contains(&f.sized_stack_slots.len());
+        if token_fields && self.revisit {
+            // Inlined calls split even an empty destructor across
+            // several blocks. Expose the latch before building flow.
+            self.linear(f, index, "post-inline")?;
+        }
         // Avoid expanding lifetimes in large frames or revisiting
         // one-word carriers with no subword or aggregate fields.
         // A borrowed word can be initialized after entry. Check the
@@ -2617,6 +2626,13 @@ impl Pipeline {
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let (status, visits, removed) = if self.capture_budget == 0 {
             (if self.captures { "budget" } else { "disabled" }, 0, 0)
+        } else if token_fields {
+            // A verified take can use its own temporary pointer, then
+            // pass the payload through another local to a destructor.
+            // Promote both before liveness and finite-loop elimination.
+            self.fragment_budget -= cost;
+            let removed = super::inline::captures(f, true, false, false, decisions.as_mut());
+            (if removed > 0 { "applied" } else { "no-private-field" }, cost, removed)
         } else if self.sparse_fields && cost <= self.fragment_budget && super::inline::sparse_candidate(f) {
             self.fragment_budget -= cost;
             let removed = super::inline::sparse_fields(f, decisions.as_mut());

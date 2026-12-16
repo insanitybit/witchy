@@ -849,6 +849,7 @@ fn object(
         let lane_count = loops.lane_counts != 0;
         let short_scan = loops.scan_short != 0;
         let stream = loops.streams != 0;
+        let takes = loops.takes;
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
@@ -867,6 +868,7 @@ fn object(
         let revisit = optimizer.needs_condition_revisit(&instance.function, function, &context.func);
         let mut calls = optimizer.prepare_calls(&candidates, &mut context.func);
         calls.stream = stream;
+        calls.takes = takes;
         calls.word_user = function.word_user;
         if i != plan.main as usize {
             let before = optimizer.special_leaf_budget;
@@ -949,7 +951,7 @@ fn object(
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
             &mut placement, function.id, &lowered.roots, print)?;
         optimizer.place(&mut context.func, i, placement)?;
-        optimizer.linear(&mut context.func, i)?;
+        optimizer.linear(&mut context.func, i, "post-simplify")?;
         if let Some(site) = lowered.filtered {
             optimizer.filtered(&mut context.func, site, i)?;
         }

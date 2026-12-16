@@ -84,6 +84,10 @@ impl Body<'_, '_> {
     /// Loads into the integer lanes used by the internal ABI. A narrow unsigned
     /// value occupies only its declared bytes even when reached through a loan.
     pub(super) fn load_typed(&mut self, addr: Value, ty: Ty) -> Result<Vec<Value>> {
+        self.load_cells(addr, ty, MemFlagsData::new())
+    }
+
+    pub(super) fn load_cells(&mut self, addr: Value, ty: Ty, flags: MemFlagsData) -> Result<Vec<Value>> {
         let storage = self.layout.storage(ty)?;
         Ok(storage
             .cells
@@ -93,7 +97,7 @@ impl Body<'_, '_> {
                 let value =
                     self.fb
                         .ins()
-                        .load(width, MemFlagsData::new(), addr, cell.offset as i32);
+                        .load(width, flags, addr, cell.offset as i32);
                 if width == I64 {
                     value
                 } else {
