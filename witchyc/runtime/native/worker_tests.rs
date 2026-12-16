@@ -205,3 +205,64 @@ fn concurrent_owners_collect_only_their_own_results() {
     });
     empty();
 }
+
+#[test]
+fn a_single_submission_wakes_a_worker_of_its_own_team() {
+    let _owner = RUNTIME.lock().unwrap();
+    assert!(initialize());
+    let left = witchy_worker_pool(2, 2, 1, 16);
+    let right = witchy_worker_pool(2, 2, 1, 16);
+    assert_ne!(left, 0);
+    assert_ne!(right, 0);
+    // A shared condition with one signal could wake an unrelated team.
+    // Keep exactly one job outstanding, with no other work to wake it.
+    let end = Instant::now() + Duration::from_secs(5);
+    for round in 0..32 {
+        for id in [left, right] {
+            let n = 500 + round;
+            let ticket = submit(id, n, 8);
+            assert!(is_ticket(ticket));
+            while flags(ticket) == 0 {
+                assert!(Instant::now() < end);
+                wait(&[witchy_worker_token(ticket)], 50);
+            }
+            assert_eq!(take(ticket), n);
+        }
+    }
+    witchy_worker_close(left);
+    witchy_worker_close(right);
+    empty();
+}
+
+#[test]
+fn small_transfers_and_heap_transfers_use_the_same_admission_rules() {
+    let _owner = RUNTIME.lock().unwrap();
+    let id = witchy_worker_pool(2, 2, 4, 144);
+    assert_ne!(id, 0);
+    unsafe extern "C" fn fill(input: *const u64, out: *mut u8) {
+        let length = unsafe { *input } as usize;
+        unsafe { out.write_bytes(19, length) };
+    }
+    let send = |lanes, result: usize, retained| {
+        let args = [result as u64; 9];
+        unsafe { witchy_worker_submit(id, Some(fill), args.as_ptr(), lanes, result, retained) }
+    };
+    for (lanes, result) in [(8, 64), (9, 8), (8, 65), (1, 0)] {
+        let live = send(lanes, result, 7);
+        assert!(is_ticket(live));
+        let cost = (lanes * 8).max(result) + 7;
+        assert_eq!(witchy_worker_stat(id, 2), cost as u64);
+        assert_eq!(send(1, 8, 144 - cost - 7), 0);
+        let other = send(1, 8, 144 - cost - 8);
+        assert!(is_ticket(other));
+        assert_eq!(witchy_worker_stat(id, 2), 144);
+        let mut received = [0; 66];
+        unsafe { collect(live, received.as_mut_ptr(), result) };
+        assert!(received[..result].iter().all(|b| *b == 19));
+        assert_eq!(received[result], 0);
+        assert_eq!(take(other), u64::from_ne_bytes([19; 8]));
+        assert_eq!(witchy_worker_stat(id, 2), 0);
+    }
+    witchy_worker_close(id);
+    empty();
+}

@@ -254,6 +254,13 @@ Generations prevent stale receipts from claiming a reused slot. The
 runtime never executes guest work or joins an OS thread while holding
 the queue mutex.
 
+Each pool has its own wait queue. Submitting to an empty queue wakes
+that pool’s workers. Closing the pool wakes any remaining sleepers.
+For inputs and results up to 64 bytes the runtime uses storage in the
+reserved job slot. The 1024 slots together reserve 64 KiB of static
+address space for these buffers. Larger transfers use the heap. Both
+paths pay the same logical charge until collection.
+
 ## Native event I/O
 
 Use `listener.accept()`, `net.connect_async(address)`, `socket.read(buffer)`
