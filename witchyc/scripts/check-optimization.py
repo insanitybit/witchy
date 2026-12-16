@@ -7420,6 +7420,14 @@ fn main(out: Console<Write>):
     for opts in (dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_CHECKED="1")):
         body(source, "use_both", **opts)
 
+    # Discovering the guard independently, before its wrapper, must
+    # expose the same fast paths and leave the shared writes in order.
+    source.write_text(text.replace("    out.print_int(use_both",
+                                   "    out.print_int(reserve(&s))\n    out.print_int(use_both"))
+    source.with_suffix(".expected").write_text("1\n1314\n39\n5\n")
+    code, decision = inspect()
+    assert decision.count("short-return") == 2 and "stack_addr" not in code, (decision, code)
+
 
 def check_tag_wrappers():
     # Two independent error tags, a successful payload, and out-of-range

@@ -767,6 +767,19 @@ fn object(
         let promoted = optimizer.early_writers(&plan, source_leaves, rest.iter().map(|r| r.0), &mut predicates)?;
         rest.retain(|(i, _)| !promoted.contains(i));
     }
+    if optimizer.partial_budget != 0 && demanded.reuse_stack && candidates.enabled() {
+        let guards = demanded.guard_order(&plan, source_leaves, &functions);
+        if !guards.is_empty() {
+            rest.retain(|&(i, _)| {
+                if guards.contains(&i) {
+                    predicates.push(i);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
     let wrappers = demanded.tag_order(&plan, source_leaves, &functions);
     if !wrappers.is_empty() {
         rest.retain(|&(i, _)| {
