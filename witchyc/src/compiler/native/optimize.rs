@@ -131,6 +131,7 @@ pub(super) struct Pipeline {
     pub(super) loan_reads: super::inline::loan_reads::Readers,
     schedule_budget: Option<usize>,
     field_pairs: bool,
+    field_word_budget: usize,
     field_cycle_budget: usize,
     word_state_budget: usize,
     threshold_budget: usize,
@@ -372,6 +373,7 @@ impl Pipeline {
         let mut carries = quotient;
         let mut late_counts = scan;
         let mut table_search = lanes;
+        let mut field_words = lanes;
         let mut word_loops = quotient;
         let mut word_offsets = quotient;
         let mut word_chains = quotient && cfg!(target_arch = "aarch64");
@@ -483,6 +485,7 @@ impl Pipeline {
                 "carries" => carries = false,
                 "latecounts" => late_counts = false,
                 "tablesearch" => table_search = false,
+                "fieldwords" => field_words = false,
                 "wordloops" => word_loops = false,
                 "wordoffsets" => word_offsets = false,
                 "wordchains" => word_chains = false,
@@ -659,6 +662,9 @@ impl Pipeline {
                 if loan_reads && regions && captures && joined && effects { cap(65536) } else { 0 }
             ),
             field_pairs: field_pairs && pairs && joined,
+            field_word_budget: if field_words && pairs && compact && joined && lanes && cfg!(target_endian = "little") {
+                cap(32768)
+            } else { 0 },
             schedule_budget: (regions && fields && pressure).then_some(cap(65536)),
             motion_budget: if regions && fields && diamonds && (field_motion || pre) { cap(1 << 17) } else { 0 },
             field_motion,
@@ -1898,6 +1904,22 @@ impl Pipeline {
     ) -> Result<(), Diagnostic> {
         if !state.words.is_empty() {
             state.finish_words(f, self.report.is_some());
+        }
+        let n = f.dfg.num_insts();
+        if (6..=2048).contains(&n) && n <= self.field_word_budget
+            && self.expansion >= 3 && f.dfg.alias_regions.len() > 0
+        {
+            self.field_word_budget -= n;
+            let start = self.report.as_ref().map(|_| Instant::now());
+            let (loads, stores, growth) = super::body::pairs::words::indexed_words(f, self.expansion);
+            self.expansion -= growth;
+            if let (Some(report), Some(start)) = (&mut self.report, start) {
+                let status = if loads + stores > 0 { "applied" } else { "no-match" };
+                let detail = format!("loads={loads},stores={stores}");
+                report.row(contracts::FIELD_WORDS, index, "post-simplify", &detail, format_args!(
+                    "{index}\t{status}\t{n}\t0\t0\t0\t{growth}\t{}\t0\t{loads}\t{stores}\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+            }
         }
         if let Some(report) = &mut self.report {
             let status = if state.packed > 0 { "applied" }

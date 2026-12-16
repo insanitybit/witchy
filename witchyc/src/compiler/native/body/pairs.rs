@@ -36,7 +36,7 @@ pub(in crate::compiler::native) struct Word {
     pub bits: u64,
 }
 
-mod words;
+pub(in crate::compiler::native) mod words;
 
 impl Pairs {
     pub(super) fn record(&mut self, detail: std::fmt::Arguments<'_>) {

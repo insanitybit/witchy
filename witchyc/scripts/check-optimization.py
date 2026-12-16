@@ -10652,6 +10652,51 @@ fn main(console: Console<Write>):
         assert list(map(int, run(exe, "--output").stdout.splitlines())) == expected
 
 
+def check_field_words():
+    if not arm_counts:
+        return
+    source = Path(tmp) / "records.wy"
+    source.write_text("""import console
+
+type Range:
+    lo: U32
+    hi: U32
+
+fn assign(rows: &mut [Range], seed: U64):
+    for i in 0..rows.len():
+        rows[i] = Range(U32.truncate(seed + i), U32.truncate(seed - i))
+
+fn weighted(rows: &[Range]) -> U64:
+    let mut total: U64 = 0
+    for i in 0..rows.len():
+        let r = rows[i]
+        total += U32.to_u64(r.lo) + 3 * U32.to_u64(r.hi)
+    return total
+
+fn main(out: Console<Write>):
+    let mut values: [Range; 17] = [Range(11, 13); 17]
+    assign(values.slice_mut(), 4294967295)
+    out.print_int(weighted(values.slice()))
+    assign(values.slice_mut(), 4294967307)
+    out.print_int(weighted(values.slice()))
+""")
+    mask = (1 << 32) - 1
+    def total(n):
+        return sum(((n + i) & mask) + 3 * ((n - i) & mask) for i in range(17))
+    source.with_suffix(".expected").write_text(f"{total(mask)}\n{total(mask + 12)}\n")
+    loads, detail = reported_body(source, "weighted", "fieldwords", **isolated)
+    assert "loads=1" in detail and "load.i64" in loads and "load.i32" not in loads, (loads, detail)
+    stores, detail = reported_body(source, "assign", "fieldwords", **isolated)
+    assert "stores=1" in detail and stores.count("store ") == 1, (stores, detail)
+    old = body(source, "weighted", WITCHY_NATIVE_OPT_DISABLE="fieldwords", **isolated)
+    assert old.count("load.i32") == 2, old
+    old = body(source, "assign", WITCHY_NATIVE_OPT_DISABLE="pairs", **isolated)
+    assert old.count("store ") == 2, old
+    # The inlined copies still contain the same two complete fields.
+    main, detail = reported_body(source, "main", "fieldwords")
+    assert "loads=2,stores=2" == detail, (main, detail)
+
+
 def check_initializers():
     source = Path(tmp) / "fields.wy"
     source.write_text("""import console
@@ -12632,7 +12677,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_short_returns, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_field_words, check_short_returns, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

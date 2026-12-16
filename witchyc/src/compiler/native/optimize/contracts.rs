@@ -198,6 +198,16 @@ pub(super) const SHIFTS: Contract = Contract {
     consumers: "scalar",
 };
 
+pub(super) const FIELD_WORDS: Contract = Contract {
+    name: "fieldwords",
+    requires: "adjacent plain fields in one indexed word,little endian",
+    reads: "access widths,addresses,alias regions,evaluation order",
+    writes: "word loads and stores,field packing and extraction",
+    invalidates: "definitions,uses,access widths",
+    charges: "function visits,expansion",
+    consumers: "recursion splitting,Cranelift",
+};
+
 pub(super) const PAIRS: Contract = Contract {
     name: "pairs",
     requires: "private carriers,scalar recurrence or dense constant layout",
