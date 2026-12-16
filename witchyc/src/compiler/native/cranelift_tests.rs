@@ -310,6 +310,56 @@ fn select_comparisons_share_only_identical_operands() {
 
 #[cfg(target_arch = "aarch64")]
 #[test]
+fn chain_wide_products_only_when_the_high_word_cannot_wrap() {
+    use cranelift_codegen::ir::{condcodes::IntCC, types::I128};
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    flags.set("regalloc_checker", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    for case in ["chain", "observed", "unknown", "comparison"] {
+        let mut f = Function::new();
+        let entry = f.dfg.make_block();
+        f.layout.append_block(entry);
+        let [base, factor, seed] = std::array::from_fn(|_| {
+            f.signature.params.push(AbiParam::new(I64));
+            f.dfg.append_block_param(entry, I64)
+        });
+        f.signature.returns.push(AbiParam::new(I64));
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        let mem = MemFlagsData::new();
+        let mut carry = seed;
+        for at in [0, 8, 16, 24] {
+            let x = c.ins().load(I64, mem, base, at);
+            let low = c.ins().imul(x, factor);
+            let high = if case == "unknown" { x } else { c.ins().umulhi(x, factor) };
+            let pair = c.ins().iconcat(low, high);
+            let addend = c.ins().uextend(I128, carry);
+            let total = c.ins().iadd(pair, addend);
+            let (value, next) = c.ins().isplit(total);
+            c.ins().store(mem, value, base, at);
+            carry = next;
+            if case == "observed" {
+                c.ins().store(mem, carry, base, at + 32);
+            } else if case == "comparison" {
+                let cmp = c.ins().icmp(IntCC::UnsignedLessThan, x, factor);
+                let bit = c.ins().uextend(I64, cmp);
+                c.ins().store(mem, bit, base, at + 32);
+            }
+        }
+        c.ins().return_(&[carry]);
+        let mut ctx = Context::for_function(f);
+        ctx.set_disasm(true);
+        let code = ctx.compile(&*isa, &mut Default::default()).unwrap();
+        let asm = code.vcode.as_ref().unwrap();
+        assert_eq!(asm.matches("adcs ").count(), if case == "chain" { 3 } else { 0 }, "{case} {asm}");
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
 fn keep_only_live_unsigned_carries_in_flags() {
     use cranelift_codegen::ir::{Block, Value, condcodes::IntCC};
     let mut settings = settings::builder();

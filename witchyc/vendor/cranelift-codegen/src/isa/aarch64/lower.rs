@@ -73,7 +73,11 @@ impl LowerBackend for AArch64Backend {
     type MInst = Inst;
 
     fn lower(&self, ctx: &mut Lower<Inst>, ir_inst: IRInst) -> Option<InstOutput> {
-        if matches!(ctx.data(ir_inst).opcode(), Opcode::UaddOverflow | Opcode::UsubOverflow)
+        if ctx.finish_lowering.is_none()
+            && matches!(
+                ctx.data(ir_inst).opcode(),
+                Opcode::UaddOverflow | Opcode::UsubOverflow | Opcode::Iadd
+            )
             && ctx.output_ty(ir_inst, 0) == crate::ir::types::I128
         {
             ctx.finish_lowering = Some(carries::forward);

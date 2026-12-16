@@ -665,6 +665,15 @@ impl<I: VCodeInst> VCode<I> {
         self.insts.len()
     }
 
+    /// Edit a pure instruction and its already collected operands together.
+    /// The replacement must preserve the number and constraints of operands.
+    #[cfg(feature = "arm64")]
+    pub(crate) fn edit_pure(&mut self, i: InsnIndex) -> (&mut I, &mut [Operand]) {
+        debug_assert!(!self.clobbers.contains_key(&i));
+        let range = self.operand_ranges.get(i.index());
+        (&mut self.insts[i.index()], &mut self.operands[range])
+    }
+
     /// Replace dead, pure instructions with zero-width placeholders
     /// before allocation. Preserve instruction numbers, CFG and source
     /// positions. Keep the operand table in sync with every placeholder.

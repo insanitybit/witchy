@@ -231,6 +231,99 @@ fn header(code: &VCode<Inst>, counts: &[u8], block: BlockIndex) -> Option<usize>
     Some(at)
 }
 
+// ADC t, hi, xzr followed by ADDS lo, lo, t can keep the incoming
+// carry in NZCV. This requires hi + C to fit, otherwise the next carry
+// could change. For a high product hi <= (2^64 - 1)^2 >> 64 = 2^64 - 2.
+// Only pair with an unsigned carry consumer, as signed overflow may differ.
+fn product(code: &mut VCode<Inst>, counts: &[u8], start: usize, at: usize, last: usize) -> bool {
+    let index = InsnIndex::new;
+    let Inst::AluRRR {
+        alu_op: ALUOp::Adc,
+        size: OperandSize::Size64,
+        rn: high,
+        rm,
+        ..
+    } = code[index(at)]
+    else {
+        return false;
+    };
+    let &[out, input] = code.inst_operands(index(at)) else {
+        return false;
+    };
+    if rm != zero_reg() || counts[out.vreg().vreg()] != 1 {
+        return false;
+    }
+    let defined = (start.max(at.saturating_sub(16))..at).rev().find(|&n| {
+        code.inst_operands(index(n))
+            .iter()
+            .any(|op| op.kind() == OperandKind::Def && op.vreg() == input.vreg())
+    });
+    let Some(n) = defined else { return false };
+    if !matches!(
+        code[index(n)],
+        Inst::AluRRR {
+            alu_op: ALUOp::UMulH,
+            size: OperandSize::Size64,
+            ..
+        }
+    ) {
+        return false;
+    }
+    for n in at + 1..=(at + 12).min(last - 1) {
+        let i = index(n);
+        match &code[i] {
+            Inst::AluRRR {
+                alu_op: ALUOp::AddS,
+                size: OperandSize::Size64,
+                ..
+            } => {}
+            Inst::AluRRR {
+                alu_op: ALUOp::UMulH,
+                ..
+            }
+            | Inst::AluRRRR {
+                alu_op: ALUOp3::MAdd,
+                ..
+            } => continue,
+            inst if transparent(inst) => continue,
+            _ => return false,
+        }
+        if !matches!(
+            code[index(n + 1)],
+            Inst::AluRRR {
+                alu_op: ALUOp::Adc,
+                size: OperandSize::Size64,
+                ..
+            }
+        ) {
+            return false;
+        }
+        let [_, x, y] = code.inst_operands(i) else {
+            return false;
+        };
+        let arg = if x.vreg() == out.vreg() {
+            1
+        } else if y.vreg() == out.vreg() {
+            2
+        } else {
+            return false;
+        };
+        let (inst, operands) = code.edit_pure(i);
+        let Inst::AluRRR { alu_op, rn, rm, .. } = inst else {
+            unreachable!()
+        };
+        *alu_op = ALUOp::AdcS;
+        if arg == 1 {
+            *rn = high;
+        } else {
+            *rm = high;
+        }
+        operands[arg] = input;
+        return true;
+    }
+    false
+}
+
 pub(super) fn forward(code: &mut VCode<Inst>) {
     if code.num_insts() > 4096 || code.num_vregs() > 8192 {
         return;
@@ -245,7 +338,9 @@ pub(super) fn forward(code: &mut VCode<Inst>) {
             if at + 3 > r.last().index() {
                 break;
             }
-            if let Some(drop) = redundant(code, &counts, start, at, r.last().index()) {
+            if product(code, &counts, start, at, r.last().index()) {
+                dead.push(at);
+            } else if let Some(drop) = redundant(code, &counts, start, at, r.last().index()) {
                 dead.extend(drop);
             }
         }
