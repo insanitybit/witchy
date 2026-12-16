@@ -4,16 +4,20 @@ use crate::{ast as a,diagnostic::Diagnostic};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T,Diagnostic>;
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Root {Parameter(u32),Arm(u8),
     /// The current value of a local, inside a loop invariant.
     Local(u32)}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Path {pub root:Root,pub fields:Vec<usize>,pub ty:Ty,pub before:bool}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Term {Literal(u64),Path(Path),Add(Box<Self>,Box<Self>),Capacity(Path),
     /// The variable of the enclosing `forall`.
     Bound}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Predicate {
     Bool(bool),Compare(&'static str,Term,Term),Not(Box<Self>),Binary(&'static str,Box<Self>,Box<Self>),
     Prefix(Path,Term,Term),Empty(Path,Term),Cell(Path,Term,Term),Same(Path,Path),
@@ -24,6 +28,7 @@ pub(super) enum Predicate {
     Utf8Boundary(Path,Term),
 }
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct RecordContract {pub requires:Vec<Predicate>,pub ensures:Vec<(Option<u8>,Predicate)>,pub nodes:usize,
     /// Type invariants of sealed values received, with the file that declares each type.
     /// Assumed on entry; a caller in that file must show them.

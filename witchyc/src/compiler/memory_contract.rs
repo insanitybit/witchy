@@ -12,14 +12,18 @@ pub(super) fn method(expr: &a::Expr) -> Option<(&str, &[a::Expr])> {
 }
 
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Path{pub root:u32,pub fields:Vec<usize>,pub ty:Ty,pub before:bool}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Number{Literal(u64),Path(Path),Capacity(Path),Add(Box<Self>,Box<Self>),
     /// The variable of the enclosing `forall`.
     Bound}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Element{Result,Path(Path)}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Predicate{Bool(bool),Compare(&'static str,Number,Number),Not(Box<Self>),Binary(&'static str,Box<Self>,Box<Self>),Initialized(Path,Number),Empty(Path,Number),Cell(Path,Number,Element),Same(Path,Path),Except(Path,Path,Number),Unchanged(Path,Path),From(Path,Path,Number),SamePrefix(Path,Path,Number),EmptyRange(Path,Number,Number),EmptyFrom(Path,Number),EmptyAll(Path),
     /// Every cell in `[lo, hi)` holds a value.
     FullRange(Path,Number,Number),
@@ -31,6 +35,7 @@ pub(super) enum Predicate{Bool(bool),Compare(&'static str,Number,Number),Not(Box
     /// The Bool a function returned.
     Result}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct MemoryContract{pub requires:Vec<Predicate>,pub ensures:Vec<(Option<u8>,Predicate)>,pub nodes:usize,pub element:Ty,pub result:Ty,pub mutable:bool,pub borrow:u32,pub borrowed:Ty,
     /// Type invariants of the sealed values borrowed, with each type's declaring file: assumed on entry.
     pub assumes:Vec<(u32,Predicate)>,

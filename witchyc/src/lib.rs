@@ -2,6 +2,7 @@
 pub mod ast;
 pub mod diagnostic;
 pub mod lexer;
+mod image;
 pub mod parser;
 pub mod token;
 

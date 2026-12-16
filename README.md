@@ -74,6 +74,18 @@ after linking. Dependencies, including Cranelift, stay optimized.
 Measure compiler speed with `t/build`. The first build and early edits warm the
 incremental state.
 
+`t/build` packages the standard library inside the release compiler. It checks
+the shipped modules for Wasm and the host native target, then relinks the CLI.
+It skips this step when the compiler and library still match. Incremental and
+direct Cargo builds work from the embedded sources alone. You can copy the
+release compiler without carrying `witchyc/target/stdlib.bin` with it.
+
+The compiler loads matching syntax and checked function bodies on demand.
+It checks the application's declarations, ownership rules and proof obligations
+on each build. Changes to name resolution or type layouts can require checking
+the library from source. Specialization, inlining and code generation still run
+for the application. See [the packaging and fallback checks](witchyc/docs/development.md#precompiled-standard-library).
+
 On Apple Silicon, `t/bootstrap --proofs` installs the pinned Lean SDK and builds
 the reusable checker. Repeating bootstrap reuses the installed checker when
 its sources, SDK, and toolchain match. With the checker configured, `t/test` reuses

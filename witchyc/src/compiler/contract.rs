@@ -6,6 +6,7 @@ fn error(m: impl Into<std::borrow::Cow<'static, str>>)->Diagnostic{Diagnostic::n
 /// A natural number in a clause. `-` stops at zero and `/` by zero is zero, as for Lean's naturals;
 /// the run-time operations trap instead, and a proved body shows they do not.
 #[derive(Clone,Debug,PartialEq,Eq,Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Math { Literal(u64),
     /// A literal read as an integer: it stands beside I64 values.
     Int(i64), Binding(u32), Result, Add(Box<Self>,Box<Self>), Sub(Box<Self>,Box<Self>), Mul(Box<Self>,Box<Self>), Div(Box<Self>,Box<Self>), Mod(Box<Self>,Box<Self>),
@@ -17,14 +18,17 @@ pub(super) enum Math { Literal(u64),
     /// `true`, the integer those bits spell; `false`, the bits of an integer. No clause writes it.
     Cast(bool,Box<Math>) }
 #[derive(Clone,Debug,PartialEq,Eq,Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Prop { Bool(bool), Compare(&'static str,Math,Math), Not(Box<Self>), Binary(&'static str,Box<Self>,Box<Self>),
     /// A Bool value read as a proposition: it is 1.
     Truth(Math) }
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Clause {pub value:Prop,pub span:Range<usize>,
     /// The clause is stated for one variant of a `Result` result: `Ok` is 0, `Err` is 1.
     pub arm:Option<u8>}
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Contract {pub requires:Vec<Clause>,pub ensures:Vec<Clause>,
     /// Facts every value received already satisfies (a type's invariant: every place that makes or
     /// changes one proves it), assumed on entry and never shown by a caller.
@@ -36,6 +40,7 @@ pub(super) struct Contract {pub requires:Vec<Clause>,pub ensures:Vec<Clause>,
     pub elements:Vec<ElementInvariant>,pub nodes:usize,pub record:Option<super::record_contract::RecordContract>,pub memory:Option<super::memory_contract::MemoryContract>}
 /// What a function does to the cells of one buffer, as an `ensures` states it.
 #[derive(Clone,Debug,PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum ElementKind {
     /// Every cell holds what it held.
     Kept,
@@ -48,12 +53,14 @@ pub(super) enum ElementKind {
     /// Every value in a cell below this index was in a cell below it before.
     Among(Math) }
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct ElementClause {pub arm:Option<u8>,
     /// The buffer: a `Field` of a parameter.
     pub buffer:Math,pub kind:ElementKind,pub span:Range<usize>}
 /// `forall i in (0, v.len()): P`, of the value of one parameter: `P` reads an element's number
 /// fields through an `ELEMENT_METHOD` step after the container's fields, and the value's own.
 #[derive(Clone,Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct ElementInvariant {
     /// How many elements there are: the container's length, read through its method.
     pub upper:Math,pub body:Prop,pub span:Range<usize>}

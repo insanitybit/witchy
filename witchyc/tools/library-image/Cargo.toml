@@ -1,0 +1,13 @@
+[package]
+name = "witchy-library-image"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+quote = "1"
+syn = "3"
+sha2 = "=0.10.9"

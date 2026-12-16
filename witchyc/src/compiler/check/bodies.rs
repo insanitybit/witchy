@@ -1,3 +1,4 @@
+pub(super) mod library;
 use super::invariants::{element_clauses, guarded_names, invariant_clauses, invariant_escape};
 use super::diagnostics::missing_main;
 use super::*;
@@ -33,6 +34,7 @@ struct BodyCheckpoint {
 /// at most three boundaries, before local functions and on either side
 /// of an edited interval. Check every input before reusing a suffix.
 #[derive(Clone)]
+#[derive(witchy_library_image::Image)]
 struct Boundary {
     index: usize,
     functions: usize,
@@ -97,16 +99,20 @@ fn clean_runs(previous: &a::Program, now: &a::Program, slots: std::ops::Range<us
 }
 
 #[derive(Default)]
-pub(in crate::compiler) struct BodyCache(Option<Box<BodyCheckpoint>>, usize);
+pub(in crate::compiler) struct BodyCache {
+    saved: Option<Box<BodyCheckpoint>>,
+    reused: usize,
+    library_reads: Option<std::cell::RefCell<library::Reads>>,
+}
 
 impl BodyCache {
-    pub(in crate::compiler) fn reused(&self) -> usize { self.1 }
+    pub(in crate::compiler) fn reused(&self) -> usize { self.reused }
 
     // Initially cover edits to main. If a different declaration changes,
     // learn that interval on the full pass. Keep one interval regardless
     // of the number of edits. Exact positions matter for diagnostics.
     fn edit(&self, program: &a::Program, main: usize) -> Option<std::ops::Range<usize>> {
-        let saved = self.0.as_ref()?;
+        let saved = self.saved.as_ref()?;
         let before = &saved.input.declarations;
         let now = &program.declarations;
         if before.len() != now.len() { return None; }
@@ -129,13 +135,14 @@ pub(super) fn checked_program(
     at: &mut Option<std::ops::Range<usize>>,
     target: crate::parser::Target,
     mut cache: Option<&mut BodyCache>,
+    library: Option<&crate::compiler::standard::Library>,
 ) -> Result<Program> {
     let mut expanded = prepare(program)?;
     let _remembered = super::lifetimes::Remembered::begin();
     loop {
         let mut required = BTreeSet::new();
         let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
-        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut());
+        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut(), library);
         if let Some(started) = started { crate::compiler::loan_time::check(started.elapsed()); }
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
@@ -344,9 +351,10 @@ fn check_bodies(
     required: &mut BTreeSet<String>,
     target: crate::parser::Target,
     cache: Option<&mut BodyCache>,
+    library: Option<&crate::compiler::standard::Library>,
 ) -> Result<Program> {
     let collecting = super::generators::collecting();
-    let exact = cache.as_ref().and_then(|c| c.0.as_deref())
+    let exact = cache.as_ref().and_then(|c| c.saved.as_deref())
         .filter(|_| !collecting && !super::core_emit::recording())
         .and_then(|saved| Some((saved, saved.entry_edit(program, target)?)));
     let mut restored = exact.is_some();
@@ -424,12 +432,21 @@ fn check_bodies(
             }
         };
         if let Some(cache) = &cache {
-            restore(cache.0.as_deref());
+            restore(cache.saved.as_deref());
         } else {
             BODY_CHECKPOINT.with_borrow(|saved| restore(saved.as_ref()));
         }
     }
-    let previous = cache.as_ref().and_then(|c| c.0.as_deref());
+    if start == 0 && !collecting && !has_opaque_returns && !super::core_emit::recording()
+        && let Some(library) = library
+        && let Some(saved) = library::restore(library,program,&mut layouts,&signatures,&reach,&impls) {
+        start = saved.boundary.index;
+        layouts = saved.boundary.layouts;
+        assertion_sites = saved.boundary.sites;
+        effects = saved.effects;
+        functions = saved.functions;
+    }
+    let previous = cache.as_ref().and_then(|c| c.saved.as_deref());
     let learn = match (&interval, previous) {
         (Some(range), Some(saved)) if !restored => clean_runs(&saved.input, program, range.clone()),
         _ => Vec::new(),
@@ -539,7 +556,8 @@ fn check_bodies(
             crate::compiler::early_exit::forget_guards();
             let mut checker = Checker {
                 test_edges: &program.test_edges, assertion_result,
-                signatures: &signatures,
+                signatures: library::Signatures { items: &signatures,
+                    reads: cache.as_ref().and_then(|c| c.library_reads.as_ref()).filter(|_| checkpoint.is_some_and(|index| slot < index)) },
                 others: &others,
                 inline_generators: &program.inline_generators,
                 inlining: Vec::new(),
@@ -1026,8 +1044,8 @@ fn check_bodies(
     layouts.validate_reference_storage()?;
     if required.is_empty() {
         if let Some(cache) = cache {
-            cache.1 = reused;
-            if let Some(pending) = pending { cache.0 = Some(Box::new(pending)); }
+            cache.reused = reused;
+            if let Some(pending) = pending { cache.saved = Some(Box::new(pending)); }
         } else if let Some(pending) = pending {
             BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
         }
@@ -1121,7 +1139,7 @@ mod checkpoint_tests {
         let mut cache = BodyCache::default();
         program_for_target(&parse(source).unwrap(), Target::Wasm, Some(&mut cache)).unwrap();
         let edited = parse(&source.replace("earlier(7)", "earlier(9)")).unwrap();
-        let saved = cache.0.as_ref().unwrap();
+        let saved = cache.saved.as_ref().unwrap();
         assert!(saved.entry_edit(&prepare(&edited).unwrap(), Target::Wasm).is_some());
         assert!(saved.entry_edit(&prepare(&edited).unwrap(), Target::Linux).is_none());
         let changed = parse(&source.replace("return v", "return 1")).unwrap();

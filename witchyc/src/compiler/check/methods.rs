@@ -351,7 +351,7 @@ impl Checker<'_> {
         if let a::Expression::Name(local) = &callee.kind && self.scope.contains_key(local) {
             // A closure that took over an owner has `call_once` alone: called once, consumed.
             let record = self.layouts.record_name(self.scope[local].ty).map(str::to_string);
-            let once = record.as_ref().is_some_and(|r| self.method_named(r, "call_once").is_some() && crate::compiler::methods::implementations(self.signatures, r, "call").next().is_none())
+            let once = record.as_ref().is_some_and(|r| self.method_named(r, "call_once").is_some() && self.signatures.implementations(r, "call").next().is_none())
                 // Work given as a type parameter (`work: once fn() -> R`): its bound says it is run once.
                 || matches!(self.scope[local].ty, Ty::Param { owner, index } if owner == self.definition && self.bounds.get(index as usize).is_some_and(|bounds| bounds.iter().any(|b| crate::compiler::methods::once_bound(b))));
             let callee = a::Expr { kind: a::Expression::Field(callee.clone(), if once { "call_once" } else { "call" }.into()), span: callee.span.clone() };
@@ -378,6 +378,7 @@ impl Checker<'_> {
                     else { return Err(Diagnostic::new("W0401", callee.span.clone(), format!("the module `{owner}` has no function `{method}`"))) };
                 return Ok(Some(call(function, None)));
             }
+            self.signatures.qualifier(owner);
             if !self.scope.contains_key(owner) && self.imports.iter().any(|(_, name, _)| name == owner) {
                 return Err(Diagnostic::new("W0401", receiver.span.clone(), format!("`{owner}` is a module this file does not import; another file importing it does not make it visible here")));
             }

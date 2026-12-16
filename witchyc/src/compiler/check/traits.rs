@@ -226,7 +226,7 @@ impl Checker<'_> {
     /// The one function that is `owner`'s method `method`, whichever block gives it: `Type.method`,
     /// or the method of the type's only impl of a trait with type parameters.
     pub(super) fn method_named(&self, owner: &str, method: &str) -> Option<(&'_ String, &'_ Signature)> {
-        let mut found = crate::compiler::methods::implementations(self.signatures, owner, method);
+        let mut found = self.signatures.implementations(owner, method);
         let first = found.next()?;
         found.next().is_none().then_some(first)
     }

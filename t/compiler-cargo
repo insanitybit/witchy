@@ -21,5 +21,9 @@ if [ "${1:-}" = "--incremental" ]; then
     set -- --target-dir "$PWD/witchyc/target/compiler-edit" \
         --config 'profile.release.package.witchy-two.incremental=true' \
         --config 'profile.release.package.witchy-two.opt-level=0' "$@"
+elif [ -s "$PWD/witchyc/target/stdlib.bin" ]; then
+    # Keep the packaged CLI available across local test builds. The compiler
+    # will ignore this image if an edit has changed its source stamp.
+    export WITCHY_EMBED_STDLIB="$PWD/witchyc/target/stdlib.bin"
 fi
 exec mise exec -- mbx "$action" --release --locked --manifest-path witchyc/Cargo.toml "$@"

@@ -197,6 +197,23 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
 ];
 /// Where the standard modules appear to be, in diagnostics and file identities.
 const STANDARD_ROOT: &str = "<standard>";
+
+/// Build the same bundle as an empty client importing one shipped file.
+/// The only roots come from STANDARD. Never consult project files, manifests
+/// or the working directory when preparing toolchain data.
+pub(super) fn standard_client(file: &str) -> Result<(String, Vec<usize>), String> {
+    let root = Path::new(STANDARD_ROOT).join(file);
+    let name = module_name(&root).filter(|_| standard(&root).is_some())
+        .ok_or_else(|| format!("unknown standard module {file}"))?;
+    let mut source = String::new();
+    let mut parts = Vec::new();
+    let mut seen = vec![(root.clone(), None)];
+    include(&root, &root, None, None, &mut source, &mut parts, &mut seen, 1)?;
+    let mut starts = starts(&parts);
+    starts.push(source.len());
+    source.push_str(&format!("import {name} {} 1\n\nfn main():\n    return\n", parts.len() - 1));
+    Ok((source, starts))
+}
 /// The standard module that declares a public type of this name, as `import` names it
 /// (`HashMap` -> `hashmap`): for a refusal of an unknown type. Read only on that path.
 pub(super) fn module_declaring_type(name: &str) -> Option<String> {

@@ -14,6 +14,7 @@ pub(crate) fn set_debug_build(enabled: bool) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(crate) enum Target {
     Wasm,
     Macos,

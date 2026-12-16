@@ -13,6 +13,9 @@ use compiler_session::CompilerSession;
 #[path = "wasm_cli/diagnostic_proofs.rs"]
 mod diagnostic_proofs;
 
+#[path = "wasm_cli/standard.rs"]
+mod standard;
+
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[path = "wasm_cli/vector_object.rs"]
 mod vector_object;

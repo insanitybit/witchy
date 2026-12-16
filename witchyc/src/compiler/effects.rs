@@ -26,6 +26,7 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 
 /// What the check reads of each function, from its source.
 #[derive(Clone, Debug, Default)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Facts {
     pub suspends: bool,
     pub public: bool,

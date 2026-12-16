@@ -804,7 +804,7 @@ impl Checker<'_> {
         // its own elided lifetimes).
         if owner.contains('#') { return Ok(()); }
         let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
-        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+        for (_, s) in self.signatures.implementations(owner, method) {
             // Each place of the `call` (`Reading::invariant`, read by variance): an argument
             // written `&mut`, and the function value itself where what it reaches changes
             // through `&` (a `GhostCell`, a `Shared`) or it holds a `&mut` (review of the variance
@@ -858,7 +858,7 @@ impl Checker<'_> {
         }
         let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
         let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
-        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+        for (_, s) in self.signatures.implementations(owner, method) {
             // What the argument points at holds is lent for the call too, unless the bound names
             // its lifetime in the result: given back, it is refused as the reference itself is.
             if referenced.iter().any(|i| matches!(s.params.get(*i), Some(Ty::Borrow { .. })) && s.reading.positions.iter().flatten().any(|l| *l == Lifetime::Own(*i) || (matches!(l, Lifetime::Inner(p) | Lifetime::Part(p, _) if p == i) && inner_elided(*i)))) { return Err(refuse()); }
@@ -878,7 +878,7 @@ impl Checker<'_> {
         }
         let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
         let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
-        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+        for (_, s) in self.signatures.implementations(owner, method) {
             if s.reading.positions.iter().flatten().any(|l| l.parameter() == 0) { return Err(refuse()); }
         }
         Ok(())

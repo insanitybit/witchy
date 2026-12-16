@@ -3,6 +3,7 @@ use super::{scalar::Scalar, logical_place::Place};
 use std::collections::BTreeSet;
 pub(super) use super::operations::{Binary, Bits, Float, Signed, StorageOp};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum PointerKind {
     Const,
     Mut,
@@ -11,6 +12,7 @@ pub(super) enum PointerKind {
 /// A permission token's kind (OWNERSHIP-DESIGN §5, docs/pointer-memory.md, "Permission tokens"). A token is
 /// linear and ghost: moved, never copied or dropped, and erased before code generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Ghost {
     /// `PointsTo<T>`: one cell of an allocation in token mode.
     PointsTo,
@@ -35,6 +37,7 @@ impl Ghost {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Ty {
     Unit,
     Param { owner: FunctionId, index: u32 },
@@ -72,6 +75,7 @@ impl Ty {
 /// Which authority a synthetic entry binding requests. Target drivers encode it
 /// when invoking their own launch runtimes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum EntryGrant {
     Default,
     TestDirectory(u64),
@@ -79,6 +83,7 @@ pub(super) enum EntryGrant {
 }
 
 #[derive(Clone, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Expr {
     pub ty: Ty,
     pub kind: Value,
@@ -86,6 +91,7 @@ pub(super) struct Expr {
 
 /// Operations on workers available only to the checked library wrappers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum WorkerOp {
     Supported,
     Open,
@@ -102,6 +108,7 @@ pub(super) enum WorkerOp {
 /// A standalone thread borrows the allocator. A pooled job names a
 /// library-owned team and its extra externally retained storage in bytes.
 #[derive(Clone, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum WorkerTarget {
     Dedicated(Box<Expr>),
     Pool(Box<[Expr; 2]>),
@@ -117,6 +124,7 @@ impl WorkerTarget {
 }
 
 #[derive(Clone, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Value {
     /// An implicit operand of a host call. Source expressions cannot construct one.
     HostArgument(super::host::ImplicitArgument),
@@ -227,6 +235,7 @@ pub(super) enum Value {
 
 /// Authored loop invariants, resolved for whichever proof model checks the function.
 #[derive(Clone, Debug, Default)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Invariants {
     pub memory: Vec<super::memory_contract::Predicate>,
     pub record: Vec<super::record_contract::Predicate>,
@@ -236,6 +245,7 @@ pub(super) struct Invariants {
     pub at: Option<(usize, usize)>,
 }
 #[derive(Clone, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Stmt {
     Set(u32, Expr),
     StorePlace(u32, Place, Option<Binary>, Expr),
@@ -269,9 +279,29 @@ pub(super) fn traps_covered(body: &[Stmt], sites: &BTreeSet<usize>) -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct FunctionId(pub u32);
+
+impl crate::image::Image for FunctionId {
+    fn encode(&self, out: &mut crate::image::Writer) {
+        let shift = out.shift;
+        if shift.first != 0 && (shift.first-1..shift.first+shift.extra).contains(&self.0) { out.invalid = true; }
+        let n = if (shift.first + shift.extra..shift.limit + shift.extra).contains(&self.0) {
+            self.0 - shift.extra
+        } else { self.0 };
+        n.encode(out);
+    }
+    fn decode(input: &mut crate::image::Reader<'_>) -> Option<Self> {
+        let id = u32::decode(input)?;
+        let shift = input.shift;
+        // The placeholder main is never a library dependency.
+        if id.checked_add(1) == Some(shift.first) { return None; }
+        let id = if (shift.first..shift.limit).contains(&id) { id.checked_add(shift.extra)? } else { id };
+        Some(Self(id))
+    }
+}
 #[derive(Clone)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct InstanceCall {
     pub definition: FunctionId,
     pub instance: Option<u32>,
@@ -290,6 +320,7 @@ impl std::fmt::Debug for InstanceCall {
     }
 }
 #[derive(Clone, Copy, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct LogicalLocal {
     pub id: u32,
     pub ty: Ty,
@@ -297,8 +328,10 @@ pub(super) struct LogicalLocal {
     pub span: Option<(usize, usize)>,
 }
 #[derive(Clone, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Arm { pub payload: Ty, pub binding: Option<u32>, pub body: Vec<Stmt> }
 #[derive(Clone, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Function {
     pub definition: FunctionId,
     pub type_parameters: Vec<TypeParameter>,
@@ -339,6 +372,7 @@ pub(super) struct Function {
     pub span: (usize, usize),
 }
 #[derive(Clone, Copy, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum ParameterFamily {
     /// Copyable, droppable storage values.
     CopyStorage,
@@ -351,10 +385,12 @@ pub(super) enum ParameterFamily {
 /// `bounded`: it has a trait bound (or is a trait method's `Self`): code generic in it can still
 /// reach, through an impl for one type, what is of that type (an impl for `U64` may answer a
 /// `&mut U64` into any record it is given), so it is not opaque to which fields a result reaches.
+#[derive(witchy_library_image::Image)]
 pub(super) struct TypeParameter { pub ty: Ty, pub name: String, pub family: ParameterFamily, pub work: bool, pub bounded: bool,
     /// Bounded by a function type (`F: fn(U64) -> U64`).
     pub calls: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct CallEdge { pub definition: FunctionId, pub substitutions: Vec<Ty> }
 #[derive(Clone, Debug)]
 pub(super) struct Program {
@@ -375,6 +411,7 @@ pub(super) struct Program {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Pointee {
     Unit,
     Param(FunctionId, u32),
@@ -425,6 +462,7 @@ impl Pointee {
 
 /// How a slice's element `i` is reached (`Value::SliceAt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Reach {
     /// `s.at(i)`: a `Result<&T, U64>`, `Err(i)` past the end.
     Result,

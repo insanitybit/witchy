@@ -186,6 +186,7 @@ impl Checker<'_> {
     }
     /// The functions of this name in files that each have one: `name@file`.
     pub(super) fn others<'b>(&'b self, name: &'b str) -> impl Iterator<Item = &'b String> + 'b {
+        self.signatures.observe(name);
         self.others.get(name).into_iter().flatten()
     }
     /// Up to three methods of `owner` that this module may call and that are near `written`: a

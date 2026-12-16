@@ -103,19 +103,13 @@ pub fn parse_modules(source: &str, modules: &[usize]) -> Result<Program, Diagnos
 
 pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target) -> Result<Program, Diagnostic> {
     let mut cache = (cfg!(test) || crate::compiler::resident_analysis_active()).then(|| PARSER_CHECKPOINT.take());
-    let parsed = parse_target_inner(source, modules, members, test_entry, production_entry, target, cache.as_mut());
+    let parsed = parse_target_inner(source, modules, members, test_entry, production_entry, target, cache.as_mut(), None);
     if let Some(cache) = cache { PARSER_CHECKPOINT.set(cache); }
     parsed
 }
 
-fn parse_target_inner(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target, mut cache: Option<&mut Prefix>) -> Result<Program, Diagnostic> {
-    #[cfg(test)]
-    let original_source = source;
-    let mut marked_declarations = Vec::new();
-    // Derive recipes are templates, not declarations: taken out before anything reads tokens.
-    let (source, recipes) = recipe::lift(source, modules)?;
-    let source = source.as_ref();
-    let split = if cache.is_some() || crate::compiler::resident_analysis_active() { modules.last().copied().unwrap_or(0) } else { 0 };
+fn prepare(source: &str, modules: &[usize], target: Target, recipes: std::collections::BTreeMap<(u32, String), recipe::Recipe>, resident: bool) -> Result<Parser, Diagnostic> {
+    let split = if resident || crate::compiler::resident_analysis_active() { modules.last().copied().unwrap_or(0) } else { 0 };
     let tokens = crate::lexer::lex_with_prefix(source, split)?;
     if source.contains("Witchy") { closure::refuse_generated(&tokens, 0)?; }
     let tokens = if source.contains("static") { static_if::select(tokens, target)? } else { tokens };
@@ -170,12 +164,28 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     parser.results = results(&parser.tokens, &parser.modules);
     expression::note_variants(&parser.tokens, &mut parser.results);
     parser.recipes = recipes;
-    let mut declarations = Vec::new();
-    let prefix_end = (cache.is_some() && modules.len() > 1 && members.is_empty()
-        && test_entry.is_none() && production_entry.is_none()).then(|| *modules.last().unwrap());
+    Ok(parser)
+}
+
+fn parse_target_inner(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target, mut cache: Option<&mut Prefix>, library: Option<&crate::compiler::standard::Library>) -> Result<Program, Diagnostic> {
+    #[cfg(test)]
+    let original_source = source;
+    let mut marked_declarations = Vec::new();
+    // Derive recipes are templates, not declarations: taken out before anything reads tokens.
+    let (source, recipes) = recipe::lift(source, modules)?;
+    let source = source.as_ref();
+    let resumed = library.filter(|_| recipes.is_empty() && cache.as_ref().is_none_or(|c|c.source.is_none()))
+        .and_then(|library| library::resume(library, source, modules, target, cache.as_deref_mut()));
+    let from_library = resumed.is_some();
+    let (mut parser,mut declarations,prior_names) = match resumed {
+        Some(loaded) => loaded,
+        None => (prepare(source, modules, target, recipes, cache.is_some())?, Vec::new(), Default::default()),
+    };
+    let prefix_end = (!from_library && cache.is_some() && modules.len() > 1 && members.is_empty()
+        && test_entry.is_none() && production_entry.is_none()).then(|| library::boundary(&parser.tokens,*modules.last().unwrap()));
     let mut pending = None;
     let reused = prefix_end.is_some_and(|end| {
-        let Some(saved) = cache.as_mut().and_then(|cache| cache.0.as_deref_mut()).filter(|saved| {
+        let Some(saved) = cache.as_mut().and_then(|cache| cache.source.as_deref_mut()).filter(|saved| {
             saved.end == end && saved.target == target
                 && saved.state.modules == parser.modules && saved.state.constants == parser.constants
                 && saved.state.recipes == parser.recipes && saved.state.results == parser.results
@@ -197,6 +207,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             let observed = parser.token_reads.take().unwrap_or_default().max(parser.cursor);
             if observed > parser.tokens.len() { continue; }
             let Some(prefix) = checkpoint::Tokens::new(&parser.tokens[..observed]) else { continue };
+            library::capture(&parser, observed);
             let tokens = std::mem::take(&mut parser.tokens);
             let state = parser.clone();
             parser.tokens = tokens;
@@ -320,12 +331,13 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     // reach, as the built-in types are. Collected where each is written, never by its name.
     let mut language: std::collections::BTreeSet<String> = Default::default();
     // `Text` exists in a program that writes a literal or names the type.
-    let named = parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == text_literal::TYPE || name == "str"));
+    let names = |wanted: &str| prior_names.contains(wanted) || parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == wanted));
+    let named = names(text_literal::TYPE) || names("str");
     // The name is the language's: a program's own type of that name would be a second `Text`.
     let taken = declarations.iter().any(|declaration| matches!(declaration,
         Declaration::Record { name, .. } | Declaration::Sum { name, .. } | Declaration::Alias { name, .. } | Declaration::Trait { name, .. } if name == text_literal::TYPE));
     if taken { return Err(Diagnostic::new("W0401", 0..0, "`Text` is the built-in type of text literals: give this type another name")); }
-    let checked_text = parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if matches!(name.as_str(), "str_from_bytes" | "from_utf8_bytes")));
+    let checked_text = names("str_from_bytes") || names("from_utf8_bytes");
     if named || !parser.texts.is_empty() || checked_text {
         let mut definitions = if named || !parser.texts.is_empty() {
             text_literal::definitions(&parser.texts)
@@ -361,7 +373,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     {
         let declares = declarations.iter().any(|d| matches!(d, Declaration::Trait { name, .. } if name == "Discard"));
         // Only a program that names it carries it.
-        let wanted = parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == "Discard" || name == "discard"));
+        let wanted = names("Discard") || names("discard");
         let mut text = String::new();
         // What `for` walks by (docs/wasm-iteration.md): `Iterator`, `Walk` and `WalkMut` are the
         // language's, with `Range` for a range written as a value. Each is in a program that
@@ -381,7 +393,6 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                     return Err(Diagnostic::new("W0401", at.clone(), format!("a range written as a value is the language's `{bare}`, and this program declares a `{bare}` of its own: rename that type, or count with `for i in a..b`")));
                 }
             }
-            let names = |wanted: &str| parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == wanted));
             let iterator = !parser.generators.is_empty() || parser.ranges.is_some() || names("Iterator") || names("LendingIterator");
             // `Option` is what `Iterator.next` answers, so it is the language's too: the type
             // here, its methods in `library/wasm-option.wy`.
@@ -452,7 +463,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         }
         // `From<E>` is the language's too: `?` makes the function's error of the one it met
         // through `impl From<E> for F`. Only a program that names it carries it.
-        let converts = parser.tokens.iter().any(|token| matches!(&token.kind, Kind::Name(name) if name == "From"));
+        let converts = names("From");
         let from_declared = parser.declared.contains_key("From") || declarations.iter().any(|d| matches!(d, Declaration::Trait { name, .. } if name == "From"));
         if converts && !from_declared {
             text.push_str("pub trait From<E>:\n    fn from(value: E) -> Self\n\n");
@@ -525,7 +536,8 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         return Err(Diagnostic::new("W0401", span.clone(), "`StableDeref` is implemented only in the standard library: a borrow of a record's own field rests on it, and it is a fact about where a type keeps its contents that no program states for itself (docs/library-stable-deref.md)"));
     }
     if let (Some(saved), Some(cache)) = (pending, cache) {
-        cache.0 = Some(saved);
+        cache.library = None;
+        cache.source = Some(saved);
     }
     // Keep the markers in the parser checkpoint. Extract their renamed
     // targets here so fresh and resumed parses use the same type restrictions.
@@ -545,30 +557,43 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     });
     let program = Program { worker_limits, immovable: std::mem::take(&mut parser.immovable), unmoved: std::mem::take(&mut parser.unmoved), pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
     #[cfg(test)]
-    if reused {
-        let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, None)?;
+    if reused || from_library {
+        let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, None, None)?;
         assert_eq!(program, fresh, "parser checkpoint changed the AST");
     }
     Ok(program)
 }
 
 #[derive(Default)]
-pub(crate) struct Prefix(Option<Box<ParserCheckpoint>>);
+pub(crate) struct Prefix {
+    source: Option<Box<ParserCheckpoint>>,
+    library: Option<Box<library::Resident>>,
+}
+
+pub(crate) fn parse_imports(source: &str, modules: &[usize], target: Target, checkpoint: Option<&mut Prefix>,
+    library: Option<&crate::compiler::standard::Library>) -> Result<Program, Diagnostic> {
+    if checkpoint.is_some() {
+        return parse_target_inner(source,modules,&Default::default(),None,None,target,checkpoint,library);
+    }
+    let mut cache = (cfg!(test) || crate::compiler::resident_analysis_active()).then(|| PARSER_CHECKPOINT.take());
+    let parsed = parse_target_inner(source,modules,&Default::default(),None,None,target,cache.as_mut(),library);
+    if let Some(cache) = cache { PARSER_CHECKPOINT.set(cache); }
+    parsed
+}
 
 impl Prefix {
-    pub(crate) fn parse(&mut self, source: &str, modules: &[usize], target: Target) -> Result<Program, Diagnostic> {
-        parse_target_inner(source, modules, &Default::default(), None, None, target, Some(self))
-    }
 
     /// Copy what is saved now, while nothing waits, for the next `parse` to take.
     pub(crate) fn copy(&mut self) {
-        if let Some(saved) = &mut self.0 && saved.copy.is_none() {
+        if let Some(resident) = &mut self.library { resident.prepare(); }
+        if let Some(saved) = &mut self.source && saved.copy.is_none() {
             saved.copy = Some((saved.state.clone(), saved.declarations.clone()));
         }
     }
 }
 
 mod checkpoint;
+pub(crate) mod library;
 
 struct ParserCheckpoint {
     target: Target,
@@ -581,10 +606,11 @@ struct ParserCheckpoint {
 }
 
 thread_local! {
-    static PARSER_CHECKPOINT: std::cell::Cell<Prefix> = const { std::cell::Cell::new(Prefix(None)) };
+    static PARSER_CHECKPOINT: std::cell::Cell<Prefix> = const { std::cell::Cell::new(Prefix{source:None, library:None}) };
 }
 
 #[derive(Clone)]
+#[derive(witchy_library_image::Image)]
 struct Parser {
     /// The `nosuspend:` blocks of the function being parsed, as source ranges.
     quiet: Vec<(usize, usize)>,
@@ -3025,12 +3051,12 @@ mod checkpoint_differential {
                 let source = format!("{prefix}{suffix}");
                 let modules = [0, prefix.len()];
                 let parse = |checkpoint| parse_target_inner(
-                    &source, &modules, &Default::default(), None, None, Target::Wasm, checkpoint,
+                    &source, &modules, &Default::default(), None, None, Target::Wasm, checkpoint, None,
                 );
                 match (parse(Some(&mut cache)), parse(None)) {
                     (Ok(cached), Ok(fresh)) if index < 4 => {
                         assert_eq!(cached, fresh);
-                        assert!(cache.0.is_some());
+                        assert!(cache.source.is_some());
                     }
                     (Err(cached), Err(fresh)) if index == 4 => assert_eq!(
                         (cached.code, cached.span, cached.message),

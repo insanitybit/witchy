@@ -2,6 +2,7 @@
 //! storage size/alignment. Register carriers are deliberately independent of
 //! address width and storage width: this pilot uses i64 for all unsigned values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Scalar {
     U8,
     U16,
@@ -12,6 +13,7 @@ pub(super) enum Scalar {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Layout {
     pub name: &'static str,
     pub bits: u8,

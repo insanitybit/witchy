@@ -492,8 +492,25 @@ impl Cache {
         let key = self.key(goal)?;
         self.lookup_key(key)
     }
+    /// Export only the exact obligations of a successfully checked library
+    /// root. A journal may also contain private or unrelated client goals.
+    pub(super) fn export_library(&self, goals: &[Goal], records: &mut std::collections::BTreeMap<String,String>) -> Result<()> {
+        let accepted = self.known()?;
+        for goal in goals {
+            let key = self.key(goal)?;
+            if let Some(names) = accepted.get(&key) {
+                records.insert(key, names.clone());
+            }
+        }
+        Ok(())
+    }
     fn lookup_key(&self, key: String) -> Result<Option<String>> {
         if let Some(axioms) = self.known()?.get(&key) { return Ok(allowed(axioms)); }
+        // find_key has already checked for a refusal. Keep the existing
+        // opt-in cache and checker binding requirements for the built-in set.
+        if !self.tests && let Some(axioms) = super::standard::proof(&key) {
+            return Ok(allowed(axioms));
+        }
         let Some(axioms) = self.earlier(&key)? else { return Ok(None) };
         // Copied over so the next build finds it without opening this file. Failing to is not an error.
         let _ = self.append(&[(key, axioms.clone())]);

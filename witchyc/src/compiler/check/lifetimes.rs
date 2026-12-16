@@ -27,6 +27,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Lifetime {
     Own(usize),
     Inner(usize),
@@ -75,6 +76,7 @@ impl Var {
 
 /// A signature's lifetimes (see the module's comment).
 #[derive(Clone, PartialEq, Default, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Reading {
     /// Per position of the result, the lifetimes a value there may carry.
     pub(super) positions: Vec<Vec<Lifetime>>,
@@ -156,6 +158,7 @@ pub(super) struct Reading {
 /// holds `&'c` ones). Read from the signature (`read_once`), held at each `return`
 /// (`Checker::returned_invariant`).
 #[derive(Clone, PartialEq, Debug, Default)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Tied {
     /// Per parameter that is a reference: field paths into its referent whose part has the type
     /// of a `&mut` of the result's, each with the first lifetime written there that is not the
@@ -169,6 +172,7 @@ pub(super) struct Tied {
 
 /// A result type's shape for the body's check (`Reading::nest`): what each part may carry.
 #[derive(Clone, PartialEq, Debug)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Nest {
     /// The lifetimes a value here may carry, and how the signature names them; `None` for a
     /// part that holds no reference.

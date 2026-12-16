@@ -44,6 +44,8 @@ thread_local! {
 /// Called only by the CLI, never by an embedding application.
 pub fn enable() {
     if crate::parser::debug_build()
+        || env::var_os("WITCHY_STDLIB").is_some_and(|v| v == "off")
+        || env::var_os("WITCHY_STDLIB_REPORT").is_some()
         || env::vars_os().any(|(key, _)| {
             let key = key.as_encoded_bytes();
             key.starts_with(b"WITCHY_NATIVE_")

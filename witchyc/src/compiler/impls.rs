@@ -21,9 +21,11 @@ pub(super) const IMPL: FunctionId = FunctionId(u32::MAX);
 /// The associated type `name` of the bound `trait_name<arguments>` on a type parameter: the type
 /// it is, a type parameter of its own (`I.Item`) or what the bound binds it to.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Associated { pub parameter: u32, pub trait_name: String, pub arguments: Vec<Ty>, pub name: String, pub ty: Ty }
 
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Impl {
     pub trait_name: String,
     /// The name its methods are filed under: the type's, or `#Trait` for an impl for every type.
@@ -60,6 +62,7 @@ pub(super) struct Own<'a> { pub definition: FunctionId, pub projections: &'a [As
 /// Every impl, by trait and then by the name its type's impls are filed under (`#` for the
 /// impls for every type).
 #[derive(Clone, Debug, Default, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Impls {
     by_trait: BTreeMap<String, BTreeMap<String, Vec<Impl>>>,
     /// Per type, the traits with type parameters it implements: its methods of those are each

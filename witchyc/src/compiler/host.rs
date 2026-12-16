@@ -9,6 +9,7 @@ pub(super) const TEST_CLOCK_ONLY: &str = "only a package test can move its clock
 
 /// What a directory or file allows. `All` is the book's bare `Dir`: both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Right { Read, Write, All }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -16,6 +17,7 @@ pub(super) enum Right { Read, Write, All }
 /// `Secret<Seal>` (it can be used by handle, to sign); `Secret(All)` is both.
 /// `Grants` reads the values the run grants to `grantable capability` types: data, never
 /// authority; no source names it (parser/grants.rs).
+#[derive(witchy_library_image::Image)]
 pub(super) enum Host { Dir(Right), File(Right), Clock, Rand, Env,
     /// The words the operator gave this launch after `--` (`main(args: Args)`): read-only.
     Args, Net, Socket, Listener,
@@ -34,6 +36,7 @@ pub(super) enum Host { Dir(Right), File(Right), Clock, Rand, Env,
 
 /// The authority requested by a named, fixed launch parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum SlotKind {
     Reveal,
     Seal,
@@ -103,6 +106,7 @@ impl Host {
 
 /// A runtime operand derived from the chosen operation and receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum ImplicitArgument {
     OpenRight(Right),
     StoreLookup { sealed: bool },
@@ -126,6 +130,7 @@ pub(super) enum Out { Nothing, Number, Handle(Host) }
 
 /// The host operations available in checked code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum HostOp {
     /// Add one byte to the directory's path being built. 0.
     PathByte,

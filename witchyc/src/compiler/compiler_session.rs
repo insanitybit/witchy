@@ -166,14 +166,21 @@ pub(super) fn analyze_with_bodies(
     target: Target,
     cache: Option<(&mut check::BodyCache, &mut crate::parser::Prefix)>,
 ) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
+    let library = super::standard::select(source, starts, target);
+    analyze_library(source, starts, target, cache, library.as_ref())
+}
+
+pub(super) fn analyze_library(
+    source: &str, starts: &[usize], target: Target,
+    cache: Option<(&mut check::BodyCache, &mut crate::parser::Prefix)>,
+    library: Option<&super::standard::Library>,
+) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
     let start = Instant::now();
-    let (syntax, cache) = match cache {
-        Some((bodies, prefix)) => (prefix.parse(source, starts, target)?, Some(bodies)),
-        None => (crate::parser::parse_target(source, starts, &Default::default(), None, None, target)?, None),
-    };
+    let (cache, prefix) = cache.unzip();
+    let syntax = crate::parser::parse_imports(source, starts, target, prefix, library)?;
     let syntax = super::methods::lift(super::lower_generators(syntax)?)?;
     let parse_ns = start.elapsed().as_nanos();
-    let logical = check::program_for_target(&syntax, target, cache)?;
+    let logical = check::with_library(&syntax, target, cache, library)?;
     let checked = Arc::new(CheckedSource {
         syntax: Arc::new(syntax),
         logical,

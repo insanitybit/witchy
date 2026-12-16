@@ -42,7 +42,9 @@ if [ "${1:-}" = "--proofs" ]; then
     mbx build --release --locked --manifest-path witchyc/tools/dev/Cargo.toml --bin proof-checker
 
     # Worktrees with the same helper sources share one checker (t/dev-cache-dir).
-    "$CARGO_TARGET_DIR/release/proof-checker" shared "$(t/dev-cache-dir proof-checker)" \
+    tools=$(t/dev-cache-dir proof-checker)
+    "$CARGO_TARGET_DIR/release/proof-checker" shared "$tools" \
         "$CARGO_TARGET_DIR/release/witchyc" "$(dirname "$lean_bin")"
+    WITCHY_WASM_READY_BINDING="$tools/ready-binding.txt" t/package-stdlib --proofs
 fi
 BOOTSTRAP

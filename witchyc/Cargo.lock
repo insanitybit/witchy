@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -464,6 +470,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+dependencies = [
+ "adler2",
+]
+
+[[package]]
 name = "object"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -671,6 +686,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "witchy-library-image"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "sha2",
+ "syn",
+]
+
+[[package]]
 name = "witchy-two"
 version = "0.1.0"
 dependencies = [
@@ -681,6 +705,8 @@ dependencies = [
  "cranelift-object",
  "libc",
  "mimalloc",
+ "miniz_oxide",
  "sha2",
  "target-lexicon",
+ "witchy-library-image",
 ]

@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Kind {
     Name(String),
     Brand,
@@ -21,6 +22,7 @@ pub enum Kind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Token {
     pub kind: Kind,
     pub span: Range<usize>,

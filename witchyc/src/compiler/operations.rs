@@ -1,5 +1,6 @@
 //! Semantic operators shared by logical and concrete bodies.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Binary {
     Add,
     Sub,
@@ -19,6 +20,7 @@ pub(super) enum Binary {
 /// Operations on I64, the two's-complement 64-bit integer. They are kept apart from `Binary`,
 /// whose operands the proofs read as natural numbers: no proof reads an I64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Signed {
     Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge,
     /// The I64 that has these 64 bits. Its operand is a U64.
@@ -31,6 +33,7 @@ pub(super) enum Signed {
 /// width or more traps; bits shifted out are lost, and a narrow type's `<<` and `~` keep only its
 /// own bits. Proofs read the result as an unknown value of the type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Bits {
     And,
     Or,
@@ -50,6 +53,7 @@ pub(super) enum Bits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum LaneOp {
     Add,
     Sub,
@@ -68,6 +72,7 @@ pub(super) enum LaneOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Packed {
     pub bits: u8,
     pub op: LaneOp,
@@ -149,6 +154,7 @@ impl Bits {
 /// An operation on F64 values (docs/wasm-f64.md): IEEE 754 binary64, rounded to nearest. None
 /// traps but `ToI64`, which traps on NaN and on a value outside I64 (it truncates toward zero).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Float {
     Add, Sub, Mul, Div, Neg, Eq, Ne, Lt, Le, Gt, Ge,
     /// The F64 with these 64 bits (a U64); a literal is one of these.
@@ -159,6 +165,7 @@ pub(super) enum Float {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum StorageOp { GetUnchecked, RefUnchecked,
     /// Proved in bounds and occupied: a `&mut` reference to the cell. The proof goes on as if
     /// the cell held any value at all, since the holder of the reference may store one.
@@ -208,6 +215,7 @@ pub(super) enum StorageOp { GetUnchecked, RefUnchecked,
 /// `SCHEDULER`): `memory.ask` adds it, and every other pause is kept out of the class.
 pub(super) const SCHEDULER_TOKENS: u64 = 3458764513820540928;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMut, IntoInner, FromBox, FromAllocation, FromLoan, WrappingAdd, PointerAddress, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing,
     /// Fallible growth of an owned allocation. Operands are the allocator loan, owner,
     /// old capacity, initialized length and new capacity. The record proof checks the

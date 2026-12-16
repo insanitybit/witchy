@@ -1,0 +1,65 @@
+#!/bin/sh
+# Build the release compiler first, then relink just the CLI with its own
+# library. Incremental development builds need neither step two nor Lean.
+set -eu
+cd "$(dirname "$0")/.."
+requested=${1:-auto}
+case "$#" in
+    0) mode=auto ;;
+    1) mode=$1 ;;
+    *) exit 2 ;;
+esac
+export CARGO_TARGET_DIR="$PWD/witchyc/target"
+compiler="$CARGO_TARGET_DIR/release/witchyc"
+image="$CARGO_TARGET_DIR/stdlib.bin"
+unset WITCHY_EMBED_STDLIB WITCHY_STDLIB WITCHY_STDLIB_REPORT
+if [ -s "$image" ]; then export WITCHY_EMBED_STDLIB="$image"; fi
+
+# A machine without a ready checker can still package checked syntax and
+# bodies. Proof-enabled bootstrap requires the selected checker to work.
+if [ "$mode" = auto ]; then
+    mode=--typed
+    if [ -n "${WITCHY_WASM_READY_BINDING:-}" ]; then
+        mode=--proofs
+    elif [ "$(uname -sm)" = "Darwin arm64" ]; then
+        binding="$(t/dev-cache-dir proof-checker)/ready-binding.txt"
+        if [ -f "$binding" ]; then
+            export WITCHY_WASM_READY_BINDING="$binding"
+            mode=--proofs
+        fi
+    fi
+fi
+case "$mode" in
+    --typed) ;;
+    --proofs)
+        export WITCHY_PROOF_CACHE="$(t/dev-cache-dir)/stdlib-proofs"
+        [ -d "$WITCHY_PROOF_CACHE" ] || (umask 077; mkdir -p "$WITCHY_PROOF_CACHE")
+        ;;
+    *) echo 'Usage: t/package-stdlib [--typed | --proofs]' >&2; exit 2 ;;
+esac
+compile() {
+    mbx build --release --locked --manifest-path witchyc/Cargo.toml "$@"
+}
+current() {
+    info=$("$compiler" precompile-stdlib --info) || return 1
+    case "$info" in *' roots=0 '*) return 1 ;; esac
+    if [ "$mode" = --proofs ]; then
+        case "$info" in *' current=true') return 0 ;; *) return 1 ;; esac
+    elif [ "$requested" = --typed ]; then
+        case "$info" in *' proofs=0 '*) return 0 ;; *) return 1 ;; esac
+    fi
+    return 0
+}
+
+compile
+if current; then exit 0; fi
+tmp=$(mktemp -d "$CARGO_TARGET_DIR/stdlib.XXXXXXXX")
+trap 'rm -f "$tmp/image"; rmdir "$tmp"' EXIT
+set -- "$compiler" precompile-stdlib --image
+if [ "$mode" = --proofs ]; then set -- "$@" --proofs; fi
+if [ -z "${MBX_RESERVED_CPUS:-}" ]; then set -- mbx reserve --cpus 1 -- "$@"; fi
+"$@" >"$tmp/image"
+mv -f "$tmp/image" "$image"
+export WITCHY_EMBED_STDLIB="$image"
+compile --bin witchyc
+current || { echo "Precompiled standard library does not match the compiler" >&2; exit 1; }

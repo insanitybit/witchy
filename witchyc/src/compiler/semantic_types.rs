@@ -27,14 +27,18 @@ fn named(message: &str, name: &str) -> Diagnostic {
     Diagnostic::new("W0403", 0..0, format!("{message} (`{shown}`)"))
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Kind { Record(String), Array(Ty, u32) }
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Field { pub name: String, pub ty: Ty }
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Aggregate { pub kind: Kind, pub fields: Vec<Field>, pub origin: Option<(usize,Vec<Ty>)>, concrete: bool, properties: Properties,
     /// The fields are still being resolved; and whether the record was named meanwhile.
     building: bool, recursive: bool }
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Sum { pub arms: Vec<Ty>,
     /// Variant names, in tag order.
     pub names: Vec<String>,
@@ -50,18 +54,22 @@ pub(super) struct Sum { pub arms: Vec<Ty>,
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ResultSum { pub arms: [Ty; 2] }
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 struct SumDefinition { name: String, parameters: Vec<String>, variants: Vec<(String, TemplateType)> }
 #[derive(Clone, Debug, PartialEq)]
 /// Layout of the element reached by an Allocation, Box, or typed pointer.
+#[derive(witchy_library_image::Image)]
 pub(super) struct ElementLayout { pub element: Ty, pub direct: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum LayoutEntry {
     Value(Ty),
     Element(u32),
 }
 /// Resolved template syntax is semantic, not a second AST type-definition map.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation(Box<Self>), OwnedBox(Box<Self>), Pointer(PointerKind, Box<Self>),
     /// A permission token for cells of the element type (OWNERSHIP-DESIGN §5).
     Token(super::logical_body::Ghost, Box<Self>),
@@ -83,6 +91,7 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
 /// `unique`: the standard library's `GhostToken<G>` or `GhostCell<G, T>` (`import ghost`), never
 /// copied whatever its fields: one token exists per brand, and a cell's value is read only
 /// through the token (OWNERSHIP-DESIGN §6). Each is dropped as its fields would be.
+#[derive(witchy_library_image::Image)]
 struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool, interior: bool,
     /// Fields whose type names `'self.field` (OWNERSHIP-DESIGN §8): (the field, the sibling whose
     /// heap contents it borrows), by position. Such a field is the record's own: its loans are
@@ -94,6 +103,7 @@ struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, 
 struct Role { leaves: usize, owners: usize }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 enum SliceType {
     Elements(Ty),
     Utf8,
@@ -102,6 +112,7 @@ enum SliceType {
 /// loans per lifetime parameter (LIFETIMES-DESIGN.md §4.1), and each field or variant reads the
 /// positions its declared type names (`check/lifetimes.rs`, `Shapes::positional`).
 #[derive(Clone, Default, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub struct Positional {
     /// How many lifetime parameters, and so positions, the type has.
     pub count: usize,
@@ -112,11 +123,13 @@ pub struct Positional {
 /// type names (every one where it names a type parameter, whose loans are not told apart), and
 /// where it is itself of a positional type, which of the outer positions each of its own is.
 #[derive(Clone, Default, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub struct PositionPart {
     pub named: Vec<usize>,
     pub inner: Option<Vec<Vec<usize>>>,
 }
 #[derive(Clone, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct OpaqueBound {
     pub name: String,
     pub inputs: Vec<Ty>,
@@ -124,6 +137,7 @@ pub(super) struct OpaqueBound {
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Types {
     /// The program's positional types, by declared name.
     pub positional: std::sync::Arc<BTreeMap<String, Positional>>,
@@ -156,7 +170,7 @@ pub(super) struct Types {
     /// `type Links<T: ?Move>`: the type parameters of records that may be given a `!Move` type.
     pub unmoved: BTreeSet<(String, usize)>,
     /// Function type parameters declared `T: ?Move`.
-    unmoved_params: BTreeSet<(u32,u32)>,
+    unmoved_params: BTreeSet<(FunctionId,u32)>,
     /// Whether any record has a field naming `'self.field` (OWNERSHIP-DESIGN §8).
     pub any_standing: bool,
     /// The records the library changes through `&` (`changed_through_shared`), read once here
@@ -173,15 +187,15 @@ pub(super) struct Types {
     /// `type Name<T> = Type` declarations, expanded wherever the name is written.
     aliases: BTreeMap<String,(Vec<String>,a::Type)>,
     /// Function type parameters declared `T: Any`: not assumed Copy or droppable.
-    any: BTreeSet<(u32,u32)>,
+    any: BTreeSet<(FunctionId,u32)>,
     /// Function type parameters whose values the function holds as views, a record that holds a
     /// reference is: a function value taken by value (a closure may have captured one), and a
     /// generic associated type (`I.Item` of `LendingIterator`), whose value may borrow what
     /// gave it. Any other type parameter's value borrows only what the caller's does, which the
     /// caller follows (LIFETIMES-DESIGN.md §4.6).
-    borrowed: BTreeSet<(u32,u32)>,
+    borrowed: BTreeSet<(FunctionId,u32)>,
     /// Function type parameters bounded `'static`: given no reference and no value that holds one.
-    statics: BTreeSet<(u32,u32)>,
+    statics: BTreeSet<(FunctionId,u32)>,
     /// Each brand an opening made (`brand roads.nodes() as nodes:`), with the name of what was
     /// opened, for messages (docs/design-brands.md).
     brands: Vec<(Ty, String)>,
@@ -1190,7 +1204,7 @@ impl Types {
     /// Whether a value of type parameter `t` may hold a reference, so that what it was made
     /// from stays lent while it is in use: any not bounded `'static` (LIFETIMES-DESIGN.md §3.2).
     pub fn lending_parameter(&self, t: Ty) -> bool { matches!(t, Ty::Param { .. }) && (self.borrowed_parameter(t) || self.may_borrow(t)) }
-    pub fn borrowed_parameter(&self, t: Ty) -> bool { matches!(t, Ty::Param { owner, index } if self.borrowed.contains(&(owner.0, index))) }
+    pub fn borrowed_parameter(&self, t: Ty) -> bool { matches!(t, Ty::Param { owner, index } if self.borrowed.contains(&(owner, index))) }
     /// Whether a value of this type is, or holds, a value of a type parameter held as a view: what
     /// it borrows is not known from the type, so it may point anywhere.
     pub fn holds_borrowed_parameter(&self, t: Ty) -> bool {
@@ -1643,13 +1657,13 @@ impl Types {
     /// The declaring file and stated invariants of a sealed record type that has any.
     pub fn invariants(&self,t:Ty)->Option<(u32,&[a::Expr])> { let (id,_)=self.get(t)?.origin.as_ref()?;let d=&self.definitions[*id];
         if d.invariants.is_empty(){None}else{Some((d.sealed?,&d.invariants))} }
-    pub fn declare_any(&mut self,owner:FunctionId,index:u32) { self.any.insert((owner.0,index)); }
+    pub fn declare_any(&mut self,owner:FunctionId,index:u32) { self.any.insert((owner,index)); }
     /// `T: ?Move`: a function's type parameter that may be a `!Move` type, so a value of it is
     /// treated as one (OWNERSHIP-DESIGN §8, case 3).
-    pub fn declare_unmoved(&mut self,owner:FunctionId,index:u32) { self.unmoved_params.insert((owner.0,index)); }
-    pub fn unmoved_param(&self,owner:FunctionId,index:u32)->bool { self.unmoved_params.contains(&(owner.0,index)) }
-    pub fn declare_borrowed(&mut self,owner:FunctionId,index:u32) { if self.borrowed.insert((owner.0,index)) { self.walked_forget(); } }
-    pub fn declare_static(&mut self,owner:FunctionId,index:u32) { if self.statics.insert((owner.0,index)) { self.walked_forget(); } }
+    pub fn declare_unmoved(&mut self,owner:FunctionId,index:u32) { self.unmoved_params.insert((owner,index)); }
+    pub fn unmoved_param(&self,owner:FunctionId,index:u32)->bool { self.unmoved_params.contains(&(owner,index)) }
+    pub fn declare_borrowed(&mut self,owner:FunctionId,index:u32) { if self.borrowed.insert((owner,index)) { self.walked_forget(); } }
+    pub fn declare_static(&mut self,owner:FunctionId,index:u32) { if self.statics.insert((owner,index)) { self.walked_forget(); } }
     fn walked_grow(&mut self) {
         self.walked.aggregates.resize_with(self.aggregates.len(), Default::default);
         self.walked.sums.resize_with(self.sums.len(), Default::default);
@@ -1679,7 +1693,7 @@ impl Types {
     /// bounded `'static` (LIFETIMES-DESIGN.md §3.2). A function type's result (`R` of `F: fn(T)
     /// -> R`) may: it carries what the function value and its arguments do (the call trait's
     /// ties, check/lifetimes.rs).
-    pub fn may_borrow(&self, t: Ty) -> bool { !matches!(t, Ty::Param { owner, index } if self.statics.contains(&(owner.0, index))) }
+    pub fn may_borrow(&self, t: Ty) -> bool { !matches!(t, Ty::Param { owner, index } if self.statics.contains(&(owner, index))) }
     /// A type argument of a generic function, for a type parameter of these kinds. `()` is one
     /// too: a function stores nothing by itself, and a record or allocation it builds from the
     /// argument is checked where it is made.
@@ -2330,7 +2344,7 @@ impl Types {
     }
     pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..)=>true,
         // A file being written: it must be finished or abandoned, never dropped.
-        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::Thread|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t)||self.unique(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
+        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::Thread|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t)||self.unique(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
     /// Whether the type is the standard library's `GhostToken` or `GhostCell` (`Definition`).
     pub fn unique(&self,t:Ty)->bool { self.get(t).and_then(|a| a.origin.as_ref()).is_some_and(|(id,_)| self.definitions[*id].unique) }
     /// Whether values of the type are made in their final place and never moved: a record that
@@ -2342,7 +2356,7 @@ impl Types {
         match t {
             Ty::Aggregate(i) => !self.immovable.is_empty() && matches!(&self.aggregates[i as usize].kind, Kind::Record(name) if self.immovable.contains(name)),
             Ty::Sum(i) => self.any_immovable() && self.sums[i as usize].arms.iter().any(|arm| self.immovable_type(*arm)),
-            Ty::Param{owner,index} => !self.unmoved_params.is_empty() && self.unmoved_params.contains(&(owner.0,index)),
+            Ty::Param{owner,index} => !self.unmoved_params.is_empty() && self.unmoved_params.contains(&(owner,index)),
             _ => false,
         }
     }
@@ -2365,9 +2379,9 @@ impl Types {
     pub fn discards_itself(&self,t:Ty)->bool { !self.own_discard.is_empty()&&self.nominal(t).is_some_and(|name|self.own_discard.contains(name)) }
     pub fn properties(&self,t:Ty)->Properties { match t {
         // Function parameters carry the explicit fixed CopyStorage family, never a layout.
-        Ty::Param{owner,index} if self.any.contains(&(owner.0,index))=>Properties{copy:false,implicit_discard:false},
+        Ty::Param{owner,index} if self.any.contains(&(owner,index))=>Properties{copy:false,implicit_discard:false},
         // A `?Move` parameter's values are never copied, and are only held behind references.
-        Ty::Param{owner,index} if !self.unmoved_params.is_empty()&&self.unmoved_params.contains(&(owner.0,index))=>Properties{copy:false,implicit_discard:false},
+        Ty::Param{owner,index} if !self.unmoved_params.is_empty()&&self.unmoved_params.contains(&(owner,index))=>Properties{copy:false,implicit_discard:false},
         Ty::Param{..}=>Properties{copy:true,implicit_discard:true},
         Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::Thread|super::host::Host::P384Key)=>Properties{copy:false,implicit_discard:false},
         Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)=>Properties{copy:false,implicit_discard:true},Ty::Borrow{mutable:false,..}=>Properties{copy:true,implicit_discard:true},
@@ -2689,5 +2703,40 @@ fn unique_self(t: &a::Type) -> bool {
         a::Type::Record(fields) => fields.iter().any(|(_, t)| unique_self(t)),
         a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(unique_self),
         a::Type::Unit | a::Type::Lifetime(_) => false,
+    }
+}
+
+// Forget cached answers about graph walks. Only the graph is semantic.
+impl crate::image::Image for Walked {
+    fn encode(&self, _: &mut crate::image::Writer) {}
+    fn decode(_: &mut crate::image::Reader<'_>) -> Option<Self> { Some(Self::default()) }
+}
+
+impl Types {
+    // Application literals can extend the table and change the length
+    // (and generated spans) of the literal dispatcher after the imports.
+    // Keep type creation order in the key and restore the client's spans.
+    pub(super) fn library_shape(&self) -> [usize;8] {
+        [self.definitions.len(),self.sum_definitions.len(),self.aggregates.len(),self.sums.len(),
+            self.element_layouts.len(),self.arrays.len(),self.slices.len(),self.sites.len()]
+    }
+
+    pub(super) fn library_key(&mut self, bytes: &mut crate::image::Writer) {
+        use crate::image::Image;
+        let literals = std::mem::take(&mut self.text_literals);
+        let sites = std::mem::take(&mut self.sites);
+        self.encode(bytes);
+        sites.len().encode(bytes);
+        for (before,after,_) in &sites { before.encode(bytes); after.encode(bytes); }
+        self.text_literals = literals;
+        self.sites = sites;
+    }
+
+    pub(super) fn use_header_positions(&mut self, header: &mut Types) -> bool {
+        if !header.text_literals.starts_with(&self.text_literals) || self.sites.len() < header.sites.len() { return false; }
+        self.sites[..header.sites.len()].copy_from_slice(&header.sites);
+        self.text_literals = std::mem::take(&mut header.text_literals);
+        self.walked_grow();
+        true
     }
 }

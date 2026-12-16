@@ -39,5 +39,5 @@ case "$(uname -sm)" in
 esac
 
 lean_bin=$(mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
-mbx build --release --locked --manifest-path witchyc/Cargo.toml --bin witchyc --bin witchy-local-relay >&2
+t/package-stdlib --typed >&2
 printf '%s\n' "$lean_bin"

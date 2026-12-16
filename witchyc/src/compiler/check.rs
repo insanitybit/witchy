@@ -70,6 +70,7 @@ fn leading(stmt: &a::Statement) -> Option<std::ops::Range<usize>> {
     (expr.span != (0..0)).then(|| expr.span.clone())
 }
 #[derive(Clone, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Signature {
     definition: FunctionId,
     pub(super) generics: Vec<String>,
@@ -141,6 +142,7 @@ pub(super) const LENT: &str = "#lent";
 /// `m()`, a method called with no argument: `["length"]`, `["items", "len()"]`, `["len()"]`. None of these trusts the function: the body is
 /// what runs, and an `ensures` is proved where the function is.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Shape {
     pub(super) projection: Option<Vec<String>>,
     pub(super) slice_index: Option<String>,
@@ -234,6 +236,7 @@ impl Shape {
 /// using file's own package or of the standard library. Another package's file is in reach only
 /// by importing it, which names its first file: its other files are its own.
 #[derive(Clone, Default, PartialEq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Reach {
     /// Per file, the files it imports itself, one bit each (a bundle holds at most 64 files; a
     /// file past that is in no one's reach).
@@ -313,7 +316,7 @@ struct Checker<'a> {
     bound_at: BTreeMap<String, usize>,
     /// Where each owner slot was last moved (a byte offset): a use after it says where.
     moved_at: BTreeMap<u32, usize>,
-    signatures: &'a BTreeMap<String, Signature>,
+    signatures: bodies::library::Signatures<'a>,
     /// For each name, the keys of the functions of that name declared in a file each
     /// (`name@file`), in key order: what `others` gives, without a scan of every signature.
     others: &'a BTreeMap<String, Vec<String>>,
@@ -599,9 +602,16 @@ pub(super) fn program(program: &a::Program) -> Result<Program> {
 }
 
 pub(super) fn program_for_target(program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>) -> Result<Program> {
+    with_library(program, target, cache, None)
+}
+
+pub(super) fn with_library(
+    program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>,
+    library: Option<&crate::compiler::standard::Library>,
+) -> Result<Program> {
     // A refusal with no place of its own, made while checking one function, is placed at it.
     let mut at = None;
-    checked_program(program, &mut at, target, cache).map_err(|mut e| {
+    checked_program(program, &mut at, target, cache, library).map_err(|mut e| {
         if e.span == (0..0) && let Some(span) = at { e.span = span; }
         e
     })

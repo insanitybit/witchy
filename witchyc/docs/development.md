@@ -58,6 +58,61 @@ was not proved there, and ends with `; next:` and one thing to do
 (`src/compiler/proof_advice.rs`; docs/decisions.md, "Every proof refusal says
 where, what and what next").
 
+## Precompiled standard library
+
+Run these commands from the repository root. For a normal release use `t/build`.
+For the compiler alone, `mise exec -- t/package-stdlib` builds the CLI and
+packages the standard library. Both commands use MBX. They use a configured
+`WITCHY_WASM_READY_BINDING` or the shared Apple Silicon checker when available.
+`t/bootstrap --proofs` prepares that checker and packages the verified library.
+To explicitly select a mode, run one of the following.
+
+```sh
+mise exec -- t/package-stdlib --typed
+WITCHY_WASM_READY_BINDING="$(t/dev-cache-dir proof-checker)/ready-binding.txt" \
+  mise exec -- t/package-stdlib --proofs
+```
+
+The first mode needs no Lean installation. The second verifies library goals
+through the normal checker, using a dedicated private cache under
+`$(t/dev-cache-dir)/stdlib-proofs`. It exports only accepted keys and audited
+axiom lists belonging to the checked standard modules. A changed compiler or
+library invalidates the image. Packaging with a different checker regenerates
+the evidence. The extra installation work and larger compiler are the cost of
+avoiding repeated work when building applications.
+
+The image contains parser checkpoints and typed, unspecialized bodies. The
+compiler matches the target, source bytes and module offsets, then checks
+whole-program inputs such as names, type layouts and signatures before
+reusing bodies. A syntax match alone can still save parsing when a new
+application type requires fresh body checks. Debug builds parse and check from
+source. Each application still selects reachable instances and checks grants,
+proofs and effects before emitting code. The CLI reads only its linked image.
+Keep the build directory as trusted as the toolchain. The staging checksum
+detects damage and provides no authentication.
+
+To use packaged proofs, set the matching `WITCHY_WASM_READY_BINDING` and an
+existing private absolute `WITCHY_PROOF_CACHE` as described in
+[proof caching](wasm-proof-cache.md). The same cache key covers the audited
+goal, proof and checker identity. A recorded refusal takes precedence.
+Unmatched obligations still go to the checker. Standalone checking and builds
+without a proof cache retain their existing proof behavior.
+
+`witchyc precompile-stdlib --info` prints the compiler stamp, target-specific
+entry count, number of proof records and whether the selected checker matches.
+Use `WITCHY_STDLIB_REPORT=1` for diagnostics or `WITCHY_STDLIB=off` to compile
+entirely from source with ordinary proof caching. Both disable the automatic
+native worker for the comparison. Use a new private proof cache for each
+side of a cold comparison.
+
+To compare all shipped roots with source checking, and then test an installed
+proof-enabled compiler with its matching checker, run the focused checks.
+
+```sh
+t/test rust --lib compiler::standard:: -- --include-ignored
+t/test rust --test wasm_cli packaged_library_preserves -- --ignored
+```
+
 ## Rust and runtime checks
 
 Use MBX. Cargo runs library tests and the `wasm_scalar` and `wasm_cli`

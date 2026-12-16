@@ -715,7 +715,7 @@ impl Parser {
             Expression::Unary("-" | "~", inner) => self.evident(inner),
             // A call of a plain function whose result type its signature names (`results`).
             Expression::Call(callee, _) if matches!(callee.kind, Expression::Name(_)) => match &callee.kind {
-                Expression::Name(name) if known(name).is_none() && !self.scope_types.iter().any(|(n, _, _)| n == name) => self.results.get(name).cloned().flatten()
+                Expression::Name(name) if known(name).is_none() && !self.scope_types.iter().any(|(n, _, _)| n == name) => super::library::get(&self.results, name).cloned().flatten()
                     // A non-generic record built by its name (`Box(3, 4)`) is a `Box`.
                     .or_else(|| self.record_fields.contains_key(name).then(|| Type::Named(name.clone(), Vec::new()))),
                 _ => None,
@@ -729,7 +729,7 @@ impl Parser {
                 let owner = match known(name)? { Type::Borrow { inner, .. } => *inner, other => other };
                 let Type::Named(owner, arguments) = owner else { return None };
                 if !arguments.is_empty() { return None; }
-                self.results.get(&format!("{owner}.{method}")).cloned().flatten()
+                super::library::get(&self.results, &format!("{owner}.{method}")).cloned().flatten()
             }
             Expression::Call(callee, arguments) if arguments.is_empty() => {
                 let Expression::Field(receiver, method) = &callee.kind else { return None };
@@ -752,7 +752,7 @@ impl Parser {
         if !arguments.is_empty() || depth > 8 { return false; }
         // One with a `discard` of its own may be an owner (semantic_types.rs, `properties`):
         // taken over where the body uses it by value, as an owner is.
-        if self.results.contains_key(&format!("{}{name}", super::expression::DISCARDS)) { return false; }
+        if super::library::contains(&self.results, &format!("{}{name}", super::expression::DISCARDS)) { return false; }
         self.record_fields.get(name).is_some_and(|fields| !fields.is_empty() && fields.iter().all(|field|
             scalar(field) || matches!(field, Type::Borrow { mutable: false, .. }) || self.copied_record(field, depth + 1)))
     }

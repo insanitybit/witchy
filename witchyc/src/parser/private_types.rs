@@ -21,6 +21,7 @@ pub(super) type Shared = BTreeMap<String, BTreeSet<usize>>;
 /// names bare by `from`, and reaches. Kept so the code a derive recipe writes is renamed as its
 /// own file's code is (definition-site resolution of recipes, 2026-11-19).
 #[derive(Clone, Default, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Renamer {
     shared: Shared,
     imports: BTreeMap<(usize, String), usize>,
@@ -91,6 +92,7 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
             _ => {}
         }
     }
+    super::library::tables(&declared);
     let shared: Shared = declared.into_iter().filter(|(_, files)| files.len() > 1).collect();
     // What each file reaches through its imports, at any depth: a library file may use a type
     // its own import brings (`heap` uses `Vec` through `string`).

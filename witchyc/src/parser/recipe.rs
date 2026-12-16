@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 /// A recipe: the file declaring it, whether it is `pub`, its body (indented as written) and
 /// where the declaration starts in the bundled source.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(super) struct Recipe {
     pub public: bool,
     pub body: String,

@@ -20,14 +20,14 @@ if [ "$parallel" -eq 1 ]; then
         --manifest-path witchyc/tools/wasmtime-host/Cargo.toml --target-dir "$host_target" &
     host_pid=$!
     status=0
-    t/compiler-cargo build || status=$?
+    mise exec -- t/package-stdlib || status=$?
     wait "$host_pid" || {
         host_status=$?
         if [ "$status" -eq 0 ]; then status=$host_status; fi
     }
     if [ "$status" -ne 0 ]; then exit "$status"; fi
 else
-    t/compiler-cargo build
+    mise exec -- t/package-stdlib
     mise exec -- mbx build --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml
 fi
 

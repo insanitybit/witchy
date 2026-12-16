@@ -78,7 +78,7 @@ pub(super) fn scalar(ty: &Type) -> bool {
 fn default(ty: &Type, span: &Range<usize>, results: &std::collections::BTreeMap<String, Option<Type>>) -> Expr {
     // A generator of numbers kept as a local: one made by its function from default arguments,
     // replaced before it is used.
-    if !scalar(ty) && let Type::Named(name, args) = ty && args.is_empty() && let Some(Some(Type::Named(function, parameters))) = results.get(&format!("#generator {name}")) {
+    if !scalar(ty) && let Type::Named(name, args) = ty && args.is_empty() && let Some(Some(Type::Named(function, parameters))) = super::library::get(results, &format!("#generator {name}")) {
         let callee = Expr { kind: Expression::Name(function.clone()), span: span.clone() };
         return Expr { kind: Expression::Call(Box::new(callee), parameters.iter().map(|p| default(p, span, results)).collect()), span: span.clone() };
     }
@@ -170,8 +170,8 @@ impl Flattener {
             Expression::Unary("-" | "~", inner) => self.evident(inner),
             Expression::Call(callee, _) => match &callee.kind {
                 // A plain function's result, or the generator a `gen fn` makes (`MADE`).
-                Expression::Name(name) if !self.locals.iter().any(|(n, _)| n == name) && !self.parameters.contains(name) => self.results.get(name).cloned().flatten()
-                    .or_else(|| self.results.get(&format!("{}{name}", crate::parser::MADE)).cloned().flatten()),
+                Expression::Name(name) if !self.locals.iter().any(|(n, _)| n == name) && !self.parameters.contains(name) => super::library::get(&self.results, name).cloned().flatten()
+                    .or_else(|| super::library::get(&self.results, &format!("{}{name}", crate::parser::MADE)).cloned().flatten()),
                 // A number type's conversions: `U8.to_u64(b)` is a U64, `U8.truncate(n)` a U8
                 // (a gen fn local held them only with the type written out).
                 Expression::Field(receiver, method) => match &receiver.kind {
@@ -244,10 +244,10 @@ impl Flattener {
                     let shown = if ty.is_none() { self.evident(value) } else { None };
                     let Some(ty) = ty.as_ref().or(shown.as_ref()) else { return Err(refuse(&value.span, "a local of a `gen fn` names its type unless its value shows it: `let mut n: U64 = start * 2`, `let mut seen: Vec<U64> = Vec.new()`")) };
                     // A generator of numbers is a record of numbers: kept between steps as they are.
-                    let generator = matches!(ty, Type::Named(n, args) if args.is_empty() && self.results.contains_key(&format!("#generator {n}")));
+                    let generator = matches!(ty, Type::Named(n, args) if args.is_empty() && super::library::contains(&self.results, &format!("#generator {n}")));
                     // The local starts as a generator made by its function (`default`), so that name must
                     // still mean the function here (review: a parameter `count` hid `gen fn count`).
-                    if generator && let Type::Named(n, _) = ty && let Some(Some(Type::Named(function, _))) = self.results.get(&format!("#generator {n}"))
+                    if generator && let Type::Named(n, _) = ty && let Some(Some(Type::Named(function, _))) = super::library::get(&self.results, &format!("#generator {n}"))
                         && (self.parameters.contains(function) || self.locals.iter().any(|(l, _)| l == function)) {
                         return Err(refuse(&value.span, &format!("`{function}` here names a parameter or local, not the generator function that makes this `{n}`: rename it")));
                     }
@@ -291,7 +291,7 @@ impl Flattener {
         let named = |fields: &[(String, Type)], label: &str| fields.iter().find(|(l, _)| l == label).map(|(_, t)| t.clone());
         Some(match statement {
             Statement::Open { record, names, .. } => {
-                let fields = match self.results.get(&format!("{RECORD}{record}")) { Some(Some(Type::Record(fields))) if fields.len() == names.len() => Some(fields.clone()), _ => None };
+                let fields = match super::library::get(&self.results, &format!("{RECORD}{record}")) { Some(Some(Type::Record(fields))) if fields.len() == names.len() => Some(fields.clone()), _ => None };
                 names.iter().enumerate().map(|(index, name)| { let (name, mutable) = split(name); (name, fields.as_ref().map(|f| f[index].1.clone()), mutable) }).collect()
             }
             Statement::Guard { value, variant, binding, ty, .. } => {
@@ -1381,13 +1381,13 @@ pub(crate) fn shadow(d: &DeferredGenerator) -> Result<(Function, u32), Diagnosti
 /// Whether a local of this type holds a generator, stepped by its `next` where it is: one of
 /// numbers (`#generator`), or any a `gen fn` makes (`MADE`).
 fn stepped_generator(ty: &Type, results: &std::collections::BTreeMap<String, Option<Type>>) -> bool {
-    matches!(ty, Type::Named(n, a) if a.is_empty() && (results.contains_key(&format!("#generator {n}"))
+    matches!(ty, Type::Named(n, a) if a.is_empty() && (super::library::contains(results, &format!("#generator {n}"))
         || results.range(crate::parser::MADE.to_string()..).take_while(|(key, _)| key.starts_with(crate::parser::MADE)).any(|(_, made)| matches!(made, Some(Type::Named(m, _)) if m == n))))
 }
 /// The type a call of `function` shows: a plain function's result, or the generator a `gen fn`
 /// makes.
 fn made_by(function: &str, results: &std::collections::BTreeMap<String, Option<Type>>) -> Option<Type> {
-    results.get(function).cloned().flatten().or_else(|| results.get(&format!("{}{function}", crate::parser::MADE)).cloned().flatten())
+    super::library::get(results, function).cloned().flatten().or_else(|| super::library::get(results, &format!("{}{function}", crate::parser::MADE)).cloned().flatten())
 }
 fn stepped_anywhere(statements: &[Statement], name: &str) -> bool {
     statements.iter().any(|statement| match statement {

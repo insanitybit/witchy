@@ -4,6 +4,8 @@ mod package_tests;
 pub use package_tests::{is_native_test_request, native_test_request, unchanged_native_tests, slowest_native_tests, split_slowest_native_tests, ChangeMode, NativeTestChanges, NativeTestInput, NativeTestOutcome, NativeTestProduction, NativeTestRejection, NativeTestSelection, build_package_tests, build_native_package_tests,
     check_test_consumer, native_package_tests, native_package_tests_with_inputs, run_native_package_tests, run_private_native_package_tests};
 mod parallel;
+pub(crate) mod standard;
+pub use standard::{install_standard_library, standard_library_image, standard_library_info};
 /// The stack a thread that compiles is given (`witchyc` runs on one). The parser's limits on
 /// nesting are what stop a deep program, never the stack; only what is used is touched.
 pub const COMPILER_STACK: usize = parallel::STACK;

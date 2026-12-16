@@ -7,6 +7,8 @@ autotests = false
 exclude = ["tests/fixtures/fs/root/outside"]
 
 [dependencies]
+miniz_oxide = "=0.9.1"
+witchy-library-image = { path = "tools/library-image" }
 mimalloc = { version = "=0.1.52", default-features = false }
 
 [lib]

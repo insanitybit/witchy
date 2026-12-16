@@ -2,6 +2,7 @@
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Type {
     Unit,
     Named(String, Vec<Type>),
@@ -94,6 +95,7 @@ impl Type {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Expr {
     pub kind: Expression,
     pub span: Range<usize>,
@@ -103,6 +105,7 @@ pub struct Expr {
 pub const GIVE_UP: &str = "?give-up";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Expression {
     Unit,
     Integer(u64),
@@ -143,6 +146,7 @@ pub enum Expression {
 /// A proof justification attached to a binding. Parsing records it; only the
 /// lowering decides whether a rule binds to emitted operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Justification {
     /// A named checked rule that Lean must discharge against the emitted code.
     Rule(String),
@@ -150,12 +154,14 @@ pub enum Justification {
 
 /// A declared representation invariant naming record fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Invariant {
     pub predicate: String,
     pub fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum ProofStep {
     Auto,
     Have(Expr),
@@ -166,6 +172,7 @@ pub enum ProofStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Lemma {
     pub name: String,
     pub parameters: Vec<(String, Type)>,
@@ -177,8 +184,10 @@ pub struct Lemma {
 /// Where a path that must not be taken was written, and what wrote it: a refusal of its proof
 /// points here. Only the parser makes `Written`; the others are the checker's own lowerings.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Site { pub span: std::ops::Range<usize>, pub why: Why }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Why {
     /// `unreachable`, as written.
     Written,
@@ -190,6 +199,7 @@ pub enum Why {
     Lowered,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Statement {
     Proof(Vec<ProofStep>),
     Assert(Expr),
@@ -258,6 +268,7 @@ pub enum Statement {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct MatchArm {
     pub variant: String,
     pub binding: Option<String>,
@@ -270,6 +281,7 @@ pub struct MatchArm {
 
 /// A pattern inside a match arm's parentheses.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Pattern {
     pub variant: String,
     pub binding: Option<String>,
@@ -279,6 +291,7 @@ pub struct Pattern {
 
 /// Pure postconditions have their own pattern scopes and never emit runtime code.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Postcondition {
     pub kind: PostconditionKind,
     pub span: Range<usize>,
@@ -294,12 +307,14 @@ impl Postcondition {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum PostconditionKind {
     Predicate(Expr),
     Match { value: Expr, arms: Vec<PostconditionArm> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct PostconditionArm {
     pub variant: String,
     pub binding: Option<String>,
@@ -307,6 +322,7 @@ pub struct PostconditionArm {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Function {
     pub name: String,
     pub generics: Vec<String>,
@@ -358,6 +374,7 @@ pub struct Function {
 /// A function's or impl's lifetime parameters (LIFETIMES-DESIGN.md §3): names with their
 /// quote (`'a`), the impl's first in a method, and the bounds written on them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Lifetimes {
     pub names: Vec<String>,
     /// How many of them, the first, are its impl block's.
@@ -370,6 +387,7 @@ pub struct Lifetimes {
 
 /// What a function the compiler writes reads its result as, where its types do not say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Made {
     /// A generator's step: its item borrows what the generator borrows (`Inner` of `self`),
     /// and, when `lent`, what the generator holds itself (`self` too).
@@ -385,6 +403,7 @@ pub enum Made {
 /// a type parameter no source names (`I.Item`), or the type the bound binds it to
 /// (`I: Seq<Item = U64>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Projection {
     /// Which type parameter, by position.
     pub parameter: u32,
@@ -397,6 +416,7 @@ pub struct Projection {
 
 /// `type Item`, `type Item: Any` or `type Item<'a>` in a trait: a type each impl gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct AssociatedType {
     pub name: String,
     /// Declared `: Any`, so an impl may give an owner.
@@ -410,12 +430,14 @@ pub struct AssociatedType {
 /// `keeps a, b`: the parameters whose loans the first parameter, a `&mut`, keeps until the
 /// value it points at is consumed (docs/wasm-borrowed-tasks.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Keeps {
     pub from: Vec<String>,
     pub span: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Declaration {
     Lemma(Lemma),
     Predicate { module: u32, public: bool, name: String, generics: Vec<String>, parameters: Vec<(String, Type)>, body: Expr },
@@ -479,6 +501,7 @@ pub enum Declaration {
 /// Methods a derive recipe wrote for a type: they belong to the recipe's file (its names are
 /// the recipe's), and the words the derive put in carry the derive site's span.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Derived {
     /// Where the recipe is (header to the end of its body: every token it wrote carries a span
     /// in it, the line it was written from) and its file.
@@ -494,6 +517,7 @@ pub struct Derived {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub(crate) enum PointerWidth {
     Bits32,
     #[default]
@@ -502,6 +526,7 @@ pub(crate) enum PointerWidth {
 
 /// What a `test fn` is declared with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct TestCase {
     /// The module and name of the fixture function after `using`.
     pub provider: Option<(u32, String)>,
@@ -576,6 +601,7 @@ pub struct Program {
 /// what plain functions' calls showed as their result types there, and for a method, the type
 /// parameters its own function keeps (the impl's are the impl's).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct DeferredGenerator {
     pub function: Function,
     pub at: Range<usize>,
@@ -595,6 +621,7 @@ pub type GeneratorFacts = std::collections::BTreeMap<u32, Vec<(String, Kept)>>;
 /// case 2). The lowering keeps the two together in a record whose field names `'self.owner`.
 pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, String)>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum Kept {
     /// A copied value (a reference, a view): in scope, so it has a value.
     Copied,
@@ -618,6 +645,7 @@ macro_rules! equal_fields_except {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub enum WorkerLimit { Local, Exclusive }
 
 impl Program {
@@ -672,6 +700,7 @@ pub fn shape_name<'a>(labels: impl Iterator<Item = &'a str>) -> String {
 
 /// `impl Trait for Type`, after its methods became functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(witchy_library_image::Image)]
 pub struct Implements {
     /// The impl's header as a message shows it: `impl Clamp<U64> for Limit`.
     pub header: String,
