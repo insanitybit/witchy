@@ -1,6 +1,6 @@
-//! Thread incoming values with a known outcome through a pure dispatch. Keep the original
-//! join for true inputs and move the false inputs to the other arm, carrying
-//! the same arguments. An arm must dominate every use we remap.
+//! Thread incoming values with a known outcome through a pure dispatch.
+//! Keep the original test for unresolved inputs. The selected arm receives
+//! the same arguments and must dominate every use we remap.
 use cranelift_codegen::{
     dominator_tree::DominatorTree,
     entity::EntityRef,
@@ -22,16 +22,24 @@ fn constant(f: &ir::Function, v: ir::Value) -> Option<i64> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Threading {
+    Direct,
+    Relays,
+    Partial,
+}
+
 fn thread(
     f: &mut ir::Function,
     b: ir::Block,
     cfg: &ControlFlowGraph,
     dom: &DominatorTree,
-    extended: bool,
+    mode: Threading,
 ) -> Option<()> {
+    let extended = mode != Threading::Direct;
     let d = &f.dfg;
     let params = d.block_params(b);
-    if params.is_empty() || params.len() > 8 || !dom.is_reachable(b) {
+    if params.is_empty() || params.len() > 8 || !dom.is_reachable(b) || f.layout.entry_block() == Some(b) {
         return None;
     }
     let term = f.layout.last_inst(b)?;
@@ -47,7 +55,6 @@ fn thread(
     if t == u
         || t == b
         || u == b
-        || no.len(&d.value_lists) != 0
         || [t, u]
             .iter()
             .any(|&arm| cfg.pred_iter(arm).count() != 1 || !dom.block_dominates(b, arm))
@@ -134,26 +141,53 @@ fn thread(
         relays.push(source);
         join = source;
     }
-    let mut redirect = Vec::new();
-    let mut kept = false;
+    let mut known = [Vec::new(), Vec::new()];
+    let mut unknown = false;
     let mut fuel = 32;
     for pred in cfg.pred_iter(join) {
-        let Data::Jump { destination, .. } = d.insts[pred.inst] else {
-            return None;
+        let (edge, destination) = match d.insts[pred.inst] {
+            Data::Jump { destination, .. } => (0, destination),
+            Data::Brif { blocks, .. } if mode == Threading::Partial && pred.inst != term => {
+                // The CFG identifies the branch instruction. Two arms
+                // targeting this join may supply different values.
+                let [a, b] = blocks.map(|c| c.block(&d.value_lists) == join);
+                if a == b {
+                    return None;
+                }
+                let index = usize::from(b);
+                (index, blocks[index])
+            }
+            _ => return None,
         };
         let v = destination.args(&d.value_lists).nth(position)?.as_value()?;
         let decision = match constant(f, v) {
-            Some(n) => super::scalar::compare(relation, 64, n, literal)?,
-            None if extended => super::scalar::edge_outcome(f, v, relation, literal, &mut fuel)?,
+            Some(n) => super::scalar::compare(relation, 64, n, literal),
+            None if extended => super::scalar::edge_outcome(f, v, relation, literal, &mut fuel),
             _ => return None,
         };
-        if decision {
-            kept = true;
-        } else {
-            redirect.push(pred.inst);
+        match decision {
+            Some(taken) => known[usize::from(!taken)].push((pred.inst, edge)),
+            None if mode == Threading::Partial => unknown = true,
+            None => return None,
         }
     }
-    if !kept || redirect.is_empty() {
+    // When all outcomes are known leave the true inputs in the join
+    // and replace its test with a jump. Otherwise keep both successors
+    // reachable from the original dispatch. Prefer the larger group.
+    let side = usize::from(!unknown || known[1].len() >= known[0].len());
+    let targets = [t, u];
+    let target = targets[side];
+    if (!unknown && known[0].is_empty())
+        || known[side].is_empty()
+        || [yes, no][side].len(&d.value_lists) != 0
+    {
+        return None;
+    }
+    // Bypassing a loop header on entry can make the loop irreducible
+    // and hide a provable exit from the latch analysis.
+    if unknown && cfg.pred_iter(join).any(|p| {
+        !dom.is_reachable(p.block) || dom.is_retreating_edge(p.block, join)
+    }) {
         return None;
     }
     // A use after reconvergence would need a new phi. Reject the entire
@@ -188,10 +222,10 @@ fn thread(
                     if !dom.is_reachable(block) {
                         return None;
                     }
-                    if dom.block_dominates(u, block) {
+                    if dom.block_dominates(target, block) {
                         names.insert(v, k);
                         change = true;
-                    } else if !dom.block_dominates(t, block) {
+                    } else if !dom.block_dominates(targets[1 - side], block) {
                         return None;
                     }
                 }
@@ -201,25 +235,42 @@ fn thread(
             }
         }
     }
-    let types: Vec<_> = params.iter().map(|&p| d.value_type(p)).collect();
+    // A tag test may be the final use of the whole tuple. Do not add
+    // arguments to an arm which consumes none of them.
+    let incoming = if names.is_empty() { Vec::new() } else { params.to_vec() };
     let d = &mut f.stencil.dfg;
-    let new: Vec<_> = types
-        .into_iter()
-        .map(|ty| d.append_block_param(u, ty))
+    let new: Vec<_> = incoming.iter()
+        .map(|&v| d.append_block_param(target, d.value_type(v)))
         .collect();
     for i in rewrite {
         d.map_inst_values(i, |v| names.get(&v).map_or(v, |&k| new[k]));
     }
-    for i in redirect {
-        let Data::Jump { destination, .. } = &mut d.insts[i] else {
+    for &(i, edge) in &known[side] {
+        let destination = match &mut d.insts[i] {
+            Data::Jump { destination, .. } => destination,
+            Data::Brif { blocks, .. } => &mut blocks[edge],
+            _ => unreachable!(),
+        };
+        if incoming.is_empty() {
+            destination.clear(&mut d.value_lists);
+        }
+        destination.set_block(target, &mut d.value_lists);
+    }
+    if unknown {
+        // The unresolved predecessors still need the complete dispatch.
+        // The selected arm now takes the same tuple as the direct edges.
+        let Data::Brif { blocks, .. } = &mut d.insts[term] else {
             unreachable!()
         };
-        destination.set_block(u, &mut d.value_lists);
+        for v in incoming {
+            blocks[side].append_argument(v, &mut d.value_lists);
+        }
+    } else {
+        d.insts[term] = Data::Jump {
+            opcode: Op::Jump,
+            destination: yes,
+        };
     }
-    d.insts[term] = Data::Jump {
-        opcode: Op::Jump,
-        destination: yes,
-    };
     Some(())
 }
 
@@ -486,7 +537,7 @@ pub(super) fn run(
     f: &mut ir::Function,
     budget: &mut usize,
     shortcuts: bool,
-    extended: bool,
+    mode: Threading,
     mut trace: Option<&mut String>,
 ) -> (usize, usize) {
     let size = f.dfg.num_insts();
@@ -501,7 +552,7 @@ pub(super) fn run(
         }
         *budget -= size;
         spent += size;
-        let max_len = if extended { 4 } else { 3 };
+        let max_len = if mode == Threading::Direct { 3 } else { 4 };
         let mut sites = Vec::new();
         for b in f.layout.blocks() {
             if f.dfg.block_params(b).is_empty() {
@@ -526,7 +577,7 @@ pub(super) fn run(
             }
             *budget -= size;
             spent += size;
-            let threaded = thread(f, b, &cfg, &dom, extended).is_some();
+            let threaded = thread(f, b, &cfg, &dom, mode).is_some();
             if let Some(log) = trace.as_deref_mut() {
                 use std::fmt::Write as _;
                 if !log.is_empty() {
@@ -583,6 +634,8 @@ fn thread_only_proven_inputs_and_local_uses() {
         "ne",
         "direct",
         "unknown",
+        "legacy-unknown",
+        "both-unknown",
         "store",
         "merged",
         "budget",
@@ -630,10 +683,11 @@ fn thread_only_proven_inputs_and_local_uses() {
         pos.ins().brif(input, left, &[], right, &[]);
         pos.goto_bottom(left);
         let zero = pos.ins().iconst(I64, 0);
-        let a = pos.ins().jump(relay, &[zero.into(), input.into()]);
+        let first = if case == "both-unknown" { input } else { zero };
+        let a = pos.ins().jump(relay, &[first.into(), input.into()]);
         pos.goto_bottom(right);
         let other = match case {
-            "unknown" => input,
+            "unknown" | "legacy-unknown" | "both-unknown" => input,
             "identical" => pos.ins().iconst(I64, 0),
             _ => pos.ins().iconst(I64, 1),
         };
@@ -658,7 +712,7 @@ fn thread_only_proven_inputs_and_local_uses() {
         };
         pos.ins().brif(flag, yes, &[], no, &[]);
         pos.goto_bottom(yes);
-        pos.ins().iadd(payload, input);
+        let sum = pos.ins().iadd(payload, input);
         pos.ins().jump(exit, &[]);
         pos.goto_bottom(no);
         let use_value = pos.ins().isub(payload, input);
@@ -677,9 +731,26 @@ fn thread_only_proven_inputs_and_local_uses() {
         let mut budget = if case == "budget" { 0 } else { 4096 };
         let before = f.display().to_string();
         let mut trace = String::new();
-        let (_, changed) = run(&mut f, &mut budget, true, !matches!(case, "legacy-forward" | "eq"), Some(&mut trace));
+        let mode = match case {
+            "legacy-forward" | "eq" => Threading::Direct,
+            "legacy-unknown" => Threading::Relays,
+            _ => Threading::Partial,
+        };
+        let (_, changed) = run(&mut f, &mut budget, true, mode, Some(&mut trace));
         assert_eq!(trace.matches("=thread").count(), changed, "{case}: {trace}");
-        if matches!(case, "eq" | "ne" | "direct" | "forward") {
+        if case == "unknown" {
+            assert_eq!(changed, 1);
+            let Data::Jump { destination, .. } = f.dfg.insts[a] else { panic!() };
+            assert_eq!(destination.block(&f.dfg.value_lists), yes);
+            let Data::Jump { destination, .. } = f.dfg.insts[b] else { panic!() };
+            assert_eq!(destination.block(&f.dfg.value_lists), join);
+            let term = f.layout.last_inst(join).unwrap();
+            let Data::Brif { blocks, .. } = f.dfg.insts[term] else { panic!() };
+            assert_eq!(blocks[0].block(&f.dfg.value_lists), yes);
+            assert!(blocks[0].args(&f.dfg.value_lists).eq([tag.into(), payload.into()]));
+            let ValueDef::Result(i, _) = f.dfg.value_def(sum) else { panic!() };
+            assert_eq!(f.dfg.inst_args(i)[0], f.dfg.block_params(yes)[1]);
+        } else if matches!(case, "eq" | "ne" | "direct" | "forward") {
             assert_eq!(changed, 1, "{case}");
             let redirected = if matches!(case, "eq" | "forward") { b } else { a };
             let Data::Jump { destination, .. } = f.dfg.insts[redirected] else {
@@ -696,6 +767,57 @@ fn thread_only_proven_inputs_and_local_uses() {
         }
     }
 }
+#[test]
+fn conditional_inputs_skip_only_the_proven_dispatch() {
+    use cranelift_codegen::{cursor::{Cursor, FuncCursor}, settings};
+    use ir::{AbiParam, InstBuilder, types::I64};
+    let flags = settings::Flags::new(settings::builder());
+    for (edge, tag, payload) in [(0, 0, true), (1, 1, true), (0, 1, false), (1, 0, false)] {
+        let mut f = ir::Function::new();
+        f.signature.params.resize(2, AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let [entry, slow, join, yes, no] = [(); 5].map(|_| {
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            b
+        });
+        let select = f.dfg.append_block_param(entry, I64);
+        let other = f.dfg.append_block_param(entry, I64);
+        let result = f.dfg.append_block_param(join, I64);
+        let value = f.dfg.append_block_param(join, I64);
+        let mut pos = FuncCursor::new(&mut f);
+        pos.goto_bottom(entry);
+        let known = pos.ins().iconst(I64, tag);
+        let args = [known.into(), select.into()];
+        let branch = if edge == 0 {
+            pos.ins().brif(select, join, &args, slow, &[])
+        } else {
+            pos.ins().brif(select, slow, &[], join, &args)
+        };
+        pos.goto_bottom(slow);
+        pos.ins().jump(join, &[other.into(), other.into()]);
+        pos.goto_bottom(join);
+        let zero = pos.ins().iconst(I64, 0);
+        let ok = pos.ins().icmp(IntCC::Equal, result, zero);
+        let dispatch = pos.ins().brif(ok, yes, &[], no, &[]);
+        pos.goto_bottom(yes);
+        pos.ins().return_(&[if payload { value } else { select }]);
+        pos.goto_bottom(no);
+        pos.ins().return_(&[if payload { value } else { other }]);
+        cranelift_codegen::verify_function(&f, &flags).unwrap();
+        let mut budget = 2048;
+        assert_eq!(run(&mut f, &mut budget, true, Threading::Partial, None).1, 1);
+        cranelift_codegen::verify_function(&f, &flags).unwrap();
+        let pool = &f.dfg.value_lists;
+        let Data::Brif { blocks, .. } = f.dfg.insts[branch] else { panic!() };
+        assert_eq!(blocks[edge].block(pool), [yes, no][tag as usize]);
+        assert_eq!(blocks[1 - edge].block(pool), slow);
+        assert_eq!(blocks[edge].len(pool), if payload { 2 } else { 0 });
+        let Data::Brif { blocks, .. } = f.dfg.insts[dispatch] else { panic!() };
+        assert_eq!(blocks.map(|dest| dest.block(pool)), [yes, no]);
+    }
+}
+
 #[test]
 fn short_circuit_requires_a_pure_join_and_common_payload() {
     use cranelift_codegen::cursor::{Cursor, FuncCursor};
@@ -746,7 +868,7 @@ fn short_circuit_requires_a_pure_join_and_common_payload() {
         }
         let before = f.display().to_string();
         let mut budget = if case == "budget" { 1 } else { 4096 };
-        let (_, changed) = run(&mut f, &mut budget, case != "disabled", true, None);
+        let (_, changed) = run(&mut f, &mut budget, case != "disabled", Threading::Partial, None);
         if matches!(case, "and" | "or") {
             assert_eq!(changed, 1);
             let Data::Brif { blocks, .. } = f.dfg.insts[branch] else {
@@ -849,7 +971,7 @@ fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
         let ret = c.ins().return_(&[value]);
         let before = f.display().to_string();
         let mut budget = 4096;
-        let (_, changed) = run(&mut f, &mut budget, true, true, None);
+        let (_, changed) = run(&mut f, &mut budget, true, Threading::Partial, None);
         if matches!(case, "positive" | "inverted") {
             assert_eq!(changed, 1);
             let Data::Jump { destination, .. } = f.dfg.insts[end] else {

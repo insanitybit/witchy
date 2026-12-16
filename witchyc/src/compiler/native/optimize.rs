@@ -231,7 +231,7 @@ pub(super) struct Pipeline {
     residual: bool,
     edges: bool,
     shortcuts: bool,
-    relays: bool,
+    threading: super::edges::Threading,
     pub(super) literals: bool,
     guards: bool,
     scalar: bool,
@@ -390,6 +390,7 @@ impl Pipeline {
         let mut select_steps = literals;
         let mut shortcuts = literals;
         let mut relays = literals;
+        let mut partial_edges = literals;
         let mut captures = literals;
         let mut fragments = literals;
         let mut local_fields = true;
@@ -428,6 +429,7 @@ impl Pipeline {
                 "selectsteps" => select_steps = false,
                 "shortcuts" => shortcuts = false,
                 "relays" => relays = false,
+                "partialedges" => partial_edges = false,
                 "fragments" => fragments = false,
                 "localfields" => local_fields = false,
                 "captures" => captures = false,
@@ -731,7 +733,14 @@ impl Pipeline {
             result_budget: if calls && results { cap(8192) } else { 0 },
             returns: calls && computed && returns,
             expression_budget: if calls && computed { cap(16384) } else { 0 },
-            calls, aggregates, nested, pairs, snapshots, captures, specialize, relations, edges, shortcuts, relays,
+            calls, aggregates, nested, pairs, snapshots, captures, specialize, relations, edges, shortcuts,
+            threading: if !relays {
+                super::edges::Threading::Direct
+            } else if partial_edges && joined {
+                super::edges::Threading::Partial
+            } else {
+                super::edges::Threading::Relays
+            },
             literals,
             guards,
             scalar,
@@ -2543,7 +2552,7 @@ impl Pipeline {
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
-        let (visits, changed) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.relays, decisions.as_mut());
+        let (visits, changed) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.threading, decisions.as_mut());
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
             report.row(contracts::EDGES, index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
