@@ -997,6 +997,32 @@ fn main(out: Console<Write>):
     writes = [r["status"] for r in rows if r["pass"] == "byteoutput"]
     assert writes and set(writes) == {"no-loop-byte"}, writes
     assert run(exe, "--output").stdout == b"A\n"
+    # Separate calls, paired calls, an odd-sized full chunk and a final
+    # partial chunk. No bytes outside the requested slice may be printed.
+    chunks = """import console
+
+fn main(out: Console<Write>):
+    let row: [U8; 99] = [90; 99]
+    for k in 0..371:
+        out.write_bytes(row.slice().part(7, 38))
+        let mut at: U64 = 0
+        while at < row.slice().len():
+            let mut n: U64 = 43
+            if row.slice().len() - at < n:
+                n = row.slice().len() - at
+            out.write_bytes(row.slice().part(at, at + n))
+            out.print_byte(47)
+            at += n
+"""
+    expected = (b"Z" * 31 + (b"Z" * 43 + b"/") * 2 + b"Z" * 13 + b"/") * 371
+    for disabled in ("", "outputcopies"):
+        code, rows = byte_program(chunks, streams="input=absent,output=local",
+                                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        writes = [r["decisions"] for r in rows if r["pass"] == "byteoutput"]
+        assert any("copies=2" in row for row in writes) == (not disabled), writes
+        assert (b"load.i8x16" in code) == (not disabled), code
+        for flags in ([], ["--stream-output"]):
+            assert run(exe, "--output", *flags).stdout == expected
     idle = """import parallel
 
 fn main(out: Console<Write>, heap: Allocator):
@@ -1140,7 +1166,9 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
     assert not any(r["pass"] == "byteoutput" for r in rows)
     publishes = [r for r in rows if r["pass"] == "workeroutput" and r["status"] == "applied"]
     assert any("pairs=1" in r["decisions"] for r in publishes), publishes
-    assert code.count(b"atomic_load") == code.count(b"atomic_store") == int(arm_counts), code
+    # Both the slice and its following byte publish a complete prefix.
+    assert code.count(b"atomic_load") == 2 * int(arm_counts), code
+    assert code.count(b"atomic_store") == 3 * int(arm_counts), code
     data.write_bytes(b"[")
     expected = (b"ready\n91\n" + b"j" * 16366 + b"\0" + b"j" * 16384
                 + b"\n" + b"j" * 32773 + b"A\0\xff." * 4097 + b"a" * 32769 + b"42\n")
@@ -1152,13 +1180,16 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
         assert actual == expected
     flags = ["--allocator", "--output", "--input=" + str(data)]
     plain = run(exe, *flags, "--stream-output", "--plain-output").stdout
-    for disabled in ("workeroutput", "byteoutput", "outputpairs"):
+    for disabled in ("workeroutput", "byteoutput", "outputpairs", "outputcopies"):
         code, rows = byte_program(emit, streams="input=buffered,output=local",
                                   WITCHY_NATIVE_OPT_DISABLE=disabled)
         writes = [r for r in rows if r["pass"] == "workeroutput"]
         if disabled == "outputpairs":
             assert not any("pairs=1" in r["decisions"] for r in writes)
-            assert code.count(b"atomic_store") == (2 if arm_counts else 0), code
+            assert code.count(b"atomic_load") == code.count(b"atomic_store") == 3 * int(arm_counts), code
+        elif disabled == "outputcopies":
+            assert any("pairs=1,copies=0" in r["decisions"] for r in writes)
+            assert code.count(b"atomic_load") == code.count(b"atomic_store") == int(arm_counts), code
         else:
             assert b"atomic_store" not in code and not writes
         assert run(exe, *flags).stdout == expected

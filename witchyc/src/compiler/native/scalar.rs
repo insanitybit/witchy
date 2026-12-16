@@ -1119,7 +1119,11 @@ pub(super) fn run_with_loans(
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
             counts.visits += 1;
-            if !loans.is_empty() && super::regions::plain_read(f, flow, loans, i) {
+            // Forming an address has no observable effect. A discarded
+            // fixed-view base can otherwise keep an empty branch alive.
+            if f.dfg.insts[i].opcode() == Op::StackAddr
+                || (!loans.is_empty() && super::regions::plain_read(f, flow, loans, i))
+            {
                 pure.push(i);
                 continue;
             }

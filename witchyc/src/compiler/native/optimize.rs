@@ -109,6 +109,7 @@ pub(super) struct Pipeline {
     output_budget: usize,
     worker_output: bool,
     output_pairs: bool,
+    output_copies: bool,
     pub(super) descending_budget: usize,
     pub(super) choice_budget: usize,
     table_budget: Option<usize>,
@@ -292,6 +293,7 @@ impl Pipeline {
         let mut byte_output = literals;
         let mut worker_output = literals;
         let mut output_pairs = literals;
+        let mut output_copies = literals;
         let mut descending = literals;
         let mut choice_bounds = literals;
         let mut bytetable = literals;
@@ -450,6 +452,7 @@ impl Pipeline {
                 "byteinput" => buffer_input = false,
                 "byteoutput" => byte_output = false,
                 "workeroutput" => worker_output = false,
+                "outputcopies" => output_copies = false,
                 "outputpairs" => output_pairs = false,
                 "descending" => descending = false,
                 "choicebounds" => choice_bounds = false,
@@ -624,6 +627,7 @@ impl Pipeline {
             buffer_input: buffer_input && ceiling >= 32,
             worker_output,
             output_pairs,
+            output_copies,
             output_budget: if byte_output { cap(32768) } else { 0 },
             descending_budget: if descending { cap(1 << 16) } else { 0 },
             choice_budget: if choice_bounds { cap(1 << 16) } else { 0 },
@@ -1141,17 +1145,17 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.output_budget;
         let room = self.expansion;
-        let (singles, pairs) = super::output::lower(
-            f, module, print, workers, self.output_pairs, &mut self.output_budget, &mut self.expansion,
+        let super::output::Counts { singles, pairs, copies, sites: count } = super::output::lower(
+            f, module, print, workers, self.output_pairs, self.output_copies,
+            &mut self.output_budget, &mut self.expansion,
         )?;
         if let (Some(report), Some(start)) = (&mut self.report, start)
             && before != self.output_budget {
             let visits = before - self.output_budget;
             let growth = room - self.expansion;
-            let count = singles + pairs;
             let status = if count > 0 { "applied" } else { "no-loop-byte" };
             let contract = if workers { contracts::WORKER_OUTPUT } else { contracts::BYTE_OUTPUT };
-            let detail = format!("bytes={singles},pairs={pairs}");
+            let detail = format!("bytes={singles},pairs={pairs},copies={copies}");
             report.row(contract, i, "pre-codegen", &detail, format_args!(
                 "{i}\t{status}\t{visits}\t{count}\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;

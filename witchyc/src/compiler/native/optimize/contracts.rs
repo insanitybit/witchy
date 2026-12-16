@@ -75,7 +75,7 @@ pub(super) const BYTE_OUTPUT: Contract = Contract {
     name: "byteoutput",
     requires: "no workers or foreign code,stdout grant",
     reads: "backward branches,runtime call,buffer bounds",
-    writes: "guarded byte,length,combined call",
+    writes: "guarded byte or slice,length,combined call",
     invalidates: "flow,uses,memory",
     charges: "blocks,body size,growth",
     consumers: "Cranelift",
@@ -84,7 +84,7 @@ pub(super) const BYTE_OUTPUT: Contract = Contract {
 pub(super) const WORKER_OUTPUT: Contract = Contract {
     name: "workeroutput",
     requires: "sole output producer,no foreign code,stdout grant",
-    writes: "guarded byte,atomic length,combined call",
+    writes: "guarded byte or slice,atomic length,combined call",
     ..BYTE_OUTPUT
 };
 

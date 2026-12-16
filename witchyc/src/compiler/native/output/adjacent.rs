@@ -1,10 +1,10 @@
 //! Fuse a slice and an immediately following byte at a single producer.
-//! Retain both publication points in the runtime, even when both fit.
+//! Retain both publication points, even when both fit in the window.
 use super::*;
 use ir::{Inst, Value};
 
 pub(super) struct Write {
-    slice: Inst,
+    pub(super) slice: Inst,
     byte: Inst,
     arguments: [Value; 4],
 }
@@ -124,4 +124,17 @@ pub(super) fn emit(f: &mut Function, module: &mut ObjectModule, writes: &[Write]
         f.layout.remove_inst(write.slice);
     }
     Ok(())
+}
+
+impl Write {
+    pub(super) fn append(&self, f: &Function) -> Option<Append> {
+        let [grant, ptr, byte, count] = self.arguments;
+        let prefix = Prefix::new(f, ptr, count)?;
+        Some(Append {
+            site: self.byte,
+            grant,
+            byte: Some(byte),
+            prefix: Some(prefix),
+        })
+    }
 }
