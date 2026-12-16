@@ -5369,6 +5369,24 @@ fn mixed(r: &mut Record, n: U64) -> U64:
         r.value -= 1
     return r.tag
 
+fn generate(word: &mut U64, n: U64) -> U64:
+    let mut row: [U64; 5] = [0; 5]
+    for j in 0..n:
+        for k in 0..5:
+            *word = (*word * 3 + k) % 257
+            row[k] = *word
+            if *word == 19:
+                return j
+    return row[2]
+
+fn advance(word: &mut U64):
+    *word = *word + 1
+
+fn observe(word: &mut U64, n: U64):
+    for i in 0..n:
+        advance(word)
+        *word = *word * 2
+
 fn main(out: Console<Write>):
     let mut r = Record(97, 3)
     for i in 0..65:
@@ -5380,6 +5398,12 @@ fn main(out: Console<Write>):
         out.print_int(r.value)
         out.print_int(mixed(&mut r, 30 + i))
         out.print_int(r.value)
+    let mut word: U64 = 7
+    for n in 0..21:
+        out.print_int(generate(&mut word, n))
+        out.print_int(word)
+    observe(&mut word, 4)
+    out.print_int(word)
 """)
     value, tag = 97, 3
     expected = []
@@ -5402,6 +5426,24 @@ fn main(out: Console<Write>):
         tag += sum(range(stop + 1, value + 1))
         value = stop
         expected.extend([tag, value])
+    word = 7
+    for n in range(21):
+        row = [0] * 5
+        for j in range(n):
+            for k in range(5):
+                word = row[k] = (word * 3 + k) % 257
+                if word == 19:
+                    break
+            else:
+                continue
+            expected.append(j)
+            break
+        else:
+            expected.append(row[2])
+        expected.append(word)
+    for _ in range(4):
+        word = (word + 1) * 2
+    expected.append(word)
     source.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     report = source.with_suffix(".tsv")
     on = body(source, "countdown", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
@@ -5410,7 +5452,11 @@ fn main(out: Console<Write>):
                   if r["pass"] == "fieldcycle"}
     assert status["countdown"] == status["step"] == "applied", status
     assert status["indirect"] == status["mixed"] == "no-match", status
-    off = body(source, "countdown", WITCHY_NATIVE_OPT_DISABLE="fieldcycle", **isolated)
+    with report.open() as stream:
+        status = {r["instance_key"].split("@")[0]: r["status"] for r in csv.DictReader(stream, delimiter="\t")
+                  if r["pass"] == "wordstate"}
+    assert status["generate"] == "applied" and status["observe"] == "no-match", status
+    off = body(source, "countdown", WITCHY_NATIVE_OPT_DISABLE="fieldcycle,wordstate", **isolated)
     # An initial read still occurs on the original path. The store
     # remains inside the loop so that early returns see the update.
     assert on.index("load.i64") < on.index("jump ") < on.index("store ")

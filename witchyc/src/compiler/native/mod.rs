@@ -880,6 +880,11 @@ fn object(
         if demanded.reuse_stack && optimizer.loan_reads.remaining != 0 && let Some(flow) = &flow {
             optimizer.loan_reads.observe(&context.func, flow, function, &instance.function.params);
         }
+        if let Some(flow) = &mut flow
+            && optimizer.word_state(&mut context.func, flow, &lowered.views, print, i)?
+        {
+            flow.refresh_arguments(&context.func);
+        }
         let (merged, mut placement) = optimizer.induction(&mut context.func, flow.as_ref(), i, false)?;
         if merged {
             // Edges remain, but the header argument equivalences changed.

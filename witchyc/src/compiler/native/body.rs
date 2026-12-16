@@ -104,8 +104,8 @@ pub(super) struct Lowered {
     pub foreign: bool,
     /// Parameters the loan rule describes, for `alias.rs`.
     pub roots: Vec<(Value, super::alias::Root)>,
-    /// Data views partition storage without justifying a speculative
-    /// read or a fixed-field effect summary.
+    /// Data views partition storage. Only an initialized plain word
+    /// records a nonzero extent here. A slice may be empty.
     pub views: Vec<(Value, super::alias::Root)>,
     pub numbers: super::alias::NumericInputs,
     pub bounds: Vec<(Value, u64, u64)>,
@@ -308,7 +308,8 @@ pub(super) fn lower(
                 _ => None,
             };
             if let Some(value) = pointer {
-                views.push((value, super::alias::Root { mutable, bytes: 0, owners: BTreeSet::new() }));
+                let bytes = if matches!(pointee.ty(), Ty::U64 | Ty::I64 | Ty::F64) { 8 } else { 0 };
+                views.push((value, super::alias::Root { mutable, bytes, owners: BTreeSet::new() }));
             }
         }
         if let Some(proof) = constraints.iter().find(|b| b.slot == i) {

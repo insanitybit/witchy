@@ -21,6 +21,16 @@ pub(super) const STDIO: Contract = Contract {
     consumers: "lower,inline",
 };
 
+pub(super) const WORD_STATE: Contract = Contract {
+    name: "wordstate",
+    requires: "initialized exclusive scalar loan,complete write set",
+    reads: "post-inline control,addresses,call effects",
+    writes: "initial load,block arguments,forwarded loads",
+    invalidates: "arguments,definitions,uses",
+    charges: "body size,edge arguments",
+    consumers: "ranges,alias,scalar,Cranelift",
+};
+
 pub(super) const FIELD_CYCLE: Contract = Contract {
     name: "fieldcycle",
     requires: "direct mutable loan,unchanged field address,complete write set",

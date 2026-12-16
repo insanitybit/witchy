@@ -130,6 +130,7 @@ pub(super) struct Pipeline {
     schedule_budget: Option<usize>,
     field_pairs: bool,
     field_cycle_budget: usize,
+    word_state_budget: usize,
     motion_budget: usize,
     field_motion: bool,
     pre: bool,
@@ -327,6 +328,7 @@ impl Pipeline {
         let mut overwrites = literals;
         let mut regions = literals && super::alias::enabled();
         let mut field_cycle = literals;
+        let mut word_state = literals;
         let mut field_motion = literals;
         let mut pre = literals;
         let mut conditions = scan;
@@ -548,6 +550,7 @@ impl Pipeline {
                 "overwrites" => overwrites = false,
                 "regions" => regions = false,
                 "fieldcycle" => field_cycle = false,
+                "wordstate" => word_state = false,
                 "fieldmotion" => field_motion = false,
                 "pre" => pre = false,
                 "conditions" => conditions = false,
@@ -636,6 +639,7 @@ impl Pipeline {
             field_motion,
             pre,
             field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
+            word_state_budget: if regions && word_state { cap(32768) } else { 0 },
             unroll,
             expansion: cap(8192),
             loop_visits: cap(16384),
@@ -1975,6 +1979,32 @@ impl Pipeline {
             unrestricted: self.unrestricted,
             ..Default::default()
         }
+    }
+
+    pub(super) fn word_state(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: &super::alias::Flow,
+        views: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+        print: FuncId,
+        index: usize,
+    ) -> Result<bool, Diagnostic> {
+        let visits = f.dfg.num_insts();
+        if visits > self.word_state_budget || !(8..=384).contains(&visits) || views.len() > 16
+            || !views.iter().any(|(_, r)| r.mutable && r.bytes == 8)
+        {
+            return Ok(false);
+        }
+        self.word_state_budget -= visits;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let count = super::regions::cycle::word(f, flow, views, print).unwrap_or(0);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if count != 0 { "applied" } else { "no-match" };
+            report.row(contracts::WORD_STATE, index, "post-inline", "", format_args!(
+                "{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(count != 0)
     }
 
     pub(super) fn simplify(

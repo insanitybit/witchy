@@ -1,6 +1,8 @@
 //! Forward a borrowed record field around an entry loop. Keep each
 //! original store, including those visible on an early or failing exit.
-//! The first load still executes on the original edge into the loop.
+//! A record's first load still executes on its original entry edge.
+//! A plain scalar loan establishes initialization for a single word,
+//! including when the first use is conditional or in a nested loop.
 use super::{Field, Flow, Root, clobber, direct_place};
 use crate::compiler::native::inline::carry_field;
 use cranelift_codegen::{
@@ -109,6 +111,86 @@ pub(in crate::compiler::native) fn forward(
     {
         return None;
     }
+    carry(f, flow, print, base, cell, jump, false)
+}
+
+// Private stack storage cannot overlap an incoming borrow. Only follow
+// the address operand of a typed local projection, never a loaded pointer.
+fn in_frame(f: &Function, flow: &Flow, mut address: Value) -> bool {
+    for _ in 0..6 {
+        let v = flow.resolved(f, address);
+        let cranelift_codegen::ir::ValueDef::Result(i, 0) = f.dfg.value_def(v) else {
+            return false;
+        };
+        match f.dfg.insts[i] {
+            Data::StackAddr {
+                opcode: Op::StackAddr,
+                ..
+            } => return true,
+            Data::Binary {
+                opcode: Op::Iadd,
+                args: [base, _],
+            } => address = base,
+            _ => return false,
+        }
+    }
+    false
+}
+
+pub(in crate::compiler::native) fn word(
+    f: &mut Function,
+    flow: &Flow,
+    views: &[(Value, Root)],
+    print: FuncId,
+) -> Option<usize> {
+    let entry = f.layout.entry_block()?;
+    let first = f.layout.first_inst(entry)?;
+    // Carry at most one word. Do not grow branch signatures for an
+    // acyclic sequence or a read-only loan.
+    let mut cycle = false;
+    let mut seed = None;
+    for b in f.layout.blocks().filter(|&b| flow.domtree.is_reachable(b)) {
+        cycle |= flow
+            .cfg
+            .pred_iter(b)
+            .any(|p| flow.domtree.block_dominates(b, p.block));
+        for i in f.layout.block_insts(b) {
+            if f.dfg.insts[i].opcode() == Op::Load
+                && let Some((base, cell)) = field(f, flow, i)
+                && cell.start == 0
+                && cell.end == 8
+                && views
+                    .iter()
+                    .any(|(v, root)| *v == base && root.mutable && root.bytes == 8)
+                && f.dfg.mem_flags[cell.flags?] == MemFlagsData::new()
+            {
+                seed = Some((base, cell));
+                break;
+            }
+        }
+        if cycle && seed.is_some() {
+            break;
+        }
+    }
+    if !cycle {
+        return None;
+    }
+    let (base, cell) = seed?;
+    carry(f, flow, print, base, cell, first, true)
+}
+
+fn carry(
+    f: &mut Function,
+    flow: &Flow,
+    print: FuncId,
+    base: Value,
+    cell: Field,
+    before: Inst,
+    allow_frame: bool,
+) -> Option<usize> {
+    let entry = f.layout.entry_block()?;
+    let d = &f.dfg;
+    let flags = d.mem_flags[cell.flags?];
     let mut incoming = BTreeMap::new();
     let mut edges = 0;
     let mut reads = BTreeSet::new();
@@ -140,9 +222,12 @@ pub(in crate::compiler::native) fn forward(
                 }
                 Data::Store {
                     opcode: Op::Store,
-                    args: [value, _],
+                    args: [value, address],
                     ..
                 } => {
+                    if allow_frame && in_frame(f, flow, address) {
+                        continue;
+                    }
                     if field(f, flow, i)? != (base, cell) {
                         return None;
                     }
@@ -171,7 +256,7 @@ pub(in crate::compiler::native) fn forward(
     if writes.is_empty() || incoming.contains_key(&entry) {
         return None;
     }
-    let mut c = FuncCursor::new(f).at_inst(jump);
+    let mut c = FuncCursor::new(f).at_inst(before);
     let initial = c.ins().load(cell.ty, flags, base, cell.start as i32);
     carry_field(f, entry, initial, &incoming, &writes, &reads, None);
     Some(reads.len())
