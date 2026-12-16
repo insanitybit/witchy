@@ -10,8 +10,8 @@
 // arena (`discard`, or the end of a `using` that bound it) disposes of every value in it, newest
 // first, and then gives back every allocation it made.
 //
-// At run time an arena is three cells: the newest chunk's header (null while no
-// chunk is reserved), the first free slot in that chunk and the number of slots in it. A chunk is two
+// At run time an arena has four cells: the newest chunk's header (null while no
+// chunk is reserved), its slots, the next free index and the capacity. A chunk is two
 // allocations: a header of one cell, which names the chunk before it, the slots, their count and
 // how many hold values. The other stores the slots. The first chunk defaults to 8 slots.
 // Later chunks double. Chunks never move, so a value's address is good for the arena's life.
@@ -19,7 +19,7 @@
 // What lets `alloc` lend a slot through `&` is `chunks`, a ghost field (no bytes): the
 // permissions for every chunk, newest first. Each chunk's slots are a pool whose claimed slots
 // are the values handed out (`memory.chunk_claim`); every chunk below the newest has every slot
-// claimed. The type's invariant ties the three cells to the newest chunk, and each operation's
+// claimed. The type's invariant ties the four cells to the newest chunk, and each operation's
 // requirements are proved where it is written.
 import interior
 
@@ -36,9 +36,12 @@ type ChunkHeader<T>:
 // loan. Its `discard` disposes of them, newest first, then gives back the storage.
 pub sealed type Arena<T>:
     head: Cell<*mut ChunkHeader<T>>
+    slots: Cell<*mut T>
     next: Cell<U64>
     count: Cell<U64>
     chunks: GhostChunks<ChunkHeader<T>>
+    invariant memory.chunk_count(chunks) == 0 || memory.box_id(memory.cell_value(slots)) == memory.chunk_slots_id(chunks)
+    invariant memory.chunk_count(chunks) == 0 || memory.raw_index(memory.cell_value(slots)) == 0
     invariant memory.cell_value(next) == memory.chunk_claimed(chunks)
     invariant memory.cell_value(count) == memory.chunk_capacity(chunks)
     invariant memory.pointer_bits(memory.cell_value(head)) == memory.chunk_address(chunks)
@@ -51,9 +54,10 @@ impl<T: Any> Arena<T>:
     // An empty arena. It takes no allocator and cannot fail: the first `alloc` allocates.
     pub fn new() -> Arena<T>:
         let head: Cell<*mut ChunkHeader<T>> = Cell.new(memory.null_ptr())
+        let slots: Cell<*mut T> = Cell.new(memory.null_ptr())
         let next: Cell<U64> = Cell.new(0)
         let count: Cell<U64> = Cell.new(0)
-        return Arena(head, next, count, memory.chunks())
+        return Arena(head, slots, next, count, memory.chunks())
 
     // Put `value` in the arena and lend it `&mut` for as long as the arena is lent here.
     // Err: no room, and the value comes back; the arena is as it was.
@@ -61,9 +65,8 @@ impl<T: Any> Arena<T>:
         if room(self, allocator, 8) == 0:
             return Err(value)
         let next = self.next.get()
-        let head = self.head.get()
-        let header = memory.chunk_header(&self.chunks, head)
-        let slot = memory.wrapping_add(header.slots, next)
+        let slots = self.slots.get()
+        let slot = memory.wrapping_add(slots, next)
         let made = memory.chunk_claim(&self.chunks, slot, value)
         self.next.set(next + 1)
         return Ok(made)
@@ -109,6 +112,7 @@ fn room<T: Any>(arena: &Arena<T>, allocator: &Allocator, first: U64) -> U64:
     let pool = memory.pool(cells)
     memory.chunk_push(&arena.chunks, header_raw, header_whole, before, cell, after, whole, pool)
     arena.head.set(header_raw)
+    arena.slots.set(raw)
     arena.count.set(size)
     arena.next.set(0)
     return 1
@@ -127,7 +131,7 @@ impl<T: Any + Discard> Discard for Arena<T>:
 // was given back once.
 fn teardown<T: Any + Discard>(arena: Arena<T>):
     ensures true
-    let Arena(head, next, count, chunks) = arena
+    let Arena(head, slots, next, count, chunks) = arena
     let newest = head.get()
     let used = next.get()
     empty(chunks, newest, used)

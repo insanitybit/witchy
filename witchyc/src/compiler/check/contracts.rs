@@ -140,7 +140,8 @@ impl Checker<'_> {
             if let Some(step) = match (*name, ty) {
                 (_, Ty::Token(crate::compiler::logical_body::Ghost::Chunks, _)) => match *name {
                     "#chunk_count" => Some(crate::compiler::scalar_vc::CHUNK_COUNT), "#chunk_address" => Some(crate::compiler::scalar_vc::CHUNK_ADDRESS),
-                    "#chunk_id" => Some(crate::compiler::scalar_vc::CHUNK_ID), "#chunk_capacity" => Some(crate::compiler::scalar_vc::CHUNK_CAP),
+                    "#chunk_id" => Some(crate::compiler::scalar_vc::CHUNK_ID),
+                    "#chunk_slots_id" => Some(crate::compiler::scalar_vc::CHUNK_SLOTS), "#chunk_capacity" => Some(crate::compiler::scalar_vc::CHUNK_CAP),
                     "#chunk_claimed" => Some(crate::compiler::scalar_vc::CHUNK_CLAIMED), "#chunk_used" => Some(crate::compiler::scalar_vc::CHUNK_USED), "#chunk_bound" => Some(crate::compiler::scalar_vc::CHUNK_BOUND), _ => None },
                 _ => None,
             } { path.push(step); ty = Ty::U64; continue; }

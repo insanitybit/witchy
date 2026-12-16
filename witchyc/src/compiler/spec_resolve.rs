@@ -246,7 +246,7 @@ impl<'a> Catalog<'a> {
             ("raw_index",[a]) if matches!(view(a.ty),Ty::Pointer(_, _))=>return Some(Ty::U64),
             ("token_value",[a])=>{let Ty::Token(super::logical_body::Ghost::PointsTo,id)=view(a.ty) else {return None};return Some(self.types.element_layouts()[id as usize].element)},
             ("token_id"|"token_start"|"token_len"|"token_full"|"token_capacity",[a]) if matches!(view(a.ty),Ty::Token(..))=>return Some(Ty::U64),
-            ("chunk_count"|"chunk_address"|"chunk_id"|"chunk_capacity"|"chunk_claimed"|"chunk_used"|"chunk_bound",[a]) if matches!(view(a.ty),Ty::Token(super::logical_body::Ghost::Chunks,_))=>return Some(Ty::U64),
+            ("chunk_count"|"chunk_address"|"chunk_id"|"chunk_slots_id"|"chunk_capacity"|"chunk_claimed"|"chunk_used"|"chunk_bound",[a]) if matches!(view(a.ty),Ty::Token(super::logical_body::Ghost::Chunks,_))=>return Some(Ty::U64),
             ("member",[a,b])=>matches!(a.ty,Ty::Borrow{mutable:false,..}) && a.ty==b.ty,
             ("variant_value",[s,k])=>{let Kind::Integer(i)=k.kind else{return None};return self.types.sum(view(s.ty))?.arms.get(usize::try_from(i).ok()?).copied()},
             ("capacity",[a])=>{buffer(a)?;return Some(Ty::U64)},

@@ -49,9 +49,13 @@ Both `with_capacity` and `discard` require `T: Discard`. A record can derive it 
 
 ## How it is laid out
 
-An arena is three cells (`Cell`, [interior mutability](language.md)): the newest
-chunk's header (null while there are no chunks), the first free slot in that chunk,
-and how many slots it has. A chunk is two allocations. One is a header of one cell,
+An arena keeps four cells of [interior mutable state](language.md). They hold
+the newest chunk's header, its slots pointer, the next free index and the
+number of slots. Both pointers start null. Keeping the slot address in the
+arena saves a read through the header on each allocation. Growth updates the
+two pointers together before the next value can be claimed.
+
+A chunk is two allocations. One is a header of one cell,
 which names the chunk before it, the slots, their count and how many of them hold
 values. The other is the slots. The first chunk defaults to 8 slots. Each later one has
 twice as many slots as its predecessor. A chunk never moves, so a value's address is
@@ -73,7 +77,7 @@ Nothing in `library/wasm-arena.wy` is trusted. The arena keeps a ghost field,
 for every chunk, which take no memory. Each chunk's slots are a pool whose claimed
 slots are the values handed out, so `alloc` lends a slot `&mut` through `&self` as a
 `GhostPool` does. Every operation's requirements are proved where it is written: the
-type's invariant ties the three cells to the newest chunk, `alloc` claims the next
+type's invariant ties all four cells to the newest chunk, `alloc` claims the next
 free slot of the newest chunk, and `discard` ends the chunks only when every one has
 been taken off, which is the proof that each allocation was given back once.
 

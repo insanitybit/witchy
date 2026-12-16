@@ -345,6 +345,7 @@ impl Prop{
 pub(super) fn token_part(name: &str) -> Option<&'static str> {
     Some(match name { "token_id" => "#token_id", "token_start" => "#token_start", "token_len" => "#token_len",
         "token_full" => "#token_full", "token_capacity" => "#token_capacity", "token_value" => "#token_value", "raw_index" => "#raw_index",
-        "chunk_count" => "#chunk_count", "chunk_address" => "#chunk_address", "chunk_id" => "#chunk_id", "chunk_capacity" => "#chunk_capacity",
+        "chunk_count" => "#chunk_count", "chunk_address" => "#chunk_address", "chunk_id" => "#chunk_id",
+        "chunk_slots_id" => "#chunk_slots_id", "chunk_capacity" => "#chunk_capacity",
         "chunk_claimed" => "#chunk_claimed", "chunk_used" => "#chunk_used", "chunk_bound" => "#chunk_bound", "cell_value" => "#cell_value", _ => return None })
 }
