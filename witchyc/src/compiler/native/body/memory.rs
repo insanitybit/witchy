@@ -107,6 +107,30 @@ impl Body<'_, '_> {
             .collect())
     }
 
+    // The storage token gives exclusive access to a complete uninitialized
+    // cell. After evaluating both fields and checking the token, a pair of
+    // words can be written together without changing any padding. No extra
+    // alignment is assumed. ARM64 lowers this to a register-pair store.
+    pub(super) fn initialize_cell(&mut self, addr: Value, ty: Ty, lanes: &[Value]) -> Result<()> {
+        if cfg!(all(target_arch = "aarch64", target_endian = "little"))
+            && self.pairs.compact && !self.check_allocations
+            && self.pairs.visits < self.pairs.limit && let [lo, hi] = *lanes
+        {
+            self.pairs.visits += 1;
+            let storage = self.layout.storage(ty)?;
+            if storage.size == 16 && let [a, b] = &*storage.cells
+                && (a.offset, a.bytes, b.offset, b.bytes) == (0, 8, 8, 8)
+            {
+                let both = self.fb.ins().iconcat(lo, hi);
+                self.fb.ins().store(MemFlagsData::new(), both, addr, 0);
+                self.pairs.packed += 1;
+                self.pairs.initialized += 1;
+                return Ok(());
+            }
+        }
+        self.store_typed(addr, ty, lanes)
+    }
+
     pub(super) fn store_typed(&mut self, addr: Value, ty: Ty, lanes: &[Value]) -> Result<()> {
         let storage = self.layout.storage(ty)?;
         debug_assert_eq!(storage.cells.len(), lanes.len());

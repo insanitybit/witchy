@@ -2289,6 +2289,13 @@ retains its original addition and overflow check. A second way to enter
 the body, another possible failure or any visible effect prevents folding.
 The report records these folds as `clz` or `ctz` at the loop header.
 
+On little-endian ARM64, `pairs` can initialize a fresh pool, chunk or
+token cell with one register-pair store. The two fully evaluated words
+must cover all 16 bytes without padding. The token check precedes the
+store. This uses the ordinary storage alignment, with no atomicity
+guarantee. Checked allocation tracking and partial updates retain
+individual stores. The pairs report counts these sites in `initialized`.
+
 On ARM64, when one arm of an integer select is a zero-extended
 comparison of the same operands as its test, code generation can
 share one comparison between the two conditions. Reading the flag

@@ -178,14 +178,14 @@ impl Body<'_, '_> {
                 let pointer = self.one(&args[1])?;
                 let payload = self.abi_lanes(&args[2])?;
                 let pointer = cell(self, pointer, 0)?;
-                self.store_typed(pointer, element, &payload)?;
+                self.initialize_cell(pointer, element, &payload)?;
                 Ok(vec![pointer])
             }
             TokenInit => {
                 let pointer = self.one(&args[0])?;
                 let payload = self.abi_lanes(&args[2])?;
                 let pointer = cell(self, pointer, 0)?;
-                self.store_typed(pointer, element, &payload)?;
+                self.initialize_cell(pointer, element, &payload)?;
                 Ok(Vec::new())
             }
             TokenTake => {

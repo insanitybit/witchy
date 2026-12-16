@@ -2015,6 +2015,11 @@ impl Pipeline {
                 else if state.declined > 0 { "incompatible" }
                 else { "no-pairs" };
             let mut detail = if state.copied == 0 { String::new() } else { format!("snapshot-bytes={}", state.copied) };
+            if state.initialized > 0 {
+                use std::fmt::Write as _;
+                if !detail.is_empty() { detail.push(','); }
+                write!(detail, "initialized={}", state.initialized).unwrap();
+            }
             if !state.sites.is_empty() {
                 if !detail.is_empty() { detail.push(','); }
                 detail.push_str(&state.sites);

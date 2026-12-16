@@ -210,7 +210,7 @@ pub(super) const FIELD_WORDS: Contract = Contract {
 
 pub(super) const PAIRS: Contract = Contract {
     name: "pairs",
-    requires: "private carriers,scalar recurrence or dense constant layout",
+    requires: "private carriers,scalar recurrence,dense constant layout or fresh cell",
     reads: "lane dependencies,types,loop inputs,exits,storage cells",
     writes: "packed values,guarded loop prefix,store width,fill stride",
     invalidates: "definitions,uses,flow",
