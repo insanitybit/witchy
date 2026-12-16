@@ -10,6 +10,7 @@ use cranelift_module::FuncId;
 use std::collections::BTreeMap;
 pub(super) mod cycle;
 pub(super) mod motion;
+pub(super) mod reload;
 pub(super) mod schedule;
 
 #[derive(Default)]

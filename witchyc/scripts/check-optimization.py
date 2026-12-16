@@ -7422,6 +7422,18 @@ fn main(out: Console<Write>):
     for opts in (dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_CHECKED="1")):
         body(source, "use_both", **opts)
 
+    # The cached cursor can be used only on the fast arm. A successful
+    # refill resets it. The new load must follow the failure check.
+    reset = text.replace("    s.limit.set(n)", "    s.next.set(0)\n    s.limit.set(n)")
+    source.write_text(reset)
+    source.with_suffix(".expected").write_text("871\n19\n3\n")
+    def reloads(ir):
+        return re.findall(r"(v\d+) = load\.i64 [^\n]+\n\s+jump block\d+\(\1\)", ir)
+
+    after, _ = reported_body(source, "use_both", "regions", "reloads", decision="guarded-reload")
+    before = body(source, "use_both", WITCHY_NATIVE_OPT_DISABLE="pre")
+    assert len(reloads(after)) == 2 and not reloads(before), (after, before)
+
     # Discovering the guard independently, before its wrapper, must
     # expose the same fast paths and leave the shared writes in order.
     source.write_text(text.replace("    out.print_int(use_both",

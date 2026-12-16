@@ -979,6 +979,9 @@ fn object(
         }
         optimizer.word_loops(&mut context.func, i)?;
         optimizer.schedule_reads(&mut context.func, &lowered.roots, i)?;
+        if expanded {
+            optimizer.reloads(&mut context.func, i)?;
+        }
         optimizer.frames(&mut context.func, i)?;
         optimizer.finish_pairs(i, pairs, &mut context.func)?;
         if price_guards {

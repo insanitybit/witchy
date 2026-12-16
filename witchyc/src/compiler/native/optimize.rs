@@ -1688,6 +1688,26 @@ impl Pipeline {
         self.regions_enabled && self.regions.before_inline(f, roots)
     }
 
+    pub(super) fn reloads(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        index: usize,
+    ) -> super::Result<()> {
+        if !self.pre || self.motion_budget == 0 {
+            return Ok(());
+        }
+        let before = self.motion_budget;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let n = super::regions::reload::run(f, &mut self.motion_budget, &mut self.expansion);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if n > 0 { "applied" } else { "no-match" };
+            report.row(contracts::REGIONS, index, "reloads", "guarded-reload", format_args!(
+                "{index}\t{status}\t{}\t{n}\t0\t0\t{n}\t{}\t0\t0\t0\t0\t0\t0",
+                before - self.motion_budget, start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn motion(
         &mut self,
         f: &mut cranelift_codegen::ir::Function,
