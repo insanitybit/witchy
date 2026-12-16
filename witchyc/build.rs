@@ -1,9 +1,13 @@
 use std::{env, path::{Path, PathBuf}, process::Command};
 
+#[path = "src/compiler/native/link/prepare.rs"]
+mod prepare;
+
 // Build the fixed runtime once, then embed its objects in witchyc.
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(kani)");
     println!("cargo:rustc-check-cfg=cfg(witchy_native_host)");
+    println!("cargo:rustc-check-cfg=cfg(witchy_prelinked_runtime)");
 
     let macos = match (
         env::var("CARGO_CFG_TARGET_OS").as_deref(),
@@ -111,6 +115,14 @@ fn main() {
         rustc.args(["--cfg", "witchy_native_aws_lc"]);
     }
     compile_runtime(&mut rustc, &runtime_path, strip_debug);
+    println!("cargo:rerun-if-changed=src/compiler/native/link/prepare.rs");
+    println!("cargo:rerun-if-changed=src/compiler/native/link/slots.rs");
+    if strip_debug && env::var_os("HOST") == env::var_os("TARGET") {
+        match prepare::prepare(&out, plain_path.as_deref().unwrap_or(&runtime_path)) {
+            Ok(()) => println!("cargo:rustc-cfg=witchy_prelinked_runtime"),
+            Err(e) => println!("cargo:warning=using ordinary native links: {e}"),
+        }
+    }
     if let Some(plain_path) = plain_path {
         share_archives(&plain_path, &runtime_path, &out);
     }

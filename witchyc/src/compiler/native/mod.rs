@@ -6,6 +6,7 @@ mod effects;
 mod demand;
 mod ranges;
 mod byte_table;
+mod code_cache;
 mod input;
 mod output;
 mod optimize;
@@ -90,8 +91,10 @@ pub(super) struct Times {
     codegen_ns: u128,
     object_ns: u128,
     link_ns: u128,
+    prelinked: bool,
     pub publish_ns: u128,
     functions: usize,
+    reused_functions: usize,
 }
 
 impl Times {
@@ -100,7 +103,7 @@ impl Times {
             concat!(
                 "{{\"read_ns\":{},\"parse_ns\":{},\"check_ns\":{},\"vc_ns\":{},",
                 "\"proof_ns\":{},\"lean_invocations\":{},\"plan_ns\":{},\"lower_ns\":{},",
-                "\"codegen_ns\":{},\"object_ns\":{},\"link_ns\":{},\"publish_ns\":{},\"functions\":{},\"proof_detail\":{}}}"
+                "\"codegen_ns\":{},\"object_ns\":{},\"link_ns\":{},\"prelinked\":{},\"publish_ns\":{},\"functions\":{},\"reused_functions\":{},\"proof_detail\":{}}}"
             ),
             self.read_ns,
             self.parse_ns,
@@ -113,8 +116,10 @@ impl Times {
             self.codegen_ns,
             self.object_ns,
             self.link_ns,
+            self.prelinked,
             self.publish_ns,
             self.functions,
+            self.reused_functions,
             self.proof.json(),
         )
     }
@@ -130,18 +135,29 @@ pub(super) struct NativeObject {
     foreign: bool,
 }
 
-pub(super) fn compile(
+fn compile(
     source: &str,
     modules: &[usize],
     mut session: Option<&mut proof_session::Session>,
     gate: Gate,
     manifest: Option<Manifest>,
+    mut native: Option<&mut build::Session>,
 ) -> Result<(NativeObject, Times)> {
     let target = crate::parser::Target::native_host().expect("supported native backend");
     let (checked, measured) = analyze_gated(source, session.as_deref_mut(), Some(gate), || {
-        super::compiler_session::analyze_target(source, modules, target)
+        // A checkpoint holds checked declarations and bodies. Bound the
+        // source it may retain and release it on an oversized request.
+        let cache = native.as_deref_mut().and_then(|state| {
+            if source.len() > 512 * 1024 {
+                state.bodies = Default::default();
+                None
+            } else {
+                Some(&mut state.bodies)
+            }
+        });
+        super::compiler_session::analyze_with_bodies(source, modules, target, cache)
     })?;
-    compile_checked(source, checked, measured, session, manifest, None)
+    compile_checked(source, checked, measured, session, manifest, None, native.map(|state| &mut state.code))
 }
 
 fn compile_checked(
@@ -151,6 +167,7 @@ fn compile_checked(
     session: Option<&mut proof_session::Session>,
     manifest: Option<Manifest<'_>>,
     selected: Option<&mut super::proof::SelectedProofs<'_>>,
+    cache: Option<&mut code_cache::Cache>,
 ) -> Result<(NativeObject, Times)> {
     // The manifest is checked against this exact checked `main`, before any proof work.
     let launch = match manifest {
@@ -217,7 +234,7 @@ fn compile_checked(
         promises.check(&proved, &proved_sites)?;
     }
     times.plan_ns += phase.elapsed().as_nanos();
-    let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &proved_sites, &source_leaves, &mut times)?;
+    let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &proved_sites, &source_leaves, &mut times, cache)?;
     Ok((object, times))
 }
 
@@ -397,7 +414,9 @@ fn object(
     proved_sites: &super::scalar_vc::SiteMap,
     source_leaves: &[bool],
     times: &mut Times,
+    cache: Option<&mut code_cache::Cache>,
 ) -> Result<NativeObject> {
+    let mut generation = cache.map(code_cache::Cache::begin);
     let mut requires_aws_lc = !secrets.is_empty() || launch.is_some_and(|plan| plan.requires_aws_lc);
     let mut foreign = false;
     #[cfg(witchy_native_aws_lc)]
@@ -854,12 +873,10 @@ fn object(
             }
         }
         if let Some((id, mut work)) = continuation {
-            module.define_function(id, &mut work).map_err(error)?;
+            code_cache::define(&mut module, id, &mut work, generation.as_mut(), times)?;
             times.functions += 1;
         }
-        module
-            .define_function(function_id, &mut context)
-            .map_err(error)?;
+        code_cache::define(&mut module, function_id, &mut context, generation.as_mut(), times)?;
         module.clear_context(&mut context);
         times.codegen_ns += phase.elapsed().as_nanos();
         times.functions += 1;

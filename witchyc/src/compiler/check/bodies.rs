@@ -24,6 +24,11 @@ struct BodyCheckpoint {
     assertion_sites: BTreeMap<(usize, usize), (u32, String, String)>,
 }
 
+// Publishing sessions own their checkpoint, independent of thread-local
+// resident compiler workers. A single prefix is retained across requests.
+#[derive(Default)]
+pub(in crate::compiler) struct BodyCache(Option<Box<BodyCheckpoint>>);
+
 thread_local! {
     static BODY_CHECKPOINT: std::cell::RefCell<Option<BodyCheckpoint>> = const { std::cell::RefCell::new(None) };
 }
@@ -32,13 +37,14 @@ pub(super) fn checked_program(
     program: &a::Program,
     at: &mut Option<std::ops::Range<usize>>,
     target: crate::parser::Target,
+    mut cache: Option<&mut BodyCache>,
 ) -> Result<Program> {
     let mut expanded = prepare(program)?;
     let _remembered = super::lifetimes::Remembered::begin();
     loop {
         let mut required = BTreeSet::new();
         let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
-        let result = check_bodies(&expanded, at, &mut required, target);
+        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut());
         if let Some(started) = started { crate::compiler::loan_time::check(started.elapsed()); }
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
@@ -55,6 +61,7 @@ fn check_bodies(
     at: &mut Option<std::ops::Range<usize>>,
     required: &mut BTreeSet<String>,
     target: crate::parser::Target,
+    cache: Option<&mut BodyCache>,
 ) -> Result<Program> {
     let CheckedDeclarations { mut layouts, mut signatures, main, secret_slots } = declarations(program, at, target)?;
     if super::core_emit::recording() { super::core_emit::record_declarations(&layouts, &signatures); }
@@ -230,10 +237,11 @@ fn check_bodies(
     // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
     // checkpoint of a check that is not whole.
     let collecting = super::generators::collecting();
-    let checkpoint = (!has_opaque_returns && crate::compiler::compiler_session::active() && !collecting)
+    let reusable = cache.is_some() || crate::compiler::compiler_session::active();
+    let checkpoint = (!has_opaque_returns && reusable && !collecting)
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
-        })).flatten();
+        })).flatten().filter(|&index| index != 0);
     let mut environment = checkpoint.map(|_| {
         // These positions only locate failures. The live checker still uses
         // the original locations when checking the current suffix.
@@ -254,8 +262,8 @@ fn check_bodies(
     });
     let mut start = 0;
     if let Some(index) = checkpoint {
-        BODY_CHECKPOINT.with_borrow(|saved| {
-            if let Some(saved) = saved.as_ref().filter(|saved| {
+        let mut restore = |saved: Option<&BodyCheckpoint>| {
+            if let Some(saved) = saved.filter(|saved| {
                 program.same_except_body(&saved.input, index)
                     || (environment.is_some()
                         && environment == saved.environment
@@ -269,7 +277,12 @@ fn check_bodies(
                 assertion_sites = saved.assertion_sites.clone();
                 start = index;
             }
-        });
+        };
+        if let Some(cache) = &cache {
+            restore(cache.0.as_deref());
+        } else {
+            BODY_CHECKPOINT.with_borrow(|saved| restore(saved.as_ref()));
+        }
     }
     let mut pending = None;
     let opaque_declaration = |declaration: &a::Declaration| {
@@ -793,7 +806,11 @@ fn check_bodies(
     }
     layouts.validate_reference_storage()?;
     if required.is_empty() && let Some(pending) = pending {
-        BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
+        if let Some(cache) = cache {
+            cache.0 = Some(Box::new(pending));
+        } else {
+            BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
+        }
     }
     Ok(Program { assertion_sites,
         functions,

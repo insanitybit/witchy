@@ -157,12 +157,21 @@ pub(super) fn analyze_target(
     starts: &[usize],
     target: Target,
 ) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
+    analyze_with_bodies(source, starts, target, None)
+}
+
+pub(super) fn analyze_with_bodies(
+    source: &str,
+    starts: &[usize],
+    target: Target,
+    cache: Option<&mut check::BodyCache>,
+) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
     let start = Instant::now();
     let syntax = super::methods::lift(super::lower_generators(crate::parser::parse_target(
         source, starts, &Default::default(), None, None, target,
     )?)?)?;
     let parse_ns = start.elapsed().as_nanos();
-    let logical = check::program_for_target(&syntax, target)?;
+    let logical = check::program_for_target(&syntax, target, cache)?;
     let checked = Arc::new(CheckedSource {
         syntax: Arc::new(syntax),
         logical,

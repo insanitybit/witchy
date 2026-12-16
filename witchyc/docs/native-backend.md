@@ -1,7 +1,7 @@
 # Native builds
 
 `witchyc build FILE -o EXECUTABLE --target=macos-arm64` uses Cranelift
-0.138.1 to emit ARM64 Mach-O and the Apple toolchain to link it. Install the
+0.138.1 to emit ARM64 Mach-O and an Apple-linked runtime. Install the
 macOS Command Line Tools or Xcode on the build machine. The linked executable
 runs with macOS system libraries. On Linux with glibc, `--target=linux-arm64`
 and `--target=linux-x86-64` emit ELF with the corresponding Cranelift backend
@@ -390,18 +390,41 @@ Native Linux currently implements a smaller subset.
 `witchyc build-session FILE -o EXECUTABLE --target=macos-arm64` accepts the
 same `build REQUEST_ID SOURCE_SHA256` requests as the Wasm build session.
 It retains the configured proof checker across builds and responds with
-`witchy.native-build.v1` measurement records. Each accepted request still
-runs native code generation and linking.
+`witchy.native-build.v1` measurement records. Every request reads the current
+source, checks its identity, runs verification, plans and lowers native code,
+and produces a new object and executable. A failed build preserves the last
+published output.
 
-For a plain macOS link, the first successful link in a build session asks
-the system Clang driver to show its invocation of `ld`. If the trace names
-one unambiguous linker in the selected toolchain, subsequent plain links
-use that executable and argument list directly. This keeps the driver's
-SDK, deployment target and libraries for the session. Restart the session
-after changing the toolchain. Unrecognized traces, foreign C, provider
-and sanitizer links use the driver. There is no session cache of objects
-or executables. Each link uses a new private directory and the usual
-snapshot checks before publication.
+A native build session can reuse the checked prefix before `main` when the
+declarations and their resolved environment still agree. The session drops
+this checkpoint for source bundles over 512 KiB. It also saves up to 256
+functions from the previous generation, with a combined budget of 32,768
+instructions, blocks, values and constant bytes. Saved argument lists,
+machine code and relocations share a separate 1 MiB limit. Reuse requires equality of
+the complete Cranelift function input, including its signature and external
+references. The compiler resolves relocations in the new module. Neither
+cache is shared across sessions or written to disk. The `reused_functions`
+measurement counts functions that skipped Cranelift code generation.
+
+On macOS ARM64 the compiler build asks Apple Clang to link the plain
+runtime with reserved space for application text, constants and zero-fill.
+When the host, selected toolchain, SDK and program fit, `witchyc` places the
+live application functions and checked launch data into a copy of one of
+these images. It resolves branches and addresses, updates function starts,
+local symbols and the UUID, and regenerates the ad hoc signature. This path
+works for both individual builds and sessions. It can increase executable
+size because unused space and some additional runtime functions remain in
+the file. `--measure` and session replies report `prelinked` and `link_ns`.
+Set `WITCHY_NATIVE_PRELINK=0` to compare with the system linker.
+
+If no image fits, a relocation or toolchain setting is unsupported, or
+the build needs foreign C, a separate crypto provider or sanitizers,
+the ordinary link path remains available. For a plain macOS link on that
+path, a session asks Clang to show its invocation of `ld`. Later plain
+links can use that command directly when the trace names one unambiguous
+linker in the selected toolchain. Restart the session after changing the
+toolchain. All paths use private staging and check the source, proof
+session and launch inputs before publication.
 
 Use `scripts/bench-native-go.py "$WITCHYC" --session` to include the warm
 session in the scalar edit comparison. The benchmark checks the output of

@@ -51,11 +51,14 @@ mod platform {
             }
             Ok(())
         }
-        pub(super) fn finish(mut self) -> io::Result<String> {
+        pub(super) fn finish(self) -> io::Result<String> {
+            self.finish_raw().map(|bytes| super::hex(&bytes))
+        }
+        pub(super) fn finish_raw(mut self) -> io::Result<[u8; 32]> {
             let mut bytes = [0u8; 32];
             // CommonCrypto writes precisely 32 digest bytes.
             if unsafe { CC_SHA256_Final(bytes.as_mut_ptr(), &mut self) } != 1 { return Err(io::Error::other("SHA256 finalization")); }
-            Ok(super::hex(&bytes))
+            Ok(bytes)
         }
     }
 }
@@ -91,6 +94,12 @@ pub(super) fn pin(bytes: &[u8]) -> io::Result<String> { Ok(format!("sha384:{}", 
 /// Whether `text` is a pin as `pin` writes it.
 pub(super) fn is_pin(text: &str) -> bool {
     text.strip_prefix("sha384:").is_some_and(|hex| hex.len() == 96 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+}
+#[cfg(witchy_prelinked_runtime)]
+pub(super) fn sha256(bytes: &[u8]) -> io::Result<[u8; 32]> {
+    let mut hash = platform::Hash::new()?;
+    hash.update(bytes)?;
+    hash.finish_raw()
 }
 pub(super) fn bytes(bytes: &[u8]) -> io::Result<String> {
     let mut hash = platform::Hash::new()?;

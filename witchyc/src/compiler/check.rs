@@ -1,6 +1,7 @@
 mod calls;
 mod bodies;
 use bodies::checked_program;
+pub(super) use bodies::BodyCache;
 mod declarations;
 mod diagnostics;
 use declarations::declarations;
@@ -594,13 +595,13 @@ thread_local! {
 /// that has one, at most 20. The build prints them after the first.
 pub(super) fn later_refusals() -> Vec<Diagnostic> { LATER.with(|later| std::mem::take(&mut *later.borrow_mut())) }
 pub(super) fn program(program: &a::Program) -> Result<Program> {
-    program_for_target(program, crate::parser::Target::Wasm)
+    program_for_target(program, crate::parser::Target::Wasm, None)
 }
 
-pub(super) fn program_for_target(program: &a::Program, target: crate::parser::Target) -> Result<Program> {
+pub(super) fn program_for_target(program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>) -> Result<Program> {
     // A refusal with no place of its own, made while checking one function, is placed at it.
     let mut at = None;
-    checked_program(program, &mut at, target).map_err(|mut e| {
+    checked_program(program, &mut at, target, cache).map_err(|mut e| {
         if e.span == (0..0) && let Some(span) = at { e.span = span; }
         e
     })
