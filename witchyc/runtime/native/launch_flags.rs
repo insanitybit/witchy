@@ -193,8 +193,10 @@ unsafe extern "C" {
     safe fn witchy_linux_prepare_launcher() -> bool;
 }
 
-/// The process CRT supplies the argument array and the standard streams.
-#[unsafe(no_mangle)]
+/// The process CRT supplies the argument array and the standard streams. The unit tests have
+/// their harness's `main`, and no program for this one to enter.
+#[cfg_attr(not(test), unsafe(no_mangle))]
+#[cfg_attr(test, allow(dead_code))]
 unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     let (out, err, required) = (Stream::stdout(), Stream::stderr(), witchy_entry_grants);
     #[cfg(target_os = "linux")]
