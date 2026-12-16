@@ -10,7 +10,7 @@ import text
 import vec
 
 fn test_usage() -> Text:
-    return "usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--case-deadline-ms N] [--explain-changes|--fresh]"
+    return "usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--case-deadline-ms N] [--explain-changes|--fresh] [--slowest N]"
 
 fn misused(shell: &Shell) -> Result<(), U64>:
     return shell.invalid(test_usage())
@@ -41,7 +41,7 @@ fn changes(word: &String) -> Bool:
 fn binds(word: &String) -> Bool:
     if word.equals_text("--word") || word.equals_text("--bytes") || word.equals_text("--fixture"):
         return true
-    return word.equals_text("--read-dir") || word.equals_text("--write-dir") || word.equals_text("--clock")
+    return word.equals_text("--read-dir") || word.equals_text("--write-dir") || word.equals_text("--clock") || word.equals_text("--slowest")
 
 // Check the flags of a package suite and note what they say of the run.
 fn check(request: &mut Request) -> Bool:
@@ -89,6 +89,7 @@ pub fn test(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
     let mut lists = false
     let mut selector: U64 = given.len()
     let mut changing: U64 = given.len()
+    let mut slowest: U64 = given.len()
     while index < given.len():
         let word = given.cell(index)
         if word.equals_text("--list"):
@@ -101,6 +102,11 @@ pub fn test(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
                 return misused(shell)
             changing = index
             index += 1
+        else if word.equals_text("--slowest"):
+            if slowest != given.len() || index + 1 == given.len():
+                return misused(shell)
+            slowest = index
+            index += 2
         else if selects(word):
             if selector != given.len() || index + 1 == given.len():
                 return misused(shell)
@@ -130,6 +136,9 @@ pub fn test(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
     if selector != given.len():
         copy(shell, &mut words, given.cell(selector).as_str())?
         copy(shell, &mut words, given.cell(selector + 1).as_str())?
+    if slowest != given.len():
+        copy(shell, &mut words, given.cell(slowest).as_str())?
+        copy(shell, &mut words, given.cell(slowest + 1).as_str())?
     if changing != given.len():
         copy(shell, &mut words, given.cell(changing).as_str())?
     if lists:

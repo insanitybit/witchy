@@ -114,6 +114,9 @@ not checked or proved again either. After an edit, only new proofs are checked;
 set `WITCHY_TEST_PROOF_CACHE` to move or turn off [the proofs kept for this](../docs/package-tests.md#proofs-after-an-edit).
 [What a case depends on](../docs/package-tests.md#running-only-what-changed)
 
+A case that uses more than half of its time limit gets a note. Add `--slowest N`
+to list the slowest cases. [How cases are timed](../docs/package-tests.md#slow-tests)
+
 The directory flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
 path component must resolve directly, without a symbolic link. The runner
 opens the selected directory before starting the case and passes its descriptor

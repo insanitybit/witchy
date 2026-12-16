@@ -76,6 +76,10 @@ struct Shown { own: String, name: String, references: Vec<usize> }
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Reach { whole: String, table: usize, roots: Vec<usize> }
 
+impl Key {
+    pub fn name(&self) -> &str { &self.whole }
+}
+
 impl Table {
     /// Everything reached from `roots`, by the name it is shown as. Several instances can be
     /// shown alike, as closures are: one digest for all.
@@ -541,7 +545,7 @@ impl<'a> Changes<'a> {
     }
 }
 
-fn replace(path: &Path, text: &str) {
+pub(super) fn replace(path: &Path, text: &str) {
     if text.len() as u64 > MAX_RESULTS { return; }
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return };
     let staged = path.with_file_name(format!(".{name}-{}", std::process::id()));
@@ -550,7 +554,7 @@ fn replace(path: &Path, text: &str) {
     }
 }
 
-fn contents(path: &Path) -> Option<String> {
+pub(super) fn contents(path: &Path) -> Option<String> {
     std::fs::metadata(path).ok().filter(|file| file.is_file() && file.len() <= MAX_RESULTS)?;
     std::fs::read_to_string(path).ok()
 }

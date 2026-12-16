@@ -126,6 +126,27 @@ Anyone who can write to that directory could make a test run accept a false proo
 
 Set `WITCHY_TEST_PROOF_CACHE` to an absolute path to put the directory elsewhere, or to nothing to keep no proofs. If `WITCHY_PROOF_CACHE` is set, test runs use that directory instead. You can delete the directory at any time.
 
+## Slow tests
+
+The installed `grimoire test` measures each native case it runs, inside the test process: the time to start the process and its sandbox is not counted. A case that passes but used more than half of its limit gets a note on standard error:
+
+```text
+note: test test.wy::parses_large took 84.12 ms of its 100 ms limit
+```
+
+`--slowest N` lists the N slowest native cases after a run in which all of them passed. A case that was skipped is listed with the time it took when it last ran with the same code and inputs:
+
+```sh
+$ grimoire test . --slowest 2
+ok test.wy::adds (cached)
+ok test.wy::parses_large
+slowest tests:
+    84.12 ms  test.wy::parses_large
+     0.01 ms  test.wy::adds (cached)
+```
+
+The latest times are kept in `target/test-times`. They never decide whether a case runs or passes. Executables declared with `[[test]]` and the Wasm runner are not included.
+
 ## Supplying resources
 
 A case whose parameters need a value names it on the command line, after the project path:

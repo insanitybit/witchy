@@ -2,20 +2,20 @@
 //!
 //! A run whose every selected case passed, and could be skipped by its key (changes.rs), leaves
 //! a record: each path the run read or asked about, with the answer it used (observed.rs), and
-//! the lines it printed. Asked the same thing again, the compiler asks those questions again.
+//! the cases it ran, each with its key. Asked the same thing again, the compiler asks those questions again.
 //! When every answer is the same, checking, proofs and cases would all do what they did, so
 //! none of them is done. Anything else is an ordinary run.
 //!
 //! A record is the project directory's own: it names that directory's file and birth time, so
 //! one that arrives inside a copied or cloned project says nothing here.
-use super::{RunCase, TestDirectory, proof_digest};
+use super::{RunCase, TestDirectory, proof_digest, times::Times};
 use crate::compiler::{build_identity::build_identity, observed::{self, Answers, Question}};
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
 };
 
-const HEADER: &str = "witchy-test-run 2";
+const HEADER: &str = "witchy-test-run 3";
 /// Requests remembered for a project, the latest ones.
 const KEPT: usize = 32;
 const MAX_RECORD: u64 = 4 * 1024 * 1024;
@@ -44,13 +44,14 @@ fn setting(root: &Path) -> Option<String> {
     proof_digest::bytes(text.as_bytes()).ok()
 }
 
-/// The lines the last run of this request printed, when it would print them again, and
-/// whether the launcher still has executables of its own to start after them.
-pub fn unchanged_native_tests(results: &Path, request: &str) -> Option<(String, bool)> {
+/// The lines the last run of this request would print again, with the times of the `slowest`
+/// cases when asked, and whether the launcher still has executables of its own to start after.
+pub fn unchanged_native_tests(results: &Path, request: &str, slowest: Option<usize>) -> Option<(String, bool)> {
     let path = directory(results).join(request);
     if std::fs::symlink_metadata(&path).ok().filter(|data| data.is_file() && data.len() <= MAX_RECORD).is_none() { return None; }
     let text = std::fs::read_to_string(path).ok()?;
     let mut lines = text.strip_prefix(HEADER)?.strip_prefix('\n')?.split_inclusive('\n');
+    if !text.ends_with('\n') { return None; }
     if lines.next()?.strip_suffix('\n')? != setting(Path::new("."))? { return None; }
     let executables = match lines.next()? { "whole\n" => false, "executables\n" => true, _ => return None };
     loop {
@@ -60,8 +61,14 @@ pub fn unchanged_native_tests(results: &Path, request: &str) -> Option<(String, 
         let (question, path, answer) = (Question::named(fields.next()?)?, fields.next()?, fields.next()?);
         if fields.next().is_some() || question.ask(Path::new(path))? != answer { return None; }
     }
-    let output: String = lines.collect();
-    output.ends_with('\n').then_some((output, executables))
+    let cases = lines.map(|line| line.strip_suffix('\n')?.split_once('\t')).collect::<Option<Vec<_>>>()?;
+    if cases.is_empty() { return None; }
+    let mut output = String::new();
+    for (case, _) in &cases { writeln!(output, "ok {case} (cached)").ok()?; }
+    if let Some(count) = slowest {
+        output.push_str(&Times::read(results).slowest(count, cases.iter().map(|(case, key)| (*case, Some(*key), true))));
+    }
+    Some((output, executables))
 }
 
 fn records(runs: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
@@ -156,7 +163,8 @@ fn render(setting: &str, executables: bool, mut answers: Answers, cases: &[&RunC
     text.push('\n');
     for case in cases {
         if !plain(&case.name) { return None; }
-        writeln!(text, "ok {} (cached)", case.name).ok()?;
+        let Some(Ok(key)) = &case.key else { return None };
+        writeln!(text, "{}\t{}", case.name, key.name()).ok()?;
     }
     Some(text)
 }

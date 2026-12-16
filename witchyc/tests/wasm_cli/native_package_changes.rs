@@ -484,3 +484,55 @@ fn a_proof_cache_that_cannot_be_used_costs_only_time() {
     fs::write(&cache, "").unwrap();
     refused("");
 }
+
+/// The rows of a `--slowest` list: each time in milliseconds, with the case.
+fn slowest(text: &str) -> Vec<(f64, &str)> {
+    let (_, rows) = text.split_once("slowest tests:\n").unwrap_or_else(|| panic!("{text}"));
+    rows.lines().map(|row| {
+        let (time, case) = row.trim_start().split_once(" ms  ").unwrap_or_else(|| panic!("{text}"));
+        (time.parse().unwrap(), case)
+    }).collect()
+}
+
+#[test]
+fn the_slowest_cases_are_listed_with_their_last_times() {
+    let suite = Suite::new();
+    // `doubles` is given enough to do that it must be the slowest.
+    let work = "pub fn doubled(n: U64) -> U64:\n    let mut x: U64 = 1\n    for i in 0..3000000:\n        x = (x ^ (x >> 7)) & 0xffffffff ^ (i * 31 & 0xffff)\n    if x == 0xffffffffff:\n        return 0\n";
+    suite.write("values.wy", &VALUES.replace("pub fn doubled(n: U64) -> U64:\n", work));
+    let limit = ["--case-deadline-ms", "4000"];
+    let ran = suite.run("3", &[&limit[..], &["--slowest", "2"]].concat());
+    assert!(ran.status.success(), "{ran:?}");
+    let text = String::from_utf8(ran.stdout).unwrap();
+    let rows = slowest(&text);
+    assert_eq!((rows.len(), rows[0].1), (2, "test.wy::doubles"), "{text}");
+    assert!(rows[0].0 > rows[1].0 && rows[0].0 < 4000.0, "{text}");
+
+    // A skipped case has the time it took when it ran.
+    let again = String::from_utf8(suite.run("3", &[&limit[..], &["--slowest", "1"]].concat()).stdout).unwrap();
+    assert_eq!(slowest(&again), [(rows[0].0, "test.wy::doubles (cached)")], "{again}");
+
+    // Times decide nothing: without them the same cases are skipped.
+    suite.write("target/test-times", "something else\n");
+    let without = String::from_utf8(suite.run("3", &[&limit[..], &["--slowest", "9"]].concat()).stdout).unwrap();
+    assert_eq!(without.matches("(cached)").count(), 5, "{without}");
+    assert!(without.ends_with("slowest tests:\nno time is kept for 5 skipped; --fresh runs every test\n"), "{without}");
+
+    for options in [&["--slowest", "0"][..], &["--slowest"], &["--slowest", "2", "--list"], &["--slowest", "2", "--slowest", "2"]] {
+        assert!(!suite.run("3", options).status.success(), "{options:?}");
+    }
+}
+
+#[test]
+fn a_kept_run_lists_the_slowest_cases_of_the_same_request() {
+    let suite = Suite::new();
+    suite.keep("3", &["--word", "a"]);
+    let text = suite.ask(&["--slowest", "2", "--word", "a"]).unwrap();
+    assert!(text.starts_with(ALL_CACHED), "{text}");
+    let rows = slowest(&text);
+    assert!(rows.len() == 2 && rows[0].0 >= rows[1].0 && rows.iter().all(|row| row.1.ends_with(" (cached)")), "{text}");
+    assert_eq!(suite.ask(&["--word", "a"]).unwrap(), ALL_CACHED);
+    // One the run would refuse is not answered, nor is another option's value taken for it.
+    assert!(suite.ask(&["--slowest", "0", "--word", "a"]).is_err());
+    assert!(suite.ask(&["--word", "--slowest", "2", "a"]).is_err());
+}

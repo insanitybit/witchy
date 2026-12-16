@@ -35,6 +35,14 @@ test "$(find fixture-library/target/test-runs -type f | wc -l | tr -d ' ')" = 1
 test "$(cd fixture-library && grimoire test)" = 'ok test.wy::doubles (cached)'
 test "$(grimoire test fixture-library --case test.wy::doubles)" = 'ok test.wy::doubles (cached)'
 test "$(grimoire test fixture-library --fresh)" = 'ok test.wy::doubles'
+# The kept run answers with the slowest cases too, wherever the option is written.
+for order in before after; do
+    if [ "$order" = before ]; then set -- --slowest 1 fixture-library; else set -- fixture-library --slowest 1; fi
+    grimoire test "$@" > "$work/output"
+    test "$(sed 's/[0-9.]* ms/TIME/; s/^  *//' "$work/output")" = 'ok test.wy::doubles (cached)
+slowest tests:
+TIME  test.wy::doubles (cached)'
+done
 cp fixture-library/test.wy "$work/test.wy"
 printf '\ntest fn added() -> Result<(), Failure>:\n    return testing.ok(true)\n' >> fixture-library/test.wy
 test "$(grimoire test fixture-library)" = 'ok test.wy::doubles (cached)
@@ -170,7 +178,8 @@ test "$(grimoire test --projects fixture-app)" = 'ok greets
 ok greets again'
 test "$(ls fixture-app/target)" = 'test-results
 test-results.reach
-test-runs'
+test-runs
+test-times'
 test -z "$(ls -A "$work/runs")"
 # A test run keeps the proofs of its cases and executables in the user's cache directory.
 grimoire new proved-app

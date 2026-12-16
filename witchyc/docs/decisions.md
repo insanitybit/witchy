@@ -8409,3 +8409,21 @@ describes the public operations and their progress guarantees.
 - **Found on the way:** a program with about 700 different text literals did not compile, since one
   generated function told all of them apart. It is now one function for each 512, and the limit is
   the 4,096 it was meant to be.
+
+## Package tests are timed inside the case (2026-12-16)
+
+- **Context:** nothing told an author that a test was slow until it passed its deadline. The
+  runner's own clock covers the process, its sandbox and a polling wait, which cost more than most
+  cases do.
+- **Decision:** a test image measures from entering the guest to its return, and writes the
+  nanoseconds after the case's answer when the runner sets `WITCHY_TEST_CASE_TIME`. The launch plan
+  record `test-time` allows it. The compiler writes that record only for a test image, as with
+  `test-clock`, so an ordinary executable ignores the variable.
+- **Decision:** times are kept in `target/test-times`, each with its case's key, and apart from the
+  passing results. A time never decides whether a case runs. A kept run now lists its cases with
+  their keys, so `--slowest` can be answered without checking the program. The option is not part of
+  the request a run is kept under.
+- **Decision:** a passing case that used over half of its limit gets a note on standard error. It is
+  not a failure.
+- **Not done:** comparing a case with its earlier versions, and holding a native case to its limit by
+  this measure. The runner still allows the limit and one second more for the whole process.

@@ -62,7 +62,7 @@ fn a_case_has_one_clock() {
 }
 
 #[test]
-fn an_ordinary_executable_keeps_the_real_clock() {
+fn an_ordinary_executable_keeps_the_real_clock_and_tells_no_time() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("main.wy"),
         "fn main(console: Console<Write>, clock: Clock):\n    console.print_int(clock.now_ms())\n").unwrap();
@@ -72,7 +72,7 @@ fn an_ordinary_executable_keeps_the_real_clock() {
         .arg("-o").arg(&image).arg("--target=native")
         .arg(format!("--manifest={}", fixture.0.join("main.grants.toml").display())).output().unwrap();
     assert!(built.status.success(), "{built:?}");
-    let result = Command::new(image).env("WITCHY_TEST_CLOCK_MS", "5").output().unwrap();
+    let result = Command::new(image).env("WITCHY_TEST_CLOCK_MS", "5").env("WITCHY_TEST_CASE_TIME", "1").output().unwrap();
     assert!(result.status.success(), "{result:?}");
     let now: u64 = String::from_utf8(result.stdout).unwrap().trim().parse().unwrap();
     assert!(now > 1_767_225_600_000, "{now}");

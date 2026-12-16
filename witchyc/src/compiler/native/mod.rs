@@ -146,12 +146,15 @@ pub(super) struct Manifest<'a> { pub text: &'a str, pub digest: &'a str,
 /// instant: 2026-01-01T00:00:00Z.
 const TEST_CLOCK_START_MS: u64 = 1_767_225_600_000;
 
-/// The clock grant of a test image, as the one record no grant document gives.
-fn pin_test_clock(wire: &[u8]) -> Vec<u8> {
-    let mut pinned = Vec::with_capacity(wire.len() + 32);
+/// A test image's plan: its clock grant pinned, and its leave to tell the runner how long the
+/// case took (runtime/native/case_time.rs). No grant document gives either record.
+fn test_plan(wire: &[u8]) -> Vec<u8> {
+    let mut pinned = Vec::with_capacity(wire.len() + 48);
     for line in wire.split_inclusive(|&byte| byte == b'\n') {
         if line == b"clock\n" {
             pinned.extend(format!("test-clock\t{TEST_CLOCK_START_MS}\n").bytes());
+        } else if line == b"end\n" {
+            pinned.extend(b"test-time\nend\n");
         } else {
             pinned.extend(line);
         }
@@ -160,11 +163,11 @@ fn pin_test_clock(wire: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn only_the_clock_record_of_a_test_plan_is_pinned() {
+fn a_test_plan_pins_its_clock_and_tells_its_time() {
     let wire = b"witchy-launch-plan\t1\t00\nenv\tclock\nclock\nrand\nend\n";
-    assert_eq!(pin_test_clock(wire),
-        b"witchy-launch-plan\t1\t00\nenv\tclock\ntest-clock\t1767225600000\nrand\nend\n");
-    assert_eq!(pin_test_clock(b"rand\nend\n"), b"rand\nend\n");
+    assert_eq!(test_plan(wire),
+        b"witchy-launch-plan\t1\t00\nenv\tclock\ntest-clock\t1767225600000\nrand\ntest-time\nend\n");
+    assert_eq!(test_plan(b"rand\nend\n"), b"rand\ntest-time\nend\n");
 }
 
 pub(super) struct NativeObject {
@@ -259,7 +262,7 @@ fn compile_with(
                     }
                 }
             }
-            if manifest.test.is_some() { plan.wire = pin_test_clock(&plan.wire); }
+            if manifest.test.is_some() { plan.wire = test_plan(&plan.wire); }
             plan
         }),
     };

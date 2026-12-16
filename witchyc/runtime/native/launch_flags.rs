@@ -756,6 +756,7 @@ fn read_manifest(
                     return fail();
                 }
             }
+            b"test-time" => super::case_time::admit(),
             b"args" | b"cli-args" => {
                 let parse = |value: Option<&CStr>, max: u64| -> Option<u32> {
                     let bytes = value?.to_bytes();

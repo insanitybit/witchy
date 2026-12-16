@@ -9,6 +9,7 @@ mod grant_path;
 mod net_access;
 mod io_calls;
 mod plan_number;
+mod case_time;
 mod clock_random;
 mod console;
 mod stderr_grant;
@@ -192,12 +193,17 @@ fn witchy_run_guest(
     if allocator {
         witchy_allow_allocator();
     }
+    let entered = case_time::start();
     // SAFETY: the compiler emits the entry to take the grants its program
     // declares, and the launch admitted exactly those; the process is
     // confined, and the allocator is allowed when the entry may use it.
     let status = unsafe { witchy_entry_status(grants) } as core::ffi::c_int;
+    let case_ns = entered.and_then(|t| deadline::monotonic_ns()?.checked_sub(t));
     let status = if output && (!console::finish() || stdout.flush() < 0) { 2 } else { status };
     heap::report_allocations();
+    if case_ns.is_some_and(|ns| !case_time::report(ns)) {
+        return 2;
+    }
     // Only the explicit benchmark option requests this trailer. Stderr may
     // be closed, so use the granted stdout after all program bytes.
     if let Some(ns) = sandbox_ns {

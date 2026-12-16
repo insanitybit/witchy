@@ -4,8 +4,10 @@ mod changes;
 mod native_assertions;
 mod origin;
 mod rejection;
+mod times;
 mod unchanged;
 pub use changes::ChangeMode;
+pub use times::{slowest_count as slowest_native_tests, split_slowest as split_slowest_native_tests};
 pub use rejection::NativeTestRejection;
 pub use unchanged::{is_request as is_native_test_request, request as native_test_request, unchanged_native_tests};
 
@@ -360,6 +362,8 @@ pub struct NativeTestChanges<'a> {
     /// What the launcher was asked, to keep the whole run under if it passes (unchanged.rs),
     /// and whether it starts executables of its own after these cases.
     pub request: Option<(&'a str, bool)>,
+    /// How many of the slowest cases to list after the run.
+    pub slowest: Option<usize>,
 }
 
 struct NativeRun<'a> {
@@ -389,6 +393,11 @@ struct RunCase {
     input: Option<Vec<u8>>,
     directories: Vec<TestDirectory>,
     enabled: bool,
+}
+
+impl RunCase {
+    /// The key its times are kept under, unless it always runs.
+    fn key_name(&self) -> Option<&str> { Some(self.key.as_ref()?.as_ref().ok()?.name()) }
 }
 
 const MAX_FIXTURE_BYTES: usize = 65536;
@@ -624,12 +633,21 @@ fn execute_native_cases<'a>(
         let cases = run.cases.iter().filter(|case| case.enabled).filter_map(|case| Some((case.name.as_str(), case.key.as_ref()?)));
         for line in changes.explain_all(cases) { println!("{line}"); }
     }
-    let result = run_cases(output, run, cancelled, changes.as_mut());
+    let mut times = run.selection.changes.map(|options| times::Times::read(options.results));
+    let result = run_cases(output, run, cancelled, changes.as_mut(), times.as_mut());
     // A case can fail on what is no input, as one that draws random numbers can. Runs kept
     // before would hide that.
     if let Some(options) = run.selection.changes.filter(|_| result.is_err()) { unchanged::forget(options.results); }
     // Keep what passed before a failure too.
     if let Some(changes) = changes.as_ref().filter(|changes| changes.dirty()) { changes.write(); }
+    if let Some(times) = &times {
+        times.write();
+        if let Some(count) = run.selection.changes.and_then(|options| options.slowest).filter(|_| result.is_ok()) {
+            let cases = run.cases.iter().filter(|case| case.enabled)
+                .map(|case| (case.name.as_str(), case.key_name(), case.cached));
+            print!("{}", times.slowest(count, cases));
+        }
+    }
     result.map(|()| changes)
 }
 
@@ -638,6 +656,7 @@ fn run_cases(
     run: &NativeRun<'_>,
     cancelled: &super::build_signal::Signals,
     mut changes: Option<&mut changes::Changes<'_>>,
+    mut times: Option<&mut times::Times>,
 ) -> Result<(), String> {
     for (index, case) in run.cases.iter().enumerate() {
         if !case.enabled { continue; }
@@ -653,8 +672,10 @@ fn run_cases(
                 changes.record(&case.name, key, result.is_ok());
             }
         }
-        result?;
+        let ns = result?;
+        if let Some(times) = times.as_deref_mut() { times.record(&case.name, case.key_name(), ns); }
         println!("ok {}", case.name);
+        if let Some(note) = times::slow(&case.name, ns, run.case_deadline) { eprintln!("{note}"); }
     }
     Ok(())
 }
@@ -670,14 +691,15 @@ fn private_case_input(output: &Path, bytes: &[u8]) -> std::io::Result<std::fs::F
 }
 
 /// Run one case, as `cargo test` runs a test: the runner, not the case,
-/// enforces the case deadline, and stops a case that passes it.
+/// enforces the case deadline, and stops a case that passes it. The nanoseconds
+/// the image measured in the case are the result.
 fn run_native_case(
     output: &Path,
     index: usize,
     case: &RunCase,
     assertions: &native_assertions::AssertionSource,
     deadline_ms: u32,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -692,7 +714,7 @@ fn run_native_case(
     let mut command = Command::new(image);
     let (_scratch, directories) = case_directories(output, &case.directories).map_err(problem)?;
     inherit_case_directories(&mut command, &directories);
-    command.env_clear();
+    command.env_clear().env("WITCHY_TEST_CASE_TIME", "1");
     if let Some(start) = case.clock {
         command.env("WITCHY_TEST_CLOCK_MS", start.to_string());
     }
@@ -722,13 +744,14 @@ fn run_native_case(
     };
     let answer = reader.join().map_err(|_| format!("{name}: could not read the answer"))?.map_err(problem)?;
     if !status.success() { return Err(format!("test {name} failed during execution")); }
+    let (answer, ns) = answer.split_last_chunk::<8>().ok_or_else(|| format!("invalid assertion result in {name}"))?;
     if answer != [0; 8] {
         let sensitive = case.directories.iter().any(|dir| matches!(dir, TestDirectory::Explicit { .. }));
-        let detail = assertions.explain(&answer, sensitive)
+        let detail = assertions.explain(answer, sensitive)
             .ok_or_else(|| format!("invalid assertion result in {name}"))?;
         return Err(format!("assertion failed in {name} at {detail}"));
     }
-    Ok(())
+    Ok(u64::from_le_bytes(*ns))
 }
 
 fn case_directories(
