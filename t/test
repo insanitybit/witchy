@@ -146,10 +146,11 @@ if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}${WITCHY_WASM_READY_BINDING:-}" ] &&
 fi
 
 # The native runtime's own unit tests. Nothing else runs most of them: the compiler embeds
-# the runtime as an archive.
+# the runtime as an archive. One at a time: they open and close raw descriptors, whose
+# numbers the whole process shares.
 runtime_tests() {
     CARGO_TARGET_DIR="$PWD/witchyc/target/runtime-tests" mise exec -- mbx test --release --locked \
-        --manifest-path witchyc/runtime/Cargo.toml
+        --manifest-path witchyc/runtime/Cargo.toml -- --test-threads=1
 }
 
 host_tests() {

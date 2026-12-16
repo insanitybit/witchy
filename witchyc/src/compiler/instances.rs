@@ -291,102 +291,125 @@ impl Builder {
         for t in &mut f.params{*t=self.types.substitute(*t,owner,&args)?;}f.result=self.types.substitute(f.result,owner,&args)?;
         for l in &mut f.locals{l.ty=self.types.substitute(l.ty,owner,&args)?;}
         for t in &mut f.element_limits{*t=self.types.substitute(*t,owner,&args)?;}
-        f.body=self.block(f.body,owner,&args)?;f.type_parameters.clear();f.calls.clear();
+        self.block(&mut f.body, owner, &args)?;f.type_parameters.clear();f.calls.clear();
         self.pending[i as usize].body=Some(f);Ok(())
     }
-    fn place(&mut self,mut p:Place,owner:FunctionId,args:&[Ty])->Result<Place>{
-        p.root_ty=self.types.substitute(p.root_ty,owner,args)?;p.ty=self.types.substitute(p.ty,owner,args)?;
-        p.projections = p.projections.into_iter().map(|projection| Ok(match projection {
-            Projection::Index { value, site, length } => Projection::Index {
-                value: self.expr(value, owner, args)?, site, length,
-            },
-            field => field,
-        })).collect::<Result<_>>()?;
-        Ok(p)
+    // Each instance already owns its body. Keep the boxes, argument lists
+    // and nested blocks in place as we resolve their types and call targets.
+    // Visit children in the original order so the first refusal and instance
+    // numbering remain stable.
+    fn place(&mut self, p: &mut Place, owner: FunctionId, args: &[Ty]) -> Result<()> {
+        p.root_ty = self.types.substitute(p.root_ty, owner, args)?;
+        p.ty = self.types.substitute(p.ty, owner, args)?;
+        for projection in &mut p.projections {
+            if let Projection::Index { value, .. } = projection {
+                self.expr(value, owner, args)?;
+            }
+        }
+        Ok(())
     }
-    fn buffer(&mut self,id:u32,owner:FunctionId,args:&[Ty])->Result<u32>{let Ty::Allocation(i)=self.types.substitute(Ty::Allocation(id),owner,args)? else{unreachable!()};Ok(i)}
-    fn expr(&mut self,mut e:Expr,owner:FunctionId,args:&[Ty])->Result<Expr>{
-        e.ty=self.types.substitute(e.ty,owner,args)?;
-        e.kind=match e.kind {
-            Value::ReadPlace(p)=>Value::ReadPlace(self.place(p,owner,args)?),
-            // `&*key` of `key: &Q` with `Q = str`: the reference is the address and the length,
-            // so lending it on is reading `key` itself, not taking an address.
-            Value::Address(p)=>{let p=self.place(p,owner,args)?;
-                if p.pointer&&p.projections.is_empty()&&matches!(p.ty,Ty::Slice(_))&&matches!(e.ty,Ty::Borrow{mutable:false,..}){Value::ReadPlace(Place{pointer:false,root_ty:e.ty,ty:e.ty,..p})}else{Value::Address(p)}},
-            Value::Stored(p,v)=>{let v=self.expr(*v,owner,args)?;Value::Stored(self.place(p,owner,args)?,Box::new(v))},
-            Value::Move{slot,place}=>Value::Move{slot,place:self.place(place,owner,args)?},Value::Extract{wrapper,place}=>Value::Extract{wrapper,place:self.place(place,owner,args)?},
-            Value::Discard(v)=>Value::Discard(Box::new(self.expr(*v,owner,args)?)),
-            Value::Aggregate(v)=>Value::Aggregate(v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
-            Value::Float(op,v)=>Value::Float(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
-            Value::BoxOp(op, id, operands) => {
-                // Minting a position does not name a storage element, nor does a pause's token.
-                let id = if matches!(op, super::operations::BoxOp::FreshPosition | super::operations::BoxOp::PauseToken) { 0 } else { self.buffer(id, owner, args)? };
-                Value::BoxOp(op, id, operands.into_iter().map(|value| self.expr(value, owner, args)).collect::<Result<_>>()?)
-            },
-            Value::Bits(site,op,v)=>Value::Bits(site,op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
-            Value::Signed(op,v)=>Value::Signed(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
-            Value::Sum{arm,payload}=>Value::Sum{arm,payload:Box::new(self.expr(*payload,owner,args)?)},
-            Value::Retag(v,map)=>Value::Retag(Box::new(self.expr(*v,owner,args)?),map),
-            Value::Repeat(v,n)=>Value::Repeat(Box::new(self.expr(*v,owner,args)?),n),Value::Project(v,n)=>Value::Project(Box::new(self.expr(*v,owner,args)?),n),
-            Value::Index(v,j,n,id)=>Value::Index(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*j,owner,args)?),n,id),
-            Value::SliceOf(p,n)=>Value::SliceOf(self.place(p,owner,args)?,n),
-            Value::SliceLen(v)=>Value::SliceLen(Box::new(self.expr(*v,owner,args)?)),
-            Value::SliceAt(v,j,r)=>Value::SliceAt(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*j,owner,args)?),r),
-            Value::SliceIndex(v,j,tested)=>Value::SliceIndex(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*j,owner,args)?),tested),
-            Value::SliceCopy(t,v)=>Value::SliceCopy(Box::new(self.expr(*t,owner,args)?),Box::new(self.expr(*v,owner,args)?)),
-            Value::SliceReadLe64(v,i,site)=>Value::SliceReadLe64(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*i,owner,args)?),site),
-            Value::SlicePart(v,f,t,site)=>Value::SlicePart(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*f,owner,args)?),Box::new(self.expr(*t,owner,args)?),site),
-            Value::SliceWithin(v,f,t,site)=>Value::SliceWithin(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*f,owner,args)?),Box::new(self.expr(*t,owner,args)?),site),
-            Value::Widen(v)=>Value::Widen(Box::new(self.expr(*v,owner,args)?)),
-            Value::ProofUtf8(v) => Value::ProofUtf8(Box::new(self.expr(*v, owner, args)?)),Value::Not(v)=>Value::Not(Box::new(self.expr(*v,owner,args)?)),
-            Value::Binary(site, op,a,b)=>Value::Binary(site, op,Box::new(self.expr(*a,owner,args)?),Box::new(self.expr(*b,owner,args)?)),
-            Value::Read(p,run)=>{
-                self.byte_input |= !run;
-                self.other_input |= run;
-                Value::Read(self.place(p,owner,args)?,run)
-            },
-            Value::Host(op,p,vs)=>{
-                self.other_input |= op == super::host::HostOp::InputBulk;
-                self.sets_clock |= op == super::host::HostOp::ClockSet;
-                Value::Host(op,p.map(|p|self.place(p,owner,args)).transpose()?,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?)
-            },
-            Value::Print(p,v,w)=>Value::Print(self.place(p,owner,args)?,Box::new(self.expr(*v,owner,args)?),w),
-            Value::Exchange(a,b)=>Value::Exchange(self.place(a,owner,args)?,self.place(b,owner,args)?),
-            // The entry call is planned like any call: its instance is the task's first function.
-            Value::TaskSpawn{allocator,bytes,entry}=>Value::TaskSpawn{allocator:Box::new(self.expr(*allocator,owner,args)?),bytes:Box::new(self.expr(*bytes,owner,args)?),entry:Box::new(self.expr(*entry,owner,args)?)},
-            Value::TaskStatus(v)=>Value::TaskStatus(Box::new(self.expr(*v,owner,args)?)),
-            Value::TaskStep(v,w)=>Value::TaskStep(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*w,owner,args)?)),Value::TaskFinish(v)=>Value::TaskFinish(Box::new(self.expr(*v,owner,args)?)),Value::ThreadSpawn{target,entry}=>{
-                let entry=self.expr(*entry,owner,args)?;
-                self.check_thread_entry(&entry)?;
-                let target = match target {
-                    WorkerTarget::Dedicated(grant) => WorkerTarget::Dedicated(Box::new(self.expr(*grant, owner, args)?)),
-                    WorkerTarget::Pool(values) => {
-                        let [id, retained] = *values;
-                        WorkerTarget::Pool(Box::new([self.expr(id, owner, args)?, self.expr(retained, owner, args)?]))
-                    }
-                };
-                Value::ThreadSpawn { target, entry:Box::new(entry) }
-            },
-            Value::Worker(op,vs)=>{
-                let vs=vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<Vec<_>>>()?;
-                self.opens_pool |= op == WorkerOp::Open;
-                if op == WorkerOp::Inline {
-                    self.check_thread_entry(&vs[0])?;
+
+    fn buffer(&mut self, id: u32, owner: FunctionId, args: &[Ty]) -> Result<u32> {
+        let Ty::Allocation(i) = self.types.substitute(Ty::Allocation(id), owner, args)? else { unreachable!() };
+        Ok(i)
+    }
+
+    fn operands(&mut self, values: &mut [Expr], owner: FunctionId, args: &[Ty]) -> Result<()> {
+        for value in values { self.expr(value, owner, args)?; }
+        Ok(())
+    }
+
+    fn expr(&mut self, e: &mut Expr, owner: FunctionId, args: &[Ty]) -> Result<()> {
+        e.ty = self.types.substitute(e.ty, owner, args)?;
+        match &mut e.kind {
+            Value::ReadPlace(p) | Value::SliceOf(p, _) | Value::Move { place: p, .. }
+            | Value::Extract { place: p, .. } => self.place(p, owner, args)?,
+            // `&*key` of `key: &Q` with `Q = str`: the reference holds both
+            // address and length. Lending it on reads the reference itself.
+            Value::Address(p) => {
+                self.place(p, owner, args)?;
+                if p.pointer && p.projections.is_empty() && matches!(p.ty, Ty::Slice(_))
+                    && matches!(e.ty, Ty::Borrow { mutable: false, .. })
+                {
+                    e.kind = Value::ReadPlace(Place { pointer: false, root_ty: e.ty, ty: e.ty, ..p.clone() });
                 }
-                Value::Worker(op,vs)
-            },
-            Value::ThreadJoin(v)=>Value::ThreadJoin(Box::new(self.expr(*v,owner,args)?)),
-            Value::Foreign(symbol,vs)=>{
+            }
+            Value::Stored(p, value) => {
+                self.expr(value, owner, args)?;
+                self.place(p, owner, args)?;
+            }
+            Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Retag(v, _) | Value::Repeat(v, _)
+            | Value::Project(v, _) | Value::SliceLen(v) | Value::Widen(v) | Value::ProofUtf8(v)
+            | Value::Not(v) | Value::TaskStatus(v) | Value::TaskFinish(v) | Value::ThreadJoin(v)
+            | Value::Pause(v) => self.expr(v, owner, args)?,
+            Value::Aggregate(values) | Value::Float(_, values) | Value::Bits(_, _, values)
+            | Value::Signed(_, values) => self.operands(values, owner, args)?,
+            Value::BoxOp(op, id, values) => {
+                // Minting a position does not name a storage element, nor does a pause's token.
+                *id = if matches!(op, super::operations::BoxOp::FreshPosition | super::operations::BoxOp::PauseToken) {
+                    0
+                } else {
+                    self.buffer(*id, owner, args)?
+                };
+                self.operands(values, owner, args)?;
+            }
+            Value::Index(a, b, ..) | Value::SliceAt(a, b, _) | Value::SliceIndex(a, b, _)
+            | Value::SliceCopy(a, b) | Value::SliceReadLe64(a, b, _) | Value::Binary(_, _, a, b)
+            | Value::TaskStep(a, b) => {
+                self.expr(a, owner, args)?;
+                self.expr(b, owner, args)?;
+            }
+            // The entry call is planned like any call. Its instance starts the task.
+            Value::SlicePart(a, b, c, _) | Value::SliceWithin(a, b, c, _)
+            | Value::TaskSpawn { allocator: a, bytes: b, entry: c } => {
+                self.expr(a, owner, args)?;
+                self.expr(b, owner, args)?;
+                self.expr(c, owner, args)?;
+            }
+            Value::Read(p, run) => {
+                self.byte_input |= !*run;
+                self.other_input |= *run;
+                self.place(p, owner, args)?;
+            }
+            Value::Host(op, p, values) => {
+                self.other_input |= *op == super::host::HostOp::InputBulk;
+                self.sets_clock |= *op == super::host::HostOp::ClockSet;
+                if let Some(p) = p { self.place(p, owner, args)?; }
+                self.operands(values, owner, args)?;
+            }
+            Value::Print(p, v, _) => {
+                self.place(p, owner, args)?;
+                self.expr(v, owner, args)?;
+            }
+            Value::Exchange(a, b) => {
+                self.place(a, owner, args)?;
+                self.place(b, owner, args)?;
+            }
+            Value::ThreadSpawn { target, entry } => {
+                self.expr(entry, owner, args)?;
+                self.check_thread_entry(entry)?;
+                match target {
+                    WorkerTarget::Dedicated(grant) => self.expr(grant, owner, args)?,
+                    WorkerTarget::Pool(values) => self.operands(values.as_mut_slice(), owner, args)?,
+                }
+            }
+            Value::Worker(op, values) => {
+                self.operands(values, owner, args)?;
+                self.opens_pool |= *op == WorkerOp::Open;
+                if *op == WorkerOp::Inline { self.check_thread_entry(&values[0])?; }
+            }
+            Value::Foreign(_, values) => {
                 self.foreign = true;
-                Value::Foreign(symbol,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?)
-            },
-            Value::Pause(v)=>Value::Pause(Box::new(self.expr(*v,owner,args)?)),
-            Value::Call(mut call)=>{
-                call.result=self.types.substitute(call.result,owner,args)?;
-                call.args=call.args.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?;
+                self.operands(values, owner, args)?;
+            }
+            Value::Call(call) => {
+                call.result = self.types.substitute(call.result, owner, args)?;
+                self.operands(&mut call.args, owner, args)?;
                 // A reference given as a type argument here, or a call written in code that is not generic.
                 let gave=args.is_empty()||call.substitutions.iter().any(|t|matches!(t,Ty::Borrow{..})||(matches!(t,Ty::Sum(_))&&self.types.concrete(*t)&&self.types.lends(*t)));
-                call.substitutions=call.substitutions.into_iter().map(|t|self.types.substitute(t,owner,args)).collect::<Result<_>>()?;
+                for ty in &mut call.substitutions {
+                    *ty = self.types.substitute(*ty, owner, args)?;
+                }
                 let mut opaque_result = None;
                 if self.functions[call.definition.0 as usize].required {
                     // A trait method: `Self` and the trait's arguments are known now, so the call is
@@ -466,19 +489,30 @@ impl Builder {
                 if let Some(ty) = opaque_result {
                     // The wrapper has the same carriers and storage as its sole field,
                     // so the logical type changes while the emitted value passes through.
-                    let value = Expr { ty: call.result, kind: Value::Call(call) };
-                    return Ok(Expr { ty, kind: Value::Widen(Box::new(value)) });
+                    let value = Expr { ty: call.result, kind: std::mem::replace(&mut e.kind, Value::Unit) };
+                    *e = Expr { ty, kind: Value::Widen(Box::new(value)) };
                 }
-                Value::Call(call)
-            },
-            Value::TryAlloc{allocator,capacity,type_id}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1},
-            Value::EmptyAlloc{type_id}=>Value::EmptyAlloc{type_id:self.buffer(type_id-1,owner,args)?+1},
-            Value::Storage{op,receiver,index,value,buffer}=>Value::Storage{op,receiver:Box::new(self.expr(*receiver,owner,args)?),index:Box::new(self.expr(*index,owner,args)?),value:value.map(|v|self.expr(*v,owner,args).map(Box::new)).transpose()?,buffer:self.buffer(buffer,owner,args)?},
-            // Leaves only, named one by one: a new kind of value that holds expressions or places
-            // must say how its types are made concrete (a catch-all once skipped slices).
-            leaf @ (Value::StaticStr(_)|Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_))=>leaf,
-        };Ok(e)
+            }
+            Value::TryAlloc { allocator, capacity, type_id } => {
+                self.expr(allocator, owner, args)?;
+                self.expr(capacity, owner, args)?;
+                *type_id = self.buffer(*type_id - 1, owner, args)? + 1;
+            }
+            Value::EmptyAlloc { type_id } => *type_id = self.buffer(*type_id - 1, owner, args)? + 1,
+            Value::Storage { receiver, index, value, buffer, .. } => {
+                self.expr(receiver, owner, args)?;
+                self.expr(index, owner, args)?;
+                if let Some(v) = value { self.expr(v, owner, args)?; }
+                *buffer = self.buffer(*buffer, owner, args)?;
+            }
+            // Exhaustive so a new expression or place cannot miss substitution.
+            Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_)
+            | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::TaskWord
+            | Value::InTask | Value::EntryHost(..) | Value::HostArgument(_) => {}
+        }
+        Ok(())
     }
+
     fn opaque_argument(&self, mut value: Expr, expected: Ty) -> Result<Expr> {
         while value.ty != expected {
             match value.ty {
@@ -507,15 +541,35 @@ impl Builder {
         Ok(value)
     }
 
-    fn block(&mut self,body:Vec<Stmt>,owner:FunctionId,args:&[Ty])->Result<Vec<Stmt>>{body.into_iter().map(|s|Ok(match s{
-        Stmt::Set(id,e)=>Stmt::Set(id,self.expr(e,owner,args)?),Stmt::StorePlace(site, p,op,e)=>Stmt::StorePlace(site, self.place(p,owner,args)?,op,self.expr(e,owner,args)?),
-        Stmt::Eval(e)=>Stmt::Eval(self.expr(e,owner,args)?),Stmt::Return(e,x,at)=>Stmt::Return(self.expr(e,owner,args)?,x,at),
-        Stmt::Replace(id,p,e)=>Stmt::Replace(id,self.place(p,owner,args)?,self.expr(e,owner,args)?),Stmt::If(c,a,b)=>Stmt::If(self.expr(c,owner,args)?,self.block(a,owner,args)?,self.block(b,owner,args)?),
-        Stmt::While(c,b,invariants)=>Stmt::While(self.expr(c,owner,args)?,self.block(b,owner,args)?,invariants),
-        Stmt::Break=>Stmt::Break,Stmt::Continue=>Stmt::Continue,
-        Stmt::Match{value,arms}=>Stmt::Match{value:self.expr(value,owner,args)?,arms:arms.into_iter().map(|a|self.arm(a,owner,args)).collect::<Result<_>>()?},other=>other,
-    })).collect()}
-    fn arm(&mut self,mut a:Arm,owner:FunctionId,args:&[Ty])->Result<Arm>{a.payload=self.types.substitute(a.payload,owner,args)?;a.body=self.block(a.body,owner,args)?;Ok(a)}
+    fn block(&mut self, body: &mut [Stmt], owner: FunctionId, args: &[Ty]) -> Result<()> {
+        for statement in body {
+            match statement {
+                Stmt::Set(_, e) | Stmt::Eval(e) | Stmt::Return(e, ..) => self.expr(e, owner, args)?,
+                Stmt::StorePlace(_, p, _, e) | Stmt::Replace(_, p, e) => {
+                    self.place(p, owner, args)?;
+                    self.expr(e, owner, args)?;
+                }
+                Stmt::If(condition, yes, no) => {
+                    self.expr(condition, owner, args)?;
+                    self.block(yes, owner, args)?;
+                    self.block(no, owner, args)?;
+                }
+                Stmt::While(condition, body, _) => {
+                    self.expr(condition, owner, args)?;
+                    self.block(body, owner, args)?;
+                }
+                Stmt::Match { value, arms } => {
+                    self.expr(value, owner, args)?;
+                    for arm in arms {
+                        arm.payload = self.types.substitute(arm.payload, owner, args)?;
+                        self.block(&mut arm.body, owner, args)?;
+                    }
+                }
+                Stmt::Break | Stmt::Continue | Stmt::Expire(_) | Stmt::Trap(_) => {}
+            }
+        }
+        Ok(())
+    }
 }
 /// Shared suspension validation and concrete instance selection for both targets.
 pub(super) fn prepare(mut p:Program)->Result<Plan>{
@@ -605,6 +659,22 @@ fn main():
         let first = instance_body(generic);
         assert!(!generic.body.is_empty());
         assert_ne!(first.body.as_ptr(), generic.body.as_ptr());
+    }
+
+    #[test]
+    fn expansion_keeps_existing_operands_and_check_sites() {
+        fn addition(f: &Function) -> (u32, *const Expr, *const Expr) {
+            f.body.iter().find_map(|s| match s {
+                Stmt::Set(_, Expr { kind: Value::Binary(site, Binary::Add, a, b), .. }) =>
+                    Some((*site, &**a as *const _, &**b as *const _)),
+                _ => None,
+            }).expect("checked addition")
+        }
+        let input = program();
+        let original = addition(&input.functions[0]);
+        let plan = prepare(input).unwrap();
+        let bounded = plan.unreached.iter().find(|i| i.function.name == "bounded").unwrap();
+        assert_eq!(addition(&bounded.function), original);
     }
 
     #[test]

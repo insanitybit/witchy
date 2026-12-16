@@ -23,51 +23,74 @@ enum Asked { Using, Scope }
 pub(super) const DROP: &str = "?drop";
 pub(super) const DROP_LATE: &str = "?drop-late";
 
-/// Whether `name` is bound again in `body`: a disposal by name would then find the other value.
-fn rebinds(body: &[a::Statement], name: &str) -> bool {
-    fn arm(arm: &a::MatchArm, name: &str) -> bool {
-        let mut found = arm.binding.as_deref() == Some(name) || arm.open.iter().any(|n| n == name);
-        let mut nested = arm.nested.as_deref();
-        while let Some(pattern) = nested {
-            found |= pattern.binding.as_deref() == Some(name) || pattern.open.iter().any(|n| n == name);
-            nested = pattern.nested.as_deref();
+/// Names that prevent adding a scope-end disposal. A rebinding would
+/// redirect the disposal to another value. An existing disposal means the
+/// binding was already expanded by an enclosing block. Parameters only
+/// need the rebinding test.
+fn names_in(body: &[a::Statement], disposals: bool, found: &mut impl FnMut(&str) -> bool) -> bool {
+    fn arm(arm: &a::MatchArm, disposals: bool, found: &mut impl FnMut(&str) -> bool) -> bool {
+        if arm.binding.as_deref().is_some_and(&mut *found)
+            || arm.open.iter().any(|name| found(name)) { return true; }
+        let mut pattern = arm.nested.as_deref();
+        while let Some(part) = pattern {
+            if part.binding.as_deref().is_some_and(&mut *found)
+                || part.open.iter().any(|name| found(name)) { return true; }
+            pattern = part.nested.as_deref();
         }
-        found || rebinds(&arm.body, name)
+        names_in(&arm.body, disposals, found)
     }
     body.iter().any(|statement| match statement {
-        a::Statement::Bind { name: n, .. } => n == name,
-        a::Statement::Choose { name: n, inner, .. } => n == name || rebinds(std::slice::from_ref(inner), name),
-        a::Statement::Using { name: n, body, .. } => n == name || rebinds(body, name),
-        a::Statement::Open { names, .. } => names.iter().any(|n| n == name),
-        a::Statement::OpenFields { fields, .. } => fields.iter().any(|(_, n)| n == name),
-        a::Statement::Guard { binding, failure, .. } => binding == name || arm(failure, name),
-        a::Statement::For { index, binding, body, .. } => index.as_deref() == Some(name) || binding == name || rebinds(body, name),
-        a::Statement::While { body, .. } | a::Statement::Block(body) => rebinds(body, name),
-        a::Statement::If { yes, no, .. } => rebinds(yes, name) || rebinds(no, name),
-        a::Statement::Match { arms, .. } => arms.iter().any(|a| arm(a, name)),
+        a::Statement::Bind { name, .. } => found(name),
+        a::Statement::Dispose { name, .. } => disposals && found(name),
+        a::Statement::Choose { name, inner, .. } => found(name) || names_in(std::slice::from_ref(inner), disposals, found),
+        a::Statement::Using { name, body, .. } => found(name) || names_in(body, disposals, found),
+        a::Statement::Open { names, .. } => names.iter().any(|name| found(name)),
+        a::Statement::OpenFields { fields, .. } => fields.iter().any(|(_, name)| found(name)),
+        a::Statement::Guard { binding, failure, .. } => found(binding) || arm(failure, disposals, found),
+        a::Statement::For { index, binding, body, .. } =>
+            index.as_deref().is_some_and(&mut *found) || found(binding) || names_in(body, disposals, found),
+        a::Statement::While { body, .. } | a::Statement::Block(body) => names_in(body, disposals, found),
+        a::Statement::If { yes, no, .. } => names_in(yes, disposals, found) || names_in(no, disposals, found),
+        a::Statement::Match { arms, .. } => arms.iter().any(|a| arm(a, disposals, found)),
         _ => false,
     })
 }
 
-/// Whether `body` already holds a scope-end disposal of `name`: its binding was expanded
-/// when an enclosing block was, and is not expanded again.
-fn disposed(body: &[a::Statement], name: &str) -> bool {
-    body.iter().any(|statement| match statement {
-        a::Statement::Dispose { name: n, .. } => n == name,
-        a::Statement::Choose { inner, .. } => disposed(std::slice::from_ref(inner), name),
-        a::Statement::Using { body, .. } | a::Statement::For { body, .. } | a::Statement::While { body, .. } | a::Statement::Block(body) => disposed(body, name),
-        a::Statement::Guard { failure, .. } => disposed(&failure.body, name),
-        a::Statement::If { yes, no, .. } => disposed(yes, name) || disposed(no, name),
-        a::Statement::Match { arms, .. } => arms.iter().any(|arm| disposed(&arm.body, name)),
-        _ => false,
-    })
+/// For long blocks, index the final statement that binds or disposes of
+/// each name once. A nested occurrence belongs to its enclosing statement.
+/// Small blocks can scan the suffix directly without building a map.
+struct Suffix {
+    len: usize,
+    last: Option<std::collections::BTreeMap<String, usize>>,
+}
+impl Suffix {
+    fn new(body: &[a::Statement]) -> Self {
+        let last = (body.len() >= 32).then(|| {
+            let mut last = std::collections::BTreeMap::new();
+            for (index, statement) in body.iter().enumerate() {
+                names_in(std::slice::from_ref(statement), true, &mut |name| {
+                    last.insert(name.to_owned(), index);
+                    false
+                });
+            }
+            last
+        });
+        Self { len: body.len(), last }
+    }
+    fn eligible(&self, name: &str, rest: &[a::Statement]) -> bool {
+        if name.starts_with('?') || (name.contains('#') && !super::iteration::sequence(name)) { return false; }
+        match &self.last {
+            Some(last) => last.get(name).is_none_or(|&at| at < self.len - rest.len()),
+            None => !names_in(rest, true, &mut |n| n == name),
+        }
+    }
 }
 
 /// A function's body with each parameter disposed of where the function ends, as a binding
 /// is where its block does. The checker makes a disposal only for an owner taken by value
 /// that is still held.
 pub(super) fn parameters(body: Vec<a::Statement>, names: &[String], result: &a::Type) -> Result<Vec<a::Statement>, Diagnostic> {
-    let taken: Vec<Owner> = names.iter().filter(|name| !rebinds(&body, name)).map(|name| Owner { name: name.clone(), span: 0..0, loops: 0, chosen: 0 }).collect();
+    let taken: Vec<Owner> = names.iter().filter(|name| !names_in(&body, false, &mut |n| n == name.as_str())).map(|name| Owner { name: name.clone(), span: 0..0, loops: 0, chosen: 0 }).collect();
     let mut walk = Walk { owners: Vec::new(), loops: 0, chosen: Vec::new(), result };
     walk.block(body, taken)
 }
@@ -81,9 +104,6 @@ struct Owner { name: String, span: std::ops::Range<usize>, loops: u32, chosen: u
 struct Walk<'a> { owners: Vec<Owner>, loops: u32, chosen: Vec<String>, result: &'a a::Type }
 
 impl Walk<'_> {
-    fn eligible(name: &str, rest: &[a::Statement]) -> bool {
-        !name.starts_with('?') && (!name.contains('#') || super::iteration::sequence(name)) && !rebinds(rest, name) && !disposed(rest, name)
-    }
     /// Disposals of the owners `leaving` picks, before a way out. One the leaving value
     /// moves is handed on; one it reads is disposed of after the value is worked out (a
     /// `return`), or left to the rules for owners (the value of a `let x = match`).
@@ -105,6 +125,7 @@ impl Walk<'_> {
         let outer = self.owners.len();
         self.owners.extend(first);
         let mut out = Vec::with_capacity(body.len() + 1);
+        let suffix = Suffix::new(&body);
         let mut statements = body.into_iter();
         while let Some(statement) = statements.next() {
             // `let _ = value` keeps nothing: what the value owns is disposed of where the
@@ -116,11 +137,11 @@ impl Walk<'_> {
                 other => other,
             };
             let rest = statements.as_slice();
-            let bound = scoped(&statement).filter(|(name, _)| Self::eligible(name, rest)).map(|(name, span)| (name.clone(), span));
+            let bound = scoped(&statement).filter(|(name, _)| suffix.eligible(name, rest)).map(|(name, span)| (name.clone(), span));
             // `let Record(a, b) = value`: each field it names is bound for the rest of the block.
             let opened: Vec<String> = match &statement {
-                a::Statement::Open { names, .. } => names.iter().filter(|name| Self::eligible(name, rest)).cloned().collect(),
-                a::Statement::OpenFields { fields, .. } => fields.iter().map(|(_, name)| name).filter(|name| Self::eligible(name, rest)).cloned().collect(),
+                a::Statement::Open { names, .. } => names.iter().filter(|name| suffix.eligible(name, rest)).cloned().collect(),
+                a::Statement::OpenFields { fields, .. } => fields.iter().map(|(_, name)| name).filter(|name| suffix.eligible(name, rest)).cloned().collect(),
                 _ => Vec::new(),
             };
             self.one(statement, &mut out)?;
@@ -134,7 +155,8 @@ impl Walk<'_> {
         Ok(out)
     }
     fn arm(&mut self, arm: a::MatchArm) -> Result<a::MatchArm, Diagnostic> {
-        let bound: Vec<Owner> = arm.binding.iter().chain(&arm.open).filter(|name| Self::eligible(name, &arm.body))
+        let suffix = Suffix::new(&arm.body);
+        let bound: Vec<Owner> = arm.binding.iter().chain(&arm.open).filter(|name| suffix.eligible(name, &arm.body))
             .map(|name| Owner { name: name.clone(), span: 0..0, loops: self.loops, chosen: self.chosen.len() }).collect();
         let a::MatchArm { variant, binding, body, nested, open } = arm;
         Ok(a::MatchArm { variant, binding, body: self.block(body, bound)?, nested, open })
@@ -208,7 +230,9 @@ fn scoped(statement: &a::Statement) -> Option<Bound<'_>> {
 /// What a statement binds for the rest of its block: the name, and where.
 type Bound<'a> = (&'a String, std::ops::Range<usize>);
 fn dispose_at(name: &str, span: &std::ops::Range<usize>, method: &str) -> a::Statement {
-    dispose(name, &a::Expr { kind: a::Expression::Name(name.to_string()), span: span.clone() }, method)
+    let receiver = a::Expr { kind: a::Expression::Name(name.to_string()), span: span.clone() };
+    let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), method.into()), span: span.clone() };
+    a::Statement::Dispose { name: name.to_string(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: span.clone() } }
 }
 
 /// The block with each `using` in it made a scope that discards its owner before each way
@@ -232,31 +256,31 @@ fn usings(body: Vec<a::Statement>, result: &a::Type) -> Result<Vec<a::Statement>
     Ok(staged)
 }
 
+fn needs_expansion(body: &[a::Statement]) -> bool {
+    if body.iter().any(|s| matches!(s, a::Statement::Using { .. })) { return true; }
+    let suffix = Suffix::new(body);
+    body.iter().enumerate().any(|(index, statement)|
+        scoped(statement).is_some_and(|(name, _)| suffix.eligible(name, &body[index + 1..])))
+}
+
 /// The block with each `using` in it expanded and each binding disposed of where its scope
 /// ends, or `None` when it has neither. One walk serves the block and every block inside it;
 /// a block walked already (as part of the one around it) has nothing left to do.
 pub(super) fn expand(body: &[a::Statement], result: &a::Type) -> Result<Option<Vec<a::Statement>>, Diagnostic> {
-    let using = body.iter().any(|s| matches!(s, a::Statement::Using { .. }));
-    let binds = body.iter().enumerate().any(|(index, statement)| scoped(statement).is_some_and(|(name, _)| Walk::eligible(name, &body[index + 1..])));
-    if !using && !binds { return Ok(None); }
+    if !needs_expansion(body) { return Ok(None); }
     let mut walk = Walk { owners: Vec::new(), loops: 0, chosen: Vec::new(), result };
     walk.block(body.to_vec(), Vec::new()).map(Some)
 }
 /// `expand` of a block the caller owns: handed back as it was when there is nothing to do.
 fn expand_owned(body: Vec<a::Statement>, result: &a::Type) -> Result<Vec<a::Statement>, Diagnostic> {
-    let using = body.iter().any(|s| matches!(s, a::Statement::Using { .. }));
-    let binds = body.iter().enumerate().any(|(index, statement)| scoped(statement).is_some_and(|(name, _)| Walk::eligible(name, &body[index + 1..])));
-    if !using && !binds { return Ok(body); }
+    if !needs_expansion(&body) { return Ok(body); }
     let mut walk = Walk { owners: Vec::new(), loops: 0, chosen: Vec::new(), result };
     walk.block(body, Vec::new())
 }
 
 /// `name.discard()` if `name` is still held at this point; the checker decides.
 fn dispose(name: &str, at: &a::Expr, method: &str) -> a::Statement {
-    let span = at.span.clone();
-    let receiver = a::Expr { kind: a::Expression::Name(name.to_string()), span: span.clone() };
-    let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), method.into()), span: span.clone() };
-    a::Statement::Dispose { name: name.to_string(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span } }
+    dispose_at(name, &at.span, method)
 }
 
 /// Whether no path falls off the end of the block. A `Yield` at the end of a path gives the
@@ -396,6 +420,34 @@ fn moves(e: &a::Expr, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::ast as a;
+
+    #[test]
+    fn suffix_index_matches_scanning_across_nested_bindings_and_disposals() {
+        let mut body = vec![a::Statement::Block(Vec::new()); 40];
+        body[3] = super::dispose_at("old", &(0..0), super::DROP);
+        body[15] = a::Statement::Block(vec![super::dispose_at("held", &(1..2), super::DROP_LATE)]);
+        body[30] = a::Statement::Match {
+            value: a::Expr { kind: a::Expression::Unit, span: 0..0 },
+            arms: vec![a::MatchArm {
+                variant: "Wrap".into(), binding: None, body: Vec::new(), open: Vec::new(),
+                nested: Some(Box::new(a::Pattern {
+                    variant: "Inner".into(), binding: Some("old".into()), open: vec!["part".into()], nested: None,
+                })),
+            }],
+        };
+        let indexed = super::Suffix::new(&body);
+        let scanned = super::Suffix { len: body.len(), last: None };
+        assert!(indexed.last.is_some());
+        for start in 0..=body.len() {
+            for name in ["old", "part", "held", "new", "?hidden"] {
+                assert_eq!(indexed.eligible(name, &body[start..]), scanned.eligible(name, &body[start..]));
+            }
+        }
+        assert!(!indexed.eligible("old", &body[30..]));
+        assert!(indexed.eligible("old", &body[31..]));
+        assert!(indexed.eligible("held", &body[16..]));
+        assert!(!indexed.eligible("held", &body[15..]));
+    }
 
     /// The generator lowering writes a scope's end by this name (parser/generator.rs).
     #[test]

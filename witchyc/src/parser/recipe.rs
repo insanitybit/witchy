@@ -36,7 +36,8 @@ pub(super) struct Recipe {
 /// Take every top-level `derive NAME:` / `pub derive NAME:` with its indented body out of the
 /// source, keyed by (file, name). The lines are blanked to spaces, so every offset after them
 /// (spans, file starts) is unchanged.
-pub(super) fn lift(source: &str, modules: &[usize]) -> Result<(String, BTreeMap<(u32, String), Recipe>), Diagnostic> {
+pub(super) fn lift<'a>(source: &'a str, modules: &[usize]) -> Result<(std::borrow::Cow<'a, str>, BTreeMap<(u32, String), Recipe>), Diagnostic> {
+    if !source.contains("derive ") { return Ok((std::borrow::Cow::Borrowed(source), BTreeMap::new())); }
     let file = |at: usize| modules.iter().filter(|first| **first <= at).count().saturating_sub(1) as u32;
     let mut recipes = BTreeMap::new();
     let mut out = source.as_bytes().to_vec();
@@ -106,7 +107,7 @@ pub(super) fn lift(source: &str, modules: &[usize]) -> Result<(String, BTreeMap<
         for byte in &mut out[at..stop] { if *byte != b'\n' { *byte = b' '; } }
         index = end;
     }
-    Ok((String::from_utf8(out).expect("only ASCII bytes replaced by spaces"), recipes))
+    Ok((String::from_utf8(out).expect("only ASCII bytes replaced by spaces").into(), recipes))
 }
 
 fn indent(line: &str) -> usize { line.len() - line.trim_start_matches(' ').len() }

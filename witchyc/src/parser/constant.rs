@@ -139,33 +139,44 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize]) -> Result<(Vec<Token>,
         }
         at += 1;
     }
-    let kept: Vec<Token> = tokens.into_iter().zip(dropped).filter_map(|(token, dropped)| (!dropped).then_some(token)).collect();
+    let mut kept = tokens;
+    let mut dropped = dropped.into_iter();
+    kept.retain(|_| !dropped.next().unwrap());
+    if homes.is_empty() { return Ok((kept, constants)); }
     // A name means one thing: the constant, wherever an expression uses it. Declaring
     // something else with it would be read as the constant at every use. So a use is a
     // use of the constant, and one in another file needs it to be `pub let`.
     let mut kept = qualify(kept, &named, &homes, &file);
     // A name this file declares itself (a parameter, local or field): never another file's constant.
     // Only a constant's name is asked about, so only those are collected.
-    let declared_here: std::collections::BTreeSet<(String, usize)> = kept.iter().enumerate().filter_map(|(index, token)| match &token.kind {
-        Kind::Name(n) if homes.contains_key(n) && declaring(&kept, index) => Some((n.clone(), file(token.span.start))),
-        _ => None,
-    }).collect();
-    let declared_in = |name: &str, here: usize| declared_here.contains(&(name.to_string(), here));
-    for index in 0..kept.len() {
-        if index > 0 && matches!(kept[index - 1].kind, Kind::Symbol(".")) { continue; }
-        // Only a name some file declares as a constant can mean one (most programs have few).
-        if !matches!(&kept[index].kind, Kind::Name(name) if homes.contains_key(name)) { continue; }
+    // All declarations must be known before resolving a private name. Index
+    // matching tokens once, retaining the source order of resolution errors.
+    let initial = |name: &str| name.as_bytes().first().copied().unwrap_or_default() as usize;
+    let mut initials = [false; 256];
+    for name in homes.keys() { initials[initial(name)] = true; }
+    let mut declared_here = std::collections::BTreeSet::new();
+    let mut uses = Vec::new();
+    for (index, token) in kept.iter().enumerate() {
+        let Kind::Name(name) = &token.kind else { continue };
+        if !initials[initial(name)] || !homes.contains_key(name) { continue; }
+        let declaration = declaring(&kept, index);
+        if declaration { declared_here.insert((name.clone(), file(token.span.start))); }
+        if index == 0 || !matches!(kept[index - 1].kind, Kind::Symbol(".")) {
+            uses.push((index, declaration));
+        }
+    }
+    for (index, declaration) in uses {
         let here = file(kept[index].span.start);
         let Some(key) = meant(&kept[index], here, &homes, &imports)? else {
             // An imported file's private constant, where this file has nothing of that name.
             if let Kind::Name(name) = &kept[index].kind && homes.get(name).is_some_and(|h| h.iter().any(|(f, public)| !public && imports.get(&here).is_some_and(|i| i.contains(f))))
-                && !declared_in(name, here) {
+                && !declared_here.contains(&(name.clone(), here)) {
                 return Err(Diagnostic::new("W0401", kept[index].span.clone(), "this module constant is private to the file that declares it; that file offers it with `pub let`"));
             }
             continue;
         };
         let token = &kept[index];
-        if declaring(&kept, index) {
+        if declaration {
             return Err(Diagnostic::new("W0100", token.span.clone(), "this name is a module constant; give this another name"));
         }
         kept[index].kind = Kind::Name(key);

@@ -275,7 +275,7 @@ impl Lower<'_> {
             s::Value::Print(_,ref v,_) if matches!(v.ty, s::Ty::Borrow { .. }) =>
                 return Err(error("print_bytes requires a native target")),
             s::Value::Print(p,v,w)=>c::Value::Print(self.place(p,locals)?,Box::new(self.expr(*v,locals)?),w),
-            s::Value::Exchange(a,b)=>c::Value::Exchange(self.place(a,locals)?,self.place(b,locals)?),
+            s::Value::Exchange(a,b)=>c::Value::Exchange(self.place(a,locals)?,self.place(*b,locals)?),
             s::Value::TaskSpawn{allocator,bytes,entry}=>{ let buffer=self.task_buffer()?;
                 c::Value::TaskSpawn{allocator:Box::new(self.expr(*allocator,locals)?),bytes:Box::new(self.expr(*bytes,locals)?),entry:Box::new(self.expr(*entry,locals)?),buffer} },
             s::Value::TaskStatus(task)=>c::Value::TaskStatus(Box::new(self.expr(*task,locals)?)),

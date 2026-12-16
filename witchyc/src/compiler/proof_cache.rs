@@ -194,7 +194,7 @@ struct MemoizedKey {
 }
 
 #[derive(Default)]
-struct KeyMemo {
+pub(super) struct KeyMemo {
     binding: String,
     entries: HashMap<String, HashMap<String, MemoizedKey>>,
     bytes: usize,
@@ -263,6 +263,13 @@ impl Cache {
         file.write_all(lines.as_bytes()).map_err(|_| error("proof cache write refused"))
     }
     pub(super) fn binding(&self) -> &str { &self.binding }
+    /// A publishing session may carry the bounded key derivation map
+    /// between requests. Both journals and all trust checks remain local
+    /// to this particular open of the cache.
+    pub(super) fn exchange_keys(&self, keys: &mut KeyMemo) {
+        std::mem::swap(keys, &mut self.local_keys.borrow_mut());
+    }
+
     /// Multiple sites can require exactly the same standalone Lean module.
     /// Reuse the derived key, keeping each site's journal lookup, refusal,
     /// selected declaration and proof inventory entry independent.
@@ -270,7 +277,7 @@ impl Cache {
         if super::compiler_session::active() {
             KEY_MEMO.with_borrow_mut(|memo| self.memoized_key(goal, memo, 2 * 1024 * 1024, 2048))
         } else {
-            // One request owns this memo. No cross-build state in a one-shot compiler.
+            // A one-shot compiler drops this memo with the current request.
             self.memoized_key(goal, &mut self.local_keys.borrow_mut(), 512 * 1024, 1024)
         }
     }

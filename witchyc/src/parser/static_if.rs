@@ -45,9 +45,13 @@ pub(super) fn select(tokens: Vec<Token>, target: Target) -> Result<Vec<Token>, D
     if !tokens.windows(2).any(|pair| name(pair.first(), "static") && name(pair.get(1), "if")) {
         return Ok(tokens);
     }
-    let mut output = Vec::with_capacity(tokens.len());
-    expand(&tokens, target, 0, &mut output)?;
-    Ok(output)
+    // Selection only removes tokens. Retain their original strings and spans.
+    let mut keep = vec![false; tokens.len()];
+    expand(&tokens, target, 0, &mut keep)?;
+    let mut tokens = tokens;
+    let mut keep = keep.into_iter();
+    tokens.retain(|_| keep.next().unwrap());
+    Ok(tokens)
 }
 
 fn name(token: Option<&Token>, word: &str) -> bool {
@@ -113,13 +117,13 @@ fn block(tokens: &[Token], start: usize, at: &Token) -> Result<usize, Diagnostic
     Err(error(at, "unterminated static branch"))
 }
 
-fn expand(tokens: &[Token], target: Target, depth: usize, output: &mut Vec<Token>) -> Result<(), Diagnostic> {
+fn expand(tokens: &[Token], target: Target, depth: usize, keep: &mut [bool]) -> Result<(), Diagnostic> {
     let mut i = 0;
     while i < tokens.len() {
         let at = &tokens[i];
         let line_start = i == 0 || matches!(tokens[i - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent);
         if !line_start || !name(Some(at), "static") || !name(tokens.get(i + 1), "if") {
-            output.push(at.clone());
+            keep[i] = true;
             i += 1;
             continue;
         }
@@ -135,7 +139,7 @@ fn expand(tokens: &[Token], target: Target, depth: usize, output: &mut Vec<Token
         let end = block(tokens, start, at)?;
         i = end + 1;
         if take_first {
-            expand(&tokens[start + 1..end], target, depth + 1, output)?;
+            expand(&tokens[start + 1..end], target, depth + 1, &mut keep[start + 1..end])?;
         }
         let otherwise = if name(tokens.get(i), "static") && name(tokens.get(i + 1), "else") {
             Some(i + 2)
@@ -151,7 +155,7 @@ fn expand(tokens: &[Token], target: Target, depth: usize, output: &mut Vec<Token
             let start = colon + 2;
             let end = block(tokens, start, &tokens[i])?;
             if !take_first {
-                expand(&tokens[start + 1..end], target, depth + 1, output)?;
+                expand(&tokens[start + 1..end], target, depth + 1, &mut keep[start + 1..end])?;
             }
             i = end + 1;
         }

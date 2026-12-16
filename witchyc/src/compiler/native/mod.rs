@@ -6,6 +6,8 @@ mod effects;
 mod demand;
 mod ranges;
 mod byte_table;
+mod code_cache;
+mod emit;
 mod input;
 mod output;
 mod optimize;
@@ -90,8 +92,10 @@ pub(super) struct Times {
     codegen_ns: u128,
     object_ns: u128,
     link_ns: u128,
+    prelinked: bool,
     pub publish_ns: u128,
     functions: usize,
+    reused_functions: usize,
 }
 
 impl Times {
@@ -100,7 +104,7 @@ impl Times {
             concat!(
                 "{{\"read_ns\":{},\"parse_ns\":{},\"check_ns\":{},\"vc_ns\":{},",
                 "\"proof_ns\":{},\"lean_invocations\":{},\"plan_ns\":{},\"lower_ns\":{},",
-                "\"codegen_ns\":{},\"object_ns\":{},\"link_ns\":{},\"publish_ns\":{},\"functions\":{},\"proof_detail\":{}}}"
+                "\"codegen_ns\":{},\"object_ns\":{},\"link_ns\":{},\"prelinked\":{},\"publish_ns\":{},\"functions\":{},\"reused_functions\":{},\"proof_detail\":{}}}"
             ),
             self.read_ns,
             self.parse_ns,
@@ -113,8 +117,10 @@ impl Times {
             self.codegen_ns,
             self.object_ns,
             self.link_ns,
+            self.prelinked,
             self.publish_ns,
             self.functions,
+            self.reused_functions,
             self.proof.json(),
         )
     }
@@ -160,18 +166,30 @@ pub(super) struct NativeObject {
     foreign: bool,
 }
 
-pub(super) fn compile(
+fn compile(
     source: &str,
     modules: &[usize],
     mut session: Option<&mut proof_session::Session>,
     gate: Gate,
     manifest: Option<Manifest>,
+    mut native: Option<&mut build::Session>,
 ) -> Result<(NativeObject, Times)> {
     let target = crate::parser::Target::native_host().expect("supported native backend");
     let (checked, measured) = analyze_gated(source, session.as_deref_mut(), Some(gate), || {
-        super::compiler_session::analyze_target(source, modules, target)
+        // A checkpoint holds checked declarations and bodies. Bound the
+        // source it may retain and release it on an oversized request.
+        let cache = native.as_deref_mut().and_then(|state| {
+            if source.len() > 512 * 1024 {
+                state.bodies = Default::default();
+                state.parsed = Default::default();
+                None
+            } else {
+                Some((&mut state.bodies, &mut state.parsed))
+            }
+        });
+        super::compiler_session::analyze_with_bodies(source, modules, target, cache)
     })?;
-    compile_checked(source, checked, measured, session, manifest, None)
+    compile_checked(source, checked, measured, session, manifest, None, native.map(|state| &mut state.code))
 }
 
 fn compile_checked(
@@ -181,6 +199,7 @@ fn compile_checked(
     session: Option<&mut proof_session::Session>,
     manifest: Option<Manifest<'_>>,
     selected: Option<&mut super::proof::SelectedProofs<'_>>,
+    cache: Option<&mut code_cache::Cache>,
 ) -> Result<(NativeObject, Times)> {
     // The manifest is checked against this exact checked `main`, before any proof work.
     let test = manifest.as_ref().and_then(|manifest| manifest.test);
@@ -253,7 +272,7 @@ fn compile_checked(
     if let Some(wanted) = test && !wanted(&plan).map_err(error)? {
         return Ok((NativeObject { bytes: Vec::new(), requires_aws_lc: false, foreign: false }, times));
     }
-    let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &proved_sites, &source_leaves, &mut times)?;
+    let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &proved_sites, &source_leaves, &mut times, cache)?;
     Ok((object, times))
 }
 
@@ -433,6 +452,7 @@ fn object(
     proved_sites: &super::scalar_vc::SiteMap,
     source_leaves: &[bool],
     times: &mut Times,
+    cache: Option<&mut code_cache::Cache>,
 ) -> Result<NativeObject> {
     let mut requires_aws_lc = !secrets.is_empty() || launch.is_some_and(|plan| plan.requires_aws_lc);
     let mut foreign = false;
@@ -453,7 +473,7 @@ fn object(
         .map_err(error)?
         .finish(settings::Flags::new(flags))
         .map_err(error)?;
-    let builder = ObjectBuilder::new(isa, "witchy", cranelift_module::default_libcall_names())
+    let builder = ObjectBuilder::new(isa.clone(), "witchy", cranelift_module::default_libcall_names())
         .map_err(error)?;
     let mut module = ObjectModule::new(builder);
     let grant = module
@@ -717,6 +737,9 @@ fn object(
     // schedule when that consumer path is disabled.
     let summaries_at = if optimizer.late_maps && optimizer.conditions && optimizer.mapcall_budget != 0
         && !rest.is_empty() { ready } else { 0 };
+    let phase = Instant::now();
+    let mut pipeline = emit::Pipeline::new(isa, plan.instances.len(), cache);
+    times.codegen_ns += phase.elapsed().as_nanos();
     let early = predicates.into_iter().map(|i| (i, &plan.instances[i]));
     for (position, (i, instance)) in first.into_iter().chain(early).chain(rest.into_iter().rev()).enumerate() {
         let phase = Instant::now();
@@ -890,16 +913,17 @@ fn object(
             }
         }
         if let Some((id, mut work)) = continuation {
-            module.define_function(id, &mut work).map_err(error)?;
+            pipeline.define(&mut module, id, &mut work, times)?;
             times.functions += 1;
         }
-        module
-            .define_function(function_id, &mut context)
-            .map_err(error)?;
+        pipeline.define(&mut module, function_id, &mut context, times)?;
         module.clear_context(&mut context);
         times.codegen_ns += phase.elapsed().as_nanos();
         times.functions += 1;
     }
+    let phase = Instant::now();
+    pipeline.finish(&mut module)?;
+    times.codegen_ns += phase.elapsed().as_nanos();
     let phase = Instant::now();
     {
         let flag = module

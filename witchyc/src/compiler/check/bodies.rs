@@ -7,6 +7,9 @@ use crate::compiler::logical_body::EntryGrant;
 /// declarations of the cached prefix are checked separately.
 #[derive(Clone, PartialEq)]
 struct CheckpointEnvironment {
+    target: crate::parser::Target,
+    main: FunctionId,
+    secret_slots: Vec<(String, crate::compiler::host::SlotKind)>,
     layouts: Types,
     signatures: BTreeMap<String, Signature>,
     reach: Reach,
@@ -24,6 +27,11 @@ struct BodyCheckpoint {
     assertion_sites: BTreeMap<(usize, usize), (u32, String, String)>,
 }
 
+// Publishing sessions own their checkpoint, independent of thread-local
+// resident compiler workers. A single prefix is retained across requests.
+#[derive(Default)]
+pub(in crate::compiler) struct BodyCache(Option<Box<BodyCheckpoint>>);
+
 thread_local! {
     static BODY_CHECKPOINT: std::cell::RefCell<Option<BodyCheckpoint>> = const { std::cell::RefCell::new(None) };
 }
@@ -32,13 +40,14 @@ pub(super) fn checked_program(
     program: &a::Program,
     at: &mut Option<std::ops::Range<usize>>,
     target: crate::parser::Target,
+    mut cache: Option<&mut BodyCache>,
 ) -> Result<Program> {
     let mut expanded = prepare(program)?;
     let _remembered = super::lifetimes::Remembered::begin();
     loop {
         let mut required = BTreeSet::new();
         let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
-        let result = check_bodies(&expanded, at, &mut required, target);
+        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut());
         if let Some(started) = started { crate::compiler::loan_time::check(started.elapsed()); }
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
@@ -50,13 +59,13 @@ pub(super) fn checked_program(
         }
     }
 }
-fn check_bodies(
+
+fn headers(
     program: &a::Program,
     at: &mut Option<std::ops::Range<usize>>,
-    required: &mut BTreeSet<String>,
     target: crate::parser::Target,
-) -> Result<Program> {
-    let CheckedDeclarations { mut layouts, mut signatures, main, secret_slots } = declarations(program, at, target)?;
+) -> Result<CheckpointEnvironment> {
+    let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at, target)?;
     if super::core_emit::recording() { super::core_emit::record_declarations(&layouts, &signatures); }
     let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
     let reach = Reach::of(program);
@@ -214,9 +223,49 @@ fn check_bodies(
             }
         }
     }
-    let mut assertion_sites = BTreeMap::new();
-    let mut functions = Vec::new();
-    let mut effects: Vec<crate::compiler::effects::Facts> = Vec::new();
+    Ok(CheckpointEnvironment { target, main, secret_slots, layouts, signatures, reach, impls })
+}
+
+impl BodyCheckpoint {
+    // Only the entry body may differ. It cannot be a destructor. Exclude
+    // borrowed parameters (interior mutation), immovable results and a
+    // change to the syntactic result shape consumed by signature checking.
+    // Copy live source positions only from an unnormalized environment.
+    fn entry_edit(&self, program: &a::Program, target: crate::parser::Target) -> Option<CheckpointEnvironment> {
+        let env = self.environment.as_ref()?;
+        let a::Declaration::Function(entry) = program.declarations.get(self.index)? else { return None };
+        if env.target != target || entry.name != "main"
+            || entry.parameters.iter().any(|(_, ty)| matches!(ty, a::Type::Borrow { .. }))
+            || matches!(&entry.result, a::Type::Named(name, _) if program.immovable.iter().any(|(n, _)| n == name))
+            || env.signatures.get("main")?.shape != Shape::of(entry)
+            || !program.same_except_body(&self.input, self.index)
+        {
+            return None;
+        }
+        Some(CheckpointEnvironment {
+            target, main: env.main, secret_slots: env.secret_slots.clone(),
+            layouts: self.layouts.clone(), signatures: env.signatures.clone(),
+            reach: env.reach.clone(), impls: env.impls.clone(),
+        })
+    }
+}
+
+fn check_bodies(
+    program: &a::Program,
+    at: &mut Option<std::ops::Range<usize>>,
+    required: &mut BTreeSet<String>,
+    target: crate::parser::Target,
+    cache: Option<&mut BodyCache>,
+) -> Result<Program> {
+    let collecting = super::generators::collecting();
+    let exact = cache.as_ref().and_then(|c| c.0.as_deref())
+        .filter(|_| !collecting && !super::core_emit::recording())
+        .and_then(|saved| Some((saved, saved.entry_edit(program, target)?)));
+    let (initial, mut start, mut functions, mut effects, mut assertion_sites) = match exact {
+        Some((saved, initial)) => (initial, saved.index, saved.functions.clone(), saved.effects.clone(), saved.assertion_sites.clone()),
+        None => (headers(program, at, target)?, 0, Vec::new(), Vec::new(), BTreeMap::new()),
+    };
+    let CheckpointEnvironment { mut layouts, mut signatures, reach, impls, main, secret_slots, .. } = initial;
     let mut first: Option<Diagnostic> = None;
     let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for key in signatures.keys() {
@@ -229,39 +278,38 @@ fn check_bodies(
     let has_opaque_returns = signatures.values().any(|signature| !signature.opaque_bounds.is_empty());
     // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
     // checkpoint of a check that is not whole.
-    let collecting = super::generators::collecting();
-    let checkpoint = (!has_opaque_returns && crate::compiler::compiler_session::active() && !collecting)
+    let reusable = start == 0 && (cache.is_some() || crate::compiler::compiler_session::active());
+    let checkpoint = (!has_opaque_returns && reusable && !collecting)
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
-        })).flatten();
+        })).flatten().filter(|&index| index != 0);
     let mut environment = checkpoint.map(|_| {
-        // These positions only locate failures. The live checker still uses
-        // the original locations when checking the current suffix.
         let mut signatures = signatures.clone();
-        for (name, signature) in &mut signatures {
-            if name.starts_with("Format#") { signature.at = 0; }
-        }
         let mut reach = reach.clone();
-        for (name, (_, at)) in &mut reach.homes {
-            if name.starts_with("Format#") { *at = 0; }
-        }
-        for ((_, name), places) in &mut reach.impls {
-            if name.starts_with("Format#") { for (_, at) in places { *at = 0; } }
-        }
         let mut impls = impls.clone();
-        for entry in impls.all_mut() { if entry.owner.starts_with("Format#") { entry.at = 0; } }
-        CheckpointEnvironment { layouts: layouts.clone(), signatures, reach, impls }
+        // Resident checks compare a normalized key after resolving fresh
+        // declarations. Build sessions can restore the declarations directly
+        // on an exact match, so retain every diagnostic position there.
+        if cache.is_none() {
+            for (name, signature) in &mut signatures {
+                if name.starts_with("Format#") { signature.at = 0; }
+            }
+            for (name, (_, at)) in &mut reach.homes {
+                if name.starts_with("Format#") { *at = 0; }
+            }
+            for ((_, name), places) in &mut reach.impls {
+                if name.starts_with("Format#") { for (_, at) in places { *at = 0; } }
+            }
+            for entry in impls.all_mut() { if entry.owner.starts_with("Format#") { entry.at = 0; } }
+        }
+        CheckpointEnvironment { target, main, secret_slots: secret_slots.clone(), layouts: layouts.clone(), signatures, reach, impls }
     });
-    let mut start = 0;
     if let Some(index) = checkpoint {
-        BODY_CHECKPOINT.with_borrow(|saved| {
-            if let Some(saved) = saved.as_ref().filter(|saved| {
-                program.same_except_body(&saved.input, index)
-                    || (environment.is_some()
-                        && environment == saved.environment
-                        && program.same_checkpoint_metadata(&saved.input)
-                        && program.declarations.get(..index) == saved.input.declarations.get(..index)
-                        && saved.index == index)
+        let mut restore = |saved: Option<&BodyCheckpoint>| {
+            if let Some(saved) = saved.filter(|saved| {
+                saved.index == index && environment.is_some() && environment == saved.environment
+                    && program.same_checkpoint_metadata(&saved.input)
+                    && program.declarations.get(..index) == saved.input.declarations.get(..index)
             }) {
                 layouts = saved.layouts.clone();
                 functions = saved.functions.clone();
@@ -269,7 +317,12 @@ fn check_bodies(
                 assertion_sites = saved.assertion_sites.clone();
                 start = index;
             }
-        });
+        };
+        if let Some(cache) = &cache {
+            restore(cache.0.as_deref());
+        } else {
+            BODY_CHECKPOINT.with_borrow(|saved| restore(saved.as_ref()));
+        }
     }
     let mut pending = None;
     let opaque_declaration = |declaration: &a::Declaration| {
@@ -793,7 +846,11 @@ fn check_bodies(
     }
     layouts.validate_reference_storage()?;
     if required.is_empty() && let Some(pending) = pending {
-        BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
+        if let Some(cache) = cache {
+            cache.0 = Some(Box::new(pending));
+        } else {
+            BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
+        }
     }
     Ok(Program { assertion_sites,
         functions,
@@ -869,5 +926,29 @@ fn wrap_opaque_returns(body: &mut [Stmt], opaque: Ty) {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    use crate::compiler::parse;
+    use crate::parser::Target;
+
+    #[test]
+    fn exact_entry_edits_reuse_headers_and_still_check_the_body() {
+        let source = "fn earlier(v: U64) -> U64:\n    return v\n\nfn main(out: Console<Write>):\n    out.print_int(earlier(7))\n";
+        let mut cache = BodyCache::default();
+        program_for_target(&parse(source).unwrap(), Target::Wasm, Some(&mut cache)).unwrap();
+        let edited = parse(&source.replace("earlier(7)", "earlier(9)")).unwrap();
+        let saved = cache.0.as_ref().unwrap();
+        assert!(saved.entry_edit(&prepare(&edited).unwrap(), Target::Wasm).is_some());
+        assert!(saved.entry_edit(&prepare(&edited).unwrap(), Target::Linux).is_none());
+        let changed = parse(&source.replace("return v", "return 1")).unwrap();
+        assert!(saved.entry_edit(&prepare(&changed).unwrap(), Target::Wasm).is_none());
+        let bad = parse(&source.replace("earlier(7)", "earlier(false)")).unwrap();
+        let fresh = program_for_target(&bad, Target::Wasm, None).err().unwrap();
+        assert_eq!(program_for_target(&bad, Target::Wasm, Some(&mut cache)).err(), Some(fresh));
+        program_for_target(&edited, Target::Wasm, Some(&mut cache)).unwrap();
     }
 }

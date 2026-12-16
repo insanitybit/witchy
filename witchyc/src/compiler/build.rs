@@ -6,7 +6,7 @@ pub struct BuildSession {
     checker: Option<Session>,
     failed: bool,
     #[cfg(witchy_native_host)]
-    links: super::native::LinkSession,
+    native: super::native::build::Session,
 }
 impl BuildSession {
     /// No ready binding selects the strict fresh checker before any proof attempt.
@@ -16,7 +16,7 @@ impl BuildSession {
             checker: Session::publishing().map_err(display)?,
             failed: false,
             #[cfg(witchy_native_host)]
-            links: Default::default(),
+            native: Default::default(),
         })
     }
     pub fn build(&mut self, input: &Path, output: &Path, expected_source: Option<&str>) -> Result<(String, Measurements), String> {
@@ -49,7 +49,7 @@ impl BuildSession {
         #[cfg(witchy_native_host)]
         if super::native::matches_target(target) {
             self.ready()?;
-            return match super::native::build::build_native_in(input, output, Some(expected), self.checker.as_mut(), Some(&self.links), manifest.map(|(path, _)| path), manifest.map(|(_, digest)| digest)) {
+            return match super::native::build::build_native_in(input, output, Some(expected), self.checker.as_mut(), Some(&mut self.native), manifest.map(|(path, _)| path), manifest.map(|(_, digest)| digest)) {
                 Ok(times) => Ok(format!(r#"{{"schema":"witchy.native-build.v1","request_id":"{id}","measurements":{}}}"#, times.json())),
                 Err(error) => {
                     self.failed = true;

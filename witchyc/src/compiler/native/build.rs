@@ -6,6 +6,14 @@ use crate::compiler::{
 };
 use std::path::Path;
 
+#[derive(Default)]
+pub(in crate::compiler) struct Session {
+    links: super::LinkSession,
+    pub(super) code: super::code_cache::Cache,
+    pub(super) parsed: crate::parser::Prefix,
+    pub(super) bodies: crate::compiler::check::BodyCache,
+}
+
 pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bool, manifest: Option<&Path>, expected_manifest: Option<&str>, frozen_packages: bool, checkouts: Option<&super::super::files::CheckoutReview>) -> Result<(), String> {
     let mut session = proof_session::Session::publishing().map_err(|e| display(&e))?;
     let releases = std::cell::OnceCell::new();
@@ -39,10 +47,10 @@ pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bo
 }
 
 pub(in crate::compiler) fn build_native_in(input: &Path, output: &Path, expected: Option<&str>,
-    session: Option<&mut proof_session::Session>, links: Option<&super::LinkSession>,
+    session: Option<&mut proof_session::Session>, native: Option<&mut Session>,
     manifest: Option<&Path>, expected_manifest: Option<&str>,
 ) -> Result<super::Times, String> {
-    build_native_snapshot(input, output, expected, session, false, manifest, expected_manifest, &|_| Ok(()), false, links)
+    build_native_snapshot(input, output, expected, session, false, manifest, expected_manifest, &|_| Ok(()), false, native)
 }
 
 /// The resident compiler's manifest-bound native build: `current` checks the request's input
@@ -57,7 +65,7 @@ pub(in crate::compiler) fn build_native_checked(input: &Path, output: &Path, ses
 fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     mut session: Option<&mut proof_session::Session>, finish: bool,
     manifest: Option<&Path>, expected_manifest: Option<&str>, current: &dyn Fn(&BuildInput) -> Result<(), String>,
-    frozen_packages: bool, links: Option<&super::LinkSession>,
+    frozen_packages: bool, mut native: Option<&mut Session>,
 ) -> Result<super::Times, String> {
     let start = std::time::Instant::now();
     let read_input = if frozen_packages { BuildInput::read_frozen } else { BuildInput::read };
@@ -86,10 +94,11 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     let (object, mut times) = super::compile(
         &snapshot.source, &starts(&snapshot.parts), session.as_deref_mut(), &gate,
         launch.as_ref().map(|(text, digest)| super::Manifest { text, digest, test: None }),
+        native.as_deref_mut(),
     ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?;
     times.read_ns = read.as_nanos();
     let c = super::super::files::c_directories(&snapshot.parts)?;
-    let image = super::link(output, &object, &c, &mut times, links)?;
+    let image = super::link(output, &object, &c, &mut times, native.map(|state| &state.links))?;
     let start = std::time::Instant::now();
     if let Some(checker) = &mut session {
         checker.validate_publication().map_err(|e| display(&e))?;
@@ -140,7 +149,7 @@ pub(in crate::compiler) fn build_test_image(
             measured,
             session.as_mut(),
             Some(super::Manifest { text: manifest, digest: digest.as_str(), test: Some(wanted) }),
-            selected,
+            selected, None,
         )
         .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         let c = super::super::files::c_directories(&snapshot.parts)?;
@@ -190,7 +199,7 @@ pub(in crate::compiler) fn check_test_production(
             super::super::compiler_session::analyze_target(source, &offsets, target)
         }).map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         super::compile_checked(source, checked, measured, session.as_mut(),
-            launch.map(|(text, digest)| super::Manifest { text, digest, test: None }), selected)
+            launch.map(|(text, digest)| super::Manifest { text, digest, test: None }), selected, None)
             .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;

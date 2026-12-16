@@ -951,6 +951,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     let mut known: Vec<Failure> = Vec::new();
     let _reservation;
     let goals = if let Some(cache) = &cache {
+        if let Some(session) = session.as_deref_mut() { cache.exchange_keys(&mut session.keys); }
         let mut statuses = goals.iter().map(|g| cache.find(g)).collect::<Result<Vec<_>>>()?;
         _reservation = cache.reserve(&goals, &mut statuses)?;
         let mut fresh = Vec::new();
@@ -976,8 +977,10 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     // Fresh lines take the places the cache left open, so the inventory keeps source order.
     let merged = |fresh: Vec<String>| -> String {
         if cached.is_empty() { return fresh.join(","); }
-        let mut fresh = fresh.into_iter();
-        cached.iter().map(|line| line.clone().unwrap_or_else(|| fresh.next().expect("one fresh line per miss"))).collect::<Vec<_>>().join(",")
+        let mut fresh = fresh.iter();
+        cached.iter().map(|line| {
+            line.as_ref().unwrap_or_else(|| fresh.next().expect("one fresh line per miss")).as_str()
+        }).collect::<Vec<_>>().join(",")
     };
     let refuse_known = |refusal: &mut Refusal, known: Vec<Failure>| -> Result<Checked> {
         refusal.failures.extend(known);
@@ -987,6 +990,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         if !known.is_empty() { return refuse_known(refusal, known); }
         if let Some(selection) = selected { selection.complete(projected); }
         measurements.module_build_ns = phase.elapsed().as_nanos();
+        if let (Some(session), Some(cache)) = (session, &cache) { cache.exchange_keys(&mut session.keys); }
         return Ok(Checked { inventory: merged(Vec::new()), fresh: cache_note(0), invocations: 0, measurements });
     }
     // Only source-independent default proof scripts can be shared. Each source
@@ -1162,6 +1166,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
             }
         }
         if !known.is_empty() { return refuse_known(refusal, known); }
+        if let Some(cache) = &cache { cache.exchange_keys(&mut session.keys); }
         (sdk, format!("[{}]", all.join(",")), Some((helper, session.diagnostic_identity(), session.trust_fields(), if session.body_enabled() { session.mode() } else { "UNSEALED_DIAGNOSTIC" })))
     } else {
         let installation = standalone::Sdk::snapshot(&mut measurements)?;

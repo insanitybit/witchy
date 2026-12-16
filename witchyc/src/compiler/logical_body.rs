@@ -193,7 +193,8 @@ pub(super) enum Value {
     /// one number. The handle's type says which operations are possible (host.rs).
     Host(super::host::HostOp, Option<Place>, Vec<Expr>),
     /// `memory.exchange(&mut a, &mut b)`: the two places exchange their values; both stay initialized.
-    Exchange(Place, Place),
+    // Keep infrequent two-place operations from sizing every logical value.
+    Exchange(Place, Box<Place>),
     /// Tasks (library/wasm-tasks.wy, docs/design-async.md). `TaskSpawn` makes a block of memory
     /// holding a closure, its argument, a save area and a stack, from the call that will start it:
     /// `entry` is that call, `work.call(input)`, whose arguments are evaluated and kept, not run.

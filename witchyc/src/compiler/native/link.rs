@@ -1,3 +1,6 @@
+#[cfg(witchy_prelinked_runtime)]
+mod prelinked;
+
 use super::{NativeObject, Times};
 use std::{
     fs,
@@ -187,6 +190,18 @@ pub(in crate::compiler) fn link(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
+    }
+    #[cfg(witchy_prelinked_runtime)]
+    if qualification.is_none() && !object.requires_aws_lc && !object.foreign
+        && let Some(bytes) = prelinked::link(&object.bytes)
+    {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        fs::OpenOptions::new().write(true).create_new(true).mode(0o777)
+            .open(image.0.join("image")).and_then(|mut file| file.write_all(&bytes))
+            .map_err(|e| e.to_string())?;
+        times.prelinked = true;
+        times.link_ns = phase.elapsed().as_nanos();
+        return Ok(image);
     }
     fs::write(image.0.join("program.o"), &object.bytes).map_err(|e| e.to_string())?;
     stage_runtime(&image.0.join(RUNTIME_ARCHIVE), object)

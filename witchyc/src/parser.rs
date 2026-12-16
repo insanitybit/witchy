@@ -102,16 +102,19 @@ pub fn parse_modules(source: &str, modules: &[usize]) -> Result<Program, Diagnos
 }
 
 pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target) -> Result<Program, Diagnostic> {
-    parse_target_inner(source, modules, members, test_entry, production_entry, target, true)
+    let mut cache = (cfg!(test) || crate::compiler::resident_analysis_active()).then(|| PARSER_CHECKPOINT.take());
+    let parsed = parse_target_inner(source, modules, members, test_entry, production_entry, target, cache.as_mut());
+    if let Some(cache) = cache { PARSER_CHECKPOINT.set(cache); }
+    parsed
 }
 
-fn parse_target_inner(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target, allow_checkpoint: bool) -> Result<Program, Diagnostic> {
+fn parse_target_inner(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target, cache: Option<&mut Prefix>) -> Result<Program, Diagnostic> {
     #[cfg(test)]
     let original_source = source;
     let mut marked_declarations = Vec::new();
     // Derive recipes are templates, not declarations: taken out before anything reads tokens.
     let (source, recipes) = recipe::lift(source, modules)?;
-    let source = source.as_str();
+    let source = source.as_ref();
     let split = if crate::compiler::resident_analysis_active() { modules.last().copied().unwrap_or(0) } else { 0 };
     let tokens = crate::lexer::lex_with_prefix(source, split)?;
     if source.contains("Witchy") { closure::refuse_generated(&tokens, 0)?; }
@@ -168,17 +171,16 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     expression::note_variants(&parser.tokens, &mut parser.results);
     parser.recipes = recipes;
     let mut declarations = Vec::new();
-    let prefix_end = (allow_checkpoint && modules.len() > 1 && members.is_empty() && test_entry.is_none() && production_entry.is_none()
-        && (cfg!(test) || crate::compiler::resident_analysis_active()))
-        .then(|| *modules.last().unwrap());
+    let prefix_end = (cache.is_some() && modules.len() > 1 && members.is_empty()
+        && test_entry.is_none() && production_entry.is_none()).then(|| *modules.last().unwrap());
     let mut pending = None;
-    let reused = prefix_end.is_some_and(|end| PARSER_CHECKPOINT.with_borrow(|saved| {
-        let Some(saved) = saved.as_ref().filter(|saved| {
+    let reused = prefix_end.is_some_and(|end| {
+        let Some(saved) = cache.as_ref().and_then(|cache| cache.0.as_deref()).filter(|saved| {
             saved.end == end && saved.target == target
                 && saved.state.modules == parser.modules && saved.state.constants == parser.constants
                 && saved.state.recipes == parser.recipes && saved.state.results == parser.results
                 && saved.state.renamer == parser.renamer && saved.state.shared_private == parser.shared_private
-                && parser.tokens.starts_with(&saved.prefix)
+                && saved.prefix.matches(&parser.tokens)
                 && parser.peek_token(saved.state.cursor).is_some_and(|token| token.span.start >= end)
         }) else { return false };
         let tokens = std::mem::take(&mut parser.tokens);
@@ -186,23 +188,20 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         parser.tokens = tokens;
         declarations = saved.declarations.clone();
         true
-    }));
-    let mut before_prefix = (prefix_end.is_some() && !reused).then(|| {
-        parser.token_reads.set(Some(0));
-        parser.tokens.clone()
     });
+    let mut before_prefix = prefix_end.is_some() && !reused;
+    if before_prefix { parser.token_reads.set(Some(0)); }
     while !parser.at(&Kind::End) {
         if !declarations.is_empty()
             && let Some(end) = prefix_end.filter(|end| parser.token().span.start >= *end)
-            && let Some(mut original) = before_prefix.take()
-            && original == parser.tokens {
+            && std::mem::take(&mut before_prefix) {
             let observed = parser.token_reads.take().unwrap_or_default().max(parser.cursor);
-            if observed > original.len() { continue; }
-            original.truncate(observed);
+            if observed > parser.tokens.len() { continue; }
+            let Some(prefix) = checkpoint::Tokens::new(&parser.tokens[..observed]) else { continue };
             let tokens = std::mem::take(&mut parser.tokens);
             let state = parser.clone();
             parser.tokens = tokens;
-            pending = Some(ParserCheckpoint { target, end, prefix: original, state, declarations: declarations.clone() });
+            pending = Some(Box::new(ParserCheckpoint { target, end, prefix, state, declarations: declarations.clone() }));
         }
         // `import NAME FILE`, written by bundling (wasm/files.rs) where the source said `import`.
         if matches!(&parser.token().kind, Kind::Name(n) if n == "import") {
@@ -526,8 +525,8 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         if source.get(start..end).is_some_and(crate::compiler::shipped_text) { continue; }
         return Err(Diagnostic::new("W0401", span.clone(), "`StableDeref` is implemented only in the standard library: a borrow of a record's own field rests on it, and it is a fact about where a type keeps its contents that no program states for itself (docs/library-stable-deref.md)"));
     }
-    if let Some(saved) = pending {
-        PARSER_CHECKPOINT.with_borrow_mut(|slot| *slot = Some(saved));
+    if let (Some(saved), Some(cache)) = (pending, cache) {
+        cache.0 = Some(saved);
     }
     // Keep the markers in the parser checkpoint. Extract their renamed
     // targets here so fresh and resumed parses use the same type restrictions.
@@ -548,22 +547,33 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     let program = Program { worker_limits, immovable: std::mem::take(&mut parser.immovable), unmoved: std::mem::take(&mut parser.unmoved), pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
     #[cfg(test)]
     if reused {
-        let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, false)?;
+        let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, None)?;
         assert_eq!(program, fresh, "parser checkpoint changed the AST");
     }
     Ok(program)
 }
 
+#[derive(Default)]
+pub(crate) struct Prefix(Option<Box<ParserCheckpoint>>);
+
+impl Prefix {
+    pub(crate) fn parse(&mut self, source: &str, modules: &[usize], target: Target) -> Result<Program, Diagnostic> {
+        parse_target_inner(source, modules, &Default::default(), None, None, target, Some(self))
+    }
+}
+
+mod checkpoint;
+
 struct ParserCheckpoint {
     target: Target,
     end: usize,
-    prefix: Vec<Token>,
+    prefix: checkpoint::Tokens,
     state: Parser,
     declarations: Vec<Declaration>,
 }
 
 thread_local! {
-    static PARSER_CHECKPOINT: std::cell::RefCell<Option<ParserCheckpoint>> = const { std::cell::RefCell::new(None) };
+    static PARSER_CHECKPOINT: std::cell::Cell<Prefix> = const { std::cell::Cell::new(Prefix(None)) };
 }
 
 #[derive(Clone)]
@@ -715,6 +725,10 @@ impl Parser {
         if let Some(previous) = self.token_reads.get() {
             self.token_reads.set(Some(previous.max(end)));
         }
+    }
+    // An in-place token rewrite makes the original lookup key unavailable.
+    fn invalidate_checkpoint(&self) {
+        self.note_token_read(usize::MAX);
     }
     fn read_token(&self, index: usize) -> &Token {
         self.note_token_read(index + 1);
@@ -1948,6 +1962,7 @@ impl Parser {
                         let span = self.read_token(at).span.clone();
                         let replacement: Vec<Token> = used.iter().map(|t| Token { span: span.clone(), ..t.clone() }).collect();
                         let count = replacement.len();
+                        self.invalidate_checkpoint();
                         self.tokens.splice(at..at + 1, replacement);
                         at += count;
                         continue;
@@ -2414,12 +2429,14 @@ impl Parser {
                 && matches!(&self.read_token(colon - 1).kind, Kind::Symbol(")"));
             let token = |kind: Kind| Token { kind, span: at.clone() };
             if enumerate {
+                self.invalidate_checkpoint();
                 self.tokens.drain(colon - 4..colon);
                 let pair = vec![token(Kind::Name(names[0].clone())), token(Kind::Symbol(",")), token(Kind::Name(names[1].clone()))];
                 self.tokens.splice(self.cursor + 1..=close, pair);
                 return self.statement();
             }
             let hidden = format!("?for{}", at.start);
+            self.invalidate_checkpoint();
             self.tokens.splice(self.cursor + 1..=close, [token(Kind::Name(hidden.clone()))]);
             let mut made = self.statement()?;
             if let Statement::For { body, .. } = &mut made {
@@ -2994,6 +3011,7 @@ mod checkpoint_differential {
             "import library 0\nfn later() -> Bool:\n    return true\nfn main():\n    return\n",
             "import library 0\nfn main():\n    let =\n",
         ];
+        let mut cache = Prefix::default();
         for prefix in [prefix, "pub fn bump(n: U64) -> U64:\n    return n + 2\n"] {
             for (index, suffix) in suffixes.iter().enumerate() {
                 let source = format!("{prefix}{suffix}");
@@ -3001,8 +3019,11 @@ mod checkpoint_differential {
                 let parse = |checkpoint| parse_target_inner(
                     &source, &modules, &Default::default(), None, None, Target::Wasm, checkpoint,
                 );
-                match (parse(true), parse(false)) {
-                    (Ok(cached), Ok(fresh)) if index < 4 => assert_eq!(cached, fresh),
+                match (parse(Some(&mut cache)), parse(None)) {
+                    (Ok(cached), Ok(fresh)) if index < 4 => {
+                        assert_eq!(cached, fresh);
+                        assert!(cache.0.is_some());
+                    }
                     (Err(cached), Err(fresh)) if index == 4 => assert_eq!(
                         (cached.code, cached.span, cached.message),
                         (fresh.code, fresh.span, fresh.message),

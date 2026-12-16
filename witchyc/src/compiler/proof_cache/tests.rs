@@ -397,3 +397,25 @@ fn an_access_control_list_is_refused() {
         assert!(scratch.cache("binding-a").store(&[goal("1 = 1", None)], r#"{"axioms":[]}"#).is_err() || name != ACCEPTED, "nothing is added to it");
     }
 }
+
+#[test]
+fn carrying_keys_between_builds_reads_the_current_journals() {
+    let scratch = Scratch::new();
+    let mut keys = KeyMemo::default();
+    let request = goal("True", None);
+    {
+        let first = scratch.cache("binding");
+        first.store(std::slice::from_ref(&request), r#"{"axioms":[]}"#).unwrap();
+        assert!(matches!(first.find(&request).unwrap(), Found::Accepted(_)));
+        first.exchange_keys(&mut keys);
+    }
+    assert_eq!(keys.count, 1);
+    scratch.cache("binding").store_refusal(&request, "later").unwrap();
+    let second = scratch.cache("binding");
+    second.exchange_keys(&mut keys);
+    assert!(matches!(second.find(&request).unwrap(), Found::Refused(message) if message == "later"));
+    second.exchange_keys(&mut keys);
+    let third = scratch.cache("other");
+    third.exchange_keys(&mut keys);
+    assert!(matches!(third.find(&request).unwrap(), Found::Missing));
+}
