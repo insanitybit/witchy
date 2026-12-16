@@ -10,7 +10,7 @@ use super::{
     Body, Expr, F64, I64, InstBuilder, IntCC, Local, Logical, Result, Stmt, Ty, Value, Variable,
     unroll,
 };
-use crate::compiler::logical_body::{Binary, Float};
+use crate::compiler::logical_body::{Binary, Float, Pointee};
 use crate::compiler::{logical_body::InstanceCall, logical_place::Place, logical_visit::Visit};
 use cranelift_codegen::ir::{condcodes::FloatCC, immediates::Ieee64, types::F64X2};
 
@@ -25,11 +25,14 @@ struct Operands<'b> {
     inputs: Vec<Input>,
     locals: &'b [Local],
     dependencies: Vec<u32>,
+    item: u32,
+    lengths: Vec<usize>,
     cost: usize,
 }
 
 struct Plan<'a> {
     inputs: Vec<Input>,
+    lengths: Vec<usize>,
     stable: bool,
     item: Variable,
     next: Variable,
@@ -42,6 +45,27 @@ struct Plan<'a> {
     body: &'a [Stmt],
     suffix: &'a [Stmt],
     cost: usize,
+}
+
+// A direct shared view in two SSA words has a stable descriptor. Each
+// element of the live slice is initialized, including unused tail lanes.
+fn shared_slice(locals: &[Local], e: &Expr) -> Option<(u32, usize)> {
+    let Ty::Borrow {
+        mutable: false,
+        pointee: Pointee::Slice(_),
+    } = e.ty
+    else {
+        return None;
+    };
+    let Logical::ReadPlace(p) = &e.kind else {
+        return None;
+    };
+    match locals[p.root as usize] {
+        Local::Words(a, b) if !p.pointer && p.projections.is_empty() && b == a + 2 => {
+            Some((p.root, a + 1))
+        }
+        _ => None,
+    }
 }
 
 fn scalar(locals: &[Local], id: u32, ty: cranelift_codegen::ir::Type) -> Option<Variable> {
@@ -69,8 +93,8 @@ impl Operands<'_> {
         Some(self.inputs.len() - 1)
     }
 
-    // Only total operations on SSA values. In particular a conversion
-    // to integer, an indexed access, a call or a loan ends eligibility.
+    // Seed expressions may also read a guarded shared F64 slice. The
+    // packed loop itself only uses total operations on SSA values.
     fn check(&mut self, expr: &Expr, seed: bool, depth: u8) -> Option<()> {
         self.cost += 1;
         if depth == 0 || self.cost > 64 || expr.ty != Ty::F64 {
@@ -86,6 +110,18 @@ impl Operands<'_> {
                     }
                 } else {
                     self.input(p.root)?;
+                }
+            }
+            Logical::SliceIndex(slice, at, _) if seed && unroll::variable(at)? == self.item => {
+                let (root, len) = shared_slice(self.locals, slice)?;
+                if !self.lengths.contains(&len) {
+                    self.dependencies.push(root);
+                    self.lengths.push(len);
+                }
+                // Include the original checked load in the growth bound.
+                self.cost += 5;
+                if self.cost > 64 {
+                    return None;
                 }
             }
             Logical::Float(Float::FromU64, args) if seed => {
@@ -190,6 +226,8 @@ fn plan<'a>(locals: &[Local], test: &Expr, statements: &'a [Stmt], save: bool) -
     let mut p = Operands {
         inputs: vec![],
         dependencies: vec![],
+        item: *x,
+        lengths: vec![],
         locals,
         cost: 0,
     };
@@ -225,7 +263,9 @@ fn plan<'a>(locals: &[Local], test: &Expr, statements: &'a [Stmt], save: bool) -
     // step. Require a pure outer test, no later writes to the counter,
     // and no seed that depends on a stale value of this or another seed.
     let stable = save
-        && (matches!(end.kind, Logical::U64(_)) || unroll::variable(end).is_some())
+        && (matches!(end.kind, Logical::U64(_))
+            || unroll::variable(end).is_some()
+            || matches!(&end.kind, Logical::SliceLen(slice) if shared_slice(locals, slice).is_some()))
         && p.inputs[..seeds.len()].iter().any(|v| !v.literal)
         && !p.dependencies.iter().any(|v| {
             *v == id || *v == *counter || p.inputs[..seeds.len()].iter().any(|a| a.id == *v)
@@ -245,6 +285,7 @@ fn plan<'a>(locals: &[Local], test: &Expr, statements: &'a [Stmt], save: bool) -
     Some(Plan {
         stable,
         inputs: p.inputs,
+        lengths: p.lengths,
         item: scalar(locals, *x, I64)?,
         next: scalar(locals, id, I64)?,
         count: scalar(locals, *counter, I64)?,
@@ -321,7 +362,7 @@ impl Body<'_, '_> {
         }
         // Charge seed evaluation, input keys, saved states and both copies
         // of the inner arithmetic against the shared expansion allowance.
-        let cost = 42 + 16 * p.inputs.len() + 3 * p.cost;
+        let cost = 42 + 16 * p.inputs.len() + 3 * p.cost + 6 * p.lengths.len();
         if cost > self.loops.available - self.loops.growth {
             return Ok(false);
         }
@@ -330,9 +371,10 @@ impl Body<'_, '_> {
         self.pairs.packed += 1;
         if self.loops.measure {
             self.pairs.record(format_args!(
-                "f64x2:recurrence({}){}",
+                "f64x2:recurrence({}){}{}",
                 p.inputs.len(),
-                if p.stable { "+saved-seeds" } else { "" }
+                if p.stable { "+saved-seeds" } else { "" },
+                if p.lengths.is_empty() { "" } else { "+indexed" }
             ));
         }
         self.emit_recurrence_batch(test, &p)?;
@@ -432,8 +474,27 @@ impl Body<'_, '_> {
         };
         let item = self.fb.use_var(p.item);
         let next = self.fb.use_var(p.next);
-        // Only the prediction uses wrapping offsets. It neither indexes
-        // memory nor replaces the actual checked step on the outer loop.
+        // The actual lane has already evaluated all its checks in order.
+        // Prove the *whole* predicted window separately for every view,
+        // even for reads proved in the original loop. Do not add WIDTH
+        // to an untrusted index. On a short view resume the actual lane
+        // with its real seeds and discard any stale predictions.
+        if !p.lengths.is_empty() {
+            self.fb.def_var(left, zero);
+            for &word in &p.lengths {
+                let len = self.fb.use_var(self.words[word]);
+                let inside = self.fb.ins().icmp(IntCC::UnsignedLessThan, item, len);
+                let room = self.fb.ins().isub(len, item);
+                let full =
+                    self.fb
+                        .ins()
+                        .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, room, WIDTH as i64);
+                let safe = self.fb.ins().band(inside, full);
+                let ready = self.fb.create_block();
+                self.fb.ins().brif(safe, ready, &[], tail, &[]);
+                self.switch_to(ready);
+            }
+        }
         let mut seeds = vec![current];
         for lane in 1..WIDTH {
             let next = self.fb.ins().iadd_imm_s(next, (lane - 1) as i64);

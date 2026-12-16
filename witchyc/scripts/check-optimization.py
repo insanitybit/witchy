@@ -10475,6 +10475,35 @@ fn orbit(out: &Console<Write>, n: U64, end: F64):
         out.print_int(F64.bits(total))
         out.print_int(F64.bits(speed))
 
+fn sampled(out: &Console<Write>, a: &[F64], b: &[F64], stop: U64):
+    for x in 0..a.len():
+        let rate = a[x] * 0.5 + b[x]
+        let mut value = 0.0
+        let mut total = 1.0
+        let mut i: U64 = 0
+        while i < 21 && value < 4.0:
+            value = value + rate
+            total = total + value
+            i += 1
+        out.print_int(i)
+        out.print_int(F64.bits(total))
+        out.print_int(F64.bits(rate))
+        if x == stop:
+            break
+
+fn changing(out: &Console<Write>, a: &mut [F64]):
+    for x in 0..a.len():
+        let rate = a[x]
+        let mut value = 0.0
+        let mut i: U64 = 0
+        while i < 17 && value < 2.0:
+            value = value + rate
+            value = value * 2.0
+            i += 1
+        if x == 0:
+            a[1] = 4.0
+        out.print_int(i)
+
 fn stride(out: &Console<Write>, n: U64):
     let mut index: U64 = 0
     while index < n:
@@ -10555,6 +10584,13 @@ fn main(out: Console<Write>):
     orbit(&out, 0, 7.0)
     orbit(&out, 9, 3.0)
     orbit(&out, 3, 0.0 / 0.0)
+    let mut rates: [F64; 9] = [0.25, 0.0, 1.0, 7.0, 0.5, 0.25, 4.0, 2.0, 5.0]
+    let extra: [F64; 9] = [0.0; 9]
+    for n in 0..10:
+        sampled(&out, rates.slice().part(0, n), extra.slice(), n)
+        if n > 0:
+            sampled(&out, rates.slice(), extra.slice().part(0, n), n - 1)
+    changing(&out, rates.slice_mut().part(0, 2))
     stride(&out, 8)
     change(&out, 10, 0.0)
     change(&out, 4, 2.0)
@@ -10593,6 +10629,17 @@ fn main(out: Console<Write>):
                 total += value
                 i += 1
             lanes.extend((x, i, bits(total), bits(x / 4.0)))
+    rates = (0.25, 0.0, 1.0, 7.0, 0.5, 0.25, 4.0, 2.0, 5.0)
+    for n in range(1, 10):
+        # Shorter second view must never be read past the early break.
+        for speed in rates[:n] * 2:
+            value, total, i = 0.0, 1.0, 0
+            while i < 21 and value < 4.0:
+                value += speed * 0.5
+                total += value
+                i += 1
+            lanes.extend((i, bits(total), bits(speed * 0.5)))
+    lanes.extend((3, 1))
     for x in (0, 2, 3, 4, 5, 6, 7):
         speed = a = x / 8.0
         b = 1.0
@@ -10642,6 +10689,11 @@ fn main(out: Console<Write>):
             row = rows["pairs", name]
             assert ("f64x2:recurrence" in row["decisions"]) == (active and name != "noisy"), row
             assert ("+saved-seeds" in row["decisions"]) == (active and name == "orbit"), row
+        row = rows["pairs", "sampled"]
+        assert ("+saved-seeds+indexed" in row["decisions"]) == active, row
+        assert "recurrence" not in rows["pairs", "changing"]["decisions"]
+        sampled = code.split("; sampled after Cranelift's mid-end\n")[1].split("}")[0]
+        assert ("f64x2" in sampled) == active, sampled
         twice = code.split("; : twice as lowered\n")[1].split("}")[0]
         assert ("fmul" in twice) == (mode == "disabled"), twice
         assert ("fadd" in twice) == (mode != "disabled"), twice
