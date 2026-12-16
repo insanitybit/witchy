@@ -16,7 +16,7 @@
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
 tuf/canonical.wy: Allocator ; no unchecked ; digest sha384:47588df50ae7d0cbc1e266ab1813affc5e93232388ce6e62bb2640aeb340730640776f81ae17373b53a1bc483beaa4ab
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
-<standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
+<standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:2a015630addd180a8edc48c62d6ed0daac49a303f171851a718a2a011db04a23b544e0fbc9ee694ab2c54541e9f6fe88
 tuf/metadata.wy: nothing ; no unchecked ; digest sha384:219f752f9e673cf609ec27ef5a3a531993352d7a12861d53984514ae44737b21e31964cbda2e3dca73da4d64ca3227a2
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, File<Read> ; no unchecked ; digest sha384:7e9b4fc6ca0323651b4d6ac45cd5abe41168f4edd0da40bd33d001626d552e7d648946ee17b339787fb345e1704f85fc
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152

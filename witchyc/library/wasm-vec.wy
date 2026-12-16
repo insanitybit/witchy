@@ -185,6 +185,20 @@ impl Vec<U8>:
         (*vector).length = Usize.checked(length + count)
         return Ok(())
 
+    // Append all eight bytes of `word`, lowest first. The fixed width leaves one check and one
+    // store, small enough to go into the caller's loop. Err(1): no room; the vector is as it was.
+    pub fn push_full_word_mut(vector: &mut Vec<U8>, word: U64) -> Result<(), U64>:
+        ensures memory.same_allocation(vector.data, old(vector.data))
+        ensures vector.capacity == old(vector.capacity)
+        proof:
+            auto
+        let length = (*vector).length
+        if 8 > (*vector).capacity - length:
+            return Err(1)
+        memory.init_word_unchecked(&mut (*vector).data, length, word, 8)
+        (*vector).length = Usize.checked(length + 8)
+        return Ok(())
+
     // Append the `count` bytes of `source` from `at`, at most eight, in one read and one write
     // (`String.push_string` copies a word at a time). Err(1): more than eight, past the end of
     // `source`, or no room; the vector is as it was.

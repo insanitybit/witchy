@@ -1,0 +1,107 @@
+// Base64 at every length around the sixteen-character blocks, and every byte value at every
+// place of a 64-character text: what is accepted, the bytes, and where a refusal points.
+import console
+import encoding
+import string
+import vec
+
+fn add(sum: &mut U64, value: U64):
+    *sum = (*sum * 31 + value) % 1000000007
+
+fn bytes_into(sum: &mut U64, bytes: Vec<U8>):
+    add(sum, bytes.len() + 7)
+    for byte in &bytes:
+        add(sum, U8.to_u64(*byte))
+    bytes.close()
+
+fn decode_both(allocator: &Allocator, text: &[U8], sum: &mut U64):
+    match decode_base64url(allocator, text):
+        Ok(bytes):
+            bytes_into(sum, bytes)
+        Err(InvalidBase64(at)):
+            add(sum, at + 100000)
+        Err(Base64Allocation(code)):
+            unreachable
+    match decode_base64(allocator, text):
+        Ok(bytes):
+            bytes_into(sum, bytes)
+        Err(at):
+            add(sum, at + 100000)
+
+fn push(text: &mut String, allocator: &Allocator, bytes: &[U8], url: Bool):
+    let done = if url: push_base64url(text, allocator, bytes) else: push_base64(text, allocator, bytes)
+    if let Err(code) = done:
+        unreachable
+
+fn full_word(allocator: &Allocator, console: &Console<Write>):
+    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, 15) else Err(code):
+        unreachable
+    let mut bytes = made
+    if let Err(code) = bytes.push_full_word_mut(0x0807060504030201):
+        unreachable
+    match bytes.push_full_word_mut(0):
+        Ok:
+            unreachable
+        Err(code):
+            console.print("${code} ${bytes.len()} ${U8.to_u64(bytes[0])} ${U8.to_u64(bytes[7])}")
+    // Every shorter count, over what longer ones left behind.
+    let mut sum: U64 = 0
+    for count in 0..9:
+        for start in 0..4:
+            bytes.clear_mut()
+            for i in 0..start:
+                if let Err(code) = bytes.push_word_mut(9, 1):
+                    unreachable
+            if let Err(code) = bytes.push_word_mut(0xF8E7D6C5B4A39281, count):
+                unreachable
+            add(&mut sum, bytes.len())
+            for byte in &bytes:
+                add(&mut sum, U8.to_u64(*byte))
+    console.print_int(sum)
+    bytes.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    full_word(&allocator, &console)
+    let Ok(made): Vec<U8> = Vec.filled(&allocator, 6200, 0) else Err(code):
+        unreachable
+    let mut data = made
+    let mut seed: U64 = 1
+    for i in 0..data.len():
+        seed = seed * 48271 % 2147483647
+        data[i] = U8.truncate(seed >> 7)
+    let Ok(first): String = String.new(&allocator) else Err(code):
+        unreachable
+    let mut text = first
+    for form in 0..2:
+        let url = form == 1
+        let mut sum: U64 = 0
+        for length in 0..101:
+            text.clear()
+            push(&mut text, &allocator, data.as_slice().part(length, length * 2), url)
+            for byte in text.as_bytes():
+                add(&mut sum, U8.to_u64(*byte))
+            decode_both(&allocator, text.as_bytes(), &mut sum)
+        console.print_int(sum)
+        // One piece of the encoder's buffer, and a little more.
+        for length in 6143..6148:
+            text.clear()
+            push(&mut text, &allocator, data.as_slice().part(0, length), url)
+            decode_both(&allocator, text.as_bytes(), &mut sum)
+        console.print_int(sum)
+        text.clear()
+        push(&mut text, &allocator, data.as_slice().part(0, 47), url)
+        let Ok(copy): Vec<U8> = Vec.with_capacity(&allocator, 64) else Err(code):
+            unreachable
+        let mut wire = copy
+        if let Err(code) = wire.extend_from_slice_mut(&allocator, text.as_bytes()):
+            unreachable
+        for at in 0..wire.len():
+            let kept = wire[at]
+            for value in 0..256:
+                wire[at] = U8.truncate(value)
+                decode_both(&allocator, wire.as_slice(), &mut sum)
+            wire[at] = kept
+        wire.close()
+        console.print_int(sum)
+    text.close()
+    data.close()

@@ -16,6 +16,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Vec<T>.at` | `(value: &Vec<T>, index: U64) -> Result<&T, U64>` | A reference to an element in place. |
 | `Vec<T>.at_mut` | `(value: &mut Vec<T>, index: U64) -> Result<&mut T, U64>` | A reference to an element for changing it where it is. |
 | `Vec<U8>.push_word_mut` | `(vector: &mut Vec<U8>, word: U64, count: U64) -> Result<(), U64>` | Append the low `count` bytes of `word`, lowest first: eight bytes in one step where one at a time would be eight (`String.push_text` copies a literal a word at a time). |
+| `Vec<U8>.push_full_word_mut` | `(vector: &mut Vec<U8>, word: U64) -> Result<(), U64>` | Append all eight bytes of `word`, lowest first. |
 | `Vec<U8>.push_from_mut` | `(vector: &mut Vec<U8>, source: &Vec<U8>, at: U64, count: U64) -> Result<(), U64>` | Append the `count` bytes of `source` from `at`, at most eight, in one read and one write (`String.push_string` copies a word at a time). |
 | `Vec<U8>.word_at` | `(vector: &Vec<U8>, from: U64, count: U64) -> U64` | Bytes `from..from + count` (eight when `count` is more) as one number, lowest byte first: a byte past `count` or past the end reads as zero. |
 | `Vec<T>.close` | `(input: Vec<T>) -> ()` | The cells past `length` are empty already, so only the first `length` are emptied. |

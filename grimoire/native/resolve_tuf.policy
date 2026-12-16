@@ -21,7 +21,7 @@
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 diagnostics.wy: Stderr ; no unchecked ; digest sha384:ed7bce9583da15601f2c854933a88b7aa1502feebac3551269d6f52bf277f3fce58c72b4c02ff682f661b5b514a954ad
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
-<standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
+<standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:2a015630addd180a8edc48c62d6ed0daac49a303f171851a718a2a011db04a23b544e0fbc9ee694ab2c54541e9f6fe88
 digest.wy: Allocator ; no unchecked ; digest sha384:e7ba6220532bc9ad15f62cc2992ad34603a1a6fcb0611bda1549203a799eead973c59ac401e73c24184d8ed2b2885e48
 <standard>/wasm-json.wy: nothing ; no unchecked ; digest sha384:c258f0ab1e6898cb805750fba1275f45c9bbb2390ede72711cf79d49ba0ca4514eadc76f6b36ad9b18b253e845a5408b
 fetch_evidence.wy: Allocator ; no unchecked ; digest sha384:9128c540f1d9d0ba29728c922716c9340632102230c6268f68671cf4a061440ed0dcca3c81e21c42269a691e478fff10

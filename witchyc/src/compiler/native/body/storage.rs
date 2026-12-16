@@ -344,6 +344,76 @@ impl Body<'_, '_> {
         self.fb.ins().iconst(I64, value as i64)
     }
 
+    /// Store the low `count` bytes of `word`, at most eight, with no byte written outside them:
+    /// one store of a whole word, else stores of both ends that may overlap in the middle.
+    fn store_word_prefix(&mut self, address: Value, word: Value, count: Value) {
+        use cranelift_codegen::ir::{MemFlagsData, types::{I8, I32}};
+        let flags = MemFlagsData::new();
+        // A written count needs no test, and the body is then small enough to inline.
+        if self.literal(count) == Some(8) {
+            self.fb.ins().store(flags, word, address, 0);
+            return;
+        }
+        let [whole, part, half, few, some, done] = std::array::from_fn(|_| self.fb.create_block());
+        let eight = self.fb.ins().icmp_imm_u(super::IntCC::Equal, count, 8);
+        self.fb.ins().brif(eight, whole, &[], part, &[]);
+        self.fb.seal_block(whole);
+        self.fb.seal_block(part);
+
+        self.fb.switch_to_block(whole);
+        self.fb.ins().store(flags, word, address, 0);
+        self.fb.ins().jump(done, &[]);
+
+        self.fb.switch_to_block(part);
+        let four = self.fb.ins().icmp_imm_u(super::IntCC::UnsignedGreaterThanOrEqual, count, 4);
+        self.fb.ins().brif(four, half, &[], few, &[]);
+        self.fb.seal_block(half);
+        self.fb.seal_block(few);
+
+        // Four to seven: the first four and the last four.
+        self.fb.switch_to_block(half);
+        self.store_word_bytes(address, word, count, I32);
+        self.fb.ins().jump(done, &[]);
+
+        // One to three: the first, the middle and the last.
+        self.fb.switch_to_block(few);
+        self.fb.ins().brif(count, some, &[], done, &[]);
+        self.fb.seal_block(some);
+        self.fb.switch_to_block(some);
+        self.store_word_bytes(address, word, count, I8);
+        let middle = self.fb.ins().ushr_imm_u(count, 1);
+        let bits = self.fb.ins().ishl_imm_u(middle, 3);
+        let value = self.fb.ins().ushr(word, bits);
+        let at = self.fb.ins().iadd(address, middle);
+        self.fb.ins().istore8(flags, value, at, 0);
+        self.fb.ins().jump(done, &[]);
+        self.fb.seal_block(done);
+        self.fb.switch_to_block(done);
+    }
+
+    fn literal(&self, value: Value) -> Option<i64> {
+        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
+        let dfg = &self.fb.func.dfg;
+        let ValueDef::Result(inst, _) = dfg.value_def(dfg.resolve_aliases(value)) else { return None };
+        match dfg.insts[inst] {
+            InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits()),
+            _ => None,
+        }
+    }
+
+    /// The first and the last `ty` of the low `count` bytes of `word`.
+    fn store_word_bytes(&mut self, address: Value, word: Value, count: Value, ty: cranelift_codegen::ir::Type) {
+        let flags = cranelift_codegen::ir::MemFlagsData::new();
+        let first = self.fb.ins().ireduce(ty, word);
+        self.fb.ins().store(flags, first, address, 0);
+        let from = self.fb.ins().iadd_imm_s(count, -i64::from(ty.bytes()));
+        let bits = self.fb.ins().ishl_imm_u(from, 3);
+        let shifted = self.fb.ins().ushr(word, bits);
+        let last = self.fb.ins().ireduce(ty, shifted);
+        let at = self.fb.ins().iadd(address, from);
+        self.fb.ins().store(flags, last, at, 0);
+    }
+
     pub(super) fn allocator_grant(&mut self, receiver: &Expr) -> Result<Value> {
         if self.abi.allocator_marker && super::super::demand::marker(receiver) {
             // Same marker as EntryAllocator. Launch and heap still verify the grant.
@@ -522,8 +592,8 @@ impl Body<'_, '_> {
                 self.runtime(Runtime::FillArray, &[base, count, width, value])?;
             }
             ReadWordUnchecked | InitWordUnchecked => {
-                let temp = self.scratch(Ty::U64)?;
                 if op == ReadWordUnchecked {
+                    let temp = self.scratch(Ty::U64)?;
                     let bytes = self.one(operand()?)?;
                     let address = self.allocation_range(base, index, bytes, 1, 2)?;
                     let zero = self.constant(0);
@@ -533,8 +603,13 @@ impl Body<'_, '_> {
                 }
                 let lanes = self.abi_lanes(operand()?)?;
                 let [word, count] = lanes.as_slice() else { return Err(error("expected a word and count")); };
-                self.store_typed(temp, Ty::U64, &[*word])?;
                 let address = self.allocation_range(base, index, *count, 1, 0)?;
+                if cfg!(target_endian = "little") {
+                    self.store_word_prefix(address, *word, *count);
+                    return Ok(Vec::new());
+                }
+                let temp = self.scratch(Ty::U64)?;
+                self.store_typed(temp, Ty::U64, &[*word])?;
                 self.runtime(Runtime::CopySlice, &[address, temp, *count])?;
             }
         }

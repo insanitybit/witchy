@@ -1,47 +1,87 @@
 // Bytes as text and back: padded base64, unpadded base64url, and hex.
-// Safe code on String's and Vec's public methods: no proofs, nothing unchecked. Writing packs
-// the characters eight to a `push_ascii` word; reading writes each byte through the slice of
-// a Vec made full at the exact size first.
+// Safe code on String's and Vec's public methods: no proofs, nothing unchecked. Base64 goes
+// sixteen characters at a time, and by groups of four at the end or from a block that holds a
+// bad character, whose place the error gives.
 import "wasm-string.wy"
 import "wasm-vec.wy"
+import "wasm-simd.wy"
 
-// The base64 character for a six-bit value.
-fn base64_char(value: U64, url: Bool) -> U64:
-    if value < 26:
-        return 65 + value
-    if value < 52:
-        return 97 + value - 26
-    if value < 62:
-        return 48 + value - 52
-    if url:
-        if value == 62:
-            return 45
-        return 95
+// The characters of the two alphabets. Each is a function of one byte, so a native build reads
+// a table it has checked against all 256 inputs.
+fn base64_char(value: U8) -> U8:
     if value == 62:
-        return 43
-    return 47
+        return '+'
+    if value == 63:
+        return '/'
+    return common_char(value)
 
-// The six-bit value of a base64 character; 64 for one that is not.
-fn base64_value(byte: U64, url: Bool) -> U64:
-    if byte >= 65 && byte <= 90:
-        return byte - 65
-    if byte >= 97 && byte <= 122:
-        return byte - 97 + 26
-    if byte >= 48 && byte <= 57:
-        return byte - 48 + 52
-    if (url && byte == 45) || (!url && byte == 43):
+fn base64url_char(value: U8) -> U8:
+    if value == 62:
+        return '-'
+    if value == 63:
+        return '_'
+    return common_char(value)
+
+fn common_char(value: U8) -> U8:
+    if value < 26:
+        return value + 65
+    if value < 52:
+        return value + 71
+    if value < 62:
+        return value - 4
+    return '='
+
+// The six-bit value of a character; 64 for one that is not in the alphabet.
+fn base64_value(byte: U8) -> U64:
+    if byte == '+':
         return 62
-    if (url && byte == 95) || (!url && byte == 47):
+    if byte == '/':
         return 63
+    return common_value(byte)
+
+fn base64url_value(byte: U8) -> U64:
+    if byte == '-':
+        return 62
+    if byte == '_':
+        return 63
+    return common_value(byte)
+
+fn common_value(byte: U8) -> U64:
+    let value = U8.to_u64(byte)
+    if value >= 65 && value <= 90:
+        return value - 65
+    if value >= 97 && value <= 122:
+        return value - 97 + 26
+    if value >= 48 && value <= 57:
+        return value - 48 + 52
     return 64
+
+fn encode_six(group: U64, shift: U64, url: Bool) -> U64:
+    let value = U8.truncate((group >> shift) & 63)
+    if url:
+        return U8.to_u64(base64url_char(value))
+    return U8.to_u64(base64_char(value))
+
+fn decode_six(byte: U8, url: Bool) -> U64:
+    if url:
+        return base64url_value(byte)
+    return base64_value(byte)
 
 // The four characters of one group of three bytes, first in the low byte.
 fn base64_group(group: U64, url: Bool) -> U64:
-    return base64_char(group >> 18, url) | (base64_char((group >> 12) % 64, url) << 8) | (base64_char((group >> 6) % 64, url) << 16) | (base64_char(group % 64, url) << 24)
+    return encode_six(group, 18, url) | (encode_six(group, 12, url) << 8) | (encode_six(group, 6, url) << 16) | (encode_six(group, 0, url) << 24)
 
-// Append `bytes` in base64. Err(1): no room (part may have been added). Six bytes are eight
-// characters: one word built in place and one write (each character went through a call and
-// a record in the frame: 500 instructions a byte, 2026-11-22).
+fn split_sixes(lanes: U64) -> U64:
+    return ((lanes >> 10) & 0x0000003F0000003F) | ((lanes << 4) & 0x00003F0000003F00) | ((lanes >> 6) & 0x003F0000003F0000) | ((lanes << 8) & 0x3F0000003F000000)
+
+// What to add to a value to make its character: lane 0 for a..z, 1..=10 for digits, 11 and 12
+// for the last two, 13 for A..Z.
+fn encode_offsets(url: Bool) -> U8x16:
+    if url:
+        return U8x16(0xFCFCFCFCFCFCFC47, 0x00004120EFFCFCFC)
+    return U8x16(0xFCFCFCFCFCFCFC47, 0x000041F0EDFCFCFC)
+
+// Append `bytes` in base64. Err(1): no room (part may have been added).
 pub fn push_base64(text: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>:
     return push_base64_form(text, allocator, bytes, false)
 
@@ -49,33 +89,66 @@ pub fn push_base64(text: &mut String, allocator: &Allocator, bytes: &[U8]) -> Re
 pub fn push_base64url(text: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>:
     return push_base64_form(text, allocator, bytes, true)
 
+// The input is encoded in pieces of at most BASE64_PIECE bytes, a multiple of three, into one
+// buffer that is then appended to the text, whose room is made once.
+const BASE64_PIECE: U64 = 6144
+
 fn push_base64_form(text: &mut String, allocator: &Allocator, bytes: &[U8], url: Bool) -> Result<(), U64>:
     let length = bytes.len()
+    if length == 0:
+        return Ok(())
+    let piece = if length < BASE64_PIECE: length else: BASE64_PIECE
+    if length / 3 >= 4611686018427387903:
+        return Err(1)
+    text.reserve(allocator, (length + 2) / 3 * 4)?
+    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, (piece + 2) / 3 * 4) else Err(code):
+        return Err(1)
+    let mut buffer = made
     let mut at: U64 = 0
-    while length - at >= 6:
-        let first = (U8.to_u64(bytes[at]) << 16) + (U8.to_u64(bytes[at + 1]) << 8) + U8.to_u64(bytes[at + 2])
-        let second = (U8.to_u64(bytes[at + 3]) << 16) + (U8.to_u64(bytes[at + 4]) << 8) + U8.to_u64(bytes[at + 5])
-        text.push_ascii(allocator, base64_group(first, url) | (base64_group(second, url) << 32), 8)?
-        at += 6
-    if length - at >= 3:
+    while at < length:
+        let end = if length - at > BASE64_PIECE: at + BASE64_PIECE else: length
+        buffer.clear_mut()
+        if let Err(code) = encode_piece(&mut buffer, bytes.part(at, end), url):
+            buffer.close()
+            return Err(code)
+        if let Err(code) = text.push_utf8_slice(allocator, buffer.as_slice()):
+            buffer.close()
+            return Err(code)
+        at = end
+    buffer.close()
+    return Ok(())
+
+// `bytes` as characters into room already in `out`.
+fn encode_piece(out: &mut Vec<U8>, bytes: &[U8], url: Bool) -> Result<(), U64>:
+    let length = bytes.len()
+    let mut at: U64 = 0
+    if length >= 16:
+        let offsets = encode_offsets(url)
+        while length - at >= 16:
+            // Each group of three bytes goes in a 32-bit lane as its second, first, third and
+            // second bytes. Every six-bit field then lies unbroken in the lane, and one shift and
+            // mask places it.
+            let spread = U8x16.load(bytes, at).swizzle(U8x16(0x0405030401020001, 0x0A0B090A07080607))
+            let six = U8x16(split_sixes(spread.low), split_sixes(spread.high))
+            // Which of `offsets` makes the value its character.
+            let upper = U8x16.splat(26).cmp_gt(six).bit_and(U8x16.splat(13))
+            let block = six.wrapping_add(offsets.swizzle(six.saturating_sub(U8x16.splat(51)).bit_or(upper)))
+            out.push_full_word_mut(block.low)?
+            out.push_full_word_mut(block.high)?
+            at += 12
+    while length - at >= 3:
         let group = (U8.to_u64(bytes[at]) << 16) + (U8.to_u64(bytes[at + 1]) << 8) + U8.to_u64(bytes[at + 2])
-        text.push_ascii(allocator, base64_group(group, url), 4)?
+        out.push_word_mut(base64_group(group, url), 4)?
         at += 3
     let left = length - at
-    if left > 0:
-        let mut group = U8.to_u64(bytes[at]) << 16
-        if left == 2:
-            group += U8.to_u64(bytes[at + 1]) << 8
-        let mut third: U64 = 61
-        if left == 2:
-            third = base64_char((group >> 6) % 64, url)
-        let word = base64_char(group >> 18, url) | (base64_char((group >> 12) % 64, url) << 8) | (third << 16) | (61 << 24)
-        let count = if url:
-            left + 1
-        else:
-            4
-        return text.push_ascii(allocator, word, count)
-    return Ok(())
+    if left == 0:
+        return Ok(())
+    let mut group = U8.to_u64(bytes[at]) << 16
+    if left == 2:
+        group += U8.to_u64(bytes[at + 1]) << 8
+    let third = if left == 2: encode_six(group, 6, url) else: 61
+    let word = encode_six(group, 18, url) | (encode_six(group, 12, url) << 8) | (third << 16) | (61 << 24)
+    return out.push_word_mut(word, if url: left + 1 else: 4)
 
 // The bytes base64 `text` encodes. Err(position): a character that is not of the alphabet,
 // `=` other than one or two at the very end, or a length that is not a multiple of four (its
@@ -130,62 +203,112 @@ fn decode_base64_form(allocator: &Allocator, text: &[U8], url: Bool, max_bytes: 
         size += tail - 1
     if size > max_bytes:
         return Err(Base64Limit(size))
-    let Ok(room): Vec<U8> = Vec.filled(allocator, size, 0) else Err(code):
+    let Ok(room): Vec<U8> = Vec.with_capacity(allocator, size) else Err(code):
         return Err(Base64Decode(Base64Allocation(code)))
     let mut made = room
-    match base64_into(made.as_mut_slice(), text, padding, url):
+    match base64_into(&mut made, text, padding, url):
         Ok:
             return Ok(made)
         Err(position):
             made.close()
             return Err(Base64Decode(InvalidBase64(position)))
 
-// `text`'s groups of four characters as three bytes each into `out`, which has exactly the
-// room for them (the last group gives `padding` fewer).
-fn base64_into(out: &mut [U8], text: &[U8], padding: U64, url: Bool) -> Result<(), U64>:
+// The six-bit values of sixteen characters. `valid` is all ones in each lane that held a
+// character of the alphabet; the other lanes of `six` mean nothing.
+type Sixes:
+    six: U8x16
+    valid: U8x16
+
+// All ones in each lane that holds one of the `count` values from `first`.
+fn within(text: U8x16, first: U8, count: U8) -> U8x16:
+    return U8x16.splat(count).cmp_gt(text.wrapping_sub(U8x16.splat(first)))
+
+fn decode_block(text: U8x16, url: Bool) -> Sixes:
+    let upper = within(text, 'A', 26)
+    let lower = within(text, 'a', 26)
+    let digit = within(text, '0', 10)
+    let next = text.cmp_eq(U8x16.splat(U8.truncate(if url: 45 else: 43)))
+    let last = text.cmp_eq(U8x16.splat(U8.truncate(if url: 95 else: 47)))
+    // What to add, modulo 256: -65, -71, 4, then 62 and 63 less the character.
+    let letters = upper.bit_and(U8x16.splat(191)).bit_or(lower.bit_and(U8x16.splat(185)))
+    let marks = next.bit_and(U8x16.splat(U8.truncate(if url: 17 else: 19))).bit_or(last.bit_and(U8x16.splat(U8.truncate(if url: 224 else: 16))))
+    let offset = letters.bit_or(digit.bit_and(U8x16.splat(4))).bit_or(marks)
+    let valid = upper.bit_or(lower).bit_or(digit).bit_or(next).bit_or(last)
+    return Sixes(text.wrapping_add(offset), valid)
+
+// Sixteen six-bit values as twelve bytes, and four zero bytes after them.
+fn join_block(six: U8x16) -> U8x16:
+    return U8x16(join_sixes(six.low), join_sixes(six.high)).swizzle(U8x16(0x090A040506000102, 0xFFFFFFFF0C0D0E08))
+
+fn join_sixes(lanes: U64) -> U64:
+    return ((lanes & 0x0000003F0000003F) << 18) | ((lanes & 0x00003F0000003F00) << 4) | ((lanes & 0x003F0000003F0000) >> 10) | ((lanes >> 24) & 0x0000003F0000003F)
+
+// The whole blocks of thirty-two characters before the last group, as three words each. Where
+// it stopped: at the last of them, or at a block with a character the loop below will refuse.
+fn decode_blocks(out: &mut Vec<U8>, text: &[U8], url: Bool) -> U64:
     let length = text.len()
-    let size = out.len()
     let mut at: U64 = 0
-    let mut to: U64 = 0
+    while length - at >= 36:
+        let first = decode_block(U8x16.load(text, at), url)
+        let second = decode_block(U8x16.load(text, at + 16), url)
+        if !first.valid.bit_and(second.valid).all():
+            return at
+        let a = join_block(first.six)
+        let b = join_block(second.six)
+        // The caller made room for every byte.
+        if let Err(code) = out.push_full_word_mut(a.low):
+            unreachable
+        if let Err(code) = out.push_full_word_mut(a.high | (b.low << 32)):
+            unreachable
+        if let Err(code) = out.push_full_word_mut((b.low >> 32) | (b.high << 32)):
+            unreachable
+        at += 32
+    return at
+
+// Append `text`'s groups of four characters as three bytes each to `out`, which has exactly
+// the room for them (the last group gives `padding` fewer). Err: the first bad character.
+fn base64_into(out: &mut Vec<U8>, text: &[U8], padding: U64, url: Bool) -> Result<(), U64>:
+    let length = text.len()
+    let mut at = decode_blocks(out, text, url)
     while length - at >= 4:
         let mut group: U64 = 0
         for k in 0..4:
-            let byte = U8.to_u64(text[at + k])
-            let mut value = base64_value(byte, url)
+            let byte = text[at + k]
+            let mut value = decode_six(byte, url)
             // `=` only as the padding counted above.
-            if byte == 61 && at + k >= length - padding:
+            if byte == '=' && at + k >= length - padding:
                 value = 0
             if value == 64:
                 return Err(at + k)
             group = group * 64 + value
-        if to < size:
-            out[to] = U8.truncate(group >> 16)
-        if to + 1 < size:
-            out[to + 1] = U8.truncate((group >> 8) % 256)
-        if to + 2 < size:
-            out[to + 2] = U8.truncate(group % 256)
-        to += 3
         at += 4
+        let count = if at == length: 3 - padding else: 3
+        let word = (group >> 16) | (group & 0xFF00) | ((group & 0xFF) << 16)
+        if let Err(code) = out.push_word_mut(word & (0xFFFFFF >> (24 - count * 8)), count):
+            unreachable
     if at < length:
-        return base64url_tail(out, to, text, at)
+        return base64url_tail(out, text, at)
     return Ok(())
 
-fn base64url_tail(out: &mut [U8], to: U64, text: &[U8], at: U64) -> Result<(), U64>:
-    let first = base64_value(U8.to_u64(text[at]), true)
-    let second = base64_value(U8.to_u64(text[at + 1]), true)
+fn base64url_tail(out: &mut Vec<U8>, text: &[U8], at: U64) -> Result<(), U64>:
+    let first = base64url_value(text[at])
+    let second = base64url_value(text[at + 1])
     if first == 64:
         return Err(at)
     if second == 64:
         return Err(at + 1)
-    if text.len() - at == 2:
+    let mut word = first * 4 + second / 16
+    let count = text.len() - at - 1
+    if count == 1:
         if second % 16 != 0:
             return Err(at + 1)
     else:
-        let third = base64_value(U8.to_u64(text[at + 2]), true)
+        let third = base64url_value(text[at + 2])
         if third == 64 || third % 4 != 0:
             return Err(at + 2)
-        out[to + 1] = U8.truncate((second % 16) * 16 + third / 4)
-    out[to] = U8.truncate(first * 4 + second / 16)
+        word = word | (((second % 16) * 16 + third / 4) << 8)
+    if let Err(code) = out.push_word_mut(word, count):
+        unreachable
     return Ok(())
 
 // Append `bytes` as hex, two lowercase digits each. Err(1): no room (part may have been added).
