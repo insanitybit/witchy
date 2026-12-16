@@ -8271,17 +8271,48 @@ describes the public operations and their progress guarantees.
   function instances it reaches in the plan code generation reads, the layouts those use, its
   inputs, and the compiler with its options. A case runs when no kept key matches.
 - **Decision:** the key is over the resolved plan, not the source text. Trait methods, closures
-  and constants are then what the case really uses. Functions and types are numbered by the order
-  the walk reaches them, and source places are left out, so an edit elsewhere changes no key.
+  and constants are then what the case really uses. Functions and types are named by what
+  they are, and source places are left out, so an edit elsewhere changes no key.
   A form the walk cannot read makes the case run.
 - **Decision:** `Rand`, thread order and addresses are not inputs. A test that takes them claims
   to pass whatever they are. `--fresh` runs everything, and a failure drops its key.
 - **Decision:** `always test fn` marks the exception at the case, such as a search over random
   inputs. It is a word before `test`, as `using` is a line before it, and not a runner option:
   whether a pass can stand for a run is a fact about the test.
-- **Decision:** checking and proofs always run. Code generation and linking are skipped when every
-  case of an image is.
+- **Decision:** checking and proofs run whenever anything changed (the next section has the other
+  case). Code generation and linking are skipped when every case of an image is.
 - **Evidence:** operators, numbers and Booleans in three small packages were changed one at a time (341 edits). No
   case that then failed had been reported unchanged.
 - **Not done:** the Wasm runner and `[[test]]` executables run every time. The Wasm runner links
   nothing, so there is little to save.
+
+## Finding out that nothing changed costs almost nothing (2026-12-15)
+
+- **Context:** skipping tests is meant to make development fast, so deciding must be far cheaper
+  than running. It was not. A suite with nothing to run was still parsed, checked and proved; with
+  no proof cache, as installed, that was 19.5 s for a one-case suite that uses `fs`. Each case
+  also walked and hashed everything it reaches, and the results file listed all of it per case.
+- **Decision:** a run whose every selected case passed, and could be skipped, is kept whole: each
+  path it read or asked about with the answer it used, and the lines it printed. The launcher asks
+  about the same request before it plans anything. Paths that were absent are answers too, so a
+  policy or a package list that appears is a change. The loader reports these where it reads them.
+- **Decision:** files are compared by their contents, not their times. A program has at most 64
+  files, so reading them all is cheap, and an edit that keeps a file's size and time is still seen.
+  The Lean executable and the launcher's planner are compared by file identity, size and times.
+- **Decision:** a kept run lets `grimoire test` report a pass without proving again. This is not the
+  proof cache, which stays opt-in: nothing is built from a kept run, and no build reads one. Whoever
+  can write `target` can forge one, as with `target/test-results`. A record names its project
+  directory's file and birth time, so one that arrives in a clone or a copy says nothing.
+- **Decision:** a failure drops every kept run, since a case can fail on what is no input.
+- **Decision:** each function and type has one hash, from its own text and the hashes of what it
+  refers to. Those that refer to each other are hashed by a walk of their group from each member
+  that something outside uses. Cases share the work, so its cost is the size of the code. What an
+  explanation needs is one table for each run, in `target/test-results.reach`.
+- **Decision:** the compiler is identified by the identifier its linker derives from the image
+  (`LC_UUID`, or the GNU build ID), and by a hash of the executable when there is none.
+- **Evidence:** every file-system call of the compiler was compared with the record for four
+  packages, one of them with local dependencies. What was not recorded was its own scratch space,
+  the linker's SDK and process start. A test changes, removes and relinks each recorded path in
+  turn. The mutation check was repeated with the new hashes: 241 edits, no missed change.
+- **Not done:** a suite with registry dependencies is staged and checked each time. After an edit
+  the whole suite is checked and proved again, which the proof cache makes cheap when one is set.

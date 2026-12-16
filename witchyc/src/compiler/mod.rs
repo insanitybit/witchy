@@ -1,7 +1,7 @@
 //! Type checking, proof admission, and native and WebAssembly code generation.
 //! The typed program is private to the compiler.
 mod package_tests;
-pub use package_tests::{ChangeMode, NativeTestChanges, NativeTestInput, NativeTestOutcome, NativeTestProduction, NativeTestRejection, NativeTestSelection, build_package_tests, build_native_package_tests,
+pub use package_tests::{is_native_test_request, native_test_request, unchanged_native_tests, ChangeMode, NativeTestChanges, NativeTestInput, NativeTestOutcome, NativeTestProduction, NativeTestRejection, NativeTestSelection, build_package_tests, build_native_package_tests,
     check_test_consumer, native_package_tests, native_package_tests_with_inputs, run_native_package_tests, run_private_native_package_tests};
 mod parallel;
 /// The stack a thread that compiles is given (`witchyc` runs on one). The parser's limits on
@@ -107,7 +107,9 @@ pub(crate) mod inline_generator;
 mod lending;
 pub mod loan_time;
 mod check;
+mod build_identity;
 mod files;
+mod observed;
 /// Whether a bundled file's text is, line for line, a file the compiler ships.
 pub(crate) fn shipped_text(text: &str) -> bool { files::shipped_text(text) }
 
@@ -619,6 +621,7 @@ fn read_control_bytes(path: &std::path::Path, limit: usize, kind: &str, nofollow
     }
     #[cfg(not(unix))]
     let _ = nofollow;
+    observed::kind(path);
     let file = options.open(path).map_err(report)?;
     let before = file.metadata().map_err(report)?;
     if !before.is_file() {
@@ -633,6 +636,7 @@ fn read_control_bytes(path: &std::path::Path, limit: usize, kind: &str, nofollow
     if bytes.len() as u64 != before.len() || before.modified().ok() != after.modified().ok() {
         return Err(format!("{}: {kind} changed while being read", path.display()));
     }
+    observed::contents(path, Some(&bytes));
     Ok(bytes)
 }
 

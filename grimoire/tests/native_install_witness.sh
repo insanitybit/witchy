@@ -23,6 +23,33 @@ grimoire() {
 }
 grimoire new fixture-library --lib
 test "$(grimoire test fixture-library/witchy.toml)" = 'ok test.wy::doubles'
+# The same request again is answered from the kept run, which names the planner it used.
+mv "$prefix/bin/grimoire-test-plan" "$work/planner"
+if grimoire test fixture-library > "$work/output" 2> "$work/error"; then
+    echo "a kept test run outlived its planner" >&2
+    exit 1
+fi
+mv "$work/planner" "$prefix/bin/grimoire-test-plan"
+test "$(grimoire test fixture-library)" = 'ok test.wy::doubles (cached)'
+test "$(find fixture-library/target/test-runs -type f | wc -l | tr -d ' ')" = 1
+test "$(cd fixture-library && grimoire test)" = 'ok test.wy::doubles (cached)'
+test "$(grimoire test fixture-library --case test.wy::doubles)" = 'ok test.wy::doubles (cached)'
+test "$(grimoire test fixture-library --fresh)" = 'ok test.wy::doubles'
+cp fixture-library/test.wy "$work/test.wy"
+printf '\ntest fn added() -> Result<(), Failure>:\n    return testing.ok(true)\n' >> fixture-library/test.wy
+test "$(grimoire test fixture-library)" = 'ok test.wy::doubles (cached)
+ok test.wy::added'
+test "$(grimoire test fixture-library)" = 'ok test.wy::doubles (cached)
+ok test.wy::added (cached)'
+cp "$work/test.wy" fixture-library/test.wy
+cp fixture-library/witchy.toml "$work/witchy.toml"
+printf '\n[tests]\ncase-deadline-ms = 1\n' >> fixture-library/witchy.toml
+if grimoire test fixture-library > "$work/output" 2> "$work/error"; then
+    echo "a kept test run hid a refused manifest" >&2
+    exit 1
+fi
+grep -q 'the case deadline is a number of milliseconds' "$work/error"
+cp "$work/witchy.toml" fixture-library/witchy.toml
 mkdir linked-project
 ln -s ../fixture-library/witchy.toml linked-project/witchy.toml
 if grimoire test linked-project/witchy.toml > "$work/output" 2> "$work/error"; then
@@ -79,7 +106,7 @@ test "$(grimoire test --list fixture-library)" = 'test.wy::directories input: &D
 test.wy::selected '
 test "$(grimoire test fixture-library --case test.wy::selected)" = 'ok test.wy::selected'
 test "$(grimoire test --case test.wy::selected fixture-library --list)" = 'test.wy::selected '
-test "$(grimoire test --filter '*::[rs]electe?' fixture-library)" = 'ok test.wy::selected'
+test "$(grimoire test --filter '*::[rs]electe?' fixture-library)" = 'ok test.wy::selected (cached)'
 test "$(grimoire test fixture-library --list --filter '*::[!s]*')" = 'test.wy::directories input: &Dir<Read>, output: &Dir<Write>'
 unmatched_status=0
 unmatched=$(grimoire test fixture-library --filter 'unmatched/*') || unmatched_status=$?
@@ -133,10 +160,16 @@ PACKAGE_TEST
 test "$(grimoire test fixture-app)" = 'ok test.wy::local_suite
 ok greets
 ok greets again'
+# Executable cases start every time, so a suite with one is never kept whole.
+test "$(grimoire test fixture-app)" = 'ok test.wy::local_suite (cached)
+ok greets
+ok greets again'
+test ! -e fixture-app/target/test-runs
 printf '%s\n' 'this source must not enter the executable-only suite' > fixture-app/test.wy
 test "$(grimoire test --projects fixture-app)" = 'ok greets
 ok greets again'
-test ! -e fixture-app/target
+test "$(ls fixture-app/target)" = 'test-results
+test-results.reach'
 test -z "$(ls -A "$work/runs")"
 grimoire build "$PWD/fixture-app"
 cd fixture-app

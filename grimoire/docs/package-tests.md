@@ -112,7 +112,11 @@ always test fn round_trips(random: &Rand) -> Result<(), Failure>:
     return testing.eq_u64(values.decode(values.encode(n)), n)
 ```
 
-These also always run: a case given a real directory to write to (`--write-dir`), a case that calls a package's C code, and the executables declared with `[[test]]`. The suite and its production entry are always checked and proved. Delete `target/test-results` to forget every result. The Wasm runner runs every case: it generates no machine code and links nothing, so a skip would save it little.
+These also always run: a case given a real directory to write to (`--write-dir`), a case that calls a package's C code, and the executables declared with `[[test]]`. Delete `target` to forget every result. The Wasm runner runs every case: it generates no machine code and links nothing, so a skip would save it little.
+
+When nothing at all has changed, `grimoire test` does not check or prove the program again either. After a run in which every selected case passed and could be skipped, it keeps the list of files that run read in `target/test-runs`, including those it looked for and did not find, with a hash of each. If you ask for the same thing again and every answer is the same, it prints the same cases as `(cached)`. Change any of those files, the options, the compiler or the Lean executable and the suite is checked and proved as usual. Use `--fresh` to check, prove and run everything regardless.
+
+This applies to a suite with no `always` test among those selected, no `--write-dir`, no `[[test]]` and no registry dependencies. A kept run belongs to the directory it was made in, so a copied or cloned `target` does not count. It never affects `grimoire build`, which checks and proves what it builds.
 
 ## Supplying resources
 

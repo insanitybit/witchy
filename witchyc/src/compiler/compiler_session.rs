@@ -232,8 +232,14 @@ pub(super) fn binding() -> Result<Option<String>, String> {
 }
 pub(super) fn optional_text(p: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(p) {
-        Ok(s) => Ok(Some(s)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(s) => {
+            super::observed::contents(p, Some(s.as_bytes()));
+            Ok(Some(s))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            super::observed::contents(p, None);
+            Ok(None)
+        }
         Err(e) => Err(format!("{}: {e}", p.display())),
     }
 }

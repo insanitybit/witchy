@@ -9,6 +9,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use super::observed;
+
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// One contiguous segment of the bundled compiler input.
@@ -354,6 +356,7 @@ fn module_name(path: &Path) -> Option<String> {
 fn package(program: &Path, name: &str) -> Result<(PathBuf, Option<Vec<String>>), String> {
     let list = program.with_extension("packages");
     let text = fs::read_to_string(&list).map_err(|_| format!("no package list {} names packages", list.display()))?;
+    observed::contents(&list, Some(text.as_bytes()));
     for (number, line) in text.lines().enumerate() {
         if let Some((listed, _, target)) = package_row(&list, number, line)? && listed == name {
             return package_target(&list, number, target);
@@ -447,7 +450,10 @@ impl CheckoutReview {
         const LIMIT: usize = 32 << 20;
         let read = |path: &Path| {
             match fs::metadata(path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    observed::contents(path, None);
+                    Ok(None)
+                }
                 Err(error) => Err(format!("{}: {error}", path.display())),
                 Ok(_) => {
                     let bytes = super::read_control_bytes(path, LIMIT, "a checkout control file", false)?;
@@ -484,10 +490,10 @@ impl CheckoutReview {
                 return Err(format!("{} line {}: invalid checkout package name", list.display(), number + 1));
             }
             let (source, requires) = package_target(&list, number, target)?;
-            if source.ancestors().any(Path::is_symlink) {
+            if source.ancestors().any(|path| observed::kind(path).is_symlink()) {
                 return Err(format!("{}: local package path contains a symbolic link", source.display()));
             }
-            let entry = source.canonicalize().map_err(|error| format!("{}: {error}", source.display()))?;
+            let entry = observed::canonicalize(&source).map_err(|error| format!("{}: {error}", source.display()))?;
             if package_test_member(&entry) {
                 return Err("a local dependency entry cannot be a package test member".into());
             }
@@ -525,8 +531,8 @@ impl CheckoutReview {
 }
 
 fn package_test_member(entry: &Path) -> bool {
-    entry.ancestors().skip(1).find(|path| path.join("witchy.toml").is_file())
-        .is_some_and(|owner| owner.join("test.wy").is_file()
+    entry.ancestors().skip(1).find(|path| observed::kind(&path.join("witchy.toml")).is_file())
+        .is_some_and(|owner| observed::kind(&owner.join("test.wy")).is_file()
             && (entry == owner.join("test.wy") || entry.starts_with(owner.join("tests"))))
 }
 
@@ -646,13 +652,14 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
         None => {
             use std::os::unix::fs::MetadataExt;
             if scope.is_some() {
-                let m=fs::symlink_metadata(path).map_err(fail)?;
+                let m=fs::symlink_metadata(observed::kind(path)).map_err(fail)?;
                 if !m.is_file() || m.nlink()!=1 {
                     let kind = if matches!(scope, Some(BundleScope::Test(..))) { "test" } else { "frozen build" };
                     return Err(format!("{kind} source needs a singly linked regular file"));
                 }
             }
             File::open(path).map_err(fail)?.take(limit).read_to_string(&mut source).map_err(fail)?;
+            observed::contents(path, Some(source.as_bytes()));
         }
     }
     let mut body = String::with_capacity(source.len());
@@ -676,7 +683,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
             Some((relative, named)) => {
                 let inside = standard(path).is_some();
                 // First import: only now is file identity needed, so plain sources stay path independent.
-                if seen.is_empty() { seen.push((if inside { path.to_path_buf() } else { fs::canonicalize(path).map_err(fail)? }, None)); }
+                if seen.is_empty() { seen.push((if inside { path.to_path_buf() } else { observed::canonicalize(path).map_err(fail)? }, None)); }
                 // A standard module's own imports, and every import by name, are standard modules.
                 let (target, identity, package) = if named || inside {
                     let target = Path::new(STANDARD_ROOT).join(&relative);
@@ -699,7 +706,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                         package(&seen[0].0, name)
                     };
                     let (target, requires) = resolved.map_err(|e| format!("{}{}import \"@{name}\": {e}", path.display(), import_at(number)))?;
-                    let identity = fs::canonicalize(&target).map_err(|e| format!("{}{}import \"@{name}\" ({}): {e}", path.display(), import_at(number), target.display()))?;
+                    let identity = observed::canonicalize(&target).map_err(|e| format!("{}{}import \"@{name}\" ({}): {e}", path.display(), import_at(number), target.display()))?;
                     match scope {
                         Some(BundleScope::Test(root, None)) if identity.starts_with(root) =>
                             return Err("a test dependency needs a separate resolved package root".into()),
@@ -714,7 +721,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                     let target = path.parent().unwrap_or_else(|| Path::new(".")).join(&relative);
                     // The import as written, not the path it resolved to: a build tool compiles a copy,
                     // and the copy's directory means nothing to the author.
-                    let identity = fs::canonicalize(&target).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound {
+                    let identity = observed::canonicalize(&target).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound {
                         format!("{}{}import \"{relative}\": no such file beside the file that imports it (a path in quotes is read from the importing file's directory; a standard module is `import name`, a package `import \"@name\"`)", path.display(), import_at(number))
                     } else { format!("{}{}import \"{relative}\": {e}", path.display(), import_at(number)) })?;
                     // A package is the files under its directory: one of them may not reach
@@ -734,7 +741,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                                 std::path::Component::CurDir => (),
                                 _ => { escaped = true; break; }
                             }
-                            if walk.is_symlink() || (walk != base && walk.join("witchy.toml").exists()) { escaped = true; break; }
+                            if observed::kind(&walk).is_symlink() || (walk != base && observed::kind(&walk.join("witchy.toml")).exists()) { escaped = true; break; }
                         }
                         if let Some(BundleScope::Test(_, Some(packages))) = scope {
                             if owner.is_some() && package_test_member(&identity) {

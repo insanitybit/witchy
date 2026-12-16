@@ -20,7 +20,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     use std::path::Path;
     use witchy_two::compiler::{ChangeMode, NativeTestChanges, NativeTestInput, NativeTestProduction, NativeTestRejection, NativeTestSelection};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--results FILE [--explain-changes|--fresh]]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--results FILE [--explain-changes|--fresh] [--request KEY]]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
@@ -29,7 +29,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     let mut frozen_packages = None;
     let mut selection = NativeTestSelection::default();
     let (mut reject, mut expect, mut lemma) = (None, None, None);
-    let (mut results, mut mode) = (None, None);
+    let (mut results, mut mode, mut request) = (None, None, None);
     let mut inputs = Vec::new();
     let mut options = options.iter().map(String::as_str);
     while let Some(option) = options.next() {
@@ -68,6 +68,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--fixture" => inputs.push(NativeTestInput::Fixture(options.next().ok_or(usage)?)),
             "--read-dir" => inputs.push(NativeTestInput::ReadDir(options.next().ok_or(usage)?)),
             "--results" if results.is_none() => results = Some(Path::new(options.next().ok_or(usage)?)),
+            "--request" if request.is_none() => request = Some(options.next().filter(|key| witchy_two::compiler::is_native_test_request(key)).ok_or(usage)?),
             "--explain-changes" if mode.is_none() => mode = Some(ChangeMode::Explain),
             "--fresh" if mode.is_none() => mode = Some(ChangeMode::Fresh),
             "--clock" => inputs.push(NativeTestInput::Clock(options.next().ok_or(usage)?)),
@@ -82,8 +83,8 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
         (None, None, None) => {}
         _ => return Err("use --reject FILE with --expect CODE@LINE:COLUMN and an optional --lemma NAME"),
     }
-    if (mode.is_some() && results.is_none()) || (results.is_some() && !private) { return Err(usage); }
-    selection.changes = results.map(|results| NativeTestChanges { results, mode: mode.unwrap_or(ChangeMode::Skip) });
+    if ((mode.is_some() || request.is_some()) && results.is_none()) || (results.is_some() && !private) { return Err(usage); }
+    selection.changes = results.map(|results| NativeTestChanges { results, mode: mode.unwrap_or(ChangeMode::Skip), request });
     if selection.proof.is_some() && (!private || selection.list) { return Err(usage); }
     if (!run && !inputs.is_empty()) || (!private && (
         manifest_snapshot.is_some() || case_deadline.is_some() || selection.list || selection.case.is_some() || selection.filter.is_some()
@@ -240,6 +241,17 @@ fn run() -> ExitCode {
         return match witchy_two::compiler::check_test_consumer(entry.as_ref(),root.as_ref(),out.as_ref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+        };
+    }
+    // `grimoire test` asks this first, from the project's directory: print what the last run of
+    // the same request printed, if nothing it read has changed, or else the request's key.
+    if let [command, results, request @ ..] = args.as_slice() && command == "native-tests-unchanged" {
+        return match witchy_two::compiler::native_test_request(request) {
+            Ok(key) => match witchy_two::compiler::unchanged_native_tests(results.as_ref(), &key) {
+                Some(lines) => { print!("{lines}"); ExitCode::SUCCESS }
+                None => { println!("{key}"); ExitCode::from(3) }
+            },
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };
     }
     if let [command, entry, out, options @ ..] = args.as_slice() && command == "native-package-tests" {

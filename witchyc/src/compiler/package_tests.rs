@@ -4,10 +4,12 @@ mod changes;
 mod native_assertions;
 mod origin;
 mod rejection;
+mod unchanged;
 pub use changes::ChangeMode;
 pub use rejection::NativeTestRejection;
+pub use unchanged::{is_request as is_native_test_request, request as native_test_request, unchanged_native_tests};
 
-use crate::compiler::{compiler_session::CheckedSource, files, methods, proof::SelectedProofs, proof_digest, proof_session};
+use crate::compiler::{compiler_session::CheckedSource, files, methods, observed, proof::SelectedProofs, proof_digest, proof_session};
 use crate::ast::{Declaration, Expression, Statement};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -355,6 +357,8 @@ pub struct NativeTestSelection<'a> {
 pub struct NativeTestChanges<'a> {
     pub results: &'a Path,
     pub mode: ChangeMode,
+    /// What the launcher was asked, to keep the whole run under if it passes (unchanged.rs).
+    pub request: Option<&'a str>,
 }
 
 struct NativeRun<'a> {
@@ -488,6 +492,9 @@ impl LocalTestCheckouts {
     }
 }
 
+/// Everything under a directory given to a case, as a key and a kept run name it.
+pub(super) fn directory_contents(path: &Path) -> Option<String> { changes::tree(path) }
+
 pub enum NativeTestOutcome {
     Passed,
     Failed,
@@ -525,6 +532,10 @@ pub fn run_private_native_package_tests(
         }
         Ok::<(), String>(())
     };
+    let inspects = selection.list || selection.proof.is_some() || selection.rejection.is_some();
+    let recording = selection.changes
+        .filter(|options| !inspects && options.mode == ChangeMode::Skip && frozen_packages.is_none())
+        .and_then(|options| Some(unchanged::Recording::begin(options.results, options.request?)));
     check_manifest()?;
     let checkouts = manifest_snapshot.map(|_| LocalTestCheckouts::read(input, production)).transpose()?;
     let frozen = frozen_packages.map(|(author, listing)| {
@@ -537,7 +548,6 @@ pub fn run_private_native_package_tests(
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
     let releases = frozen.as_ref().map(|(digests, _)| digests.as_slice());
-    let inspects = selection.list || selection.proof.is_some() || selection.rejection.is_some();
     let changes = selection.changes.filter(|_| !inspects).map(|options| changes::Changes::read(options, case_deadline)).transpose()?;
     let proofs = selection.proof.map(|declaration| SelectedProofs { declaration, rows: Vec::new() });
     let mut run = NativeRun {
@@ -587,7 +597,11 @@ pub fn run_private_native_package_tests(
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         return Ok(NativeTestOutcome::NoMatches);
     }
-    execute_native_cases(&scratch.0, &mut run, &cancelled).map(|()| NativeTestOutcome::Passed)
+    let changes = execute_native_cases(&scratch.0, &mut run, &cancelled)?;
+    if let Some((recording, changes)) = recording.zip(changes) {
+        recording.keep(&run.cases, |case| matches!(&case.key, Some(Ok(key)) if changes.has_passed(&case.name, key)));
+    }
+    Ok(NativeTestOutcome::Passed)
 }
 
 fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {
@@ -598,22 +612,24 @@ fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {
     Ok(parent)
 }
 
-fn execute_native_cases(
+fn execute_native_cases<'a>(
     output: &Path,
-    run: &mut NativeRun<'_>,
+    run: &mut NativeRun<'a>,
     cancelled: &super::build_signal::Signals,
-) -> Result<(), String> {
+) -> Result<Option<changes::Changes<'a>>, String> {
     if cancelled.stopped() { return Err("package test execution interrupted".into()); }
     let mut changes = run.changes.take();
     if let Some(changes) = changes.as_ref().filter(|changes| changes.mode == ChangeMode::Explain) {
-        for case in run.cases.iter().filter(|case| case.enabled) {
-            if let Some(key) = &case.key { println!("{}", changes.explain(&case.name, key)); }
-        }
+        let cases = run.cases.iter().filter(|case| case.enabled).filter_map(|case| Some((case.name.as_str(), case.key.as_ref()?)));
+        for line in changes.explain_all(cases) { println!("{line}"); }
     }
     let result = run_cases(output, run, cancelled, changes.as_mut());
+    // A case can fail on what is no input, as one that draws random numbers can. Runs kept
+    // before would hide that.
+    if let Some(options) = run.selection.changes.filter(|_| result.is_err()) { unchanged::forget(options.results); }
     // Keep what passed before a failure too.
-    if let Some(changes) = &changes { changes.write(); }
-    result
+    if let Some(changes) = changes.as_ref().filter(|changes| changes.dirty()) { changes.write(); }
+    result.map(|()| changes)
 }
 
 fn run_cases(
@@ -842,11 +858,11 @@ fn publish_package_tests(
 }
 
 fn source_identity(path: &Path) -> Result<std::path::PathBuf, String> {
-    let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+    let meta = observed::kind(path).symlink_metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("package source entry must be a regular file".into());
     }
-    path.canonicalize().map_err(|e| e.to_string())
+    observed::canonicalize(path).map_err(|e| e.to_string())
 }
 
 fn check_ordinary(

@@ -108,7 +108,8 @@ since the Unix epoch. [How time works in a test](../docs/package-tests.md#time)
 
 A case that passed is skipped until the code it reaches or its inputs change.
 Use `--explain-changes` to see why each case would run, or `--fresh` to run
-them all. [What a case depends on](../docs/package-tests.md#running-only-what-changed)
+them all. If nothing has changed since the same command passed, the suite is
+not checked or proved again either. [What a case depends on](../docs/package-tests.md#running-only-what-changed)
 
 The directory flag must match the slot's `&Dir<Read>` or `&Dir<Write>` type. Each
 path component must resolve directly, without a symbolic link. The runner

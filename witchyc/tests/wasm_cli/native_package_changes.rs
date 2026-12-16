@@ -207,3 +207,137 @@ fn a_failure_is_not_kept_and_fresh_runs_everything() {
     assert!(text.contains("unchanged test.wy::sums\n") && text.contains("run test.wy::takes: its inputs changed\n"), "{text}");
     assert!(!text.contains("cached"));
 }
+
+/// What `grimoire test` does with these options: ask, then run and keep the run.
+impl Suite {
+    const PACKAGE: [&str; 2] = ["--library", "values.wy"];
+    fn ask(&self, request: &[&str]) -> Result<String, String> { self.ask_with(request, &[]) }
+    fn ask_with(&self, request: &[&str], environment: &[(&str, &str)]) -> Result<String, String> {
+        let result = Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(fs::canonicalize(&self.0.0).unwrap())
+            .envs(environment.iter().copied()).args(["native-tests-unchanged", "target/test-results"]).args(request).output().unwrap();
+        let text = String::from_utf8(result.stdout).unwrap();
+        match result.status.code() {
+            Some(0) => Ok(text),
+            Some(3) => Err(text.trim_end().to_owned()),
+            _ => panic!("{text} {:?}", result.stderr),
+        }
+    }
+    fn keep(&self, word: &str, request: &[&str]) {
+        let key = self.ask(request).expect_err("nothing is kept yet");
+        let result = self.run(word, &[&Self::PACKAGE[..], &["--request", &key]].concat());
+        assert!(result.status.success(), "{result:?}");
+    }
+}
+
+const ALL_CACHED: &str = "ok test.wy::sums (cached)\nok test.wy::limits (cached)\nok test.wy::scores (cached)\nok test.wy::doubles (cached)\nok test.wy::takes (cached)\n";
+
+#[test]
+fn an_unchanged_run_is_known_without_reading_the_program() {
+    let suite = Suite::new();
+    suite.keep("3", &["--word", "a"]);
+    assert_eq!(suite.ask(&["--word", "a"]).unwrap(), ALL_CACHED);
+    // Another request, and the same words cut elsewhere.
+    for other in [&[][..], &["--word", "b"], &["--worda"], &["--word", "a", ""]] { assert!(suite.ask(other).is_err(), "{other:?}"); }
+    for name in ["WITCHY_WASM_LEAN_ROOT", "WITCHY_WASM_READY_BINDING", "WITCHY_PROOF_CACHE", "WITCHY_NATIVE_RANGES"] {
+        assert!(suite.ask_with(&["--word", "a"], &[(name, "/elsewhere")]).is_err(), "{name}");
+    }
+
+    // Every path the run read or asked about, changed and put back. Those that were not there
+    // are as much an answer as those that were.
+    let record = fs::read_dir(suite.0.0.join("target/test-runs")).unwrap().next().unwrap().unwrap().path();
+    let record = fs::read_to_string(record).unwrap();
+    let root = fs::canonicalize(&suite.0.0).unwrap();
+    let (mut present, mut absent) = (0, 0);
+    for line in record.lines() {
+        let [question, path, _] = line.split('\t').collect::<Vec<_>>()[..] else { continue };
+        let path = std::path::Path::new(path);
+        // One asked for inside a file can only appear once that file, itself listed, is gone.
+        if !path.starts_with(&root) || question == "tree" || !path.parent().unwrap().is_dir() { continue; }
+        let before = fs::read(path).ok();
+        fs::write(path, [before.as_deref().unwrap_or_default(), b"\n"].concat()).unwrap();
+        if question == "contents" || before.is_none() { assert!(suite.ask(&["--word", "a"]).is_err(), "{line}"); }
+        match before {
+            Some(bytes) => {
+                present += 1;
+                fs::write(path, &bytes).unwrap();
+                // The same text under another name, through a link, and as one of two names.
+                let aside = root.join("aside");
+                fs::rename(path, &aside).unwrap();
+                assert!(suite.ask(&["--word", "a"]).is_err(), "{line}");
+                std::os::unix::fs::symlink(&aside, path).unwrap();
+                if question != "contents" { assert!(suite.ask(&["--word", "a"]).is_err(), "{line}"); }
+                fs::remove_file(path).unwrap();
+                fs::rename(&aside, path).unwrap();
+            }
+            None => { absent += 1; fs::remove_file(path).unwrap(); }
+        }
+        assert_eq!(suite.ask(&["--word", "a"]).unwrap(), ALL_CACHED, "{line}");
+    }
+    assert!(present >= 4 && absent >= 4, "{record}");
+
+    // A directory given to a case.
+    suite.write("data/file", "two");
+    assert!(suite.ask(&["--word", "a"]).is_err());
+    suite.write("data/file", "one");
+    suite.write("data/more", "");
+    assert!(suite.ask(&["--word", "a"]).is_err());
+    fs::remove_file(root.join("data/more")).unwrap();
+    assert_eq!(suite.ask(&["--word", "a"]).unwrap(), ALL_CACHED);
+}
+
+#[test]
+fn a_kept_run_belongs_to_its_directory() {
+    let suite = Suite::new();
+    suite.keep("3", &[]);
+    let other = Suite::new();
+    let copied = Command::new("/bin/cp").arg("-Rp").arg(suite.0.0.join("target")).arg(&other.0.0).status().unwrap();
+    assert!(copied.success() && other.ask(&[]).is_err() && suite.ask(&[]).is_ok());
+    // Even when the record names the copy's own files.
+    for record in fs::read_dir(other.0.0.join("target/test-runs")).unwrap() {
+        let path = record.unwrap().path();
+        let here = |suite: &Suite| fs::canonicalize(&suite.0.0).unwrap().display().to_string();
+        fs::write(&path, fs::read_to_string(&path).unwrap().replace(&here(&suite), &here(&other))).unwrap();
+    }
+    assert!(other.ask(&[]).is_err());
+}
+
+#[test]
+fn a_run_is_kept_only_when_all_of_it_could_be_skipped() {
+    let suite = Suite::new();
+    let key = suite.ask(&[]).unwrap_err();
+    let request = ["--library", "values.wy", "--request", &key];
+    fn and<'a>(request: &[&'a str], more: &[&'a str]) -> Vec<&'a str> { [request, more].concat() }
+    let case = ["--case", "test.wy::sums"];
+    // These say something other than which cases pass.
+    for mode in ["--fresh", "--explain-changes"] {
+        assert!(suite.run("3", &and(&request, &[mode])).status.success());
+        assert!(suite.ask(&[]).is_err(), "{mode}");
+    }
+    // A case that always runs, unless it is not one of those selected.
+    suite.write("test.wy", &TESTS.replace("test fn limits", "always test fn limits"));
+    assert!(suite.run("3", &request).status.success());
+    assert!(suite.ask(&[]).is_err());
+    assert!(suite.run("3", &and(&request, &case)).status.success());
+    assert_eq!(suite.ask(&[]).unwrap(), "ok test.wy::sums (cached)\n");
+    suite.write("test.wy", TESTS);
+    // A run that stops at a refusal or a failure.
+    suite.write("values.wy", "pub fn broken(\n");
+    assert!(!suite.run("3", &request).status.success());
+    assert!(suite.ask(&[]).is_err());
+    suite.write("values.wy", VALUES);
+    assert!(!suite.run("100", &request).status.success());
+    assert!(suite.ask(&[]).is_err());
+    // A later failure drops what was kept: the same code and inputs failed.
+    assert!(suite.run("3", &request).status.success());
+    assert_eq!(suite.ask(&[]).unwrap(), ALL_CACHED);
+    assert!(!suite.run("100", &["--fresh"]).status.success());
+    assert!(suite.ask(&[]).is_err());
+    // A record that cannot be read is no record.
+    assert!(suite.run("3", &request).status.success());
+    let path = suite.0.0.join("target/test-runs").join(&key);
+    let record = fs::read_to_string(&path).unwrap();
+    for torn in ["", "something else\n", &record[..record.len() / 2], record.split_once("\n\n").unwrap().0] {
+        fs::write(&path, torn).unwrap();
+        assert!(suite.ask(&[]).is_err(), "{torn}");
+    }
+}

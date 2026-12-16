@@ -105,6 +105,18 @@ elif [ "$#" -ne 0 ]; then
     usage >&2
     exit 2
 fi
+
+# When nothing the last passing run of this request read has changed, the compiler repeats its
+# lines and there is nothing to plan, check or run. Otherwise it names the request, for the run
+# below to be kept under.
+request=
+if [ "$package" = true ]; then
+    if answer=$("$bin/witchyc" native-tests-unchanged target/test-results "$@"); then
+        printf '%s\n' "$answer"
+        exit 0
+    fi
+    request=$answer
+fi
 . "$bin/grimoire-run-child"
 
 plan_suite() {
@@ -176,6 +188,8 @@ read_plan_value() {
 }
 
 run_package_cases() {
+    # Cases in the manifest start executables, which a kept run would not start again.
+    if [ -n "$request" ] && [ ! -d "$work/0" ]; then set -- --request "$request" "$@"; fi
     # Passing results are the project's, also when its suite runs from a frozen copy.
     set -- --results "$(pwd -P)/target/test-results" "$@"
     production_entry=
