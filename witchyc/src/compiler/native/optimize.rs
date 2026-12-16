@@ -1551,14 +1551,15 @@ impl Pipeline {
     ) -> super::Result<()> {
         use super::late_counts::tables;
         let visits = f.dfg.num_insts();
-        if inputs.words.is_empty() || visits > self.table_search_budget || !(10..=512).contains(&visits)
+        if (inputs.words.is_empty() && inputs.tables.is_empty())
+            || visits > self.table_search_budget || !(10..=512).contains(&visits)
             || self.expansion < tables::GROWTH
         {
             return Ok(());
         }
         self.table_search_budget -= visits;
         let start = self.report.as_ref().map(|_| Instant::now());
-        let result = tables::run(f, &inputs.words, bounds);
+        let result = tables::run(f, inputs, bounds);
         let count = usize::from(result.is_some());
         let growth = count * tables::GROWTH;
         self.expansion -= growth;

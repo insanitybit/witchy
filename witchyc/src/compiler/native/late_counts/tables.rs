@@ -2,14 +2,20 @@
 //! Keep the original early-exit path, or compute a saved index directly.
 //! A miss only advances a cursor by one. No ordering of table contents is
 //! required. The comparison mask also handles multiple matches and ties.
-use super::super::alias::Flow;
+use super::super::{alias::Flow, thresholds::Inputs};
 use super::{
     Block, BlockArg, CondCode, Cursor, Data, FuncCursor, Function, I64, Inst, InstBuilder, IntCC,
     MemFlagsData, Op, Operand, Value, ValueDef, binary, branch, constant, jump, result,
 };
-use cranelift_codegen::ir::types::{I8X16, I16, I64X2};
+use cranelift_codegen::ir::{
+    Endianness,
+    condcodes::FloatCC,
+    types::{F64, F64X2, I8X16, I16X8, I32X4, I64X2},
+};
 
-pub(in crate::compiler::native) const GROWTH: usize = 48;
+// At most eight loads and comparisons, eight inversions, the packing
+// tree, and one final cursor/answer selection, including new constants.
+pub(in crate::compiler::native) const GROWTH: usize = 64;
 
 enum Exit {
     Saved {
@@ -23,6 +29,59 @@ enum Exit {
         miss: Block,
     },
 }
+
+#[derive(Clone, Copy)]
+enum Relation {
+    Integer(IntCC),
+    Float(FloatCC, bool),
+}
+
+// Retain the original floating predicate, including its behavior on NaN.
+// Negating a branch is a bitwise inversion of the comparison mask, since
+// exchanging ordered predicates alone would change the unordered case.
+fn test(f: &Function, lane: Block) -> Option<(Relation, [Value; 2], [Block; 2])> {
+    let d = &f.dfg;
+    let Data::Brif { arg, blocks, .. } = d.insts[f.layout.last_inst(lane)?] else {
+        return None;
+    };
+    let (arg, inverted) = if let Some((cc, args, dest)) = branch(f, lane) {
+        if !matches!(cc, IntCC::Equal | IntCC::NotEqual)
+            || constant(f, args[1]) != Some(0)
+            || !result(f, args[0])
+                .is_some_and(|i| matches!(d.insts[i].opcode(), Op::Uextend | Op::Fcmp))
+        {
+            return (d.value_type(args[0]) == I64).then_some((Relation::Integer(cc), args, dest));
+        }
+        (args[0], cc == IntCC::Equal)
+    } else {
+        (arg, false)
+    };
+    let mut i = result(f, arg)?;
+    if let Data::Unary {
+        opcode: Op::Uextend,
+        arg,
+    } = d.insts[i]
+    {
+        i = result(f, arg)?;
+    }
+    let Data::FloatCompare {
+        opcode: Op::Fcmp,
+        cond,
+        args,
+    } = d.insts[i]
+    else {
+        return None;
+    };
+    if d.value_type(args[0]) != F64 {
+        return None;
+    }
+    Some((
+        Relation::Float(cond, inverted),
+        args.map(|v| d.resolve_aliases(v)),
+        blocks.map(|b| b.block(&d.value_lists)),
+    ))
+}
+
 struct Plan {
     entry: Inst,
     initial: Vec<Value>,
@@ -31,7 +90,7 @@ struct Plan {
     cursor: usize,
     end: Operand,
     needle: Operand,
-    relation: IntCC,
+    relation: Relation,
     base: Value,
     count: usize,
     flags: MemFlagsData,
@@ -49,7 +108,7 @@ fn plan(
     f: &Function,
     h: Block,
     flow: &Flow,
-    tables: &[(Value, u32)],
+    inputs: &Inputs,
     bounds: &[(Value, u64, u64)],
 ) -> Option<Plan> {
     let d = &f.dfg;
@@ -70,7 +129,7 @@ fn plan(
         return None;
     }
     let cursor = columns.iter().position(|&x| x == i)?;
-    let (mut relation, args, [yes, no]) = branch(f, lane)?;
+    let (mut relation, args, [yes, no]) = test(f, lane)?;
     let preds = |b| flow.cfg.pred_iter(b).map(|p| p.block);
     if [h, lane, yes, no].contains(&out)
         || h == lane
@@ -201,17 +260,20 @@ fn plan(
         (f.layout.inst_block(inst) == Some(lane) && d.insts[inst].opcode() == Op::Load)
             .then_some(inst)
     };
-    if d.value_type(args[0]) != I64 {
-        return None;
-    }
     let (load, key) = if let Some(inst) = read(args[1]) {
         (inst, args[0])
     } else {
-        relation = relation.swap_args();
+        relation = match relation {
+            Relation::Integer(cc) => Relation::Integer(cc.swap_args()),
+            Relation::Float(cc, inverted) => Relation::Float(cc.swap_args(), inverted),
+        };
         (read(args[0])?, args[1])
     };
     if hit != 0 {
-        relation = relation.complement();
+        relation = match relation {
+            Relation::Integer(cc) => Relation::Integer(cc.complement()),
+            Relation::Float(cc, inverted) => Relation::Float(cc, !inverted),
+        };
     }
     let needle = operand(key)?;
     let Data::Load {
@@ -231,8 +293,12 @@ fn plan(
     }
     let base = incoming(base)?;
     let root = flow.resolved(f, base);
+    let tables = match relation {
+        Relation::Integer(_) => &inputs.words,
+        Relation::Float(..) => &inputs.tables,
+    };
     let &(_, length) = tables.iter().find(|(v, _)| d.resolve_aliases(*v) == root)?;
-    if !(2..=u64::from(length)).contains(&limit) {
+    if !(2..=u64::from(length.min(16))).contains(&limit) {
         return None;
     }
     // The original comparison may exit early. Eager reads are justified
@@ -250,6 +316,7 @@ fn plan(
                         d.insts[inst].opcode(),
                         Op::Iconst
                             | Op::Icmp
+                            | Op::Fcmp
                             | Op::Ishl
                             | Op::Iadd
                             | Op::Uextend
@@ -283,30 +350,65 @@ fn value(pos: &mut FuncCursor, x: Operand) -> Value {
     }
 }
 
+// Only the index of the lowest set lane is consumed. Keep as many
+// bits per comparison as fit in one word. For nine or more lanes,
+// shift each pair of bytes down four bits and take its low byte, so
+// one little-endian word holds sixteen consecutive four-bit fields.
+// On a miss, ctz(0) = 64 gives at least the full requested extent.
+fn first_index(pos: &mut FuncCursor, flags: &mut [Value]) -> Value {
+    let order = MemFlagsData::new().with_endianness(Endianness::Little);
+    let (width, shift) = match flags.len() {
+        1 => (I32X4, 5),
+        2 => (I16X8, 4),
+        3..=4 => (I8X16, 3),
+        _ => (I8X16, 2),
+    };
+    let packed = super::super::body::scan::comparison_mask(pos, flags, width);
+    let bytes = if shift == 2 {
+        let pairs = pos.ins().bitcast(I16X8, order, packed);
+        let shifted = pos.ins().ushr_imm_s(pairs, 4);
+        let halves = pos.ins().bitcast(I8X16, order, shifted);
+        let even = pos.func.dfg.immediates.push((0u8..32).step_by(2).collect());
+        pos.ins().shuffle(halves, halves, even)
+    } else {
+        packed
+    };
+    let words = pos.ins().bitcast(I64X2, order, bytes);
+    let word = pos.ins().extractlane(words, 0);
+    let zeroes = pos.ins().ctz(word);
+    pos.ins().ushr_imm_s(zeroes, shift)
+}
+
 fn emit(f: &mut Function, p: Plan) {
     let mut pos = FuncCursor::new(f).at_inst(p.entry);
     let end = value(&mut pos, p.end);
     let key = value(&mut pos, p.needle);
-    let needle = pos.ins().splat(I64X2, key);
+    let (scalar, vector) = match p.relation {
+        Relation::Integer(_) => (I64, I64X2),
+        Relation::Float(..) => (F64, F64X2),
+    };
+    let needle = pos.ins().splat(vector, key);
     let mut flags = Vec::with_capacity(8);
     for at in (0..p.count).step_by(2) {
         let offset = (at * 8) as i32;
         let pair = if at + 1 == p.count {
-            let last = pos.ins().load(I64, p.flags, p.base, offset);
-            pos.ins().splat(I64X2, last)
+            let last = pos.ins().load(scalar, p.flags, p.base, offset);
+            pos.ins().splat(vector, last)
         } else {
-            pos.ins().load(I64X2, p.flags, p.base, offset)
+            pos.ins().load(vector, p.flags, p.base, offset)
         };
-        flags.push(pos.ins().icmp(p.relation, needle, pair));
+        flags.push(match p.relation {
+            Relation::Integer(cc) => pos.ins().icmp(cc, needle, pair),
+            Relation::Float(cc, inverted) => {
+                let mask = pos.ins().fcmp(cc, needle, pair);
+                if inverted { pos.ins().bnot(mask) } else { mask }
+            }
+        });
     }
     // Narrow only comparisons (zero or all ones), never operands.
     // Padding duplicates trailing lanes and is excluded by the final
     // unsigned test, including on a zero-length query.
-    let packed = super::super::body::scan::comparison_mask(&mut pos, &mut flags, I8X16);
-    // A zero mask yields 64, greater than any permitted bound.
-    let bits = pos.ins().vhigh_bits(I16, packed);
-    let bits = pos.ins().uextend(I64, bits);
-    let first = pos.ins().ctz(bits);
+    let first = first_index(&mut pos, &mut flags);
     // The split header continues to supply the original exit values
     // to downstream code. Only its incoming cursor and answer change.
     let mut values: Vec<BlockArg> = p.initial.iter().copied().map(Into::into).collect();
@@ -349,7 +451,7 @@ fn emit(f: &mut Function, p: Plan) {
 
 pub(in crate::compiler::native) fn run(
     f: &mut Function,
-    tables: &[(Value, u32)],
+    inputs: &Inputs,
     bounds: &[(Value, u64, u64)],
 ) -> Option<(Block, usize)> {
     let flow = Flow::with_joins(f, true);
@@ -360,7 +462,7 @@ pub(in crate::compiler::native) fn run(
             !f.dfg.block_params(h).is_empty() && flow.cfg.pred_iter(h).take(2).count() == 2
         })
         .take(16)
-        .find_map(|h| plan(f, h, &flow, tables, bounds))?;
+        .find_map(|h| plan(f, h, &flow, inputs, bounds))?;
     let site = (p.header, p.count);
     emit(f, p);
     Some(site)

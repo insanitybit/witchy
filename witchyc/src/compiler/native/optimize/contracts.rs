@@ -33,7 +33,7 @@ pub(super) const FILTERED: Contract = Contract {
 
 pub(super) const TABLE_SEARCH: Contract = Contract {
     name: "tablesearch",
-    requires: "bounded search,initialized word table,read-only comparison",
+    requires: "bounded search,initialized integer or binary64 table,read-only comparison",
     reads: "incoming arguments,loop updates,loan extent,range",
     writes: "packed comparisons,first match,loop exit",
     invalidates: "control,arguments,definitions,uses",

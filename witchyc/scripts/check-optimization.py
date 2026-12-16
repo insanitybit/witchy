@@ -1283,9 +1283,24 @@ fn main(console: Console<Write>):
 
 def check_table_search():
     src = Path(tmp) / "tables.wy"
+    # Exercise every first lane, a miss, and all four packing widths.
+    sizes = (2, 3, 4, 8, 9, 15, 16, 17)
+    widths, calls, indices = [], [], []
+    for n in sizes:
+        widths.append(f"""
+fn position{n}(t: &[F64; {n}], key: F64) -> U64:
+    for i in 0..{n}:
+        if (*t)[i] == key:
+            return i
+    return {n}
+""")
+        numbers = ", ".join(f"{i}.0" for i in range(n))
+        calls.append(f"""    let table{n}: [F64; {n}] = [{numbers}]
+    for i in 0..{n + 1}:
+        out.print_int(position{n}(&table{n}, F64.from_u64(i)))""")
+        indices.extend(range(n + 1))
     src.write_text("""import console
-
-fn locate(t: &[U64; 7], n: U64, key: U64) -> U64:
+import float\n""" + "".join(widths) + """\nfn locate(t: &[U64; 7], n: U64, key: U64) -> U64:
     let mut answer: U64 = 99
     let mut i: U64 = 0
     while i < n:
@@ -1337,6 +1352,32 @@ fn lower(t: &[I64; 6], n: U64, key: I64) -> U64:
             return i
     return n
 
+fn first_at_least(t: &[F64; 7], key: F64, n: U64) -> U64:
+    let mut i: U64 = 0
+    while i < n:
+        if (*t)[i] >= key:
+            return i
+        i += 1
+    return n
+
+fn stop(t: &[F64; 7], key: F64) -> U64:
+    let mut i: U64 = 0
+    let mut answer: U64 = 7
+    while i < 7:
+        if key < (*t)[i]:
+            i += 1
+        else:
+            answer = i
+            i = 7
+    return answer
+
+fn observed(t: &[F64; 7], key: F64, visits: &mut U64) -> U64:
+    for i in 0..7:
+        *visits += 1
+        if (*t)[i] != key:
+            return i
+    return 7
+
 fn ranked(t: &[F64; 5], n: U64, size: U64) -> U64:
     let mut score: U64 = 0
     for i in 0..size:
@@ -1373,7 +1414,18 @@ fn main(out: Console<Write>):
     out.print_int(lower(&neg, 3, 1))
     out.print_int(ranked(&cut, 5, 53))
     out.print_int(ranked(&cut, 2, 31))
-""")
+    let nan = F64.from_bits(9221120237041090561)
+    let inf = F64.from_bits(9218868437227405312)
+    let levels: [F64; 7] = [4.0, 4.0, -0.0, nan, 0.0, 3.0, inf]
+    for i in 0..7:
+        out.print_int(first_at_least(&levels, levels[i], 7))
+        out.print_int(first_at_least(&levels, levels[i], 0))
+        out.print_int(stop(&levels, levels[i]))
+    out.print_int(stop(&levels, -1.0))
+    visits = 0
+    out.print_int(observed(&levels, 4.0, &mut visits))
+    out.print_int(visits)
+""" + "\n".join(calls) + "\n")
     table = [3, 7, 7, 1, 15, 19, 23]
     expected = []
     visits = 0
@@ -1389,12 +1441,25 @@ fn main(out: Console<Write>):
         cuts = [0, 0.25, 0.25, 0.75, 1][:n]
         expected.append(sum(next((j for j, t in enumerate(cuts) if (i % 29) / 13 < t), 99)
                             for i in range(size)))
+    levels = [4.0, 4.0, -0.0, float("nan"), 0.0, 3.0, float("inf")]
+    for key in levels:
+        expected.extend([next((i for i, x in enumerate(levels) if x >= key), 7),
+                         0, next((i for i, x in enumerate(levels) if not key < x), 7)])
+    expected.extend([3, 2, 3])
+    expected.extend(indices)
     output = "".join(f"{v}\n" for v in expected).encode()
     for disabled in ("", "tablesearch"):
         functions = inspected_functions(src, output, **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         for name in ("locate", "direct", "early", "immediate", "lower", "ranked"):
             code = functions[name]
             assert ("load.i64x2" in code and "ctz " in code) == (arm_counts and not disabled), (name, code)
+        for name in ("first_at_least", "stop"):
+            code = functions[name]
+            assert ("load.f64x2" in code and "ctz " in code) == (arm_counts and not disabled), (name, code)
+        for n in sizes:
+            code = functions[f"position{n}"]
+            assert ("ctz " in code and "extractlane" in code) == (arm_counts and not disabled and n <= 16), (n, code)
+        assert "load.f64x2" not in functions["observed"], functions["observed"]
         for name in ("excess", "progress"):
             assert "load.i64x2" not in functions[name], functions[name]
         assert "trap" in functions["excess"], functions["excess"]
