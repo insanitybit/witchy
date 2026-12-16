@@ -48,6 +48,32 @@ enum Key {
     Compare(ir::condcodes::IntCC, Value, Value),
 }
 
+// Keep the latest definition on a miss, including a hit in a sibling
+// block. Lookup and update share a probe even when the old definition
+// does not dominate this use.
+fn lookup_or_record(
+    seen: &mut HashMap<Key, (ir::Block, Inst)>,
+    flow: &Flow,
+    key: Key,
+    block: ir::Block,
+    inst: Inst,
+) -> Option<Inst> {
+    use std::collections::hash_map::Entry;
+    match seen.entry(key) {
+        Entry::Occupied(mut e) => {
+            let &(origin, old) = e.get();
+            if origin == block || flow.domtree.block_dominates(origin, block) {
+                return Some(old);
+            }
+            e.insert((block, inst));
+        }
+        Entry::Vacant(e) => {
+            e.insert((block, inst));
+        }
+    }
+    None
+}
+
 // Compare expressions through forwarded operands without rewriting
 // their SSA uses. Range queries still see the original correlated edges.
 fn forwarded_key(f: &Function, flow: &Flow, key: Key) -> Key {
@@ -1093,7 +1119,7 @@ pub(super) fn run_with_loans(
     let mut fuel = allowance;
     let mut proven_flags = Vec::new();
     let mut shifts = Vec::new();
-    let mut seen = HashMap::<Key, (ir::Block, Inst)>::new();
+    let mut seen = HashMap::with_capacity((n / 3).min(256));
     let mut pure = Vec::new();
     let mut branches = Vec::new();
     let mut pending = Pending::default();
@@ -1197,16 +1223,12 @@ pub(super) fn run_with_loans(
                 let flag = f.dfg.resolve_aliases(f.dfg.inst_args(i)[0]);
                 let k = Key::Passed(f.dfg.insts[i].opcode(), flag);
                 let k = if counts.joined { forwarded_key(f, flow, k) } else { k };
-                if seen.get(&k).is_some_and(|&(origin, _)| {
-                    origin == block || flow.domtree.block_dominates(origin, block)
-                }) {
+                if lookup_or_record(&mut seen, flow, k, block, i).is_some() {
                     remove_inputs(f, i, &mut uses);
                     f.layout.remove_inst(i);
                     record!("{i}=redundant-check");
                     counts.repeated_checks += 1;
                     counts.dead += 1;
-                } else {
-                    seen.insert(k, (block, i));
                 }
                 continue;
             }
@@ -1320,9 +1342,7 @@ pub(super) fn run_with_loans(
             if counts.joined {
                 k = forwarded_key(f, flow, k);
             }
-            if let Some(&(origin, old)) = seen.get(&k)
-                && (origin == block || flow.domtree.block_dominates(origin, block))
-            {
+            if let Some(old) = lookup_or_record(&mut seen, flow, k, block, i) {
                 // Existing uses now resolve to the dominating definition.
                 // A folded instruction has already lost its inputs.
                 remove_inputs(f, i, &mut uses);
@@ -1367,7 +1387,6 @@ pub(super) fn run_with_loans(
                         known[flag.as_u32() as usize] = Some(i64::from(overflow));
                     }
                 }
-                seen.insert(k, (block, i));
                 pure.push(i);
             }
         }

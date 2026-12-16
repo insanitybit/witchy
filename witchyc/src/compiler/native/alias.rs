@@ -136,10 +136,15 @@ impl Flow {
     }
 
     pub(super) fn with_joins(function: &ir::Function, canonical: bool) -> Self {
-        let mut flow = Self::control_only(function);
-        flow.canonical = canonical;
-        flow.refresh_arguments(function);
-        flow
+        Self::control_only(function).with_arguments(function, canonical)
+    }
+
+    // The control graph must already describe this function. Threading
+    // leaves no incoming-value facts behind, so build them only here.
+    pub(super) fn with_arguments(mut self, function: &ir::Function, canonical: bool) -> Self {
+        self.canonical = canonical;
+        self.refresh_arguments(function);
+        self
     }
 
     // Argument edits retain the same terminators and destinations.

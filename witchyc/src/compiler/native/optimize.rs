@@ -781,8 +781,11 @@ impl Pipeline {
         self.broad_reuse || f.dfg.ext_funcs.is_empty() || f.layout.blocks().nth(16).is_none()
     }
 
-    pub(super) fn flow(&self, f: &cranelift_codegen::ir::Function) -> super::alias::Flow {
-        super::alias::Flow::with_joins(f, self.joined)
+    pub(super) fn flow(&self, f: &cranelift_codegen::ir::Function, control: Option<super::alias::Flow>) -> super::alias::Flow {
+        match control {
+            Some(flow) => flow.with_arguments(f, self.joined),
+            None => super::alias::Flow::with_joins(f, self.joined),
+        }
     }
 
     pub(super) fn induction(
@@ -1126,8 +1129,8 @@ impl Pipeline {
         state: cranelift_module::DataId,
         i: usize,
         f: &mut cranelift_codegen::ir::Function,
-    ) -> super::Result<()> {
-        if f.global_values.is_empty() || self.runs_budget == 0 { return Ok(()); }
+    ) -> super::Result<bool> {
+        if f.global_values.is_empty() || self.runs_budget == 0 { return Ok(false); }
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.runs_budget;
         let room = self.expansion;
@@ -1139,7 +1142,7 @@ impl Pipeline {
                 "{i}\t{status}\t{visits}\t{count}\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
-        Ok(())
+        Ok(count != 0)
     }
 
     pub(super) fn output_bytes(&mut self, f: &mut cranelift_codegen::ir::Function,
@@ -1492,7 +1495,7 @@ impl Pipeline {
             // The caller-facing test now has a single incoming edge.
             // Fold the initial accumulator before copying it into the loop.
             if self.scalar && self.scalar_budget > 0 {
-                let flow = self.flow(f);
+                let flow = self.flow(f, None);
                 let mut counts = self.scalar_settings();
                 let available = self.scalar_budget;
                 super::scalar::run_with_loans(
@@ -2511,7 +2514,7 @@ impl Pipeline {
         function: FuncId,
         mut stats: Stats,
         index: usize,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<Option<super::alias::Flow>, Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let f = &context.func;
         let skipped = if !self.literals || !candidates.enabled() {
@@ -2612,13 +2615,13 @@ impl Pipeline {
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
-        let (visits, changed) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.threading, decisions.as_mut());
+        let (visits, changed, control) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.threading, decisions.as_mut());
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
             report.row(contracts::EDGES, index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
-        Ok(())
+        Ok(control)
     }
 }
 

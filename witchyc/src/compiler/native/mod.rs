@@ -844,7 +844,7 @@ fn object(
         let early = candidates.enabled() && i != plan.main as usize
             && optimizer.early_fields(&context.func, &lowered.roots);
         if early {
-            let flow = optimizer.flow(&context.func);
+            let flow = optimizer.flow(&context.func, None);
             optimizer.regions(function.id, &mut context.func, Some(&flow), &lowered.roots, i, "pre-inline")?;
         }
         let revisit = optimizer.needs_condition_revisit(&instance.function, function, &context.func);
@@ -871,13 +871,15 @@ fn object(
 
         let phase = Instant::now();
         let before_inline = context.func.dfg.num_insts();
-        optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
+        let mut control = optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
         let expanded = context.func.dfg.num_insts() > before_inline;
-        if let input::Input::Buffered(_, state) = input {
-            optimizer.input_runs(state, i, &mut context.func)?;
+        if let input::Input::Buffered(_, state) = input
+            && optimizer.input_runs(state, i, &mut context.func)?
+        {
+            control = None;
         }
         let alias_enabled = alias::enabled();
-        let mut flow = (alias_enabled || infer_ranges).then(|| optimizer.flow(&context.func));
+        let mut flow = (alias_enabled || infer_ranges).then(|| optimizer.flow(&context.func, control));
         if demanded.reuse_stack && optimizer.loan_reads.remaining != 0 && let Some(flow) = &flow {
             optimizer.loan_reads.observe(&context.func, flow, function, &instance.function.params);
         }

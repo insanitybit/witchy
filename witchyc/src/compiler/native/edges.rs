@@ -1,6 +1,7 @@
 //! Thread incoming values with a known outcome through a pure dispatch.
 //! Keep the original test for unresolved inputs. The selected arm receives
 //! the same arguments and must dominate every use we remap.
+use super::alias::Flow;
 use cranelift_codegen::{
     dominator_tree::DominatorTree,
     entity::EntityRef,
@@ -539,13 +540,14 @@ pub(super) fn run(
     shortcuts: bool,
     mode: Threading,
     mut trace: Option<&mut String>,
-) -> (usize, usize) {
+) -> (usize, usize, Option<Flow>) {
     let size = f.dfg.num_insts();
     if size > 2048 || size < 5 || *budget < size {
-        return (0, 0);
+        return (0, 0, None);
     }
     let mut spent = 0;
     let mut changed = 0;
+    let mut scratch: Option<Flow> = None;
     for _ in 0..4 {
         if *budget < size {
             break;
@@ -568,8 +570,14 @@ pub(super) fn run(
         if sites.is_empty() {
             break;
         }
-        let cfg = ControlFlowGraph::with_function(f);
-        let dom = DominatorTree::with_function(f, &cfg);
+        let control = if let Some(mut old) = scratch.take() {
+            old.refresh_control(f);
+            old
+        } else {
+            Flow::control_only(f)
+        };
+        let cfg = &control.cfg;
+        let dom = &control.domtree;
         let mut applied = false;
         for b in sites.into_iter().take(16) {
             if *budget < size {
@@ -577,7 +585,7 @@ pub(super) fn run(
             }
             *budget -= size;
             spent += size;
-            let threaded = thread(f, b, &cfg, &dom, mode).is_some();
+            let threaded = thread(f, b, cfg, dom, mode).is_some();
             if let Some(log) = trace.as_deref_mut() {
                 use std::fmt::Write as _;
                 if !log.is_empty() {
@@ -596,8 +604,8 @@ pub(super) fn run(
             }
             *budget -= size;
             spent += size;
-            let latch = split_latch(f, b, &cfg, &dom).is_some();
-            let joined = !latch && shortcut(f, b, &cfg, &dom).is_some();
+            let latch = split_latch(f, b, cfg, dom).is_some();
+            let joined = !latch && shortcut(f, b, cfg, dom).is_some();
             if let Some(log) = trace.as_deref_mut() {
                 use std::fmt::Write as _;
                 if !log.is_empty() {
@@ -619,10 +627,13 @@ pub(super) fn run(
             }
         }
         if !applied {
-            break;
+            return (spent, changed, Some(control));
         }
+        // Reuse storage only. An edit invalidates every edge and
+        // dominance fact, even on the last round or on budget exhaustion.
+        scratch = Some(control);
     }
-    (spent, changed)
+    (spent, changed, None)
 }
 
 #[test]
@@ -736,7 +747,20 @@ fn thread_only_proven_inputs_and_local_uses() {
             "legacy-unknown" => Threading::Relays,
             _ => Threading::Partial,
         };
-        let (_, changed) = run(&mut f, &mut budget, true, mode, Some(&mut trace));
+        let (_, changed, control) = run(&mut f, &mut budget, true, mode, Some(&mut trace));
+        if case == "budget" {
+            assert!(control.is_none());
+        } else if let Some(control) = control {
+            let fresh = Flow::control_only(&f);
+            assert_eq!(control.domtree.cfg_postorder(), fresh.domtree.cfg_postorder());
+            for block in f.layout.blocks() {
+                assert_eq!(control.domtree.idom(block), fresh.domtree.idom(block));
+                assert!(control.cfg.succ_iter(block).eq(fresh.cfg.succ_iter(block)));
+                assert!(control.cfg.pred_iter(block).eq(fresh.cfg.pred_iter(block)));
+            }
+        } else {
+            assert_ne!(changed, 0, "{case}");
+        }
         assert_eq!(trace.matches("=thread").count(), changed, "{case}: {trace}");
         if case == "unknown" {
             assert_eq!(changed, 1);
@@ -868,7 +892,7 @@ fn short_circuit_requires_a_pure_join_and_common_payload() {
         }
         let before = f.display().to_string();
         let mut budget = if case == "budget" { 1 } else { 4096 };
-        let (_, changed) = run(&mut f, &mut budget, case != "disabled", Threading::Partial, None);
+        let (_, changed, _) = run(&mut f, &mut budget, case != "disabled", Threading::Partial, None);
         if matches!(case, "and" | "or") {
             assert_eq!(changed, 1);
             let Data::Brif { blocks, .. } = f.dfg.insts[branch] else {
@@ -971,7 +995,7 @@ fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
         let ret = c.ins().return_(&[value]);
         let before = f.display().to_string();
         let mut budget = 4096;
-        let (_, changed) = run(&mut f, &mut budget, true, Threading::Partial, None);
+        let (_, changed, _) = run(&mut f, &mut budget, true, Threading::Partial, None);
         if matches!(case, "positive" | "inverted") {
             assert_eq!(changed, 1);
             let Data::Jump { destination, .. } = f.dfg.insts[end] else {
