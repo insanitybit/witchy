@@ -195,12 +195,14 @@ pub(super) fn lower(
         let storage = if count == 0 {
             Local::Unit
         } else if count == 1
-            && matches!(
+            && (matches!(
                 local.ty,
                 Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64 | Ty::Borrow { .. }
-            )
+            ) || (body.abi.temporaries && matches!(local.ty, Ty::Pointer(_, _))))
             && !function.addressed.contains(&local.id)
         {
+            // A pointer value can stay in SSA when its local has no
+            // address. This says nothing about aliasing of the pointee.
             // Keep the same storage budget regardless of register allocation.
             body.charge_frame(count)?;
             let ty = if local.ty == Ty::F64 { F64 } else { I64 };
