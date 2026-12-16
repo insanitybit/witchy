@@ -103,7 +103,25 @@ impl Facts {
         };
         match dfg.insts[i] {
             Data::Unary { opcode: Op::Uextend, arg } => {
+                // Scalar comparisons produce zero or one. Vector masks
+                // use all bits and cannot be extended to an I64 here.
+                if let ValueDef::Result(source, 0) = dfg.value_def(dfg.resolve_aliases(arg))
+                    && matches!(dfg.insts[source].opcode(), Op::Icmp | Op::Fcmp)
+                {
+                    return 1;
+                }
                 u64::MAX >> (64 - dfg.value_type(arg).bits())
+            }
+            // A product by a multiple of 2^k has at least k zero low
+            // bits even after wrapping. This bounds the low word. The
+            // multiplier's own overflow flag remains independent.
+            Data::Binary { opcode: Op::Imul | Op::UmulOverflow, args: [a, b] } => {
+                constant(b).or_else(|| constant(a))
+                    .map(|n| (n & n.wrapping_neg()).wrapping_neg())
+                    .unwrap_or(u64::MAX)
+            }
+            Data::Binary { opcode: Op::Ishl, args: [_, amount] } => {
+                u64::MAX << constant(amount).filter(|&n| n < 64).unwrap_or(0)
             }
             Data::Binary { opcode: Op::Band | Op::Umin, args: [a, b] } => {
                 constant(b).or_else(|| constant(a)).unwrap_or(u64::MAX)
@@ -789,10 +807,21 @@ mod tests {
         let full = pos.ins().iconst(I64, 64);
         let low = pos.ins().uextend(I64, byte);
         let high = pos.ins().ushr(x, shift);
+        let bit = pos.ins().icmp(IntCC::Equal, x, six);
+        let odd = pos.ins().iconst(I64, 3);
+        let zero = pos.ins().iconst(I64, 0);
         let facts = Facts { directed: true, ..Default::default() };
         let cases = [
             (low, 255),
             (high, 255),
+            (pos.ins().uextend(I64, bit), 1),
+            (pos.ins().umul_overflow(x, six).0, MAX - 1),
+            (pos.ins().imul(full, x), MAX - 63),
+            (pos.ins().imul(x, odd), MAX),
+            (pos.ins().imul(x, zero), 0),
+            (pos.ins().ishl(x, six), MAX - 63),
+            (pos.ins().ishl(x, full), MAX),
+            (pos.ins().ishl(x, x), MAX),
             (pos.ins().band(six, x), 6),
             (pos.ins().umin(x, six), 6),
             (pos.ins().urem(x, six), 5),

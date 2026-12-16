@@ -34,6 +34,7 @@ pub(in crate::compiler::native) struct State {
     pub overwrite_maps: bool,
     pub empty_allocations: bool,
     pub destinations: bool,
+    pub increments: bool,
     pub empty_requests: usize,
     pub empty_releases: usize,
     pub token_reads: bool,

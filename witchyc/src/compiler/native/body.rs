@@ -829,6 +829,34 @@ impl Body<'_, '_> {
         no: &[Stmt],
         loop_blocks: Option<(Block, Block)>,
     ) -> Result<bool> {
+        // Adding a predicate to an SSA counter has the same checked
+        // overflow as adding one on the taken arm. Adding zero is total.
+        // Evaluate the predicate exactly once, before reading the counter.
+        // Stores through an address and arms with cleanup keep their CFG.
+        if self.loops.increments && no.is_empty()
+            && let [statement] = yes
+            && let Some(id) = unroll::increment(statement, true)
+            && let Local::Scalar(counter, I64) = self.locals[id as usize]
+        {
+            let site = match statement {
+                Stmt::StorePlace(site, _, Some(_), _) => *site,
+                Stmt::StorePlace(_, _, None, Expr { kind: Logical::Binary(site, ..), .. }) => *site,
+                _ => unreachable!(),
+            };
+            let step = match known {
+                Some(bit) => bit,
+                None => {
+                    let value = self.one(condition)?;
+                    let bit = self.fb.ins().icmp_imm_s(IntCC::NotEqual, value, 0);
+                    self.fb.ins().uextend(I64, bit)
+                }
+            };
+            let old = self.fb.use_var(counter);
+            let sum = self.binary_typed(Binary::Add, old, step, Ty::U64, site, false);
+            self.forget_local(id);
+            self.fb.def_var(counter, sum);
+            return Ok(true);
+        }
         let (then, otherwise, join) = (
             self.fb.create_block(),
             self.fb.create_block(),

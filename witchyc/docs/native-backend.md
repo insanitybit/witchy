@@ -64,10 +64,11 @@ typed pointer storage and `Allocation<T>`. The internal calling convention carri
 64-bit registers. Addressable values have a separate memory layout. Unsigned integers
 occupy their declared width, Bool occupies one byte, records align each field, and
 arrays and allocations use the element's padded size as their stride. Slices carry an
-address and a count and use this same stride for indexing and copying. Results
-larger than two lanes use caller-owned storage. A sum reserves a word for its
-tag and whole-word
-space for its largest flattened payload. Within that space the selected variant
+address and a count and use this same stride for indexing and copying. The default
+private convention uses caller-owned storage for results larger than two
+lanes. Specializations can remove unused fields, pack lanes or use extra
+registers on ARM64. A sum normally reserves a word for its tag and
+whole-word space for its largest flattened payload. Within that space the selected variant
 has its ordinary memory layout, including when borrowed across a call. Native
 uses the checker's bounds facts for counted walks and guarded slice reads. It
 also uses admitted proofs for individual array indexes, slice reads,
@@ -2124,6 +2125,32 @@ decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
 (scalar appends), `indexes` (scalar dispatch), `bytepaths` (ordinary
 helper calls), `bytetable` (ordinary byte classification) and
 `descending` (omit the countdown proof).
+
+#### Private returns, temporary pointers and conditional counts
+
+The private signature plan can return a three- or four-word sum in integer
+registers on ARM64. This is useful for larger callees and loops that would
+otherwise write the tag and payload to a caller's stack slot. Projected
+results, task adapters, suspending functions, foreign programs and public
+entry points retain their existing plans. Calls still charge the logical
+space for the result. The signature report records `return=registers(N)`.
+Use `WITCHY_NATIVE_OPT_DISABLE=widereturns` to disable this choice.
+
+A raw pointer local can stay in SSA when its own address is never taken.
+The pointee keeps the same storage, alias rules and proof requirements.
+The `temporaries` switch also controls this promotion.
+
+The `increments` transformation turns a conditional unit increment of an
+unsigned word in SSA into a checked addition of zero or one. It evaluates
+the condition once before reading the counter. A false predicate cannot
+overflow. A true predicate keeps the original failure site. Stores through
+an address and branches with other effects retain their control flow.
+
+The range pass uses the zero low bits of an integer product or left shift
+to bound its unsigned value. Multiplying by eight, for example, leaves
+room for an addition of up to seven. Any overflow check on the
+multiplication itself remains independent. These facts apply to the low
+word even when the source program explicitly requests wrapping arithmetic.
 
 #### Constant fields and initialization
 

@@ -311,8 +311,8 @@ fn compile_with(
     Ok((object, times))
 }
 
-// Internal ARM64 calls can return a pair directly. Larger flattened results
-// keep the caller-owned result area to limit live registers across call sites.
+// Baseline shared by task adapters and ordinary calls. A private signature
+// plan may opt into a wider return when the target and all callers agree.
 pub(super) const DIRECT_RESULT_WORDS: u32 = 2;
 
 /// Checked mode (`WITCHY_NATIVE_CHECKED=1` when compiling): the executable keeps every test a
