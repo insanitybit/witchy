@@ -80,6 +80,12 @@ impl Fuel {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Filter {
+    pub buckets: u64,
+    pub keys: u64,
+}
+
 pub(super) fn classify(
     plan: &Plan,
     target: usize,
@@ -88,7 +94,7 @@ pub(super) fn classify(
     bytes: &[u8],
     max_log: usize,
     budget: &mut Fuel,
-) -> Option<(Outcome, [u64; 3])> {
+) -> Option<(Outcome, [Filter; 3])> {
     let limit = budget.remaining.min(8192);
     let mut path = Path {
         plan,
@@ -103,7 +109,7 @@ pub(super) fn classify(
     args[input] = Input;
     args[literal] = Literal;
     let attempt = path.outcome(target, &args);
-    let mut masks = [0; 3];
+    let mut masks = [Filter::default(); 3];
     if let Some(outcome) = attempt
         && path.count != 0
     {
@@ -114,11 +120,11 @@ pub(super) fn classify(
     }
     budget.charge(limit - path.remaining);
     let outcome = attempt?;
-    if masks[0] == 0 {
+    if masks[0].buckets == 0 {
         return None;
     }
     let extra = (budget.remaining - budget.reserved).min(12_288);
-    if max_log >= 2 && masks[1] != 0 && path.count != 0 && extra != 0 {
+    if max_log >= 2 && masks[1].buckets != 0 && path.count != 0 && extra != 0 {
         path.remaining = extra;
         if path.extend(target, &args, outcome) && path.extend(target, &args, outcome) {
             masks[2] = path.mask();
@@ -154,18 +160,37 @@ impl Path<'_> {
         true
     }
 
-    fn mask(&self) -> u64 {
+    fn mask(&self) -> Filter {
         let mut mask = u64::MAX;
         for &v in &self.exceptions[..self.count] {
             let key = match self.offset {
                 0 => v,
                 1 => v ^ (v >> 6),
                 3 => v.wrapping_mul(MULTIPLIER) >> 26,
-                _ => return 0,
+                _ => return Filter::default(),
             };
             mask &= !(1_u64 << (key & 63));
         }
-        mask
+        // Up to four exceptions fit in the same private ABI word. Each
+        // lane holds an exact byte or pair, or a fingerprint of four
+        // bytes. Duplicate real keys to fill unused lanes. Zero denotes
+        // an unavailable encoding and falls back to the bucket filter.
+        let mut keys = 0u64;
+        if (1..=4).contains(&self.count) {
+            for i in 0..4 {
+                let v = self.exceptions[i % self.count];
+                let key = if self.offset == 3 {
+                    v.wrapping_mul(MULTIPLIER) >> 16
+                } else {
+                    v
+                };
+                keys |= u64::from(key) << (16 * i);
+            }
+        }
+        Filter {
+            buckets: mask,
+            keys,
+        }
     }
 
     fn spend(&mut self, n: usize) -> Option<()> {

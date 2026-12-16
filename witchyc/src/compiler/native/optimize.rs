@@ -172,6 +172,7 @@ pub(super) struct Pipeline {
     zipmaps: bool,
     pub(super) index_budget: usize,
     pub(super) byte_path_budget: usize,
+    pub(super) prefix_keys: bool,
     pub(super) mapcall_budget: usize,
     pub(super) late_maps: bool,
     pub(super) fold: bool,
@@ -354,6 +355,7 @@ impl Pipeline {
         let mut zipmaps = scan;
         let mut indexes = scan;
         let mut byte_paths = scan;
+        let mut prefix_keys = lanes;
         let mut mapcalls = zipmaps;
         let mut late_maps = true;
         let mut rangescan = scan;
@@ -466,6 +468,7 @@ impl Pipeline {
                 "fold" => fold = false,
                 "indexes" => indexes = false,
                 "bytepaths" => byte_paths = false,
+                "prefixkeys" => prefix_keys = false,
                 "scan" => scan = false,
                 "frames" => frames = false,
                 "unread" => unread = false,
@@ -691,6 +694,7 @@ impl Pipeline {
             lanes: lanes && scan,
             original_scan,
             index_budget: if indexes && scan { cap(1 << 16) } else { 0 },
+            prefix_keys: prefix_keys && lanes && scan,
             byte_path_budget: if byte_paths && scan { cap(1 << 17) } else { 0 },
             maps: maps && scan,
             fusion: fusion && numeric && scan && maps,

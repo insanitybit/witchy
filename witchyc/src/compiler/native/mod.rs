@@ -571,7 +571,7 @@ fn object(
     let allocator_marker = grants & 2 != 0 && !checked()
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
     let mut demanded = optimizer.demand(&plan, allocator_marker, &layout, candidates.selective())?;
-    let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget, optimizer.byte_path_budget);
+    let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget, optimizer.byte_path_budget, optimizer.prefix_keys);
     let mut functions = plan
         .instances
         .iter()

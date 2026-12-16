@@ -4,7 +4,7 @@
 use super::{
     BTreeMap, Body, I8, I64, Index, Input, InstBuilder, InstanceCall, IntCC, Layout, Logical,
     MemFlagsData, Plan, Private, Scalar, Stmt, Ty, Value, argument,
-    evaluate::{self, Outcome},
+    evaluate::{self, Filter, Outcome},
     loan, repeated,
 };
 use cranelift_codegen::ir::FuncRef;
@@ -28,8 +28,9 @@ pub(super) struct Masks {
     outcome: Outcome,
     guarded: bool,
     has_pair: bool,
+    packed: bool,
     log_width: usize,
-    table: BTreeMap<Arc<str>, [u64; 3]>,
+    table: BTreeMap<Arc<str>, [Filter; 3]>,
 }
 
 impl Masks {
@@ -37,13 +38,24 @@ impl Masks {
         !self.guarded && self.log_width == 0 && self.has_pair
     }
 
-    fn encode(&self, masks: &[u64; 3]) -> u64 {
-        if !self.mixed() {
-            masks[self.log_width]
-        } else if masks[1] != 0 {
-            masks[1] | PAIR
+    fn selected(&self, masks: &[Filter; 3]) -> Filter {
+        if self.mixed() && masks[1].buckets != 0 {
+            masks[1]
         } else {
-            masks[0] & !PAIR
+            masks[self.log_width]
+        }
+    }
+
+    fn encode(&self, masks: &[Filter; 3]) -> u64 {
+        let selected = self.selected(masks);
+        if self.packed {
+            selected.keys
+        } else if !self.mixed() {
+            selected.buckets
+        } else if masks[1].buckets != 0 {
+            selected.buckets | PAIR
+        } else {
+            selected.buckets & !PAIR
         }
     }
 }
@@ -117,6 +129,7 @@ pub(super) fn plan(
     layout: &Layout<'_>,
     indexes: &mut BTreeMap<usize, Box<Index>>,
     limit: usize,
+    prefix_keys: bool,
 ) {
     let Some(adapters) = &private.adapters else {
         return;
@@ -187,43 +200,43 @@ pub(super) fn plan(
                     outcome,
                     guarded,
                     has_pair: false,
+                    packed: false,
                     log_width: 2,
                     table: BTreeMap::new(),
                 });
             if paths.site == site && paths.outcome == outcome {
                 // Share one guard across all literal inputs at this site.
-                while !guarded && paths.log_width > 0 && masks[paths.log_width] == 0 {
+                while !guarded && paths.log_width > 0 && masks[paths.log_width].buckets == 0 {
                     paths.log_width -= 1;
                 }
                 paths.table.insert(text.clone(), masks);
-                paths.has_pair |= masks[1] != 0;
+                paths.has_pair |= masks[1].buckets != 0;
             }
             break;
         }
-    }
-    if private.returned_literals.is_empty() {
-        return;
     }
     for index in indexes.values_mut() {
         let Some(paths) = &mut index.paths else {
             continue;
         };
-        if !paths.guarded {
-            continue;
+        if paths.guarded {
+            // Prefer wide discriminating prefixes when they cover enough
+            // alternatives. Every excluded literal falls back on a zero mask.
+            let width = (0..3)
+                .max_by_key(|&log| {
+                    paths
+                        .table
+                        .values()
+                        .map(|m| m[log].buckets.count_ones() << log)
+                        .sum::<u32>()
+                })
+                .unwrap();
+            paths.log_width = width;
+            paths.table.retain(|_, masks| masks[width].buckets != 0);
         }
-        // Prefer wide discriminating prefixes when they cover enough
-        // alternatives. Every excluded literal falls back on a zero mask.
-        let width = (0..3)
-            .max_by_key(|&log| {
-                paths
-                    .table
-                    .values()
-                    .map(|m| m[log].count_ones() << log)
-                    .sum::<u32>()
-            })
-            .unwrap();
-        paths.log_width = width;
-        paths.table.retain(|_, masks| masks[width] != 0);
+        paths.packed = prefix_keys
+            && (paths.mixed() || paths.log_width > 0)
+            && paths.table.values().all(|m| paths.selected(m).keys != 0);
     }
 }
 
@@ -285,7 +298,7 @@ impl Body<'_, '_> {
                 .ins()
                 .icmp_imm_s(IntCC::Equal, len, text.len() as i64);
             let matches = self.fb.ins().band(same, full);
-            let bits = self.constant(choices[paths.log_width]);
+            let bits = self.constant(paths.encode(choices));
             mask = self.fb.ins().select(matches, bits, mask);
         }
         self.loops.visits += n;
@@ -308,6 +321,7 @@ impl Body<'_, '_> {
         let mask = self.path_mask?;
         let paths = self.abi.index.as_ref()?.paths.as_ref()?;
         let (site, outcome, mixed) = (paths.site, paths.outcome, paths.mixed());
+        let packed = paths.packed;
         // Read a whole pair on the mixed path. Always leave a possible
         // one-byte tail to the callee, including for a single-byte mask.
         let width = if mixed { 2 } else { 1 << paths.log_width };
@@ -369,28 +383,55 @@ impl Body<'_, '_> {
         let flags = MemFlagsData::new().with_endianness(Endianness::Little);
         let bytes = self.fb.ins().load(ty, flags, address, 0);
         let mut n = self.fb.ins().uextend(I64, bytes);
-        if width == 2 {
-            let mut high = self.fb.ins().ushr_imm_s(n, 6);
+        let skip = if packed {
+            use cranelift_codegen::ir::types::{I16X8, I64X2};
             if mixed {
-                // A zero selector leaves the low six bits of the first
-                // byte intact. A one selector uses the regular pair hash.
-                let use_pair = self.fb.ins().sshr_imm_s(mask, 63);
-                high = self.fb.ins().band(high, use_pair);
+                // A high byte in any lane selects pairs. If every
+                // exception ends in zero, testing only the first byte
+                // admits a superset of calls to the original helper.
+                let high = self
+                    .fb
+                    .ins()
+                    .band_imm_s(mask, 0xff00_ff00_ff00_ff00_u64 as i64);
+                let short = self.constant(255);
+                let full = self.constant(65535);
+                let limit = self.fb.ins().select(high, full, short);
+                n = self.fb.ins().band(n, limit);
+            } else if width == 4 {
+                let product = self.fb.ins().imul_imm_s(n, i64::from(evaluate::MULTIPLIER));
+                n = self.fb.ins().ushr_imm_s(product, 16);
             }
-            n = self.fb.ins().bxor(n, high);
-        } else if width == 4 {
-            let product = self.fb.ins().imul_imm_s(n, i64::from(evaluate::MULTIPLIER));
-            n = self.fb.ins().ushr_imm_s(product, 26);
-        }
-        // CLIF masks an i64 shift to the low six bits. For four bytes
-        // these are bits 26 through 31 of the product, as in mask().
-        let bits = if mixed {
-            self.fb.ins().band_imm_s(mask, i64::MAX)
+            let doubled = self.fb.ins().splat(I64X2, mask);
+            let keys = self.fb.ins().bitcast(I16X8, flags, doubled);
+            let query = self.fb.ins().ireduce(I16, n);
+            let target = self.fb.ins().splat(I16X8, query);
+            let hits = self.fb.ins().icmp(IntCC::Equal, keys, target);
+            let any = self.fb.ins().vany_true(hits);
+            self.fb.ins().icmp_imm_s(IntCC::Equal, any, 0)
         } else {
-            mask
+            if width == 2 {
+                let mut high = self.fb.ins().ushr_imm_s(n, 6);
+                if mixed {
+                    // A zero selector leaves the low six bits of the first
+                    // byte intact. A one selector uses the regular pair hash.
+                    let use_pair = self.fb.ins().sshr_imm_s(mask, 63);
+                    high = self.fb.ins().band(high, use_pair);
+                }
+                n = self.fb.ins().bxor(n, high);
+            } else if width == 4 {
+                let product = self.fb.ins().imul_imm_s(n, i64::from(evaluate::MULTIPLIER));
+                n = self.fb.ins().ushr_imm_s(product, 26);
+            }
+            // CLIF masks an i64 shift to the low six bits. For four bytes
+            // these are bits 26 through 31 of the product, as in mask().
+            let bits = if mixed {
+                self.fb.ins().band_imm_s(mask, i64::MAX)
+            } else {
+                mask
+            };
+            let bit = self.fb.ins().ushr(bits, n);
+            self.fb.ins().band_imm_s(bit, 1)
         };
-        let bit = self.fb.ins().ushr(bits, n);
-        let skip = self.fb.ins().band_imm_s(bit, 1);
         self.fb.ins().brif(skip, done, &known, fallback, &[]);
         self.switch_to(fallback);
         // All arguments have already run in their original order.

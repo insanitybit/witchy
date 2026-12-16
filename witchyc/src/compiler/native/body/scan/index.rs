@@ -147,6 +147,7 @@ pub(in crate::compiler::native) fn plan(
     layout: &Layout<'_>,
     mut budget: usize,
     path_budget: usize,
+    prefix_keys: bool,
 ) -> BTreeMap<usize, Box<Index>> {
     let mut result: BTreeMap<usize, Box<Index>> = BTreeMap::new();
     let Some(adapters) = &private.adapters else {
@@ -217,7 +218,7 @@ pub(in crate::compiler::native) fn plan(
             break;
         }
     }
-    paths::plan(plan, private, layout, &mut result, path_budget);
+    paths::plan(plan, private, layout, &mut result, path_budget, prefix_keys);
     result
 }
 

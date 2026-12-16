@@ -10342,12 +10342,20 @@ fn main(out: Console<Write>):
     full = {"rate": "byte-path", "value": "byte-path2", "visit": "byte-path4",
             "mixed": "byte-path-mixed"}
     for options, want in (({}, full),
+                          (dict(WITCHY_NATIVE_OPT_DISABLE="prefixkeys"), full),
                           (dict(WITCHY_NATIVE_OPT_BUDGET="32768"), full | {"visit": "byte-path2"}),
                           (dict(WITCHY_NATIVE_OPT_DISABLE="bytepaths"), {}),
                           (dict(WITCHY_NATIVE_ARGUMENTS="off"), {})):
         _, rows = byte_program(text, streams="input=absent,output=local", **options)
         assert selected(rows) == want, selected(rows)
         assert run(exe, "--output").stdout == expected
+
+    if arm_counts:
+        source = Path(tmp) / "program.wy"
+        for disabled in ("", "prefixkeys"):
+            ir = inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE=disabled)
+            for name in ("mixed", "visit", "value"):
+                assert ("vany_true" in ir[name]) == (not disabled), (name, ir[name])
 
     # A shorter literal can fail on the default path. A cursor past the
     # last byte must also reach the ordinary checked access.
