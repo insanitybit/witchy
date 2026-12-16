@@ -21,6 +21,16 @@ pub(super) const STDIO: Contract = Contract {
     consumers: "lower,inline",
 };
 
+pub(super) const TABLE_SEARCH: Contract = Contract {
+    name: "tablesearch",
+    requires: "bounded search,initialized word table,read-only comparison",
+    reads: "incoming arguments,loop updates,loan extent,range",
+    writes: "packed comparisons,first match,loop exit",
+    invalidates: "control,arguments,definitions,uses",
+    charges: "function visits,table length,expansion",
+    consumers: "late counts,frames,Cranelift",
+};
+
 pub(super) const THRESHOLDS: Contract = Contract {
     name: "thresholds",
     requires: "bounded integer,monotone binary64 division,invariant threshold",

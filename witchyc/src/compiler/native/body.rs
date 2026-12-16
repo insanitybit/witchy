@@ -299,9 +299,13 @@ pub(super) fn lower(
             ([value], Ty::U64) => numbers.insert(*value),
             ([value], Ty::Borrow { mutable: false, pointee }) => {
                 if let Some(a) = layout.types.get(pointee.ty())
-                    && let crate::compiler::semantic_types::Kind::Array(Ty::F64, n) = a.kind
+                    && let crate::compiler::semantic_types::Kind::Array(element, n) = a.kind
                 {
-                    body.comparisons.table(*value, n);
+                    match element {
+                        Ty::F64 => body.comparisons.table(*value, n),
+                        Ty::U64 | Ty::I64 => body.comparisons.words(*value, n),
+                        _ => {}
+                    }
                 }
             }
             ([_, len], Ty::Borrow { pointee, .. }) if matches!(pointee.ty(), Ty::Slice(_)) => numbers.insert(*len),

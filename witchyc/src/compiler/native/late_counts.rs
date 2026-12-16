@@ -13,6 +13,8 @@ use cranelift_codegen::{
 
 const GROWTH: usize = 32;
 
+pub(super) mod tables;
+
 struct Count {
     entry: Inst,
     test: Block,
@@ -72,11 +74,8 @@ fn jump(f: &Function, b: Block, target: Block) -> Option<Vec<Value>> {
         .collect()
 }
 
-fn branch(f: &Function, b: Block) -> Option<(IntCC, [Value; 2], [Block; 2])> {
+fn comparison(f: &Function, arg: Value) -> Option<(IntCC, [Value; 2])> {
     let d = &f.dfg;
-    let Data::Brif { arg, blocks, .. } = d.insts[f.layout.last_inst(b)?] else {
-        return None;
-    };
     let mut i = result(f, arg)?;
     if let Data::Unary {
         opcode: Op::Uextend,
@@ -93,11 +92,25 @@ fn branch(f: &Function, b: Block) -> Option<(IntCC, [Value; 2], [Block; 2])> {
     else {
         return None;
     };
-    Some((
-        cond,
-        args.map(|x| d.resolve_aliases(x)),
-        blocks.map(|x| x.block(&d.value_lists)),
-    ))
+    Some((cond, args.map(|x| d.resolve_aliases(x))))
+}
+
+fn branch(f: &Function, b: Block) -> Option<(IntCC, [Value; 2], [Block; 2])> {
+    let d = &f.dfg;
+    let Data::Brif { arg, blocks, .. } = d.insts[f.layout.last_inst(b)?] else {
+        return None;
+    };
+    let (mut cond, mut args) = comparison(f, arg)?;
+    // Branch placement may negate a comparison before swapping its
+    // destinations. Keep the physical arm indices for the eventual edit.
+    if matches!(cond, IntCC::Equal | IntCC::NotEqual)
+        && constant(f, args[1]) == Some(0)
+        && let Some((test, operands)) = comparison(f, args[0])
+    {
+        cond = if cond == IntCC::Equal { test.complement() } else { test };
+        args = operands;
+    }
+    Some((cond, args, blocks.map(|x| x.block(&d.value_lists))))
 }
 
 // Only the selected update can trap. An already-proven addition is also

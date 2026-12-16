@@ -37,6 +37,7 @@ pub(super) const GROWTH: usize = 32;
 pub(super) struct Inputs {
     pub ordered: bool,
     tables: Vec<(Value, u32)>,
+    pub words: Vec<(Value, u32)>,
 }
 
 impl Inputs {
@@ -48,6 +49,12 @@ impl Inputs {
 
     pub(super) fn candidate(&self) -> bool {
         self.ordered || !self.tables.is_empty()
+    }
+
+    pub(super) fn words(&mut self, base: Value, size: u32) {
+        if (2..=16).contains(&size) && self.words.len() < 4 {
+            self.words.push((base, size));
+        }
     }
 }
 
@@ -382,7 +389,7 @@ fn prepare(f: &Function, flow: &Flow, inputs: &Inputs, cmp: Inst, frame: u32) ->
     })
 }
 
-fn apply(f: &mut Function, r: &Rewrite) {
+fn apply(f: &mut Function, r: &Rewrite, inputs: &mut Inputs) {
     let entry = f.layout.entry_block().unwrap();
     let first = f.layout.first_inst(entry).unwrap();
     let mem = MemFlagsData::new();
@@ -428,6 +435,7 @@ fn apply(f: &mut Function, r: &Rewrite) {
             let d = pos.ins().f64const(r.divisor);
             let zero = pos.ins().iconst(I64, 0);
             let table = pos.ins().stack_addr(I64, slot, 0);
+            inputs.words(table, length);
             pos.ins().jump(init, &[zero.into()]);
             pos.goto_bottom(init);
             let src = pos.ins().iadd(base, index);
@@ -468,7 +476,7 @@ fn apply(f: &mut Function, r: &Rewrite) {
     }
 }
 
-pub(super) fn run(f: &mut Function, flow: &Flow, inputs: &Inputs, frame: u32) -> Option<Rewrite> {
+pub(super) fn run(f: &mut Function, flow: &Flow, inputs: &mut Inputs, frame: u32) -> Option<Rewrite> {
     // One setup per function at most. Bound the number of expression
     // queries independently of function size.
     let r = f
@@ -479,7 +487,7 @@ pub(super) fn run(f: &mut Function, flow: &Flow, inputs: &Inputs, frame: u32) ->
         .filter(|&i| f.dfg.insts[i].opcode() == Op::Fcmp)
         .take(8)
         .find_map(|i| prepare(f, flow, inputs, i, frame))?;
-    apply(f, &r);
+    apply(f, &r, inputs);
     Some(r)
 }
 

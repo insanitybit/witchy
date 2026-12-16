@@ -1250,6 +1250,125 @@ fn main(console: Console<Write>):
                 assert ("select" in ir) == selected and ("brif" in ir) != selected, ir
 
 
+def check_table_search():
+    src = Path(tmp) / "tables.wy"
+    src.write_text("""import console
+
+fn locate(t: &[U64; 7], n: U64, key: U64) -> U64:
+    let mut answer: U64 = 99
+    let mut i: U64 = 0
+    while i < n:
+        if (*t)[i] <= key:
+            i += 1
+        else:
+            answer = i
+            i = n
+    return answer
+
+fn immediate(t: &[U64; 7], n: U64, key: U64) -> U64:
+    for i in 0..n:
+        if (*t)[i] == key:
+            return i
+    return n
+
+fn early(t: &[U64; 7], n: U64, key: U64) -> U64:
+    let mut chosen: U64 = 99
+    for m in 0..n:
+        if key < (*t)[m]:
+            chosen = m
+            break
+    return chosen + 1
+
+fn direct(t: &[U64; 7], key: U64) -> U64:
+    let mut at: U64 = 0
+    while at < 7:
+        if (*t)[at] >= key:
+            return at
+        at += 1
+    return 99
+
+fn excess(t: &[U64; 7], n: U64, key: U64) -> U64:
+    for i in 0..n:
+        if (*t)[i] == key:
+            return i
+    return n
+
+fn progress(t: &[U64; 7], key: U64, visits: &mut U64) -> U64:
+    for i in 0..7:
+        *visits += 1
+        if (*t)[i] == key:
+            return i
+    return 7
+
+fn lower(t: &[I64; 6], n: U64, key: I64) -> U64:
+    for i in 0..n:
+        if (*t)[i] < key:
+            return i
+    return n
+
+fn ranked(t: &[F64; 5], n: U64, size: U64) -> U64:
+    let mut score: U64 = 0
+    for i in 0..size:
+        let x = F64.from_u64(i % 29) / 13.0
+        let mut chosen: U64 = 99
+        let mut j: U64 = 0
+        while j < n:
+            if x < (*t)[j]:
+                chosen = j
+                j = n
+            else:
+                j += 1
+        score += chosen
+    return score
+
+fn main(out: Console<Write>):
+    let t: [U64; 7] = [3, 7, 7, 1, 15, 19, 23]
+    let neg: [I64; 6] = [9, 6, 5, 3, 1, -3]
+    let cut: [F64; 5] = [0.0, 0.25, 0.25, 0.75, 1.0]
+    let mut visits: U64 = 0
+    for i in 0..25:
+        out.print_int(locate(&t, 7, i))
+        out.print_int(locate(&t, 3, i))
+        out.print_int(direct(&t, i))
+        out.print_int(early(&t, 4, i))
+        out.print_int(early(&t, 7, i))
+        out.print_int(immediate(&t, 7, i))
+        out.print_int(immediate(&t, 0, i))
+        out.print_int(progress(&t, i, &mut visits))
+    out.print_int(visits)
+    out.print_int(excess(&t, 9, 3))
+    out.print_int(excess(&t, 2, 90))
+    out.print_int(lower(&neg, 6, -1))
+    out.print_int(lower(&neg, 3, 1))
+    out.print_int(ranked(&cut, 5, 53))
+    out.print_int(ranked(&cut, 2, 31))
+""")
+    table = [3, 7, 7, 1, 15, 19, 23]
+    expected = []
+    visits = 0
+    for x in range(25):
+        def above(n):
+            return next((i for i, val in enumerate(table[:n]) if val > x), 99)
+        eq = table.index(x) if x in table else len(table)
+        visits += min(len(table), eq + 1)
+        expected.extend([above(7), above(3), next((i for i, v in enumerate(table) if v >= x), 99),
+                         above(4) + 1, above(7) + 1, eq, 0, eq])
+    expected.extend([visits, 0, 2, 5, 3])
+    for n, size in [(5, 53), (2, 31)]:
+        cuts = [0, 0.25, 0.25, 0.75, 1][:n]
+        expected.append(sum(next((j for j, t in enumerate(cuts) if (i % 29) / 13 < t), 99)
+                            for i in range(size)))
+    output = "".join(f"{v}\n" for v in expected).encode()
+    for disabled in ("", "tablesearch"):
+        functions = inspected_functions(src, output, **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        for name in ("locate", "direct", "early", "immediate", "lower", "ranked"):
+            code = functions[name]
+            assert ("load.i64x2" in code and "ctz " in code) == (arm_counts and not disabled), (name, code)
+        for name in ("excess", "progress"):
+            assert "load.i64x2" not in functions[name], functions[name]
+        assert "trap" in functions["excess"], functions["excess"]
+
+
 def check_thresholds():
     # Exercise ties, the neighboring binary64 values, zero, NaN and
     # infinity. Nested comparisons use different threshold orders.
@@ -12189,7 +12308,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

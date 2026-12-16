@@ -203,6 +203,7 @@ pub(super) struct Pipeline {
     quotient_budget: usize,
     carry_budget: Option<usize>,
     count_budget: Option<usize>,
+    table_search_budget: usize,
     word_budget: Option<usize>,
     word_offsets: bool,
     word_chains: bool,
@@ -363,6 +364,7 @@ impl Pipeline {
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut carries = quotient;
         let mut late_counts = scan;
+        let mut table_search = lanes;
         let mut word_loops = quotient;
         let mut word_offsets = quotient;
         let mut word_chains = quotient && cfg!(target_arch = "aarch64");
@@ -466,6 +468,7 @@ impl Pipeline {
                 "quotient" => quotient = false,
                 "carries" => carries = false,
                 "latecounts" => late_counts = false,
+                "tablesearch" => table_search = false,
                 "wordloops" => word_loops = false,
                 "wordoffsets" => word_offsets = false,
                 "wordchains" => word_chains = false,
@@ -708,6 +711,7 @@ impl Pipeline {
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             carry_budget: carries.then_some(cap(1 << 18)),
             count_budget: (late_counts && scan && predicates && conditions).then_some(cap(1 << 17)),
+            table_search_budget: if table_search && scan && lanes { cap(32768) } else { 0 },
             word_budget: (word_loops && unroll.is_none()).then_some(cap(1 << 17)),
             word_offsets,
             word_chains: word_chains && carries,
@@ -1472,6 +1476,36 @@ impl Pipeline {
         Ok(result)
     }
 
+    pub(super) fn table_search(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        inputs: &super::thresholds::Inputs,
+        bounds: &[(cranelift_codegen::ir::Value, u64, u64)],
+        index: usize,
+    ) -> super::Result<()> {
+        use super::late_counts::tables;
+        let visits = f.dfg.num_insts();
+        if inputs.words.is_empty() || visits > self.table_search_budget || !(10..=512).contains(&visits)
+            || self.expansion < tables::GROWTH
+        {
+            return Ok(());
+        }
+        self.table_search_budget -= visits;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let result = tables::run(f, &inputs.words, bounds);
+        let count = usize::from(result.is_some());
+        let growth = count * tables::GROWTH;
+        self.expansion -= growth;
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if count == 0 { "no-match" } else { "applied" };
+            let site = result.map(|(b, n)| format!("{b}=first({n})")).unwrap_or_default();
+            report.row(contracts::TABLE_SEARCH, index, "post-linear", &site, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t{count}\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn late_counts(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
@@ -1993,7 +2027,7 @@ impl Pipeline {
         &mut self,
         f: &mut cranelift_codegen::ir::Function,
         flow: &super::alias::Flow,
-        inputs: &super::thresholds::Inputs,
+        inputs: &mut super::thresholds::Inputs,
         frame: u32,
         index: usize,
     ) -> Result<bool, Diagnostic> {

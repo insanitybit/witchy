@@ -811,7 +811,7 @@ fn object(
         choices.bundles |= normalized.is_some();
         let mut pairs = optimizer.pairs(source.checked_nodes);
         let mut loops = optimizer.loops(demanded.short_slices.get(i).copied().unwrap_or_default());
-        let lowered = body::lower(
+        let mut lowered = body::lower(
             builder,
             &mut module,
             &mut literals,
@@ -890,7 +890,7 @@ fn object(
         // the quotient. Check the expanded body in either case.
         if (expanded || lowered.comparisons.candidate())
             && let Some(flow) = &mut flow
-            && optimizer.thresholds(&mut context.func, flow, &lowered.comparisons, lowered.frame_bytes, i)?
+            && optimizer.thresholds(&mut context.func, flow, &mut lowered.comparisons, lowered.frame_bytes, i)?
         {
             flow.refresh(&context.func, true, false);
         }
@@ -923,6 +923,7 @@ fn object(
             &mut placement, function.id, &lowered.roots, print)?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
+        optimizer.table_search(&mut context.func, &lowered.comparisons, &lowered.bounds, i)?;
         optimizer.quotients(&mut context.func, i)?;
         optimizer.carries(&mut context.func, i)?;
         if expanded && !short_scan {
