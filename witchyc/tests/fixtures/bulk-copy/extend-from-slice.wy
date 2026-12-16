@@ -45,3 +45,19 @@ fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(twice.len())
     console.print_int(sum(twice.as_slice()))
     twice.close()
+    // A failed append must leave both the length and existing prefix
+    // intact. Filling the remaining space and appending nothing succeed.
+    let Ok(room): Vec<U8> = Vec.with_capacity(&allocator, 80) else Err(code):
+        return
+    let mut raw = room
+    if let Err(_) = raw.append_spare_slice(source.slice()):
+        return
+    if let Ok = raw.append_spare_slice(source.slice().part(0, 11)):
+        return
+    if let Err(_) = raw.append_spare_slice(source.slice().part(60, 70)):
+        return
+    if let Err(_) = raw.append_spare_slice(source.slice().part(0, 0)):
+        return
+    console.print_int(raw.len())
+    console.print_int(sum(raw.as_slice()))
+    raw.close()
