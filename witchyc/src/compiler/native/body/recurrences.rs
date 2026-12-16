@@ -4,7 +4,9 @@
 //! check each input bit for bit before consuming the saved state. This
 //! covers changes made by the suffix, NaNs, signed zero, early exit
 //! and a last group of fewer than four items.
-//! A lane that diverges continues in the original scalar loop.
+//! A lane that diverges continues in the original scalar loop unless the
+//! only observable result is the final predicate (see mask).
+mod mask;
 use super::numbers::literal;
 use super::{
     Body, Expr, F64, I64, InstBuilder, IntCC, Local, Logical, Result, Stmt, Ty, Value, Variable,
@@ -360,6 +362,29 @@ impl Body<'_, '_> {
         if save {
             self.pairs.visits += 64;
         }
+        if self.pairs.recurrence_masks
+            && p.stable
+            && self.pairs.limit.saturating_sub(self.pairs.visits) >= 64
+        {
+            self.pairs.visits += 64;
+            if let Some(found) = mask::observe(&p, self.statements)
+                && found.cost <= self.loops.available - self.loops.growth
+            {
+                self.loops.available -= found.cost;
+                self.pairs.growth += found.cost;
+                self.pairs.packed += 1;
+                if self.loops.measure {
+                    self.pairs.record(format_args!(
+                        "f64x2:recurrence({})+saved-seeds{}+mask({})",
+                        p.inputs.len(),
+                        if p.lengths.is_empty() { "" } else { "+indexed" },
+                        found.width
+                    ));
+                }
+                self.emit_recurrence_mask(test, &p, found)?;
+                return Ok(true);
+            }
+        }
         // Charge seed evaluation, input keys, saved states and both copies
         // of the inner arithmetic against the shared expansion allowance.
         let cost = 42 + 16 * p.inputs.len() + 3 * p.cost + 6 * p.lengths.len();
@@ -389,6 +414,88 @@ impl Body<'_, '_> {
             .collect())
     }
 
+    fn recurrence_vectors(&mut self, p: &Plan, width: usize) -> Vec<Vec<Variable>> {
+        (0..width / 2)
+            .map(|_| {
+                p.inputs
+                    .iter()
+                    .map(|_| self.fb.declare_var(F64X2))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn guard_predictions(&mut self, p: &Plan, item: Value, width: usize, tail: super::Block) {
+        // The actual lane has already evaluated all its checks in order.
+        // Prove the *whole* predicted window separately for every view,
+        // even for reads proved in the original loop. Do not add WIDTH
+        // to an untrusted index. On a short view resume the actual lane
+        // with its real seeds and discard any stale predictions.
+        for &word in &p.lengths {
+            let len = self.fb.use_var(self.words[word]);
+            let inside = self.fb.ins().icmp(IntCC::UnsignedLessThan, item, len);
+            let room = self.fb.ins().isub(len, item);
+            let full =
+                self.fb
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, room, width as i64);
+            let safe = self.fb.ins().band(inside, full);
+            let ready = self.fb.create_block();
+            self.fb.ins().brif(safe, ready, &[], tail, &[]);
+            self.switch_to(ready);
+        }
+    }
+
+    fn pack_predictions(
+        &mut self,
+        p: &Plan,
+        current: Vec<Value>,
+        item: Value,
+        next: Value,
+        vectors: &[Vec<Variable>],
+        slots: &[Slot],
+    ) -> Result<()> {
+        let mut seeds = vec![current];
+        for lane in 1..vectors.len() * 2 {
+            let next = self.fb.ins().iadd_imm_s(next, (lane - 1) as i64);
+            self.fb.def_var(p.item, next);
+            self.block(&p.prefix[2..p.prefix.len() - 1], None)?;
+            let mut values = Vec::new();
+            for (k, arg) in p.inputs.iter().enumerate() {
+                let v = self.fb.use_var(arg.var);
+                values.push(v);
+                if let Some(keys) = slots.get(k).and_then(|slot| slot.expected) {
+                    let bits = self.bitcast_to(v, I64);
+                    self.fb.def_var(keys[lane - 1], bits);
+                }
+                self.fb.def_var(arg.var, seeds[0][k]);
+            }
+            seeds.push(values);
+        }
+        self.fb.def_var(p.item, item);
+        for (vars, input) in vectors.iter().zip(seeds.chunks_exact(2)) {
+            for (k, &var) in vars.iter().enumerate() {
+                let x = self.fb.ins().splat(F64X2, input[0][k]);
+                let both = self.fb.ins().insertlane(x, input[1][k], 1);
+                self.fb.def_var(var, both);
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_recurrence(&mut self, p: &Plan, vectors: &[Vec<Variable>]) {
+        for vars in vectors {
+            for s in &p.body[..p.body.len() - 1] {
+                let Stmt::StorePlace(_, target, _, e) = s else {
+                    unreachable!()
+                };
+                let k = p.inputs.iter().position(|x| x.id == target.root).unwrap();
+                let v = self.packed_value(e, p, vars);
+                self.fb.def_var(vars[k], v);
+            }
+        }
+    }
+
     fn emit_recurrence_batch(&mut self, test: &Expr, p: &Plan) -> Result<()> {
         let zero = self.constant(0);
         let z = self.fb.ins().f64const(Ieee64::with_bits(0));
@@ -412,14 +519,7 @@ impl Body<'_, '_> {
                 expected: (!arg.literal && !p.stable).then(|| init(I64, zero)),
             });
         }
-        let vectors: Vec<Vec<_>> = (0..WIDTH / 2)
-            .map(|_| {
-                p.inputs
-                    .iter()
-                    .map(|_| self.fb.declare_var(F64X2))
-                    .collect()
-            })
-            .collect();
+        let vectors = self.recurrence_vectors(p, WIDTH);
         let [head, run, exit, hit, pair, check, advance, stop, tail] =
             std::array::from_fn(|_| self.fb.create_block());
         self.fb.ins().jump(head, &[]);
@@ -474,52 +574,11 @@ impl Body<'_, '_> {
         };
         let item = self.fb.use_var(p.item);
         let next = self.fb.use_var(p.next);
-        // The actual lane has already evaluated all its checks in order.
-        // Prove the *whole* predicted window separately for every view,
-        // even for reads proved in the original loop. Do not add WIDTH
-        // to an untrusted index. On a short view resume the actual lane
-        // with its real seeds and discard any stale predictions.
         if !p.lengths.is_empty() {
             self.fb.def_var(left, zero);
-            for &word in &p.lengths {
-                let len = self.fb.use_var(self.words[word]);
-                let inside = self.fb.ins().icmp(IntCC::UnsignedLessThan, item, len);
-                let room = self.fb.ins().isub(len, item);
-                let full =
-                    self.fb
-                        .ins()
-                        .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, room, WIDTH as i64);
-                let safe = self.fb.ins().band(inside, full);
-                let ready = self.fb.create_block();
-                self.fb.ins().brif(safe, ready, &[], tail, &[]);
-                self.switch_to(ready);
-            }
+            self.guard_predictions(p, item, WIDTH, tail);
         }
-        let mut seeds = vec![current];
-        for lane in 1..WIDTH {
-            let next = self.fb.ins().iadd_imm_s(next, (lane - 1) as i64);
-            self.fb.def_var(p.item, next);
-            self.block(&p.prefix[2..p.prefix.len() - 1], None)?;
-            let mut values = Vec::new();
-            for (k, (arg, slot)) in p.inputs.iter().zip(&slots).enumerate() {
-                let v = self.fb.use_var(arg.var);
-                values.push(v);
-                if let Some(keys) = slot.expected {
-                    let bits = self.bitcast_to(v, I64);
-                    self.fb.def_var(keys[lane - 1], bits);
-                }
-                self.fb.def_var(arg.var, seeds[0][k]);
-            }
-            seeds.push(values);
-        }
-        self.fb.def_var(p.item, item);
-        for (vars, input) in vectors.iter().zip(seeds.chunks_exact(2)) {
-            for (k, &var) in vars.iter().enumerate() {
-                let x = self.fb.ins().splat(F64X2, input[0][k]);
-                let both = self.fb.ins().insertlane(x, input[1][k], 1);
-                self.fb.def_var(var, both);
-            }
-        }
+        self.pack_predictions(p, current, item, next, &vectors, &slots)?;
         self.fb.ins().jump(check, &[]);
         self.switch_to(check);
         let i = self.fb.use_var(p.count);
@@ -543,16 +602,7 @@ impl Body<'_, '_> {
         let proceed = self.fb.ins().band(more, all);
         self.fb.ins().brif(proceed, advance, &[], stop, &[]);
         self.switch_to(advance);
-        for vars in &vectors {
-            for s in &p.body[..p.body.len() - 1] {
-                let Stmt::StorePlace(_, target, _, e) = s else {
-                    unreachable!()
-                };
-                let k = p.inputs.iter().position(|x| x.id == target.root).unwrap();
-                let v = self.packed_value(e, p, vars);
-                self.fb.def_var(vars[k], v);
-            }
-        }
+        self.advance_recurrence(p, &vectors);
         let incremented = self.fb.ins().iadd_imm_s(i, 1);
         self.fb.def_var(p.count, incremented);
         self.fb.ins().jump(check, &[]);

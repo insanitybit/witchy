@@ -14,6 +14,7 @@ use cranelift_frontend::Variable;
 pub(in crate::compiler::native) struct Pairs {
     pub recurrences: bool,
     pub saved_seeds: bool,
+    pub recurrence_masks: bool,
     pub snapshots: bool,
     pub compact: bool,
     pub(in crate::compiler::native) words: Vec<Word>,

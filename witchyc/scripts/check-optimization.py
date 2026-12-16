@@ -10504,6 +10504,37 @@ fn changing(out: &Console<Write>, a: &mut [F64]):
             a[1] = 4.0
         out.print_int(i)
 
+fn classify(out: &Console<Write>, starts: &[F64], stop: U64):
+    for x in 0..starts.len():
+        let mut value = starts[x]
+        let mut step = 1.0
+        let mut i: U64 = 0
+        while i < 18 && value < 1.0:
+            value = value + step
+            step = 0.0 - step
+            i += 1
+        out.print_int(x)
+        if value < 1.0:
+            out.print_int(1)
+        else:
+            out.print_int(0)
+        if x == stop:
+            break
+
+fn disclose(out: &Console<Write>, n: U64):
+    for x in 0..n:
+        let mut value = F64.from_u64(x)
+        let mut step = 1.0
+        let mut i: U64 = 0
+        while i < 18 && value < 3.0:
+            value = value + step
+            step = 0.0 - step
+            i += 1
+        if value < 3.0:
+            out.print_int(i)
+        else:
+            out.print_int(99)
+
 fn stride(out: &Console<Write>, n: U64):
     let mut index: U64 = 0
     while index < n:
@@ -10591,6 +10622,11 @@ fn main(out: Console<Write>):
         if n > 0:
             sampled(&out, rates.slice(), extra.slice().part(0, n), n - 1)
     changing(&out, rates.slice_mut().part(0, 2))
+    let starts: [F64; 11] = [0.0, -1.0, -0.0, 2.0, 0.0 / 0.0, -2.0, -1.0, 0.5, 3.0, -1.0, 0.0]
+    for n in 0..12:
+        classify(&out, starts.slice().part(0, n), n)
+    classify(&out, starts.slice(), 2)
+    disclose(&out, 5)
     stride(&out, 8)
     change(&out, 10, 0.0)
     change(&out, 4, 2.0)
@@ -10640,6 +10676,13 @@ fn main(out: Console<Write>):
                 i += 1
             lanes.extend((i, bits(total), bits(speed * 0.5)))
     lanes.extend((3, 1))
+    # A zero first fails after one step. Another step would make it
+    # pass again if the vector loop did not remember earlier failures.
+    results = (0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0)
+    for n in (*range(12), 3):
+        for x, flag in enumerate(results[:n]):
+            lanes.extend((x, flag))
+    lanes.extend((18, 18, 99, 99, 99))
     for x in (0, 2, 3, 4, 5, 6, 7):
         speed = a = x / 8.0
         b = 1.0
@@ -10692,6 +10735,8 @@ fn main(out: Console<Write>):
         row = rows["pairs", "sampled"]
         assert ("+saved-seeds+indexed" in row["decisions"]) == active, row
         assert "recurrence" not in rows["pairs", "changing"]["decisions"]
+        assert ("+mask(" in rows["pairs", "classify"]["decisions"]) == active, rows["pairs", "classify"]
+        assert "+mask(" not in rows["pairs", "disclose"]["decisions"]
         sampled = code.split("; sampled after Cranelift's mid-end\n")[1].split("}")[0]
         assert ("f64x2" in sampled) == active, sampled
         twice = code.split("; : twice as lowered\n")[1].split("}")[0]

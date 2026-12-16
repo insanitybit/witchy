@@ -214,6 +214,7 @@ pub(super) struct Pipeline {
     pairs: bool,
     recurrences: bool,
     saved_seeds: bool,
+    recurrence_masks: bool,
     snapshots: bool,
     captures: bool,
     specialize: bool,
@@ -391,6 +392,7 @@ impl Pipeline {
         let mut compact = literals;
         let mut recurrences = scan;
         let mut saved_seeds = scan;
+        let mut recurrence_masks = scan;
         let mut snapshots = scan;
         let mut aggregates = literals;
         let mut nested = literals;
@@ -422,6 +424,7 @@ impl Pipeline {
                 "initializers" => compact = false,
                 "recurrences" => recurrences = false,
                 "savedseeds" => saved_seeds = false,
+                "recurrencemasks" => recurrence_masks = false,
                 "stream" => stream = false,
                 "stdio" => local_streams = false,
                 "inputruns" => input_runs = false,
@@ -658,6 +661,7 @@ impl Pipeline {
             capture_budget: if captures { cap(1 << 18) } else { 0 },
             recurrences: pairs && recurrences,
             saved_seeds,
+            recurrence_masks,
             compact: compact && joined,
             pair_budget: if pairs { cap(65536) } else { 0 },
             scan,
@@ -1768,6 +1772,7 @@ impl Pipeline {
             compact: self.compact && self.pairs,
             recurrences: self.recurrences,
             saved_seeds: self.saved_seeds && nodes <= 512,
+            recurrence_masks: self.recurrence_masks,
             limit: self.pair_budget.min(256),
             ..Default::default()
         }

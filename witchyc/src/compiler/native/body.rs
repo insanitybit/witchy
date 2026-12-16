@@ -75,6 +75,7 @@ struct Body<'a, 'b> {
     plan: &'b crate::compiler::instances::Plan,
     abi: &'b Function,
     addressed: &'b BTreeSet<u32>,
+    statements: &'b [Stmt],
     print: FuncId,
     layout: &'b Layout<'b>,
     locals: Vec<Local>,
@@ -147,6 +148,7 @@ pub(super) fn lower(
         plan,
         abi,
         addressed: &function.addressed,
+        statements: &function.body,
         print,
         layout,
         locals: Vec::with_capacity(function.locals.len()),
@@ -772,6 +774,51 @@ impl Body<'_, '_> {
         Ok(())
     }
 
+    fn conditional(
+        &mut self,
+        condition: &Expr,
+        known: Option<Value>,
+        yes: &[Stmt],
+        no: &[Stmt],
+        loop_blocks: Option<(Block, Block)>,
+    ) -> Result<bool> {
+        let (then, otherwise, join) = (
+            self.fb.create_block(),
+            self.fb.create_block(),
+            self.fb.create_block(),
+        );
+        if let Some(result) = known {
+            self.fb.ins().brif(result, then, &[], otherwise, &[]);
+        } else {
+            self.branch(condition, then, otherwise)?;
+        }
+        // All incoming edges to these arms are now present.
+        // Resolve unchanged operands before querying arithmetic
+        // facts. Loop headers remain open for their backedges.
+        if self.divisions.has_facts() {
+            self.fb.seal_block(then);
+            self.fb.seal_block(otherwise);
+        }
+        self.switch_to(then);
+        let yes = self.block(yes, loop_blocks)?;
+        if yes {
+            self.fb.ins().jump(join, &[]);
+        }
+        self.switch_to(otherwise);
+        let no = self.block(no, loop_blocks)?;
+        if no {
+            self.fb.ins().jump(join, &[]);
+        }
+        if !(yes || no) {
+            return Ok(false);
+        }
+        if self.divisions.has_facts() {
+            self.fb.seal_block(join);
+        }
+        self.switch_to(join);
+        Ok(true)
+    }
+
     fn block(&mut self, statements: &[Stmt], loop_blocks: Option<(Block, Block)>) -> Result<bool> {
         let mut consumed = 0;
         for (pos, statement) in statements.iter().enumerate() {
@@ -863,36 +910,9 @@ impl Body<'_, '_> {
                     return Ok(false);
                 }
                 Stmt::If(condition, yes, no) => {
-                    let (then, otherwise, join) = (
-                        self.fb.create_block(),
-                        self.fb.create_block(),
-                        self.fb.create_block(),
-                    );
-                    self.branch(condition, then, otherwise)?;
-                    // All incoming edges to these arms are now present.
-                    // Resolve unchanged operands before querying arithmetic
-                    // facts. Loop headers remain open for their backedges.
-                    if self.divisions.has_facts() {
-                        self.fb.seal_block(then);
-                        self.fb.seal_block(otherwise);
-                    }
-                    self.switch_to(then);
-                    let yes = self.block(yes, loop_blocks)?;
-                    if yes {
-                        self.fb.ins().jump(join, &[]);
-                    }
-                    self.switch_to(otherwise);
-                    let no = self.block(no, loop_blocks)?;
-                    if no {
-                        self.fb.ins().jump(join, &[]);
-                    }
-                    if !(yes || no) {
+                    if !self.conditional(condition, None, yes, no, loop_blocks)? {
                         return Ok(false);
                     }
-                    if self.divisions.has_facts() {
-                        self.fb.seal_block(join);
-                    }
-                    self.switch_to(join);
                 }
                 Stmt::While(condition, body, _) => {
                     if self.loops.fusion
