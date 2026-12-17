@@ -708,7 +708,8 @@ fn secrets_beside_directories_and_declared_secret_objects() {
     fs::write(fixture.0.join("dir.wy"), &source).unwrap();
     fixture.runtime_program("dir.wy", "dir", None);
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).output().unwrap();
-    let flags = "--output --secret-slot=token:reveal-bytes:fd:3 --dir=data";
+    // The denial calls _exit, so stream the lines that show how far the program got.
+    let flags = "--output --stream-output --secret-slot=token:reveal-bytes:fd:3 --dir=data";
     // The plain file opens; the key's own file, by any name, ends the run.
     let stopped = shell(&format!("exec ./dir {flags} 3<data/key"));
     assert!(!stopped.status.success() && stopped.stdout.starts_with(b"7\n0\n") && !stopped.stdout.ends_with(b"0\n0\n"), "{stopped:?}");
