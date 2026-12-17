@@ -161,7 +161,12 @@ pub(super) fn check(program: &a::Program, source: &str, source_goals:Vec<Goal>) 
 }
 /// A refused obligation, recorded so the build can say what failed: where (a call's site), and
 /// how long the request that refused it ran.
-struct Failure { function: String, kind: &'static str, callee: Option<String>, site: Option<u32>, message: String, seconds: Option<u64> }
+struct Failure {
+    function: String, kind: &'static str, callee: Option<String>, site: Option<u32>,
+    message: String, seconds: Option<u64>,
+    // A large body already has a theorem per distinct statement.
+    sequent: Option<String>,
+}
 
 /// Evidence for the current build's refusal. Standalone explanations recheck
 /// their isolated goals against the SDK fingerprint captured before admission.
@@ -196,6 +201,9 @@ fn failing(module: &str, output: &str, imported_rows: usize) -> Vec<(usize, Stri
         let Some(row) = row.parse::<usize>().ok().and_then(|row| row.checked_add(imported_rows)) else { continue };
         let Some(goal) = ranges.iter().position(|range| range.contains(&row)) else { continue };
         if !out.iter().any(|(seen, _)| *seen == goal) { out.push((goal, message.trim().to_owned())); }
+        // Exhausting Lean's budget can cascade into spurious errors on later
+        // declarations. Only attribute and cache refusals up to the timeout.
+        if advice::timed_out(message) { break; }
     }
     out
 }
@@ -204,9 +212,14 @@ fn read_failure(module: &str) -> Vec<(usize, String)> {
     fs::read(path.join("stdout")).map(|bytes| failing(module, &String::from_utf8_lossy(&bytes), IMPORTS.lines().count())).unwrap_or_default()
 }
 fn failure(goal: &Goal, message: String) -> Failure {
-    match &goal.source {
-        Some(identity) => Failure { function: identity.function.clone(), kind: identity.kind, callee: identity.callee.clone(), site: identity.site, message, seconds: None },
-        None => Failure { function: goal.source_name.clone(), kind: "lemma", callee: None, site: None, message, seconds: None },
+    let identity = goal.source.as_ref();
+    Failure {
+        function: identity.map_or(&goal.source_name, |s| &s.function).clone(),
+        kind: identity.map_or("lemma", |s| s.kind),
+        callee: identity.and_then(|s| s.callee.clone()),
+        site: identity.and_then(|s| s.site),
+        message, seconds: None,
+        sequent: split_sequent(goal).then(|| goal.statement.clone()),
     }
 }
 fn call_refusal(function: &str, callee: &str) -> String {
@@ -336,7 +349,16 @@ pub(super) fn explain(program: &a::Program, source: &str, refusal: Refusal) -> O
                 let message = format!("proof failed: function `{}`", failure.function);
                 super::compiler_diagnostic!("{}", crate::diagnostic::source_spelling(&message));
                 let timed = advice::timed_out(&failure.message);
-                let parts = isolate(program, source, &failure.function, sdk.as_ref());
+                let parts = if failure.sequent.is_some() {
+                    // The checker already isolated these obligations. A single
+                    // theorem may cover multiple occurrences of the same check.
+                    let named: BTreeSet<_> = failures.iter().filter(|f| f.function == failure.function)
+                        .filter_map(|f| f.sequent.as_deref()).collect();
+                    let parts = labelled_parts(program, source, &failure.function, |s| named.contains(s));
+                    (!parts.is_empty()).then_some(Isolated::Parts(parts))
+                } else {
+                    isolate(program, source, &failure.function, sdk.as_ref())
+                };
                 let mut here = None;
                 match &parts {
                     Some(Isolated::Parts(parts)) => {
@@ -353,7 +375,7 @@ pub(super) fn explain(program: &a::Program, source: &str, refusal: Refusal) -> O
                     None => {
                         // The parts could not be checked one at a time (that check did not finish,
                         // or no checker was available for it): say what the proof had to show.
-                        let mut all = every_part(program, source, &failure.function);
+                        let mut all = labelled_parts(program, source, &failure.function, |_| true);
                         if all.is_empty() { all = modelled(program, source, &failure.function).unwrap_or_default(); }
                         if !all.is_empty() { super::compiler_diagnostic!("  the proof must show each of these; the failing ones could not be told apart:"); }
                         for line in listed(source, &all).into_iter().take(12) { super::compiler_diagnostic!("    {line}"); }
@@ -755,13 +777,12 @@ fn part(program: &a::Program, source: &str, name: &str, authored: &[std::ops::Ra
     };
     Part { what, at, returned, loops, kind, said: None, tentative: false }
 }
-/// Every part of a function's body, unchecked: what a refusal lists when the parts could not
-/// be checked one at a time.
-fn every_part(program: &a::Program, source: &str, name: &str) -> Vec<Part> {
+/// Recover the source sites of selected body statements without rerunning Lean.
+fn labelled_parts(program: &a::Program, source: &str, name: &str, keep: impl Fn(&str) -> bool) -> Vec<Part> {
     let Ok(logical) = super::check::program(program) else { return Vec::new() };
     let Ok(goals) = super::scalar_vc::diagnostic_parts(&logical) else { return Vec::new() };
     let authored = authored(program, name);
-    goals.iter().filter(|g| g.source.as_ref().is_some_and(|s| s.kind == "function_body_part" && s.function == name))
+    goals.iter().filter(|g| g.source.as_ref().is_some_and(|s| s.kind == "function_body_part" && s.function == name) && keep(&g.statement))
         .map(|g| part(program, source, name, &authored, g.source.as_ref().and_then(|s| s.callee.as_deref()).unwrap_or_default())).collect()
 }
 /// The function's own `ensures` clauses, as written: a clause shown at a return that is not
@@ -820,13 +841,13 @@ const SEQUENTS_PER_REQUEST: usize = 32;
 /// "Deque's proofs and a bound on each request's proof work", 2026-11-25).
 const SEARCHES_PER_REQUEST: usize = 160;
 /// A deterministic stand-in for a goal's proof work: the closing tactics in its proof (each runs
-/// omega or `simp` over the goal's context), and one more per 160 bytes of statement, which
+/// omega, lia or `simp` over the goal's context), and one more per 160 bytes of statement, which
 /// Lean elaborates and every tactic carries. Fitted to the Lean instructions of the library's
 /// requests: about 0.05 G a unit. A tactic under `k` case splits runs `2^k` times but counts
 /// once, so the estimate is loose for such proofs; the deadline still bounds them.
 fn searches(goal: &Goal) -> usize {
     let closers = match &goal.prover {
-        Some(prover) => ["witchy_close", "witchy_omega", "witchy_inline_omega", "witchy_arith_omega", "simp_all"].iter().map(|tactic| prover.matches(tactic).count()).sum(),
+        Some(prover) => ["witchy_close", "witchy_omega", "witchy_inline_omega", "witchy_arith_omega", "simp_all", "lia "].iter().map(|tactic| prover.matches(tactic).count()).sum(),
         // The default proof (`proof_module::emit`) tries omega, then `simp_all`.
         None => if goal.statement == "True" { 0 } else { 2 },
     };
@@ -1339,6 +1360,39 @@ mod tests {
         }
     }
     #[test]
+    fn long_chain_keeps_both_bounds_and_every_overflow_check() {
+        let params = (0..12).map(|i| format!(", b{i}: Bool")).collect::<String>();
+        let steps = (0..12).map(|i| format!("    if b{i}:\n        x = x + 1\n    else:\n        x = x + 2\n")).collect::<String>();
+        let source = format!("fn advance(start: U64{params}) -> U64:
+    requires start <= 231
+    ensures result >= start + 12
+    ensures result <= start + 24
+    proof:
+        auto
+    let mut x = start
+{steps}    return x
+fn main():
+    return
+");
+        let program = crate::compiler::parse(&source).unwrap();
+        let logical = super::super::check::program(&program).unwrap();
+        let goals = super::super::source_vc::prepare(&logical).unwrap();
+        // A chain this long used to exhaust the statement budget. Each
+        // branch still has its own obligation, as do both postconditions.
+        assert_eq!(goals.len(), 2 * 12 + 2);
+        for goal in &goals[24..] {
+            let proof = goal.prover.as_ref().unwrap();
+            assert_eq!(proof.matches("Or.imp").count(), 12);
+            assert!(proof.contains("lia (branches := 0) -abstractProof"));
+            assert!(proof.contains("witchy_inline_omega"));
+        }
+        // A refusal of one split theorem identifies just that source clause.
+        let refused = failure(&goals[25], "unsolved goals".into());
+        let parts = labelled_parts(&program, &source, "advance", |s| Some(s) == refused.sequent.as_deref());
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].what, "ensures result <= start + 24");
+    }
+    #[test]
     fn split_sequents_keep_independent_theorems_and_bounded_groups() {
         let mut goal = Goal { source_name: "f".into(), statement: "True".into(), nodes: 1,
             source: Some(SourceIdentity { kind: "function_body_sequent", function: "f".into(),
@@ -1407,6 +1461,9 @@ mod tests {
         let standalone = format!("x.lean:{expected_row}:5: error: bad statement\nx.lean:{theorem_row}:1: error: unsolved goals");
         assert_eq!(failing(&module, &standalone, 0), vec![(1, "unsolved goals".to_owned())]);
         assert!(failing(&module, "", 0).is_empty());
+        let exhausted = format!("x.lean:{}:0: error: (deterministic) timeout\nx.lean:{}:4: error: (kernel) excessive memory consumption detected\nx.lean:{}:8: error: (kernel) application type mismatch",
+            row("theorem goal_0"), row("theorem goal_1"), row("theorem goal_1") + 1);
+        assert_eq!(failing(&module, &exhausted, IMPORTS.lines().count()), vec![(0, "(deterministic) timeout".to_owned())]);
     }
     #[test]
     fn ordinary_program_has_no_proof_inventory() {

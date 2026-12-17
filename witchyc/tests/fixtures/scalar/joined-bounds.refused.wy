@@ -1,0 +1,20 @@
+// The two long arms add four before the last increment. From 251 that
+// increment overflows. From 250 the result exceeds the claimed bound.
+fn advance(start: U8, a: Bool, b: Bool) -> U8:
+    requires start <= 251
+    ensures result <= start + 4
+    proof:
+        auto
+    let mut x = start
+    if a:
+        x = x + 1
+    else:
+        x = x + 2
+    if b:
+        x = x + 1
+    else:
+        x = x + 2
+    return x + 1
+
+fn main():
+    return

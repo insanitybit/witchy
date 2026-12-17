@@ -254,6 +254,19 @@ Each of these is a sequent: the facts known at that point, then the claim. Facts
 share no name with the claim, directly or through other facts, are left out; that can
 only make the statement harder to prove.
 
+### Bounds across successive choices
+
+In [joined bounds](../tests/fixtures/scalar/joined-bounds.wy), each `if` or
+`match` adds either one or two to the same unsigned counter. Four choices
+increase it by at least four and at most eight. Starting at 247, four
+increments of two give 255, the largest `U8`.
+
+For chains like this, the generated proof derives `y = x + 1 ∨ y = x + 2`
+from the two arms of each choice. Lean's `lia` can then propagate the bounds
+without enumerating paths. The original conditions remain available to the
+usual tactics when a proof depends on which arms were taken. Lean still
+checks each addition for overflow and each postcondition at the return.
+
 ### Fixed windows in a slice
 
 The [guarded window](../tests/fixtures/slices/guarded-offset-part.wy) checks
@@ -287,7 +300,7 @@ A string slice separately checks UTF-8 boundaries.
 
 The walk in `scalar_vc.rs` and its reading of the typed body (that the statement
 describes the code), including which places a store or a loan can change, the checker and emitter that turn the same body into Wasm, and the
-Lean kernel and helper. The mathematics is Lean's: naturals, `omega`, `simp`.
+Lean kernel and helper. Lean checks the proofs produced by `omega`, `lia` and `simp`.
 
 ## `break` and `continue` in a loop with invariants
 

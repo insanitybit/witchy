@@ -44,22 +44,22 @@ impl Context<'_> {
         };
         self.push(out, "(")?; self.math(out, a, integer)?; self.push(out, symbol)?; self.math(out, b, integer)?; self.push(out, ")")
     }
-    fn prop(&mut self, out: &mut String, value: &Prop) -> Result<()> {
+    fn prop(&mut self, out: &mut String, value: &Prop, compact: bool) -> Result<()> {
         self.count()?;
         match value {
             Prop::Bool(b) => self.push(out, if *b { "True" } else { "False" }),
-            Prop::Truth(m) => { self.push(out, "(")?; self.math(out, m, false)?; self.push(out, " = (1 : Nat))") }
+            Prop::Truth(m) => { self.push(out, "(")?; self.math(out, m, false)?; self.push(out, if compact { " = 1)" } else { " = (1 : Nat))" }) }
             Prop::Compare(op, a, b) => {
                 let integer = self.is_integer(a) || self.is_integer(b);
                 self.push(out, "(")?; self.math(out, a, integer)?; self.push(out, " ")?; self.push(out, op)?; self.push(out, " ")?; self.math(out, b, integer)?; self.push(out, ")")
             }
-            Prop::Not(inner) => { self.push(out, "(¬ ")?; self.prop(out, inner)?; self.push(out, ")") }
-            Prop::Binary(op, a, b) => { self.push(out, "(")?; self.prop(out, a)?; self.push(out, " ")?; self.push(out, op)?; self.push(out, " ")?; self.prop(out, b)?; self.push(out, ")") }
+            Prop::Not(inner) => { self.push(out, "(¬ ")?; self.prop(out, inner, compact)?; self.push(out, ")") }
+            Prop::Binary(op, a, b) => { self.push(out, "(")?; self.prop(out, a, compact)?; self.push(out, " ")?; self.push(out, op)?; self.push(out, " ")?; self.prop(out, b, compact)?; self.push(out, ")") }
         }
     }
     // These proofs depend only on the operands. Render without context even
     // at a call site. The kernel still checks the complete conclusion.
-    pub(super) fn independent(&self, goal: &Prop) -> Option<&'static str> {
+    fn independent(&self, goal: &Prop) -> Option<&'static str> {
         match goal {
             Prop::Compare("≤", left, right @ Math::Add(base, _))
                 if left == base.as_ref() && !self.is_integer(right) =>
@@ -129,7 +129,7 @@ impl Context<'_> {
 
     /// Keep only original hypotheses. Dropping one can only make the theorem
     /// harder to prove. Preserve the binders of every retained premise.
-    pub(super) fn sequent(&mut self, obligation: &Obligation, premises: &[(&Prop, bool)]) -> Result<(String, Option<String>)> {
+    pub(super) fn sequent(&mut self, obligation: &Obligation, premises: &[(&Prop, bool)]) -> Result<(String, Closing)> {
         let goal = &obligation.goal;
         let mut names = BTreeSet::new();
         let mut found = Vec::new();
@@ -137,9 +137,10 @@ impl Context<'_> {
         names.extend(found.drain(..));
         let reduced;
         let trim = matches!(obligation.kind, Kind::Body | Kind::Call { .. });
+        let direct = self.independent(goal);
         let subset = if !trim {
             None
-        } else if self.independent(goal).is_some() {
+        } else if direct.is_some() {
             Some(&[][..])
         } else if let Some(i) = premises.iter().position(|&(fact, _)| fact == goal) {
             Some(&premises[i..=i])
@@ -162,32 +163,57 @@ impl Context<'_> {
                 (premises, Some(Self::related(&mut names, premises, total)))
             }
         };
+        let mut discriminants = BTreeMap::new();
+        zero_discriminants(&obligation.goal, &mut discriminants);
+        let mut emitted = std::collections::HashSet::new();
+        let mut facts = Vec::with_capacity(hypotheses.len());
+        for (index, &(fact, _)) in hypotheses.iter().enumerate() {
+            if selected.as_ref().is_none_or(|keep| keep[index]) && emitted.insert(fact) {
+                zero_discriminants(fact, &mut discriminants);
+                facts.push(fact);
+            }
+        }
+        let joined = if trim && matches!(goal, Prop::Compare(..)) && names.is_disjoint(&self.signed) {
+            joins::tactic(names.len(), &facts)
+        } else { None };
+        // Long branch chains repeat the same binders in every subsequent
+        // overflow check. Group the Nat binders and let the guard type its 1.
+        let compact = joined.is_some();
         let mut out = String::new();
-        if !names.is_empty() {
+        if compact {
+            self.push(&mut out, "∀")?;
+            for name in &names { self.push(&mut out, &format!(" {}", self.symbol(*name)))?; }
+            self.push(&mut out, " : Nat, ")?;
+        } else if !names.is_empty() {
             self.push(&mut out, "∀ ")?;
             for name in &names { let text = format!("({} : {}) ", self.symbol(*name), if self.signed.contains(name) { "Int" } else { "Nat" }); self.push(&mut out, &text)?; }
             self.push(&mut out, ", ")?;
         }
-        let mut discriminants = BTreeMap::new();
-        zero_discriminants(&obligation.goal, &mut discriminants);
-        let mut emitted = std::collections::HashSet::new();
-        for (index, &(fact, _)) in hypotheses.iter().enumerate() {
-            if selected.as_ref().is_none_or(|keep| keep[index]) && emitted.insert(fact) {
-                zero_discriminants(fact, &mut discriminants);
-                self.prop(&mut out, fact)?;
-                self.push(&mut out, " → ")?;
-            }
+        for fact in facts {
+            self.prop(&mut out, fact, compact)?;
+            self.push(&mut out, " → ")?;
         }
-        self.prop(&mut out, &obligation.goal)?;
+        self.prop(&mut out, goal, compact)?;
+        if let Some(term) = direct { return Ok((out, Closing::Direct(term))); }
         let split = discriminants.into_iter()
             .filter(|(id, count)| *count >= 2 && !self.signed.contains(id))
             .map(|(id, count)| (count, self.symbol(id)))
             .max()
             .map(|(_, tag)| {
                 let binders = names.iter().map(|id| self.symbol(*id)).collect::<Vec<_>>().join(" ");
-                format!("  intro {binders}\n  intros\n  first\n  | with_reducible assumption\n  | solve | by_cases h : {tag} = 0 <;> simp_all\n  | witchy_inline_omega\n")
+                (binders, format!("solve | by_cases h : {tag} = 0 <;> simp_all"))
             });
-        Ok((out, split))
+        let closing = match (joined, split) {
+            (Some(proof), split) => {
+                // A repeated test may correlate the arms. Preserve the tag
+                // split and the ordinary closer if independent bounds fail.
+                let cases = split.map_or_else(String::new, |(binders, cases)| format!(" | (intro {binders}; intros; {cases})"));
+                Closing::Joined(format!("(first | {proof}{cases} | {CLOSE})"))
+            }
+            (None, Some((binders, cases))) => Closing::Split(format!("  intro {binders}\n  intros\n  first\n  | with_reducible assumption\n  | {cases}\n  | witchy_inline_omega\n")),
+            (None, None) => Closing::Auto,
+        };
+        Ok((out, closing))
     }
 }
 

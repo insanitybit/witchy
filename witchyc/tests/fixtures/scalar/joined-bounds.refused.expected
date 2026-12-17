@@ -1,0 +1,3 @@
+proof failed: function `advance`
+  not proved: a `+` that may overflow, in the value returned
+  not proved: ensures result <= start + 4

@@ -25,6 +25,7 @@ mod claims;
 mod elements;
 mod stores;
 mod flow;
+mod joins;
 mod render;
 mod support;
 mod scan;
@@ -499,6 +500,30 @@ pub(super) const ENSURES: &str = "an `ensures` clause where the function returns
 /// What an `unreachable` that is not shown never to be reached is called.
 pub(super) const UNREACHED: &str = "an `unreachable` that some path reaches";
 const CLOSE: &str = "(intros; first | with_reducible assumption | witchy_inline_omega | assumption | simp_all)";
+
+#[derive(Hash, PartialEq, Eq)]
+enum Closing {
+    Auto,
+    Direct(&'static str),
+    Split(String),
+    Joined(String),
+}
+impl Closing {
+    fn joined(&self) -> Option<String> {
+        match self {
+            Self::Joined(proof) => Some(format!("  {proof}\n")),
+            _ => None,
+        }
+    }
+    fn standalone(&self) -> Option<String> {
+        match self {
+            Self::Direct(term) => Some(format!("  intros\n  exact {term}\n")),
+            Self::Split(proof) => Some(proof.clone()),
+            _ => self.joined(),
+        }
+    }
+}
+
 /// Goals for one function: its body obligations as one conjunction, then one goal per contracted call.
 /// Its goals, and whether they show every unsigned `+ - *` of its body in range.
 /// The low bit of a node's address marks an array index site (an `Expr` is aligned, so the bit
@@ -586,7 +611,7 @@ fn function(
     let mut scratch = Vec::new();
     for obligation in &obligations {
         premises.restore(obligation.hypotheses, &mut scratch);
-        let (statement, case_split) = context.sequent(obligation, &scratch)?;
+        let (statement, closing) = context.sequent(obligation, &scratch)?;
         match &obligation.kind {
             Kind::Body => {
                 let what = match obligation.near {
@@ -599,8 +624,7 @@ fn function(
                 };
                 // With where it was written, for `proof::body_parts` (used for diagnostics).
                 let what = if split_diagnostics { part_label(&what, obligation.site, &obligation.note) } else { what };
-                let direct = context.independent(&obligation.goal);
-                body.push((statement, what, direct, case_split))
+                body.push((statement, what, closing))
             }
             Kind::SignedProduct { a, b, x, y } => {
                 let (mut left, mut right) = (String::new(), String::new());
@@ -625,27 +649,25 @@ fn function(
                     // One clause in diagnostics: the callee and the clause's span, for `proof::isolate`.
                     Some((start, end)) => identity("call_precondition_part", Some(format!("{callee}\u{1}{start}\u{1}{end}")), Some(*site)),
                     None => identity("call_precondition", Some(callee.clone()), Some(*site)),
-                }), prover: None }),
+                }), prover: closing.joined() }),
         }
     }
     if contract.is_some() && split_diagnostics {
         // Each part alone, saying what it checks, for a refusal that names the failing ones
         // (`proof::isolate`); a build proves the conjunction below.
-        for (index, (statement, what, _, _)) in body.into_iter().enumerate() {
-            goals.insert(index, Goal { source_name: function.name.clone(), statement, nodes: context.nodes, source: Some(identity("function_body_part", Some(what), None)), prover: None });
+        for (index, (statement, what, closing)) in body.into_iter().enumerate() {
+            goals.insert(index, Goal { source_name: function.name.clone(), statement, nodes: context.nodes, source: Some(identity("function_body_part", Some(what), None)), prover: closing.joined() });
         }
     } else if contract.is_some() {
-        let standalone = |term: &str| format!("  intros\n  exact {term}\n");
         // Large conjunctions spend the kernel's per-declaration heartbeat
         // budget unfolding sibling goals. Check each sequent independently.
-        if body.iter().map(|(statement, _, _, _)| statement.len()).sum::<usize>() > 16_384 {
+        if body.iter().map(|(statement, _, _)| statement.len()).sum::<usize>() > 16_384 {
             let mut sequents = std::collections::HashSet::new();
-            for (statement, _, direct, case_split) in &body {
+            for (statement, _, closing) in &body {
                 // The original sites are still checked for coverage below. Equal closed
                 // statements with equal tactics require one kernel theorem.
-                let split = if direct.is_none() { case_split.as_deref() } else { None };
-                if sequents.insert((statement.as_str(), *direct, split)) {
-                    let prover = direct.map(standalone).or_else(|| split.map(str::to_owned));
+                if sequents.insert((statement.as_str(), closing)) {
+                    let prover = closing.standalone();
                     goals.push(Goal { source_name: function.name.clone(), statement: statement.clone(), nodes: context.nodes,
                         source: Some(identity("function_body_sequent", None, None)), prover });
                 }
@@ -654,20 +676,25 @@ fn function(
             let (statement, prover) = match body.len() {
                 0 => ("True".to_owned(), None),
                 1 => {
-                    let (statement, _, direct, _) = body.pop().unwrap();
-                    (statement, direct.map(standalone))
+                    let (statement, _, closing) = body.pop().unwrap();
+                    let prover = match closing {
+                        Closing::Split(_) => None,
+                        _ => closing.standalone(),
+                    };
+                    (statement, prover)
                 },
                 _ => {
                     // Solve direct conjuncts with the same proofs as standalone
                     // sequents. Leave only the remaining holes to arithmetic search.
                     let mut terms = Vec::with_capacity(body.len());
-                    for (_, _, direct, _) in &body {
-                        terms.push(match direct {
-                            Some(term) => format!("(by intros; exact {term})"),
-                            None => "?_".to_owned(),
+                    for (_, _, closing) in &body {
+                        terms.push(match closing {
+                            Closing::Direct(term) => format!("(by intros; exact {term})"),
+                            Closing::Joined(proof) => format!("(by {proof})"),
+                            _ => "?_".to_owned(),
                         });
                     }
-                    let statement = body.iter().map(|(part, _, _, _)| format!("({part})")).collect::<Vec<_>>().join(" ∧ ");
+                    let statement = body.iter().map(|(part, _, _)| format!("({part})")).collect::<Vec<_>>().join(" ∧ ");
                     (statement, Some(format!("  refine ⟨{}⟩ <;> {CLOSE}\n", terms.join(", "))))
                 }
             };

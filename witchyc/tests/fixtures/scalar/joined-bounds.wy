@@ -1,0 +1,55 @@
+// Four independent choices, including the largest safe starting value.
+type Width:
+    Narrow
+    Wide
+
+fn advance(start: U8, a: Bool, b: Width, c: Bool, d: Width) -> U8:
+    requires start <= 247
+    ensures result >= start + 4
+    ensures result <= start + 8
+    proof:
+        auto
+    let mut x = start
+    if a:
+        x = x + 1
+    else:
+        x = x + 2
+    match b:
+        Narrow:
+            x = x + 1
+        Wide:
+            x = x + 2
+    if c:
+        x = x + 1
+    else:
+        x = x + 2
+    match d:
+        Narrow:
+            x = x + 1
+        Wide:
+            x = x + 2
+    return x
+
+// Bounds on the two increments alone cannot establish their exact sum.
+fn correlated(start: U8, small: Bool) -> U8:
+    requires start <= 252
+    ensures result == start + 3
+    proof:
+        auto
+    let mut x = start
+    if small:
+        x = x + 1
+    else:
+        x = x + 2
+    if small:
+        x = x + 2
+    else:
+        x = x + 1
+    return x
+
+fn main(console: Console<Write>):
+    console.print_int(U8.to_u64(advance(247, true, Narrow, true, Narrow)))
+    console.print_int(U8.to_u64(advance(247, false, Wide, false, Wide)))
+    console.print_int(U8.to_u64(advance(0, false, Narrow, true, Wide)))
+    console.print_int(U8.to_u64(correlated(252, true)))
+    console.print_int(U8.to_u64(correlated(252, false)))
