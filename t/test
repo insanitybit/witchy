@@ -155,8 +155,6 @@ fi
 if [ "$suite" != native ]; then
     host_pid=
     if [ "$#" -eq 0 ]; then
-        loom_tests &
-        loom_pid=$!
         host_target="$PWD/witchyc/tools/wasmtime-host/target"
         if [ -x "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" ] ||
            [ ! -x "$host_target/release/witchy-wasmtime-host" ]; then
@@ -181,6 +179,16 @@ if [ "$suite" != native ]; then
                 fi
                 RUST_TEST_THREADS="$host_threads" host_tests &
                 host_pid=$!
+                # These builds have separate targets. Keep raw descriptor
+                # tests serial within their process and overlap its waits
+                # with the compiler suite. Join both even if one fails.
+                (
+                    rc=0
+                    loom_tests || rc=$?
+                    runtime_tests || rc=$?
+                    exit "$rc"
+                ) &
+                runtime_pid=$!
             fi
         fi
     fi
@@ -194,11 +202,12 @@ if [ "$suite" != native ]; then
     if [ "$#" -eq 0 ]; then
         if [ -n "$host_pid" ]; then
             wait "$host_pid" || status=$?
+            wait "$runtime_pid" || status=$?
         else
             host_tests || status=$?
+            loom_tests || status=$?
+            runtime_tests || status=$?
         fi
-        wait "$loom_pid" || status=$?
-        runtime_tests || status=$?
         dev_tool_tests || status=$?
     fi
 fi

@@ -164,23 +164,38 @@ def check(index, fixture, scratch):
     ran_for = f", {running:.2f}s run" if 'running' in locals() else ''
     return ok, f"{'ok  ' if ok else 'FAIL'} {fixture} ({seconds:.1f}s compile{ran_for}) {detail}"
 
+# The store an owner assignment becomes against the guarded form its proof was about.
+# The comparison builds its own modules in a separate scratch directory. Give it one
+# of the requested workers and keep its report after the ordinary fixture results.
+def guarded_stores():
+    if not a.binding or a.no_guarded_stores:
+        return True, ''
+    guarded = ('vacant-assign', 'owning-helpers')
+    def assigns(fixture):
+        return (fixture.parent.parent == repo / 'tests/fixtures' and fixture.parent.name in guarded
+                and not fixture.name.endswith('.refused.wy'))
+    chosen = sorted({f for f in map(Path.resolve, a.fixtures) if assigns(f)})
+    if not chosen:
+        return True, ''
+    every = sorted(f.resolve() for d in guarded for f in (repo / 'tests/fixtures' / d).glob('*.wy') if assigns(f.resolve()))
+    title = f'store against guarded form, {len(chosen)} fixtures{" and the list client" if chosen == every else ""}:'
+    compared = subprocess.run([sys.executable, repo / 'scripts/check-guarded-stores.py', '--compiler', a.compiler, '--runtime', a.runtime, '--binding', a.binding,
+                               *(['--proof-cache', a.proof_cache] if a.proof_cache else []), *([] if chosen == every else chosen)],
+                              env=env, stdout=subprocess.PIPE, text=True)
+    return compared.returncode == 0, title + '\n' + compared.stdout
+
 failed = 0
 with tempfile.TemporaryDirectory(prefix='witchy-fixtures-') as scratch:
     # Fixtures are independent: each has its own module and scratch directory, and the proof
     # cache takes concurrent compilers (each entry is whole lines in one append). Results print
     # in the order given whatever order they finish in.
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
+        comparison = pool.submit(guarded_stores) if a.jobs > 1 else None
         for ok, line in pool.map(lambda pair: check(pair[0], pair[1], scratch), enumerate(a.fixtures)):
             failed += not ok
             print(line, flush=True)
-# The store an owner assignment becomes against the guarded form its proof was about.
-GUARDED = ('vacant-assign', 'owning-helpers')
-def assigns(fixture): return fixture.parent.parent == repo / 'tests/fixtures' and fixture.parent.name in GUARDED and not fixture.name.endswith('.refused.wy')
-chosen = sorted({f.resolve() for f in a.fixtures if assigns(f.resolve())})
-if chosen and a.binding and not a.no_guarded_stores:
-    every = sorted(f.resolve() for d in GUARDED for f in (repo / 'tests/fixtures' / d).glob('*.wy') if assigns(f.resolve()))
-    print(f'store against guarded form, {len(chosen)} fixtures{" and the list client" if chosen == every else ""}:', flush=True)
-    compared = subprocess.run([sys.executable, repo / 'scripts/check-guarded-stores.py', '--compiler', a.compiler, '--runtime', a.runtime, '--binding', a.binding,
-                               *(['--proof-cache', a.proof_cache] if a.proof_cache else []), *([] if chosen == every else chosen)], env=env)
-    failed += compared.returncode != 0
+        ok, report = comparison.result() if comparison else guarded_stores()
+        failed += not ok
+        if report:
+            print(report, end='', flush=True)
 sys.exit(1 if failed else 0)
