@@ -51,7 +51,7 @@ check() {
     fi
 }
 python() {
-    mise exec -- uv run --quiet --no-project --managed-python --python 3.15.2 \
+    mise exec -- uv run --quiet --no-project --managed-python --python 3.15.3 \
         --with-requirements "$root/coven/witchy2/tests/requirements.txt" python "$@"
 }
 witness() {

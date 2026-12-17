@@ -51,7 +51,7 @@ witchyc build coven/witchy2/mirror_https.wy -o /tmp/coven-mirror \
   "--target=$target" --manifest=coven/witchy2/mirror-https.native.grants.toml
 witchyc build coven/witchy2/mirror_tls_check.wy -o /tmp/coven-mirror-tls-check \
   "--target=$target" --manifest=coven/witchy2/mirror-tls-check.native.grants.toml
-uv run --no-project --managed-python --python 3.15.2 python \
+uv run --no-project --managed-python --python 3.15.3 python \
   coven/witchy2/tests/native_mirror_witness.py /tmp/coven-mirror /tmp/coven-mirror-tls-check
 ```
 

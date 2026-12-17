@@ -28,8 +28,8 @@ t/build
 t/test
 ```
 
-The tool versions are pinned in `mise.toml`. Bootstrap installs them to mise's
-cache and provisions Python 3.15.2 through uv. The build uses MBX and puts both
+Bootstrap installs the tools pinned in `mise.toml` to mise's cache. The native
+tests use uv to provision Python 3.15.3. The build uses MBX and puts both
 release binaries in this worktree's `witchyc/target/release`. The test command
 runs both Rust crates' suites through MBX, then the native Coven and Grimoire
 checks. The Rust suites share the available CPUs while testing. Set `RUST_TEST_THREADS`
