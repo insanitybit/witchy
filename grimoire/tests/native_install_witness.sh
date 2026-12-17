@@ -35,9 +35,10 @@ test "$(find fixture-library/target/test-runs -type f | wc -l | tr -d ' ')" = 1
 test "$(cd fixture-library && grimoire test)" = 'ok test.wy::doubles (cached)'
 test "$(grimoire test fixture-library --case test.wy::doubles)" = 'ok test.wy::doubles (cached)'
 test "$(grimoire test fixture-library --fresh)" = 'ok test.wy::doubles'
-# Execute every seeded order even with an ordinary success on file.
+# Execute every requested order even with an ordinary success on file.
 test "$(grimoire test --task-order 2:3 fixture-library)" = 'ok test.wy::doubles (3 task orders from seed 2)'
 test "$(grimoire test fixture-library --task-order 3)" = 'ok test.wy::doubles (task order seed 3)'
+test "$(grimoire test fixture-library --task-order all:4)" = 'ok test.wy::doubles (1 task order checked)'
 test "$(grimoire test fixture-library)" = 'ok test.wy::doubles (cached)'
 # The kept run answers with the slowest cases too, wherever the option is written.
 for order in before after; do

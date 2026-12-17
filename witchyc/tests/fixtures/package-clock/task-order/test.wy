@@ -46,3 +46,29 @@ test fn needs_a_wake(allocator: &Allocator) -> Result<(), Failure>:
 
 test fn always_passes() -> Result<(), Failure>:
     return Ok(())
+
+fn add_three(heap: Allocator) -> Result<U64, U64> suspends:
+    using mut group: TaskGroup<U64> = TaskGroup.new(&heap, 3, 8192)?:
+        let Ok(a): Handle = group.spawn(once fn() -> U64: 1) else Err(why):
+            return Err(11)
+        let Ok(b): Handle = group.spawn(once fn() -> U64: 2) else Err(why):
+            return Err(12)
+        let Ok(c): Handle = group.spawn(once fn() -> U64: 3) else Err(why):
+            return Err(13)
+        let mut sum: U64 = 0
+        for child in [a, b, c]:
+            let Ok(done) = group.join(*child) else Err(why):
+                return Err(14)
+            if let Completed(value) = done:
+                sum += value
+        return Ok(sum)
+
+test fn three_ready(allocator: &Allocator) -> Result<(), Failure>:
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        return testing.eq_u64(10, 0)
+    let heap: Allocator = allocator.share()
+    let Ok(sum) = runtime.block_on(fn() -> Result<U64, U64>: add_three(heap)) else Err(why):
+        return testing.eq_u64(15, 0)
+    let Ok(value) = sum else Err(code):
+        return testing.eq_u64(code, 0)
+    return testing.eq_u64(value, 6)

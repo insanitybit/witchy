@@ -10,7 +10,7 @@ import text
 import vec
 
 fn test_usage() -> Text:
-    return "usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--case-deadline-ms N] [--task-order SEED[:COUNT]] [--explain-changes|--fresh] [--slowest N]"
+    return "usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--case-deadline-ms N] [--task-order SEED[:COUNT]|all:LIMIT|path:CHOICES] [--explain-changes|--fresh] [--slowest N]"
 
 fn misused(shell: &Shell) -> Result<(), U64>:
     return shell.invalid(test_usage())

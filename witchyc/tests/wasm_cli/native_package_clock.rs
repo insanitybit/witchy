@@ -107,3 +107,24 @@ fn replay_the_first_seed_exposing_a_stall() {
         assert!(String::from_utf8_lossy(&bad.stderr).contains("positive seed"));
     }
 }
+
+#[test]
+fn explore_every_small_order_and_replay_a_choice() {
+    let Some(search) = run("task-order", &["--task-order", "all:10"]) else { return };
+    assert!(!search.status.success());
+    let error = String::from_utf8_lossy(&search.stderr);
+    assert!(error.contains("got 3, expected 0") && error.contains("--task-order path:2"), "{search:?}");
+    let replay = run("task-order", &["--task-order", "path:2"]).unwrap();
+    assert!(!replay.status.success());
+    assert_eq!(search.stderr, replay.stderr);
+    let check = |order: &str| run("task-order", &["--case", "test.wy::three_ready", "--task-order", order]).unwrap();
+    let complete = check("all:6");
+    assert!(complete.status.success(), "{complete:?}");
+    assert!(String::from_utf8_lossy(&complete.stdout).contains("6 task orders checked"), "{complete:?}");
+    let partial = check("all:5");
+    assert!(!partial.status.success());
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("search incomplete"), "{partial:?}");
+    let invalid = check("path:3.3");
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("does not match"), "{invalid:?}");
+}

@@ -40,8 +40,8 @@ def native(source, image, repeat):
     if build.returncode:
         raise SystemExit(f"{source} {build.stderr.decode()}")
     flags = native_flags(source)
-    # An ordinary executable must ignore the private package-test scheduler seed.
-    env = dict(os.environ, WITCHY_TEST_TASK_SEED="1", WITCHY_REPORT_LIVE="1")
+    # An ordinary executable must ignore both forms of the private test order.
+    env = dict(os.environ, WITCHY_TEST_TASK_SEED="1", WITCHY_TEST_TASK_PATH="2", WITCHY_REPORT_LIVE="1")
     env.pop("WITCHY_REPORT_PEAK", None)
     env.pop("WITCHY_COUNT_ALLOCATIONS", None)
     expected += b"live bytes:  0\n"

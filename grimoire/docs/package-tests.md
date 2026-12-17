@@ -96,17 +96,30 @@ the seed that failed. Replay just that run with, for example,
 The seed is a positive 64-bit unsigned integer. The optional count is 1
 to 10,000 and the last seed must fit in 64 bits.
 
+For a small deterministic case, `--task-order all:100` tries every
+permutation within each ready batch. It follows later choices as they
+arise, even when an earlier choice changes how many tasks can run. The
+number after `all:` is a required limit of 1 to 10,000 runs per case.
+A run can make at most 64 choices between two or more ready tasks.
+Exceeding either limit fails the search as incomplete.
+
+A failure can print `--task-order path:3.2`. Replay this to run the
+third ready task at the first choice and the second at the next choice.
+Other choices take the first task. Positions count distinct registrations
+in queue order, starting at one. A path that asks for an unavailable
+choice fails.
+
 The test runner reuses the compiled case and starts a fresh process for
 each order. It bypasses cached results. Each order gets the usual case
 deadline. Use this with an executing package suite. Listing, proof and
 rejection checks, `--slowest` and `--explain-changes` are separate modes.
 
-The seed changes which ready task goes next, preserving each registration's
-own wake order. [`Cores`](../../witchyc/docs/cores.md) uses one local worker
-during this test. With the same ready events and program, the same seed
-replays the order. Sockets, OS threads and external inputs can change
+Both modes preserve each registration's own wake order.
+[`Cores`](../../witchyc/docs/cores.md) uses one local worker during this
+test. With the same ready events and program, the same seed
+or path replays the order. Sockets, OS threads and external inputs can change
 which events are ready. Use a pinned clock and controlled inputs when
-testing a suspected ordering bug. Ordinary executables ignore the seed.
+testing a suspected ordering bug. Ordinary executables ignore task ordering.
 
 ## Running only what changed
 

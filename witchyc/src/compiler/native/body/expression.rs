@@ -905,7 +905,10 @@ impl Body<'_, '_> {
                 use super::storage::Runtime;
                 match op {
                     WorkerOp::Movable | WorkerOp::Transfer => return Ok(vec![]),
-                    WorkerOp::TestOrder => self.runtime_value(Runtime::TestOrder, &[])?,
+                    WorkerOp::TestOrder => {
+                        let bound = self.one(&args[0])?;
+                        self.runtime_value(Runtime::TestOrder, &[bound])?
+                    }
                     WorkerOp::WasmPark => return Err(error("a local Wasm wait cannot run on native workers")),
                     WorkerOp::Team => {
                         let team = self.one(&args[0])?;

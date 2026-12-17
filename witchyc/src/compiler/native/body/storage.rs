@@ -161,7 +161,7 @@ impl Runtime {
             Self::WorkerSubmit => base("witchy_worker_submit", 6, true),
             Self::WorkerStat => base("witchy_worker_stat", 2, true),
             Self::WorkerClose => base("witchy_worker_close", 1, false),
-            Self::TestOrder => base("witchy_test_order", 0, true),
+            Self::TestOrder => base("witchy_test_order", 1, true),
             Self::TaskTeam => base("witchy_task_team", 1, true),
             Self::TaskPin => base("witchy_task_pin", 0, false),
             Self::TaskUnpin => base("witchy_task_unpin", 0, false),

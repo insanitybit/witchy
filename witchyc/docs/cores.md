@@ -147,7 +147,7 @@ may need a larger heap. Invalid limits return `BadLimits`.
 Width one runs locally. Larger native widths request that many pooled
 workers in addition to the calling thread. Failure to start the whole
 team returns `NoMemory` and releases partially started workers.
-Wasm and [seeded package tests](../../grimoire/docs/package-tests.md#task-order)
+Wasm and [task order tests](../../grimoire/docs/package-tests.md#task-order)
 use the calling thread at every width with the same transfer rules.
 
 The scheduler owns all host wait registrations and polls between finite

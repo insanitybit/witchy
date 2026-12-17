@@ -546,7 +546,9 @@ impl Checker<'_> {
             "thread_cancelled" if args.is_empty() => (Ty::Bool, Value::Worker(WorkerOp::Cancelled, vec![])),
             "thread_movable" if args.is_empty() => (Ty::Unit, Value::Worker(WorkerOp::Movable, vec![])),
             "thread_transfer" if args.is_empty() => (Ty::Unit, Value::Worker(WorkerOp::Transfer, vec![])),
-            "thread_test_order" if args.is_empty() => (Ty::U64, Value::Worker(WorkerOp::TestOrder, vec![])),
+            "thread_test_order" if args.len() == 1 => {
+                (Ty::U64, Value::Worker(WorkerOp::TestOrder, vec![self.expect(&args[0], Ty::U64)?]))
+            }
             "thread_team" if args.len() == 1 => {
                 (Ty::U64, Value::Worker(WorkerOp::Team, vec![self.expect(&args[0], Ty::U64)?]))
             }

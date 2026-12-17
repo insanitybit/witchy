@@ -134,7 +134,7 @@ impl<R: 'static + Any + Discard> Cores<R>:
             return Err(InsideTask)
         let mut pool: U64 = 0
         static if target.backend == .Native:
-            if (*self).width > 1 && memory.thread_test_order() == 0:
+            if (*self).width > 1 && memory.thread_test_order(0) == 0:
                 pool = memory.thread_open(&(*self).allocator, (*self).width, 1024, 67108864)
                 if pool == 0:
                     work.discard()

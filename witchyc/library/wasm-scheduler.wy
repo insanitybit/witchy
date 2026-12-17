@@ -605,7 +605,7 @@ impl Scheduler:
             end_list(head)
             return Err(1)
         let raised: Vec<U64> = Vec.new()
-        return Ok(Scheduler(runners, free, entries, owners, GONE, buckets, raised, queue, 0, woken, false, 0, 0, 0, memory.thread_test_order()))
+        return Ok(Scheduler(runners, free, entries, owners, GONE, buckets, raised, queue, 0, woken, false, 0, 0, 0, memory.thread_test_order(0)))
 
     // Whether nothing can happen: no task is queued, and none waits on anything of the
     // host's. Tasks still live then wait only for keys no task will raise.
@@ -694,22 +694,49 @@ impl Scheduler:
         let ready = poll((*scheduler).entries.as_mut_slice())
         return (*scheduler).round(allocator, ready)
 
-    // In a seeded test, choose among the tickets in this ready batch.
+    // Rank zero counts the distinct ready slots. A positive rank gives
+    // the first ticket for that slot in encounter order. One bit per
+    // slot, up to scheduler_task_limit(). Only used in a test search.
+    fn ready_choice(scheduler: &Scheduler, start: U64, end: U64, rank: U64) -> U64:
+        let mut seen: [U64; 64] = [0; 64]
+        let mut count: U64 = 0
+        let mut i = start
+        while i < end:
+            let slot = (*scheduler).queue[i]
+            let mask: U64 = 1 << (slot % 64)
+            if (seen[slot / 64] & mask) == 0:
+                seen[slot / 64] = seen[slot / 64] | mask
+                count += 1
+                if count == rank:
+                    return i
+            i += 3
+        return count
+
     // Move the chosen registration's first ticket to the front, retaining
     // the order of every registration's own wakes (including RESUME).
     fn order_batch(scheduler: &mut Scheduler, end: U64):
+        let seeded = memory.thread_test_order(1) != 0
         let mut at = (*scheduler).next
         while at + 3 < end:
-            let mut x = (*scheduler).order
-            x = x ^ (x << 13)
-            x = x ^ (x >> 7)
-            x = x ^ (x << 17)
-            (*scheduler).order = x
-            let pick = at + 3 * (x % ((end - at) / 3))
-            let slot = (*scheduler).queue[pick]
             let mut chosen = at
-            while (*scheduler).queue[chosen] != slot:
-                chosen += 3
+            if seeded:
+                let mut x = (*scheduler).order
+                x = x ^ (x << 13)
+                x = x ^ (x >> 7)
+                x = x ^ (x << 17)
+                (*scheduler).order = x
+                let pick = at + 3 * (x % ((end - at) / 3))
+                while (*scheduler).queue[chosen] != (*scheduler).queue[pick]:
+                    chosen += 3
+            else:
+                let count = (*scheduler).ready_choice(at, end, 0)
+                if count < 2:
+                    return
+                let pick = memory.thread_test_order(count)
+                if pick >= count:
+                    return
+                chosen = (*scheduler).ready_choice(at, end, pick + 1)
+            let slot = (*scheduler).queue[chosen]
             let generation = (*scheduler).queue[chosen + 1]
             let word = (*scheduler).queue[chosen + 2]
             while chosen > at:
