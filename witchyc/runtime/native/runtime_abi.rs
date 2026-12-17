@@ -94,7 +94,8 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 
 // The diagnostic static archive includes core's unwind metadata, but guest
 // execution is compiled with panic=abort and never unwinds across this ABI.
-#[cfg(any(witchy_native_ub_checks, target_os = "linux"))]
+// Test binaries link the standard library, which supplies its own symbol.
+#[cfg(all(not(test), any(witchy_native_ub_checks, target_os = "linux")))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_eh_personality() -> ! {
     unsafe extern "C" {
