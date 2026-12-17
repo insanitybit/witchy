@@ -6,13 +6,14 @@
 // `c2`'s wait up again. The raiser raises 22 while the parent is parked: `c2`'s waiter is
 // still linked (a waiter stays linked until its key is raised or its scope ends), so the raise
 // finds it and the parent is stepped for it once its own step is over. Each run reports 7
-// (c2) and 0 (the raiser), so the sum of what tasks reported is 7 three times over:
+// (c2) and 0 (the raiser), so the sum of what tasks reported is 7 four times over:
 //
 // 1. `c1` reports 1100 times (parked); the raiser passes once between its raises.
 // 2. As 1, with both raises in one step of the raiser: the wakeup for 22 is queued before
 //    the parent is parked, and is handed to the pause that ends the parent's step, not to the
 //    report it goes on from.
 // 3. `c1` reports 10 times (never parked).
+// 4. Both keys are raised in the same pass before either wait is linked.
 import console
 import tasks
 import scheduler
@@ -67,6 +68,16 @@ fn all(own: Allocator) suspends:
     report(once(&own, 1100, true))
     report(once(&own, 1100, false))
     report(once(&own, 10, true))
+    let Ok(asker): Asker = Asker.new(&own) else Err(_):
+        report(800)
+        return
+    if let Err(_) = raise(&asker, 33):
+        report(801)
+        return
+    if let Err(_) = raise(&asker, 44):
+        report(802)
+        return
+    let j = both(&own, 8192, once fn() -> (): c1(33, 0), once fn() -> (): c2(44))
 
 fn once(own: &Allocator, reports: U64, between: Bool) -> U64 suspends:
     match run(own, reports, between):

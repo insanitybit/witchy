@@ -147,10 +147,11 @@ pub sealed type Links<T: ?Move>:
 pub sealed type Waiter:
     links: Links<Waiter>
     key: U64
-    // The slot of the task waiting, once the scheduler has linked it.
+    // Low word: the waiting task's slot. High word: the wait that linked it.
     task: U64
     // For one that waits in a wait list (`park`): UNSEEN, then the head of its scheduler's
-    // woken list once the scheduler has its wait, then WOKEN. 0 for one that waits for a key.
+    // woken list once the scheduler has its wait, then WOKEN. A key waiter is 0 while linked
+    // and WOKEN after a raise, until the next call on the node.
     home: U64
 impl !Move for Waiter
 
@@ -172,11 +173,15 @@ pub fn waiter(key: U64) -> Waiter:
 // The entry a task pauses on for a waiter: its address in the waiters' class. A step
 // continued because its key was raised is handed this plus 4.
 fn waiter_entry(node: &mut Waiter) -> U64:
+    // A new call on the same node starts a fresh wait. A join forwards a suspended
+    // child's existing entry directly, so its undelivered wake survives that handoff.
+    if (*node).home == WOKEN:
+        (*node).home = 0
     return (WAITERS + memory.address(node)) * 256 + 1
 
 impl Waiter:
     // Ends the step until the key is raised: what the step that continues the task handed it
-    // (CANCELLED when the task is told to stop). Only these two pause with a waiter's entry:
+    // (CANCELLED when the task is told to stop). Only the scheduler makes waiter entries.
     // `pause` and `pause_for` given one (a number of the program's own) lose its class, so
     // the scheduler never writes where a number says (src/compiler/operations.rs `PauseToken`).
     pub fn wait(node: &mut Waiter) -> U64 suspends:
@@ -231,26 +236,29 @@ fn waiter_at(at: U64) -> (U64, U64, U64):
     let kept = memory.box_into_word(node)
     return seen
 
-// Takes the waiter at `at` out of the list.
-fn unlink(at: U64):
+// Record a wake before detaching the waiter. A move to the scheduler's woken
+// list leaves its home intact until the scheduler takes it off that list.
+fn unlink(at: U64, woken: Bool):
     let mut node: Box<Waiter> = memory.box_from_word(at)
     let inner = memory.box_mut(&mut node)
     let prev = (*inner).links.prev
     let next = (*inner).links.next
+    if woken:
+        (*inner).home = WOKEN
     (*inner).links.prev = 0
     (*inner).links.next = 0
     let kept = memory.box_into_word(node)
     set_next(prev, next)
     set_prev(next, prev)
 
-// Links the waiter at `at` for the task in `slot`, last before the list's head `head`. One
-// already linked stays where it is, now the task's in `slot`: a task reaches a waiter through
+// Links the waiter at `at` for `owner`, last before the list's head `head`. One
+// already linked stays where it is, now the new owner's: a task reaches a waiter through
 // `&mut`, so one linked for another task was handed over (a box of one, moved) and is no
 // longer that task's to wait on.
-fn link(head: U64, at: U64, slot: U64):
+fn link(head: U64, at: U64, owner: U64):
     let mut node: Box<Waiter> = memory.box_from_word(at)
     let inner = memory.box_mut(&mut node)
-    (*inner).task = slot
+    (*inner).task = owner
     let linked = (*inner).links.next != 0
     let mut last: U64 = 0
     if !linked:
@@ -298,11 +306,10 @@ fn link_last(head: U64, at: U64):
     let kept = memory.box_into_word(node)
     set_next(last, at)
 
-// The task and the home of the waiter at `at`.
-fn home_at(at: U64) -> (U64, U64):
+fn home_at(at: U64) -> U64:
     let node: Box<Waiter> = memory.box_from_word(at)
     let inner = memory.box_ref(&node)
-    let seen = ((*inner).task, (*inner).home)
+    let seen = (*inner).home
     let kept = memory.box_into_word(node)
     return seen
 
@@ -317,8 +324,8 @@ fn set_home(at: U64, task: U64, home: U64):
 // waited for, with no pause between.
 pub sealed fn park(head: U64) -> U64 suspends:
     let mut node = waiter(0)
+    node.home = UNSEEN
     let at = memory.address(&node)
-    set_home(at, 0, UNSEEN)
     link_last(head, at)
     return node.wait()
 
@@ -332,13 +339,11 @@ pub sealed fn wake_first(head: &Waiter):
     let at = (*head).links.next
     if at == memory.address(head):
         return
-    let (task, home) = home_at(at)
-    unlink(at)
-    // Not handed up yet: a task stepping this one (`join`) holds its wait. The scheduler
-    // reads WOKEN when it comes.
-    if home == UNSEEN:
-        set_home(at, task, WOKEN)
-    else:
+    let home = home_at(at)
+    // A join may still hold the wait. Mark it WOKEN now if the scheduler
+    // has yet to see it. Otherwise the scheduler collects it on its list.
+    unlink(at, home == UNSEEN)
+    if home != UNSEEN:
         link_last(home, at)
 
 // Wakes every task waiting in the list of `head`.
@@ -446,11 +451,20 @@ let PARKED = 8
 let RESUME = 18446744073709551614
 // It has linked a waiter: when it finishes, any of its waiters still linked are unlinked.
 let LINKED = 16
-// A step offering several waits may get more than one host answer in
-// the same poll. The low word names the registration for its lifetime.
+// A step offering several waits may get more than one host or waiter
+// answer. The low word names the registration for its lifetime.
 // Change the high word when one answer wins, before taking the next step.
 let SEVERAL = 32
 let WAIT_STEP = 4294967296
+// A linked key can outlive a whole cycle of the wait generation. Reserve a bit
+// above every task slot to mark such a link until a join offers it again.
+let OLD_LINK = 2147483648
+
+// One queued answer for a specific wait.
+type Ready:
+    slot: U64
+    generation: U64
+    word: U64
 
 // What a round saw.
 pub type Round:
@@ -478,8 +492,7 @@ pub sealed type Scheduler:
     // The keys raised since the last poll, each with the position after that of the one
     // raised before it in its bucket (0: none).
     raised: Vec<U64>
-    // Tasks to step: slot, generation and the word to step with, three to a task.
-    queue: Vec<U64>
+    queue: Vec<Ready>
     next: U64
     // The head of the list of its tasks' waiters that a wait list has woken (`wake_first`),
     // and whether this pass of the round queued any.
@@ -567,7 +580,7 @@ impl Scheduler:
             entries.close()
             return Err(1)
         let mut owners = owners_made
-        let Ok(queue): Vec<U64> = Vec.with_capacity(allocator, 6 * limit) else Err(code):
+        let Ok(queue): Vec<Ready> = Vec.with_capacity(allocator, 2 * limit) else Err(code):
             runners.close()
             free.close()
             entries.close()
@@ -667,11 +680,7 @@ impl Scheduler:
     // queue it: nothing could step it again.
     fn enqueue(scheduler: &mut Scheduler, allocator: &Allocator, slot: U64, word: U64):
         let generation = (*scheduler).runners[slot * 4 + 1]
-        if let Err(_) = (*scheduler).queue.push_mut(allocator, slot):
-            unreachable
-        if let Err(_) = (*scheduler).queue.push_mut(allocator, generation):
-            unreachable
-        if let Err(_) = (*scheduler).queue.push_mut(allocator, word):
+        if let Err(_) = (*scheduler).queue.push_mut(allocator, Ready(slot, generation, word)):
             unreachable
 
     // One round: waits until something a task waits for is ready, or the run's deadline,
@@ -702,14 +711,14 @@ impl Scheduler:
         let mut count: U64 = 0
         let mut i = start
         while i < end:
-            let slot = (*scheduler).queue[i]
+            let slot = (*scheduler).queue[i].slot
             let mask: U64 = 1 << (slot % 64)
             if (seen[slot / 64] & mask) == 0:
                 seen[slot / 64] = seen[slot / 64] | mask
                 count += 1
                 if count == rank:
                     return i
-            i += 3
+            i += 1
         return count
 
     // Move the chosen registration's first ticket to the front, retaining
@@ -717,7 +726,7 @@ impl Scheduler:
     fn order_batch(scheduler: &mut Scheduler, end: U64):
         let seeded = memory.thread_test_order(1) != 0
         let mut at = (*scheduler).next
-        while at + 3 < end:
+        while at + 1 < end:
             let mut chosen = at
             if seeded:
                 let mut x = (*scheduler).order
@@ -725,9 +734,9 @@ impl Scheduler:
                 x = x ^ (x >> 7)
                 x = x ^ (x << 17)
                 (*scheduler).order = x
-                let pick = at + 3 * (x % ((end - at) / 3))
-                while (*scheduler).queue[chosen] != (*scheduler).queue[pick]:
-                    chosen += 3
+                let pick = at + x % (end - at)
+                while (*scheduler).queue[chosen].slot != (*scheduler).queue[pick].slot:
+                    chosen += 1
             else:
                 let count = (*scheduler).ready_choice(at, end, 0)
                 if count < 2:
@@ -736,16 +745,12 @@ impl Scheduler:
                 if pick >= count:
                     return
                 chosen = (*scheduler).ready_choice(at, end, pick + 1)
-            let slot = (*scheduler).queue[chosen]
-            let generation = (*scheduler).queue[chosen + 1]
-            let word = (*scheduler).queue[chosen + 2]
+            let ticket = (*scheduler).queue[chosen]
             while chosen > at:
                 chosen -= 1
-                (*scheduler).queue.index_set(chosen + 3, (*scheduler).queue[chosen])
-            (*scheduler).queue.index_set(at, slot)
-            (*scheduler).queue.index_set(at + 1, generation)
-            (*scheduler).queue.index_set(at + 2, word)
-            at += 3
+                (*scheduler).queue.index_set(chosen + 1, (*scheduler).queue[chosen])
+            (*scheduler).queue.index_set(at, ticket)
+            at += 1
 
     fn round(scheduler: &mut Scheduler, allocator: &Allocator, ready: U64) -> Round:
         let mut seen = Round(false)
@@ -771,17 +776,13 @@ impl Scheduler:
                 (*scheduler).order_batch(end)
         while (*scheduler).next < end:
             let at = (*scheduler).next
-            let slot = (*scheduler).queue[at]
-            let generation = (*scheduler).queue[at + 1]
-            let word = (*scheduler).queue[at + 2]
-            (*scheduler).next = at + 3
-            // Each host answer belongs to one wait. A key, however, may
-            // wake another child of a join, whose waiter stays linked
-            // across steps. Keep those wakes for this registration only.
+            let Ready(slot, generation, word) = (*scheduler).queue[at]
+            (*scheduler).next = at + 1
+            // Every queued answer belongs to one wait. Only record can forward
+            // a wake to another wait when a join hands up the same entry again.
             let current = (*scheduler).runners[slot * 4 + 1]
-            let valid = current == generation || (entry_slot(word) >= WAITERS && entry_slot(word) < 2 * WAITERS && current % WAIT_STEP == generation % WAIT_STEP)
             let flags = (*scheduler).runners[slot * 4 + 2]
-            if valid && flags / STARTED % 2 == 1:
+            if current == generation && flags / STARTED % 2 == 1:
                 seen.ready = true
                 if flags / PARKED % 2 == 1:
                     if word == RESUME:
@@ -808,6 +809,8 @@ impl Scheduler:
                         // it can finish another wait, so no wake can span
                         // a whole cycle of the high word.
                         let next = U64.wrapping_add(current, WAIT_STEP)
+                        if next < current && flags / LINKED % 2 == 1:
+                            (*scheduler).retire_waiters(slot, false)
                         (*scheduler).runners.index_set(slot * 4 + 1, next)
                     (*scheduler).advance(allocator, slot, word)
             if (*scheduler).next == end && passes < 2 && ((*scheduler).raised.len() > 0 || (*scheduler).woke):
@@ -826,10 +829,10 @@ impl Scheduler:
         else:
             // A task calling pass() can keep the queue nonempty forever.
             // Reclaim the consumed prefix between rounds, amortizing each copy
-            // against at least as many consumed words. Keep triples in order.
+            // against at least as many consumed tickets.
             let consumed = (*scheduler).next
             let pending = (*scheduler).queue.len() - consumed
-            if consumed >= 96 && consumed >= pending:
+            if consumed >= 32 && consumed >= pending:
                 for i in 0..pending:
                     (*scheduler).queue.index_set(i, (*scheduler).queue[consumed + i])
                 (*scheduler).queue.truncate_mut(pending)
@@ -875,16 +878,26 @@ impl Scheduler:
                                 going = false
         (*scheduler).queue_woken(allocator)
 
+    // A linked waiter belongs to the wait that offered it. It can stay linked
+    // while a join steps a sibling, even across a pause in a long run of reports.
+    fn wait_owner(scheduler: &Scheduler, slot: U64) -> U64:
+        let generation = (*scheduler).runners[slot * 4 + 1]
+        return generation - generation % WAIT_STEP + slot
+
+    fn wake_waiter(scheduler: &mut Scheduler, allocator: &Allocator, at: U64, owner: U64):
+        unlink(at, true)
+        let slot = owner % OLD_LINK
+        if owner == (*scheduler).wait_owner(slot):
+            (*scheduler).enqueue(allocator, slot, (WAITERS + at) * 256 + 5)
+
     // Queues every task whose waiter a wait list has woken, in the order they were.
     fn queue_woken(scheduler: &mut Scheduler, allocator: &Allocator):
         let head = (*scheduler).woken
         let (none, first, nobody) = waiter_at(head)
         let mut at = first
         while at != head:
-            let (key, next, slot) = waiter_at(at)
-            unlink(at)
-            set_home(at, slot, WOKEN)
-            (*scheduler).enqueue(allocator, slot, (WAITERS + at) * 256 + 5)
+            let (key, next, owner) = waiter_at(at)
+            (*scheduler).wake_waiter(allocator, at, owner)
             (*scheduler).woke = true
             at = next
 
@@ -894,7 +907,7 @@ impl Scheduler:
         let owned = (*scheduler).runners[slot * 4 + 2] % 2 == 1
         (*scheduler).forget(slot)
         if (*scheduler).runners[slot * 4 + 2] / LINKED % 2 == 1:
-            (*scheduler).forget_waiters(slot)
+            (*scheduler).retire_waiters(slot, true)
         (*scheduler).runners.index_set(slot * 4, 0)
         (*scheduler).runners.index_set(slot * 4 + 2, 0)
         (*scheduler).runners.index_set(slot * 4 + 1, ((*scheduler).runners[slot * 4 + 1] % WAIT_STEP) + 1)
@@ -975,8 +988,7 @@ impl Scheduler:
             while at != head:
                 let (waiting, next, owner) = waiter_at(at)
                 if waiting == key:
-                    unlink(at)
-                    (*scheduler).enqueue(allocator, owner, (WAITERS + at) * 256 + 5)
+                    (*scheduler).wake_waiter(allocator, at, owner)
                 at = next
         if (*scheduler).was_raised(key):
             return
@@ -1039,21 +1051,25 @@ impl Scheduler:
                 (*scheduler).enqueue(allocator, slot, CANCELLED)
                 return
             let at = entry_slot(entry) - WAITERS
-            let (key, next, task) = waiter_at(at)
-            // One in a wait list is linked already, or has been woken since. It leaves with
-            // the frame of `park`, so the task needs no look through the lists when it ends.
-            let (before, home) = home_at(at)
+            let owner = (*scheduler).wait_owner(slot)
+            // One in a wait list is linked already, or has been woken since. A key waiter is
+            // also WOKEN while a losing notification needs to follow that same waiter through
+            // a join. Both leave with their frames.
+            let home = home_at(at)
             if home != 0:
                 if home == WOKEN:
                     (*scheduler).enqueue(allocator, slot, request + 4)
                 else:
-                    set_home(at, slot, (*scheduler).woken)
+                    set_home(at, owner, (*scheduler).woken)
                 return
+            let (key, next, task) = waiter_at(at)
             if (*scheduler).was_raised(key):
+                // A join can hand this wait back after the pass has forgotten the key.
+                set_home(at, owner, WOKEN)
                 (*scheduler).enqueue(allocator, slot, request + 4)
                 return
             let head = (*scheduler).list_for(allocator, key)
-            link(head, at, slot)
+            link(head, at, owner)
             if (*scheduler).runners[slot * 4 + 2] / LINKED % 2 == 0:
                 (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + LINKED)
             return
@@ -1081,10 +1097,9 @@ impl Scheduler:
             j += 1
         (*scheduler).runners.index_set(slot * 4 + 3, 0)
 
-    // Unlinks every waiter still linked for the task in `slot`, which has finished: its frame's
-    // waiters unlinked themselves as their scopes ended, so only one in memory the task never
-    // gave back can be left.
-    fn forget_waiters(scheduler: &mut Scheduler, slot: U64):
+    // At the end of a task unlink any key waiter it left behind in a box. When the
+    // generation wraps keep the links for joins, but no old owner may match again.
+    fn retire_waiters(scheduler: &mut Scheduler, slot: U64, finished: Bool):
         for bucket in 0..BUCKETS:
             let head = (*scheduler).buckets[bucket * 2]
             if head != 0:
@@ -1092,8 +1107,11 @@ impl Scheduler:
                 let mut at = first
                 while at != head:
                     let (key, next, task) = waiter_at(at)
-                    if task == slot:
-                        unlink(at)
+                    if task % OLD_LINK == slot:
+                        if finished:
+                            unlink(at, false)
+                        else:
+                            set_home(at, OLD_LINK + slot, 0)
                     at = next
 
     fn remove_entry(scheduler: &mut Scheduler, position: U64):

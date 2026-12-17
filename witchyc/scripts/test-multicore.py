@@ -14,7 +14,7 @@ FIXTURES = Path("tests/fixtures")
 LOCAL = [
     "task-groups/cancel-again", "task-groups/rotation", "task-groups/issuer",
     "task-groups/ready-space", "task-groups/default-room", "task-exchange/issuer",
-    "borrowed-tasks/scope",
+    "borrowed-tasks/scope", "waiters/losing-key", "waiters/join-parked",
 ]
 
 

@@ -1,0 +1,71 @@
+// The losing notification must not satisfy a new wait. Raise both keys together, then
+// delay the second by one or two turns, then try a fresh wait on the same node.
+// Only cancellation should end the new wait in each case.
+import console
+import scheduler
+import task_group
+import tasks
+
+fn victim(delay: U64, reuse: Bool) -> U64 suspends:
+    let mut first = waiter(11)
+    let mut second = waiter(22)
+    first.also()
+    if second.wait() == CANCELLED:
+        return 98
+    if delay == 2:
+        // Leave the losing key linked across another wait with several entries.
+        let mut third = waiter(44)
+        third.also()
+        pass()
+    let woke = if reuse: second.wait() else: wait(33)
+    if woke == CANCELLED:
+        return 7
+    return 99
+
+fn raiser(own: Allocator, delay: U64) -> U64 suspends:
+    let Ok(asker): Asker = Asker.new(&own) else Err(_):
+        return 400
+    pass()
+    if let Err(_) = raise(&asker, 11):
+        return 100
+    for turn in 0..delay:
+        pass()
+    if let Err(_) = raise(&asker, 22):
+        return 200
+    return 0
+
+fn work(own: Allocator, delay: U64, reuse: Bool) -> Result<U64, U64> suspends:
+    using mut group: TaskGroup<U64> = TaskGroup.new(&own, 2, 8192)?:
+        let Ok(waiting): Handle = group.spawn(once fn() -> U64: victim(delay, reuse)) else Err(_):
+            return Err(500)
+        let child_own = own.share()
+        let Ok(raising): Handle = group.spawn(once fn() -> U64: raiser(child_own, delay)) else Err(_):
+            return Err(600)
+        let Ok(raised) = group.join(raising) else Err(_):
+            return Err(601)
+        let Completed(status) = raised else Unstarted:
+            return Err(602)
+        if status != 0:
+            return Err(status)
+        // Let a wrongly requeued wake run before cancellation can mask it.
+        pass()
+        group.cancel(waiting)
+        match group.join(waiting):
+            Ok(ended):
+                match ended:
+                    Completed(value):
+                        return Ok(value)
+                    Unstarted:
+                        return Err(700)
+            Err(_):
+                return Err(800)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.with_limits(&allocator, 4, 16384)?
+    for trial in 0..4:
+        let own = allocator.share()
+        let reuse = trial == 3
+        let delay: U64 = if reuse: 0 else: trial
+        let result = runtime.block_on(once fn() -> Result<U64, U64>: work(own, delay, reuse))?
+        console.print_int(result?)
+    return Ok(())
