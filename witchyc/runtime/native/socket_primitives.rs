@@ -167,13 +167,11 @@ pub(super) fn witchy_io_bind_listener(
     let bound = &mut address[..len as usize];
     // Let a loopback listener restart after its accepted connections enter TIME_WAIT.
     #[cfg(target_os = "macos")]
-    let reusable = {
-        const SO_REUSEADDR: c_int = 4;
-        let loopback = family == AF_INET && bound.get(4..8) == Some(&[127, 0, 0, 1]);
-        !loopback || sys::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on) == 0
-    };
-    #[cfg(not(target_os = "macos"))]
-    let reusable = true;
+    const SO_REUSEADDR: c_int = 4;
+    #[cfg(target_os = "linux")]
+    const SO_REUSEADDR: c_int = 2;
+    let loopback = family == AF_INET && bound.get(4..8) == Some(&[127, 0, 0, 1]);
+    let reusable = !loopback || sys::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on) == 0;
     let ok = reusable
         && (family != AF_INET6 || sys::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on) == 0)
         && sys::bind(fd, bound) == 0
@@ -316,7 +314,6 @@ mod tests {
         close(listener);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn loopback_listener_rebinds_after_an_accepted_connection_closes() {
         let mut address = [0u8; 128];
