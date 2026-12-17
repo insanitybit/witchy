@@ -817,13 +817,13 @@ pub fn descriptor_path(fd: c_int, out: &mut [u8]) -> bool {
             at += 1;
         }
         unsafe extern "C" {
-            fn readlink(path: *const c_char, out: *mut u8, size: usize) -> isize;
+            fn readlink(path: *const c_char, out: *mut c_char, size: usize) -> isize;
         }
         if fd < 0 || out.is_empty() {
             return false;
         }
         // SAFETY: `link` ends in a zero, and the call writes at most `size` bytes.
-        let length = unsafe { readlink(link.as_ptr().cast(), out.as_mut_ptr(), out.len() - 1) };
+        let length = unsafe { readlink(link.as_ptr().cast(), out.as_mut_ptr().cast(), out.len() - 1) };
         if length < 0 || length as usize >= out.len() - 1 {
             return false;
         }
