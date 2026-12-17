@@ -344,3 +344,42 @@ fn a_reserved_box_is_private_until_publish_even_during_close() {
         assert!(port.epoch.vacant());
     });
 }
+
+#[test]
+fn a_queue_cannot_wake_its_own_blocked_workers() {
+    use atomic::AtomicUsize;
+    use channel_epoch::Unfinished;
+
+    for width in [1, 2] {
+        loom::model(move || {
+            let external = AtomicUsize::new(0);
+            let mut jobs = Unfinished::EMPTY;
+            let producers = jobs.publish(width);
+            let shared = Arc::new(Mutex::new((jobs, producers)));
+            // One worker is blocked. A second job is queued, then the
+            // blocked job finishes before or after the check for a stall.
+            let pool = shared.clone();
+            let submit = thread::spawn(move || {
+                let mut guard = pool.lock().unwrap();
+                guard.1 += guard.0.publish(width);
+                guard.1
+            });
+            let submitted = submit.join().unwrap();
+            let mut sleepers = Sleepers::EMPTY;
+            let parked = sleepers.park(false);
+            assert_eq!(sleepers.alone(submitted, &external, false), width == 1);
+            let pool = shared.clone();
+            let done = thread::spawn(move || {
+                let mut guard = pool.lock().unwrap();
+                guard.1 -= guard.0.finish(width);
+            });
+            sleepers.resume(parked, false);
+            assert!(!sleepers.alone(shared.lock().unwrap().1, &external, false));
+            done.join().unwrap();
+            let mut guard = shared.lock().unwrap();
+            assert_eq!(guard.1, 1);
+            guard.1 -= guard.0.finish(width);
+            assert!(sleepers.alone(guard.1, &external, false));
+        });
+    }
+}

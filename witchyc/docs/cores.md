@@ -75,7 +75,8 @@ Cancellation is cooperative. A loop that never pauses, a blocking system
 call, or a child that ignores cancellation can keep the whole run open.
 A run with no possible local progress returns `Stalled` after cleanup.
 An uncollected worker ticket is a real dependency. A native channel
-wait considers all jobs and independent threads that can still publish.
+wait counts each team up to its worker count. Jobs queued behind
+blocked workers cannot wake them. An independent thread also counts.
 A thread waiting for a join cannot send, nor can a scheduler asleep on
 internal events. Waking a scheduler makes it a possible producer again,
 even before it returns from its wait. See [two runtimes waiting on each

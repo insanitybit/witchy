@@ -215,6 +215,7 @@ struct Team {
     active: u64,
     closing: bool,
     outstanding: usize,
+    unfinished: channel_epoch::Unfinished,
     bytes: usize,
     queued: usize,
     peak_bytes: usize,
@@ -235,6 +236,7 @@ impl Team {
         active: 0,
         closing: false,
         outstanding: 0,
+        unfinished: channel_epoch::Unfinished::EMPTY,
         bytes: 0,
         queued: 0,
         peak_bytes: 0,
@@ -290,7 +292,7 @@ struct Registry {
     next_team: u64,
     next_ticket: u64,
     next_gate: usize,
-    running: usize,
+    producers: usize,
     sleepers: channel_epoch::Sleepers,
 }
 
@@ -313,7 +315,7 @@ impl Registry {
         next_team: 0,
         next_ticket: 0,
         next_gate: 0,
-        running: 0,
+        producers: 0,
         sleepers: channel_epoch::Sleepers::EMPTY,
     };
 
@@ -401,7 +403,6 @@ impl Registry {
             trap()
         }
         job.entry = Some(entry);
-        self.running += 1;
         job.data = data;
         STOP[index].store(false, Ordering::Release);
         let id = job.team;
@@ -411,6 +412,7 @@ impl Registry {
         team.submitted += 1;
         team.peak_bytes = team.peak_bytes.max(team.bytes);
         team.peak_queued = team.peak_queued.max(team.queued);
+        self.producers += team.unfinished.publish(team.width);
         self.teams[team_index(id)].queues[home].push(&mut self.jobs, index);
     }
 
@@ -548,7 +550,8 @@ extern "C" fn worker(argument: *mut c_void) -> *mut c_void {
         guard = Guard::acquire();
         let registry = guard.registry();
         registry.jobs[slot(job.ticket)].ready = true;
-        registry.running -= 1;
+        let team = registry.team(id);
+        registry.producers -= team.unfinished.finish(team.width);
         notify(&mut guard);
     }
 }
@@ -569,7 +572,7 @@ pub(super) fn depart(removed: &AtomicBool) {
 }
 
 fn alone(registry: &Registry, clock: bool) -> bool {
-    registry.sleepers.alone(registry.running, &super::DEDICATED, clock)
+    registry.sleepers.alone(registry.producers, &super::DEDICATED, clock)
 }
 
 // Only the owner can close a team. Partial creation rolls back precisely

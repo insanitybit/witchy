@@ -17,6 +17,28 @@ pub(super) fn depart(removed: &AtomicBool, dedicated: &super::atomic::AtomicUsiz
     true
 }
 
+// One team can make progress on at most width jobs. A queued job behind
+// blocked workers cannot wake them. Count a replacement as soon as its
+// predecessor returns so there is no false gap between the two jobs.
+#[derive(Clone, Copy)]
+pub(super) struct Unfinished(usize);
+
+impl Unfinished {
+    pub(super) const EMPTY: Self = Self(0);
+
+    // Change to the number of workers that can produce a wake, under the
+    // same registry lock as admission, completion and parking.
+    pub(super) fn publish(&mut self, width: usize) -> usize {
+        self.0 += 1;
+        usize::from(self.0 <= width)
+    }
+
+    pub(super) fn finish(&mut self, width: usize) -> usize {
+        self.0 -= 1;
+        usize::from(self.0 < width)
+    }
+}
+
 // All operations hold the publication mutex. Count only waits whose
 // dependencies are inside the process. A real timer, descriptor or
 // blocking call can still unblock a channel. A test clock can advance
@@ -36,12 +58,12 @@ impl Sleepers {
 
     pub(super) fn alone(
         &self,
-        jobs: usize,
+        workers: usize,
         dedicated: &super::atomic::AtomicUsize,
         clock: bool,
     ) -> bool {
         // The process always has a caller in addition to these sources.
-        (clock || self.clocks == 0) && self.count == jobs + dedicated.load(Ordering::Acquire)
+        (clock || self.clocks == 0) && self.count == workers + dedicated.load(Ordering::Acquire)
     }
 
     pub(super) fn park(&mut self, clock: bool) -> u64 {

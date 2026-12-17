@@ -36,7 +36,7 @@ fn alone(own: Allocator) -> U64:
     return run(own, sender, receiver)
 
 fn pooled(own: Allocator) -> U64 suspends:
-    let Ok(created): Offload<U64> = Offload.new(&own, 1, 1, 4096) else Err(why):
+    let Ok(created): Offload<U64> = Offload.new(&own, 1, 2, 4096) else Err(why):
         unreachable
     using mut queue = created:
         let Ok(job) = queue.submit(0, once fn() -> U64: alone(own)) else Err(back):
@@ -45,7 +45,16 @@ fn pooled(own: Allocator) -> U64 suspends:
                 return 1
             else:
                 unreachable
+        // This job cannot start until the first returns. Counting it as
+        // a possible sender would leave the only worker asleep forever.
+        let Ok(extra) = queue.submit(0, once fn() -> U64: 6) else Err(back):
+            back.work.discard()
+            unreachable
         let Ok(result) = queue.wait(job) else Err(why):
+            unreachable
+        let Ok(last) = queue.wait(extra) else Err(why):
+            unreachable
+        if last != 6:
             unreachable
         return result
 
