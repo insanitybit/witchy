@@ -343,10 +343,34 @@ enum TestDirectory {
 
 const DEFAULT_CASE_DEADLINE: u32 = 100;
 
+/// A nonempty range of positive task-order seeds. Keep both bounds
+/// checked for every client of the package runner, including the CLI.
+#[derive(Clone, Copy)]
+pub struct NativeTaskOrder {
+    first: u64,
+    count: u32,
+}
+
+impl std::str::FromStr for NativeTaskOrder {
+    type Err = &'static str;
+
+    fn from_str(given: &str) -> Result<Self, Self::Err> {
+        const BAD: &str = "--task-order takes a positive seed and optional :COUNT (1 to 10000), without overflow";
+        let (first, count) = given.split_once(':').unwrap_or((given, "1"));
+        if !first.bytes().chain(count.bytes()).all(|b| b.is_ascii_digit()) { return Err(BAD); }
+        let first = first.parse::<u64>().ok().filter(|n| *n > 0).ok_or(BAD)?;
+        let count = count.parse::<u32>().ok().filter(|n| (1..=10000).contains(n)).ok_or(BAD)?;
+        first.checked_add(u64::from(count - 1)).ok_or(BAD)?;
+        Ok(Self { first, count })
+    }
+}
+
 /// Listing admits the suite and its production proofs without launching cases.
 #[derive(Default)]
 pub struct NativeTestSelection<'a> {
     pub list: bool,
+    /// First nonzero scheduler seed and number of independent runs.
+    pub task_order: Option<NativeTaskOrder>,
     pub case: Option<&'a str>,
     pub filter: Option<&'a str>,
     pub proof: Option<&'a str>,
@@ -543,6 +567,12 @@ pub fn run_private_native_package_tests(
         Ok::<(), String>(())
     };
     let inspects = selection.list || selection.proof.is_some() || selection.rejection.is_some();
+    // Seeded runs must execute even when an ordinary result is cached.
+    // They never stand in for a production-order test result.
+    let mut selection = selection;
+    if selection.task_order.is_some() {
+        selection.changes = None;
+    }
     let recording = selection.changes
         .filter(|options| !inspects && options.mode == ChangeMode::Skip && frozen_packages.is_none())
         .and_then(|options| Some(unchanged::Recording::begin(options.results, options.request?)));
@@ -661,7 +691,21 @@ fn run_cases(
     for (index, case) in run.cases.iter().enumerate() {
         if !case.enabled { continue; }
         if case.cached { println!("ok {} (cached)", case.name); continue; }
-        let mut result = run_native_case(output, index, case, &run.assertions, run.case_deadline);
+        if let Some(NativeTaskOrder { first, count }) = run.selection.task_order {
+            for offset in 0..count {
+                if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+                let seed = first + u64::from(offset);
+                run_native_case(output, index, case, &run.assertions, run.case_deadline, Some(seed))
+                    .map_err(|message| format!("{message}\nreplay this task order with --task-order {seed}"))?;
+            }
+            if count == 1 {
+                println!("ok {} (task order seed {first})", case.name);
+            } else {
+                println!("ok {} ({count} task orders from seed {first})", case.name);
+            }
+            continue;
+        }
+        let mut result = run_native_case(output, index, case, &run.assertions, run.case_deadline, None);
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         if let (Some(changes), Some(Ok(key))) = (changes.as_deref_mut(), &case.key) {
             if let Err(why) = &mut result && changes.has_passed(&case.name, key) {
@@ -699,6 +743,7 @@ fn run_native_case(
     case: &RunCase,
     assertions: &native_assertions::AssertionSource,
     deadline_ms: u32,
+    order: Option<u64>,
 ) -> Result<u64, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
@@ -715,6 +760,9 @@ fn run_native_case(
     let (_scratch, directories) = case_directories(output, &case.directories).map_err(problem)?;
     inherit_case_directories(&mut command, &directories);
     command.env_clear().env("WITCHY_TEST_CASE_TIME", "1");
+    if let Some(seed) = order {
+        command.env("WITCHY_TEST_TASK_SEED", seed.to_string());
+    }
     if let Some(start) = case.clock {
         command.env("WITCHY_TEST_CLOCK_MS", start.to_string());
     }

@@ -23,7 +23,7 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
     use std::path::Path;
     use witchy_two::compiler::{ChangeMode, NativeTestChanges, NativeTestInput, NativeTestProduction, NativeTestRejection, NativeTestSelection};
 
-    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--results FILE [--explain-changes|--fresh] [--slowest N] [--request KEY|--request-before-executables KEY]]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
+    let usage = "usage: witchyc native-package-tests TEST.wy OUTPUT [--run|--run-private [--project-manifest-snapshot FILE [--frozen-packages PROJECT SOURCE-LIST]] [--case-deadline-ms N] [--task-order SEED[:COUNT]] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--results FILE [--explain-changes|--fresh] [--slowest N] [--request KEY|--request-before-executables KEY]]] [--library SOURCE | --production ENTRY [--production-grants DOCUMENT]]";
     let (mut run, mut entry, mut library, mut grants) = (false, None, None, None);
     let mut private = false;
     const CASE_DEADLINE_ERROR: &str = "the case deadline is a number of milliseconds from 25 to 4000";
@@ -40,6 +40,9 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
             "--run" if !run => run = true,
             "--run-private" if !run => { run = true; private = true; }
             "--list" if !selection.list => selection.list = true,
+            "--task-order" if selection.task_order.is_none() => {
+                selection.task_order = Some(options.next().ok_or(usage)?.parse()?);
+            }
             "--proof" if selection.proof.is_none() => selection.proof = Some(options.next().ok_or(usage)?),
             "--reject" if reject.is_none() => reject = Some(options.next().ok_or(usage)?),
             "--expect" if expect.is_none() => expect = Some(options.next().ok_or(usage)?),
@@ -91,6 +94,11 @@ fn native_test_options(options: &[String]) -> Result<NativeTestOptions<'_>, &'st
         }
         (None, None, None) => {}
         _ => return Err("use --reject FILE with --expect CODE@LINE:COLUMN and an optional --lemma NAME"),
+    }
+    if selection.task_order.is_some() && (!private || selection.list || selection.proof.is_some()
+        || selection.rejection.is_some() || slowest.is_some() || mode == Some(ChangeMode::Explain))
+    {
+        return Err("--task-order needs a test run without --slowest or --explain-changes");
     }
     if slowest.is_some() && (selection.list || selection.proof.is_some() || selection.rejection.is_some()) {
         return Err("--slowest needs a run of the tests");

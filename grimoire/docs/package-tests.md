@@ -87,6 +87,27 @@ Start a case at another instant with `--clock 'test.wy::expires:clock=1893456000
 - Code that reads the clock in a loop without waiting sees no time pass, and is stopped at the case deadline, which is real time.
 - A case has one clock. Use `clock.share()` for another handle to it.
 
+## Task order
+
+Use `grimoire test . --task-order 2:20` to run each selected package case
+with 20 consecutive scheduler seeds starting at 2. A failing case prints
+the seed that failed. Replay just that run with, for example,
+`grimoire test . --case 'test.wy::needs_a_wake' --task-order 3`.
+The seed is a positive 64-bit unsigned integer. The optional count is 1
+to 10,000 and the last seed must fit in 64 bits.
+
+The test runner reuses the compiled case and starts a fresh process for
+each order. It bypasses cached results. Each order gets the usual case
+deadline. Use this with an executing package suite. Listing, proof and
+rejection checks, `--slowest` and `--explain-changes` are separate modes.
+
+The seed changes which ready task goes next, preserving each registration's
+own wake order. [`Cores`](../../witchyc/docs/cores.md) uses one local worker
+during this test. With the same ready events and program, the same seed
+replays the order. Sockets, OS threads and external inputs can change
+which events are ready. Use a pinned clock and controlled inputs when
+testing a suspected ordering bug. Ordinary executables ignore the seed.
+
 ## Running only what changed
 
 The installed `grimoire test` keeps the native cases that passed in `target/test-results`, and skips a case until something it depends on changes. It prints `ok test.wy::adds (cached)` for one it skips. A case depends on:

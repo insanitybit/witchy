@@ -5,6 +5,9 @@ import parallel
 import scheduler
 import tasks
 import testing
+import cores
+import thread_channel
+import task_group
 
 type Times:
     clock: Clock
@@ -52,3 +55,35 @@ test fn a_worker_answers_before_a_timeout(allocator: &Allocator, clock: &Clock) 
         return testing.ok(false)
     testing.eq_u64(value, 17)?
     return testing.eq_u64(clock.now_ms(), started)
+
+// The reader has registered a channel epoch. After the writer reaches
+// its timer, only simulated time can make progress.
+fn delayed(sender: ThreadSender<U64>, ticks: Clock) -> U64 suspends:
+    if let Err(why) = ticks.sleep(60000):
+        return 1
+    if let Err(why) = sender.send(42):
+        return 2
+    return 0
+
+fn timed(all: &mut Spawner<U64>, heap: Allocator, ticks: Clock) -> U64 suspends:
+    let Ok(made): ThreadChannel<U64> = ThreadChannel.new(&heap, 1) else Err(why):
+        return 3
+    let ThreadChannel(write, read) = made
+    let sender: ThreadSender<U64> = write
+    let mut reader = read
+    let Ok(h) = all.spawn(fn() -> U64: delayed(sender, ticks)) else Err(back):
+        return 4
+    let Ok(answer) = reader.receive() else Err(why):
+        return 5
+    return answer
+
+test fn channels_let_a_pinned_timer_advance(allocator: &Allocator, clock: &Clock) -> Result<(), Failure>:
+    let start = clock.now_ms()
+    let heap: Allocator = allocator.share()
+    let ticks: Clock = clock.share()
+    let Ok(mut cores): Cores<U64> = Cores.new(allocator, 2) else Err(reason):
+        return testing.ok(false)
+    let Ok(answer): U64 = cores.block_on(fn(all: &mut Spawner<U64>) -> U64: timed(all, heap, ticks)) else Err(reason):
+        return testing.ok(false)
+    testing.eq_u64(answer, 42)?
+    return testing.eq_u64(clock.now_ms(), start + 60000)

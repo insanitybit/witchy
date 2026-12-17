@@ -1,0 +1,48 @@
+// Deliberately broken. Progress depends on the first of two ready tasks.
+// In the ordinary order we get 1. Reordering can expose the missing wake.
+import scheduler
+import channel
+import task_group
+import tasks
+import testing
+
+fn send(out: Sender<U64>, n: U64) -> U64 suspends:
+    if let Err(why) = out.send(n):
+        return 1
+    return 0
+
+fn race_order(heap: Allocator) -> Result<U64, U64> suspends:
+    let made: Channel<U64> = Channel.new(&heap, 2)?
+    let Channel(first, reader) = made
+    let mut results = reader
+    let one: Sender<U64> = first.share()
+    let two: Sender<U64> = first
+    using mut group: TaskGroup<U64> = TaskGroup.new(&heap, 2, 8192)?:
+        let Ok(a): Handle = group.spawn(fn() -> U64: send(one, 1)) else Err(why):
+            return Err(11)
+        let Ok(b): Handle = group.spawn(fn() -> U64: send(two, 2)) else Err(why):
+            return Err(12)
+        let Ok(value) = results.receive() else Err(why):
+            return Err(13)
+        if value == 2:
+            let never = wait(1234)
+        return Ok(0)
+
+test fn needs_a_wake(allocator: &Allocator) -> Result<(), Failure>:
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        return testing.eq_u64(10, 0)
+    let heap: Allocator = allocator.share()
+    match runtime.block_on(fn() -> Result<U64, U64>: race_order(heap)):
+        Ok(answer):
+            match answer:
+                Ok(n):
+                    return testing.eq_u64(n, 0)
+                Err(code):
+                    return testing.eq_u64(code, 0)
+        Err(why):
+            if let Stalled = why:
+                return testing.eq_u64(3, 0)
+            return testing.eq_u64(4, 0)
+
+test fn always_passes() -> Result<(), Failure>:
+    return Ok(())

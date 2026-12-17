@@ -88,3 +88,22 @@ fn an_ordinary_program_cannot_move_its_clock() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("only a package test can move its clock"), "{result:?}");
     }
 }
+
+#[test]
+fn replay_the_first_seed_exposing_a_stall() {
+    let Some(batch) = run("task-order", &["--task-order", "2:3"]) else { return };
+    assert!(!batch.status.success());
+    let error = String::from_utf8_lossy(&batch.stderr);
+    assert!(error.contains("got 3, expected 0"), "{batch:?}");
+    assert!(error.contains("--task-order 3"), "{batch:?}");
+    let replay = run("task-order", &["--task-order", "3"]).unwrap();
+    assert!(!replay.status.success());
+    assert_eq!(replay.stderr, batch.stderr);
+    let passed = run("task-order", &["--task-order", "2"]).unwrap();
+    assert!(passed.status.success(), "{passed:?}");
+    for invalid in ["0", "-1", "+2", "1:", "1:0", "1:10001", "1:2:3", "18446744073709551615:2"] {
+        let bad = run("task-order", &["--task-order", invalid]).unwrap();
+        assert!(!bad.status.success());
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("positive seed"));
+    }
+}
