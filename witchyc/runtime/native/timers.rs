@@ -1,10 +1,10 @@
-//! Native timer handles and deadlines. Timers are polled on the guest thread.
+//! Native timer handles and deadlines. Polled under the network lock.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
 
-// A proof checks a table of eight places: the solver does not finish 4096.
-const SLOTS: usize = if cfg!(kani) { 8 } else { 4096 };
+// A proof checks a table of eight places: the solver does not finish the production bound.
+const SLOTS: usize = if cfg!(kani) { 8 } else { 16384 };
 const TIMER_BIT: u64 = 1 << 48;
 const CLOCK: u64 = 16;
 
@@ -63,7 +63,7 @@ extern "C" fn witchy_clock_timer(grant: u64, due: u64) -> u64 {
     if grant != CLOCK {
         trap()
     }
-    match TIMERS.with(|timers| timers.insert(due)) {
+    match super::threads::network(|| TIMERS.with(|timers| timers.insert(due))) {
         Some(handle) => handle,
         None => trap(),
     }
@@ -74,13 +74,15 @@ extern "C" fn witchy_clock_timer_end(grant: u64, handle: u64) {
     if grant != CLOCK {
         trap()
     }
-    let ended = TIMERS.with(|timers| timers.find(handle).map(|timer| timer.handle = 0));
+    let ended = super::threads::network(|| {
+        TIMERS.with(|timers| timers.find(handle).map(|timer| timer.handle = 0))
+    });
     if ended.is_none() {
         trap()
     }
 }
 
-/// The launcher provides one writable deadline output.
+/// The poller holds the network lock and provides a writable deadline output.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_timer_due(handle: u64, due: *mut u64) -> bool {
     let Some(found) = TIMERS.with(|timers| timers.find(handle).map(|timer| timer.due)) else {

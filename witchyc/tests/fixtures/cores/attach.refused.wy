@@ -1,0 +1,2 @@
+fn main(allocator: Allocator):
+    let n = memory.thread_gate(0, 0, 0)

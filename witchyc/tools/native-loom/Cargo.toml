@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "witchy-native-loom"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+doctest = false
+
+[dev-dependencies]
+loom = "=0.7.2"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

@@ -322,6 +322,11 @@ pub sealed fn park(head: U64) -> U64 suspends:
     link_last(head, at)
     return node.wait()
 
+pub sealed fn wake_port(head: U64):
+    let owner: Box<Waiter> = memory.box_from_word(head)
+    wake_every(memory.box_ref(&owner))
+    let kept = memory.box_into_word(owner)
+
 // Wakes the task that has waited longest in the list of `head`, if any. It does not pause.
 pub sealed fn wake_first(head: &Waiter):
     let at = (*head).links.next
@@ -479,6 +484,8 @@ pub sealed type Scheduler:
     // Tasks the scheduler owns that have finished, and what tasks reported.
     finished: U64
     reported: U64
+    // Zero outside a seeded package test.
+    order: U64
 
 // Lists of waiters: a raise walks one of them. A power of two.
 let BUCKETS = 256
@@ -489,7 +496,7 @@ fn bucket_of(key: U64) -> U64:
     return U64.wrapping_mul(key, 11400714819323198485) >> 56
 
 // A head for a list of waiters, alone in it: its address, or Err(1) with no memory.
-fn list_head(allocator: &Allocator) -> Result<U64, U64>:
+pub sealed fn list_head(allocator: &Allocator) -> Result<U64, U64>:
     let made: Result<Box<Waiter>, ()> = memory.try_box_with(allocator, fn() -> Waiter: Waiter(Links(0, 0), 0, 0, 0))
     let Ok(owner): Box<Waiter> = made else Err(none):
         return Err(1)
@@ -499,7 +506,7 @@ fn list_head(allocator: &Allocator) -> Result<U64, U64>:
     return Ok(head)
 
 // Gives back a head whose list is empty.
-fn end_list(word: U64):
+pub sealed fn end_list(word: U64):
     let (none, first, nobody) = waiter_at(word)
     if first != word:
         unreachable
@@ -593,13 +600,28 @@ impl Scheduler:
             end_list(head)
             return Err(1)
         let raised: Vec<U64> = Vec.new()
-        return Ok(Scheduler(runners, free, entries, owners, GONE, buckets, raised, queue, 0, woken, false, 0, 0, 0))
+        return Ok(Scheduler(runners, free, entries, owners, GONE, buckets, raised, queue, 0, woken, false, 0, 0, 0, memory.thread_test_order()))
 
     // Whether nothing can happen: no task is queued, and none waits on anything of the
     // host's. Tasks still live then wait only for keys no task will raise.
     pub fn idle(scheduler: &Scheduler) -> Bool:
         let (none, first, nobody) = waiter_at((*scheduler).woken)
-        return (*scheduler).next == (*scheduler).queue.len() && (*scheduler).entries.len() == 1 && first == (*scheduler).woken
+        if (*scheduler).next != (*scheduler).queue.len() || first != (*scheduler).woken:
+            return false
+        if (*scheduler).entries.len() == 1:
+            return true
+        static if target.backend == .Native:
+            // Every unfinished worker step has its own poll ticket. A
+            // wait made up only of unchanged channel epochs can stall
+            // once all producers have stopped.
+            for i in 1..(*scheduler).entries.len():
+                let token = entry_slot((*scheduler).entries[i])
+                if token < 562949953421312 || token >= WAITERS || token % 2 != 0:
+                    return false
+                if memory.thread_gate(token, 6, 0) == 0:
+                    return false
+            return true
+        return false
 
     // Tasks not yet finished, registered ones included.
     pub fn len(scheduler: &Scheduler) -> U64:
@@ -667,6 +689,32 @@ impl Scheduler:
         let ready = poll((*scheduler).entries.as_mut_slice())
         return (*scheduler).round(allocator, ready)
 
+    // In a seeded test, choose among the tickets in this ready batch.
+    // Move the chosen registration's first ticket to the front, retaining
+    // the order of every registration's own wakes (including RESUME).
+    fn order_batch(scheduler: &mut Scheduler, end: U64):
+        let mut at = (*scheduler).next
+        while at + 3 < end:
+            let mut x = (*scheduler).order
+            x = x ^ (x << 13)
+            x = x ^ (x >> 7)
+            x = x ^ (x << 17)
+            (*scheduler).order = x
+            let pick = at + 3 * (x % ((end - at) / 3))
+            let slot = (*scheduler).queue[pick]
+            let mut chosen = at
+            while (*scheduler).queue[chosen] != slot:
+                chosen += 3
+            let generation = (*scheduler).queue[chosen + 1]
+            let word = (*scheduler).queue[chosen + 2]
+            while chosen > at:
+                chosen -= 1
+                (*scheduler).queue.index_set(chosen + 3, (*scheduler).queue[chosen])
+            (*scheduler).queue.index_set(at, slot)
+            (*scheduler).queue.index_set(at + 1, generation)
+            (*scheduler).queue.index_set(at + 2, word)
+            at += 3
+
     fn round(scheduler: &mut Scheduler, allocator: &Allocator, ready: U64) -> Round:
         let mut seen = Round(false)
         if ready > 0:
@@ -686,6 +734,9 @@ impl Scheduler:
         // happening.
         let mut passes: U64 = 0
         let mut end = (*scheduler).queue.len()
+        static if target.backend == .Native:
+            if (*scheduler).order != 0:
+                (*scheduler).order_batch(end)
         while (*scheduler).next < end:
             let at = (*scheduler).next
             let slot = (*scheduler).queue[at]
@@ -719,6 +770,9 @@ impl Scheduler:
                 passes += 1
                 (*scheduler).woke = false
                 end = (*scheduler).queue.len()
+                static if target.backend == .Native:
+                    if (*scheduler).order != 0:
+                        (*scheduler).order_batch(end)
                 // A key is remembered for the waits that begin among the steps it was
                 // raised in, as it is from one round to the next.
                 (*scheduler).raised.truncate_mut(0)
@@ -925,6 +979,13 @@ impl Scheduler:
     fn record(scheduler: &mut Scheduler, allocator: &Allocator, entry: U64, slot: U64):
         let request = entry - entry % 256 + entry % 4
         // `pass` is stepped again at once.
+        static if target.backend == .Native:
+            // A channel wait is interruptible. A worker ticket is a
+            // mandatory handoff and must observe actual completion.
+            if entry_slot(entry) >= 562949953421312 && entry_slot(entry) < WAITERS && entry_slot(entry) % 2 == 0:
+                if (*scheduler).runners[slot * 4 + 2] / CANCELLING % 2 == 1:
+                    (*scheduler).enqueue(allocator, slot, CANCELLED)
+                    return
         if entry == PASS:
             (*scheduler).enqueue(allocator, slot, request + 4)
             return
@@ -1028,7 +1089,7 @@ impl Scheduler:
     pub fn close(scheduler: Scheduler) -> Result<(), Scheduler>:
         if scheduler.live > 0:
             return Err(scheduler)
-        let Scheduler(runners, free, entries, owners, first_gone, buckets, raised, queue, next, woken, woke, live, finished, reported) = scheduler
+        let Scheduler(runners, free, entries, owners, first_gone, buckets, raised, queue, next, woken, woke, live, finished, reported, order) = scheduler
         runners.close()
         free.close()
         entries.close()
@@ -1056,6 +1117,10 @@ pub type RunError:
     // A limit the runtime cannot be made with: no task, past the task limit, or a stack no task
     // can have.
     BadLimits
+
+impl Discard for RunError:
+    fn discard(self: RunError):
+        return
 
 // A number for each, which `?` makes of one in a function whose errors are numbers: a `main`
 // that returns `Result<(), U64>` writes `Runtime.new(&allocator)?`.

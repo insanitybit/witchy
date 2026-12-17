@@ -1,0 +1,109 @@
+// Each value's cleanup sends its number to an independent audit queue.
+// Discard can take another gate and must run outside the channel lock.
+import console
+import cores
+import channel
+import thread_channel
+import task_group
+import scheduler
+import tasks
+
+type Item:
+    number: U64
+    disposed: ThreadSender<U64>
+
+impl Discard for Item:
+    fn discard(self: Item):
+        let Item(number, disposed) = self
+        if let Err(why) = disposed.try_send(number):
+            unreachable
+
+fn send_one(sender: ThreadSender<Item>, item: Item, begun: ThreadSender<U64>) -> U64 suspends:
+    if let Err(why) = begun.try_send(1):
+        unreachable
+    match sender.send(item):
+        Ok:
+            return 1
+        Err(why):
+            match why:
+                Closed(back):
+                    return 2
+                Cancelled(back):
+                    return 3
+                Full(back):
+                    return 4
+
+fn start(all: &mut Spawner<U64>, output: &ThreadSender<Item>, audit: &ThreadSender<U64>, note: &ThreadSender<U64>, number: U64) -> Result<Handle, U64> suspends:
+    let sender: ThreadSender<Item> = output.share()
+    let begun: ThreadSender<U64> = note.share()
+    let item: Item = Item(number, audit.share())
+    let Ok(handle): Handle = all.spawn(fn() -> U64: send_one(sender, item, begun)) else Err(why):
+        return Err(11)
+    return Ok(handle)
+
+fn ended(all: &mut Spawner<U64>, handle: Handle) -> U64 suspends:
+    let Ok(finished) = all.join(handle) else Err(why):
+        return 9
+    let Completed(n) = finished else Unstarted:
+        return 8
+    return n
+
+fn exercise(all: &mut Spawner<U64>, own: Allocator) -> Result<U64, U64> suspends:
+    let values: ThreadChannel<Item> = ThreadChannel.new(&own, 1)?
+    let ThreadChannel(output, input) = values
+    let mut receiver = input
+    let counts: ThreadChannel<U64> = ThreadChannel.new(&own, 16)?
+    let ThreadChannel(audit, events) = counts
+    let mut gone = events
+    let ready: ThreadChannel<U64> = ThreadChannel.new(&own, 2)?
+    let ThreadChannel(note, signals) = ready
+    let mut begun = signals
+    if let Err(why) = output.try_send(Item(1, audit.share())):
+        return Err(12)
+    // Two blocked writers. One keeps its input when cancelled, the
+    // other gets the available space even when cancellation races it.
+    let a = start(all, &output, &audit, &note, 2)?
+    let b = start(all, &output, &audit, &note, 3)?
+    for i in 0..2:
+        if let Err(why) = begun.receive():
+            return Err(13)
+    all.cancel(a)
+    all.cancel(a)
+    if ended(all, a) != 3:
+        return Err(14)
+    let Ok(first) = receiver.receive() else Err(why):
+        return Err(15)
+    first.discard()
+    if ended(all, b) != 1:
+        return Err(16)
+    if output.len() != 1 || receiver.len() != 1:
+        return Err(17)
+    // Receiver closes with a queued item and a blocked sender.
+    let c = start(all, &output, &audit, &note, 4)?
+    if let Err(why) = begun.receive():
+        return Err(18)
+    receiver.discard()
+    if ended(all, c) != 2:
+        return Err(19)
+    let Err(why) = output.try_send(Item(5, audit.share())) else Ok:
+        return Err(20)
+    match why:
+        Closed(back):
+            back.discard()
+        _:
+            return Err(21)
+    audit.discard()
+    let mut mask: U64 = 0
+    while let Ok(n) = gone.receive():
+        let bit = 1 << n
+        if mask & bit != 0:
+            return Err(22)
+        mask += bit
+    return Ok(mask)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&allocator, 4, 8, 32768)?
+    let own: Allocator = allocator.share()
+    let result: Result<U64, U64> = cores.block_on(fn(all: &mut Spawner<U64>) -> Result<U64, U64>: exercise(all, own))?
+    console.print_int(result?)
+    return Ok(())

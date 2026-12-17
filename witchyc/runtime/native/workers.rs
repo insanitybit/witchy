@@ -20,6 +20,18 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+#[path = "run_queue.rs"]
+mod run_queue;
+use run_queue::Queue;
+
+use core::sync::atomic;
+#[path = "channel_epoch.rs"]
+mod channel_epoch;
+#[path = "channel_slots.rs"]
+mod channel_slots;
+#[path = "channel_gate.rs"]
+mod channel_gate;
+
 const WIDTH: usize = 32;
 const TEAMS: usize = 32;
 const SLOTS: usize = 1024;
@@ -196,8 +208,11 @@ struct Team {
     width: usize,
     limit: usize,
     budget: usize,
-    head: usize,
-    tail: usize,
+    // One FIFO per worker. Only links and small counters move when an
+    // idle worker takes half a queue. Stack and packet addresses are fixed.
+    queues: [Queue; WIDTH],
+    started: usize,
+    active: u64,
     closing: bool,
     outstanding: usize,
     bytes: usize,
@@ -205,6 +220,7 @@ struct Team {
     peak_bytes: usize,
     peak_queued: usize,
     submitted: u64,
+    steals: u64,
 }
 
 impl Team {
@@ -214,8 +230,9 @@ impl Team {
         width: 0,
         limit: 0,
         budget: 0,
-        head: 0,
-        tail: 0,
+        queues: [Queue::EMPTY; WIDTH],
+        started: 0,
+        active: 0,
         closing: false,
         outstanding: 0,
         bytes: 0,
@@ -223,11 +240,13 @@ impl Team {
         peak_bytes: 0,
         peak_queued: 0,
         submitted: 0,
+        steals: 0,
     };
 }
 
 #[derive(Clone, Copy)]
 struct Job {
+    runner: usize,
     ticket: u64,
     team: u64,
     entry: Option<Entry>,
@@ -240,6 +259,7 @@ struct Job {
 
 impl Job {
     const EMPTY: Self = Self {
+        runner: 0,
         ticket: 0,
         team: 0,
         entry: None,
@@ -269,6 +289,9 @@ struct Registry {
     bytes: usize,
     next_team: u64,
     next_ticket: u64,
+    next_gate: usize,
+    running: usize,
+    sleepers: channel_epoch::Sleepers,
 }
 
 fn slot(ticket: u64) -> usize {
@@ -289,6 +312,9 @@ impl Registry {
         bytes: 0,
         next_team: 0,
         next_ticket: 0,
+        next_gate: 0,
+        running: 0,
+        sleepers: channel_epoch::Sleepers::EMPTY,
     };
 
     fn team(&mut self, id: u64) -> &mut Team {
@@ -313,8 +339,6 @@ impl Registry {
                     width,
                     limit,
                     budget,
-                    head: SLOTS,
-                    tail: SLOTS,
                     ..Team::EMPTY
                 };
                 self.threads += width;
@@ -370,43 +394,43 @@ impl Registry {
         team.outstanding -= 1;
     }
 
-    fn publish(&mut self, ticket: u64, entry: Entry, data: *mut u8) {
+    fn publish(&mut self, ticket: u64, entry: Entry, data: *mut u8, home: usize) {
         let index = slot(ticket);
         let job = &mut self.jobs[index];
         if job.ticket != ticket || job.entry.is_some() {
             trap()
         }
         job.entry = Some(entry);
+        self.running += 1;
         job.data = data;
         STOP[index].store(false, Ordering::Release);
         let id = job.team;
         let team = self.team(id);
-        let tail = team.tail;
-        team.tail = index;
+        let home = if home < team.width { home } else { team.submitted as usize % team.width };
         team.queued += 1;
         team.submitted += 1;
         team.peak_bytes = team.peak_bytes.max(team.bytes);
         team.peak_queued = team.peak_queued.max(team.queued);
-        if tail == SLOTS {
-            team.head = index;
-        } else {
-            self.jobs[tail].next = index;
-        }
+        self.teams[team_index(id)].queues[home].push(&mut self.jobs, index);
     }
 
-    fn pop(&mut self, id: u64) -> Option<Job> {
-        let index = self.team(id).head;
-        if index == SLOTS {
+    fn pop(&mut self, id: u64, worker: usize) -> Option<Job> {
+        let team = &mut self.teams[team_index(id)];
+        if team.id != id || worker >= team.width {
+            trap()
+        }
+        if team.queued == 0 {
             return None;
         }
-        let job = self.jobs[index];
-        let team = self.team(id);
+        let (index, stolen) = run_queue::take(
+            &mut team.queues[..team.width], &mut self.jobs, worker, team.steals,
+        ).unwrap_or_else(|| trap());
+        let job = &mut self.jobs[index];
+        job.runner = worker;
+        team.active |= 1 << worker;
+        team.steals += stolen as u64;
         team.queued -= 1;
-        team.head = job.next;
-        if job.next == SLOTS {
-            team.tail = SLOTS;
-        }
-        Some(job)
+        Some(*job)
     }
 
     fn job(&self, ticket: u64) -> &Job {
@@ -462,6 +486,16 @@ impl Guard {
         }
     }
 
+    // Register immediately before the atomic unlock-and-wait. If the
+    // last caller must wait for a job, let a channel waiter (possibly
+    // that job itself) detect the stall. No event has been published.
+    fn park(&mut self, clock: bool) -> u64 {
+        if alone(self.registry(), true) {
+            self.wake(&DONE);
+        }
+        self.registry().sleepers.park(clock)
+    }
+
     fn wake(&self, event: &Lock) {
         if unsafe { pthread_cond_broadcast(event.0.get().cast()) } != 0 {
             trap();
@@ -481,9 +515,12 @@ extern "C" fn worker(argument: *mut c_void) -> *mut c_void {
     let id = argument as u64;
     let event = &WORK[team_index(id)];
     let mut guard = Guard::acquire();
+    let team = guard.registry().team(id);
+    let lane = team.started;
+    team.started += 1;
     loop {
         let job = loop {
-            if let Some(job) = guard.registry().pop(id) {
+            if let Some(job) = guard.registry().pop(id, lane) {
                 break job;
             }
             if guard.registry().team(id).closing {
@@ -511,11 +548,28 @@ extern "C" fn worker(argument: *mut c_void) -> *mut c_void {
         guard = Guard::acquire();
         let registry = guard.registry();
         registry.jobs[slot(job.ticket)].ready = true;
-        for wake in registry.wakes[..registry.waiting].iter().flatten() {
-            (wake.signal)(wake.fd);
-        }
-        guard.wake(&DONE);
+        registry.running -= 1;
+        notify(&mut guard);
     }
+}
+
+fn notify(guard: &mut Guard) {
+    let registry = guard.registry();
+    registry.sleepers.notify();
+    for wake in registry.wakes[..registry.waiting].iter().flatten() {
+        (wake.signal)(wake.fd);
+    }
+    guard.wake(&DONE);
+}
+
+pub(super) fn depart(removed: &AtomicBool) {
+    if channel_epoch::depart(removed, &super::DEDICATED) && READY.load(Ordering::Acquire) {
+        notify(&mut Guard::acquire());
+    }
+}
+
+fn alone(registry: &Registry, clock: bool) -> bool {
+    registry.sleepers.alone(registry.running, &super::DEDICATED, clock)
 }
 
 // Only the owner can close a team. Partial creation rolls back precisely
@@ -605,6 +659,8 @@ extern "C" fn witchy_worker_stat(id: u64, field: u64) -> u64 {
         3 => team.peak_bytes as u64,
         4 => team.peak_queued as u64,
         5 => team.submitted,
+        6 => team.steals,
+        7 => team.active.count_ones() as u64,
         _ => trap(),
     }
 }
@@ -658,13 +714,41 @@ unsafe extern "C" fn witchy_worker_submit(
         guard = Guard::acquire();
         data
     };
-    guard.registry().publish(ticket, entry, data);
+    guard.registry().publish(ticket, entry, data, WIDTH);
     // Workers sleep only when this queue is empty. Wake its sleepers
     // on the transition to nonempty. The same lock orders both actions.
     if guard.registry().team(id).queued == 1 {
         guard.wake(&WORK[team_index(id)]);
     }
     ticket
+}
+
+// Stack steps have a two-word input and publish no output bytes. Their
+// result stays on the original task, protected by the same mutex handoff.
+pub(crate) unsafe fn publish_step(team: u64, entry: Entry, input: [u64; 2], home: usize) -> u64 {
+    let mut guard = Guard::acquire();
+    let Some(ticket) = guard.registry().reserve(team, 16, 0) else {
+        return 0;
+    };
+    let data = packet(ticket);
+    unsafe { ptr::copy_nonoverlapping(input.as_ptr(), data.cast(), 2) };
+    guard.registry().publish(ticket, entry, data, home);
+    if guard.registry().team(team).queued == 1 {
+        guard.wake(&WORK[team_index(team)]);
+    }
+    ticket
+}
+
+pub(crate) fn take_step(ticket: u64) -> Option<usize> {
+    let mut guard = Guard::acquire();
+    let registry = guard.registry();
+    let job = registry.job(ticket);
+    if !job.ready {
+        return None;
+    }
+    let home = job.runner;
+    registry.release(ticket);
+    Some(home)
 }
 
 #[unsafe(no_mangle)]
@@ -692,7 +776,9 @@ extern "C" fn witchy_worker_token(ticket: u64) -> u64 {
 pub(super) unsafe fn collect(ticket: u64, out: *mut u8, result: usize) {
     let mut guard = Guard::acquire();
     while !guard.registry().job(ticket).ready {
+        let round = guard.park(false);
         guard.wait(&DONE);
+        guard.registry().sleepers.resume(round, false);
     }
     let job = guard.registry().job(ticket);
     if job.result != result || (result != 0 && out.is_null()) {
@@ -715,8 +801,12 @@ pub(super) unsafe fn collect(ticket: u64, out: *mut u8, result: usize) {
     }
 }
 
+pub(crate) fn is_event(handle: u64) -> bool {
+    (FIRST..END).contains(&handle)
+}
+
 pub(crate) fn is_ticket(handle: u64) -> bool {
-    (FIRST..END).contains(&handle) && handle & 1 != 0
+    is_event(handle) && handle & 1 != 0
 }
 
 /// Polling an unknown or collected generation reports closed. A matching
@@ -724,6 +814,9 @@ pub(crate) fn is_ticket(handle: u64) -> bool {
 pub(crate) fn flags(ticket: u64) -> u64 {
     if !READY.load(Ordering::Acquire) {
         return 16;
+    }
+    if ticket & 1 == 0 {
+        return if channel_gate::changed(ticket) { 4 } else { 0 };
     }
     let mut guard = Guard::acquire();
     let job = &guard.registry().jobs[slot(ticket)];
@@ -737,9 +830,26 @@ pub(crate) fn flags(ticket: u64) -> u64 {
 }
 
 fn completed(registry: &Registry, entries: &[u64]) -> bool {
-    entries.iter().map(|entry| entry >> 8).filter(|id| is_ticket(*id)).any(|ticket| {
+    entries.iter().map(|entry| entry >> 8).filter(|id| is_event(*id)).any(|ticket| {
+        if ticket & 1 == 0 { return channel_gate::changed(ticket); }
         let job = &registry.jobs[slot(ticket)];
         job.ticket != ticket || job.ready
+    })
+}
+
+// A poll containing only channel epochs has no external source of
+// progress when every other caller is waiting for a job or channel.
+// For a pinned test clock, timers may also be present. Never advance
+// that clock past a real completion, including one not yet collected.
+pub(crate) fn channels_idle(entries: &[u64], allow_timers: bool) -> bool {
+    if !READY.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut guard = Guard::acquire();
+    alone(guard.registry(), allow_timers) && entries.iter().all(|e| {
+        let token = e >> 8;
+        *e == 0 || (allow_timers && (1 << 48..FIRST).contains(&token))
+            || (is_event(token) && !is_ticket(token) && !channel_gate::changed(token))
     })
 }
 
@@ -773,7 +883,7 @@ pub(crate) fn with_wake<R>(entries: &[u64], wake: Wake, sleep: impl FnOnce(bool)
 
 /// Check again under the publication mutex before sleeping. A worker
 /// finishing between the poll's first scan and this wait cannot be lost.
-pub(crate) fn wait(entries: &[u64], timeout: u32) {
+pub(crate) fn wait(entries: &[u64], timeout: u32, clock: bool) {
     if !READY.load(Ordering::Acquire) {
         return;
     }
@@ -781,6 +891,22 @@ pub(crate) fn wait(entries: &[u64], timeout: u32) {
     if completed(guard.registry(), entries) {
         return;
     }
+    let internal = entries.iter().all(|e| {
+        let token = e >> 8;
+        *e == 0 || is_event(token) || (clock && (1 << 48..FIRST).contains(&token))
+    });
+    let ticket = entries.iter().any(|e| is_ticket(e >> 8));
+    // A pending worker ticket takes precedence even over a pinned clock.
+    let clock = clock && !ticket;
+    let parked = if internal {
+        if !ticket && alone(guard.registry(), clock) {
+            // Return to the scheduler to report a stall or move its test clock.
+            return;
+        }
+        Some(guard.park(clock))
+    } else {
+        None
+    };
     // The scheduler inspects readiness after every wake, including a
     // timeout or a completion for a different team.
     #[cfg(target_os = "macos")]
@@ -811,6 +937,9 @@ pub(crate) fn wait(entries: &[u64], timeout: u32) {
     const TIMED_OUT: c_int = 60;
     #[cfg(target_os = "linux")]
     const TIMED_OUT: c_int = 110;
+    if let Some(round) = parked {
+        guard.registry().sleepers.resume(round, clock);
+    }
     if result != 0 && result != TIMED_OUT {
         trap()
     }
@@ -818,4 +947,4 @@ pub(crate) fn wait(entries: &[u64], timeout: u32) {
 
 #[cfg(test)]
 #[path = "worker_tests.rs"]
-mod tests;
+pub(crate) mod tests;

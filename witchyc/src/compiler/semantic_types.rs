@@ -1438,6 +1438,12 @@ impl Types {
     /// reachable edge was inspected. Never cache a provisional answer inside
     /// a cycle. The positive transfer cache is shared by subsequent jobs.
     pub fn worker_refusal(&self, root: Ty, shared: bool) -> Option<(Ty, &'static str)> {
+        self.transfer_refusal(root, shared, false)
+    }
+
+    // A movable call stack owns the referents of its interior loans. The
+    // entry and result still use the ordinary reference-free transfer rule.
+    pub fn transfer_refusal(&self, root: Ty, shared: bool, frame: bool) -> Option<(Ty, &'static str)> {
         use super::host::Host;
         if !shared && self.recalled(root, Walk::Transfer) == Some(true) { return None; }
         let mut pending = vec![root];
@@ -1450,6 +1456,12 @@ impl Types {
                 if shared && self.worker_exclusive.contains(name) { return Some((t, "it is !Sync and requires exclusive access")); }
             }
             match t {
+                Ty::Borrow { pointee, .. } if frame => pending.push(pointee.ty()),
+                Ty::Slice(i) if frame => {
+                    if let SliceType::Elements(element) = self.slices[i as usize] {
+                        pending.push(element);
+                    }
+                }
                 Ty::Borrow { .. } | Ty::Slice(_) => return Some((t, "ordinary worker captures and results hold no references")),
                 Ty::Pointer(..) => return Some((t, "worker values hold no raw pointers")),
                 Ty::Token(..) => return Some((t, "a permission token stays with its memory protocol")),
@@ -1484,7 +1496,7 @@ impl Types {
                 return Some((t, "shared elements must be plain copied data"));
             }
         }
-        if !shared { self.remember(root, Walk::Transfer, true, true); }
+        if !shared && !frame { self.remember(root, Walk::Transfer, true, true); }
         None
     }
     /// Whether a value of this type may carry loans in generic code: `lends`, or it is or holds
@@ -1881,8 +1893,18 @@ impl Types {
         self.unmoved_arguments(&self.definitions[id].name.clone(), args)?;
         // A view, or a `&` reference to a stored value, may be a type argument: a field of that
         // type makes the record a view, and anything with a stored form refuses it below.
-        for t in args {
+        for (parameter, t) in args.iter().enumerate() {
             if self.lends_unique(*t) && !matches!(t, Ty::Borrow { .. }) { return Err(error("a value that holds a `&mut` reference is not a type argument of a record: generic code could copy it, and a second holder would break the one loan")); }
+            // A generated closure also names its enclosing function's
+            // result parameter. It may specialize to unit without being
+            // stored. Validate the actual capture fields below.
+            if *t == Ty::Unit && self.definitions[id].name.starts_with("Closure#")
+                && !self.definitions[id].fields.iter().any(|(_, field)| {
+                    matches!(field, TemplateType::Param(i) if *i == parameter)
+                })
+            {
+                continue;
+            }
             // A `?Move` parameter is given a `!Move` record, of which it holds no value inline.
             if self.immovable_type(*t) { continue; }
             if !self.view(*t) && !matches!(t, Ty::Borrow { mutable: false, pointee } if !self.lends(pointee.ty())) { self.storable(*t)?; }

@@ -1,0 +1,237 @@
+// One bounded FIFO, many senders and one receiver. A slot is the address
+// of a Box<Option<T>>. Between taking a slot and returning it, only its
+// holder can touch the box. Moving or disposing of T never holds a lock.
+import "wasm-deque.wy"
+import "wasm-scheduler.wy"
+import "wasm-tasks.wy"
+import "wasm-channel.wy"
+
+pub sealed type ThreadSender<T>:
+    gate: U64
+
+pub sealed type ThreadReceiver<T>:
+    gate: U64
+
+pub type ThreadChannel<T>:
+    sender: ThreadSender<T>
+    receiver: ThreadReceiver<T>
+
+// The gate operations in runtime/native/channel_slots.rs. A blocking
+// reserve or receive arms a wake in the same operation as its check.
+let SEED = 1
+let RESERVE = 2
+let PUBLISH = 3
+let RECEIVE = 4
+let RELEASE = 5
+let SHARE = 7
+let DROP_WRITER = 8
+let CLOSE = 9
+let DRAIN = 10
+let DROP_READER = 11
+let LENGTH = 12
+
+// Wasm has one worker. The local queue never has a partially written
+// slot at a pause. A suspended end keeps the wait list and gate alive.
+type LocalPipe:
+    head: U64
+    writers: U64
+    closed: Bool
+    reader: Bool
+    empty: Deque<U64>
+    ready: Deque<U64>
+
+fn open_gate(heap: &Allocator, capacity: U64) -> Result<U64, U64>:
+    static if target.backend == .Native:
+        let gate = memory.thread_gate_new(heap, capacity)
+        if gate == 0:
+            return Err(1)
+        return Ok(gate)
+    let empty: Deque<U64> = Deque.new(heap, capacity)?
+    let ready: Deque<U64> = Deque.new(heap, capacity)?
+    let head = list_head(heap)?
+    let pipe = LocalPipe(head, 1, false, true, empty, ready)
+    let made: Result<Box<LocalPipe>, LocalPipe> = memory.try_box(heap, pipe)
+    let Ok(owner) = made else Err(back):
+        end_list(head)
+        return Err(1)
+    return Ok(memory.box_into_word(owner))
+
+fn local_step(pipe: &mut LocalPipe, op: U64, arg: U64) -> U64:
+    if op == SEED || op == RELEASE:
+        if let Err(lost) = (*pipe).empty.push_back_mut(arg):
+            unreachable
+    if op == RESERVE:
+        if (*pipe).closed:
+            return 0
+        let Ok(slot) = (*pipe).empty.pop_front_mut() else Err(code):
+            return 1
+        return slot
+    if op == PUBLISH:
+        if let Err(lost) = (*pipe).ready.push_back_mut(arg):
+            unreachable
+        return 1
+    if op == RECEIVE:
+        if let Ok(slot) = (*pipe).ready.pop_front_mut():
+            return slot
+        if (*pipe).writers > 0:
+            return 1
+    if op == SHARE:
+        (*pipe).writers += 1
+    if op == DROP_WRITER:
+        (*pipe).writers -= 1
+    if op == CLOSE:
+        (*pipe).closed = true
+    if op == DRAIN:
+        if let Ok(slot) = (*pipe).ready.pop_front_mut():
+            return slot
+        if let Ok(slot) = (*pipe).empty.pop_front_mut():
+            return slot
+    if op == DROP_READER:
+        (*pipe).reader = false
+    if op == LENGTH:
+        return (*pipe).ready.len()
+    return 0
+
+fn operate(gate: U64, op: U64, arg: U64) -> U64:
+    static if target.backend == .Native:
+        return memory.thread_gate(gate, op, arg)
+    let mut owner: Box<LocalPipe> = memory.box_from_word(gate)
+    let pipe = memory.box_mut(&mut owner)
+    let head = (*pipe).head
+    let result = local_step(pipe, op, arg)
+    let last = (*pipe).writers == 0
+    if last && !(*pipe).reader:
+        let done = memory.unbox(owner)
+        end_list(head)
+        return result
+    let kept = memory.box_into_word(owner)
+    if op == PUBLISH || op == RELEASE || op == CLOSE || (op == DROP_WRITER && last):
+        wake_port(head)
+    return result
+
+fn waiting(word: U64) -> Bool:
+    static if target.backend == .Wasm:
+        return word == 1
+    // Native slot addresses are aligned. Poll entries have the read bit.
+    return word % 2 != 0
+
+fn changed(gate: U64, token: U64) -> U64 suspends:
+    static if target.backend == .Wasm:
+        let owner: Box<LocalPipe> = memory.box_from_word(gate)
+        let pipe = memory.box_ref(&owner)
+        let head = (*pipe).head
+        let kept = memory.box_into_word(owner)
+        return memory.thread_local_park(park(head))
+    return pause_for(token)
+
+impl<T: 'static + Any + Discard> ThreadChannel<T>:
+    // The representation of an end hides T. Check it even when the
+    // channel and both ends stay within a single task.
+    pub fn new(heap: &Allocator, capacity: U64) -> Result<ThreadChannel<T>, U64>:
+        memory.thread_transfer()
+        if capacity == 0:
+            return Err(2)
+        let gate = open_gate(heap, capacity)?
+        let ends: ThreadChannel<T> = ThreadChannel(ThreadSender(gate), ThreadReceiver(gate))
+        for i in 0..capacity:
+            let none: Option<T> = None
+            let made: Result<Box<Option<T>>, Option<T>> = memory.try_box(heap, none)
+            let Ok(cell) = made else Err(back):
+                // Ordinary end cleanup releases even a partial set of slots.
+                return Err(1)
+            let seeded = operate(gate, SEED, memory.box_into_word(cell))
+        return Ok(ends)
+
+// No pause or allocation is possible between reservation and publication.
+// If the receiver closed in between, this writer still owns the slot.
+fn put<T: 'static + Any + Discard>(gate: U64, slot: U64, value: T) -> Result<(), SendError<T>>:
+    let mut cell: Box<Option<T>> = memory.box_from_word(slot)
+    let place = memory.box_mut(&mut cell)
+    if let Some(old) = place.replace(Some(value)):
+        unreachable
+    let word = memory.box_into_word(cell)
+    if operate(gate, PUBLISH, word) == 0:
+        let back: Box<Option<T>> = memory.box_from_word(word)
+        let Some(item) = memory.unbox(back) else None:
+            unreachable
+        return Err(Closed(item))
+    return Ok(())
+
+fn take<T: 'static + Any + Discard>(gate: U64, slot: U64) -> T:
+    let mut cell: Box<Option<T>> = memory.box_from_word(slot)
+    let place = memory.box_mut(&mut cell)
+    let Some(value) = place.take() else None:
+        unreachable
+    let freed = operate(gate, RELEASE, memory.box_into_word(cell))
+    return value
+
+impl<T: 'static + Any + Discard> ThreadSender<T>:
+    pub fn share(self: &ThreadSender<T>) -> ThreadSender<T>:
+        let added = operate((*self).gate, SHARE, 0)
+        return ThreadSender((*self).gate)
+
+    pub fn send(self: &ThreadSender<T>, value: T) -> Result<(), SendError<T>> suspends:
+        while true:
+            let slot = operate((*self).gate, RESERVE, 1)
+            if slot == 0:
+                return Err(Closed(value))
+            if !waiting(slot):
+                return put((*self).gate, slot, value)
+            if changed((*self).gate, slot) == CANCELLED:
+                return Err(Cancelled(value))
+        return Err(Cancelled(value))
+
+    pub fn try_send(self: &ThreadSender<T>, value: T) -> Result<(), SendError<T>>:
+        let slot = operate((*self).gate, RESERVE, 0)
+        if slot == 0:
+            return Err(Closed(value))
+        if slot == 1:
+            return Err(Full(value))
+        return put((*self).gate, slot, value)
+
+    pub fn len(self: &ThreadSender<T>) -> U64:
+        return operate((*self).gate, LENGTH, 0)
+
+impl<T: 'static + Any + Discard> ThreadReceiver<T>:
+    pub fn receive(self: &mut ThreadReceiver<T>) -> Result<T, ReceiveError> suspends:
+        while true:
+            let slot = operate((*self).gate, RECEIVE, 1)
+            if slot == 0:
+                return Err(Ended)
+            if !waiting(slot):
+                let value: T = take((*self).gate, slot)
+                return Ok(value)
+            if changed((*self).gate, slot) == CANCELLED:
+                return Err(Stopped)
+        return Err(Stopped)
+
+    pub fn try_receive(self: &mut ThreadReceiver<T>) -> Result<Option<T>, ReceiveError>:
+        let slot = operate((*self).gate, RECEIVE, 0)
+        if slot == 0:
+            return Err(Ended)
+        if slot == 1:
+            return Ok(None)
+        let value: T = take((*self).gate, slot)
+        return Ok(Some(value))
+
+    pub fn len(self: &ThreadReceiver<T>) -> U64:
+        return operate((*self).gate, LENGTH, 0)
+
+impl<T: 'static + Any + Discard> Discard for ThreadSender<T>:
+    fn discard(self: ThreadSender<T>):
+        let ThreadSender(gate) = self
+        let left = operate(gate, DROP_WRITER, 0)
+
+// Closing excludes further publications. All remaining boxes belong to
+// this receiver except those still held by writers, which recover them.
+impl<T: 'static + Any + Discard> Discard for ThreadReceiver<T>:
+    fn discard(self: ThreadReceiver<T>):
+        let ThreadReceiver(gate) = self
+        let closed = operate(gate, CLOSE, 0)
+        let mut slot = operate(gate, DRAIN, 0)
+        while slot != 0:
+            let cell: Box<Option<T>> = memory.box_from_word(slot)
+            let held: Option<T> = memory.unbox(cell)
+            held.discard()
+            slot = operate(gate, DRAIN, 0)
+        let left = operate(gate, DROP_READER, 0)

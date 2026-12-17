@@ -1,0 +1,164 @@
+// Structured tasks on a native worker team. The calling thread owns the
+// scheduler, the root task, pinned stacks and all host wait registrations.
+// A worker borrows one movable stack exclusively for a single step.
+import "wasm-tasks.wy"
+import "wasm-scheduler.wy"
+import "wasm-task-group.wy"
+
+pub sealed type Cores<R>:
+    allocator: Allocator
+    width: U64
+    capacity: U64
+    bytes: U64
+    runtime: Runtime
+    steps: U64
+    steals: U64
+
+pub sealed type Spawner<R>:
+    team: U64
+    group: TaskGroup<R>
+
+impl !Send for Spawner
+impl !Send for Cores
+
+// Preserve the original closure on refusal. Only a registered child
+// receives the team's identity, and only for the duration of its task.
+type Pinned<R, W>:
+    team: U64
+    work: W
+
+impl<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R> once fn() -> R for Pinned<R, W>:
+    fn call_once(self: Pinned<R, W>) -> R:
+        let Pinned(team, work) = self
+        let inherited = memory.thread_team(team)
+        return work.call_once()
+
+    fn start_task(self: Pinned<R, W>):
+        let Pinned(team, work) = self
+        let inherited = memory.thread_team(team)
+        work.start_task()
+
+    fn discard(self: Pinned<R, W>):
+        let Pinned(team, work) = self
+        work.discard()
+
+impl<R: 'static + Any + Discard> Spawner<R>:
+    pub fn spawn<W: 'static + Any + once fn() -> R>(self: &mut Spawner<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
+        let team = (*self).team
+        return start_moving(&mut (*self).group, team, work)
+
+    pub fn spawn_pinned<W: 'static + Any + once fn() -> R>(self: &mut Spawner<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
+        memory.thread_transfer()
+        let bound: Pinned<R, W> = Pinned((*self).team, work)
+        match (*self).group.spawn(bound):
+            Ok(handle):
+                return Ok(handle)
+            Err(refused):
+                let NotStarted(why, uncalled) = refused
+                let Pinned(team, original) = uncalled
+                return Err(NotStarted(why, original))
+
+    pub fn len(self: &Spawner<R>) -> U64:
+        return (*self).group.len()
+
+    pub fn capacity(self: &Spawner<R>) -> U64:
+        return (*self).group.capacity()
+
+    pub fn cancel(self: &mut Spawner<R>, handle: Handle) suspends:
+        (*self).group.cancel(handle)
+
+    pub fn cancel_all(self: &mut Spawner<R>) suspends:
+        (*self).group.cancel_all()
+
+    pub fn finished(self: &Spawner<R>, handle: Handle) -> Result<Bool, WaitError>:
+        return (*self).group.finished(handle)
+
+    pub fn join(self: &mut Spawner<R>, handle: Handle) -> Result<Ended<R>, WaitError> suspends:
+        return (*self).group.join(handle)
+
+    pub fn next(self: &mut Spawner<R>) -> Result<(Handle, Ended<R>), WaitError> suspends:
+        return (*self).group.next()
+
+    pub fn try_next(self: &mut Spawner<R>) -> Option<(Handle, Ended<R>)>:
+        return (*self).group.try_next()
+
+impl<R: 'static + Any + Discard> Drain for Spawner<R>:
+    fn drain(self: Spawner<R>) suspends:
+        let Spawner(team, group) = self
+        group.drain()
+
+type Limits<R>:
+    capacity: U64
+    bytes: U64
+
+impl<R: 'static + Any + Discard> Discard for Limits<R>:
+    fn discard(self: Limits<R>):
+        return
+
+fn drive<R: 'static + Any + Discard, X: 'static + Any + Discard, W: 'static + Any + once fn(&mut Spawner<R>) -> X>(team: U64, allocator: Allocator, limits: Limits<R>, work: W) -> Result<X, RunError> suspends:
+    let inherited = memory.thread_team(team)
+    let Ok(group): TaskGroup<R> = TaskGroup.new(&allocator, limits.capacity, limits.bytes) else Err(code):
+        work.discard()
+        return Err(NoMemory)
+    using mut all: Spawner<R> = Spawner(team, group):
+        let result: X = work.call_once(&mut all)
+        return Ok(result)
+
+// A movable child can open a group of its own. Pin this stack to
+// the coordinator before creating its local group, through the last
+// child's cleanup. The enclosing frames must still be transferable.
+pub fn with_children<R: 'static + Any + Discard, X: 'static + Any + Discard, W: 'static + Any + once fn(&mut Spawner<R>) -> X>(allocator: &Allocator, capacity: U64, bytes: U64, work: W) -> Result<X, RunError> suspends:
+    memory.thread_transfer()
+    if capacity == 0 || capacity >= scheduler_task_limit() || bytes < 512 || bytes > 1048576 || bytes % 16 != 0:
+        work.discard()
+        return Err(BadLimits)
+    let team = memory.thread_team(0)
+    let limits: Limits<R> = Limits(capacity, bytes)
+    return memory.thread_coordinated(drive(team, allocator.share(), limits, work))
+
+impl<R: 'static + Any + Discard> Cores<R>:
+    pub fn new(allocator: &Allocator, width: U64) -> Result<Cores<R>, RunError>:
+        return Cores.with_limits(allocator, width, 64, 16384)
+
+    pub fn with_limits(allocator: &Allocator, width: U64, capacity: U64, bytes: U64) -> Result<Cores<R>, RunError>:
+        if width == 0 || width > 32 || capacity == 0 || capacity >= scheduler_task_limit():
+            return Err(BadLimits)
+        let runtime = Runtime.with_limits(allocator, capacity + 1, bytes)?
+        return Ok(Cores(allocator.share(), width, capacity, bytes, runtime, 0, 0))
+
+    // A single worker runs locally on both backends. A larger native
+    // team is opened for exactly this call and joined on every exit.
+    pub fn block_on<X: 'static + Any + Discard, W: 'static + Any + once fn(&mut Spawner<R>) -> X>(self: &mut Cores<R>, work: W) -> Result<X, RunError>:
+        if memory.in_task():
+            work.discard()
+            return Err(InsideTask)
+        let mut pool: U64 = 0
+        static if target.backend == .Native:
+            if (*self).width > 1 && memory.thread_test_order() == 0:
+                pool = memory.thread_open(&(*self).allocator, (*self).width, 1024, 67108864)
+                if pool == 0:
+                    work.discard()
+                    return Err(NoMemory)
+        let team: U64 = pool
+        let allocator: Allocator = (*self).allocator.share()
+        let limits: Limits<R> = Limits((*self).capacity, (*self).bytes)
+        let root = once fn() -> Result<X, RunError>: drive(team, allocator, limits, work)
+        let answer: Result<Result<X, RunError>, RunError> = (*self).runtime.block_on(root)
+        (*self).steps = memory.thread_stat(team, 5)
+        (*self).steals = memory.thread_stat(team, 6)
+        memory.thread_close(team)
+        return answer?
+
+    pub fn submitted(self: &Cores<R>) -> U64:
+        return (*self).steps
+
+    pub fn steals(self: &Cores<R>) -> U64:
+        return (*self).steals
+
+    pub fn reported(self: &Cores<R>) -> U64:
+        return (*self).runtime.reported()
+
+impl<R: 'static + Any + Discard> Discard for Cores<R>:
+    fn discard(self: Cores<R>):
+        let Cores(allocator, width, capacity, bytes, runtime, steps, steals) = self
+        runtime.discard()

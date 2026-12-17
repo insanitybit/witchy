@@ -1,0 +1,74 @@
+// A hot task stays runnable until both the timer and loopback I/O have
+// completed. Deferring host polls until the ready queue empties hangs.
+import console
+import cores
+import channel
+import net
+import scheduler
+import task_group
+import thread_channel
+
+fn busy(input: ThreadReceiver<U64>) -> U64 suspends:
+    let mut stop = input
+    while let Ok(value) = stop.try_receive():
+        pass()
+    return 1
+
+fn serve(listener: Listener) -> U64 suspends:
+    let Ok(socket) = listener.accept() else Err(why):
+        return 0
+    let sent = socket.write_all("hello".as_bytes())
+    socket.close()
+    if let Err(why) = sent:
+        return 0
+    return 10
+
+fn dial(net: &Net) -> Result<Socket, NetError> suspends:
+    static if target.backend == .Native:
+        return net.connect_async("127.0.0.1:48762")
+    return net.connect("127.0.0.1:48762")
+
+fn client(net: Net, clock: Clock) -> U64 suspends:
+    let slept = clock.sleep(5)
+    let Ok(socket): Socket = dial(&net) else Err(why):
+        return 0
+    let mut bytes: [U8; 8] = [0; 8]
+    let mut n: U64 = 0
+    while n < 8:
+        let Ok(size) = socket.read(bytes.slice_mut().part(n, 8)) else Err(why):
+            break
+        if size == 0:
+            break
+        n += size
+    socket.close()
+    return n
+
+fn run(all: &mut Spawner<U64>, listener: Listener, net: Net, clock: Clock, heap: Allocator) -> Result<U64, U64> suspends:
+    let made: ThreadChannel<U64> = ThreadChannel.new(&heap, 1)?
+    let ThreadChannel(stop, reader) = made
+    let input: ThreadReceiver<U64> = reader
+    let Ok(spinner): Handle = all.spawn(fn() -> U64: busy(input)) else Err(refused):
+        return Err(1)
+    let Ok(server): Handle = all.spawn(fn() -> U64: serve(listener)) else Err(refused):
+        return Err(2)
+    let Ok(dial): Handle = all.spawn(fn() -> U64: client(net, clock)) else Err(refused):
+        return Err(3)
+    let mut total: U64 = 0
+    for child in [server, dial]:
+        let Ok(result) = all.join(*child) else Err(why):
+            return Err(4)
+        if let Completed(n) = result:
+            total += n
+    stop.discard()
+    let Ok(ended) = all.join(spinner) else Err(why):
+        return Err(5)
+    let Completed(n) = ended else Unstarted:
+        return Err(6)
+    return Ok(total + n)
+
+fn main(console: Console<Write>, listener: Listener, net: Net, clock: Clock, allocator: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&allocator, 3, 4, 16384)?
+    let own: Allocator = allocator.share()
+    let result: Result<U64, U64> = cores.block_on(fn(all: &mut Spawner<U64>) -> Result<U64, U64>: run(all, listener, net, clock, own))?
+    console.print_int(result?)
+    return Ok(())

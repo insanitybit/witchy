@@ -1,0 +1,123 @@
+//! Even poll handles in [FIRST, END). The gate lock protects every
+//! transition except changed(), which may run on any polling thread.
+//! A stale generation never becomes current again, even on slot reuse.
+use super::{
+    END, FIRST,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+// A dedicated thread adds one possible producer. Joining it suspends
+// another. Whichever happens first, guest return or join, removes the
+// extra producer. On return from the join the caller takes its place.
+pub(super) fn depart(removed: &AtomicBool, dedicated: &super::atomic::AtomicUsize) -> bool {
+    if removed.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    dedicated.fetch_sub(1, Ordering::AcqRel);
+    true
+}
+
+// All operations hold the publication mutex. Count only waits whose
+// dependencies are inside the process. A real timer, descriptor or
+// blocking call can still unblock a channel. A test clock can advance
+// if everyone else is waiting, and takes priority over reporting a stall.
+pub(super) struct Sleepers {
+    count: usize,
+    clocks: usize,
+    round: u64,
+}
+
+impl Sleepers {
+    pub(super) const EMPTY: Self = Self {
+        count: 0,
+        clocks: 0,
+        round: 0,
+    };
+
+    pub(super) fn alone(
+        &self,
+        jobs: usize,
+        dedicated: &super::atomic::AtomicUsize,
+        clock: bool,
+    ) -> bool {
+        // The process always has a caller in addition to these sources.
+        (clock || self.clocks == 0) && self.count == jobs + dedicated.load(Ordering::Acquire)
+    }
+
+    pub(super) fn park(&mut self, clock: bool) -> u64 {
+        if self.round != u64::MAX {
+            self.count += 1;
+            self.clocks += clock as usize;
+        }
+        self.round
+    }
+
+    pub(super) fn resume(&mut self, round: u64, clock: bool) {
+        if self.round == round && round != u64::MAX {
+            self.count -= 1;
+            self.clocks -= clock as usize;
+        }
+    }
+
+    pub(super) fn notify(&mut self) {
+        // Every awakened scheduler could now be a producer, including
+        // one which has not yet reacquired the mutex to leave its wait.
+        self.count = 0;
+        self.clocks = 0;
+        self.round = self.round.saturating_add(1);
+    }
+}
+
+pub(super) const COUNT: usize = 4096;
+const STRIDE: u64 = 2 * COUNT as u64;
+const FREE: u64 = 1;
+
+pub(super) struct Epoch {
+    pub(super) value: AtomicU64,
+    pub(super) armed: AtomicBool,
+}
+
+impl Epoch {
+    pub(super) fn vacant(&self) -> bool {
+        let old = self.value.load(Ordering::Relaxed);
+        old == 0 || (old & FREE != 0 && old < END)
+    }
+
+    pub(super) fn open(&self, index: usize) {
+        let old = self.value.load(Ordering::Relaxed);
+        let value = if old == 0 {
+            FIRST + 2 * index as u64
+        } else {
+            old - FREE
+        };
+        self.value.store(value, Ordering::Release);
+    }
+
+    pub(super) fn arm(&self) -> Option<u64> {
+        let value = self.value.load(Ordering::Relaxed);
+        if value >= END {
+            return None;
+        }
+        self.armed.store(true, Ordering::Relaxed);
+        Some(value)
+    }
+
+    pub(super) fn publish(&self) -> bool {
+        if !self.armed.swap(false, Ordering::Relaxed) {
+            return false;
+        }
+        let value = self.value.load(Ordering::Relaxed);
+        self.value.store(value + STRIDE, Ordering::Release);
+        true
+    }
+
+    pub(super) fn retire(&self) {
+        let value = self.value.load(Ordering::Relaxed);
+        self.value.store((value + STRIDE) | FREE, Ordering::Release);
+        self.armed.store(false, Ordering::Relaxed);
+    }
+
+    pub(super) fn changed(&self, expected: u64) -> bool {
+        self.value.load(Ordering::Acquire) != expected
+    }
+}

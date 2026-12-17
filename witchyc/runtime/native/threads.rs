@@ -14,7 +14,11 @@ mod hardware_trap;
 pub(super) mod workers;
 
 use core::ffi::{c_int, c_void};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+// A dedicated thread may own the only end able to unblock a channel.
+// Joining removes one source of progress, as does an unjoined return.
+static DEDICATED: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" {
     fn pthread_mutex_init(mutex: *mut c_void, attributes: *const c_void) -> c_int;
@@ -49,6 +53,9 @@ unsafe impl Sync for Lock {}
 static LOCK: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 static INPUT: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 static OUTPUT: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
+// Only socket ownership, poll registrations and timers. No file, exec,
+// stream or worker operation takes this lock while holding a table borrow.
+static NETWORK: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 static PUBLICATION: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 static ERROR: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 /// Set before the first thread starts; never cleared.
@@ -88,6 +95,22 @@ fn stream<R>(lock: &Lock, f: impl FnOnce() -> R) -> R {
     if unsafe { pthread_mutex_lock(lock.0.get().cast()) } != 0 { trap() }
     let result = f();
     if unsafe { pthread_mutex_unlock(lock.0.get().cast()) } != 0 { trap() }
+    result
+}
+
+/// The socket, registration and timer tables have their own lock. No
+/// guest transfer, wait, dial or accept holds it across a system call.
+pub(super) fn network<R>(f: impl FnOnce() -> R) -> R {
+    stream(&NETWORK, f)
+}
+
+/// Inside `network`, after ending every shared table borrow. The caller
+/// owns each descriptor and buffer it uses until this function returns.
+pub(super) fn outside_network<R>(f: impl FnOnce() -> R) -> R {
+    if !threaded() { return f(); }
+    if unsafe { pthread_mutex_unlock(NETWORK.0.get().cast()) } != 0 { trap() }
+    let result = f();
+    if unsafe { pthread_mutex_lock(NETWORK.0.get().cast()) } != 0 { trap() }
     result
 }
 
@@ -134,6 +157,7 @@ struct Block {
     thread: usize,
     /// The bytes of the result.
     result: usize,
+    removed: AtomicBool,
 }
 
 fn data(block: *mut Block) -> *mut u8 {
@@ -146,6 +170,8 @@ extern "C" fn start(argument: *mut c_void) -> *mut c_void {
     // SAFETY: the spawning thread wrote the block and its input before
     // pthread_create, which orders those writes before this thread runs.
     unsafe { ((*block).entry)(data(block).cast(), data(block)) };
+    // The joiner keeps the block live through pthread_join.
+    workers::depart(unsafe { &(*block).removed });
     core::ptr::null_mut()
 }
 
@@ -155,7 +181,7 @@ fn first_thread() -> bool {
     }
     // SAFETY: no other thread exists yet. Publish only after every
     // mutex and the task key are usable, unwinding a partial setup.
-    let locks = [&LOCK, &INPUT, &OUTPUT, &ERROR, &PUBLICATION];
+    let locks = [&LOCK, &INPUT, &OUTPUT, &ERROR, &NETWORK, &PUBLICATION];
     let mut count = 0;
     for lock in locks {
         if unsafe { pthread_mutex_init(lock.0.get().cast(), core::ptr::null()) } != 0 { break; }
@@ -235,13 +261,15 @@ unsafe fn start_owned(
     // SAFETY: the block has room for its header and `bytes` after it, and the
     // caller supplies `lanes` input words.
     unsafe {
-        block.write(Block { entry, thread: 0, result });
+        block.write(Block { entry, thread: 0, result, removed: AtomicBool::new(false) });
         if lanes != 0 {
             core::ptr::copy_nonoverlapping(input, data(block).cast(), lanes);
         }
     }
+    DEDICATED.fetch_add(1, Ordering::AcqRel);
     let started = unsafe { start_thread(&raw mut (*block).thread, start, block.cast()) };
     if !started {
+        workers::depart(unsafe { &(*block).removed });
         unsafe { free(block.cast()) };
         return 0;
     }
@@ -266,6 +294,7 @@ unsafe extern "C" fn witchy_thread_join(handle: u64, out: *mut u8, result: usize
     }
     // SAFETY: the handle is a live block, joined once.
     unsafe {
+        workers::depart(&(*block).removed);
         if (*block).result != result || pthread_join((*block).thread, core::ptr::null_mut()) != 0 {
             trap();
         }

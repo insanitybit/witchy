@@ -1,0 +1,56 @@
+import console
+import channel
+import thread_channel
+import cores
+import scheduler
+import task_group
+
+fn count(sender: ThreadSender<U64>, from: U64, to: U64) -> U64 suspends:
+    for value in from..to:
+        if let Err(why) = sender.send(value):
+            return 1
+    return 0
+
+fn relay(input: ThreadReceiver<U64>, output: ThreadSender<U64>) -> U64 suspends:
+    let mut values = input
+    while let Ok(value) = values.receive():
+        if let Err(why) = output.send(value * 2):
+            return 1
+    return 0
+
+fn run(all: &mut Spawner<U64>, own: Allocator) -> Result<U64, U64> suspends:
+    let mut total: U64 = 0
+    for capacity in [1, 3]:
+        let first_made: ThreadChannel<U64> = ThreadChannel.new(&own, *capacity)?
+        let ThreadChannel(first, middle) = first_made
+        let second_made: ThreadChannel<U64> = ThreadChannel.new(&own, *capacity)?
+        let ThreadChannel(second, last) = second_made
+        let mut results = last
+        let input: ThreadSender<U64> = first
+        let from: ThreadReceiver<U64> = middle
+        let to: ThreadSender<U64> = second
+        let Ok(a): Handle = all.spawn(fn() -> U64: count(input, 0, 64)) else Err(refused):
+            return Err(3)
+        let Ok(b): Handle = all.spawn(fn() -> U64: relay(from, to)) else Err(refused):
+            return Err(3)
+        let mut expected: U64 = 0
+        while let Ok(value) = results.receive():
+            if value != expected:
+                return Err(4)
+            total += value
+            expected += 2
+        for child in [a, b]:
+            let Ok(ended) = all.join(*child) else Err(why):
+                return Err(5)
+            let Completed(n) = ended else Unstarted:
+                return Err(6)
+            if n != 0:
+                return Err(7)
+    return Ok(total)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&allocator, 4, 4, 16384)?
+    let own: Allocator = allocator.share()
+    let result: Result<U64, U64> = cores.block_on(fn(all: &mut Spawner<U64>) -> Result<U64, U64>: run(all, own))?
+    console.print_int(result?)
+    return Ok(())

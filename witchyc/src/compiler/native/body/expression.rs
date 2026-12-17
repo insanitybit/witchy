@@ -904,6 +904,37 @@ impl Body<'_, '_> {
                 use crate::compiler::logical_body::WorkerOp;
                 use super::storage::Runtime;
                 match op {
+                    WorkerOp::Movable | WorkerOp::Transfer => return Ok(vec![]),
+                    WorkerOp::TestOrder => self.runtime_value(Runtime::TestOrder, &[])?,
+                    WorkerOp::WasmPark => return Err(error("a local Wasm wait cannot run on native workers")),
+                    WorkerOp::Team => {
+                        let team = self.one(&args[0])?;
+                        self.runtime_value(Runtime::TaskTeam, &[team])?
+                    }
+                    WorkerOp::Coordinated => {
+                        self.runtime(Runtime::TaskPin, &[])?;
+                        let result = self.expr(&args[0])?;
+                        self.runtime(Runtime::TaskUnpin, &[])?;
+                        return Ok(result);
+                    }
+                    WorkerOp::Attach => {
+                        let task = self.handle(&args[0])?;
+                        let team = self.one(&args[1])?;
+                        self.runtime(Runtime::TaskAttach, &[task, team])?;
+                        return Ok(vec![]);
+                    }
+                    WorkerOp::GateNew => {
+                        let allocator = self.allocator_grant(&args[0])?;
+                        let create = self.constant(0);
+                        let capacity = self.one(&args[1])?;
+                        self.runtime_value(Runtime::ChannelGate, &[allocator, create, capacity])?
+                    }
+                    WorkerOp::Gate => {
+                        let gate = self.one(&args[0])?;
+                        let operation = self.one(&args[1])?;
+                        let argument = self.one(&args[2])?;
+                        self.runtime_value(Runtime::ChannelGate, &[gate, operation, argument])?
+                    }
                     WorkerOp::Supported => self.constant(1),
                     WorkerOp::Open => {
                         let allocator = self.allocator_grant(&args[0])?;

@@ -1,0 +1,71 @@
+// A join cannot send, and two schedulers cannot unblock one another
+// when both are waiting on empty channels. The last waiter sees the
+// stall. Its cleanup closes the other end and releases its peer.
+import console
+import channel
+import thread
+import thread_channel
+import scheduler
+import parallel
+
+fn blocked(kept: ThreadSender<U64>, input: ThreadReceiver<U64>) -> U64 suspends:
+    let mut receiver = input
+    match receiver.receive():
+        Ok(value):
+            return 100
+        Err(why):
+            if let Ended = why:
+                return 10 + kept.len()
+            return 0
+
+fn run(own: Allocator, kept: ThreadSender<U64>, input: ThreadReceiver<U64>) -> U64:
+    let Ok(mut runtime): Runtime = Runtime.new(&own) else Err(why):
+        unreachable
+    match runtime.block_on(once fn() -> U64: blocked(kept, input)):
+        Ok(value):
+            return value
+        Err(why):
+            if let Stalled = why:
+                return 1
+            unreachable
+
+fn alone(own: Allocator) -> U64:
+    let Ok(made): ThreadChannel<U64> = ThreadChannel.new(&own, 1) else Err(why):
+        unreachable
+    let ThreadChannel(sender, receiver) = made
+    return run(own, sender, receiver)
+
+fn pooled(own: Allocator) -> U64 suspends:
+    let Ok(created): Offload<U64> = Offload.new(&own, 1, 1, 4096) else Err(why):
+        unreachable
+    using mut queue = created:
+        let Ok(job) = queue.submit(0, once fn() -> U64: alone(own)) else Err(back):
+            back.work.discard()
+            static if target.backend == .Wasm:
+                return 1
+            else:
+                unreachable
+        let Ok(result) = queue.wait(job) else Err(why):
+            unreachable
+        return result
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let first: Allocator = allocator.share()
+    let joined: Thread<U64> = Thread.spawn(&allocator, once fn() -> U64: alone(first))
+    console.print_int(joined.join())
+    let a: ThreadChannel<U64> = ThreadChannel.new(&allocator, 1)?
+    let b: ThreadChannel<U64> = ThreadChannel.new(&allocator, 1)?
+    let ThreadChannel(tx, rx) = a
+    let ThreadChannel(other_tx, other_rx) = b
+    let here: Allocator = allocator.share()
+    let there: Allocator = allocator.share()
+    let sender: ThreadSender<U64> = tx
+    let receiver: ThreadReceiver<U64> = other_rx
+    let peer: Thread<U64> = Thread.spawn(&allocator, once fn() -> U64: run(there, sender, receiver))
+    let value = run(here, other_tx, rx)
+    console.print_int(value + peer.join())
+    let mut runtime: Runtime = Runtime.new(&allocator)?
+    let last: Allocator = allocator.share()
+    let result: U64 = runtime.block_on(once fn() -> U64: pooled(last))?
+    console.print_int(result)
+    return Ok(())

@@ -1,0 +1,51 @@
+// No job, timer or descriptor can publish another value. Cancellation
+// reaches the paused receiver, and every drain finishes before reuse.
+import console
+import cores
+import channel
+import thread_channel
+import task_group
+import tasks
+import scheduler
+
+fn blocked(held: ThreadSender<U64>, input: ThreadReceiver<U64>) -> U64 suspends:
+    let mut receiver = input
+    let mut cancelled: U64 = 0
+    for attempt in 0..2:
+        match receiver.receive():
+            Ok(value):
+                return value
+            Err(why):
+                if let Stopped = why:
+                    cancelled += 1
+    report(cancelled + held.len())
+    return cancelled
+
+fn wait_all(all: &mut Spawner<U64>, own: Allocator) -> U64 suspends:
+    let Ok(made): ThreadChannel<U64> = ThreadChannel.new(&own, 1) else Err(code):
+        return 9
+    let ThreadChannel(sender, receiver) = made
+    let held: ThreadSender<U64> = sender
+    let input: ThreadReceiver<U64> = receiver
+    let Ok(handle): Handle = all.spawn(fn() -> U64: blocked(held, input)) else Err(why):
+        return 10
+    let result = all.join(handle)
+    return 0
+
+fn again(all: &mut Spawner<U64>) -> U64 suspends:
+    pass()
+    return all.len() + 9
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&allocator, 3, 2, 16384)?
+    let own: Allocator = allocator.share()
+    let first: Result<U64, RunError> = cores.block_on(fn(all: &mut Spawner<U64>) -> U64: wait_all(all, own))
+    match first:
+        Ok(n):
+            console.line("expected a stall")
+        Err(why):
+            if let Stalled = why:
+                console.print_int(cores.reported())
+    let final: U64 = cores.block_on(once fn(all: &mut Spawner<U64>) -> U64: again(all))?
+    console.print_int(final)
+    return Ok(())

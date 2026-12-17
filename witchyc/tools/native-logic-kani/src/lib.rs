@@ -49,6 +49,12 @@ mod global;
 mod read_aliases;
 #[path = "../../../runtime/native/file_grant.rs"]
 mod file_grant;
+#[path = "../../../runtime/native/stderr_grant.rs"]
+mod stderr_grant;
+#[path = "../../../runtime/native/console.rs"]
+mod console;
+#[path = "../../../runtime/native/heap.rs"]
+mod heap;
 #[path = "../../../runtime/native/threads.rs"]
 mod threads;
 #[path = "../../../runtime/native/tasks.rs"]

@@ -15,6 +15,9 @@ pub(super) trait Visit {
         }
     }
     fn operation(&mut self, _: &Expr) {}
+    fn pinned_call(&mut self, e: &Expr) {
+        self.expr(e);
+    }
     fn statement(&mut self, _: &Stmt) {}
     fn call(&mut self, c: &InstanceCall, task: bool);
     fn place(&mut self, p: &Place) {
@@ -59,7 +62,10 @@ pub(super) trait Visit {
                     self.expr(entry);
                 }
             }
-            Worker(super::logical_body::WorkerOp::Open, args) => {
+            Worker(super::logical_body::WorkerOp::WasmPark | super::logical_body::WorkerOp::Coordinated, args) => {
+                self.pinned_call(&args[0]);
+            }
+            Worker(super::logical_body::WorkerOp::Open | super::logical_body::WorkerOp::GateNew, args) => {
                 self.allocator(&args[0]);
                 for arg in &args[1..] { self.expr(arg); }
             }

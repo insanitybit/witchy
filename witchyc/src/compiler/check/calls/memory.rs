@@ -544,6 +544,43 @@ impl Checker<'_> {
             // library/wasm-thread.wy, which keeps the handle with its result type.
             "thread_supported" if args.is_empty() => (Ty::Bool, Value::Worker(WorkerOp::Supported, vec![])),
             "thread_cancelled" if args.is_empty() => (Ty::Bool, Value::Worker(WorkerOp::Cancelled, vec![])),
+            "thread_movable" if args.is_empty() => (Ty::Unit, Value::Worker(WorkerOp::Movable, vec![])),
+            "thread_transfer" if args.is_empty() => (Ty::Unit, Value::Worker(WorkerOp::Transfer, vec![])),
+            "thread_test_order" if args.is_empty() => (Ty::U64, Value::Worker(WorkerOp::TestOrder, vec![])),
+            "thread_team" if args.len() == 1 => {
+                (Ty::U64, Value::Worker(WorkerOp::Team, vec![self.expect(&args[0], Ty::U64)?]))
+            }
+            "thread_coordinated" if args.len() == 1 => {
+                let ty = expected.ok_or_else(|| error("a coordinated call needs its result type"))?;
+                let entry = self.expect(&args[0], ty)?;
+                if !matches!(entry.kind, Value::Call(_)) {
+                    return Err(error("expected the child group entry call"));
+                }
+                (ty, Value::Worker(WorkerOp::Coordinated, vec![entry]))
+            }
+            "thread_local_park" if args.len() == 1 => {
+                let entry = self.expect(&args[0], Ty::U64)?;
+                if !matches!(entry.kind, Value::Call(_)) {
+                    return Err(error("expected the single-worker parking call"));
+                }
+                (Ty::U64, Value::Worker(WorkerOp::WasmPark, vec![entry]))
+            }
+            "thread_attach" if args.len() == 2 => {
+                let saved = (self.lent(), self.carried.len());
+                let task = self.argument(&args[0], Ty::Borrow { mutable: false, pointee: Pointee::Host(crate::compiler::host::Host::Task) });
+                self.unlend(saved);
+                (Ty::Unit, Value::Worker(WorkerOp::Attach, vec![task?, self.expect(&args[1], Ty::U64)?]))
+            }
+            "thread_gate_new" if args.len() == 2 => {
+                let saved = (self.lent(), self.carried.len());
+                let allocator = self.argument(&args[0], Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
+                self.unlend(saved);
+                (Ty::U64, Value::Worker(WorkerOp::GateNew, vec![allocator?, self.expect(&args[1], Ty::U64)?]))
+            }
+            "thread_gate" if args.len() == 3 => {
+                let values = args.iter().map(|arg| self.expect(arg, Ty::U64)).collect::<Result<Vec<_>>>()?;
+                (Ty::U64, Value::Worker(WorkerOp::Gate, values))
+            }
             "thread_open" => {
                 let [grant, width, jobs, bytes] = args else { return Err(error("expected allocator and worker limits")); };
                 let saved = (self.lent(), self.carried.len());

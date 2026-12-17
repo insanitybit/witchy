@@ -43,8 +43,10 @@ static mut PLAIN: bool = false;
 #[cfg(not(test))]
 static mut COALESCE: bool = false;
 #[cfg(not(test))]
+#[path = "console/buffer.rs"]
 mod buffer;
 #[cfg(not(test))]
+#[path = "console/window.rs"]
 mod window;
 #[cfg(not(test))]
 pub(super) fn finish() -> bool {

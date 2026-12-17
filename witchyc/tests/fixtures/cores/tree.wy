@@ -1,0 +1,61 @@
+// A movable parent and a pinned sibling each own a group. The groups
+// run locally through their drain. Their leaves are independent tasks.
+import console
+import cores
+import scheduler
+import task_group
+import tasks
+
+type Local:
+    value: U64
+impl !Send for Local
+
+fn leaf(n: U64) -> U64 suspends:
+    pass()
+    return n
+
+fn pair(children: &mut Spawner<U64>) -> U64 suspends:
+    let here = Local(1)
+    let Ok(a): Handle = children.spawn(once fn() -> U64: leaf(8)) else Err(refused):
+        return 0
+    let Ok(b): Handle = children.spawn(once fn() -> U64: leaf(12)) else Err(refused):
+        return 0
+    let mut sum: U64 = here.value
+    for child in [a, b]:
+        let Ok(result) = children.join(*child) else Err(why):
+            return 0
+        if let Completed(n) = result:
+            sum += n
+    return sum
+
+fn branch(heap: Allocator) -> U64 suspends:
+    pass()
+    let Ok(n): U64 = with_children(&heap, 2, 16384, once fn(children: &mut Spawner<U64>) -> U64: pair(children)) else Err(why):
+        return 0
+    pass()
+    return n
+
+fn run(all: &mut Spawner<U64>, heap: Allocator) -> U64 suspends:
+    let left: Allocator = heap.share()
+    let Ok(a): Handle = all.spawn(once fn() -> U64: branch(left)) else Err(refused):
+        return 1
+    let Ok(b): Handle = all.spawn_pinned(once fn() -> U64: branch(heap)) else Err(refused):
+        return 2
+    let mut total: U64 = 0
+    while all.len() > 0:
+        let Ok(pair): (Handle, Ended<U64>) = all.next() else Err(why):
+            return 3
+        let (handle, result) = pair
+        if let Completed(value) = result:
+            total += value
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&allocator, 3, 8, 32768)?
+    let heap: Allocator = allocator.share()
+    let value: U64 = cores.block_on(once fn(all: &mut Spawner<U64>) -> U64: run(all, heap))?
+    console.print_int(value)
+    static if target.backend == .Native:
+        if cores.submitted() < 11:
+            console.line("missing nested worker steps")
+    return Ok(())

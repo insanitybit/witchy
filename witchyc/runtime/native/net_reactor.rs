@@ -3,7 +3,7 @@
 //! fan out each result to the original entries in guest order.
 use super::super::{
     errno,
-    global::State,
+    global::{Global, State},
     sys,
     threads::{
         self,
@@ -60,12 +60,16 @@ pub(super) struct Driver {
     interests: List<Interest>,
     tracked: List<usize>,
     cached_group: Option<u64>,
+    version: u64,
     sequence: u32,
 }
 
 // The common case reuses one driver. Overlapping waits (a scheduler
 // inside a worker, for example) always own independent kernel queues.
 // At most one idle driver and its scratch space survive between calls.
+// A cached wait may span an unlocked sleep. A close, dial replacement or
+// membership change invalidates the snapshot even if the OS recycles a descriptor.
+static VERSION: Global<u64> = Global::new(0);
 static IDLE: State<Option<Driver>> = State::new(None);
 static SLEEPING: State<List<Wake>> = State::new(List::new());
 
@@ -84,6 +88,7 @@ pub(super) fn changed() {
             }
         });
     } else {
+        VERSION.set(VERSION.get().saturating_add(1));
         SLEEPING.with(|list| {
             for wake in list.iter() {
                 (wake.signal)(wake.fd);
@@ -95,6 +100,26 @@ pub(super) fn changed() {
 pub(super) fn shutdown() {
     IDLE.with(|idle| *idle = None);
     SLEEPING.with(|list| *list = List::new());
+}
+
+// Register under the network lock, sleep with only this driver's
+// scratch space, and remove the subscription before recycling it.
+fn sleeping(kernel: &Kernel, timeout: u32, wait: impl FnOnce(u32) -> bool) -> bool {
+    if timeout == 0 || !threads::threaded() {
+        return wait(timeout);
+    }
+    let wake = kernel.wake();
+    if !SLEEPING.with(|list| list.push(wake)) {
+        return wait(0);
+    }
+    let result = threads::outside_network(|| wait(timeout));
+    SLEEPING.with(|list| {
+        let index = list.iter().position(|w| w.fd == wake.fd).unwrap();
+        let end = list.len() - 1;
+        list.swap(index, end);
+        list.truncate(end);
+    });
+    result
 }
 
 impl Driver {
@@ -109,6 +134,7 @@ impl Driver {
             interests: List::new(),
             tracked: List::new(),
             cached_group: None,
+            version: 0,
             sequence: 0,
         })
     }
@@ -123,13 +149,13 @@ impl Driver {
         }
     }
 
-    // With one runtime thread and an unchanged set of established
+    // With an unchanged set of established
     // sockets, a single pass can validate the wait and remember where
     // to write each event. Never keep a pointer into the guest across
     // calls. Changing masks, duplicates, timers, dials and mixed waits
     // all go through the full path.
     pub(super) fn reuse(&mut self, entries: &mut [u64], group: u64, timeout: u32) -> Option<u64> {
-        if self.cached_group != Some(group) {
+        if self.cached_group != Some(group) || self.version != VERSION.get() || self.version == u64::MAX {
             return None;
         }
         let skip = usize::from(group == 0 && entries.first() == Some(&0));
@@ -171,7 +197,8 @@ impl Driver {
         }
         let mut count = 0;
         let events = &mut self.events[..2 * self.tracked.len() + 1];
-        let ok = self.kernel.as_ref()?.wait(events, timeout, |token, flags| {
+        let kernel = self.kernel.as_ref()?;
+        let ok = sleeping(kernel, timeout, |ms| kernel.wait(events, ms, |token, flags| {
             let index = if token == LISTENER {
                 0
             } else {
@@ -186,7 +213,15 @@ impl Driver {
                 count += u64::from(*entry & 28 == 0 && bits != 0);
                 *entry |= bits;
             }
-        });
+        }));
+        if self.version != VERSION.get() {
+            // Return to the poll loop, which revalidates generations
+            // against the original deadline. A timeout can return these
+            // entries directly, so erase readiness from the old snapshot.
+            for entry in entries { *entry &= !28; }
+            self.cached_group = None;
+            return Some(0);
+        }
         ok.then_some(count)
     }
 
@@ -262,7 +297,7 @@ impl Driver {
         } else {
             timeout
         };
-        if threads::unlocked(|| sys::poll(&mut fds, ms as c_int)) < 0 {
+        if threads::outside_network(|| sys::poll(&mut fds, ms as c_int)) < 0 {
             return errno::get() == 4;
         }
         for (&i, fd) in self.tracked.iter().zip(fds.iter()) {
@@ -282,6 +317,7 @@ impl Driver {
         cache: Option<u64>,
     ) -> bool {
         self.cached_group = cache;
+        self.version = VERSION.get();
         self.sequence = 0;
         if !self.update() {
             return false;
@@ -305,28 +341,13 @@ impl Driver {
                 }
             })
         };
-        if timeout == 0 || !threads::threaded() {
-            return collect(timeout);
-        }
-        if !SLEEPING.with(|list| list.push(wake)) {
-            return collect(0);
-        }
-        let result = threads::unlocked(|| {
-            if workers {
-                workers::with_wake(entries, wake, |armed| {
-                    collect(if armed { timeout } else { 0 })
-                })
+        sleeping(kernel, timeout, |ms| {
+            if ms != 0 && workers && threads::threaded() {
+                workers::with_wake(entries, wake, |armed| collect(if armed { ms } else { 0 }))
             } else {
-                collect(timeout)
+                collect(ms)
             }
-        });
-        SLEEPING.with(|list| {
-            let index = list.iter().position(|w| w.fd == wake.fd).unwrap();
-            let end = list.len() - 1;
-            list.swap(index, end);
-            list.truncate(end);
-        });
-        result
+        })
     }
 
     pub(super) fn flags(&self, source: Source) -> u8 {
@@ -383,6 +404,11 @@ mod tests {
     #[test]
     fn cached_permutation_reports_each_live_registration_once() {
         let _guard = super::super::super::global::test_grants();
+        let _owner = workers::tests::threaded();
+        threads::network(cached_permutation);
+    }
+
+    fn cached_permutation() {
         let mut driver = Driver::take();
         let base = super::super::FIRST_SOCKET;
         let sockets: std::vec::Vec<_> = (0..40).map(|_| UnixStream::pair().unwrap()).collect();
@@ -401,6 +427,26 @@ mod tests {
         }
         assert!(driver.wait(&entries, false, 0, Some(0)));
         assert!(driver.kernel.is_some());
+        // The other thread can acquire the lock only after the poller
+        // publishes its sleep. A membership change must wake the kernel,
+        // invalidate the snapshot and remove the subscription exactly once.
+        let mut peer = sockets[0].1.try_clone().unwrap();
+        let other = std::thread::spawn(move || threads::network(|| {
+            assert!(SLEEPING.with(|list| !list.is_empty()));
+            peer.write_all(b"x").unwrap();
+            changed();
+        }));
+        assert_eq!(driver.reuse(&mut entries, 0, 2000), Some(0));
+        other.join().unwrap();
+        assert!(entries.iter().all(|entry| *entry & 28 == 0));
+        (&sockets[0].0).read_exact(&mut [0]).unwrap();
+        assert!(SLEEPING.with(|list| list.is_empty()));
+        assert_eq!(driver.reuse(&mut entries, 0, 0), None);
+        for (i, (socket, _)) in sockets.iter().enumerate() {
+            let source = Source { token: base + i as u64, fd: socket.as_raw_fd(), attempt: 0 };
+            assert!(driver.request(source, 1));
+        }
+        assert!(driver.wait(&entries, false, 0, Some(0)));
         (&sockets[6].1).write_all(b"!").unwrap();
         entries.swap(7, 32);
         assert_eq!(driver.reuse(&mut entries, 0, 1000), Some(1));

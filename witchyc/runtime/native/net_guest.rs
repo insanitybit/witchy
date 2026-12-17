@@ -1,5 +1,6 @@
 //! Native socket owners, group slots and scheduler waits. The launch
-//! grants and resolved endpoints stay in Io. Live connections grow on demand.
+//! grants and numeric addresses are frozen before any thread starts. The
+//! network lock protects the mutable tables, never a guest data transfer.
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
 #[path = "net_storage.rs"]
@@ -8,7 +9,7 @@ mod storage;
 mod reactor;
 
 use super::{
-    global::{Global, State}, io_state, net_access::{Stream, stream_operation},
+    global::{Global, State, Table}, io_state, net_access::{Endpoint, Stream, stream_operation},
     socket_primitives::{dial_succeeded, monotonic_ms, ready, start_dial}, threads,
 };
 use core::ffi::{CStr, c_int};
@@ -53,8 +54,11 @@ struct Socket {
 
 static SOCKETS: State<Slab<Socket>> = State::new(Slab::new());
 
+static REMOTES: Table<Endpoint, ENDPOINT_LIMIT> = Table::new(Endpoint::EMPTY);
+static LISTENING: Global<c_int> = Global::new(-1);
+
 fn listener_fd() -> c_int {
-    io_state::with(|io| io.listener()).unwrap_or(-1)
+    LISTENING.get()
 }
 
 fn descriptor(token: u64) -> Option<Source> {
@@ -70,9 +74,7 @@ fn descriptor(token: u64) -> Option<Source> {
 
 fn operate(fd: c_int, op: Stream<'_>) -> c_int {
     let mut fd = fd;
-    let wait = matches!(op, Stream::Send { wait: true, .. } | Stream::Receive { wait: true, .. });
-    let run = || stream_operation(&[], -1, &mut fd, op);
-    if wait { threads::unlocked(run) } else { run() }
+    stream_operation(&[], -1, &mut fd, op)
 }
 
 fn flush(fd: c_int, queue: &mut List<u8>) -> bool {
@@ -89,7 +91,7 @@ fn flush(fd: c_int, queue: &mut List<u8>) -> bool {
     true
 }
 
-// Move the queue out before dropping the runtime lock. A table grow on
+// Move the queue out before dropping the network lock. A table grow on
 // another thread can then move every slot, including this reservation.
 fn with_socket<R>(index: usize, f: impl FnOnce(c_int, &mut List<u8>) -> R) -> R {
     let (fd, mut queue) = SOCKETS.with(|table| {
@@ -98,7 +100,7 @@ fn with_socket<R>(index: usize, f: impl FnOnce(c_int, &mut List<u8>) -> R) -> R 
         socket.busy = true;
         (socket.source.fd, core::mem::replace(&mut socket.queued, List::new()))
     });
-    let result = f(fd, &mut queue);
+    let result = threads::outside_network(|| f(fd, &mut queue));
     SOCKETS.with(|table| {
         let socket = table.get_mut(index).unwrap();
         socket.queued = queue;
@@ -108,11 +110,15 @@ fn with_socket<R>(index: usize, f: impl FnOnce(c_int, &mut List<u8>) -> R) -> R 
 }
 
 fn socket_close(index: usize) -> u64 {
-    let flushed = with_socket(index, flush);
-    let socket = SOCKETS.with(|table| table.remove(index)).unwrap();
-    let closed = operate(socket.source.fd, Stream::Close);
+    // Invalidate the token before the descriptor can be reused. Pending
+    // bytes and the detached descriptor belong to the closing thread.
+    let mut socket = SOCKETS.with(|table| table.remove(index)).unwrap();
     reactor::changed();
-    if !flushed || closed != 0 { IO } else { 0 }
+    threads::outside_network(|| {
+        let flushed = flush(socket.source.fd, &mut socket.queued);
+        let closed = operate(socket.source.fd, Stream::Close);
+        if !flushed || closed != 0 { IO } else { 0 }
+    })
 }
 
 // The guest dispatcher validates the live socket and supplies a guest
@@ -256,7 +262,7 @@ fn target(group: u64, index: u64) -> Target {
     if token == LISTENER {
         return descriptor(token).map_or(Target::Closed, |source| Target::Socket(source, None));
     }
-    if group == 0 && threads::workers::is_ticket(token) {
+    if group == 0 && threads::workers::is_event(token) {
         return Target::Worker(token);
     }
     if group == 0 && token >= TIMER_BIT {
@@ -294,7 +300,7 @@ unsafe fn socket_poll(entries: *mut u64, count: u64, group: u64) -> u64 {
     let mut timeout = 5000;
     loop {
         let ready = poll_once(entries, group, timeout);
-        if ready != 0 {
+        if ready != 0 || (group == 0 && threads::workers::channels_idle(entries, false)) {
             return ready;
         }
         let left = until.saturating_sub(monotonic_ms());
@@ -311,7 +317,7 @@ fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
     }
     use threads::workers;
     const CLOCK: u64 = 16;
-    let reusable = entries.len() >= 32 && !threads::threaded();
+    let reusable = entries.len() >= 32;
     let mut driver = None;
     if reusable && let Some(mut previous) = Driver::idle() {
         if let Some(ready) = previous.reuse(entries, group, timeout) {
@@ -346,7 +352,7 @@ fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
         // Nothing but time can end this wait, so time moves to the soonest
         // timer. A socket or worker can still answer first: while one is
         // pending the clock stands still, so no timeout overtakes real work.
-        if !has_socket && !has_worker {
+        if !has_socket && (!has_worker || workers::channels_idle(entries, true)) {
             super::clock_random::advance_to(timer);
             timeout = 0;
         } else if timer <= witchy_clock_now_ms(CLOCK) {
@@ -364,9 +370,10 @@ fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
         if !driver.as_mut().unwrap().wait(entries, has_worker, timeout, cache) { socket_trap(); }
     } else if timeout != 0 {
         if has_worker {
-            threads::unlocked(|| workers::wait(entries, timeout));
+            let clock = timer.is_some() && super::clock_random::pinned();
+            threads::outside_network(|| workers::wait(entries, timeout, clock));
         } else if timer.is_some() {
-            threads::unlocked(|| super::sys::nanosleep(&super::sys::Timespec {
+            threads::outside_network(|| super::sys::nanosleep(&super::sys::Timespec {
                 seconds: i64::from(timeout / 1000),
                 nanos: i64::from(timeout % 1000) * 1_000_000,
             }));
@@ -397,7 +404,7 @@ fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
 // Try the launcher's numeric answers in order. No resolution or blocking
 // connect occurs in a task. Each attempt gets the synchronous five seconds.
 fn next_address(endpoint: u32, start: u8) -> Option<(c_int, u8, Option<Connecting>)> {
-    let remote = io_state::with(|io| io.endpoint(endpoint))??;
+    let remote = REMOTES.get(endpoint as usize)?;
     for i in start as usize..remote.count as usize {
         let address = &remote.addresses[i].0[..remote.lengths[i] as usize];
         if let Some((fd, pending)) = start_dial(address) {
@@ -408,44 +415,70 @@ fn next_address(endpoint: u32, start: u8) -> Option<(c_int, u8, Option<Connectin
     None
 }
 
-fn connection_status(socket: &mut Socket) -> u64 {
-    let Some(pending) = socket.connecting else { return socket.failure };
-    let fd = socket.source.fd;
-    let result = ready(fd, true, 0);
-    if result == 0 && monotonic_ms() < pending.deadline { return WOULD_BLOCK; }
-    if result < 0 && super::errno::get() == 4 { return WOULD_BLOCK; }
-    socket.connecting = None;
-    if result == 1 && dial_succeeded(fd) { return 0; }
-    operate(fd, Stream::Close);
-    reactor::changed();
-    if let Some((fd, attempt, next)) = next_address(pending.endpoint, socket.source.attempt + 1) {
-        socket.source.fd = fd;
-        socket.source.attempt = attempt;
-        socket.connecting = next;
-        if next.is_some() { WOULD_BLOCK } else { 0 }
-    } else {
-        socket.source.fd = -1;
-        socket.failure = if result == 0 { TIMED_OUT } else { REFUSED };
-        socket.failure
+fn connection_status(index: usize, source: Source, pending: Connecting) -> u64 {
+    // The reservation stays busy across the probe. No table index
+    // becomes a borrowed pointer across an unlocked call.
+    let status = threads::outside_network(|| {
+        let result = ready(source.fd, true, 0);
+        if (result == 0 && monotonic_ms() < pending.deadline)
+            || (result < 0 && super::errno::get() == 4)
+        {
+            WOULD_BLOCK
+        } else if result == 1 && dial_succeeded(source.fd) {
+            0
+        } else if result == 0 {
+            TIMED_OUT
+        } else {
+            REFUSED
+        }
+    });
+    if status == 0 || status == WOULD_BLOCK {
+        SOCKETS.with(|table| {
+            let socket = table.get_mut(index).unwrap();
+            if status == 0 { socket.connecting = None; }
+            socket.busy = false;
+        });
+        return status;
     }
+    // A raw poll may name this handle without holding its owner. Keep
+    // the previous descriptor installed until the next attempt is ready.
+    let next = threads::outside_network(|| next_address(pending.endpoint, source.attempt + 1));
+    let result = SOCKETS.with(|table| {
+        let socket = table.get_mut(index).unwrap();
+        socket.busy = false;
+        if let Some((fd, attempt, next)) = next {
+            socket.source.fd = fd;
+            socket.source.attempt = attempt;
+            socket.connecting = next;
+            if next.is_some() { WOULD_BLOCK } else { 0 }
+        } else {
+            socket.source.fd = -1;
+            socket.connecting = None;
+            socket.failure = status;
+            status
+        }
+    });
+    reactor::changed();
+    threads::outside_network(|| operate(source.fd, Stream::Close));
+    result
 }
 
 fn socket_open(op: u64, endpoint: u32) -> u64 {
     let accepted = matches!(op, 9 | 11);
     let (fd, attempt, connecting) = if op == 14 {
-        let Some(started) = next_address(endpoint, 0) else { return FAILED_HANDLE + REFUSED };
+        let Some(started) = threads::outside_network(|| next_address(endpoint, 0)) else { return FAILED_HANDLE + REFUSED };
         started
     } else {
         let mut fd = -1;
         let status = if accepted {
             let listener = listener_fd();
-            let mut accept = || stream_operation(&[], listener, &mut fd, Stream::Accept { wait: op == 9 });
-            if op == 9 { threads::unlocked(accept) } else { accept() }
+            let accept = || stream_operation(&[], listener, &mut fd, Stream::Accept { wait: op == 9 });
+            threads::outside_network(accept)
         } else {
-            let Some(remote) = io_state::with(|io| io.endpoint(endpoint)).flatten() else {
+            let Some(remote) = REMOTES.get(endpoint as usize) else {
                 return FAILED_HANDLE + REFUSED;
             };
-            threads::unlocked(|| stream_operation(&[remote], -1, &mut fd, Stream::Connect(0)))
+            threads::outside_network(|| stream_operation(&[remote], -1, &mut fd, Stream::Connect(0)))
         };
         if status != 0 {
             return FAILED_HANDLE + match status {
@@ -470,7 +503,10 @@ fn socket_open(op: u64, endpoint: u32) -> u64 {
         Some(table.get(index)?.source.token)
     });
     if let Some(handle) = handle {
-        if accepted { super::io_calls::accepted_connection(); }
+        if accepted {
+            // Local-service accounting shares state with non-network grants.
+            threads::outside_network(|| threads::locked(super::io_calls::accepted_connection));
+        }
         handle
     } else {
         operate(fd, Stream::Close);
@@ -585,6 +621,15 @@ pub(super) fn configure_network(
     listener: Option<&'static CStr>,
     port: u16,
 ) {
+    // Guest file operations may borrow Io mutably. Snapshot only the
+    // immutable facts needed by the network before entering guest code.
+    LISTENING.set(io_state::with(|io| io.listener()).unwrap_or(-1));
+    REMOTES.clear();
+    for index in 0..endpoint_count {
+        let remote = io_state::with(|io| io.endpoint(index as u32)).flatten()
+            .unwrap_or_else(|| socket_trap());
+        if !REMOTES.push(remote) { socket_trap(); }
+    }
     NETWORK.set(NetworkConfig {
         channel,
         endpoint_count,
@@ -595,6 +640,10 @@ pub(super) fn configure_network(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
+    threads::network(|| unsafe { net_operation(op, handle, operand, count) })
+}
+
+unsafe fn net_operation(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
     use super::endpoint_resolve::witchy_net_same_endpoint;
     use super::net_access::launch_endpoint;
     let NetworkConfig {
@@ -686,17 +735,17 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
         if failed { return handle - FAILED_HANDLE; }
     }
     let index = slot(handle);
-    let (accepted, status) = SOCKETS.with(|table| {
+    let (accepted, source, pending, failure) = SOCKETS.with(|table| {
         let socket = table.get_mut(index).unwrap_or_else(|| socket_trap());
         if socket.source.token != handle || socket.grouped || socket.busy { socket_trap(); }
         if !matches!(op, 3 | 6) && (socket.connecting.is_some() || socket.failure != 0) {
             socket_trap();
         }
-        let status = if op == 3 { connection_status(socket) } else { 0 };
-        (socket.accepted, status)
+        if op == 3 && socket.connecting.is_some() { socket.busy = true; }
+        (socket.accepted, socket.source, socket.connecting, socket.failure)
     });
     match op {
-        3 => status,
+        3 => pending.map_or(failure, |p| connection_status(index, source, p)),
         4 | 5 | 7 | 8 | 12 | 13 => with_socket(index, |fd, queue| {
             // SAFETY: the guest supplied the span for this transfer.
             unsafe { transfer(queue, fd, op, operand, count) }

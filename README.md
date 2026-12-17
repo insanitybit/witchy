@@ -35,7 +35,12 @@ runs both Rust crates' suites through MBX, then the native Coven and Grimoire
 checks. The Rust suites share the available CPUs while testing. Set `RUST_TEST_THREADS`
 to run the two in sequence with that many test threads each.
 Run `t/test rust` or `t/test native` to select a suite. Pass Cargo test
-arguments after `t/test rust` for focused compiler tests.
+arguments after `t/test rust` for focused compiler tests. The full Rust
+suite includes bounded Loom tests for the native scheduler.
+
+Run `t/test multicore` for the [async and multicore](witchyc/docs/cores.md)
+regressions on native and Wasm. It needs the proof tools. Add
+`--repeat 100` to stress the native programs without rebuilding between runs.
 
 `t/test native` builds the compiler, installs Coven and Grimoire into a temporary
 prefix, runs their Witchy package tests, and then runs the witnesses: Python

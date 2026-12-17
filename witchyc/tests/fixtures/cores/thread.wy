@@ -1,0 +1,49 @@
+// A dedicated producer uses its own Runtime. Either party can be the
+// last one to go to sleep. The other scheduler can still make progress.
+import console
+import channel
+import thread
+import thread_channel
+import scheduler
+
+fn write(output: ThreadSender<U64>) -> U64 suspends:
+    for value in 1..17:
+        if let Err(why) = output.send(value):
+            return 1
+    return 0
+
+fn producer(own: Allocator, output: ThreadSender<U64>) -> U64:
+    static if target.backend == .Wasm:
+        // An inline producer must never wait for its caller.
+        if let Err(why) = output.try_send(136):
+            return 1
+        return 0
+    else:
+        let Ok(mut runtime): Runtime = Runtime.new(&own) else Err(why):
+            return 2
+        let Ok(result): U64 = runtime.block_on(fn() -> U64: write(output)) else Err(why):
+            return 3
+        return result
+
+fn read(input: ThreadReceiver<U64>) -> U64 suspends:
+    let mut numbers = input
+    let mut total: U64 = 0
+    while let Ok(n) = numbers.receive():
+        total += n
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime: Runtime = Runtime.new(&allocator)?
+    let made: ThreadChannel<U64> = ThreadChannel.new(&allocator, 1)?
+    let ThreadChannel(sender, receiver) = made
+    let out: ThreadSender<U64> = sender
+    let input: ThreadReceiver<U64> = receiver
+    let own: Allocator = allocator.share()
+    let worker: Thread<U64> = Thread.spawn(&allocator, once fn() -> U64: producer(own, out))
+    static if target.backend == .Native:
+        if !worker.independent():
+            console.line("missing thread")
+    let result: Result<U64, RunError> = runtime.block_on(fn() -> U64: read(input))
+    console.print_int(worker.join())
+    console.print_int(result?)
+    return Ok(())

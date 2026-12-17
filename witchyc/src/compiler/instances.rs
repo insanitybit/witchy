@@ -85,6 +85,7 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
         if !changed { return Ok(()); }
     }
 }
+mod movable;
 struct Pending {
     definition: FunctionId,
     arguments: Vec<Ty>,
@@ -144,6 +145,7 @@ fn take_instance(source: &mut Function) -> Function {
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
     foreign: bool,
     opens_pool: bool,
+    movable: Vec<FunctionId>,
     latest: Vec<Option<u32>>,
     byte_input: bool,
     sets_clock: bool,
@@ -408,6 +410,16 @@ impl Builder {
             }
             Value::Worker(op, values) => {
                 self.operands(values, owner, args)?;
+                // Only the shipped generic wrappers can introduce these
+                // witnesses. Their type arguments include the payload even
+                // when a channel end has a word-only representation.
+                if matches!(op, WorkerOp::Transfer | WorkerOp::Movable) {
+                    if args.is_empty() { return Err(error("missing transfer type")); }
+                    for &ty in args {
+                        self.require_worker_type(ty, false, "transfer")?;
+                    }
+                    if *op == WorkerOp::Movable { self.movable.push(owner); }
+                }
                 self.opens_pool |= *op == WorkerOp::Open;
                 if *op == WorkerOp::Inline { self.check_thread_entry(&values[0])?; }
             }
@@ -595,7 +607,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{latest:vec![None; p.functions.len()],workers:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let mut b=Builder{latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
@@ -609,6 +621,9 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let byte_input_only = b.byte_input && !b.other_input;
     let sets_clock = b.sets_clock;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
+    if !b.movable.is_empty() {
+        b.check_movable()?;
+    }
     let shared_streams = b.check_worker_calls()?;
     b.types.validate_reference_storage()?;
     b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {

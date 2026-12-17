@@ -103,6 +103,22 @@ pub(super) enum WorkerOp {
     Token,
     /// One synchronous call outside the current logical task, on its physical stack.
     Inline,
+    /// Private zero-cost witnesses checked after specialization.
+    Movable,
+    Transfer,
+    /// Synchronize a bounded channel or observe its notification epoch.
+    Gate,
+    GateNew,
+    /// Bind a new, privately owned task stack to a worker team.
+    Attach,
+    /// A single-worker platform's private wait-list implementation.
+    WasmPark,
+    /// Nonzero only in a package test launched with an order seed.
+    TestOrder,
+    /// Enter a structured child group on its owning scheduler.
+    Coordinated,
+    /// Bind or read the team of this task (never inherited by raw tasks).
+    Team,
 }
 
 /// A standalone thread borrows the allocator. A pooled job names a

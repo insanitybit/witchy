@@ -6,6 +6,10 @@ task, so a task advances while the one that owns its group waits on something el
 [Tasks](wasm-tasks.md); the typed exchange between a task and the code that owns state is
 in [Task exchange](wasm-task-exchange.md).
 
+For a group of movable and pinned children, see [`Cores`](cores.md).
+Keep a `TaskGroup` on one thread. A movable parent opens a nested group
+with `with_children`.
+
 For a bounded pool of independent workers, see [offloading from a task](parallel.md#offloading-from-a-task).
 The queue owns a job even if a task stops waiting. Leaving its `using` block
 waits for actual completion.
@@ -67,7 +71,7 @@ Rules the scheduler keeps:
   parked is handed to the pause that ends its step, not to the report it goes on from
   (`waiters/join-parked.wy`).
 - `scheduler_task_limit()` returns 4096 on native and 2000 on Wasm. A native
-  process shares its 4096 live task slots across all schedulers and direct spawns.
+  process shares its 16,384 live task slots across all schedulers and direct spawns.
 - A host poll takes at most 8193 entries on native and 4096 on Wasm, including
   one reserved scheduler entry. After reclaiming spent entries, a wait that
   would exceed the limit resumes as if its entry had closed.

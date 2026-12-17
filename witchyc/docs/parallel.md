@@ -1,6 +1,7 @@
 # Tasks, threads and parallel work
 
 Use [tasks](wasm-tasks.md) to wait for several things on one thread.
+Use [`Cores`](cores.md) for suspending tasks that may resume on different workers.
 Use a worker when an operation needs another core or must block without
 stopping that thread. Each worker runs ordinary Witchy code with its own
 owned input. A team can also lend a slice for a checked interval.
@@ -8,6 +9,8 @@ owned input. A team can also lend a slice for a checked interval.
 | What the caller needs | Operation | Progress and ownership |
 |---|---|---|
 | Several suspending computations | [`TaskGroup.spawn`](wasm-task-groups.md) or [`Scope.spawn`](wasm-borrowed-tasks.md) | Cooperative, local to one scheduler. Leaving the group drains its children. |
+| Independent suspending tasks | [`Spawner.spawn` and `spawn_pinned`](cores.md) | One group drains both kinds of task. Movable work can resume on a different worker. |
+| An owned FIFO across threads | [`ThreadChannel.new`](cores.md#sending-values-between-threads) | One receiver, shared senders and bounded storage. |
 | One independently running computation | `Thread.try_start` from `import thread` | Success starts a dedicated OS thread. Failure returns the uncalled closure. Consume every successful handle with `join`. |
 | Owned work that can run here | `Thread.spawn` or `Thread.inline` | `spawn` can finish the whole call before returning. `inline` always does. Both return a join handle. |
 | Concurrent readers or disjoint updates | `Parallel.new` and `team` from `import parallel` | Bounded native workers with an inline fallback. The caller joins synchronously. |
@@ -254,8 +257,9 @@ Generations prevent stale receipts from claiming a reused slot. The
 runtime never executes guest work or joins an OS thread while holding
 the queue mutex.
 
-Each pool has its own wait queue. Submitting to an empty queue wakes
-that pool’s workers. Closing the pool wakes any remaining sleepers.
+Each pool has a FIFO per worker and one condition variable. Idle workers can
+take half another worker's pending jobs. Publishing the first queued job
+wakes that pool's workers. Closing the pool wakes any remaining sleepers.
 For inputs and results up to 64 bytes the runtime uses storage in the
 reserved job slot. The 1024 slots together reserve 64 KiB of static
 address space for these buffers. Larger transfers use the heap. Both
@@ -285,8 +289,9 @@ library protocols can still occupy the calling thread.
 The [event driver](../runtime/native/net_reactor.rs) uses level-triggered
 kqueue on macOS and epoll on Linux. It merges duplicate interests, keeps
 registrations across waits and reports results in the original entry slots.
-An unchanged set of established sockets on one thread needs one validation
-pass and updates only the ready entries. The public array API still takes
+An unchanged set of established sockets needs one validation pass and
+updates only the ready entries. While the poller sleeps, a change to a
+socket generation, dial attempt or group wakes it to recheck the set. The public array API still takes
 work proportional to the number of entries. Overlapping waits own separate
 kernel queues. One idle queue is retained for reuse.
 
@@ -295,8 +300,9 @@ the wait. With sockets and worker jobs together, it registers a wake handle
 and rechecks job completion under the publication mutex before sleeping.
 A completing worker signals the queue through a user event on Darwin or
 an eventfd on Linux. Worker-only waits use a condition variable. The
-scheduler releases the runtime lock while sleeping and rechecks handles
-after waking. Under descriptor pressure the driver can fall back to
+scheduler releases the network lock while sleeping and rechecks handles
+after waking. Transfers reserve the socket and release its table lock
+before entering the kernel. Under descriptor pressure the driver can fall back to
 `poll`, rechecking concurrent activity at most 10 ms apart when threaded.
 The ordinary path needs no periodic worker polling.
 

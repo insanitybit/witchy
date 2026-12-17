@@ -4,6 +4,11 @@ A bounded channel between tasks of one thread. `import channel`. Values go in at
 and come out at the `Receiver` in the order they were sent. (A [task exchange](wasm-task-exchange.md)
 is for a command that is answered.)
 
+For a movable task or two independent threads, use
+[`ThreadChannel`](cores.md#sending-values-between-threads). Its ends can
+cross a thread boundary and its payload must be transferable. A local
+`Channel` has no channel mutex.
+
 ```
 let made: Channel<U64> = Channel.new(&allocator, 16)?
 let Channel(sender, receiver) = made

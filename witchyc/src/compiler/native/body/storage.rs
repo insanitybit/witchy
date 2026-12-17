@@ -105,6 +105,12 @@ pub(super) enum Runtime {
     WorkerSubmit,
     WorkerStat,
     WorkerClose,
+    ChannelGate,
+    TaskAttach,
+    TaskTeam,
+    TaskPin,
+    TaskUnpin,
+    TestOrder,
     WorkerCancelled,
     WorkerCancel,
     WorkerToken,
@@ -120,15 +126,19 @@ impl Runtime {
     fn locked(self) -> bool {
         !matches!(
             self,
-            Self::TaskStep | Self::TaskPause | Self::ThreadSpawn | Self::ThreadJoin
+            Self::TaskSpawn | Self::TaskStep | Self::TaskStatus | Self::TaskWord
+                | Self::TaskActive | Self::TaskPause | Self::TaskFinish | Self::TaskAttach | Self::TestOrder
+                | Self::TaskTeam | Self::TaskPin | Self::TaskUnpin
+                | Self::ThreadSpawn | Self::ThreadJoin
                 | Self::ReadInput | Self::ReadInputLocal | Self::ReadInputBulk
                 | Self::WorkerEnter | Self::WorkerLeave
                 | Self::WorkerPool | Self::WorkerSubmit | Self::WorkerStat
-                | Self::WorkerClose | Self::WorkerCancelled | Self::WorkerCancel
+                | Self::ChannelGate | Self::WorkerClose | Self::WorkerCancelled | Self::WorkerCancel
                 | Self::WorkerToken | Self::WorkerReady
                 | Self::RuntimeEnter | Self::RuntimeLeave | Self::AllocateArray | Self::GrowArray
                 | Self::AllocateBytes | Self::ReleaseBytes | Self::FillArray
                 | Self::FreshPosition | Self::CopySlice | Self::ClockNow
+                | Self::Net | Self::ClockTimer | Self::ClockTimerEnd
         )
     }
 
@@ -151,6 +161,12 @@ impl Runtime {
             Self::WorkerSubmit => base("witchy_worker_submit", 6, true),
             Self::WorkerStat => base("witchy_worker_stat", 2, true),
             Self::WorkerClose => base("witchy_worker_close", 1, false),
+            Self::TestOrder => base("witchy_test_order", 0, true),
+            Self::TaskTeam => base("witchy_task_team", 1, true),
+            Self::TaskPin => base("witchy_task_pin", 0, false),
+            Self::TaskUnpin => base("witchy_task_unpin", 0, false),
+            Self::TaskAttach => base("witchy_task_attach", 2, false),
+            Self::ChannelGate => base("witchy_channel_gate", 3, true),
             Self::WorkerCancelled => base("witchy_worker_cancelled", 0, true),
             Self::WorkerCancel => base("witchy_worker_cancel", 1, false),
             Self::WorkerToken => base("witchy_worker_token", 1, true),

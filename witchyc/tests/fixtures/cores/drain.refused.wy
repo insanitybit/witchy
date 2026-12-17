@@ -1,0 +1,30 @@
+import scheduler
+import tasks
+import task_group
+import cores
+
+type Local:
+    value: U64
+impl !Send for Local
+
+type Resource:
+    id: U64
+impl Drain for Resource:
+    fn drain(self: Resource) suspends:
+        let held = Local(self.id)
+        pass()
+        report(held.value)
+
+fn compute() -> U64 suspends:
+    using task = Resource(42):
+        return 1
+
+fn run(all: &mut Spawner<U64>) -> U64 suspends:
+    let Ok(handle): Handle = all.spawn(once fn() -> U64: compute()) else Err(refused):
+        return 1
+    return 0
+
+fn main(allocator: Allocator):
+    let Ok(mut cores): Cores<U64> = Cores.new(&allocator, 2) else Err(why):
+        return
+    let answer: Result<U64, RunError> = cores.block_on(once fn(all: &mut Spawner<U64>) -> U64: run(all))

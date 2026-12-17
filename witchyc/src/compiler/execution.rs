@@ -361,7 +361,15 @@ impl Visit for Local<'_> {
                 self.record(Effect::RuntimeAllocation, "thread creation");
             }
             Worker(op, _) => match op {
-                WorkerOp::Supported => {}
+                WorkerOp::Supported | WorkerOp::WasmPark | WorkerOp::Movable | WorkerOp::Transfer => {}
+                WorkerOp::Coordinated => self.record(Effect::Suspend, "enter child group"),
+                WorkerOp::Team | WorkerOp::Attach => self.add("bind task", "worker team"),
+                WorkerOp::GateNew => {
+                    self.record(Effect::Allocate, "channel slots");
+                    self.record(Effect::Block, "channel creation");
+                    self.record(Effect::RuntimeAllocation, "channel gate");
+                }
+                WorkerOp::Gate => self.record(Effect::Block, "channel synchronization"),
                 WorkerOp::Open => {
                     self.add("create thread", "worker pool");
                     self.record(Effect::Allocate, "worker pool");
@@ -372,7 +380,7 @@ impl Visit for Local<'_> {
                     self.add("release", "worker pool");
                 }
                 WorkerOp::Cancel => self.add("request stop", "worker cancellation"),
-                WorkerOp::Ready | WorkerOp::Cancelled
+                WorkerOp::TestOrder | WorkerOp::Ready | WorkerOp::Cancelled
                 | WorkerOp::Stat | WorkerOp::Token =>
                     self.add("read scheduler state", "worker state"),
                 WorkerOp::Inline => self.add("enter worker", "isolated task context"),

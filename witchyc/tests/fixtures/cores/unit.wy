@@ -1,0 +1,19 @@
+import console
+import scheduler
+import cores
+import tasks
+import task_group
+
+fn go() suspends:
+    pass()
+    report(42)
+
+fn run(all: &mut Spawner<U64>) suspends:
+    go()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut cores): Cores<U64> = Cores.new(&allocator, 2) else Err(why):
+        return
+    let answer: Result<(), RunError> = cores.block_on(once fn(all: &mut Spawner<U64>) -> (): run(all))
+    if let Ok = answer:
+        console.print_int(cores.reported())

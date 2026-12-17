@@ -5,9 +5,18 @@
 
 use super::{deadline, sys};
 use core::{
-    ffi::c_char,
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    ffi::{CStr, c_char},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
+
+// The test-time launch record is the only way to initialize the seed.
+// Normal executables ignore the variable even when their caller sets it.
+static ORDER: AtomicU64 = AtomicU64::new(0);
+
+#[unsafe(no_mangle)]
+extern "C" fn witchy_test_order() -> u64 {
+    ORDER.load(Relaxed)
+}
 
 static WANTED: AtomicBool = AtomicBool::new(false);
 
@@ -20,6 +29,11 @@ pub(super) fn admit() {
     // changed its environment.
     let asked = unsafe { getenv(c"WITCHY_TEST_CASE_TIME".as_ptr()) };
     WANTED.store(!asked.is_null(), Relaxed);
+    let seed = unsafe { getenv(c"WITCHY_TEST_TASK_SEED".as_ptr()) };
+    if !seed.is_null() {
+        let raw = unsafe { CStr::from_ptr(seed) };
+        ORDER.store(raw.to_str().ok().and_then(|s| s.parse().ok()).unwrap_or(0), Relaxed);
+    }
 }
 
 /// The time the guest is entered, when the runner wants it.

@@ -3,6 +3,7 @@
 
 #[path = "../runtime/native/global.rs"]
 mod global;
+use super::native_heap as heap;
 #[path = "../runtime/native/sys.rs"]
 #[allow(suspicious_runtime_symbol_definitions)] // The freestanding runtime binds libc directly.
 mod sys;

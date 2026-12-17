@@ -1,7 +1,7 @@
-//! Process state of the runtime. The program may run several threads; the
-//! shared tables are accessed under the runtime lock (threads.rs). Each
-//! standard stream has a separate lock. A socket queue is reserved under
-//! the runtime lock for the duration of one transfer, including its wait.
+//! Process state of the runtime. Most shared tables use the runtime lock
+//! (threads.rs). Each standard stream has a separate lock. The network
+//! lock protects registrations, timers and socket reservations. A transfer
+//! detaches its byte queue for the duration of the call, including its wait.
 
 use core::cell::{Cell, UnsafeCell};
 
@@ -19,9 +19,9 @@ pub(crate) fn test_grants() -> impl Drop {
 pub struct Global<T>(Cell<T>);
 
 // SAFETY: this holds for the whole runtime, not for this type alone. Runtime
-// code runs under the runtime lock once the program has a second thread
-// (threads.rs), a forked child has its own copy, and no signal handler it
-// installs reaches a `Global`. Launch facts (aliases, executable and secret
+// code uses the lock for the table it accesses after a thread starts.
+// A forked child has its own copy. No signal handler it installs reaches
+// a `Global`. Launch facts (aliases, executable and secret
 // identities, publication policy) are frozen before the first thread starts.
 // Those values may be copied concurrently with other reads during unlocked I/O.
 unsafe impl<T> Sync for Global<T> {}
@@ -55,7 +55,7 @@ pub struct State<T> {
 // value after workers start. The input buffer uses the stdin lock
 // unless the compiler proves it stays on the launching thread. A
 // socket queue's single user sets and clears its busy flag under the
-// runtime lock. No other user can enter `with` during a reservation.
+// network lock. No other user can enter `with` during a reservation.
 unsafe impl<T> Sync for State<T> {}
 
 impl<T> State<T> {

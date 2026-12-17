@@ -1,0 +1,23 @@
+import scheduler
+import tasks
+import task_group
+import cores
+
+type Local:
+    value: U64
+
+impl !Send for Local
+
+impl Discard for Local:
+    fn discard(self: Local):
+        return
+
+fn run(all: &mut Spawner<Local>) -> U64 suspends:
+    let Ok(handle): Handle = all.spawn(once fn() -> Local: Local(3)) else Err(refused):
+        return 1
+    return 0
+
+fn main(allocator: Allocator):
+    let Ok(mut cores): Cores<Local> = Cores.new(&allocator, 2) else Err(why):
+        return
+    let answer: Result<U64, RunError> = cores.block_on(once fn(all: &mut Spawner<Local>) -> U64: run(all))

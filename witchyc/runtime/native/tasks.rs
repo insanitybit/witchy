@@ -1,11 +1,17 @@
-//! Cooperative tasks on guarded stacks. The task table is used under the
-//! runtime lock; each thread has its own running task. No Rust reference
-//! spans a context switch.
+//! Cooperative tasks on guarded stacks. A scheduler owns the handle,
+//! and may lend a stack to one worker until a completion ticket is
+//! collected. No Rust reference or thread-local binding spans a switch.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
 
-use super::global::Global;
+use core::sync::atomic::{self, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+#[path = "task_slot.rs"]
+mod task_slot;
+use task_slot::Slot;
+#[path = "task_handoff.rs"]
+mod task_handoff;
+use task_handoff::{Handoff, State};
 #[path = "task_switch.rs"]
 mod task_switch;
 #[path = "task_stack_layout.rs"]
@@ -17,7 +23,7 @@ use core::{
     ptr,
 };
 
-pub(crate) const SLOTS: usize = 4096;
+pub(crate) const SLOTS: usize = 16384;
 const LANES: usize = 256;
 
 #[repr(C, align(16))]
@@ -49,6 +55,16 @@ struct Task {
     handle: u64,
     word: u64,
     status: Status,
+    // Accessed only by the scheduler. The worker owns word, status and
+    // both contexts until it has published completion of this ticket.
+    team: u64,
+    // Only a root or pinned child inherits a team without dispatching
+    // itself. The scheduler owns pin depth. A worker may request a pin
+    // by writing request_pin before yielding its stack.
+    inherited: u64,
+    pins: usize,
+    request_pin: bool,
+    handoff: Handoff,
     entry: Entry,
     mapping: *mut c_void,
     size: usize,
@@ -86,7 +102,9 @@ unsafe extern "C" {
     fn witchy_task_switch(from: *mut Context, to: *mut Context);
 }
 
-static mut TASKS: [*mut Task; SLOTS] = [ptr::null_mut(); SLOTS];
+static TASKS: [Slot<Task>; SLOTS] = [const {
+    Slot { pointer: AtomicPtr::new(ptr::null_mut()), generation: AtomicU64::new(0) }
+}; SLOTS];
 /// The running task until a second thread starts; after that, each thread's
 /// own, under `KEY`.
 static mut CURRENT: *mut Task = ptr::null_mut();
@@ -156,23 +174,18 @@ extern "C" fn witchy_worker_leave(parent: u64) {
     set_current(parent as *mut Task);
 }
 
-static NEXT: Global<u64> = Global::new(SLOTS as u64);
+// A hint only. Wrapping has no effect on handle generation.
+static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn trap() -> ! {
     hardware_trap::trap()
 }
 
-fn slot(handle: u64) -> *mut *mut Task {
-    unsafe {
-        (&raw mut TASKS)
-            .cast::<*mut Task>()
-            .add(handle as usize % SLOTS)
-    }
-}
-
 fn lookup(handle: u64) -> *mut Task {
-    let task = unsafe { slot(handle).read() };
-    if task.is_null() || unsafe { (*task).handle } != handle {
+    // A Task is affine. Its owner cannot call finish while another
+    // owner is looking it up. Worker jobs never look up their own stack.
+    let task = TASKS[handle as usize % SLOTS].get().unwrap_or_else(|| trap());
+    if unsafe { (*task).handle } != handle {
         trap()
     }
     task
@@ -195,21 +208,14 @@ unsafe extern "C" fn witchy_task_spawn(
     {
         trap();
     }
-    let mut handle = 0;
-    for _ in 0..SLOTS {
-        let candidate = NEXT.get();
-        let Some(next) = candidate.checked_add(1) else {
-            break;
-        };
-        NEXT.set(next);
-        if unsafe { slot(candidate).read().is_null() } {
-            handle = candidate;
-            break;
-        }
-    }
-    if handle == 0 {
+    let start = NEXT.fetch_add(1, Ordering::Relaxed) % SLOTS;
+    let Some(claim) = (0..SLOTS).find_map(|offset| {
+        let index = (start + offset) % SLOTS;
+        TASKS[index].claim(index, SLOTS)
+    }) else {
         return 0;
-    }
+    };
+    let handle = claim.handle;
     #[cfg(target_os = "macos")]
     let (page, flags) = (unsafe { vm_page_size }, 0x1002); // MAP_PRIVATE | MAP_ANON
     #[cfg(target_os = "linux")]
@@ -257,6 +263,11 @@ unsafe extern "C" fn witchy_task_spawn(
             handle,
             word: 0,
             status: Status::New,
+            team: 0,
+            inherited: 0,
+            pins: 0,
+            request_pin: false,
+            handoff: Handoff::NEW,
             entry,
             mapping,
             size,
@@ -269,8 +280,8 @@ unsafe extern "C" fn witchy_task_spawn(
                 lanes * size_of::<u64>(),
             );
         }
-        slot(handle).write(task);
     }
+    claim.publish(task);
     handle
 }
 
@@ -306,9 +317,75 @@ extern "C" fn witchy_task_pause(token: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_task_step(handle: u64, word: u64) -> u64 {
-    // A step runs the task's code, which calls into the runtime itself, so
-    // the step holds the lock only to find the task.
-    let task = super::threads::locked(|| lookup(handle));
+    let task = lookup(handle);
+    unsafe {
+        if (*task).team == 0 {
+            return resume(task, word);
+        }
+        // A worker may set request_pin. Do not inspect it until after
+        // collection. Only a local resume changes the nesting depth.
+        let mut token = if (*task).pins != 0 {
+            resume(task, word)
+        } else {
+            dispatch(task, word)
+        };
+        while !(*task).handoff.pending() && (*task).request_pin {
+            (*task).request_pin = false;
+            token = resume(task, 0);
+        }
+        token
+    }
+}
+
+// A nested child group is local to its scheduler. Switch to that thread
+// before constructing any of its state and stay there through its drain.
+// Pinning has no user-visible wake token and cannot be skipped by cancel.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_task_pin() {
+    let task = current();
+    if task.is_null() { trap() }
+    unsafe {
+        if (*task).team == 0 { return; }
+        if (*task).pins == 0 {
+            (*task).request_pin = true;
+            witchy_task_pause(0);
+        }
+        (*task).pins = (*task).pins.checked_add(1).unwrap_or_else(|| trap());
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn witchy_task_unpin() {
+    let task = current();
+    if task.is_null() { trap() }
+    unsafe {
+        if (*task).team != 0 {
+            (*task).pins = (*task).pins.checked_sub(1).unwrap_or_else(|| trap());
+        }
+    }
+}
+
+// Only the private structured entry points bind a nonzero team. Never
+// copy a team into an arbitrary detached Task, which could outlive it.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_task_team(bind: u64) -> u64 {
+    let task = current();
+    if task.is_null() { trap() }
+    unsafe {
+        if bind != 0 {
+            if (*task).team == 0 && (*task).inherited == 0 {
+                (*task).inherited = bind;
+            } else if bind != (*task).team && bind != (*task).inherited {
+                trap()
+            }
+        }
+        if (*task).team == 0 { (*task).inherited } else { (*task).team }
+    }
+}
+
+// Requires exclusive ownership of this stack, either on the scheduler
+// thread or under a single published worker ticket.
+unsafe fn resume(task: *mut Task, word: u64) -> u64 {
     unsafe {
         if !matches!((*task).status, Status::New | Status::Paused) {
             trap();
@@ -322,9 +399,76 @@ extern "C" fn witchy_task_step(handle: u64, word: u64) -> u64 {
     }
 }
 
+// The checked library attaches only a fresh, unaliased stack. Its group
+// retains the unique handle and outlives every ticket it can issue.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_task_attach(handle: u64, team: u64) {
+    let task = lookup(handle);
+    unsafe {
+        if (*task).team != 0 || !matches!((*task).status, Status::New) {
+            trap()
+        }
+        (*task).team = team;
+    }
+}
+
+unsafe extern "C" fn step_job(input: *const u64, _: *mut u8) {
+    // Publication hands this worker the only right to enter the stack.
+    // Nothing below refers to this worker after returning from resume.
+    unsafe { resume(input.read() as *mut Task, input.add(1).read()) };
+}
+
+unsafe fn dispatch(task: *mut Task, word: u64) -> u64 {
+    use super::threads::workers;
+    const CANCELLED: u64 = 1 << 63;
+    const ALSO: u64 = 1 << 61;
+    unsafe {
+        match (*task).handoff.poll(workers::take_step) {
+            State::Running(ticket) => return (ticket << 8) | 1,
+            State::Returned { sent_cancel } => {
+                if (*task).request_pin || word != CANCELLED || sent_cancel || matches!((*task).status, Status::Finished)
+                    || (*task).word >= ALSO
+                {
+                    return (*task).word;
+                }
+                // Cancelled during a running step: deliver it at the
+                // pause just reached, before registering a new host wait.
+            }
+            State::Local => {
+                if word == CANCELLED && matches!((*task).status, Status::New) {
+                    // Discard an unstarted closure on its admitting thread.
+                    return resume(task, word);
+                }
+                if matches!((*task).status, Status::Paused) && (*task).word >= ALSO {
+                    // A multi-entry registration is one protocol exchange.
+                    // Do not interleave a job ticket with its entries.
+                    return resume(task, word);
+                }
+            }
+        }
+        let team = (*task).team;
+        let input = [task as u64, word];
+        let ticket = (*task).handoff.lend(word == CANCELLED, |home| {
+            workers::publish_step(team, step_job, input, home)
+        });
+        if ticket == 0 {
+            // Resource pressure cannot strand or duplicate an admitted task.
+            return resume(task, word);
+        }
+        (ticket << 8) | 1
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn witchy_task_status(handle: u64) -> u64 {
-    unsafe { (*lookup(handle)).status as u64 }
+    let task = lookup(handle);
+    unsafe {
+        if (*task).handoff.pending() {
+            Status::Paused as u64
+        } else {
+            (*task).status as u64
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -346,13 +490,13 @@ extern "C" fn witchy_task_active() -> u64 {
 extern "C" fn witchy_task_finish(handle: u64) {
     let task = lookup(handle);
     unsafe {
-        if !matches!((*task).status, Status::Finished) {
+        if (*task).handoff.pending() || (*task).pins != 0 || !matches!((*task).status, Status::Finished) {
             trap();
         }
-        slot(handle).write(ptr::null_mut());
         if munmap((*task).mapping, (*task).size) != 0 {
             trap();
         }
         free(task.cast());
+        TASKS[handle as usize % SLOTS].retire();
     }
 }

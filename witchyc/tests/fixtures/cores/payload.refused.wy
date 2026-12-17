@@ -1,0 +1,14 @@
+import thread_channel
+
+type Local:
+    n: U64
+
+impl !Send for Local
+impl Discard for Local:
+    fn discard(self: Local):
+        return
+
+fn main(allocator: Allocator):
+    let Ok(pair): ThreadChannel<Local> = ThreadChannel.new(&allocator, 1) else Err(why):
+        return
+    let ThreadChannel(a, b) = pair

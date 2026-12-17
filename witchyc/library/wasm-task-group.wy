@@ -77,11 +77,52 @@ fn child<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(input: P
         work.discard()
         return
     let value: R = work.call_once()
+    store_result(at, value)
+
+fn store_result<R: 'static + Any + Discard>(at: *const Option<R>, value: R):
     let mut cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
     let place = memory.box_mut(&mut cell)
     let before = place.replace(Some(value))
     let kept = memory.box_into_word(cell)
     before.discard()
+
+// The child owns its result box until its final step returns. The
+// group keeps the address for collection, just as for a local child.
+// Check the entire entry, including both cleanup paths, for migration.
+type Moving<R, W>:
+    work: W
+    slot: Box<Option<R>>
+
+fn moving_child<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(input: Moving<R, W>) suspends:
+    memory.thread_movable()
+    let Moving(work, slot) = input
+    if first_word() == CANCELLED:
+        work.discard()
+        let empty = memory.box_into_word(slot)
+        return
+    let value: R = work.call_once()
+    let mut cell = slot
+    let place = memory.box_mut(&mut cell)
+    let before = place.replace(Some(value))
+    let filled = memory.box_into_word(cell)
+    before.discard()
+
+// Only the scheduler-owned group can attach a fresh task. The slot and
+// stack stay registered until the last step's publication is collected.
+pub sealed fn start_moving<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(group: &mut TaskGroup<R>, team: U64, work: W) -> Result<Handle, NotStarted<W>> suspends:
+    let Ok(pair): (U64, Member<R>) = (*group).reserve() else Err(why):
+        return Err(NotStarted(why, work))
+    let (index, member) = pair
+    let cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(member.result))
+    let pending: Moving<R, W> = Moving(work, cell)
+    let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, moving_child, pending) else Err(back):
+        let Moving(unstarted, slot) = back
+        let returned = memory.box_into_word(slot)
+        (*group).undo(member)
+        return Err(NotStarted(NoMemory, unstarted))
+    if team != 0:
+        memory.thread_attach(&task, team)
+    return Ok((*group).start_reserved(index, member, task))
 
 // What a child that borrows is given: its work, where its result goes, and what it is lent.
 type PendingLent<R, T, W>:
@@ -102,11 +143,7 @@ fn child_lent<R: 'static + Any + Discard, T: 'static + Any, W: 'static + Any + o
     let alias: Box<T> = memory.box_from_word(memory.ptr_address(lent))
     let value: R = work.call_once(memory.box_ref(&alias))
     let left = memory.box_into_word(alias)
-    let mut cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
-    let place = memory.box_mut(&mut cell)
-    let before = place.replace(Some(value))
-    let kept = memory.box_into_word(cell)
-    before.discard()
+    store_result(at, value)
 
 // Takes the result out of a slot and gives the slot back.
 fn take_result<R: 'static + Any + Discard>(at: *const Option<R>) -> Option<R>:

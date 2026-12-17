@@ -246,7 +246,7 @@ extern "C" fn witchy_fresh_position(grant: u64) -> u64 {
 /// allocator.
 /// The caller supplies the target layout. All current guest alignments fit malloc's alignment.
 #[unsafe(no_mangle)]
-extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
+pub(super) extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
     allocate_bytes(grant, bytes, align)
 }
 
@@ -381,7 +381,7 @@ unsafe extern "C" fn witchy_grow_array(
 /// The consuming operation supplies the exact live allocation and its original size.
 /// For an empty layout, the pointer is an aligned sentinel and owns no bytes.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
+pub(super) unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
     if bytes != 0 {
         if MODE.load(Relaxed) & (LIVE | PEAK) != 0 {
             BYTES.fetch_sub(bytes, Relaxed);

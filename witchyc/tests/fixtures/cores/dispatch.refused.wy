@@ -1,0 +1,36 @@
+import scheduler
+import tasks
+import task_group
+import cores
+
+type Local:
+    number: U64
+impl !Send for Local
+
+trait Tick:
+    fn tick(self: &Self) -> U64 suspends
+
+type Counter:
+    count: U64
+impl Tick for Counter:
+    fn tick(self: &Counter) -> U64:
+        let kept = Local((*self).count)
+        pass()
+        return kept.number
+
+fn call<T: Any + Tick>(value: &T) -> U64 suspends:
+    return value.tick()
+
+fn compute() -> U64 suspends:
+    let counter = Counter(5)
+    return call(&counter)
+
+fn run(all: &mut Spawner<U64>) -> U64 suspends:
+    let Ok(handle): Handle = all.spawn(once fn() -> U64: compute()) else Err(refused):
+        return 1
+    return 0
+
+fn main(allocator: Allocator):
+    let Ok(mut cores): Cores<U64> = Cores.new(&allocator, 2) else Err(why):
+        return
+    let answer: Result<U64, RunError> = cores.block_on(once fn(all: &mut Spawner<U64>) -> U64: run(all))

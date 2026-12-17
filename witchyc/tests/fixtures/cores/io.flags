@@ -1,0 +1,3 @@
+build: --heap-pages=64
+run: --listen=127.0.0.1:48762 --net=127.0.0.1:48762 --clock --deadline-ms=4000
+run-wasm: --module-bytes=262144 --memory-pages=128 --fuel=200000000

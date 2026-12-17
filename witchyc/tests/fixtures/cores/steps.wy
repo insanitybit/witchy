@@ -1,0 +1,61 @@
+import console
+import cores
+import task_group
+import tasks
+import scheduler
+
+fn add(value: &mut U64) suspends:
+    pass()
+    *value += 1
+
+fn moving(n: U64) -> U64 suspends:
+    // The first local is dead before a pause. The second is created
+    // after the last pause. Neither crosses a thread boundary.
+    let before = Local(n)
+    let mut value = before.value
+    for index in 0..16:
+        add(&mut value)
+    report(3)
+    let after = Local(value)
+    return after.value
+
+type Local:
+    value: U64
+impl !Send for Local
+
+fn pinned() -> U64 suspends:
+    let here = Local(6)
+    pass()
+    return here.value
+
+fn run(all: &mut Spawner<U64>) -> U64 suspends:
+    let Ok(a): Handle = all.spawn(once fn() -> U64: moving(20)) else Err(refused):
+        return 1
+    let Ok(b): Handle = all.spawn_pinned(once fn() -> U64: pinned()) else Err(refused):
+        return 2
+    let Ok(first) = all.join(a) else Err(why):
+        return 3
+    let Ok(second) = all.join(b) else Err(why):
+        return 4
+    let Completed(x) = first else Unstarted:
+        return 5
+    let Completed(y) = second else Unstarted:
+        return 6
+    return x + y
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for width in 1..4:
+        let Ok(mut cores): Cores<U64> = Cores.with_limits(&allocator, width, 4, 16384) else Err(why):
+            return
+        let result: Result<U64, RunError> = cores.block_on(once fn(all: &mut Spawner<U64>) -> U64: run(all))
+        match result:
+            Ok(n):
+                console.print_int(n)
+                console.print_int(cores.reported())
+                static if target.backend == .Native:
+                    if width > 1 && cores.submitted() < 17:
+                        console.line("missing worker steps")
+                    if width == 1 && cores.submitted() != 0:
+                        console.line("missing local execution")
+            Err(why):
+                console.line("failed")

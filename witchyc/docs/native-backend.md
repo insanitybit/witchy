@@ -237,10 +237,15 @@ linear-memory confinement, fuel, deadlines, and output limits.
 
 On both native targets, tasks keep their frames on a separate guarded stack.
 Spawn copies the flattened task input, and a compiler-generated entry
-adapter passes it to the selected Witchy function. Step and pause exchange
-words on the calling thread. Close releases a finished task. Native
-stacks have a 64 KiB minimum and a 1 MiB maximum, and the runtime supports
-up to 4096 live tasks across the process. On Linux, the guest seccomp filter permits an
+adapter passes it to the selected Witchy function. A step normally runs on
+the calling thread. [`Cores`](cores.md) can lend a movable task to a worker
+until its next pause or return. The scheduler collects the worker ticket
+before reading the stack, delivering another resume word or closing it.
+Each table slot is claimed atomically and carries a generation. A failed
+allocation gives back the claim. Close releases a finished task before
+publishing the slot as free. Native stacks have a 64 KiB minimum and a
+1 MiB maximum. The process has 16,384 task slots and 16,384 timers.
+Each scheduler admits up to 4,096 tasks. On Linux, the guest seccomp filter permits an
 allocator-enabled program to remove access with `mprotect(PROT_NONE)` for these
 guards. Adding access with `mprotect` is denied.
 
@@ -261,11 +266,13 @@ packed two-lane parameters and results. The runtime checks result size,
 and collection frees the buffer after publication.
 
 The [runtime lock](../runtime/native/threads.rs) protects shared tables
-once threading begins. Each standard stream has a separate lock.
+once threading begins. The socket, poll and timer tables share a dedicated
+network lock. Each standard stream has a separate lock.
 `Console.share` keeps individual writes whole. `Dir.try_clone` provides
 another directory handle. The table holds 255 directories and files at
-once across all threads. File reads, selected directory calls and blocking
-network waits can release the shared lock while using reserved resources.
+once across all threads. File reads and selected directory calls can release
+the runtime lock while using reserved resources. Each socket transfer
+reserves its descriptor and buffer before dropping the network lock.
 The pool has a separate mutex for admission and completion.
 
 Native qualification compiled and ran all 25 successful fixtures under
@@ -1253,30 +1260,32 @@ Linux sandbox; the crates are described below.
 | OS adapters | Selected Darwin and Linux layouts and signatures are compared against C headers. Runtime fixtures exercise child waits and Linux metadata. Kani logic and sandbox harnesses cover bounded parsing and state transitions. | Check remaining C signatures and layouts, Linux ABI behavior, initialized return lengths, and descriptor ownership through failure and cleanup paths. |
 | Crypto | Kani proves digest length admission and early rejection. CommonCrypto and pinned AWS-LC fixtures exercise selected calls on macOS and Linux ARM64. | Check the remaining Rust pointer, buffer, ownership and callback contracts against the linked provider on each supported platform. |
 
-The two direct task-switch call sites are `witchy_task_step` and
+The two direct task-switch call sites are `resume` and
 `yield_task`. Both pass raw pointers to the two embedded contexts and
 retain a raw task pointer across the switch. The bootstrap passes a raw
 pointer to the task input and creates no Rust borrow that spans the
-entry call. The task status gates protect the mapping from reclamation
-while a caller can still switch into it. This trace covers the references
+entry call. Task status and an outstanding worker ticket protect the mapping from
+reclamation while a caller can still switch into it. The scheduler can
+read the status again only after collecting the worker's last step. This trace covers the references
 created by the switch and bootstrap code itself.
 
 The installed runtime signal handler has its own state path.
 `request_stop`, installed while an `Exec` child runs, sets an atomic flag.
 It does not touch `Global` or `State`. The runtime's other signal
 dispositions install SIG_IGN or SIG_DFL. Dedicated and pooled workers start through
-`threads.rs`. Shared tables use the runtime lock once threading starts.
-Standard stream operations, worker coordination and per-socket buffers
-use the ownership or synchronization rules above. Allocation accounting
-uses atomics. Task switching stays on the calling thread. Tracing every
+`threads.rs`. Shared tables use the runtime or network lock once
+threading starts. Standard streams, worker coordination, channels and
+per-socket buffers use their own synchronization. Allocation accounting
+uses atomics. Task switches use the current thread's context. Tracing every
 `State::with` closure through its callees remains open.
 
 The timer ABI confines its `TIMERS` borrows to table lookup, insertion
 or retirement. It copies the deadline before writing to the ABI output.
-Socket operations reserve a slot under the runtime lock. A blocking
-transfer retains exclusive use of that slot's buffer while the lock is
-released. An unlocked descriptor poll pins requested sockets with
-close-on-exec duplicates and checks the original tokens again on return.
+Socket operations reserve a slot under the network lock. A transfer
+retains exclusive use of that slot's buffer while the lock is released.
+The descriptor poll rechecks tokens after an unlocked wait. Reuse of a
+cached registration set requires its version to remain current. Concurrent
+close, dial replacement and membership changes invalidate that version.
 Group membership edits nest the
 `SOCKETS` borrow inside `GROUPS`, and address assembly returns owned
 copies of its temporary data. The Exec state is moved out of its cell
@@ -1652,6 +1661,22 @@ satisfied:
   only the timer that holds it; a new timer takes the first free place from `next`, changes no
   other, and is found by its handle.
 - an accepted environment name is plain; a file identity is two decimal numbers.
+- task handles keep the slot number and cannot wrap. Jobs survive stealing
+  and each leaves the queues once. A round trip through a channel ring
+  preserves order and a closing receiver only drains published slots.
+
+From `witchyc`, run the scheduling proofs with
+
+```sh
+mise exec -- mbx exec cargo-kani kani --manifest-path tools/native-logic-kani/Cargo.toml \
+  --default-unwind 16 -Z unstable-options --ignore-global-asm \
+  --harness timers:: --harness channel_slots:: \
+  --harness each_job_is_taken --harness a_task_handle_cannot
+```
+
+The proofs exclude the stack switch assembly. See the
+[multicore tests](cores.md#checking-changes) for real stack switches,
+wake races and bounded searches over interleavings.
 
 They bound input length, and say nothing of the code that calls these functions. The crate
 includes most of the runtime's files to reach these functions, so a file that gains a dependency

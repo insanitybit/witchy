@@ -297,8 +297,10 @@ impl Lower<'_> {
             s::Value::ThreadJoin(_)=>c::Value::Unreachable,
             s::Value::Worker(op,mut args)=>match op {
                 s::WorkerOp::Supported | s::WorkerOp::Cancelled => c::Value::Bool(false),
-                s::WorkerOp::Open | s::WorkerOp::Stat => c::Value::U64(0),
-                s::WorkerOp::Close => c::Value::Unit,
+                s::WorkerOp::Team | s::WorkerOp::TestOrder | s::WorkerOp::Open | s::WorkerOp::Stat => c::Value::U64(0),
+                s::WorkerOp::Attach | s::WorkerOp::Close | s::WorkerOp::Movable | s::WorkerOp::Transfer => c::Value::Unit,
+                s::WorkerOp::Coordinated | s::WorkerOp::WasmPark => return self.expr(args.remove(0), locals),
+                s::WorkerOp::GateNew | s::WorkerOp::Gate => c::Value::Unreachable,
                 s::WorkerOp::Cancel | s::WorkerOp::Ready | s::WorkerOp::Token => c::Value::Unreachable,
                 s::WorkerOp::Inline => c::Value::Worker(Box::new(self.expr(args.remove(0),locals)?)),
             },

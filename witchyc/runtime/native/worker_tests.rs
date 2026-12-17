@@ -32,6 +32,12 @@ fn tickets_and_storage_are_bounded_even_before_dispatch() {
 // independent local-registry test in parallel with either of these tests.
 static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+pub(crate) fn threaded() -> impl Drop {
+    let owner = RUNTIME.lock().unwrap();
+    assert!(initialize());
+    owner
+}
+
 static ENTERED: AtomicUsize = AtomicUsize::new(0);
 static COMPLETED: AtomicUsize = AtomicUsize::new(0);
 
@@ -137,7 +143,7 @@ fn partial_launch_cancel_publish_collect_and_shutdown() {
     let key = witchy_worker_token(queued);
     while flags(queued) == 0 {
         assert!(Instant::now() < end);
-        wait(&[key], 50);
+        wait(&[key], 50, false);
     }
     assert_eq!(flags(queued), 4);
     assert_eq!(COMPLETED.load(Ordering::Acquire), 2);
@@ -189,7 +195,7 @@ fn concurrent_owners_collect_only_their_own_results() {
                     // for the requested ticket makes its result available.
                     while flags(last) == 0 {
                         assert!(Instant::now() < end);
-                        wait(&[key], 50);
+                        wait(&[key], 50, false);
                     }
                     for (i, ticket) in tickets.into_iter().enumerate().rev() {
                         assert_eq!(take(ticket), base + i as u64);
@@ -224,7 +230,7 @@ fn a_single_submission_wakes_a_worker_of_its_own_team() {
             assert!(is_ticket(ticket));
             while flags(ticket) == 0 {
                 assert!(Instant::now() < end);
-                wait(&[witchy_worker_token(ticket)], 50);
+                wait(&[witchy_worker_token(ticket)], 50, false);
             }
             assert_eq!(take(ticket), n);
         }
@@ -266,3 +272,6 @@ fn small_transfers_and_heap_transfers_use_the_same_admission_rules() {
     witchy_worker_close(id);
     empty();
 }
+
+#[path = "worker_stack_tests.rs"]
+mod stack;

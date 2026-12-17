@@ -1,0 +1,22 @@
+import scheduler
+import tasks
+import task_group
+import cores
+
+fn compute(own: Allocator) -> U64 suspends:
+    let Ok(children): TaskGroup<U64> = TaskGroup.new(&own, 1, 16384) else Err(why):
+        return 1
+    using group = children:
+        pass()
+        return group.len()
+
+fn run(all: &mut Spawner<U64>, own: Allocator) -> U64 suspends:
+    let Ok(handle): Handle = all.spawn(once fn() -> U64: compute(own)) else Err(refused):
+        return 1
+    return 0
+
+fn main(allocator: Allocator):
+    let Ok(mut cores): Cores<U64> = Cores.new(&allocator, 2) else Err(why):
+        return
+    let own: Allocator = allocator.share()
+    let answer: Result<U64, RunError> = cores.block_on(once fn(all: &mut Spawner<U64>) -> U64: run(all, own))
