@@ -135,6 +135,10 @@ mod relay {
                 worker_time,
             )
         })();
+        // Stop and reap the listener before closing its service connection.
+        // Otherwise an interrupted request can observe EOF and send an
+        // unavailable response while the relay is shutting down.
+        drop(server);
         drop(connection);
         result
     }
