@@ -1,0 +1,112 @@
+// Each accepted socket moves into a fresh child. A stop on one
+// connection must leave the other's keep-alive and state alone.
+import console
+import cores
+import http_server
+import net
+import scheduler
+import span
+import task_group
+
+type Routes:
+    stop: Route
+
+impl Extract<Bool> for Routes:
+    fn extract(self: &Routes, request: &Request, allocator: &Allocator) -> Result<Bool, Direct>:
+        return Ok(self.stop.matches(request))
+
+type Counter:
+    hits: U64
+
+impl Apply<Bool> for Counter:
+    fn apply(self: &mut Counter, stop: Bool, reply: &mut Reply, allocator: &Allocator):
+        self.hits += 1
+        reply.number(self.hits)
+        if stop:
+            reply.stop_server()
+
+fn accepted(socket: Socket, heap: Allocator, clock: Clock) -> U64 suspends:
+    let Ok(stop) = Route.get("/stop") else Err(why):
+        socket.close()
+        return 0
+    let routes = Routes(stop)
+    let mut counter = Counter(0)
+    let mut bounds = limits()
+    bounds.head_bytes = 512
+    bounds.body_bytes = 256
+    bounds.requests = 2
+    let Ok(n) = serve_connection(socket, &heap, &clock, &routes, &mut counter, bounds) else Err(why):
+        return 0
+    if counter.hits != n:
+        return 0
+    return 10 * n
+
+fn ask(socket: &Socket, request: &str, answer: &str) -> Bool suspends:
+    if let Err(why) = socket.write_all(request.as_bytes()):
+        return false
+    let mut bytes: [U8; 256] = [0; 256]
+    let mut n: U64 = 0
+    while n < 256:
+        let Ok(count) = socket.read(bytes.slice_mut().part(n, 256)) else Err(why):
+            return false
+        if count == 0:
+            break
+        n += count
+        if Span.of(bytes.slice().part(0, n)).ends_with_text(answer):
+            return true
+    return false
+
+fn dial(net: &Net) -> Result<Socket, NetError> suspends:
+    static if target.backend == .Native:
+        return net.connect_async("127.0.0.1:48763")
+    return net.connect("127.0.0.1:48763")
+
+fn client(net: Net, stop: Bool) -> U64 suspends:
+    let Ok(socket) = dial(&net) else Err(why):
+        return 0
+    let mut n: U64 = 0
+    if stop:
+        if ask(&socket, "GET /stop HTTP/1.1\r\nHost: 127.0.0.1:48763\r\n\r\n", "Connection: close\r\n\r\n1"):
+            n += 1
+    else:
+        if ask(&socket, "GET / HTTP/1.1\r\nHost: 127.0.0.1:48763\r\n\r\n", "Connection: keep-alive\r\n\r\n1"):
+            n += 1
+            if ask(&socket, "GET / HTTP/1.1\r\nHost: 127.0.0.1:48763\r\n\r\n", "Connection: close\r\n\r\n2"):
+                n += 1
+    let mut byte: [U8; 1] = [0]
+    if let Ok(count) = socket.read(byte.slice_mut()):
+        if count == 0:
+            n += 100
+    socket.close()
+    return n
+
+fn run(all: &mut Spawner<U64>, listener: Listener, net: Net, clock: Clock, heap: Allocator) -> Result<U64, U64> suspends:
+    for stop in [true, false]:
+        let finish: Bool = *stop
+        let Ok(own): Net = net.only("127.0.0.1:48763") else Err(why):
+            return Err(1)
+        let Ok(handle): Handle = all.spawn(fn() -> U64: client(own, finish)) else Err(refused):
+            return Err(2)
+    for i in 0..2:
+        let Ok(socket): Socket = listener.accept() else Err(why):
+            return Err(3)
+        let own: Allocator = heap.share()
+        let time: Clock = clock.share()
+        let Ok(handle): Handle = all.spawn(fn() -> U64: accepted(socket, own, time)) else Err(refused):
+            return Err(4)
+    let mut total: U64 = 0
+    while all.len() > 0:
+        let Ok(pair) = all.next() else Err(why):
+            return Err(5)
+        let (handle, ended) = pair
+        let Completed(n) = ended else Unstarted:
+            return Err(6)
+        total += n
+    return Ok(total)
+
+fn main(out: Console<Write>, listener: Listener, net: Net, clock: Clock, heap: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&heap, 3, 4, 65536)?
+    let own: Allocator = heap.share()
+    let result: Result<U64, U64> = cores.block_on(fn(all: &mut Spawner<U64>) -> Result<U64, U64>: run(all, listener, net, clock, own))?
+    out.print_int(result?)
+    return Ok(())

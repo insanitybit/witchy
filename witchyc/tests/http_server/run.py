@@ -32,9 +32,9 @@ def start(program, native, *flags):
         port = probe.getsockname()[1]
     address = f"127.0.0.1:{port}"
     if native:
-        # The native launcher takes its grants in this order.
-        command = [program, "--output", "--allocator", f"--listen={address}", "--clock", "--deadline-ms=20000",
-                   *(flag for flag in flags if flag.startswith("--net-bytes"))]
+        # The native launcher takes grants. The test bounds its socket
+        # operations and waits for the child, including during shutdown.
+        command = [program, "--output", "--allocator", f"--listen={address}", "--clock"]
     else:
         command = [os.environ["WITCHY_WASMTIME_HOST"], program, "--output", "--allocator", "--clock",
                    f"--listen={address}", "--deadline-ms=20000", "--fuel=4000000000", "--module-bytes=1048576", *flags]
@@ -166,35 +166,34 @@ def check_users(work, native):
         gone.sendall(f"POST /users HTTP/1.1\r\nHost: {address}\r\nContent-Length: 40\r\n\r\n{{\"name\":".encode())
         gone.close()
         assert call(address, port, "GET", "/users/42")[0] == 200
-        crowded = 0
-        if not native:
-            # More connections than the server's heap holds: the rest are answered 503, and
-            # it serves again once they have gone. (A native process holds 16 streams, and
-            # one more waits to be accepted instead.)
-            crowd = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(48)]
-            answers = []
-            # A refused connection is answered without being asked anything.
-            time.sleep(0.3)
-            refused, _, _ = select.select(crowd, [], [], 0)
-            for conn in crowd:
-                if conn not in refused:
-                    conn.sendall(f"GET /users/1 HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n".encode())
-            for conn in crowd:
-                data = b""
-                while chunk := conn.recv(65536):
-                    data += chunk
-                answers.append(int(data.split(b" ", 2)[1]))
-                conn.close()
-            assert set(answers) == {200, 503} and answers[0] == 200, answers
-            assert call(address, port, "GET", "/users/42")[0] == 200
-            crowded = answers.count(200) + 1
+        # Exceed the 64 connections admitted on native, or the example's
+        # smaller Wasm heap. The server should still accept after a refusal.
+        crowd = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(72 if native else 48)]
+        answers = []
+        # A refused connection is answered without being asked anything.
+        time.sleep(0.3)
+        refused, _, _ = select.select(crowd, [], [], 0)
+        for conn in crowd:
+            if conn not in refused:
+                conn.sendall(f"GET /users/1 HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n".encode())
+        for conn in crowd:
+            data = b""
+            while chunk := conn.recv(65536):
+                data += chunk
+            answers.append(int(data.split(b" ", 2)[1]))
+            conn.close()
+        assert set(answers) == {200, 503} and answers[0] == 200, answers
+        assert call(address, port, "GET", "/users/42")[0] == 200
+        crowded = answers.count(200) + 1
         # A connection idle between requests and one that never sent anything do not hold
         # up a stop: the limit they would otherwise sit out is 2 seconds.
         idle = socket.create_connection(("127.0.0.1", port), timeout=5)
         idle.sendall(f"GET /users/1 HTTP/1.1\r\nHost: {address}\r\n\r\n".encode())
         first = b""
         while not first.endswith(b'"Ada"}'):
-            first += idle.recv(65536)
+            part = idle.recv(65536)
+            assert part, first
+            first += part
         assert first.startswith(b"HTTP/1.1 200 "), first
         silent = socket.create_connection(("127.0.0.1", port), timeout=5)
         assert call(address, port, "POST", "/stop") == (200, b"stopping")

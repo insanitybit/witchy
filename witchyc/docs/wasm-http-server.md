@@ -99,14 +99,32 @@ gives back.
    owned command from it. `Err(Direct)` is an answer given on the spot: a refusal (400,
    404, 405) or a route that needs no state. Such a request never reaches the state.
 2. **Apply, in `serve`'s task.** `serve` takes commands one at a time, in the order they
-   were handed over, and calls `apply` with the state. `apply` is not `suspends`: an
-   implementation that pauses is refused at compile time, so no other task runs while it
-   does and the state is never seen half changed. `apply` has no socket. Its `Reply` is
-   owned text with a byte limit.
+   were handed over, and calls `apply` with exclusive access to its state.
+   The compiler rejects an implementation that pauses. Other workers can
+   keep running. `apply` has no socket. Its `Reply` is owned text with a byte limit.
 3. **Write, in the connection's task.** The task writes the reply, pausing while the
    socket takes no more.
 
 A client that is slow to send or slow to read holds up its own task and nothing else.
+
+## Independent connections
+
+When each connection has its own state, accept the socket yourself and
+move it into a child of [`Cores`](cores.md). Call
+`serve_connection(socket, &heap, &clock, &routes, &mut state, bounds)`
+there. The task reads, applies and writes in order. Different connections
+can run on different workers. [A complete example](../tests/fixtures/cores/http.wy)
+serves two clients with separate counters.
+
+This call consumes the socket and closes it on every return. On success it
+returns the number of answers, including direct responses. It uses the
+same HTTP framing, byte limits and exchange deadline as `serve`. An
+`exchange_ms` of zero or a `head_bytes` below 64 returns `Err(BadLimits)`.
+The caller bounds admission and chooses the stack size. The `connections`,
+`queue` and `stack_bytes` fields have no effect on an accepted socket.
+`reply.stop_server()` and the `requests` command limit close this connection
+after its last reply. The listener stays with the caller. To serialize
+updates to one shared state, use `serve`.
 
 ## Requests
 
@@ -240,7 +258,8 @@ The [native runtime](native-backend.md#endpoint-scoped-networking) allocates
 socket slots as connections arrive. Size the process descriptor limit for
 the listener, sockets, kernel event queue and other open files. Each task
 also needs a guarded stack, head and body buffers. Other schedulers and
-directly spawned tasks share the native process limit of 4096 live tasks.
+directly spawned tasks share the native process limit of 16,384 live tasks.
+Each native scheduler can run up to 4,096 tasks at once.
 
 A refusal is written and the connection closed without reading what the client has still
 to send. A client that sends on can have the connection reset and lose the answer: a body

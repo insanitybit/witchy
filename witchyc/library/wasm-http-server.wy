@@ -34,10 +34,14 @@
 // pause at a time, and extracts an owned command from it; a request it cannot make a
 // command of is answered there and never reaches the state. `serve`'s task takes commands
 // one at a time in the order they were handed over and applies each to the state: `apply`
-// has no socket, runs to its end with nothing else running, and its reply is owned text of
+// has no socket, runs to its end without pausing, and its reply is owned text of
 // bounded length. The connection's task then writes the reply. Nothing borrowed from the
 // state reaches another task: what `apply` reads from the state is written into the reply
 // before `apply` returns.
+//
+// For independent state per connection, accept a socket and pass it to
+// `serve_connection` in a task of your own. A movable task can own the
+// socket, the routes and the state together.
 //
 // A connection that is slow to send or slow to read holds up only its own task, and is
 // closed at its time limit. Connections past the limit are refused, and commands past the
@@ -627,7 +631,11 @@ type Serving<C, X>:
 impl<C: 'static + Any + Discard, X: 'static + Any + Extract<C>> once fn(&X) -> U64 for Serving<C, X>:
     fn call_once(self: Serving<C, X>, a0: &X) -> U64:
         let Serving(socket, port, allocator, clock, limits) = self
-        return connection(a0, socket, port, allocator, clock, limits)
+        let mut service = port
+        let mut given: Commands<C> = Commands(service.shut_key())
+        let count = connection(a0, socket, &mut given, &mut service, allocator, clock, limits)
+        service.close()
+        return count
 
     // Told to stop before it began: the connection is closed, with nothing read.
     fn discard(self: Serving<C, X>):
@@ -741,20 +749,74 @@ fn framing_status(reason: FramingError) -> U64:
         _:
             return 400
 
+// The framing, limits and socket handling are the same for a connection
+// owned by serve and for one handed to a worker. Only the former shares
+// application state, through its local command port.
+trait Dispatch<C, S>:
+    fn wait_read(self: &Self, state: &S, clock: &Clock, timer: U64, due: U64, entry: U64, begun: Bool) -> Bool suspends
+    fn answer(self: &mut Self, state: &mut S, command: C, allocator: &Allocator, limits: Limits) -> Result<Sent, CallError<C>> suspends
+    fn stopping(self: &Self) -> Bool
+
+type Commands<C>:
+    shut: U64
+
+impl<C: 'static + Any + Discard> Dispatch<C, Port<C, Sent>> for Commands<C>:
+    fn wait_read(self: &Commands<C>, state: &Port<C, Sent>, clock: &Clock, timer: U64, due: U64, entry: U64, begun: Bool) -> Bool:
+        if !begun && state.is_shut():
+            return false
+        let mut shut = waiter((*self).shut)
+        if !begun:
+            shut.also()
+        // Keep the stop waiter linked until the read or timer wakes.
+        let awake = ready(clock, timer, due, entry)
+        return awake
+
+    fn answer(self: &mut Commands<C>, state: &mut Port<C, Sent>, command: C, allocator: &Allocator, limits: Limits) -> Result<Sent, CallError<C>>:
+        return (*state).call(command)
+
+    fn stopping(self: &Commands<C>) -> Bool:
+        return false
+
+type Independent<C, S>:
+    applied: U64
+    stop: Bool
+
+impl<C: 'static + Any + Discard, S: Any + Apply<C>> Dispatch<C, S> for Independent<C, S>:
+    fn wait_read(self: &Independent<C, S>, state: &S, clock: &Clock, timer: U64, due: U64, entry: U64, begun: Bool) -> Bool:
+        return ready(clock, timer, due, entry)
+
+    fn answer(self: &mut Independent<C, S>, state: &mut S, command: C, allocator: &Allocator, limits: Limits) -> Result<Sent, CallError<C>>:
+        let Ok(mut reply): Reply = Reply.new(allocator, limits.reply_bytes) else Err(code):
+            return Err(Closed(command))
+        (*state).apply(command, &mut reply, allocator)
+        (*self).applied += 1
+        (*self).stop = reply.stop || (limits.requests != 0 && (*self).applied >= limits.requests)
+        return Ok(sent(reply))
+
+    fn stopping(self: &Independent<C, S>) -> Bool:
+        return (*self).stop
+
+// Own a single accepted socket. The caller has already bounded admission
+// and owns this connection's state. Both requests and stop_server apply
+// only to this connection. Always close the socket, including on refusal.
+pub fn serve_connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any + Apply<C>>(socket: Socket, allocator: &Allocator, clock: &Clock, routes: &X, state: &mut S, limits: Limits) -> Result<U64, ServeError> suspends:
+    if limits.head_bytes < 64 || limits.exchange_ms == 0:
+        socket.close()
+        return Err(BadLimits)
+    let mut session: Independent<C, S> = Independent(0, false)
+    return Ok(connection(routes, socket, &mut session, state, allocator.share(), clock.share(), limits))
+
 // Serves one connection: request after request until it closes, is told to stop, or runs
 // out of time. Gives back how many requests it answered.
-fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>>(routes: &X, socket: Socket, given: Port<C, Sent>, allocator: Allocator, clock: Clock, limits: Limits) -> U64 suspends:
-    let mut port = given
+fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any, D: Any + Dispatch<C, S>>(routes: &X, socket: Socket, session: &mut D, state: &mut S, allocator: Allocator, clock: Clock, limits: Limits) -> U64 suspends:
     let mut answers: U64 = 0
     let zero: U8 = 0
     let Ok(head): Vec<U8> = Vec.filled(&allocator, limits.head_bytes, zero) else Err(code):
         refuse(socket)
-        port.close()
         return answers
     let Ok(content): Vec<U8> = Vec.filled(&allocator, limits.body_bytes, zero) else Err(code):
         head.close()
         refuse(socket)
-        port.close()
         return answers
     let mut head_space = head
     let mut body_space = content
@@ -789,18 +851,11 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>>(routes:
                     Err(error):
                         match error:
                             WouldBlock:
-                                // With no request begun, a server that stops ends the
-                                // connection at once; one being read has its time.
-                                if !any && port.is_shut():
+                                let entry = wait_entry(socket.raw_handle(), true, false)
+                                if !(*session).wait_read(state, &clock, timer, due, entry, any):
+                                    if any && clock.now_ms() >= due:
+                                        status = 408
                                     serving = false
-                                else:
-                                    let mut shut = waiter(port.shut_key())
-                                    if !any:
-                                        shut.also()
-                                    if !ready(&clock, timer, due, wait_entry(socket.raw_handle(), true, false)):
-                                        if any && clock.now_ms() >= due:
-                                            status = 408
-                                        serving = false
                             _:
                                 serving = false
             else:
@@ -833,8 +888,10 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>>(routes:
                         Err(answer):
                             answered = respond_by(&socket, &clock, &allocator, timer, due, answer.status, answer.kind.as_str(), answer.body.as_str().as_bytes(), keep)
                         Ok(command):
-                            match port.call(command):
+                            match (*session).answer(state, command, &allocator, limits):
                                 Ok(reply):
+                                    if (*session).stopping():
+                                        keep = false
                                     answered = respond_by(&socket, &clock, &allocator, timer, due, reply.status, reply.kind.as_str(), reply.body.as_bytes(), keep)
                                     reply.discard()
                                 Err(why):
@@ -858,7 +915,6 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>>(routes:
             serving = answered && keep
         clock.end_timer(timer)
     socket.close()
-    port.close()
     head_space.close()
     body_space.close()
     return answers
