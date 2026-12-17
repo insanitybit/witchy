@@ -446,6 +446,11 @@ let PARKED = 8
 let RESUME = 18446744073709551614
 // It has linked a waiter: when it finishes, any of its waiters still linked are unlinked.
 let LINKED = 16
+// A step offering several waits may get more than one host answer in
+// the same poll. The low word names the registration for its lifetime.
+// Change the high word when one answer wins, before taking the next step.
+let SEVERAL = 32
+let WAIT_STEP = 4294967296
 
 // What a round saw.
 pub type Round:
@@ -743,15 +748,19 @@ impl Scheduler:
             let generation = (*scheduler).queue[at + 1]
             let word = (*scheduler).queue[at + 2]
             (*scheduler).next = at + 3
-            // A step queued for a registration that has ended since is dropped: the slot's
-            // generation has moved on, whoever holds the slot now.
-            if (*scheduler).runners[slot * 4] != 0 && (*scheduler).runners[slot * 4 + 1] == generation && (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1:
+            // Each host answer belongs to one wait. A key, however, may
+            // wake another child of a join, whose waiter stays linked
+            // across steps. Keep those wakes for this registration only.
+            let current = (*scheduler).runners[slot * 4 + 1]
+            let valid = current == generation || (entry_slot(word) >= WAITERS && entry_slot(word) < 2 * WAITERS && current % WAIT_STEP == generation % WAIT_STEP)
+            let flags = (*scheduler).runners[slot * 4 + 2]
+            if valid && flags / STARTED % 2 == 1:
                 seen.ready = true
-                if (*scheduler).runners[slot * 4 + 2] / PARKED % 2 == 1:
+                if flags / PARKED % 2 == 1:
                     if word == RESUME:
                         // Queued in the middle of its step: it goes on from there, and what
                         // it handed on before (ALSO) still stands.
-                        (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] - PARKED)
+                        (*scheduler).runners.index_set(slot * 4 + 2, flags - PARKED)
                         (*scheduler).advance(allocator, slot, 0)
                     else:
                         // A wakeup queued before the task was parked: its step goes on first
@@ -765,6 +774,14 @@ impl Scheduler:
                     // others (`join`) hands their waits on again only after it has stepped
                     // the one woken, and a key raised meanwhile still finds them.
                     (*scheduler).forget(slot)
+                    if flags / SEVERAL % 2 == 1:
+                        (*scheduler).runners.index_set(slot * 4 + 2, flags - SEVERAL)
+                        // The queue is consumed in batches. Even a parked
+                        // task must consume or requeue each old wake before
+                        // it can finish another wait, so no wake can span
+                        // a whole cycle of the high word.
+                        let next = U64.wrapping_add(current, WAIT_STEP)
+                        (*scheduler).runners.index_set(slot * 4 + 1, next)
                     (*scheduler).advance(allocator, slot, word)
             if (*scheduler).next == end && passes < 2 && ((*scheduler).raised.len() > 0 || (*scheduler).woke):
                 passes += 1
@@ -824,6 +841,7 @@ impl Scheduler:
                             (*scheduler).handle(allocator, token - SCHEDULER)
                         else:
                             if token >= ALSO:
+                                (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] | SEVERAL)
                                 (*scheduler).record(allocator, token - ALSO, slot)
                             else:
                                 (*scheduler).record(allocator, token, slot)
@@ -852,7 +870,7 @@ impl Scheduler:
             (*scheduler).forget_waiters(slot)
         (*scheduler).runners.index_set(slot * 4, 0)
         (*scheduler).runners.index_set(slot * 4 + 2, 0)
-        (*scheduler).runners.index_set(slot * 4 + 1, (*scheduler).runners[slot * 4 + 1] + 1)
+        (*scheduler).runners.index_set(slot * 4 + 1, ((*scheduler).runners[slot * 4 + 1] % WAIT_STEP) + 1)
         (*scheduler).live -= 1
         if let Err(_) = (*scheduler).free.push_spare_mut(slot):
             unreachable
@@ -877,7 +895,7 @@ impl Scheduler:
                 status = AT_LIMIT
             else:
                 let slot = (*scheduler).take_slot(a, 0)
-                reply = slot * 4294967296 + (*scheduler).runners[slot * 4 + 1] % 4294967296
+                reply = slot * WAIT_STEP + (*scheduler).runners[slot * 4 + 1] % WAIT_STEP
         else:
             if op == RAISE || op == ROOM:
                 if op == RAISE:
@@ -886,9 +904,9 @@ impl Scheduler:
                     reply = (*scheduler).free.len()
             else:
                 // The others name a registration: its slot and generation.
-                let slot = a / 4294967296
-                let generation = a % 4294967296
-                if slot >= (*scheduler).runners.len() / 4 || (*scheduler).runners[slot * 4] == 0 || (*scheduler).runners[slot * 4 + 1] % 4294967296 != generation:
+                let slot = a / WAIT_STEP
+                let generation = a % WAIT_STEP
+                if slot >= (*scheduler).runners.len() / 4 || (*scheduler).runners[slot * 4] == 0 || (*scheduler).runners[slot * 4 + 1] % WAIT_STEP != generation:
                     status = STALE
                 else:
                     let started = (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1
@@ -904,13 +922,13 @@ impl Scheduler:
                         else:
                             (*scheduler).runners.index_set(slot * 4, 0)
                             (*scheduler).runners.index_set(slot * 4 + 2, 0)
-                            (*scheduler).runners.index_set(slot * 4 + 1, (*scheduler).runners[slot * 4 + 1] + 1)
+                            (*scheduler).runners.index_set(slot * 4 + 1, ((*scheduler).runners[slot * 4 + 1] % WAIT_STEP) + 1)
                             (*scheduler).live -= 1
                             if let Err(_) = (*scheduler).free.push_spare_mut(slot):
                                 unreachable
                     if op == CANCEL:
                         if (*scheduler).runners[slot * 4 + 2] / CANCELLING % 2 == 0:
-                            (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + CANCELLING)
+                            (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] | CANCELLING | SEVERAL)
                             if started:
                                 (*scheduler).enqueue(allocator, slot, CANCELLED)
         (*request).reply = reply
@@ -1079,7 +1097,7 @@ impl Scheduler:
         let mut slot: U64 = 0
         while slot < (*scheduler).runners.len() / 4:
             if (*scheduler).runners[slot * 4] != 0 && (*scheduler).runners[slot * 4 + 2] / CANCELLING % 2 == 0:
-                (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + CANCELLING)
+                (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] | CANCELLING | SEVERAL)
                 if (*scheduler).runners[slot * 4 + 2] / STARTED % 2 == 1:
                     (*scheduler).enqueue(allocator, slot, CANCELLED)
             slot += 1

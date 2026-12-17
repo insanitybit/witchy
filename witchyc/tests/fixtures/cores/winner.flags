@@ -1,0 +1,3 @@
+build: --heap-pages=16
+run: --clock --deadline-ms=3000
+run-wasm: --module-bytes=262144 --memory-pages=32 --fuel=20000000

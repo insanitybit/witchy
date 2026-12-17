@@ -1,0 +1,42 @@
+// A single poll sees both timers. Only one can end this wait. The
+// losing readiness must not continue the task past its next pause.
+import console
+import cores
+import net
+import scheduler
+import task_group
+import tasks
+
+fn simultaneous(clock: Clock) -> U64 suspends:
+    let now = clock.now_ms()
+    let first = clock.timer(now)
+    let second = clock.timer(now)
+    pause(ALSO + first)
+    let woke = pause_for(second)
+    clock.end_timer(first)
+    clock.end_timer(second)
+    if entry_slot(woke) != entry_slot(first):
+        return 1
+    let next = clock.timer(clock.now_ms() + 2)
+    let again = pause_for(next)
+    clock.end_timer(next)
+    if entry_slot(again) != entry_slot(next):
+        return 2
+    return 42
+
+fn run(all: &mut Spawner<U64>, clock: Clock) -> U64 suspends:
+    let Ok(child): Handle = all.spawn(once fn() -> U64: simultaneous(clock)) else Err(why):
+        return 3
+    let Ok(result) = all.join(child) else Err(why):
+        return 4
+    let Completed(n) = result else Unstarted:
+        return 5
+    return n
+
+fn main(console: Console<Write>, heap: Allocator, clock: Clock) -> Result<(), U64>:
+    for width in [1, 3]:
+        let mut group: Cores<U64> = Cores.with_limits(&heap, *width, 1, 16384)?
+        let ticks: Clock = clock.share()
+        let n: U64 = group.block_on(once fn(all: &mut Spawner<U64>) -> U64: run(all, ticks))?
+        console.print_int(n)
+    return Ok(())

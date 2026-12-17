@@ -61,6 +61,10 @@ Rules the scheduler keeps:
   poll between (a request read, applied by the task that owns the state, and answered).
   What is queued after that waits for the next round, so tasks that wake each other
   without end do not keep the host from being asked.
+- When [two host entries are ready](../tests/fixtures/cores/winner.wy)
+  in one poll, the first ready entry in registration order wins. Other
+  answers from that wait expire before the task starts its next step.
+  A join can still have a key wake for a different child in the queue.
 - A wakeup carries no meaning of its own. Every wait in these libraries reads the state it
   waits for after waking and waits again if it has not changed.
 - A task being cancelled is handed `CANCELLED` on every resume until it finishes.
