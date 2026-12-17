@@ -8,7 +8,7 @@ export CARGO_TARGET_DIR="$PWD/witchyc/target"
 case "${1:-}" in
     rust|native|borrowck|multicore) suite=$1; shift ;;
     "") suite=all ;;
-    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | native [-k PATTERN] [--with COVEN_PREFIX GRIMOIRE_PREFIX] | borrowck | multicore [--repeat N]]" >&2; exit 2 ;;
+    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | native [-k PATTERN] [--with COVEN_PREFIX GRIMOIRE_PREFIX] | borrowck | multicore [--repeat N] [--pressure]]" >&2; exit 2 ;;
 esac
 
 # Only the CLI integration tests select external proof tools. Avoid

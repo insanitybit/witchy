@@ -1,0 +1,92 @@
+// Return through ? with children still waiting. The run can return only
+// after every child's result or unstarted closure has been discarded once.
+import console
+import cores
+import channel
+import thread_channel
+import task_group
+import scheduler
+import tasks
+
+type Receipt:
+    id: U64
+    log: ThreadSender<U64>
+
+impl Discard for Receipt:
+    fn discard(self: Receipt):
+        let Receipt(id, log) = self
+        if let Err(back) = log.try_send(id):
+            unreachable
+
+fn pending(ticket: Receipt, ready: ThreadSender<U64>, held: ThreadSender<U64>, input: ThreadReceiver<U64>) -> Receipt suspends:
+    let mut receiver = input
+    if let Err(back) = ready.try_send(1):
+        unreachable
+    for n in 0..2:
+        let Err(why) = receiver.receive() else Ok(value):
+            unreachable
+        if let Ended = why:
+            unreachable
+    report(held.len() + 1)
+    return ticket
+
+fn leave() -> Result<U64, U64>:
+    return Err(23)
+
+fn start(all: &mut Spawner<Receipt>, heap: Allocator, log: ThreadSender<U64>) -> Result<U64, U64> suspends:
+    let first: Receipt = Receipt(0, log.share())
+    let Ok(child): Handle = all.spawn(once fn() -> Receipt: first) else Err(back):
+        back.work.discard()
+        return Err(1)
+    all.cancel(child)
+    let Ok(ended) = all.join(child) else Err(why):
+        return Err(2)
+    if let Completed(receipt) = ended:
+        return Err(3)
+    let barrier: ThreadChannel<U64> = ThreadChannel.new(&heap, 8)?
+    let ThreadChannel(out, input) = barrier
+    let mut begun = input
+    for id in 1..9:
+        let pair: ThreadChannel<U64> = ThreadChannel.new(&heap, 1)?
+        let ThreadChannel(held, reader) = pair
+        let kept: ThreadSender<U64> = held
+        let rx: ThreadReceiver<U64> = reader
+        let book: Receipt = Receipt(id, log.share())
+        let note: ThreadSender<U64> = out.share()
+        let job = once fn() -> Receipt: pending(book, note, kept, rx)
+        if id == 1:
+            let Ok(handle): Handle = all.spawn_pinned(job) else Err(back):
+                back.work.discard()
+                return Err(4)
+        else:
+            let Ok(handle): Handle = all.spawn(job) else Err(back):
+                back.work.discard()
+                return Err(5)
+    for n in 0..8:
+        if let Err(why) = begun.receive():
+            return Err(6)
+    let answer = leave()?
+    return Ok(answer)
+
+fn main(console: Console<Write>, heap: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<Receipt> = Cores.with_limits(&heap, 4, 8, 32768)?
+    let pair: ThreadChannel<U64> = ThreadChannel.new(&heap, 10)?
+    let ThreadChannel(out, input) = pair
+    let mut log = input
+    let own: Allocator = heap.share()
+    let sender: ThreadSender<U64> = out
+    let result: Result<U64, U64> = cores.block_on(once fn(all: &mut Spawner<Receipt>) -> Result<U64, U64>: start(all, own, sender))?
+    let Err(code) = result else Ok(unexpected):
+        return Err(7)
+    console.print_int(code)
+    console.print_int(cores.reported())
+    let mut mask: U64 = 0
+    while let Ok(next) = log.try_receive():
+        let Some(id) = next else None:
+            return Err(8)
+        let bit = 1 << id
+        if (mask & bit) != 0:
+            return Err(9)
+        mask += bit
+    console.print_int(mask)
+    return Ok(())

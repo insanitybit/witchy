@@ -1,0 +1,62 @@
+// Independent senders publish boxed data into the same channel. The
+// receiver checks the next sequence number separately for each sender.
+import console
+import cores
+import scheduler
+import task_group
+import tasks
+import vec
+import thread_channel
+import channel
+
+let WRITERS = 16
+let COUNT = 256
+
+fn write(heap: Allocator, sender: ThreadSender<Vec<U64>>, id: U64) -> U64 suspends:
+    for n in 0..COUNT:
+        let Ok(message): Vec<U64> = Vec.filled(&heap, 3, id * COUNT + n) else Err(why):
+            return 1
+        if let Err(back) = sender.send(message):
+            return 2
+    return 0
+
+fn collect(all: &mut Spawner<U64>, heap: Allocator, capacity: U64) -> Result<U64, U64> suspends:
+    let made: ThreadChannel<Vec<U64>> = ThreadChannel.new(&heap, capacity)?
+    let ThreadChannel(root, input) = made
+    let mut messages = input
+    let mut counts: Vec<U64> = Vec.filled(&heap, WRITERS, 0)?
+    for i in 0..WRITERS:
+        let id: U64 = i
+        let own: Allocator = heap.share()
+        let sender: ThreadSender<Vec<U64>> = root.share()
+        let Ok(handle): Handle = all.spawn(once fn() -> U64: write(own, sender, id)) else Err(refused):
+            refused.work.discard()
+            return Err(11)
+    root.discard()
+    let mut total: U64 = 0
+    while let Ok(value) = messages.receive():
+        let id = value[0] / COUNT
+        if id >= WRITERS || counts[id] != value[0] % COUNT:
+            return Err(12)
+        if value.len() != 3 || value[1] != value[0] || value[2] != value[0]:
+            return Err(13)
+        counts.index_set(id, counts[id] + 1)
+        total += 1
+    while all.len() > 0:
+        let Ok(pair): (Handle, Ended<U64>) = all.next() else Err(why):
+            return Err(14)
+        let (handle, ended) = pair
+        let Completed(n) = ended else Unstarted:
+            return Err(15)
+        if n != 0:
+            return Err(16)
+    return Ok(total)
+
+fn main(console: Console<Write>, heap: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&heap, 4, WRITERS, 16384)?
+    for capacity in [1, 127]:
+        let own: Allocator = heap.share()
+        let bound: U64 = *capacity
+        let answer: Result<U64, U64> = cores.block_on(once fn(all: &mut Spawner<U64>) -> Result<U64, U64>: collect(all, own, bound))?
+        console.print_int(answer?)
+    return Ok(())

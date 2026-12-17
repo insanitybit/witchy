@@ -1,0 +1,76 @@
+// Fill the scheduler beyond the worker ticket table. Every child keeps
+// its index over a switch. Each index must be delivered exactly once.
+import console
+import cores
+import scheduler
+import task_group
+import tasks
+import vec
+import thread_channel
+import channel
+
+fn work(index: U64) -> U64 suspends:
+    pass()
+    report(1)
+    pass()
+    return index
+
+fn full(all: &mut Spawner<U64>, own: Allocator) -> Result<U64, U64> suspends:
+    let limit = scheduler_task_limit() - 1
+    let mut seen: Vec<U64> = Vec.filled(&own, limit, 0)?
+    for index in 0..limit:
+        let i: U64 = index
+        let Ok(handle): Handle = all.spawn(once fn() -> U64: work(i)) else Err(refused):
+            refused.work.discard()
+            return Err(11)
+    let Err(back) = all.spawn(once fn() -> U64: 99) else Ok(unexpected):
+        return Err(12)
+    match back.why:
+        Full:
+            if back.work.call_once() != 99 || all.len() != limit:
+                return Err(13)
+        _:
+            back.work.discard()
+            return Err(13)
+    let mut count: U64 = 0
+    while all.len() > 0:
+        let Ok(pair): (Handle, Ended<U64>) = all.next() else Err(why):
+            return Err(14)
+        let (handle, ended) = pair
+        let Completed(value) = ended else Unstarted:
+            return Err(15)
+        if value >= limit || seen[value] != 0:
+            return Err(16)
+        seen.index_set(value, 1)
+        count += 1
+    return Ok(count)
+
+// Fill every gate, including a queued value, then drop the entire
+// collection. The next run needs every gate and a fresh epoch again.
+fn gates(heap: &Allocator) -> Result<U64, U64>:
+    using mut ends: Vec<ThreadReceiver<U64>> = Vec.with_capacity(heap, 4096)?:
+        for n in 0..4096:
+            let pair: ThreadChannel<U64> = ThreadChannel.new(heap, 1)?
+            let ThreadChannel(sender, receiver) = pair
+            if let Err(back) = sender.try_send(n):
+                return Err(20)
+            if let Err(lost) = ends.push_mut(heap, receiver):
+                return Err(21)
+        let extra: Result<ThreadChannel<U64>, U64> = ThreadChannel.new(heap, 1)
+        if let Ok(pair) = extra:
+            return Err(22)
+        return Ok(ends.len())
+
+fn main(console: Console<Write>, heap: Allocator) -> Result<(), U64>:
+    let mut cores: Cores<U64> = Cores.with_limits(&heap, 4, scheduler_task_limit() - 1, 16384)?
+    for run in 0..2:
+        console.print_int(gates(&heap)?)
+        let own: Allocator = heap.share()
+        let answer: Result<U64, U64> = cores.block_on(once fn(all: &mut Spawner<U64>) -> Result<U64, U64>: full(all, own))?
+        console.print_int(answer?)
+        console.print_int(cores.reported())
+        // There must be both worker steps and local fallback steps.
+        // The exact submission count is a scheduling detail.
+        if cores.submitted() == 0 || cores.submitted() >= 3 * (scheduler_task_limit() - 1):
+            return Err(23)
+    return Ok(())

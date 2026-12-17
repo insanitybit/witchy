@@ -69,7 +69,7 @@ back the original closure. A handle belongs to one admission. Use
 call. The child may otherwise finish and return a value after cancellation.
 Leaving the group requests cancellation of outstanding work, waits for the
 last step of every child and discards uncollected results. This also happens
-on an early return through `?`.
+on an [early return through `?`](../tests/fixtures/cores/exit.wy).
 
 Cancellation is cooperative. A loop that never pauses, a blocking system
 call, or a child that ignores cancellation can keep the whole run open.
@@ -178,7 +178,11 @@ the change even after gate reuse. Wasm uses a local wait list.
 Run `t/test multicore` after setting up the proof tools. For stress,
 `t/test multicore --repeat 100` builds each native program once and
 executes it 100 times. The runner checks the answer and that no guest
-bytes remain allocated at exit. On a native builder with a release compiler
+bytes remain allocated at exit. Add `--pressure` to fill and reuse all
+4,096 native channel gates and 4,095 child slots twice, and to check
+per-sender ordering with 16 simultaneous senders on both backends. These
+extra programs run once each, regardless of `--repeat`.
+On a native builder with a release compiler
 and no Wasm host, run `python3 scripts/test-multicore.py --native-only`
 from `witchyc`. The [Loom suite](../tools/native-loom/src/lib.rs)
 uses the production task slots, run queues, handoff, channel queues,
