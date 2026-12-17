@@ -6,6 +6,11 @@ and its reasons are in docs/design-async.md; this is the reference. `import task
 `import net` for sockets, listeners and timers, `import scheduler` for the runtime that
 steps a program's tasks).
 
+Tasks in a `Runtime` interleave on one thread. On native,
+[`Cores`](cores.md) can also run independent suspending tasks in parallel.
+A movable child may resume on a different worker at a pause. A pinned
+child stays with the scheduler. Wasm runs both kinds locally.
+
 Use [workers](parallel.md) to move CPU work or a blocking operation off
 the scheduler thread. `Offload.wait` suspends the calling task while the
 scheduler keeps stepping other tasks. `Thread.join` blocks that thread.
@@ -125,4 +130,3 @@ tasks and the code that owns state.
 - Cancelling a task that has not started runs its function; one that checks `first_word()` first
   does nothing else, one that does not runs to its first pause and is told there.
 - `concurrently:` and `first:` blocks: `race`, `both` and `TaskSet` do what they would, as calls.
-- One store, one thread: tasks interleave, they do not run in parallel.

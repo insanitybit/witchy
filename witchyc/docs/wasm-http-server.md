@@ -5,7 +5,8 @@ that pauses: it runs in a task of the program's [runtime](wasm-task-groups.md), 
 whatever other tasks the program has. One piece of state is owned by the code that calls
 `serve`. Each connection is a task that reads a request, makes an owned command from it,
 hands the command over, and writes the owned reply it gets back. The state is never lent
-to a connection's task, and nothing runs while a command is applied to it. Working programs: [`examples/pengi/pengi.wy`](../examples/pengi/pengi.wy) and
+to a connection's task. The owner applies one command at a time. Working programs include
+[`examples/pengi/pengi.wy`](../examples/pengi/pengi.wy) and
 [`examples/http/users.wy`](../examples/http/users.wy). The `User` type of the second is in
 [`examples/http/user.wy`](../examples/http/user.wy), shared with the
 [client example](wasm-http-client.md).
@@ -64,8 +65,10 @@ examples print from the state once the server has stopped. A closure handed to `
 takes over what it uses and borrows nothing of `main`, so what the server uses is moved
 into the work, or made there.
 
-The default runtime now has room for the root and the default 64 connections.
-Use explicit limits for additional tasks or a larger root stack as shown above.
+`Runtime.new` reserves 65 task slots, one for the root and 64 for the
+default connection limit. It requests a 16 KiB root stack. Use explicit
+limits for additional tasks or a larger root stack as shown above. On Wasm,
+[size the heap](#limits) for the number of simultaneous connections.
 
 - **Tasks.** Each connection is a task of the runtime, and `serve` runs in one. Make the
   runtime with `Runtime.with_limits(&allocator, tasks, stack_bytes)`, where `tasks` is
@@ -78,8 +81,6 @@ Use explicit limits for additional tasks or a larger root stack as shown above.
 - **Stack.** `apply` runs in the task that calls `serve`, on its stack. When that task is
   the runtime's work, its stack is the runtime's `stack_bytes`; the examples give it
   64 KiB. A connection's task has `Limits.stack_bytes` (32 KiB), which `extract` runs on.
-- `Runtime.new` is 64 tasks and a 16 KiB stack: room for 63 connections, so it is too
-  small for the default limits.
 
 | `ServeError` | |
 | --- | --- |

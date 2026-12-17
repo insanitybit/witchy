@@ -216,12 +216,13 @@ Unchecked foreign code outside the worker can still violate its contracts.
 
 ### Worker context
 
-Every entry starts outside the launching task. `first_word()` reads zero
+A blocking worker starts outside the launching task. `first_word()` reads zero
 and `memory.in_task()` is false. An inline entry saves and restores the
 parent, including a cancellation word, while retaining its stack limits.
 A nested inline entry cannot inherit a pooled worker's stop bit. A worker
-can drive a separate task, which then observes its own words. Suspended
-tasks stay on their original thread.
+can drive a separate task, which then observes its own words. Local
+tasks stay with their scheduler. A [movable task](cores.md#what-can-move)
+keeps its stack and suspension words when it changes workers.
 
 `Thread.try_start(&allocator, work)` returns `StartFailure` with
 `NoThreads` on Wasm or `Unavailable` on native launch failure. The

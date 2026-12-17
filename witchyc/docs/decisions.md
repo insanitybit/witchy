@@ -4401,9 +4401,9 @@ reaches the runtime as the wait entry its task pauses with, so the runtime and
 the scheduler take no `Listener` and no `Net`. This follows Rust's runtimes,
 where the runtime owns the reactor and I/O objects register with it.
 
-- `Runtime.new(&allocator)` is 64 tasks and a 16 KiB stack for the work, which
-  fits the three-page heap a build has when it names none.
-  `Runtime.with_limits` names both.
+- `Runtime.new(&allocator)` originally allowed 64 tasks and requested a 16 KiB
+  stack for the work. The [current default](#suspending-work-on-several-cores-2026-12-17)
+  adds a slot for the root. `Runtime.with_limits` names both limits.
 - `block_on` gives back what its work gave back, as Rust's does:
   `block_on<R: Any + Discard, W: Any + WitchyOnce0<R>>(runtime: &mut Runtime,
   work: W) -> Result<R, RunError>`. The result is left in a boxed `Option<R>`
@@ -8447,3 +8447,31 @@ describes the public operations and their progress guarantees.
   failed build prints the command and its output, and removes what it made.
 - **Not done:** the Coven and Grimoire witnesses of `t/test-native`, `check-optimization.py` and the
   scripts run by hand are still Python.
+
+## Suspending work on several cores (2026-12-17)
+
+This extends [structured async and parallel work](#structured-async-and-parallel-work-2026-12-13).
+The [Cores guide](cores.md) describes the public operations.
+
+- `Runtime.new` has 65 task slots so the root can serve the default 64 HTTP
+  connections. Each additional task needs another slot.
+- `Runtime` keeps local task groups on one thread. Native `Cores` takes an
+  explicit width. At width one and on Wasm, it runs locally. At larger
+  widths the caller owns the root, pinned children, registrations and host
+  polling. This keeps intrusive waiters and scoped loans on one thread.
+- A movable child owns its closure and result. Check their concrete types
+  and all live frames at each pause before optimization, including implicit
+  cleanup. A nested group pins its parent until the group finishes draining.
+- A worker borrows the stack for one step. A single outstanding ticket and
+  the worker registry mutex order publication and collection. A new wake
+  can request another step only after the previous worker is off the stack.
+  Cancellation never gives a caller permission to reclaim a running child.
+- The first ready entry ends a wait. A [waiter](wasm-scheduler-waiters.md)
+  keeps a pending wake while a nested join steps a sibling. Only the same
+  suspended call can carry that wake into the next wait.
+- Use `ThreadChannel` to transfer owned values. A gate protects the rings
+  of slot addresses and the wake generation. Move and dispose of values
+  outside that lock. Local `Channel` keeps its own unsynchronized wait list.
+- In native package tests, `--task-order` can sample or enumerate ready
+  orders on one worker. These runs bypass the test result cache. A replay
+  controls cooperative order only. It cannot fix the timing of host events.

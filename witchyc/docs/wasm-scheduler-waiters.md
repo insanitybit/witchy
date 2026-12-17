@@ -41,14 +41,23 @@ when a task first waits there; if there is no memory for one, the list is the fi
 then on. The keys raised since the last poll are chained by the same hash, so that a wait
 looks only at those that share its list. A waiter's entry is its address
 in a class of entries of its own (slots 2^50 to 2^51). When a task pauses on one, the scheduler
-links the waiter last (one linked already stays where it is), and notes the task's slot in it;
-a raise walks its key's list and unlinks and queues every waiter of the key. A waiter stays linked
-until its key is raised or its scope ends, even when its task is stepped for something else:
-a task that steps others (`join`) hands their waits up again only after stepping the one that
-was woken, which may report more than 1024 times and be parked meanwhile, and a key raised in
-between still finds the other waits (`waiters/join-parked.wy`). A wakeup for a waiter its task
-has since stopped waiting on is a wakeup for nothing, which the state absorbs. A waiter that
-leaves its scope still linked unlinks itself in its `discard`, which runs in place; when a
+links the waiter last (one linked already stays where it is) and records the task's slot and
+wait generation. A raise marks each matching waiter `WOKEN` and unlinks it. The scheduler
+queues a wake for the current wait only. Once one entry wins, other queued answers for
+that wait expire. Raising a losing key later cannot end a new wait either
+([`losing-key.wy`](../tests/fixtures/waiters/losing-key.wy)). When a task's wait
+generation wraps, the scheduler marks its remaining key links as old before reusing
+the generation. A join can still offer those waiters again.
+
+A waiter can stay linked while `join` steps a sibling. The sibling may report 1024 times
+and be parked before `join` forwards the wait again. A raise in between still finds the
+waiter. When `join` forwards the suspended child's entry again, the scheduler sees `WOKEN`
+and queues the wake for the new generation. The same rule covers keys raised earlier in
+the pass, before the waiters were linked
+([`join-parked.wy`](../tests/fixtures/waiters/join-parked.wy)). A fresh call to `wait`
+or `also` clears the marker, even when it reuses the same node.
+
+A waiter that leaves its scope still linked unlinks itself in its `discard`, which runs in place. When a
 task finishes, any waiter still linked for it (one in a box it gave away, say) is unlinked
 then, so no list holds the address of a waiter that is gone, and the scheduler is
 closed with each head alone (`waiters/outlives-runtime.wy`).
@@ -86,9 +95,9 @@ address, so only the library uses them.
   `core`, `core_fill`, `core_finished`, `core_end`) are `pub sealed fn`, which only the standard
   library's files call (`waiters/sealed-core.refused.wy`, `waiters/sealed-ask.refused.wy`,
   `waiters/raise-number.refused.wy`).
-- Only `node.wait()` and `node.also()` pause with a waiter's entry, through
-  `memory.pause_forwarded`. Every other pause (`pause`, `pause_for`) clears the class bit of
-  an entry a program made up, so the scheduler never writes where a number says
+- The scheduler creates entries for `node.wait()`, `node.also()`, `park` and `wait_draining`
+  and passes them through `memory.pause_forwarded`. The public `pause` and `pause_for`
+  clear the class bit of an entry a program made up, so the scheduler never writes where a number says
   (`tests/fixtures/waiters/forged.wy`). `join` hands up what the tasks it steps paused with
   unchanged: those came from their own pauses.
 
@@ -98,7 +107,8 @@ A raise walks one list, about 1 in 256 of the tasks waiting, and a wait links in
 after looking for its key among those raised this pass. (One list for every key made each message
 between tasks cost a walk over all that waited: 1,000 tasks in a chain took 8.4 s where they now
 take 0.18 s.) The lists' heads take 4 KB and a box for each list used. A task that linked a
-waiter walks all the lists once, when it finishes. Fixtures: `tests/fixtures/waiters/` (many
-waiters, waking, told to stop while queued, a waiter that leaves while linked, a forged entry,
-a raise while a joining task is parked, a boxed waiter handed over, one that outlives its
-runtime).
+key waiter walks the lists when it finishes and if its 32-bit wait generation wraps.
+
+The fixtures in `tests/fixtures/waiters/` exercise many waiters, cancellation while queued,
+leaving scope while linked, forged entries and raises while a joining task is parked.
+They also cover a boxed waiter passed to another task and one that outlives its runtime.

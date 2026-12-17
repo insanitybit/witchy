@@ -415,8 +415,9 @@ are in tests/native-linux/manifest-checks.sh and tests/wasm_cli/native_linux.rs.
   short nonce, unchanged output on refusal, and 48-byte tag comparison.
 - **Threads and tasks** use the same [worker contract](parallel.md) as macOS.
   Independent starts and bounded pools use pthreads. Worker completions wake
-  the cooperative scheduler. A suspended task stays on the thread that runs
-  its scheduler. Each Linux task has inaccessible guard regions at both ends
-  of its stack.
+  the cooperative scheduler. Local and pinned tasks stay on its thread.
+  [Movable tasks](cores.md) can resume on another worker after a stack
+  switch. Each Linux task has inaccessible guard regions at both ends of
+  its stack.
 - **Refused without the AWS-LC FIPS build**: secrets (`[secrets]`, a store,
   and object identities of secrets).

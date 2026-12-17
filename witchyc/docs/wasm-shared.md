@@ -20,9 +20,11 @@ let moved = world.update(fn(w: &mut World) -> U64: w.step(by))
 
 `update`'s function is bounded `nosuspend`: a function that may pause is refused where
 it is passed ([`update-pauses`](../tests/fixtures/shared/update-pauses.refused.wy)).
-Tasks of a program run on one thread and change places only at a pause, so no other
-task runs while the value is lent. A task that then writes a response, and may pause
-there, holds nothing of the cell.
+All tasks that can reach this cell run on the same thread and switch only at a
+pause. No other task can enter the cell while the value is lent. A task that
+then writes a response, and may pause there, holds nothing of the cell.
+Use a [thread channel](cores.md#sending-values-between-threads) to pass an
+owned value to a task on another thread.
 
 ## Reentry
 
