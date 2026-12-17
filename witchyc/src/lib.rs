@@ -26,7 +26,7 @@ mod native_grant_policy;
 #[path = "../runtime/native/launch_option.rs"]
 mod native_launch_option;
 
-#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(all(test, target_arch = "aarch64", not(any(target_os = "linux", target_os = "macos"))))]
 #[path = "../runtime/native/heap.rs"]
 mod native_heap;
 

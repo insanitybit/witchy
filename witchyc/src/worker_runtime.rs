@@ -3,7 +3,10 @@
 
 #[path = "../runtime/native/global.rs"]
 mod global;
-use super::native_heap as heap;
+// Include the allocator here so this test root also builds on its own
+// in the Linux qualification environment.
+#[path = "../runtime/native/heap.rs"]
+mod heap;
 #[path = "../runtime/native/sys.rs"]
 #[allow(suspicious_runtime_symbol_definitions)] // The freestanding runtime binds libc directly.
 mod sys;

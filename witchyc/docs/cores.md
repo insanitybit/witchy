@@ -177,7 +177,9 @@ the change even after gate reuse. Wasm uses a local wait list.
 Run `t/test multicore` after setting up the proof tools. For stress,
 `t/test multicore --repeat 100` builds each native program once and
 executes it 100 times. The runner checks the answer and that no guest
-bytes remain allocated at exit. The [Loom suite](../tools/native-loom/src/lib.rs)
+bytes remain allocated at exit. On a native builder with a release compiler
+and no Wasm host, run `python3 scripts/test-multicore.py --native-only`
+from `witchyc`. The [Loom suite](../tools/native-loom/src/lib.rs)
 uses the production task slots, run queues, handoff, channel queues,
 wake epochs and sleeper counts with small tables. It models the guest
 boxes and the operating system's waits.

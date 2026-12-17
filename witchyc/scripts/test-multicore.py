@@ -18,6 +18,17 @@ LOCAL = [
 ]
 
 
+def native_flags(source):
+    flags = ["--output", "--allocator"]
+    options = source.with_suffix(".flags")
+    if options.exists():
+        for line in options.read_text().splitlines():
+            if line.startswith("run:"):
+                flags.extend(arg for arg in shlex.split(line[4:])
+                             if arg == "--clock" or arg.startswith(("--net=", "--listen=")))
+    return flags
+
+
 def native(source, image, repeat):
     expected = source.with_suffix(".expected").read_bytes()
     build = subprocess.run([COMPILER, "build", source, "-o", image, "--target=native"],
@@ -28,13 +39,7 @@ def native(source, image, repeat):
         return
     if build.returncode:
         raise SystemExit(f"{source} {build.stderr.decode()}")
-    flags = ["--output", "--allocator"]
-    options = source.with_suffix(".flags")
-    if options.exists():
-        for line in options.read_text().splitlines():
-            if line.startswith("run:"):
-                flags.extend(arg for arg in shlex.split(line[4:])
-                             if arg == "--clock" or arg.startswith(("--net=", "--listen=")))
+    flags = native_flags(source)
     # An ordinary executable must ignore the private package-test scheduler seed.
     env = dict(os.environ, WITCHY_TEST_TASK_SEED="1", WITCHY_REPORT_LIVE="1")
     env.pop("WITCHY_REPORT_PEAK", None)
@@ -49,6 +54,7 @@ def native(source, image, repeat):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repeat", type=int, default=1, help="native runs per multicore program")
+    parser.add_argument("--native-only", action="store_true", help="run on a native builder without a Wasm host")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
@@ -58,6 +64,8 @@ def main():
         for index, source in enumerate(local + cores):
             native(source, Path(work) / str(index), args.repeat if source in cores else 1)
             print("ok native", source, flush=True)
+    if args.native_only:
+        return
     subprocess.run([sys.executable, "scripts/run-fixtures.py", "--compiler", COMPILER,
                     "--runtime", HOST, "--binding", os.environ["WITCHY_WASM_READY_BINDING"],
                     "--proof-cache", os.environ["WITCHY_PROOF_CACHE"], "--jobs", "4",
