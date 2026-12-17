@@ -32,6 +32,12 @@ pub(super) struct Part {
 #[derive(Clone, PartialEq)]
 struct Package { name: String, entry: PathBuf, root: PathBuf, requires: Option<Vec<String>>, c: Option<Arc<PackageC>> }
 
+impl Package {
+    fn c_digest(&self) -> Option<&str> {
+        self.c.as_ref()?.digest.as_deref()
+    }
+}
+
 /// The complete `c/` tree a package with a `trusted extern fn` supplied to this build.
 /// It is attached to every part of that package, by `Arc`, so the build's ordinary snapshot
 /// equality covers bytes that are compiled by the system C compiler too.
@@ -40,7 +46,7 @@ pub(super) struct PackageC {
     pub(super) name: String,
     pub(super) directory: PathBuf,
     pub(super) files: Vec<(PathBuf, Vec<u8>)>,
-    pub(super) identity: String,
+    digest: Option<String>,
 }
 
 /// Bundled source. `import "relative.wy"` lines may open a file, before any
@@ -93,7 +99,7 @@ pub(super) fn input_key(parts: &[Part], policy: Option<&str>, checker: Option<&s
                 field(&(names.len() as u64).to_be_bytes());
                 for name in names { field(name.as_bytes()); }
             }
-            field(package.c.as_ref().map_or(&[][..], |c| c.identity.as_bytes()));
+            field(package.c_digest().unwrap_or_default().as_bytes());
         }
     }
     field(checker.unwrap_or("").as_bytes());
@@ -356,15 +362,23 @@ fn declares_c(part: &Part) -> bool {
     })
 }
 
-fn c_identity(files: &[(PathBuf, Vec<u8>)]) -> Result<String, String> {
+fn witchy_source_name(path: &Path) -> Option<&str> {
+    path.to_str().filter(|name| name.ends_with(".wy") && !name.contains(['\n', '\r', '\0']))
+}
+
+/// A directory named c/ can just hold Witchy modules. Once it has other inputs,
+/// pin the entire tree, including any Witchy files visible to the C compiler.
+fn c_tree_digest(files: &mut [(PathBuf, Vec<u8>)]) -> Result<Option<String>, String> {
+    if files.iter().all(|(name, _)| witchy_source_name(name).is_some()) { return Ok(None); }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut bytes = Vec::new();
-    for (name, contents) in files {
+    for (name, contents) in files.iter() {
         bytes.extend_from_slice(&(name.as_os_str().as_encoded_bytes().len() as u64).to_be_bytes());
         bytes.extend_from_slice(name.as_os_str().as_encoded_bytes());
         bytes.extend_from_slice(&(contents.len() as u64).to_be_bytes());
         bytes.extend_from_slice(contents);
     }
-    super::proof_digest::pin(&bytes).map_err(|e| e.to_string())
+    super::proof_digest::pin(&bytes).map(Some).map_err(|e| e.to_string())
 }
 
 fn package_c_pin(source: &str, c: &str) -> Result<String, String> {
@@ -377,8 +391,9 @@ fn package_c_pin(source: &str, c: &str) -> Result<String, String> {
     super::proof_digest::pin(&bytes).map_err(|e| e.to_string())
 }
 
+const MAX_PACKAGE_C_BYTES: usize = 32 << 20;
+
 fn read_c_tree(root: &Path, name: &str) -> Result<Arc<PackageC>, String> {
-    const LIMIT: usize = 32 << 20;
     const ENTRIES: usize = 512;
     fn visit(directory: &Path, relative: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>, bytes: &mut usize, depth: usize) -> Result<(), String> {
         if depth > 8 { return Err("package C tree exceeds its depth limit".into()); }
@@ -397,7 +412,7 @@ fn read_c_tree(root: &Path, name: &str) -> Result<Arc<PackageC>, String> {
                 visit(directory, &next, files, bytes, depth + 1)?;
                 continue;
             }
-            let left = LIMIT.checked_sub(*bytes).ok_or("package C tree exceeds 32768 KiB")?;
+            let left = MAX_PACKAGE_C_BYTES.checked_sub(*bytes).ok_or("package C tree exceeds 32768 KiB")?;
             let contents = super::read_control_bytes(&path, left, "a package C file", true)?;
             *bytes += contents.len();
             files.push((next, contents));
@@ -408,9 +423,8 @@ fn read_c_tree(root: &Path, name: &str) -> Result<Arc<PackageC>, String> {
     let mut files = Vec::new();
     let mut bytes = 0;
     visit(&directory, Path::new(""), &mut files, &mut bytes, 0)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let identity = c_identity(&files)?;
-    Ok(Arc::new(PackageC { name: name.to_owned(), directory, files, identity }))
+    let digest = c_tree_digest(&mut files)?;
+    Ok(Arc::new(PackageC { name: name.to_owned(), directory, files, digest }))
 }
 
 /// Attach the package C input before checking, so its policy digest and the build snapshot hold
@@ -692,12 +706,13 @@ pub(super) fn frozen_release_digests(program: &Path) -> Result<Vec<(String, Stri
         require_release_dir(&location)?;
         let root = location.join("files");
         require_release_dir(&root)?;
-        let mut scan = ReleaseScan { root: &root, entry, name, found: false, entries: 0, source_bytes: 0, c_bytes: 0, c_files: Vec::new() };
+        let mut scan = ReleaseScan {
+            root: &root, entry, name, found: false, entries: 0,
+            source_left: 1 << 20, c_left: MAX_PACKAGE_C_BYTES as u64, c_files: Vec::new(),
+        };
         scan.visit(Path::new(""), 0, &mut digests)?;
         if !scan.found { return Err(format!("@{name} is missing its staged entry")); }
-        if !scan.c_files.is_empty() {
-            scan.c_files.sort_by(|a, b| a.0.cmp(&b.0));
-            let c = c_identity(&scan.c_files)?;
+        if let Some(c) = c_tree_digest(&mut scan.c_files)? {
             let entry = digests.iter_mut().find(|(alias, _)| alias == &format!("@{name}"))
                 .ok_or_else(|| format!("@{name} is missing its staged entry"))?;
             entry.1 = package_c_pin(&entry.1, &c)?;
@@ -714,7 +729,7 @@ fn require_release_dir(path: &Path) -> Result<(), String> {
 
 struct ReleaseScan<'a> {
     root: &'a Path, entry: &'a Path, name: &'a str, found: bool, entries: usize,
-    source_bytes: u64, c_bytes: u64, c_files: Vec<(PathBuf, Vec<u8>)>,
+    source_left: u64, c_left: u64, c_files: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl ReleaseScan<'_> {
@@ -733,30 +748,37 @@ impl ReleaseScan<'_> {
                 continue;
             }
             let c_name = path.strip_prefix("c").ok().filter(|name| !name.as_os_str().is_empty());
-            let name = path.to_str().filter(|name| name.ends_with(".wy") && !name.contains(['\n', '\r', '\0']));
-            if name.is_none() && c_name.is_none() { return Err("invalid staged release source path".into()); }
+            let name = witchy_source_name(&path);
+            // A Witchy module under c/ has its own release pin and can also
+            // contribute to the C snapshot. Read it once within both limits.
+            let left = match (name, c_name) {
+                (Some(_), Some(_)) => self.source_left.min(self.c_left),
+                (Some(_), None) => self.source_left,
+                (None, Some(_)) => self.c_left,
+                (None, None) => return Err("invalid staged release source path".into()),
+            };
             if !kind.is_file() { return Err(format!("{} must be a regular file", child.path().display())); }
             let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(child.path()).map_err(fail)?;
             let meta = file.metadata().map_err(fail)?;
             if !meta.is_file() || meta.nlink() != 1 { return Err(format!("{} must be a singly linked release file", child.path().display())); }
             let mut bytes = Vec::new();
-            let (used, limit) = if c_name.is_some() { (&mut self.c_bytes, 32 << 20) } else { (&mut self.source_bytes, 1 << 20) };
-            file.take(limit + 1 - *used).read_to_end(&mut bytes).map_err(fail)?;
-            *used += bytes.len() as u64;
-            if *used > limit { return Err(format!("@{} exceeds the release size limit", self.name)); }
-            if let Some(c_name) = c_name {
-                self.c_files.push((c_name.to_path_buf(), bytes));
-                continue;
+            file.take(left + 1).read_to_end(&mut bytes).map_err(fail)?;
+            if bytes.len() as u64 > left { return Err(format!("@{} exceeds the release size limit", self.name)); }
+            if let Some(name) = name {
+                self.source_left -= bytes.len() as u64;
+                let alias = if path == self.entry {
+                    self.found = true;
+                    format!("@{}", self.name)
+                } else {
+                    format!("@{}/{name}", self.name)
+                };
+                digests.push((alias, super::proof_digest::pin(&bytes).map_err(fail)?));
             }
-            let name = name.expect("a non-C release file is Witchy source");
-            let alias = if path == self.entry {
-                self.found = true;
-                format!("@{}", self.name)
-            } else {
-                format!("@{}/{name}", self.name)
-            };
-            digests.push((alias, super::proof_digest::pin(&bytes).map_err(fail)?));
+            if let Some(c_name) = c_name {
+                self.c_left -= bytes.len() as u64;
+                self.c_files.push((c_name.to_path_buf(), bytes));
+            }
         }
         Ok(())
     }
@@ -963,8 +985,8 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
 pub(super) fn digests(parts: &[Part], base: &Path) -> Result<Vec<(String, String)>, String> {
     names(parts, base).into_iter().zip(parts).map(|(name, part)| {
         let source = super::proof_digest::pin(part.raw.as_bytes()).map_err(|e| format!("{}: {e}", part.path.display()))?;
-        let digest = if let Some(c) = part.package.as_ref().filter(|package| package.entry == part.identity).and_then(|package| package.c.as_ref()) {
-            package_c_pin(&source, &c.identity)
+        let digest = if let Some(c) = part.package.as_ref().filter(|package| package.entry == part.identity).and_then(Package::c_digest) {
+            package_c_pin(&source, c)
         } else {
             Ok(source)
         }.map_err(|e| format!("{}: {e}", part.path.display()))?;
@@ -1319,6 +1341,61 @@ mod tests {
         assert_eq!(before, later);
         let bytes = fs::read(root.join("cfg/cfg.wy")).unwrap();
         assert_eq!(later.iter().find(|(n, _)| n == "@cfg").unwrap().1, super::super::proof_digest::pin(&bytes).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn checkout_and_frozen_release_agree_on_witchy_sources_under_c() {
+        let root = std::env::temp_dir().join(format!("witchy-c-inventory-{}", std::process::id()));
+        let files = root.join("packages/calc/files");
+        let input = root.join("main.wy");
+        fs::create_dir_all(files.join("c")).unwrap();
+        fs::write(&input, "import \"@calc\"\nfn main():\n    return\n").unwrap();
+        fs::write(input.with_extension("packages"), "calc 1.0.0: packages/calc/files/calc.wy ; requires\n").unwrap();
+        let inventory = || {
+            let (_, parts) = read_bundle(&input).unwrap();
+            let mut checkout = digests(&parts, &root).unwrap();
+            checkout.retain(|(name, _)| name.starts_with('@'));
+            checkout.sort_unstable();
+            let frozen = frozen_release_digests(&input).unwrap();
+            assert_eq!(checkout, frozen);
+            frozen.into_iter().collect::<BTreeMap<_, _>>()
+        };
+        let pin = |text: &str| super::super::proof_digest::pin(text.as_bytes()).unwrap();
+        // An empty tree remains available to the linker without changing the entry pin.
+        let declaration = "pub trusted extern fn value() -> U64\n";
+        fs::write(files.join("calc.wy"), declaration).unwrap();
+        assert_eq!(inventory()["@calc"], pin(declaration));
+        let (_, parts) = read_bundle(&input).unwrap();
+        let module = parts.iter().position(|part| part.package_name() == Some("calc")).unwrap() as u32;
+        assert!(c_sources(&parts, &[module].into()).unwrap()[0].files.is_empty());
+
+        let helper = "pub fn one() -> U64:\n    return 1\n";
+        let entry = "import \"c/helper.wy\"\npub fn value() -> U64:\n    return helper.one()\n";
+        fs::write(files.join("calc.wy"), entry).unwrap();
+        fs::write(files.join("c/helper.wy"), helper).unwrap();
+        let pure = inventory();
+        assert_eq!(pure["@calc"], pin(entry));
+        assert_eq!(pure["@calc/c/helper.wy"], pin(helper));
+
+        // Frozen review also pins modules outside the import graph.
+        let unused = files.join("c/unused.wy");
+        fs::write(&unused, helper).unwrap();
+        let frozen: BTreeMap<_, _> = frozen_release_digests(&input).unwrap().into_iter().collect();
+        assert_eq!(frozen["@calc"], pure["@calc"]);
+        assert_eq!(frozen["@calc/c/unused.wy"], pin(helper));
+        fs::remove_file(unused).unwrap();
+
+        fs::write(files.join("c/bindings.c"), "void init_value(void) {}\n").unwrap();
+        let mixed = inventory();
+        assert_ne!(mixed["@calc"], pure["@calc"]);
+        assert_eq!(mixed["@calc/c/helper.wy"], pin(helper));
+        fs::write(files.join("c/helper.wy"), format!("{helper}\n")).unwrap();
+        let edited = inventory();
+        assert_ne!(edited["@calc/c/helper.wy"], mixed["@calc/c/helper.wy"]);
+        assert_ne!(edited["@calc"], mixed["@calc"]);
+        fs::write(files.join("c/flags"), "-DVALUE=1\n").unwrap();
+        assert_ne!(inventory()["@calc"], edited["@calc"]);
         fs::remove_dir_all(root).unwrap();
     }
 

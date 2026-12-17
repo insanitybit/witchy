@@ -64,7 +64,15 @@ cache. The linker is made to select the Witchy runtime entrypoint, and package o
 define `main`. Object validation refuses executable initializer section types regardless of their
 names.
 
-The policy digest for a package's entry source also holds every file under its `c/` directory. The compiler snapshots that tree before checking and compiles the snapshot, so changing C code or flags after review changes the policy digest and changing them during a build refuses publication. Only C from packages whose extern declarations are reachable is linked.
+A `.wy` module under `c/` keeps its own policy entry, just like a module in any other
+directory. An empty `c/` or one containing only Witchy sources leaves the package entry
+digest unchanged. Checkout and frozen release review use the same rule.
+
+When `c/` contains any other file, the package entry digest also covers the entire tree,
+including any `.wy` files there. The compiler snapshots the tree before checking and
+compiles that snapshot. It links C code only from packages whose external declarations
+the program reaches. Changing a header or a flag requires a new review. If the tree
+changes during the build, the compiler refuses publication.
 
 ## SQLite
 
