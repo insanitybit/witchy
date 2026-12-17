@@ -240,10 +240,13 @@ pub(in crate::compiler) fn link(
     #[cfg(target_os = "linux")]
     linker.args(["-pie", "-Wl,-z,now,-z,noexecstack"]);
     linker.current_dir(&image.0);
-    // A package's C objects come before the runtime archive, whose exports they call
-    // (`witchy_dir_descriptor`): a Unix linker takes from an archive what is already wanted.
+    // Force the runtime's main object and its program imports before untrusted C definitions;
+    // repeat the archive afterwards for runtime exports C calls (`witchy_dir_descriptor`).
     if object.foreign {
-        linker.arg("program.o");
+        #[cfg(target_os = "macos")]
+        linker.args(["program.o", "-Wl,-u,_main", RUNTIME_ARCHIVE]);
+        #[cfg(target_os = "linux")]
+        linker.args(["program.o", "-Wl,--undefined=main", RUNTIME_ARCHIVE]);
         for compiled in compile_c(&image.0, c_sources)? {
             linker.arg(compiled);
         }
@@ -319,10 +322,8 @@ fn stage_runtime(path: &Path, object: &NativeObject) -> io::Result<()> {
 
 /// Compile the C code of the packages a program calls into (docs/c-bindings.md): each `.c` file
 /// of each package's `c/` directory, with the flags its `c/flags` file lists, one per line.
-/// Objects are kept in the user's cache, named by the digest of the directory's files, the file
-/// compiled and the flags, so a package's C code compiles once per change.
+/// Objects stay in the private link directory and are freshly compiled from the build snapshot.
 fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::PackageC>]) -> Result<Vec<PathBuf>, String> {
-    let cache = c_cache()?;
     let mut objects = Vec::new();
     for (package_index, source) in sources.iter().enumerate() {
         let directory = stage.join(format!("c-{package_index}"));
@@ -332,69 +333,74 @@ fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::Packag
             if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
             fs::write(path, bytes).map_err(|e| e.to_string())?;
         }
-        let flags = match source.files.iter().find(|(name, _)| name == Path::new("flags")) {
+        let flags: Vec<_> = match source.files.iter().find(|(name, _)| name == Path::new("flags")) {
             Some((_, bytes)) => std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", source.directory.join("flags").display()))?
                 .lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).collect(),
             None => Vec::new(),
         };
-        let identity = source.identity.as_bytes();
-        let tree = super::super::proof_digest::bytes(&identity).map_err(|e| e.to_string())?;
+        if flags.iter().any(|flag| !allowed_c_flag(flag)) {
+            return Err(format!("{}: package C flags may only define or undefine uppercase preprocessor names", source.directory.join("flags").display()));
+        }
         for (relative, _) in source.files.iter().filter(|(file, _)| file.parent().is_none_or(|parent| parent.as_os_str().is_empty()) && file.extension().is_some_and(|e| e == "c")) {
             let source_path = directory.join(relative);
             let name = relative.file_stem().and_then(|stem| stem.to_str()).unwrap_or("c");
-            let cached = cache.join(std::format!("{tree}-{name}.o"));
-            if !cached.is_file() {
-                let staged = stage.join(std::format!("{package_index}-{name}.o"));
-                let compiled = Command::new(if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "cc" })
-                    .args(["-c", "-O2", "-fPIC", "-I"])
-                    .arg(&directory)
-                    .args(&flags)
-                    .arg(&source_path)
-                    .arg("-o")
-                    .arg(&staged)
-                    .output()
-                    .map_err(|e| format!("start the C compiler: {e}"))?;
-                if !compiled.status.success() {
-                    return Err(format!("{}: the C compiler refused it: {}", source.directory.join(relative).display(), String::from_utf8_lossy(&compiled.stderr).trim()));
-                }
-                validate_c_object(&staged, &source.directory.join(relative))?;
-                // Another build may store the same object meanwhile: either copy is the same.
-                let temporary = cache.join(std::format!(".{tree}-{package_index}-{name}.{}.o", std::process::id()));
-                fs::copy(&staged, &temporary).map_err(|e| e.to_string())?;
-                fs::rename(&temporary, &cached).map_err(|e| e.to_string())?;
+            let staged_name = PathBuf::from(std::format!("{package_index}-{name}.o"));
+            let staged = stage.join(&staged_name);
+            let compiled = Command::new(if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "cc" })
+                .args(["-c", "-O2", "-fPIC", "-I"])
+                .arg(&directory)
+                .args(&flags)
+                .arg(&source_path)
+                .arg("-o")
+                .arg(&staged)
+                .output()
+                .map_err(|e| format!("start the C compiler: {e}"))?;
+            if !compiled.status.success() {
+                return Err(format!("{}: the C compiler refused it: {}", source.directory.join(relative).display(), String::from_utf8_lossy(&compiled.stderr).trim()));
             }
-            validate_c_object(&cached, &source.directory.join(relative))?;
-            objects.push(cached);
+            validate_c_object(&staged, &source.directory.join(relative))?;
+            objects.push(staged_name);
         }
     }
     Ok(objects)
 }
 
+fn allowed_c_flag(flag: &str) -> bool {
+    let (word, defined) = if let Some(word) = flag.strip_prefix("-D") { (word, true) }
+        else if let Some(word) = flag.strip_prefix("-U") { (word, false) }
+        else { return false };
+    let (name, value) = word.split_once('=').map_or((word, None), |(name, value)| (name, Some(value)));
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else { return false };
+    (first.is_ascii_uppercase() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        && value.is_none_or(|value| defined && !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// A C initializer runs before Rust's `main`, and therefore before launch grants and the
 /// process sandbox are installed. The C ABI is call-only: refuse initializer/finalizer sections
-/// in every freshly compiled and cached object.
+/// in every freshly compiled object.
 fn validate_c_object(object_path: &Path, source: &Path) -> Result<(), String> {
-    use cranelift_object::object::{Object, ObjectSection};
+    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, SectionFlags, elf, macho};
     let bytes = fs::read(object_path).map_err(|e| e.to_string())?;
     let object = cranelift_object::object::File::parse(bytes.as_slice()).map_err(|e| format!("{}: inspect compiled C: {e}", source.display()))?;
+    for symbol in object.symbols() {
+        if symbol.is_definition() && matches!(symbol.name_bytes().unwrap_or(&[]), b"main" | b"_main") {
+            return Err(format!("{}: package C may not replace the Witchy runtime entrypoint", source.display()));
+        }
+    }
     for section in object.sections() {
         let name = section.name_bytes().unwrap_or(&[]);
-        if [b".init" as &[u8], b".fini", b".init_array", b".fini_array", b".preinit_array", b".ctors", b".dtors", b"__mod_init_func", b"__mod_term_func"].contains(&name)
+        let initializes = matches!(section.flags(), SectionFlags::Elf { sh_type, .. } if matches!(sh_type,
+                elf::SHT_INIT_ARRAY | elf::SHT_FINI_ARRAY | elf::SHT_PREINIT_ARRAY))
+            || matches!(section.flags(), SectionFlags::MachO { flags, .. } if matches!(flags.typ(),
+                macho::S_MOD_INIT_FUNC_POINTERS | macho::S_MOD_TERM_FUNC_POINTERS | macho::S_INTERPOSING |
+                macho::S_THREAD_LOCAL_INIT_FUNCTION_POINTERS | macho::S_INIT_FUNC_OFFSETS));
+        if initializes || [b".init" as &[u8], b".fini", b".init_array", b".fini_array", b".preinit_array", b".ctors", b".dtors", b"__mod_init_func", b"__mod_term_func"].contains(&name)
             || [b".init_array." as &[u8], b".fini_array.", b".ctors.", b".dtors."].iter().any(|prefix| name.starts_with(prefix))
         {
             return Err(format!("{}: package C may not initialize or finalize outside a `trusted extern fn` call", source.display()));
         }
     }
     Ok(())
-}
-
-/// The user's own cache for compiled C objects.
-fn c_cache() -> Result<PathBuf, String> {
-    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|path| path.is_absolute()).or_else(|| {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
-        Some(if cfg!(target_os = "macos") { home.join("Library/Caches") } else { home.join(".cache") })
-    }).ok_or("no cache directory: set HOME or XDG_CACHE_HOME")?;
-    let cache = base.join("witchy/c");
-    std::fs::DirBuilder::new().recursive(true).create(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    Ok(cache)
 }

@@ -52,10 +52,17 @@ Descriptors 0, 1 and 2 stay in use for the whole run. A stream the run was not g
 When a native program calls a C function, the compiler does this for each package whose declaration the program reaches:
 
 1. Compiles every `c/*.c` file with the system C compiler (`/usr/bin/clang` on macOS, `cc` on Linux), as `-c -O2 -fPIC -I c/`.
-2. Adds the flags in `c/flags`, one per line. Lines starting with `#` are comments.
-3. Links the objects into the executable ahead of the runtime archive. On Linux it adds `-lm -lpthread -ldl`.
+2. Adds preprocessor definitions in `c/flags`, one per line. An entry is `-DNAME`, `-DNAME=123`,
+   or `-UNAME`, where `NAME` uses uppercase ASCII, digits and underscores. Lines starting with
+   `#` are comments. Other compiler options are refused: packages cannot load compiler plugins,
+   select other inputs, or change the build phases.
+3. Links them after selecting the runtime object, then gives their runtime imports a second
+   archive pass. On Linux it adds `-lm -lpthread -ldl`.
 
-Compiled objects are cached in the user's cache directory: `$XDG_CACHE_HOME/witchy/c`, `~/Library/Caches/witchy/c` on macOS, or `~/.cache/witchy/c`. Each object is named by a digest of its directory's files, its flags and its file name. A package's C code therefore compiles once per change.
+Compiled objects stay in the build's private staging directory and are not reused from a shared
+cache. The linker is made to select the Witchy runtime entrypoint, and package objects may not
+define `main`. Object validation refuses executable initializer section types regardless of their
+names.
 
 The policy digest for a package's entry source also holds every file under its `c/` directory. The compiler snapshots that tree before checking and compiles the snapshot, so changing C code or flags after review changes the policy digest and changing them during a build refuses publication. Only C from packages whose extern declarations are reachable is linked.
 

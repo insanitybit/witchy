@@ -93,10 +93,9 @@ fn a_package_calls_its_own_c_code() {
     let run = Command::new(fixture.0.join("adder-run")).arg("--output").output().unwrap();
     assert!(run.status.success(), "{run:?}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "10\n36\n232\n1\n0\n");
-    // The second build takes the compiled object from the cache.
-    let cached = fs::read_dir(fixture.0.join("cache/witchy/c")).unwrap().count();
+    // The second build recompiles in its private link directory; shared cache bytes are not input.
     assert!(build(&fixture, "adder-again", &["--target=native"]).status.success());
-    assert_eq!(fs::read_dir(fixture.0.join("cache/witchy/c")).unwrap().count(), cached);
+    assert!(!fixture.0.join("cache/witchy/c").exists());
 }
 
 #[test]
@@ -165,6 +164,42 @@ __attribute__((constructor)) static void before_sandbox(void) {{ marker = 1; }}
     let built = build(&fixture, "constructor", &["--target=native"]);
     assert!(!built.status.success(), "{built:?}");
     assert!(String::from_utf8_lossy(&built.stderr).contains("may not initialize or finalize outside"), "{built:?}");
+}
+
+#[test]
+fn package_c_cannot_replace_the_runtime_entrypoint() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::write(fixture.0.join("adder/c/main.c"), "int main(void) { return 0; }\n").unwrap();
+    let built = build(&fixture, "replacement", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("may not replace the Witchy runtime entrypoint"), "{built:?}");
+}
+
+#[test]
+fn package_c_initializer_section_aliases_are_refused() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::write(fixture.0.join("adder/c/alias.c"), r#"
+static void before(void) {}
+#ifdef __APPLE__
+__asm__(".section __DATA,__evil,mod_init_funcs\n.quad _before\n.text\n");
+#else
+__asm__(".section evil,\"aw\",@init_array\n.quad before\n.text\n");
+#endif
+"#).unwrap();
+    let built = build(&fixture, "alias", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("may not initialize or finalize outside"), "{built:?}");
+}
+
+#[test]
+fn package_c_flags_cannot_load_build_process_plugins() {
+    let fixture = Fixture::new();
+    adder(&fixture, "-Xclang\n-load\n-Xclang\nplugin.dylib\n");
+    let built = build(&fixture, "plugin", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("may only define or undefine"), "{built:?}");
 }
 
 #[test]
@@ -242,9 +277,8 @@ fn sqlite_is_a_package_that_keeps_its_files_in_a_granted_directory() {
     fs::write(fixture.0.join("main.packages"), format!("sqlite3: {}\n", package.display())).unwrap();
     fs::write(fixture.0.join("main.wy"), NOTES).unwrap();
     fs::create_dir(fixture.0.join("data")).unwrap();
-    // Compiling SQLite takes seconds and is not what this test checks. Its objects are keyed by
-    // the package's C sources and flags, so runs share them beside the compiler. The adder tests
-    // keep caches of their own and cover compilation and reuse.
+    // Compiling SQLite takes seconds and is not what this test checks. This directory is kept
+    // separate from other tests, though package objects themselves are private build inputs.
     let cache = super::compiler_path().parent().unwrap().join("witchy-cli/c-objects");
     fs::create_dir_all(&cache).unwrap();
     let built = build_caching_in(&fixture, &cache, "notes", &["--target=native"]);
