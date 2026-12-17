@@ -6,7 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
 };
 
 use super::observed;
@@ -30,7 +30,18 @@ pub(super) struct Part {
 /// A package by name: its first file (what `import "@name"` resolved to) and the directory that
 /// file is in, which holds every file of the package.
 #[derive(Clone, PartialEq)]
-struct Package { name: String, entry: PathBuf, root: PathBuf, requires: Option<Vec<String>> }
+struct Package { name: String, entry: PathBuf, root: PathBuf, requires: Option<Vec<String>>, c: Option<Arc<PackageC>> }
+
+/// The complete `c/` tree a package with a `trusted extern fn` supplied to this build.
+/// It is attached to every part of that package, by `Arc`, so the build's ordinary snapshot
+/// equality covers bytes that are compiled by the system C compiler too.
+#[derive(PartialEq)]
+pub(super) struct PackageC {
+    pub(super) name: String,
+    pub(super) directory: PathBuf,
+    pub(super) files: Vec<(PathBuf, Vec<u8>)>,
+    pub(super) identity: String,
+}
 
 /// Bundled source. `import "relative.wy"` lines may open a file, before any
 /// declaration. Each imported file is included once, before its importer, and
@@ -51,6 +62,7 @@ enum BundleScope<'a> {
 fn read_bundle_under(input: &Path, scope: Option<BundleScope<'_>>) -> Result<(String, Vec<Part>), String> {
     let (mut text, mut parts, mut seen) = (String::new(), Vec::new(), Vec::new());
     include(input, input, None, scope, &mut text, &mut parts, &mut seen, 0)?;
+    attach_c_sources(&mut parts)?;
     Ok((text, parts))
 }
 
@@ -81,6 +93,7 @@ pub(super) fn input_key(parts: &[Part], policy: Option<&str>, checker: Option<&s
                 field(&(names.len() as u64).to_be_bytes());
                 for name in names { field(name.as_bytes()); }
             }
+            field(package.c.as_ref().map_or(&[][..], |c| c.identity.as_bytes()));
         }
     }
     field(checker.unwrap_or("").as_bytes());
@@ -334,23 +347,101 @@ impl Part {
     pub(super) fn package_name(&self) -> Option<&str> { self.package.as_ref().map(|p| p.name.as_str()) }
     pub(super) fn local(&self) -> bool { self.package.is_none() && standard(&self.path).is_none() }
 }
-/// The C code a build links (docs/c-bindings.md): for each package with a file that declares a
-/// `trusted extern fn`, its `c/` directory. A file outside a package may not declare one.
-pub(super) fn c_directories(parts: &[Part]) -> Result<Vec<PathBuf>, String> {
-    let mut directories = Vec::new();
-    for part in parts {
-        let declares = part.raw.lines().any(|line| {
-            let line = line.trim_start();
-            line.strip_prefix("pub ").unwrap_or(line).starts_with("trusted extern fn ")
-        });
-        if !declares { continue; }
-        let Some(package) = &part.package else {
-            return Err(format!("{}: a `trusted extern fn` is declared in a package, whose `c/` directory holds its C code", part.path.display()));
-        };
-        let directory = package.root.join("c");
-        if !directories.contains(&directory) { directories.push(directory); }
+fn declares_c(part: &Part) -> bool {
+    part.raw.lines().any(|line| {
+        let line = line.trim_start();
+        line.strip_prefix("pub ").unwrap_or(line).starts_with("trusted extern fn ")
+    })
+}
+
+fn c_identity(files: &[(PathBuf, Vec<u8>)]) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    for (name, contents) in files {
+        bytes.extend_from_slice(&(name.as_os_str().as_encoded_bytes().len() as u64).to_be_bytes());
+        bytes.extend_from_slice(name.as_os_str().as_encoded_bytes());
+        bytes.extend_from_slice(&(contents.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(contents);
     }
-    Ok(directories)
+    super::proof_digest::pin(&bytes).map_err(|e| e.to_string())
+}
+
+fn package_c_pin(source: &str, c: &str) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"witchy.package-c.v1\0");
+    bytes.extend_from_slice(&(source.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(source.as_bytes());
+    bytes.extend_from_slice(&(c.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(c.as_bytes());
+    super::proof_digest::pin(&bytes).map_err(|e| e.to_string())
+}
+
+fn read_c_tree(root: &Path, name: &str) -> Result<Arc<PackageC>, String> {
+    const LIMIT: usize = 32 << 20;
+    const ENTRIES: usize = 512;
+    fn visit(directory: &Path, relative: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>, bytes: &mut usize, depth: usize) -> Result<(), String> {
+        if depth > 8 { return Err("package C tree exceeds its depth limit".into()); }
+        let here = directory.join(relative);
+        let metadata = fs::symlink_metadata(&here).map_err(|e| format!("{}: the package's C code: {e}", here.display()))?;
+        if !metadata.is_dir() { return Err(format!("{}: the package's C code is in a directory", here.display())); }
+        let mut children = fs::read_dir(&here).map_err(|e| format!("{}: the package's C code: {e}", here.display()))?
+            .map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+        children.sort();
+        for path in children {
+            if files.len() >= ENTRIES { return Err("package C tree exceeds its file limit".into()); }
+            let leaf = path.file_name().ok_or("invalid package C path")?;
+            let next = relative.join(leaf);
+            let kind = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if kind.is_dir() {
+                visit(directory, &next, files, bytes, depth + 1)?;
+                continue;
+            }
+            let left = LIMIT.checked_sub(*bytes).ok_or("package C tree exceeds 32768 KiB")?;
+            let contents = super::read_control_bytes(&path, left, "a package C file", true)?;
+            *bytes += contents.len();
+            files.push((next, contents));
+        }
+        Ok(())
+    }
+    let directory = root.join("c");
+    let mut files = Vec::new();
+    let mut bytes = 0;
+    visit(&directory, Path::new(""), &mut files, &mut bytes, 0)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let identity = c_identity(&files)?;
+    Ok(Arc::new(PackageC { name: name.to_owned(), directory, files, identity }))
+}
+
+/// Attach the package C input before checking, so its policy digest and the build snapshot hold
+/// the same bytes that the linker will compile. An imported but unreachable declaration is
+/// still snapshotted, but it is not linked.
+fn attach_c_sources(parts: &mut [Part]) -> Result<(), String> {
+    let mut sources = Vec::<(PathBuf, Arc<PackageC>)>::new();
+    for package in parts.iter().filter_map(|part| part.package.as_ref()) {
+        if sources.iter().any(|(root, _)| root == &package.root) { continue; }
+        let directory = package.root.join("c");
+        let has_tree = fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir());
+        let declares = parts.iter().any(|part| part.package.as_ref().is_some_and(|owner| owner.root == package.root) && declares_c(part));
+        if has_tree || declares { sources.push((package.root.clone(), read_c_tree(&package.root, &package.name)?)); }
+    }
+    for part in parts {
+        let Some(package) = &mut part.package else { continue };
+        if let Some((_, c)) = sources.iter().find(|(root, _)| root == &package.root) {
+            package.c = Some(c.clone());
+        }
+    }
+    Ok(())
+}
+
+/// The snapshotted C trees which own the reached foreign declarations.
+pub(super) fn c_sources(parts: &[Part], modules: &std::collections::BTreeSet<u32>) -> Result<Vec<Arc<PackageC>>, String> {
+    let mut sources = Vec::new();
+    for module in modules {
+        let part = parts.get(*module as usize).ok_or("a reached C function has no source module")?;
+        let package = part.package.as_ref().ok_or("a `trusted extern fn` is declared in a package, whose `c/` directory holds its C code")?;
+        let c = package.c.as_ref().ok_or("a reached C function has no package C snapshot")?;
+        if !sources.iter().any(|found: &Arc<PackageC>| found.name == c.name) { sources.push(c.clone()); }
+    }
+    Ok(sources)
 }
 
 fn library_part(part: &Part) -> bool {
@@ -599,9 +690,16 @@ pub(super) fn frozen_release_digests(program: &Path) -> Result<Vec<(String, Stri
         require_release_dir(&location)?;
         let root = location.join("files");
         require_release_dir(&root)?;
-        let mut scan = ReleaseScan { root: &root, entry, name, found: false, entries: 0, bytes: 0 };
+        let mut scan = ReleaseScan { root: &root, entry, name, found: false, entries: 0, source_bytes: 0, c_bytes: 0, c_files: Vec::new() };
         scan.visit(Path::new(""), 0, &mut digests)?;
         if !scan.found { return Err(format!("@{name} is missing its staged entry")); }
+        if !scan.c_files.is_empty() {
+            scan.c_files.sort_by(|a, b| a.0.cmp(&b.0));
+            let c = c_identity(&scan.c_files)?;
+            let entry = digests.iter_mut().find(|(alias, _)| alias == &format!("@{name}"))
+                .ok_or_else(|| format!("@{name} is missing its staged entry"))?;
+            entry.1 = package_c_pin(&entry.1, &c)?;
+        }
     }
     digests.sort_unstable();
     Ok(digests)
@@ -613,7 +711,8 @@ fn require_release_dir(path: &Path) -> Result<(), String> {
 }
 
 struct ReleaseScan<'a> {
-    root: &'a Path, entry: &'a Path, name: &'a str, found: bool, entries: usize, bytes: u64,
+    root: &'a Path, entry: &'a Path, name: &'a str, found: bool, entries: usize,
+    source_bytes: u64, c_bytes: u64, c_files: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl ReleaseScan<'_> {
@@ -631,17 +730,24 @@ impl ReleaseScan<'_> {
                 self.visit(&path, depth + 1, digests)?;
                 continue;
             }
-            let name = path.to_str().filter(|name| name.ends_with(".wy") && !name.contains(['\n', '\r', '\0']))
-                .ok_or_else(|| "invalid staged release source path".to_string())?;
+            let c_name = path.strip_prefix("c").ok().filter(|name| !name.as_os_str().is_empty());
+            let name = path.to_str().filter(|name| name.ends_with(".wy") && !name.contains(['\n', '\r', '\0']));
+            if name.is_none() && c_name.is_none() { return Err("invalid staged release source path".into()); }
             if !kind.is_file() { return Err(format!("{} must be a regular file", child.path().display())); }
             let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(child.path()).map_err(fail)?;
             let meta = file.metadata().map_err(fail)?;
             if !meta.is_file() || meta.nlink() != 1 { return Err(format!("{} must be a singly linked release file", child.path().display())); }
             let mut bytes = Vec::new();
-            file.take((1 << 20) + 1 - self.bytes).read_to_end(&mut bytes).map_err(fail)?;
-            self.bytes += bytes.len() as u64;
-            if self.bytes > 1 << 20 { return Err(format!("@{} exceeds the release size limit", self.name)); }
+            let (used, limit) = if c_name.is_some() { (&mut self.c_bytes, 32 << 20) } else { (&mut self.source_bytes, 1 << 20) };
+            file.take(limit + 1 - *used).read_to_end(&mut bytes).map_err(fail)?;
+            *used += bytes.len() as u64;
+            if *used > limit { return Err(format!("@{} exceeds the release size limit", self.name)); }
+            if let Some(c_name) = c_name {
+                self.c_files.push((c_name.to_path_buf(), bytes));
+                continue;
+            }
+            let name = name.expect("a non-C release file is Witchy source");
             let alias = if path == self.entry {
                 self.found = true;
                 format!("@{}", self.name)
@@ -733,7 +839,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                         _ => {}
                     }
                     let root = identity.parent().map(Path::to_path_buf).unwrap_or_default();
-                    let package = Package { name: name.to_string(), entry: identity.clone(), root, requires };
+                    let package = Package { name: name.to_string(), entry: identity.clone(), root, requires, c: None };
                     (target, identity, Some(package))
                 } else {
                     let target = path.parent().unwrap_or_else(|| Path::new(".")).join(&relative);
@@ -854,7 +960,12 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
 /// follows from the importer's text and its name, which the policy line pins too.
 pub(super) fn digests(parts: &[Part], base: &Path) -> Result<Vec<(String, String)>, String> {
     names(parts, base).into_iter().zip(parts).map(|(name, part)| {
-        let digest = super::proof_digest::pin(part.raw.as_bytes()).map_err(|e| format!("{}: {e}", part.path.display()))?;
+        let source = super::proof_digest::pin(part.raw.as_bytes()).map_err(|e| format!("{}: {e}", part.path.display()))?;
+        let digest = if let Some(c) = part.package.as_ref().filter(|package| package.entry == part.identity).and_then(|package| package.c.as_ref()) {
+            package_c_pin(&source, &c.identity)
+        } else {
+            Ok(source)
+        }.map_err(|e| format!("{}: {e}", part.path.display()))?;
         Ok((name, digest))
     }).collect()
 }

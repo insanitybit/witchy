@@ -16,6 +16,7 @@ pub trusted extern fn adder_sum(bytes: &[U8]) -> U64
 - **Result:** an unsigned integer, `I64`, `Bool` or nothing.
 - **No type parameters, and it never pauses.** A C call runs on the calling thread and does not take the runtime lock.
 - **Native targets only.** A Wasm build that calls one is refused (W0403).
+- **No process initializers or finalizers.** Code may run only when its declared function is called. C constructor, destructor and equivalent initializer sections are refused because they would run before the native sandbox.
 
 ## The C side
 
@@ -48,13 +49,15 @@ Descriptors 0, 1 and 2 stay in use for the whole run. A stream the run was not g
 
 ## Building
 
-When a native program calls a C function, the compiler does this for each package that declares one:
+When a native program calls a C function, the compiler does this for each package whose declaration the program reaches:
 
 1. Compiles every `c/*.c` file with the system C compiler (`/usr/bin/clang` on macOS, `cc` on Linux), as `-c -O2 -fPIC -I c/`.
 2. Adds the flags in `c/flags`, one per line. Lines starting with `#` are comments.
 3. Links the objects into the executable ahead of the runtime archive. On Linux it adds `-lm -lpthread -ldl`.
 
 Compiled objects are cached in the user's cache directory: `$XDG_CACHE_HOME/witchy/c`, `~/Library/Caches/witchy/c` on macOS, or `~/.cache/witchy/c`. Each object is named by a digest of its directory's files, its flags and its file name. A package's C code therefore compiles once per change.
+
+The policy digest for a package's entry source also holds every file under its `c/` directory. The compiler snapshots that tree before checking and compiles the snapshot, so changing C code or flags after review changes the policy digest and changing them during a build refuses publication. Only C from packages whose extern declarations are reachable is linked.
 
 ## SQLite
 

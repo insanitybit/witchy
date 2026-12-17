@@ -119,6 +119,55 @@ fn c_code_that_does_not_compile_is_reported() {
 }
 
 #[test]
+fn reviewed_package_digest_includes_its_c_tree() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::write(fixture.0.join("main.wy"), "import \"@adder\"\n\nfn main():\n    adder.adder_low(1)\n").unwrap();
+    fs::write(fixture.0.join("main.policy"), "@adder: nothing\nmain.wy: nothing ; no unchecked\n").unwrap();
+    let accepted = Command::new(super::compiler_path()).current_dir(&fixture.0).env_clear()
+        .args(["review", "--accept", "main.wy"]).output().unwrap();
+    assert!(accepted.status.success(), "{accepted:?}");
+    fs::write(fixture.0.join("main.policy"), accepted.stdout).unwrap();
+    fs::write(fixture.0.join("adder/c/adder.c"), format!("{ADDER_C}\n/* changed after review */\n")).unwrap();
+    let built = build(&fixture, "changed-c", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("@adder has changed since its line was reviewed"), "{built:?}");
+}
+
+#[test]
+fn c_from_an_unreached_package_is_not_linked() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::create_dir_all(fixture.0.join("dormant/c")).unwrap();
+    fs::write(fixture.0.join("dormant/witchy.toml"), "[package]\nname = \"dormant\"\nversion = \"0.1.0\"\nsource = \"dormant.wy\"\n").unwrap();
+    fs::write(fixture.0.join("dormant/dormant.wy"), "pub trusted extern fn never()\n").unwrap();
+    fs::write(fixture.0.join("dormant/c/broken.c"), "this package C is intentionally invalid\n").unwrap();
+    fs::write(fixture.0.join("main.packages"), "adder: adder/adder.wy\ndormant: dormant/dormant.wy\n").unwrap();
+    fs::write(fixture.0.join("main.wy"), r#"import "@adder"
+import "@dormant"
+
+fn main():
+    adder.adder_low(1)
+"#).unwrap();
+    fs::write(fixture.0.join("main.policy"), "@adder: nothing\n@dormant: nothing ; no unchecked\nmain.wy: nothing ; no unchecked\n").unwrap();
+    let built = build(&fixture, "only-reached", &["--target=native"]);
+    assert!(built.status.success(), "{built:?}");
+}
+
+#[test]
+fn package_c_initializers_are_refused_before_linking() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::write(fixture.0.join("adder/c/adder.c"), format!(r#"{ADDER_C}
+static volatile int marker;
+__attribute__((constructor)) static void before_sandbox(void) {{ marker = 1; }}
+"#)).unwrap();
+    let built = build(&fixture, "constructor", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("may not initialize or finalize outside"), "{built:?}");
+}
+
+#[test]
 fn only_a_package_declares_c_functions() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("main.wy"), "trusted extern fn getpid() -> U64\n\nfn main(out: Console<Write>):\n    out.print_int(getpid())\n").unwrap();

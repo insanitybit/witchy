@@ -128,6 +128,7 @@ fn receive_object(
     let object = NativeObject {
         requires_aws_lc: fields.count(1)? != 0,
         foreign: fields.count(1)? != 0,
+        foreign_modules: (0..fields.count(MAX_MODULES)?).map(|_| fields.number()).collect::<io::Result<_>>()?,
         bytes: fields.field()?.to_vec(),
     };
     let times = Times {
@@ -365,6 +366,8 @@ fn send_object(stream: &UnixStream, object: &NativeObject, times: &Times) -> io:
     let mut message = Frame::new(b'O');
     message.put(u32::from(object.requires_aws_lc));
     message.put(u32::from(object.foreign));
+    message.count(object.foreign_modules.len())?;
+    for module in &object.foreign_modules { message.put(*module); }
     message.field(&object.bytes)?;
     for ns in [
         times.parse_ns,

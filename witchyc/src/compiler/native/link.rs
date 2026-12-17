@@ -163,7 +163,7 @@ impl Drop for Image {
 pub(in crate::compiler) fn link(
     output: &Path,
     object: &NativeObject,
-    c_directories: &[PathBuf],
+    c_sources: &[std::sync::Arc<super::super::files::PackageC>],
     times: &mut Times,
     links: Option<&LinkSession>,
 ) -> Result<Image, String> {
@@ -244,7 +244,7 @@ pub(in crate::compiler) fn link(
     // (`witchy_dir_descriptor`): a Unix linker takes from an archive what is already wanted.
     if object.foreign {
         linker.arg("program.o");
-        for compiled in compile_c(&image.0, c_directories)? {
+        for compiled in compile_c(&image.0, c_sources)? {
             linker.arg(compiled);
         }
         linker.args([RUNTIME_ARCHIVE, "-o", "image"]);
@@ -321,57 +321,71 @@ fn stage_runtime(path: &Path, object: &NativeObject) -> io::Result<()> {
 /// of each package's `c/` directory, with the flags its `c/flags` file lists, one per line.
 /// Objects are kept in the user's cache, named by the digest of the directory's files, the file
 /// compiled and the flags, so a package's C code compiles once per change.
-fn compile_c(stage: &Path, directories: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::PackageC>]) -> Result<Vec<PathBuf>, String> {
     let cache = c_cache()?;
     let mut objects = Vec::new();
-    for directory in directories {
-        let entries = fs::read_dir(directory)
-            .map_err(|e| format!("{}: the package's C code: {e}", directory.display()))?;
-        let mut files = entries
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
-        files.sort();
-        let flags = match fs::read_to_string(directory.join("flags")) {
-            Ok(text) => text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).collect(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(error.to_string()),
-        };
-        let mut identity = std::format!("{}\n", flags.join("\n")).into_bytes();
-        for file in &files {
-            if file.is_file() {
-                identity.extend(file.file_name().unwrap_or_default().as_encoded_bytes());
-                identity.push(0);
-                identity.extend(fs::read(file).map_err(|e| e.to_string())?);
-            }
+    for (package_index, source) in sources.iter().enumerate() {
+        let directory = stage.join(format!("c-{package_index}"));
+        fs::create_dir(&directory).map_err(|e| e.to_string())?;
+        for (name, bytes) in &source.files {
+            let path = directory.join(name);
+            if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+            fs::write(path, bytes).map_err(|e| e.to_string())?;
         }
+        let flags = match source.files.iter().find(|(name, _)| name == Path::new("flags")) {
+            Some((_, bytes)) => std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", source.directory.join("flags").display()))?
+                .lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).collect(),
+            None => Vec::new(),
+        };
+        let identity = source.identity.as_bytes();
         let tree = super::super::proof_digest::bytes(&identity).map_err(|e| e.to_string())?;
-        for source in files.iter().filter(|file| file.extension().is_some_and(|e| e == "c")) {
-            let name = source.file_stem().and_then(|stem| stem.to_str()).unwrap_or("c");
+        for (relative, _) in source.files.iter().filter(|(file, _)| file.parent().is_none_or(|parent| parent.as_os_str().is_empty()) && file.extension().is_some_and(|e| e == "c")) {
+            let source_path = directory.join(relative);
+            let name = relative.file_stem().and_then(|stem| stem.to_str()).unwrap_or("c");
             let cached = cache.join(std::format!("{tree}-{name}.o"));
             if !cached.is_file() {
-                let staged = stage.join(std::format!("{name}.o"));
+                let staged = stage.join(std::format!("{package_index}-{name}.o"));
                 let compiled = Command::new(if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "cc" })
                     .args(["-c", "-O2", "-fPIC", "-I"])
-                    .arg(directory)
+                    .arg(&directory)
                     .args(&flags)
-                    .arg(source)
+                    .arg(&source_path)
                     .arg("-o")
                     .arg(&staged)
                     .output()
                     .map_err(|e| format!("start the C compiler: {e}"))?;
                 if !compiled.status.success() {
-                    return Err(format!("{}: the C compiler refused it: {}", source.display(), String::from_utf8_lossy(&compiled.stderr).trim()));
+                    return Err(format!("{}: the C compiler refused it: {}", source.directory.join(relative).display(), String::from_utf8_lossy(&compiled.stderr).trim()));
                 }
+                validate_c_object(&staged, &source.directory.join(relative))?;
                 // Another build may store the same object meanwhile: either copy is the same.
-                let temporary = cache.join(std::format!(".{tree}-{name}.{}.o", std::process::id()));
+                let temporary = cache.join(std::format!(".{tree}-{package_index}-{name}.{}.o", std::process::id()));
                 fs::copy(&staged, &temporary).map_err(|e| e.to_string())?;
                 fs::rename(&temporary, &cached).map_err(|e| e.to_string())?;
             }
+            validate_c_object(&cached, &source.directory.join(relative))?;
             objects.push(cached);
         }
     }
     Ok(objects)
+}
+
+/// A C initializer runs before Rust's `main`, and therefore before launch grants and the
+/// process sandbox are installed. The C ABI is call-only: refuse initializer/finalizer sections
+/// in every freshly compiled and cached object.
+fn validate_c_object(object_path: &Path, source: &Path) -> Result<(), String> {
+    use cranelift_object::object::{Object, ObjectSection};
+    let bytes = fs::read(object_path).map_err(|e| e.to_string())?;
+    let object = cranelift_object::object::File::parse(bytes.as_slice()).map_err(|e| format!("{}: inspect compiled C: {e}", source.display()))?;
+    for section in object.sections() {
+        let name = section.name_bytes().unwrap_or(&[]);
+        if [b".init" as &[u8], b".fini", b".init_array", b".fini_array", b".preinit_array", b".ctors", b".dtors", b"__mod_init_func", b"__mod_term_func"].contains(&name)
+            || [b".init_array." as &[u8], b".fini_array.", b".ctors.", b".dtors."].iter().any(|prefix| name.starts_with(prefix))
+        {
+            return Err(format!("{}: package C may not initialize or finalize outside a `trusted extern fn` call", source.display()));
+        }
+    }
+    Ok(())
 }
 
 /// The user's own cache for compiled C objects.

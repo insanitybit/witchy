@@ -103,7 +103,7 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
         ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?,
     };
     times.read_ns = read.as_nanos();
-    let c = super::super::files::c_directories(&snapshot.parts)?;
+    let c = super::super::files::c_sources(&snapshot.parts, &object.foreign_modules)?;
     // Only an explicit build-session pins the external linker. Independent
     // requests must each resolve their own driver and SDK.
     let links = native.filter(|_| !finish).map(|state| &state.links);
@@ -161,7 +161,7 @@ pub(in crate::compiler) fn build_test_image(
             selected, None,
         )
         .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
-        let c = super::super::files::c_directories(&snapshot.parts)?;
+        let c = super::super::files::c_sources(&snapshot.parts, &object.foreign_modules)?;
         let output = output.filter(|_| !object.bytes.is_empty());
         let image = output.map(|output| super::link(output, &object, &c, &mut times, None)).transpose()?;
         if let Some(checker) = &mut session {

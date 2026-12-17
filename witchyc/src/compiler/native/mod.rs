@@ -175,6 +175,9 @@ pub(super) struct NativeObject {
     requires_aws_lc: bool,
     /// It calls C code of a package (`trusted extern fn`), linked from the package's `c/`.
     foreign: bool,
+    /// Source modules whose reached bodies call package C. The linker selects only these
+    /// packages' snapshotted C trees; declarations outside the call graph stay data.
+    foreign_modules: BTreeSet<u32>,
 }
 
 fn compile(
@@ -308,7 +311,7 @@ fn compile_with(
     }
     times.plan_ns += phase.elapsed().as_nanos();
     if let Some(wanted) = test && !wanted(&plan).map_err(error)? {
-        return Ok((NativeObject { bytes: Vec::new(), requires_aws_lc: false, foreign: false }, times));
+        return Ok((NativeObject { bytes: Vec::new(), requires_aws_lc: false, foreign: false, foreign_modules: BTreeSet::new() }, times));
     }
     let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &proved_sites, &source_leaves, &mut times, cache)?;
     Ok((object, times))
@@ -503,6 +506,7 @@ fn object(
 ) -> Result<NativeObject> {
     let mut requires_aws_lc = !secrets.is_empty() || launch.is_some_and(|plan| plan.requires_aws_lc);
     let mut foreign = false;
+    let mut foreign_modules = BTreeSet::new();
     #[cfg(witchy_native_aws_lc)]
     {
         let provider_grants = SIGNER_OR_SECRET_GRANT | SECRET_STORE_GRANT | tls_grant::TLS_SIGNER | RAND_GRANT;
@@ -878,6 +882,7 @@ fn object(
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
+        if lowered.foreign { foreign_modules.insert(instance.function.module); }
         let frame = lowered.frame_bytes;
         let folded = candidates.selective()
             && !function.indirect_result()
@@ -1084,7 +1089,7 @@ fn object(
     let bytes = module.finish().emit().map_err(error)?;
     times.object_ns = phase.elapsed().as_nanos();
     super::later::free(plan);
-    Ok(NativeObject { bytes, requires_aws_lc, foreign })
+    Ok(NativeObject { bytes, requires_aws_lc, foreign, foreign_modules })
 }
 
 #[cfg(test)]
