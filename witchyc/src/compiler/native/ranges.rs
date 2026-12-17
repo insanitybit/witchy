@@ -80,6 +80,71 @@ impl Facts {
         }
     }
 
+    // An upper bound intrinsic to the SSA definition is available even
+    // after inlining or when all the path-specific slots are occupied.
+    // Inspect one operation and its immediate operands only. Narrowing
+    // through a signed extension or a wrapping arithmetic op is invalid.
+    fn ceiling(f: &Function, word: Value) -> u64 {
+        let dfg = &f.dfg;
+        let ValueDef::Result(i, 0) = dfg.value_def(word) else {
+            return u64::MAX;
+        };
+        if dfg.value_type(word) != I64 {
+            return u64::MAX;
+        }
+        let constant = |v| {
+            let ValueDef::Result(i, 0) = dfg.value_def(dfg.resolve_aliases(v)) else {
+                return None;
+            };
+            match dfg.insts[i] {
+                Data::UnaryImm { opcode: Op::Iconst, imm } => Some(imm.bits() as u64),
+                _ => None,
+            }
+        };
+        match dfg.insts[i] {
+            Data::Unary { opcode: Op::Uextend, arg } => {
+                // Scalar comparisons produce zero or one. Vector masks
+                // use all bits and cannot be extended to an I64 here.
+                if let ValueDef::Result(source, 0) = dfg.value_def(dfg.resolve_aliases(arg))
+                    && matches!(dfg.insts[source].opcode(), Op::Icmp | Op::Fcmp)
+                {
+                    return 1;
+                }
+                u64::MAX >> (64 - dfg.value_type(arg).bits())
+            }
+            // A product by a multiple of 2^k has at least k zero low
+            // bits even after wrapping. This bounds the low word. The
+            // multiplier's own overflow flag remains independent.
+            Data::Binary { opcode: Op::Imul | Op::UmulOverflow, args: [a, b] } => {
+                constant(b).or_else(|| constant(a))
+                    .map(|n| (n & n.wrapping_neg()).wrapping_neg())
+                    .unwrap_or(u64::MAX)
+            }
+            Data::Binary { opcode: Op::Ishl, args: [_, amount] } => {
+                u64::MAX << constant(amount).filter(|&n| n < 64).unwrap_or(0)
+            }
+            Data::Binary { opcode: Op::Band | Op::Umin, args: [a, b] } => {
+                constant(b).or_else(|| constant(a)).unwrap_or(u64::MAX)
+            }
+            Data::Binary { opcode: Op::Ushr, args: [_, amount] } => {
+                u64::MAX >> constant(amount).filter(|&n| n < 64).unwrap_or(0)
+            }
+            Data::Binary { opcode: Op::Urem, args: [_, divisor] } => {
+                constant(divisor).and_then(|n| n.checked_sub(1)).unwrap_or(u64::MAX)
+            }
+            _ => u64::MAX,
+        }
+    }
+
+    // Positive terms cannot hurt an unsigned lower bound. Each negative
+    // term contributes at worst its coefficient times its own ceiling.
+    fn proves_range(&self, f: &Function, goal: &Form) -> bool {
+        self.proves(goal) || (self.directed && goal.offset >= 0 && goal.terms.len() <= 4
+            && goal.offset + goal.terms.iter().filter(|(_, c)| *c < 0)
+                .map(|&(v, c)| i128::from(c) * i128::from(Self::ceiling(f, v)))
+                .sum::<i128>() >= 0)
+    }
+
     fn limits(&self, f: &Function, word: Value) -> Option<(u64, u64)> {
         // Evaluate a small affine expression over the independently
         // known limits of its terms. Do not treat a relation between
@@ -90,7 +155,7 @@ impl Facts {
         }
         let (mut low, mut high) = (form.offset, form.offset);
         for (term, factor) in form.terms {
-            let (mut min, mut max) = (0, MAX);
+            let (mut min, mut max) = (0, i128::from(Self::ceiling(f, term)));
             for fact in &self.bounds {
                 match fact.terms.as_slice() {
                     [(v, 1)] if *v == term => min = min.max(-fact.offset),
@@ -356,7 +421,7 @@ impl Facts {
         // every smaller nonnegative offset also fits. Keep the inequality
         // as well as the equality between the low word and its expression.
         let limit = if add { Form::constant(MAX).minus(&result) } else { Some(result.clone()) };
-        if checked || limit.as_ref().is_some_and(|g| self.proves(g)) {
+        if checked || limit.as_ref().is_some_and(|g| self.proves_range(f, g)) {
             if checked && self.bounds.len() < 24 && let Some(bound) = limit {
                 self.bounds.push(bound);
             }
@@ -601,7 +666,7 @@ pub(super) fn eliminate_with(
                     let flag = dfg.resolve_aliases(dfg.inst_args(i)[0]);
                     let needed = facts.condition(f, flag, false);
                     if facts.safe.contains(&flag)
-                        || needed.as_ref().is_some_and(|g| facts.proves(g))
+                        || needed.as_ref().is_some_and(|g| facts.proves_range(f, g))
                         || choices.remaining > 0 && choices.both_clear(f, flag, &facts)
                     {
                         remove.push(i);
@@ -726,6 +791,55 @@ mod tests {
         cursor::{Cursor, FuncCursor},
         ir::{InstBuilder, TrapCode},
     };
+
+    #[test]
+    fn intrinsic_bounds_stop_at_the_actual_unsigned_maximum() {
+        use cranelift_codegen::ir::types::I8;
+        let mut f = Function::new();
+        let b = f.dfg.make_block();
+        f.layout.append_block(b);
+        let byte = f.dfg.append_block_param(b, I8);
+        let x = f.dfg.append_block_param(b, I64);
+        let mut pos = FuncCursor::new(&mut f);
+        pos.goto_bottom(b);
+        let six = pos.ins().iconst(I64, 6);
+        let shift = pos.ins().iconst(I64, 56);
+        let full = pos.ins().iconst(I64, 64);
+        let low = pos.ins().uextend(I64, byte);
+        let high = pos.ins().ushr(x, shift);
+        let bit = pos.ins().icmp(IntCC::Equal, x, six);
+        let odd = pos.ins().iconst(I64, 3);
+        let zero = pos.ins().iconst(I64, 0);
+        let facts = Facts { directed: true, ..Default::default() };
+        let cases = [
+            (low, 255),
+            (high, 255),
+            (pos.ins().uextend(I64, bit), 1),
+            (pos.ins().umul_overflow(x, six).0, MAX - 1),
+            (pos.ins().imul(full, x), MAX - 63),
+            (pos.ins().imul(x, odd), MAX),
+            (pos.ins().imul(x, zero), 0),
+            (pos.ins().ishl(x, six), MAX - 63),
+            (pos.ins().ishl(x, full), MAX),
+            (pos.ins().ishl(x, x), MAX),
+            (pos.ins().band(six, x), 6),
+            (pos.ins().umin(x, six), 6),
+            (pos.ins().urem(x, six), 5),
+            (pos.ins().sextend(I64, byte), MAX),
+            (pos.ins().ushr(x, full), MAX),
+            (pos.ins().ushr(x, x), MAX),
+            (pos.ins().bor(six, x), MAX),
+        ];
+        for (value, max) in cases {
+            let goal = |offset| Form { offset, terms: vec![(value, -1)] };
+            assert!(facts.proves_range(&f, &goal(max)));
+            assert!(!facts.proves_range(&f, &goal(max - 1)));
+        }
+        let sum = Form { offset: 510, terms: vec![(low, -1), (high, -1)] };
+        assert!(facts.proves_range(&f, &sum));
+        assert!(!Facts::default().proves_range(&f, &sum));
+        assert!(!facts.proves_range(&f, &Form { offset: 509, ..sum }));
+    }
 
     #[test]
     fn independent_lower_bounds_do_not_exhaust_a_short_range_proof() {

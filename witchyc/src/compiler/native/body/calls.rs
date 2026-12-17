@@ -81,7 +81,7 @@ impl Body<'_, '_> {
         let result_ty = callee.result;
         let mut args = Vec::new();
         let mut temporary = None;
-        if (callee.result_fields.is_some() || callee.bundle_result)
+        if (callee.result_fields.is_some() || callee.bundle_result || callee.wide_result)
             && result_lanes > super::super::DIRECT_RESULT_WORDS
         {
             // Eliminating the physical return area preserves the logical charge.
@@ -151,6 +151,7 @@ impl Body<'_, '_> {
             self.reads.clear();
         }
         if destination.is_none() && temporary.is_none() && callee.result_fields.is_none()
+            && !callee.wide_result
             && let Some(values) = self.guarded_path(call, reference, &args)
         {
             return Ok(values);

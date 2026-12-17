@@ -33,7 +33,7 @@ pub(super) const FILTERED: Contract = Contract {
 
 pub(super) const TABLE_SEARCH: Contract = Contract {
     name: "tablesearch",
-    requires: "bounded search,initialized word table,read-only comparison",
+    requires: "bounded search,initialized integer or binary64 table,read-only comparison",
     reads: "incoming arguments,loop updates,loan extent,range",
     writes: "packed comparisons,first match,loop exit",
     invalidates: "control,arguments,definitions,uses",
@@ -210,7 +210,7 @@ pub(super) const FIELD_WORDS: Contract = Contract {
 
 pub(super) const PAIRS: Contract = Contract {
     name: "pairs",
-    requires: "private carriers,scalar recurrence or dense constant layout",
+    requires: "private carriers,scalar recurrence,dense constant layout or fresh cell",
     reads: "lane dependencies,types,loop inputs,exits,storage cells",
     writes: "packed values,guarded loop prefix,store width,fill stride",
     invalidates: "definitions,uses,flow",
@@ -290,7 +290,7 @@ pub(super) const TAIL_CALLS: Contract = Contract {
 
 pub(super) const RECURSIVE_ENTRY: Contract = Contract {
     name: "splitrecursion",
-    requires: "folded read-only self recursion",
+    requires: "folded read-only self recursion or storage-free branching recursion with a total entry",
     reads: "entry,test,base,live values,self call",
     writes: "private continuation,inline base path",
     invalidates: "flow,definitions,uses,call sites",
@@ -311,8 +311,8 @@ pub(super) const LATE_COUNTS: Contract = Contract {
 pub(super) const WORD_LOOPS: Contract = Contract {
     name: "wordloops",
     requires: "simplified control flow",
-    reads: "unsigned bounds,induction,word operations,one-bit carry",
-    writes: "loop prefix",
+    reads: "unsigned bounds,induction,word operations,one-bit carry,shift recurrences",
+    writes: "loop prefix,shift counts",
     invalidates: "flow,definitions,uses,memory",
     charges: "instructions,growth",
     consumers: "Cranelift",

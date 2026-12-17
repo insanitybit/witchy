@@ -49,7 +49,58 @@ fn check(allocator: &Allocator) -> Result<Bool, U64>:
                 left.add_scaled(allocator, &expected, 4294967295)?
                 right.multiply_word(allocator, 2147483648)?
                 right.multiply_word(allocator, 2)?
-                return Ok(equal(&left, &right))
+                if !equal(&left, &right):
+                    return Ok(false)
+                // left = expected * 2^32. Crossing the word boundary
+                // by just one changes overflow to the maximum quotient.
+                if let Some(_) = left.quotient_word(&expected):
+                    return Ok(false)
+                right.set_word(allocator, 1)?
+                if !left.subtract(&right):
+                    return Ok(false)
+                let Some(q) = left.quotient_word(&expected) else None:
+                    return Ok(false)
+                if q != 4294967295:
+                    return Ok(false)
+                // 2^64 / (2^64 + 1) needs correction of the estimate.
+                expected.set_word(allocator, 18446744073709551615)?
+                expected.add_scaled(allocator, &right, 1)?
+                left.copy_from(allocator, &expected)?
+                expected.add_scaled(allocator, &right, 1)?
+                let Some(zero) = left.quotient_word(&expected) else None:
+                    return Ok(false)
+                if zero != 0:
+                    return Ok(false)
+                // Reusing storage starting at zero must overwrite the
+                // spare limbs and preserve a carry into the high limb.
+                expected.set_word(allocator, 18446744073709551615)?
+                left.set_word(allocator, 0)?
+                left.add_scaled(allocator, &expected, 7)?
+                let Some(seven) = left.quotient_word(&expected) else None:
+                    return Ok(false)
+                right.set_word(allocator, 0)?
+                if let Some(_) = left.quotient_word(&right):
+                    return Ok(false)
+                if seven != 7:
+                    return Ok(false)
+                // A short base, then a long base. Zeroing the factor
+                // must also drop any higher limbs from the last sum.
+                right.assign_scaled_sum(allocator, &expected, &left, 2)?
+                let Some(fifteen) = right.quotient_word(&expected) else None:
+                    return Ok(false)
+                if fifteen != 15:
+                    return Ok(false)
+                right.assign_scaled_sum(allocator, &left, &expected, 4294967295)?
+                left.add_scaled(allocator, &expected, 4294967295)?
+                if !equal(&right, &left):
+                    return Ok(false)
+                right.assign_scaled_sum(allocator, &expected, &left, 0)?
+                if !equal(&right, &expected):
+                    return Ok(false)
+                // Shared inputs may designate the same number.
+                left.assign_scaled_sum(allocator, &right, &right, 1)?
+                expected.multiply_word(allocator, 2)?
+                return Ok(equal(&left, &expected))
 
 fn equal(left: &BigNat, right: &BigNat) -> Bool:
     match left.compare(right):

@@ -178,20 +178,29 @@ impl Body<'_, '_> {
                 let pointer = self.one(&args[1])?;
                 let payload = self.abi_lanes(&args[2])?;
                 let pointer = cell(self, pointer, 0)?;
-                self.store_typed(pointer, element, &payload)?;
+                self.initialize_cell(pointer, element, &payload)?;
                 Ok(vec![pointer])
             }
             TokenInit => {
                 let pointer = self.one(&args[0])?;
                 let payload = self.abi_lanes(&args[2])?;
                 let pointer = cell(self, pointer, 0)?;
-                self.store_typed(pointer, element, &payload)?;
+                self.initialize_cell(pointer, element, &payload)?;
                 Ok(Vec::new())
             }
             TokenTake => {
                 let pointer = self.one(&args[0])?;
                 let pointer = cell(self, pointer, 1)?;
-                self.load_typed(pointer, element)
+                // Taking a cell requires an exclusive token for this
+                // initialized element. Its bytes are accessible here,
+                // but the proof licenses neither motion nor reuse
+                // across a write. Keep the checked transition above.
+                let mut flags = super::MemFlagsData::new();
+                if self.loops.token_reads && !self.check_allocations {
+                    self.loops.takes = true;
+                    flags.set_notrap();
+                }
+                self.load_cells(pointer, element, flags)
             }
             TokenBorrow | TokenBorrowMut => {
                 let pointer = self.one(&args[0])?;

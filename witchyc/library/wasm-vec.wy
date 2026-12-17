@@ -1043,7 +1043,7 @@ impl Vec<U8>:
         return Ok(())
 
     // Append into vacant cells without allocating. On failure the vector is unchanged.
-    fn append_spare_slice(vector: &mut Vec<U8>, source: &[U8]) -> Result<(), U64>:
+    pub fn append_spare_slice(vector: &mut Vec<U8>, source: &[U8]) -> Result<(), U64>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         proof:

@@ -36,7 +36,7 @@ pub(super) const GROWTH: usize = 32;
 #[derive(Default)]
 pub(super) struct Inputs {
     pub ordered: bool,
-    tables: Vec<(Value, u32)>,
+    pub(super) tables: Vec<(Value, u32)>,
     pub words: Vec<(Value, u32)>,
 }
 

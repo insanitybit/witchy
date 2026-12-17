@@ -10,6 +10,7 @@ use cranelift_codegen::{
 };
 
 mod chain;
+mod digits;
 
 const WIDTH: usize = 4;
 const MAX_ARGS: usize = 12;
@@ -384,21 +385,37 @@ pub(super) fn run(
     offsets: bool,
     chains: bool,
     mut sites: Option<&mut String>,
-) -> (&'static str, usize) {
+) -> (&'static str, usize, usize) {
     let size = f.dfg.num_insts();
     if !(10..=2048).contains(&size) || f.dfg.num_blocks() < 4 {
-        return ("size", 0);
+        return ("size", 0, 0);
     }
     if size > *budget {
-        return ("budget", 0);
+        return ("budget", 0, 0);
     }
     *budget -= size;
     let mut room = (*expansion).min(384);
     let mut count = 0;
+    let mut digits = 0;
     let mut block = f.layout.entry_block();
     while let Some(b) = block {
         block = f.layout.next_block(b);
-        let Some(p) = plan(f, b) else { continue };
+        let Some(p) = plan(f, b) else {
+            if room >= digits::GROWTH && let Some(p) = digits::plan(f, b, budget) {
+                let op = p.apply(f);
+                digits += 1;
+                room -= digits::GROWTH;
+                *expansion -= digits::GROWTH;
+                if let Some(out) = sites.as_deref_mut() {
+                    use std::fmt::Write as _;
+                    if !out.is_empty() {
+                        out.push(',');
+                    }
+                    write!(out, "{b}+{op}").unwrap();
+                }
+            }
+            continue;
+        };
         let mut chain = chains.then(|| chain::Chain::find(f, &p)).flatten();
         // With a single read and a high product, ARM64 can keep
         // the intermediate carries in flags across the entire group.
@@ -437,7 +454,7 @@ pub(super) fn run(
         *expansion -= growth;
         count += 1;
     }
-    (if count > 0 { "applied" } else { "no-match" }, count)
+    (if count + digits > 0 { "applied" } else { "no-match" }, count, digits)
 }
 
 #[test]

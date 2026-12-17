@@ -5,6 +5,18 @@ import "wasm-vec.wy"
 import "wasm-string.wy"
 import "wasm-word.wy"
 
+// For radix B, (B - 1) * scale + (B - 1) + scale is
+// B * (scale + 1) - 1. The outgoing high word, including both
+// carry bits, is at most scale and can be the next carry.
+fn scaled_limb(word: U64, addend: U64, scale: U64, carry: U64) -> WideProduct:
+    let product = U64.widening_mul(word, scale)
+    let partial = U64.wrapping_add(product.low, addend)
+    let first: U64 = if partial < addend: 1 else: 0
+    let high = U64.wrapping_add(product.high, first)
+    let result = U64.wrapping_add(partial, carry)
+    let second: U64 = if result < carry: 1 else: 0
+    return WideProduct(result, U64.wrapping_add(high, second))
+
 pub sealed type BigNat:
     limbs: Vec<U64>
     used: U64
@@ -97,12 +109,38 @@ impl BigNat:
             (*value).used = used + 1
         return Ok(())
 
+    // Overwrite every active limb when starting from zero. Old spare
+    // values may be nonzero, but none needs an independent clear.
+    fn assign_product(value: &mut BigNat, allocator: &Allocator, source: &BigNat, factor: U32) -> Result<(), U64>:
+        let count = (*source).used
+        value.room(allocator, count + 1)?
+        if factor == 1:
+            return value.copy_from(allocator, source)
+        let input = (*source).limbs.as_slice().part(0, count)
+        let output = (*value).limbs.as_mut_slice()
+        let active = output.part(0, count)
+        let mut carry: U64 = 0
+        let scale = U32.to_u64(factor)
+        for i in 0..active.len():
+            let product = U64.widening_mul(input[i], scale)
+            let low = U64.wrapping_add(product.low, carry)
+            let overflow: U64 = if low < product.low: 1 else: 0
+            carry = U64.wrapping_add(product.high, overflow)
+            active[i] = low
+        (*value).used = count
+        if carry != 0:
+            output[count] = carry
+            (*value).used = count + 1
+        return Ok(())
+
     // Add source * factor. The high word holds the carry into the next limb.
     pub fn add_scaled(value: &mut BigNat, allocator: &Allocator, source: &BigNat, factor: U32) -> Result<(), U64>:
         let count = (*source).used
         if factor == 0 || count == 0:
             return Ok(())
         let used = (*value).used
+        if used == 0:
+            return value.assign_product(allocator, source, factor)
         let mut longest = used
         if count > longest:
             longest = count
@@ -127,20 +165,11 @@ impl BigNat:
                 let needed: U64 = if partial < left: 1 else: 0
                 carry = if partial == 18446744073709551615: carry else: needed
         else:
-            // With B = 2^64 the largest sum is
-            // (B - 1) * scale + (B - 1) + scale = B * (scale + 1) - 1.
-            // The high word, including both carry bits, is at most scale.
             let scale = U32.to_u64(factor)
             for i in 0..active.len():
-                let product = U64.widening_mul(input[i], scale)
-                let addend = active[i]
-                let partial = U64.wrapping_add(product.low, addend)
-                let first: U64 = if partial < addend: 1 else: 0
-                let high = U64.wrapping_add(product.high, first)
-                let result = U64.wrapping_add(partial, carry)
-                let second: U64 = if result < carry: 1 else: 0
-                carry = U64.wrapping_add(high, second)
-                active[i] = result
+                let sum = scaled_limb(input[i], active[i], scale, carry)
+                active[i] = sum.low
+                carry = sum.high
         // Beyond the source only a pending carry can change the value.
         let mut i = count
         while i < used && carry != 0:
@@ -152,6 +181,42 @@ impl BigNat:
         if carry != 0:
             output[longest] = carry
             (*value).used = longest + 1
+        return Ok(())
+
+    // Set value to base + source * factor, reusing value's storage.
+    // The read-only operands may coincide. Reserve before overwriting
+    // anything so that an allocation failure leaves value unchanged.
+    pub fn assign_scaled_sum(value: &mut BigNat, allocator: &Allocator, base: &BigNat, source: &BigNat, factor: U32) -> Result<(), U64>:
+        let used = (*base).used
+        let count = (*source).used
+        if factor == 0 || count == 0:
+            return value.copy_from(allocator, base)
+        if used == 0:
+            return value.assign_product(allocator, source, factor)
+        if used < count:
+            value.room(allocator, count + 1)?
+            value.copy_from(allocator, base)?
+            return value.add_scaled(allocator, source, factor)
+        value.room(allocator, used + 1)?
+        let input = (*source).limbs.as_slice().part(0, count)
+        let addend = (*base).limbs.as_slice().part(0, used)
+        let common = addend.part(0, count)
+        let output = (*value).limbs.as_mut_slice()
+        let active = output.part(0, count)
+        let scale = U32.to_u64(factor)
+        let mut carry: U64 = 0
+        for i in 0..active.len():
+            let sum = scaled_limb(input[i], common[i], scale, carry)
+            active[i] = sum.low
+            carry = sum.high
+        for i in count..used:
+            let low = U64.wrapping_add(addend[i], carry)
+            output[i] = low
+            carry = if low < carry: 1 else: 0
+        (*value).used = used
+        if carry != 0:
+            output[used] = carry
+            (*value).used = used + 1
         return Ok(())
 
     // Return false and leave value unchanged if the difference would be negative.
@@ -185,6 +250,54 @@ impl BigNat:
             remaining -= 1
         (*value).used = remaining
         return true
+
+    // The floor quotient when it fits a U32. None for a zero divisor or
+    // a larger quotient. A quotient needs no workspace for a remainder.
+    pub fn quotient_word(value: &BigNat, divisor: &BigNat) -> Option<U32>:
+        let count = (*divisor).used
+        if count == 0:
+            return None
+        if (*value).used < count:
+            return Some(0)
+        if (*value).used > count + 1:
+            return None
+        let denom = (*divisor).limbs.as_slice().part(0, count)
+        let numer = (*value).limbs.as_slice().part(0, (*value).used)
+        let top = denom[count - 1]
+        if count == 1 && top <= 4294967295:
+            if numer.len() > 1:
+                return None
+            let exact = numer[0] / top
+            if exact > 4294967295:
+                return None
+            return Some(U32.truncate(exact))
+        // Shift both numbers right by k until the divisor has 32 bits.
+        // A 65th numerator bit then implies quotient overflow.
+        let mut bits = (count - 1) * 64
+        let mut word = top
+        while word != 0:
+            word = word >> 1
+            bits += 1
+        let k = bits - 32
+        let i = k / 64
+        let shift = k % 64
+        let mut a = numer[i] >> shift
+        let mut b = denom[i] >> shift
+        if numer.len() > i + 1:
+            if numer.len() > i + 2 || (numer[i + 1] >> shift) != 0:
+                return None
+            a = a | (numer[i + 1] << (64 - shift))
+        if count > i + 1:
+            b = b | (denom[i + 1] << (64 - shift))
+        // The exact integer quotient lies in [a/(b+1), a/b]. The bounds
+        // differ by at most four since a < 2^64 and b >= 2^31.
+        let lower = a / (b + 1)
+        let mut upper = a / b
+        while upper > lower && !product_fits(numer, denom, upper):
+            upper -= 1
+        if upper > 4294967295:
+            return None
+        return Some(U32.truncate(upper))
 
     // Whether it is 0.
     pub fn is_zero(value: &BigNat) -> Bool:
@@ -709,6 +822,23 @@ fn divide_limbs(quotient: &mut [U64], value: &mut [U64], divisor: &[U64]):
             left = sum
         value[j + count] = left
         quotient[j] = guess
+
+// Compare all limbs of divisor * factor with the numerator. A differing
+// higher word supersedes the decision on the less significant prefix.
+fn product_fits(numerator: &[U64], divisor: &[U64], factor: U64) -> Bool:
+    let mut carry: U64 = 0
+    let mut fits = true
+    for i in 0..divisor.len():
+        let product = U64.widening_mul(divisor[i], factor)
+        let low = U64.wrapping_add(product.low, carry)
+        let overflow: U64 = if low < product.low: 1 else: 0
+        carry = product.high + overflow
+        if low != numerator[i]:
+            fits = low < numerator[i]
+    let high: U64 = if numerator.len() > divisor.len(): numerator[divisor.len()] else: 0
+    if high != carry:
+        return carry < high
+    return fits
 
 impl Discard for BigNat:
     fn discard(value: BigNat):

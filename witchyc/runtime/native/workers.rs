@@ -15,6 +15,7 @@ use super::{
 use core::{
     cell::UnsafeCell,
     ffi::{c_int, c_void},
+    mem::MaybeUninit,
     ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -65,7 +66,9 @@ unsafe extern "C" {
 }
 
 static MUTEX: Lock = Lock(UnsafeCell::new(Opaque([0; 8])));
-static WORK: Lock = Lock(UnsafeCell::new(Opaque([0; 8])));
+// A worker may only take jobs from its own team. Give each registry slot
+// a stable wait address. Slot reuse follows the last pthread_join.
+static WORK: [Lock; TEAMS] = [const { Lock(UnsafeCell::new(Opaque([0; 8]))) }; TEAMS];
 static DONE: Lock = Lock(UnsafeCell::new(Opaque([0; 8])));
 static READY: AtomicBool = AtomicBool::new(false);
 static mut KEY: Key = 0;
@@ -102,14 +105,21 @@ unsafe fn init_registry() -> bool {
         if pthread_mutex_init(MUTEX.0.get().cast(), ptr::null()) != 0 {
             return false;
         }
-        if pthread_cond_init(WORK.0.get().cast(), ptr::null()) == 0 {
-            if init_completion() {
-                if pthread_key_create(&raw mut KEY, None) == 0 {
-                    return true;
-                }
-                pthread_cond_destroy(DONE.0.get().cast());
+        let mut count = 0;
+        for event in &WORK {
+            if pthread_cond_init(event.0.get().cast(), ptr::null()) != 0 {
+                break;
             }
-            pthread_cond_destroy(WORK.0.get().cast());
+            count += 1;
+        }
+        if count == TEAMS && init_completion() {
+            if pthread_key_create(&raw mut KEY, None) == 0 {
+                return true;
+            }
+            pthread_cond_destroy(DONE.0.get().cast());
+        }
+        for event in WORK[..count].iter().rev() {
+            pthread_cond_destroy(event.0.get().cast());
         }
         pthread_mutex_destroy(MUTEX.0.get().cast());
         false
@@ -265,6 +275,10 @@ fn slot(ticket: u64) -> usize {
     (ticket as usize / 2) % SLOTS
 }
 
+fn team_index(id: u64) -> usize {
+    id as usize % TEAMS
+}
+
 impl Registry {
     const EMPTY: Self = Self {
         wakes: [None; SLOTS],
@@ -278,7 +292,7 @@ impl Registry {
     };
 
     fn team(&mut self, id: u64) -> &mut Team {
-        let team = &mut self.teams[id as usize % TEAMS];
+        let team = &mut self.teams[team_index(id)];
         if id == 0 || team.id != id {
             trap()
         }
@@ -292,7 +306,7 @@ impl Registry {
         for _ in 0..TEAMS {
             let id = self.next_team;
             self.next_team = id.checked_add(1)?;
-            let team = &mut self.teams[id as usize % TEAMS];
+            let team = &mut self.teams[team_index(id)];
             if team.id == 0 {
                 *team = Team {
                     id,
@@ -404,6 +418,22 @@ impl Registry {
     }
 }
 
+// Short transfers can use their ticket slot without allocating. Keep
+// these bytes outside the registry so a worker can own the contents
+// while other threads have exclusive access to the queue metadata.
+const INLINE_BYTES: usize = 64;
+#[repr(align(16))]
+struct Packet(UnsafeCell<MaybeUninit<[u8; INLINE_BYTES]>>);
+// SAFETY: reservation gives a single submitter the slot, publication
+// transfers it to one worker, and completion passes it to one collector.
+// All three handoffs and subsequent reuse use the registry mutex.
+unsafe impl Sync for Packet {}
+static PACKETS: [Packet; SLOTS] = [const { Packet(UnsafeCell::new(MaybeUninit::uninit())) }; SLOTS];
+
+fn packet(ticket: u64) -> *mut u8 {
+    PACKETS[slot(ticket)].0.get().cast()
+}
+
 struct Shared(UnsafeCell<Registry>);
 // SAFETY: Guard owns the registry mutex. No reference into the registry
 // survives a wait. Only the current job accesses its data until publication
@@ -449,19 +479,19 @@ impl Drop for Guard {
 
 extern "C" fn worker(argument: *mut c_void) -> *mut c_void {
     let id = argument as u64;
+    let event = &WORK[team_index(id)];
+    let mut guard = Guard::acquire();
     loop {
-        let job = {
-            let mut guard = Guard::acquire();
-            loop {
-                if let Some(job) = guard.registry().pop(id) {
-                    break job;
-                }
-                if guard.registry().team(id).closing {
-                    return ptr::null_mut();
-                }
-                guard.wait(&WORK);
+        let job = loop {
+            if let Some(job) = guard.registry().pop(id) {
+                break job;
             }
+            if guard.registry().team(id).closing {
+                return ptr::null_mut();
+            }
+            guard.wait(event);
         };
+        drop(guard);
         let mut context = Local {
             slot: slot(job.ticket),
             nested: 0,
@@ -477,7 +507,8 @@ extern "C" fn worker(argument: *mut c_void) -> *mut c_void {
                 trap()
             }
         }
-        let mut guard = Guard::acquire();
+        // Publish completion and check for another job under one lock.
+        guard = Guard::acquire();
         let registry = guard.registry();
         registry.jobs[slot(job.ticket)].ready = true;
         for wake in registry.wakes[..registry.waiting].iter().flatten() {
@@ -497,7 +528,7 @@ fn close(id: u64, threads: &[usize]) {
             trap()
         }
         team.closing = true;
-        guard.wake(&WORK);
+        guard.wake(&WORK[team_index(id)]);
     }
     for thread in threads {
         if unsafe { pthread_join(*thread, ptr::null_mut()) } != 0 {
@@ -603,20 +634,36 @@ unsafe extern "C" fn witchy_worker_submit(
     let Some(charge) = bytes.checked_add(retained) else {
         return 0;
     };
-    let Some(ticket) = Guard::acquire().registry().reserve(id, charge, result) else {
+    let mut guard = Guard::acquire();
+    let Some(ticket) = guard.registry().reserve(id, charge, result) else {
         return 0;
     };
-    let data = unsafe { malloc(bytes) }.cast::<u8>();
-    if data.is_null() {
-        Guard::acquire().registry().release(ticket);
-        return 0;
-    }
-    if lanes != 0 {
-        unsafe { ptr::copy_nonoverlapping(input, data.cast(), lanes) };
-    }
-    let mut guard = Guard::acquire();
+    let copy = |data: *mut u8| {
+        if lanes != 0 {
+            unsafe { ptr::copy_nonoverlapping(input, data.cast(), lanes) };
+        }
+    };
+    let data = if bytes <= INLINE_BYTES {
+        let data = packet(ticket);
+        copy(data);
+        data
+    } else {
+        drop(guard);
+        let data = unsafe { malloc(bytes) }.cast::<u8>();
+        if data.is_null() {
+            Guard::acquire().registry().release(ticket);
+            return 0;
+        }
+        copy(data);
+        guard = Guard::acquire();
+        data
+    };
     guard.registry().publish(ticket, entry, data);
-    guard.wake(&WORK);
+    // Workers sleep only when this queue is empty. Wake its sleepers
+    // on the transition to nonempty. The same lock orders both actions.
+    if guard.registry().team(id).queued == 1 {
+        guard.wake(&WORK[team_index(id)]);
+    }
     ticket
 }
 
@@ -643,24 +690,29 @@ extern "C" fn witchy_worker_token(ticket: u64) -> u64 {
 /// The library owns this unique ticket. Output storage is sized for
 /// the original result type. Waiting never prevents a worker publishing.
 pub(super) unsafe fn collect(ticket: u64, out: *mut u8, result: usize) {
-    let data = {
-        let mut guard = Guard::acquire();
-        while !guard.registry().job(ticket).ready {
-            guard.wait(&DONE);
-        }
-        let job = guard.registry().job(ticket);
-        if job.result != result || (result != 0 && out.is_null()) {
-            trap()
-        }
-        job.data
-    };
-    unsafe {
-        if result != 0 {
-            ptr::copy_nonoverlapping(data, out, result);
-        }
-        free(data.cast());
+    let mut guard = Guard::acquire();
+    while !guard.registry().job(ticket).ready {
+        guard.wait(&DONE);
     }
-    Guard::acquire().registry().release(ticket);
+    let job = guard.registry().job(ticket);
+    if job.result != result || (result != 0 && out.is_null()) {
+        trap()
+    }
+    let data = job.data;
+    let copy = || {
+        if result != 0 {
+            unsafe { ptr::copy_nonoverlapping(data, out, result) };
+        }
+    };
+    if data == packet(ticket) {
+        copy();
+        guard.registry().release(ticket);
+    } else {
+        drop(guard);
+        copy();
+        unsafe { free(data.cast()) };
+        Guard::acquire().registry().release(ticket);
+    }
 }
 
 pub(crate) fn is_ticket(handle: u64) -> bool {

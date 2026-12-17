@@ -99,6 +99,7 @@ impl Report {
 pub(super) struct Pipeline {
     pub(super) arrays: usize,
     pub(super) array_abi: bool,
+    pub(super) wide_returns: bool,
     pub(super) temporaries: bool,
     pub(super) call_ranges: bool,
     pub(super) array_inline: bool,
@@ -173,6 +174,7 @@ pub(super) struct Pipeline {
     overwrite_maps: bool,
     empty_allocations: bool,
     destinations: bool,
+    increments: bool,
     zipmaps: bool,
     pub(super) index_budget: usize,
     pub(super) byte_path_budget: usize,
@@ -257,6 +259,7 @@ pub(super) struct Stats {
     pub visits: usize,
     pub special: super::inline::specialize::Work,
     pub capture_candidate: bool,
+    pub takes: bool,
     pub slot_wrapper: bool,
     pub word_user: bool,
     pub stream: bool,
@@ -314,6 +317,7 @@ impl Pipeline {
         let mut arrays = scan;
         let mut temporaries = literals;
         let mut array_abi = scan;
+        let mut wide_returns = literals && cfg!(target_arch = "aarch64");
         let mut array_inline = scan;
         let mut double = literals;
         let mut reductions = literals;
@@ -361,6 +365,7 @@ impl Pipeline {
         let mut overwrite_maps = scan;
         let mut empty_allocations = literals;
         let mut destinations = literals;
+        let mut increments = literals;
         let mut zipmaps = scan;
         let mut indexes = scan;
         let mut byte_paths = scan;
@@ -477,6 +482,7 @@ impl Pipeline {
                 "mapoverwrites" => overwrite_maps = false,
                 "emptyalloc" => empty_allocations = false,
                 "destinations" => destinations = false,
+                "increments" => increments = false,
                 "fold" => fold = false,
                 "indexes" => indexes = false,
                 "bytepaths" => byte_paths = false,
@@ -510,6 +516,7 @@ impl Pipeline {
                 "arrays" => arrays = false,
                 "temporaries" => temporaries = false,
                 "arrayabi" => array_abi = false,
+                "widereturns" => wide_returns = false,
                 "arrayinline" => array_inline = false,
                 "fixedloops" => fixed = false,
                 "double" => double = false,
@@ -625,6 +632,7 @@ impl Pipeline {
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             arrays: if arrays && pairs && aggregates && fixed && unroll.is_none() { cap(1 << 17) } else { 0 },
+            wide_returns: wide_returns && calls && returns && ceiling != 0,
             array_abi: array_abi && arrays && calls && ceiling != 0,
             array_inline: array_inline && calls,
             temporaries: temporaries && aggregates && ceiling != 0,
@@ -721,6 +729,7 @@ impl Pipeline {
             overwrite_maps: overwrite_maps && overwrites,
             empty_allocations: empty_allocations && aggregates && ceiling != 0,
             destinations: destinations && aggregates && ceiling != 0,
+            increments: increments && scalar && ceiling != 0,
             checked_sums,
             numeric_budget: if numeric && scan { cap(1 << 16) } else { 0 },
             zipmaps,
@@ -1393,7 +1402,7 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+    pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize, stage: &str) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let mut exposed_return = false;
@@ -1406,7 +1415,7 @@ impl Pipeline {
                 else if f.dfg.num_blocks() > 1024 { "size" }
                 else if result.is_none() { "budget" }
                 else { "unchanged" };
-            report.row(contracts::LINEAR, index, "post-simplify", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
+            report.row(contracts::LINEAR, index, stage, decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         if exposed_return && self.revisit && self.selects {
@@ -1484,6 +1493,27 @@ impl Pipeline {
         Ok(self.split_recursion && count > 0)
     }
 
+    pub(super) fn branch_base(&mut self, id: FuncId, ctx: &mut Context, index: usize) -> super::Result<()> {
+        if !self.split_recursion || !self.recursion || ctx.func.dfg.ext_funcs.len() > 32 ||
+            Candidates::calls(&ctx.func).filter(|&target| target == id).take(2).count() != 2 {
+            return Ok(());
+        }
+        let Some(fuel) = &mut self.tail_budget else { return Ok(()) };
+        let before = *fuel;
+        let room = self.expansion;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let applied = super::tail_calls::base::expose(ctx, id, fuel, &mut self.expansion)?;
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let growth = room - self.expansion;
+            let visits = before - *fuel;
+            let (status, decision) = if let Some(why) = applied { ("applied", why) } else { ("no-split", "") };
+            report.row(contracts::RECURSIVE_ENTRY, index, "pre-codegen", decision, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn recursive_entry(
         &mut self,
         id: FuncId,
@@ -1551,14 +1581,15 @@ impl Pipeline {
     ) -> super::Result<()> {
         use super::late_counts::tables;
         let visits = f.dfg.num_insts();
-        if inputs.words.is_empty() || visits > self.table_search_budget || !(10..=512).contains(&visits)
+        if (inputs.words.is_empty() && inputs.tables.is_empty())
+            || visits > self.table_search_budget || !(10..=512).contains(&visits)
             || self.expansion < tables::GROWTH
         {
             return Ok(());
         }
         self.table_search_budget -= visits;
         let start = self.report.as_ref().map(|_| Instant::now());
-        let result = tables::run(f, &inputs.words, bounds);
+        let result = tables::run(f, inputs, bounds);
         let count = usize::from(result.is_some());
         let growth = count * tables::GROWTH;
         self.expansion -= growth;
@@ -1621,15 +1652,15 @@ impl Pipeline {
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let before = self.word_budget.unwrap_or(0);
         let available = self.expansion;
-        let (status, count) = match &mut self.word_budget {
-            None => ("disabled", 0),
+        let (status, count, folded) = match &mut self.word_budget {
+            None => ("disabled", 0, 0),
             Some(budget) => super::word_loops::run(f, budget, &mut self.expansion, self.word_offsets, self.word_chains, decisions.as_mut()),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let visits = before - self.word_budget.unwrap_or(0);
             let growth = available - self.expansion;
             report.row(contracts::WORD_LOOPS, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
-                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t{count}\t0",
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t{folded}\t0\t{count}\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -1663,6 +1694,26 @@ impl Pipeline {
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
     ) -> bool {
         self.regions_enabled && self.regions.before_inline(f, roots)
+    }
+
+    pub(super) fn reloads(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        index: usize,
+    ) -> super::Result<()> {
+        if !self.pre || self.motion_budget == 0 {
+            return Ok(());
+        }
+        let before = self.motion_budget;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let n = super::regions::reload::run(f, &mut self.motion_budget, &mut self.expansion);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if n > 0 { "applied" } else { "no-match" };
+            report.row(contracts::REGIONS, index, "reloads", "guarded-reload", format_args!(
+                "{index}\t{status}\t{}\t{n}\t0\t0\t{n}\t{}\t0\t0\t0\t0\t0\t0",
+                before - self.motion_budget, start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn motion(
@@ -1829,9 +1880,16 @@ impl Pipeline {
                 }
                 detail.push_str(&result(decisions.results[index]));
             }
+            let registers = if self.wide_returns {
+                let lanes = layout.lanes(instance.function.result)?;
+                if decisions.register_result(plan, index, lanes) {
+                    write!(detail, ";return=registers({lanes})").unwrap();
+                    true
+                } else { false }
+            } else { false };
             let status = if !self.calls { "disabled" }
                 else if trace.is_empty() { "arguments-off" }
-                else if changed + projected > 0 { "applied" }
+                else if changed + projected > 0 || registers { "applied" }
                 else if nodes == 0 && !instance.function.locals.is_empty() { "budget" }
                 else { "unchanged" };
             report.row(contracts::CALLS, index, "signature", &detail, format_args!("{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0"))
@@ -1957,6 +2015,11 @@ impl Pipeline {
                 else if state.declined > 0 { "incompatible" }
                 else { "no-pairs" };
             let mut detail = if state.copied == 0 { String::new() } else { format!("snapshot-bytes={}", state.copied) };
+            if state.initialized > 0 {
+                use std::fmt::Write as _;
+                if !detail.is_empty() { detail.push(','); }
+                write!(detail, "initialized={}", state.initialized).unwrap();
+            }
             if !state.sites.is_empty() {
                 if !detail.is_empty() { detail.push(','); }
                 detail.push_str(&state.sites);
@@ -1980,7 +2043,10 @@ impl Pipeline {
             fusion: self.fusion && self.numeric_budget != 0,
             overwrite_maps: self.overwrite_maps,
             empty_allocations: self.empty_allocations,
+            niches: self.edges && self.edge_budget > 0,
+            token_reads: self.unread && self.scalar && self.frame_budget.is_some(),
             destinations: self.destinations,
+            increments: self.increments,
             numeric_helpers: self.mapcall_budget != 0,
             numeric_fuel: self.numeric_budget.min(1024),
             zipmaps: self.zipmaps,
@@ -2089,7 +2155,7 @@ impl Pipeline {
                 if !detail.is_empty() { detail.push(','); }
                 let _ = write!(detail, "descriptor-guards={}", state.descriptor_guards);
             }
-            let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32 + state.map_extra + state.path_growth;
+            let scan_growth = state.scans * 40 + state.stream_extra + state.search_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32 + state.map_extra + state.path_growth;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" }
                 else if state.scan_budget + state.map_limits != 0 { "budget" }
                 else if state.scan_short != 0 { "short" }
@@ -2595,6 +2661,13 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let f = &mut context.func;
         let cost = f.dfg.num_insts();
+        let token_fields = stats.takes && self.fragments && cost <= self.fragment_budget
+            && cost <= 128 && (1..=8).contains(&f.sized_stack_slots.len());
+        if token_fields && self.revisit {
+            // Inlined calls split even an empty destructor across
+            // several blocks. Expose the latch before building flow.
+            self.linear(f, index, "post-inline")?;
+        }
         // Avoid expanding lifetimes in large frames or revisiting
         // one-word carriers with no subword or aggregate fields.
         // A borrowed word can be initialized after entry. Check the
@@ -2602,6 +2675,7 @@ impl Pipeline {
         let promote_word = stats.word_user && cost <= 512 && f.sized_stack_slots.len() <= 16;
         stats.capture_candidate |= promote_word;
         let fragments = self.fragments && (self.broad_fragments || promote_word
+            || (stats.slot_wrapper && cost <= 256 && f.sized_stack_slots.len() <= 16)
             || (f.sized_stack_slots.len() <= 4 && f.sized_stack_slots.values().any(|slot| {
                 let partial_word = slot.size > 1 && slot.size % 8 != 0;
                 // A captured byte next to a slice is padded to whole words.
@@ -2616,6 +2690,13 @@ impl Pipeline {
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let (status, visits, removed) = if self.capture_budget == 0 {
             (if self.captures { "budget" } else { "disabled" }, 0, 0)
+        } else if token_fields {
+            // A verified take can use its own temporary pointer, then
+            // pass the payload through another local to a destructor.
+            // Promote both before liveness and finite-loop elimination.
+            self.fragment_budget -= cost;
+            let removed = super::inline::captures(f, true, false, false, decisions.as_mut());
+            (if removed > 0 { "applied" } else { "no-private-field" }, cost, removed)
         } else if self.sparse_fields && cost <= self.fragment_budget && super::inline::sparse_candidate(f) {
             self.fragment_budget -= cost;
             let removed = super::inline::sparse_fields(f, decisions.as_mut());

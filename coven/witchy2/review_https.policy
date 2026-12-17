@@ -1,5 +1,5 @@
 # Reviewed source capabilities for the maintainer HTTPS origin.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:9f0c073930e7b8396c224b88e361dac51181c3cbcc33cd9460eeffcf14b69fd28ac931f16b93d7991d4c4312d8750062
+<standard>/wasm-vec.wy: Allocator ; digest sha384:7d5df26b5aa7ac12242e27db1be532b8dd1e430d9ab982f133ad4d25194325bda226e16d2f3d39b9a528c5e59cd00115
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:3e4836e3a3c8765d3883015d633f5e9ba96122535f08ffcfe5b41ca3b81bb9b3f026218e94ccd117e9256d4290c480ea
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
@@ -8,7 +8,7 @@
 mirror/identity.wy: Dir<Read> ; no unchecked ; digest sha384:830ce10177ae0c6c8715ad25712a72ba9045124237ff0ca6de87f13366287dab1d199d112f18dde071abf0a654a4a1a7
 <standard>/wasm-console.wy: nothing ; no unchecked ; digest sha384:7418dc835d36ec74f4477eeb427e2225b96c91a182fe810d63fe4f45e824d001918a3b8daa8ea7aa88c452c90b40b6d3
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:afc19f09ccb158c6854eb385ff376e92c1b4cf91738ae4f8afcfd33262c505381391d507d4f404da031c70ab591ecd6f
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:9ea6a8b2e53b72f63c92f380e29799d7f36a87d2823e8bff88a4ea8deb888189bb9b66c48346cf4ff933373d5e6749f8
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:c2746a4479866a3b641615db3cc7a68cd1fe1f0ea26486f289a496ba9613bdf97b9c9af63864f91ca09906cbbe612b15
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:dfca73104fa0a2f3ac4d0751ceddae465085b343632a8362c40f615d80c7801a8d8d193643949d7c459631f2d058381a

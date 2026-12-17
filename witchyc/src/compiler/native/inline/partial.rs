@@ -54,7 +54,12 @@ fn short(f: &Function, mut edge: ir::BlockCall) -> bool {
     false
 }
 
-fn project(f: &Function, id: FuncId, roots: &[(Value, Root)]) -> Option<Function> {
+fn project(
+    f: &Function,
+    id: FuncId,
+    roots: &[(Value, Root)],
+    words: &[(Value, u64)],
+) -> Option<Function> {
     let d = &f.dfg;
     let entry = f.layout.entry_block()?;
     let branch = f.layout.last_inst(entry)?;
@@ -63,7 +68,7 @@ fn project(f: &Function, id: FuncId, roots: &[(Value, Root)]) -> Option<Function
     };
     if f.layout.block_insts(entry).count() > 12
         || f.layout.block_insts(entry).any(|i| {
-            i != branch && !total(d.insts[i].opcode()) && !regions::entry_read(f, roots, i)
+            i != branch && !total(d.insts[i].opcode()) && !regions::entry_read(f, roots, words, i)
         })
     {
         return None;
@@ -165,6 +170,7 @@ impl Candidates {
         f: &Function,
         frame: u32,
         roots: &[(Value, Root)],
+        words: &[(Value, u64)],
         budget: &mut usize,
     ) {
         let size = f.dfg.num_insts();
@@ -187,7 +193,7 @@ impl Candidates {
             return;
         }
         *budget -= size;
-        if let Some(body) = project(f, id, roots)
+        if let Some(body) = project(f, id, roots, words)
             && body.dfg.num_insts() * 2 <= size
         {
             self.paths.insert(id, Path { body, frame });

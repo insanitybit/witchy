@@ -67,6 +67,8 @@ def assert_scan(code, name):
     if name == "count" and arm_counts:
         assert code.count("iadd_pairwise") == 4, code
         assert "extractlane" in code and "vhigh_bits" not in code and "popcnt" not in code, code
+    elif name == "first" and arm_counts and "vany_true" in code:
+        assert "ctz" in code and "vhigh_bits" not in code, code
     else:
         assert "vhigh_bits" in code and ("ctz" if name == "first" else "popcnt") in code, code
 
@@ -1283,9 +1285,24 @@ fn main(console: Console<Write>):
 
 def check_table_search():
     src = Path(tmp) / "tables.wy"
+    # Exercise every first lane, a miss, and all four packing widths.
+    sizes = (2, 3, 4, 8, 9, 15, 16, 17)
+    widths, calls, indices = [], [], []
+    for n in sizes:
+        widths.append(f"""
+fn position{n}(t: &[F64; {n}], key: F64) -> U64:
+    for i in 0..{n}:
+        if (*t)[i] == key:
+            return i
+    return {n}
+""")
+        numbers = ", ".join(f"{i}.0" for i in range(n))
+        calls.append(f"""    let table{n}: [F64; {n}] = [{numbers}]
+    for i in 0..{n + 1}:
+        out.print_int(position{n}(&table{n}, F64.from_u64(i)))""")
+        indices.extend(range(n + 1))
     src.write_text("""import console
-
-fn locate(t: &[U64; 7], n: U64, key: U64) -> U64:
+import float\n""" + "".join(widths) + """\nfn locate(t: &[U64; 7], n: U64, key: U64) -> U64:
     let mut answer: U64 = 99
     let mut i: U64 = 0
     while i < n:
@@ -1337,6 +1354,32 @@ fn lower(t: &[I64; 6], n: U64, key: I64) -> U64:
             return i
     return n
 
+fn first_at_least(t: &[F64; 7], key: F64, n: U64) -> U64:
+    let mut i: U64 = 0
+    while i < n:
+        if (*t)[i] >= key:
+            return i
+        i += 1
+    return n
+
+fn stop(t: &[F64; 7], key: F64) -> U64:
+    let mut i: U64 = 0
+    let mut answer: U64 = 7
+    while i < 7:
+        if key < (*t)[i]:
+            i += 1
+        else:
+            answer = i
+            i = 7
+    return answer
+
+fn observed(t: &[F64; 7], key: F64, visits: &mut U64) -> U64:
+    for i in 0..7:
+        *visits += 1
+        if (*t)[i] != key:
+            return i
+    return 7
+
 fn ranked(t: &[F64; 5], n: U64, size: U64) -> U64:
     let mut score: U64 = 0
     for i in 0..size:
@@ -1373,7 +1416,18 @@ fn main(out: Console<Write>):
     out.print_int(lower(&neg, 3, 1))
     out.print_int(ranked(&cut, 5, 53))
     out.print_int(ranked(&cut, 2, 31))
-""")
+    let nan = F64.from_bits(9221120237041090561)
+    let inf = F64.from_bits(9218868437227405312)
+    let levels: [F64; 7] = [4.0, 4.0, -0.0, nan, 0.0, 3.0, inf]
+    for i in 0..7:
+        out.print_int(first_at_least(&levels, levels[i], 7))
+        out.print_int(first_at_least(&levels, levels[i], 0))
+        out.print_int(stop(&levels, levels[i]))
+    out.print_int(stop(&levels, -1.0))
+    visits = 0
+    out.print_int(observed(&levels, 4.0, &mut visits))
+    out.print_int(visits)
+""" + "\n".join(calls) + "\n")
     table = [3, 7, 7, 1, 15, 19, 23]
     expected = []
     visits = 0
@@ -1389,12 +1443,25 @@ fn main(out: Console<Write>):
         cuts = [0, 0.25, 0.25, 0.75, 1][:n]
         expected.append(sum(next((j for j, t in enumerate(cuts) if (i % 29) / 13 < t), 99)
                             for i in range(size)))
+    levels = [4.0, 4.0, -0.0, float("nan"), 0.0, 3.0, float("inf")]
+    for key in levels:
+        expected.extend([next((i for i, x in enumerate(levels) if x >= key), 7),
+                         0, next((i for i, x in enumerate(levels) if not key < x), 7)])
+    expected.extend([3, 2, 3])
+    expected.extend(indices)
     output = "".join(f"{v}\n" for v in expected).encode()
     for disabled in ("", "tablesearch"):
         functions = inspected_functions(src, output, **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         for name in ("locate", "direct", "early", "immediate", "lower", "ranked"):
             code = functions[name]
             assert ("load.i64x2" in code and "ctz " in code) == (arm_counts and not disabled), (name, code)
+        for name in ("first_at_least", "stop"):
+            code = functions[name]
+            assert ("load.f64x2" in code and "ctz " in code) == (arm_counts and not disabled), (name, code)
+        for n in sizes:
+            code = functions[f"position{n}"]
+            assert ("ctz " in code and "extractlane" in code) == (arm_counts and not disabled and n <= 16), (n, code)
+        assert "load.f64x2" not in functions["observed"], functions["observed"]
         for name in ("excess", "progress"):
             assert "load.i64x2" not in functions[name], functions[name]
         assert "trap" in functions["excess"], functions["excess"]
@@ -7263,6 +7330,349 @@ fn main(out: Console<Write>):
     assert "short-return" not in inspect()[1]
 
 
+def check_register_results():
+    # The caller consumes every field and observes effects on both
+    # exits. A fifth word stays indirect even on the ARM64 path.
+    source = Path(tmp) / "register-results.wy"
+    text = "import console\n"
+    calls = ""
+    for name, count in (("Duo", 2), ("Trio", 3), ("Quartet", 4)):
+        fields = "".join(f"    v{j}: U64\n" for j in range(count))
+        values = ", ".join(f"x + {j}" for j in range(count))
+        result = " + ".join(f"p.v{j}" for j in range(count))
+        text += f"""
+type {name}:
+{fields}
+fn make_{name}(n: U64, seen: &mut U64) -> Result<{name}, U64>:
+    let mut x: U64 = 1
+    for i in 0..n:
+        x += i
+    *seen += 1
+    if n == 1:
+        return Err(x)
+    return Ok({name}({values}))
+"""
+        calls += f"""        match make_{name}(n, &mut seen):
+            Ok(p):
+                out.print_int({result})
+            Err(code):
+                out.print_int(code)
+"""
+    source.write_text(text + """
+fn main(out: Console<Write>):
+    let mut seen: U64 = 0
+    for n in 0..3:
+""" + calls + "    out.print_int(seen)\n")
+    expected = b"3\n6\n10\n1\n1\n1\n5\n9\n14\n9\n"
+    source.with_suffix(".expected").write_bytes(expected)
+    for options in ({}, dict(WITCHY_NATIVE_OPT_DISABLE="widereturns"),
+                    dict(WITCHY_NATIVE_CHECKED="1"), dict(WITCHY_NATIVE_OPT="off"),
+                    dict(WITCHY_NATIVE_ARGUMENTS="off")):
+        functions = inspected_functions(source, expected, **options)
+        for name, words in (("Duo", 3), ("Trio", 4), ("Quartet", 5)):
+            sig = functions["make_" + name].splitlines()[0]
+            if arm_counts and not options and words < 5:
+                assert " -> " + ", ".join(["i64"] * words) + " " in sig, sig
+            else:
+                assert " -> " not in sig, (options, sig)
+    if arm_counts:
+        reported_body(source, "make_Trio", "calls", "signature", decision="return=registers(4)")
+
+
+def check_shift_counts():
+    source = Path(tmp) / "digits.wy"
+    source.write_text("""import console
+
+fn length(value: U64, prefix: U64) -> U64:
+    let mut word = value
+    let mut count = prefix
+    while word != 0:
+        word = word >> 1
+        count += 1
+    return count + word
+
+fn groups(x: U64) -> U64:
+    let mut rest = x
+    let mut n: U64 = 0
+    while rest > 0:
+        n = 1 + n
+        rest = rest >> 7
+    return n
+
+fn high_bytes(x: U64) -> U64:
+    let mut rest = x
+    let mut n: U64 = 0
+    while rest != 0:
+        rest = rest << 8
+        n += 1
+    return n
+
+fn trace(x: U64, seen: &mut U64) -> U64:
+    let mut word = x
+    let mut n: U64 = 0
+    while word != 0:
+        *seen += word
+        word = word >> 1
+        n += 1
+    return n
+
+fn main(input: Console<Read>, out: Console<Write>):
+    let first = input.next_byte()
+    out.print_int(length(first, 18446744073709551612))
+    let mut seen: U64 = 0
+    out.print_int(trace(first, &mut seen))
+    out.print_int(seen)
+    let words: [U64; 9] = [0, 1, 2, 127, 128, 256, 32768,
+        9223372036854775808, 18446744073709551615]
+    for x in words.slice():
+        out.print_int(length(*x, 0))
+        out.print_int(groups(*x))
+        out.print_int(high_bytes(*x))
+""")
+    path = Path(tmp).resolve() / "first"
+    flag = "--input=" + str(path)
+    expected = [2**64 - 1, 3, 11]
+    for x in (0, 1, 2, 127, 128, 256, 32768, 1 << 63, 2**64 - 1):
+        bits = x.bit_length()
+        high = x.to_bytes(8, "big").rstrip(b"\0")
+        expected.extend([bits, (bits + 6) // 7, len(high)])
+    output = "".join(f"{x}\n" for x in expected).encode()
+    failures = []
+    for opts in ({}, dict(WITCHY_NATIVE_OPT_DISABLE="wordloops"),
+                 dict(WITCHY_NATIVE_OPT_BUDGET="1"), dict(WITCHY_NATIVE_OPT="off")):
+        path.write_bytes(b"\x07")
+        bodies = inspected_functions(source, output, flag, WITCHY_NATIVE_INLINING="off",
+                                     WITCHY_NATIVE_ARGUMENTS="off", **opts)
+        for name, op in (("length", "clz"), ("groups", "clz"), ("high_bytes", "ctz")):
+            assert (f"= {op}.i64 " in bodies[name]) == (not opts), bodies[name]
+        assert "= clz" not in bodies["trace"], bodies["trace"]
+        # Overflow on a later increment must still precede the first print.
+        path.write_bytes(b"\x08")
+        failed = subprocess.run([exe, flag, "--output"], capture_output=True, timeout=10)
+        assert failed.returncode and not failed.stdout, failed
+        failures.append(failed.returncode)
+    assert len(set(failures)) == 1, failures
+
+
+def check_increments():
+    source = Path(tmp) / "increments.wy"
+    source.write_text("""import console
+
+fn append_bit(word: U64, n: U64) -> U64:
+    let mut value = word * 2
+    if n == 1:
+        value += 1
+    return value
+
+fn add_one(count: U64, n: U64) -> U64:
+    let mut current = count
+    if n == 3:
+        current = 1 + current
+    return current
+
+fn decide(seen: &mut U64, n: U64) -> Bool:
+    *seen += 1
+    return n < 3
+
+fn main(input: Console<Read>, out: Console<Write>):
+    let n = input.next_byte()
+    let top: U64 = 18446744073709551615
+    let word = if n == 2: top / 2 + 1 else: top / 2
+    let a = append_bit(word, n)
+    let b = add_one(top, n)
+    let mut visits: U64 = 0
+    let mut count: U64 = 0
+    if decide(&mut visits, n):
+        count += 1
+    out.print_int(a)
+    out.print_int(b)
+    out.print_int(visits)
+    out.print_int(count)
+""")
+    path = Path(tmp).resolve() / "byte"
+    flag = "--input=" + str(path)
+    errors = []
+    for options in ({}, dict(WITCHY_NATIVE_OPT_DISABLE="increments"),
+                    dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_CHECKED="1")):
+        path.write_bytes(b"\x01")
+        top = b"18446744073709551615\n"
+        code = inspected_functions(source, top * 2 + b"1\n1\n", flag, **options)
+        if not options:
+            assert "brif " not in code["append_bit"] and "brif " not in code["add_one"], code
+            assert code["append_bit"].count("trapnz ") == 1, code["append_bit"]
+        else:
+            assert "brif " in code["add_one"], code["add_one"]
+        path.write_bytes(b"\x04")
+        assert run(exe, flag, "--output").stdout == b"18446744073709551614\n" + top + b"1\n0\n"
+        for c in (2, 3):
+            path.write_bytes(bytes([c]))
+            failed = subprocess.run([exe, flag, "--output"], capture_output=True, timeout=10)
+            assert failed.returncode and not failed.stdout, failed
+            errors.append(failed.returncode)
+    assert len(set(errors)) == 1, errors
+
+
+def check_pointer_locals():
+    # Keep only the non-addressed pointer value in a register. Exercise
+    # both an offset borrow and two simultaneous claims on the same pool.
+    for folder, example, names in (
+        ("thin-links", "raw-offset", ("Row.read", "Row.write")),
+        ("tokens", "pool-claim", ("go",)),
+    ):
+        path = fixtures / folder / (example + ".wy")
+        expected = path.with_suffix(".expected").read_bytes()
+        for disabled in ("", "temporaries"):
+            code = inspected_functions(path, expected, "--allocator",
+                                       WITCHY_NATIVE_OPT_DISABLE=disabled)
+            for name in names:
+                assert ("explicit_slot" in code[name]) == bool(disabled), code[name]
+
+
+def check_cell_pairs():
+    # The last word must be fully covered. A narrow tag may leave
+    # padding even when the total stride is two words.
+    source = Path(tmp) / "cells.wy"
+    for ty in ("U64", "U8"):
+        show = "v.code" if ty == "U64" else "U8.to_u64(v.code)"
+        source.write_text(f"""import arena
+import console
+
+type Item derive(Discard):
+    index: U64
+    code: {ty}
+
+fn main(out: Console<Write>, heap: Allocator):
+    let arena: Arena<Item> = Arena.new()
+    let Ok(v) = arena.alloc(&heap, Item(7654321, 123)) else Err(back):
+        arena.discard()
+        return
+    out.print_int(v.index)
+    out.print_int({show})
+    arena.discard()
+""")
+        for j, opts in enumerate(({}, dict(WITCHY_NATIVE_OPT_DISABLE="pairs"),
+                                  dict(WITCHY_NATIVE_CHECKED="1"))):
+            report = Path(tmp) / f"{ty}-{j}.tsv"
+            bodies = inspected_functions(source, b"7654321\n123\n", "--allocator",
+                                         WITCHY_NATIVE_OPT_REPORT=str(report), **opts)
+            paired = arm_counts and sys.byteorder == "little" and ty == "U64" and not opts
+            assert ("= iconcat" in bodies["Arena.alloc"]) == paired, (ty, j, paired, bodies["Arena.alloc"])
+            assert ("initialized=1" in report.read_text()) == paired
+
+
+def check_token_reads():
+    # An initialized-cell proof is local to its take. A discard that
+    # observes its payload or releases an allocation must still run.
+    def drain(name, **options):
+        path = fixtures / "arena" / (name + ".wy")
+        return body(path, "drain", "--allocator", **options)
+
+    simple = "first-live-across-growth"
+    empty = drain(simple)
+    assert "load" not in empty and "brif" not in empty, empty
+    for options in (dict(WITCHY_NATIVE_OPT_DISABLE="unread"), dict(WITCHY_NATIVE_CHECKED="1")):
+        ir = drain(simple, **options)
+        assert "brif" in ir and "load" in ir and "notrap" not in ir, ir
+    for fixture in ("teardown-reverse", "teardown-sizes"):
+        ir = drain(fixture)
+        assert "brif" in ir and "load" in ir and "call " in ir, ir
+
+
+def check_guarded_results():
+    # A direct guard through a shared cell followed by an effectful
+    # fallback. Both the cold failure and the next successful retry
+    # are observable. The two private return slots have disjoint uses.
+    source = Path(tmp) / "guarded-results.wy"
+    text = """import console
+import interior
+
+type Buffer:
+    next: Cell<U64>
+    limit: Cell<U64>
+    grows: Cell<U64>
+
+type Pair:
+    x: U64
+    y: U64
+
+fn reserve(s: &Buffer) -> U64:
+    if s.next.get() != s.limit.get():
+        return 1
+    s.grows.set(s.grows.get() + 1)
+    if s.grows.get() == 4:
+        return 0
+    if s.limit.get() > 1000:
+        return 0
+    let mut n = s.limit.get()
+    for i in 0..3:
+        n += i + s.grows.get()
+    s.limit.set(n)
+    return 1
+
+fn append(s: &Buffer, p: Pair) -> Result<U64, Pair>:
+    if reserve(s) == 0:
+        return Err(p)
+    let at = s.next.get()
+    s.next.set(at + 1)
+    return Ok(at + p.x + p.y)
+
+fn use_both(s: &Buffer, n: U64) -> U64:
+    let mut result: U64 = 0
+    for i in 0..n:
+        match append(s, Pair(i, 3)):
+            Ok(x):
+                result += x
+            Err(p):
+                result += p.x
+        match append(s, Pair(7, i)):
+            Ok(x):
+                result += x
+            Err(p):
+                result += p.y
+    return result
+
+fn main(out: Console<Write>):
+    let s = Buffer(Cell.new(0), Cell.new(0), Cell.new(0))
+    out.print_int(use_both(&s, 20))
+    out.print_int(s.next.get())
+    out.print_int(s.grows.get())
+"""
+    source.write_text(text)
+    source.with_suffix(".expected").write_text("1314\n39\n5\n")
+
+    def inspect(**opts):
+        return reported_body(source, "use_both", "specialize", stage="inline", **opts)
+
+    code, decision = inspect()
+    assert decision.count("short-return") == 2, decision
+    assert decision.count("result-slot-wrapper") == 2, decision
+    assert code.count("call ") == 2 and "stack_addr" not in code, code
+    assert "short-return" not in inspect(WITCHY_NATIVE_OPT_DISABLE="partial")[1]
+    assert "stack_addr" in inspect(WITCHY_NATIVE_OPT_DISABLE="captures")[0]
+    for opts in (dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_CHECKED="1")):
+        body(source, "use_both", **opts)
+
+    # The cached cursor can be used only on the fast arm. A successful
+    # refill resets it. The new load must follow the failure check.
+    reset = text.replace("    s.limit.set(n)", "    s.next.set(0)\n    s.limit.set(n)")
+    source.write_text(reset)
+    source.with_suffix(".expected").write_text("871\n19\n3\n")
+    def reloads(ir):
+        return re.findall(r"(v\d+) = load\.i64 [^\n]+\n\s+jump block\d+\(\1\)", ir)
+
+    after, _ = reported_body(source, "use_both", "regions", "reloads", decision="guarded-reload")
+    before = body(source, "use_both", WITCHY_NATIVE_OPT_DISABLE="pre")
+    assert len(reloads(after)) == 2 and not reloads(before), (after, before)
+
+    # Discovering the guard independently, before its wrapper, must
+    # expose the same fast paths and leave the shared writes in order.
+    source.write_text(text.replace("    out.print_int(use_both",
+                                   "    out.print_int(reserve(&s))\n    out.print_int(use_both"))
+    source.with_suffix(".expected").write_text("1\n1314\n39\n5\n")
+    code, decision = inspect()
+    assert decision.count("short-return") == 2 and "stack_addr" not in code, (decision, code)
+
+
 def check_tag_wrappers():
     # Two independent error tags, a successful payload, and out-of-range
     # indices. The consumer should execute the leaf without either call.
@@ -8972,6 +9382,27 @@ fn main(console: Console<Write>):
         assert "popcnt" in baseline and " = -17" in baseline, baseline
         assert " = -17" not in original, original
         direct = scan.read_text()
+        # Every possible first lane, duplicate hits, two full groups
+        # and a partial vector. The input starts one byte off alignment.
+        locations = Path(tmp) / "positions.wy"
+        locations.write_text(direct.split("fn main(")[0] + """fn main(console: Console<Write>):
+    let mut bytes: [U8; 151] = [0; 151]
+    for i in 1..150:
+        bytes[i] = 7
+        bytes[150] = 7
+        console.print_int(first(bytes.slice().part(1, 151), 7))
+        bytes[i] = 0
+    for size in 0..151:
+        console.print_int(first(bytes.slice().part(1, size + 1), 3))
+""")
+        locations.with_suffix(".expected").write_text("".join(
+            f"{n}\n" for n in [*range(149), *range(151)]))
+        selected = body(locations, "first", **isolated)
+        portable = body(locations, "first", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolated)
+        assert "vhigh_bits" in portable and "ctz" in portable, portable
+        if arm_counts:
+            assert selected.count("load.i8x16") == 5 and "vany_true" in selected, selected
+            assert "vhigh_bits" not in selected and "ctz" in selected, selected
         # Widening both bytes directly must preserve the same order as
         # the extracted helper below, including the reversed comparison.
         wide = Path(tmp) / "wide-scan.wy"
@@ -11675,7 +12106,24 @@ fn reduce(values: &[U64], n: U64) -> U64:
 fn safe_shift(n: U64) -> U64:
     return 1 << n
 
+fn lookup(table: &[U64], data: &[U8]) -> U64:
+    let mut result: U64 = 0
+    for byte in data:
+        result = result | table[U8.to_u64(*byte)]
+    return result
+
+fn smaller(table: &[U64], data: &[U8]) -> U64:
+    let mut result: U64 = 0
+    for byte in data:
+        result = result | table[U8.to_u64(*byte)]
+    return result
+
 fn main(console: Console<Write>):
+    let mut table: [U64; 256] = [2; 256]
+    table[255] = 1
+    let input: [U8; 2] = [0, 255]
+    console.print_int(lookup(table.slice(), input.slice()))
+    console.print_int(smaller(table.slice().part(0, 255), input.slice().part(0, 1)))
     let a: [U64; 4] = [10, 11, 12, 13]
     let b: [U64; 6] = [0, 1, 2, 3, 4, 5]
     console.print_int(relay(a.slice(), 1, 7))
@@ -11696,7 +12144,7 @@ fn main(console: Console<Write>):
     console.print_int(mixed(different(9)))
     console.print_int(reduce(b.slice(), 3))
 """)
-    src.with_suffix(".expected").write_text("115\n85\n99\n10\n19\n18446744073709551615\n34\n31\n74\n22\n4\n9223372036854775808\n46\n9\n6\n")
+    src.with_suffix(".expected").write_text("3\n2\n115\n85\n99\n10\n19\n18446744073709551615\n34\n31\n74\n22\n4\n9223372036854775808\n46\n9\n6\n")
 
     def inspect(**options):
         return inspected_functions(src, src.with_suffix('.expected').read_bytes(), **isolated, **options)
@@ -11716,6 +12164,8 @@ fn main(console: Console<Write>):
     old = inspect(WITCHY_NATIVE_OPT_DISABLE="callranges")
     assert old["inspect"].count("trapnz") == 3 and "brif" in old["decode"]
     assert "trapnz" in old["safe_shift"]
+    assert "trapnz" in old["lookup"] and "trapnz" not in code["lookup"], code["lookup"]
+    assert "trapnz" in code["smaller"], code["smaller"]
     inspect(WITCHY_NATIVE_CHECKED="1")
 
 
@@ -12258,6 +12708,34 @@ fn roll(v: &mut [U64], factor: U64, seed: U64, n: U64) -> U64:
         width = 8 if arm_counts and not disabled else 4
         assert f"x{width}+offsets={2 * (width - 1)}" in row["decisions"], row
 
+    # Discover the shared wrapper before its second caller. It returns a
+    # two-lane value and calls a scalar leaf. Inlining both must leave the
+    # same carry chain as the direct loop, including every short tail.
+    direct = source.read_text()
+    wrapper = """fn step(word: U64, factor: U64, prev: U64) -> WideProduct:
+    let wide = U64.widening_mul(word, factor)
+    let result = U64.wrapping_add(wide.low, prev)
+    let overflow: U64 = if result < wide.low: 1 else: 0
+    return WideProduct(result, U64.wrapping_add(wide.high, overflow))
+
+"""
+    abstract = (direct[:direct.index("fn roll")] + wrapper
+                + direct[direct.index("fn roll"):direct.index("        let wide")]
+                + """        let pair = step(words[i], factor, prev)
+        prev = pair.high
+        words[i] = pair.low
+""" + direct[direct.index("    return prev"):])
+    source.write_text(abstract.replace("    let x:", """    let first = step(7, 9, 5)
+    out.print_int(first.low)
+    let x:"""))
+    for opts in ({}, {"WITCHY_NATIVE_INLINING": "baseline"},
+                 {"WITCHY_NATIVE_OPT_BUDGET": "0"}, {"WITCHY_NATIVE_OPT": "off"}):
+        code = inspected_functions(source, b"68\n" + output, **opts)["roll"]
+        if opts:
+            assert "call " in code, code
+        else:
+            assert "call " not in code and code.count("umulhi") >= 4, code
+
 
 def check_word_chains():
     source = Path(tmp) / "limbs.wy"
@@ -12468,6 +12946,72 @@ fn main(out: Console<Write>):
         inspected_functions(src, expected, **options)
 
 
+def check_guarded_base():
+    # Calls to a writing leaf helper hide the base case until after
+    # inlining. Every recursive call must still see the preceding writes.
+    src = Path(tmp) / "scatter.wy"
+    program = """import console
+
+fn append(state: &mut [U64], seed: U64) -> U64:
+    let i = state[0]
+    state[i] = seed
+    state[0] = i + 1
+    return i
+
+fn scatter(state: &mut [U64], depth: U64, seed: U64) -> U64:
+    if depth == 0:
+        return append(state, seed)
+    let a = scatter(state, depth - 1, seed + 2)
+    let b = scatter(state, depth - 1, seed * 3)
+    return append(state, a + b)
+
+fn main(out: Console<Write>):
+    let mut data: [U64; 8] = [1; 8]
+    out.print_int(scatter(data.slice_mut(), 2, 3))
+    for i in 0..8:
+        out.print_int(data[i])
+"""
+    src.write_text(program)
+    expected = b"7\n8\n7\n15\n3\n11\n27\n9\n9\n"
+    src.with_suffix(".expected").write_bytes(expected)
+    code, _ = reported_body(src, "scatter", "splitrecursion", "pre-codegen", decision="guarded-base")
+    assert code.count("call fn") == 2 and code.count("store") >= 6, code
+    for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "splitrecursion"}, {"WITCHY_NATIVE_OPT": "off"},
+                 {"WITCHY_NATIVE_CHECKED": "1"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
+        body(src, "scatter", **opts)
+    # Both calls see the same SSA arguments but return different offsets.
+    # Share only the entry test. Keep the effects and both result values.
+    same = program.replace("seed + 2", "seed").replace("seed * 3", "seed")
+    src.write_text(same)
+    src.with_suffix(".expected").write_bytes(b"7\n8\n3\n3\n3\n3\n3\n9\n9\n")
+    code, _ = reported_body(src, "scatter", "splitrecursion", "pre-codegen",
+                            decision="guarded-base+shared-test")
+    assert code.count("call fn") == 2 and code.count("store") >= 6, code
+    for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "splitrecursion"}, {"WITCHY_NATIVE_OPT": "off"}):
+        body(src, "scatter", **opts)
+    # The second invocation may choose a different arm even though
+    # both operate on the same buffer.
+    src.write_text(same.replace("let b = scatter(state, depth - 1", "let b = scatter(state, 0"))
+    src.with_suffix(".expected").write_bytes(b"5\n6\n3\n3\n3\n3\n7\n1\n1\n")
+    code, decision = reported_body(src, "scatter", "splitrecursion", "pre-codegen")
+    assert "shared-test" not in decision, (code, decision)
+    src.with_suffix(".expected").write_bytes(expected)
+    # A store before the test cannot be duplicated on the recursive edge.
+    src.write_text(program.replace("    if depth", "    state[7] = seed\n    if depth"))
+    code, decision = reported_body(src, "scatter", "splitrecursion", "pre-codegen")
+    assert not decision, (decision, code)
+    # A late store outside the buffer fails with the original trap.
+    src.write_text(program.replace("scatter(data.slice_mut(), 2", "scatter(data.slice_mut(), 3"))
+    outcomes = []
+    for switch in ("", "splitrecursion"):
+        run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=switch)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode and not result.stdout, result
+        outcomes.append(result.returncode)
+    assert outcomes[0] == outcomes[1]
+
+
 def check_recursive_entry():
     src = Path(tmp) / "branches.wy"
     program = """import console
@@ -12496,6 +13040,17 @@ fn logged(log: &mut [U64], keys: &[U64], at: U64) -> U64:
         return 1
     return logged(log, keys, left) + logged(log, keys, left + 1)
 
+type Link<'a>:
+    first: Option<&'a Link<'a>>
+    next: Option<&'a Link<'a>>
+
+fn length(node: &Link) -> U64:
+    if let Some(first) = node.first:
+        let Some(next) = node.next else None:
+            unreachable
+        return 1 + length(first) + length(next)
+    return 1
+
 fn main(out: Console<Write>):
     let nodes: [Node; 5] = [Node(1, 2, 0), Node(3, 4, 0), Node(0, 0, 29), Node(0, 0, 36), Node(0, 0, 9)]
     let data: [U64; 5] = [1, 3, 0, 0, 0]
@@ -12505,23 +13060,28 @@ fn main(out: Console<Write>):
         out.print_int(leaves(data.slice(), i))
     out.print_int(logged(log.slice_mut(), data.slice(), 0))
     out.print_int(log[0])
+    let tip = Link(None, None)
+    let branch = Link(Some(&tip), Some(&tip))
+    out.print_int(length(&branch))
 """
     src.write_text(program)
-    expected = b"48\n3\n45\n2\n29\n1\n36\n1\n9\n1\n3\n5\n"
+    expected = b"48\n3\n45\n2\n29\n1\n36\n1\n9\n1\n3\n5\n3\n"
     code = inspected_functions(src, expected)
-    for name in ("digest", "leaves"):
+    for name in ("digest", "leaves", "length"):
         assert code[name].count("call fn") == 1
         work = code[name + ".nonleaf"]
         assert work.count("call fn") == 1 and work.count("brif") == 2
     assert "uadd_overflow" not in code["leaves"] and "uadd_overflow" in code["leaves.nonleaf"]
     assert "logged.nonleaf" not in code
+    assert "trapz" in code["length.nonleaf"], code["length.nonleaf"]
     for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "splitrecursion"}, {"WITCHY_NATIVE_OPT": "off"},
                  {"WITCHY_NATIVE_CHECKED": "1"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
         original = inspected_functions(src, expected, **opts)
         assert all(not name.endswith(".nonleaf") for name in original)
     # Preserve an invalid child access and the first overflow while
     # returning from the descendant. Exercise both sides of the branch.
-    for text in (program.replace("[1, 3, 0, 0, 0]", "[1, 3, 0, 0, 5]"),
+    for text in (program.replace("Link(Some(&tip), Some(&tip))", "Link(Some(&tip), None)"),
+                 program.replace("[1, 3, 0, 0, 0]", "[1, 3, 0, 0, 5]"),
                  program.replace("    return 1\n", "    return 9223372036854775808\n")):
         src.write_text(text)
         observations = []
@@ -12764,7 +13324,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_loan_values, check_field_words, check_short_returns, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

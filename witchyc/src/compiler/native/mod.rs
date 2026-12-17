@@ -314,8 +314,8 @@ fn compile_with(
     Ok((object, times))
 }
 
-// Internal ARM64 calls can return a pair directly. Larger flattened results
-// keep the caller-owned result area to limit live registers across call sites.
+// Baseline shared by task adapters and ordinary calls. A private signature
+// plan may opt into a wider return when the target and all callers agree.
 pub(super) const DIRECT_RESULT_WORDS: u32 = 2;
 
 /// Checked mode (`WITCHY_NATIVE_CHECKED=1` when compiling): the executable keeps every test a
@@ -352,6 +352,7 @@ struct Function {
     vector_pair_result: bool,
     bundle_args: bool,
     bundle_result: bool,
+    wide_result: bool,
     temporaries: bool,
     result: super::logical_body::Ty,
     shifts: bool,
@@ -372,6 +373,7 @@ impl Function {
         self.output_lanes > DIRECT_RESULT_WORDS
             && !self.vector_pair_result
             && !self.bundle_result
+            && !self.wide_result
             && self.result_fields.is_none()
     }
 }
@@ -620,13 +622,16 @@ fn object(
                 None
             };
             let bundle_result = bundle_return.is_some();
+            let wide_result = optimizer.wide_returns
+                && demanded.register_result(&plan, i, output_lanes);
+            debug_assert!(!wide_result || (!bundle_result && !vector_pair_result));
             let (name, linkage) = if i == plan.main as usize {
                 // The runtime provides one mask of checked launch grants.
                 signature.params.push(AbiParam::new(I64));
                 signature.returns.push(AbiParam::new(I64));
                 ("witchy_entry_status".into(), Linkage::Export)
             } else {
-                if carriers > DIRECT_RESULT_WORDS && !vector_pair_result && !bundle_result {
+                if carriers > DIRECT_RESULT_WORDS && !vector_pair_result && !bundle_result && !wide_result {
                     signature.params.push(AbiParam::new(I64));
                 }
                 for (index, ty) in function.params.iter().enumerate() {
@@ -667,7 +672,7 @@ fn object(
                     signature.returns.resize((n / 2) as usize, AbiParam::new(carrier));
                 } else if let Some(carrier) = pair {
                     signature.returns.push(AbiParam::new(carrier));
-                } else if carriers <= DIRECT_RESULT_WORDS {
+                } else if wide_result || carriers <= DIRECT_RESULT_WORDS {
                     signature.returns.resize(carriers as usize, AbiParam::new(I64));
                 }
             }
@@ -706,6 +711,7 @@ fn object(
                 vector_pair_result,
                 bundle_args,
                 bundle_result,
+                wide_result,
                 temporaries: optimizer.temporaries,
                 result: function.result,
                 shifts: optimizer.shifts,
@@ -770,6 +776,19 @@ fn object(
         let promoted = optimizer.early_writers(&plan, source_leaves, rest.iter().map(|r| r.0), &mut predicates)?;
         rest.retain(|(i, _)| !promoted.contains(i));
     }
+    if optimizer.partial_budget != 0 && demanded.reuse_stack && candidates.enabled() {
+        let guards = demanded.guard_order(&plan, source_leaves, &functions);
+        if !guards.is_empty() {
+            rest.retain(|&(i, _)| {
+                if guards.contains(&i) {
+                    predicates.push(i);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
     let wrappers = demanded.tag_order(&plan, source_leaves, &functions);
     if !wrappers.is_empty() {
         rest.retain(|&(i, _)| {
@@ -830,6 +849,8 @@ fn object(
         choices.bundles |= normalized.is_some();
         let mut pairs = optimizer.pairs(source.checked_nodes);
         let mut loops = optimizer.loops(demanded.short_slices.get(i).copied().unwrap_or_default());
+        let price_guards = optimizer.partial_budget != 0 && demanded.reuse_stack
+            && !function.indirect_result() && !instance.function.suspends && i != plan.main as usize;
         let mut lowered = body::lower(
             builder,
             &mut module,
@@ -842,6 +863,7 @@ fn object(
             function,
             i == plan.main as usize,
             check_allocations,
+            price_guards,
             &choices,
             demanded.bounds.get(&i).map(Vec::as_slice).unwrap_or_default(),
             &mut pairs,
@@ -852,6 +874,7 @@ fn object(
         let lane_count = loops.lane_counts != 0;
         let short_scan = loops.scan_short != 0;
         let stream = loops.streams != 0;
+        let takes = loops.takes;
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
@@ -870,6 +893,7 @@ fn object(
         let revisit = optimizer.needs_condition_revisit(&instance.function, function, &context.func);
         let mut calls = optimizer.prepare_calls(&candidates, &mut context.func);
         calls.stream = stream;
+        calls.takes = takes;
         calls.word_user = function.word_user;
         if i != plan.main as usize {
             let before = optimizer.special_leaf_budget;
@@ -952,7 +976,7 @@ fn object(
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
             &mut placement, function.id, &lowered.roots, print)?;
         optimizer.place(&mut context.func, i, placement)?;
-        optimizer.linear(&mut context.func, i)?;
+        optimizer.linear(&mut context.func, i, "post-simplify")?;
         if let Some(site) = lowered.filtered {
             optimizer.filtered(&mut context.func, site, i)?;
         }
@@ -964,12 +988,14 @@ fn object(
         }
         optimizer.word_loops(&mut context.func, i)?;
         optimizer.schedule_reads(&mut context.func, &lowered.roots, i)?;
+        if expanded {
+            optimizer.reloads(&mut context.func, i)?;
+        }
         optimizer.frames(&mut context.func, i)?;
         optimizer.finish_pairs(i, pairs, &mut context.func)?;
-        if optimizer.partial_budget != 0 && demanded.reuse_stack && !function.indirect_result()
-            && !instance.function.suspends && i != plan.main as usize
-        {
-            candidates.partial(function.id, &context.func, frame, &lowered.roots, &mut optimizer.partial_budget);
+        if price_guards {
+            candidates.partial(function.id, &context.func, frame, &lowered.roots,
+                &lowered.entry_words, &mut optimizer.partial_budget);
         }
         let function_id = function.id;
         functions[i].passing = if demanded.reuse_stack && i != plan.main as usize
@@ -991,6 +1017,9 @@ fn object(
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
         if local_output && grants & 1 != 0 {
             optimizer.output_bytes(&mut context.func, &mut module, print, i, plan.shared_streams.workers)?;
+        }
+        if expanded && !folded && candidates.selective() && frame <= body::MAX_FRAME_BYTES / 3 {
+            optimizer.branch_base(function_id, &mut context, i)?;
         }
         let continuation = if folded && frame <= body::MAX_FRAME_BYTES / 2 {
             optimizer.recursive_entry(function_id, &mut context.func, i, &mut module)?

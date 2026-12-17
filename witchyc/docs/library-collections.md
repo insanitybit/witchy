@@ -61,6 +61,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Vec<U8>.truncate_utf8_mut` | `(vector: &mut Vec<U8>, length: U64) -> ()` | Keep a shorter prefix in place, provided it ends at a scalar boundary. |
 | `Vec<U8>.append_ascii_spare` | `(vector: &mut Vec<U8>, byte: U8) -> Result<(), U64>` | Write one ASCII byte into already reserved space. |
 | `Vec<U8>.append_spare_utf8` | `(vector: &mut Vec<U8>, source: &str) -> Result<(), U64>` | Append text into reserved space while preserving the UTF-8 prefix. |
+| `Vec<U8>.append_spare_slice` | `(vector: &mut Vec<U8>, source: &[U8]) -> Result<(), U64>` | Append into vacant cells without allocating. |
 | `Vec<U8>.extend_from_slice_mut` | `(vector: &mut Vec<U8>, allocator: &Allocator, source: &[U8]) -> Result<(), U64>` | Append the bytes of source in order. |
 
 ## `import hashmap` (library/wasm-hashmap.wy)

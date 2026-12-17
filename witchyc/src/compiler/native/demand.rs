@@ -320,6 +320,8 @@ pub(super) struct Private {
     pub bounds: BTreeMap<usize, Vec<Bound>>,
     // Ordinary calls returning sum types, in caller discovery order.
     tag_edges: Vec<(usize, usize)>,
+    guard_edges: Vec<(usize, usize)>,
+    pair_helpers: Vec<usize>,
     // Only small immutable inputs for bounded private-call evaluation.
     pub literals: Vec<LiteralSite>,
     // Potential results of an argument-producing call. The actual
@@ -336,6 +338,48 @@ pub(super) struct Private {
 }
 
 impl Private {
+    // Cranelift's ordinary ARM64 convention supports eight integer
+    // returns. Use up to four for a private tagged result that would
+    // otherwise cross a call in memory. Short wrappers often inline
+    // their result slot away already. A loop makes that less likely.
+    // The task adapter shares its signature with ordinary callers.
+    pub(super) fn register_result(&self, plan: &Plan, index: usize, lanes: u32) -> bool {
+        if !(3..=4).contains(&lanes) || index == plan.main as usize
+            || self.results[index].is_some()
+            || !self.adapters.as_ref().is_some_and(|tasks| !tasks.contains(&index))
+        {
+            return false;
+        }
+        let f = &plan.instances[index].function;
+        !f.suspends && matches!(f.result, Ty::Sum(_))
+            && (f.body.len() > 8 || f.locals.len() > 16
+                || f.body.iter().any(|s| matches!(s, Stmt::While(..))))
+    }
+
+    // A shared scalar guard may have been discovered via an unrelated
+    // caller before the wrapper that needs it. Give these direct callees
+    // a chance to register a short path before lowering the wrapper.
+    // Never walk the graph again or schedule a task or the entry point.
+    pub(super) fn guard_order(
+        &mut self, plan: &Plan, leaves: &[bool], functions: &[super::Function],
+    ) -> BTreeSet<usize> {
+        let mut ready = BTreeSet::new();
+        for (caller, target) in std::mem::take(&mut self.guard_edges) {
+            if !functions[caller].small_tagged_slot() || target == plan.main as usize {
+                continue;
+            }
+            let callee = &plan.instances[target];
+            let f = &callee.function;
+            if !leaves[callee.definition.0 as usize] && !f.suspends && f.params.len() <= 8
+                && f.locals.len() <= 64 && f.body.len() <= 32
+            {
+                ready.insert(target);
+                if ready.len() == 32 { break; }
+            }
+        }
+        ready
+    }
+
     // Reverse discovery puts shared helpers behind their later callers.
     // Prefer short wrappers exposing a two-word leaf on any arm. Even
     // when another arm calls a large helper, the caller may expose the
@@ -345,6 +389,20 @@ impl Private {
         &mut self, plan: &Plan, leaves: &[bool], functions: &[super::Function],
     ) -> BTreeSet<usize> {
         let mut ready = BTreeSet::new();
+        // A scalar operation returning two lanes can itself wrap a leaf.
+        // Only promote small shared definitions that reverse discovery
+        // would otherwise emit after at least one consumer.
+        for target in std::mem::take(&mut self.pair_helpers) {
+            let instance = &plan.instances[target];
+            let f = &instance.function;
+            if target != plan.main as usize && functions[target].vector_pair_result
+                && !leaves[instance.definition.0 as usize] && !f.suspends
+                && f.params.len() <= 8 && f.locals.len() <= 24 && f.body.len() <= 16
+            {
+                ready.insert(target);
+                if ready.len() == 16 { break; }
+            }
+        }
         let edges = std::mem::take(&mut self.tag_edges);
         for &(caller, target) in &edges {
             let wrapper = &functions[target];
@@ -383,7 +441,10 @@ enum ResultEdge {
 struct Demand {
     word_sites: BTreeMap<usize, super::inline::loan_reads::Site>,
     tag_limit: usize,
+    small_sum: bool,
     tag_edges: Vec<(usize, usize)>,
+    guard_edges: Vec<(usize, usize)>,
+    pair_helpers: Vec<usize>,
     literal_limit: usize,
     literals: Vec<LiteralSite>,
     literal_returns: Vec<(usize, std::sync::Arc<str>)>,
@@ -503,6 +564,9 @@ pub(super) fn inputs(
         word_sites,
         tag_limit,
         tag_edges: Vec::new(),
+        guard_edges: Vec::new(),
+        pair_helpers: Vec::new(),
+        small_sum: false,
         literal_limit,
         literals: Vec::new(),
         literal_returns: Vec::new(),
@@ -563,6 +627,8 @@ pub(super) fn inputs(
             d.caller = i;
             d.body_fuel = 256;
             let f = &instance.function;
+            d.small_sum = tag_limit != 0 && matches!(f.result, Ty::Sum(_))
+                && !f.suspends && f.params.len() <= 8 && f.locals.len() <= 16 && f.body.len() <= 8;
             let start = d.constants.len();
             d.locals = start..start;
             // Limit the total number of extra nodes. A local outside this
@@ -793,6 +859,8 @@ pub(super) fn inputs(
         bounds,
         word_sites: d.word_sites,
         tag_edges: d.tag_edges,
+        guard_edges: d.guard_edges,
+        pair_helpers: d.pair_helpers,
         literals: d.literals,
         returned_literals,
         reuse_stack: adapters.is_some() && !d.task_stacks,
@@ -1419,6 +1487,14 @@ impl Visit for Demand {
         }
         if self.tag_edges.len() < self.tag_limit && matches!(c.result, Ty::Sum(_)) {
             self.tag_edges.push((self.caller, target));
+        } else if target < self.caller && self.pair_helpers.len() < self.tag_limit
+            && matches!(c.result, Ty::Aggregate(_))
+        {
+            self.pair_helpers.push(target);
+        } else if self.small_sum && target < self.caller && self.guard_edges.len() < self.tag_limit
+            && matches!(c.result, Ty::Unsigned(_) | Ty::Bool)
+        {
+            self.guard_edges.push((self.caller, target));
         }
         if std::mem::take(&mut self.returning) {
             self.result_fuel -= 1;

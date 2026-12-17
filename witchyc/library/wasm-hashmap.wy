@@ -748,7 +748,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
     // inserts on a tight heap). Err: what was given comes back, the map as it was.
     pub fn get_or_insert<'m, Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &'m mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&'m mut V, Missed<K, V>>:
         // The probe as `get_mut`'s, stopping at the first empty cell.
-        let mut capacity = (*map).controls.capacity()
+        let capacity = (*map).controls.capacity()
         let mut index: U64 = 0
         let mut step: U64 = 0
         let mut hash: U64 = 0
@@ -767,6 +767,20 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
             if index == capacity:
                 index = 0
             step += 1
+        let slot = map.insert_absent(allocator, query, value, hash, index, step)?
+        match (*map).cells.unique(slot):
+            Ok(entry):
+                return Ok(&mut (*entry).value)
+            Err(code):
+                unreachable
+
+    // Carry the probe into the miss path. Keep the growth frame and
+    // owned temporaries out of lookups that find an existing value.
+    fn insert_absent<Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V, hashed: U64, at: U64, checked: U64) -> Result<U64, Missed<K, V>>:
+        let mut capacity = (*map).controls.capacity()
+        let mut index = at
+        let mut step = checked
+        let mut hash = hashed
         let mut free = step < capacity
         let made_key = query.key_for(allocator)
         match made_key:
@@ -816,11 +830,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
                         unreachable
             Err(code):
                 return Err(NoKey(value, code))
-        match (*map).cells.unique(index):
-            Ok(entry):
-                return Ok(&mut (*entry).value)
-            Err(code):
-                unreachable
+        return Ok(index)
 
 impl<K: Any + Discard, V: Any + Discard> Discard for Missed<K, V>:
     fn discard(self: Missed<K, V>):

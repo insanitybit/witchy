@@ -387,10 +387,17 @@ pub(super) fn promote_selected(
                 }
             }
         }
-        if incoming.contains_key(&entry) || updates.len() > 4 || edges * updates.len() > 128 {
+        // Disjoint lifetimes after inlining need not all be threaded
+        // through the entire caller. For small bodies count the actual
+        // live edges, retaining the original total edge budget.
+        let sparse = updates.len() > 4 || edges * updates.len() > 128;
+        if incoming.contains_key(&entry)
+            || (sparse && (!typed || updates.len() > 12 || f.dfg.num_insts() > 256))
+        {
             record!("skip=joins(entry={}/fields={}/edges={edges})", incoming.contains_key(&entry), updates.len());
             return 0;
         }
+        let mut room = 128usize;
         for (&key, writes) in &updates {
             let reads: BTreeSet<_> = loads
                 .iter()
@@ -409,6 +416,16 @@ pub(super) fn promote_selected(
             } else {
                 None
             };
+            if sparse {
+                let charge = live.as_ref().map_or(edges, |blocks| {
+                    blocks.iter().map(|b| incoming.get(b).copied().unwrap_or(0)).sum()
+                });
+                if charge > room {
+                    record!("{}+{}=join-budget", key.0, key.1);
+                    continue;
+                }
+                room -= charge;
+            }
             record!("{}+{}=carry(reads={}/updates={})", key.0, key.1, reads.len(), writes.len());
             carry_field(
                 f,
