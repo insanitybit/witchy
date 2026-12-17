@@ -1664,13 +1664,15 @@ satisfied:
 - task handles keep the slot number and cannot wrap. Jobs survive stealing
   and each leaves the queues once. A round trip through a channel ring
   preserves order and a closing receiver only drains published slots.
+  A reused channel gate cannot revive an old wait. The number of jobs
+  counted as possible producers stays bounded by the team width.
 
 From `witchyc`, run the scheduling proofs with
 
 ```sh
 mise exec -- mbx exec cargo-kani kani --manifest-path tools/native-logic-kani/Cargo.toml \
   --default-unwind 16 -Z unstable-options --ignore-global-asm \
-  --harness timers:: --harness channel_slots:: \
+  --harness timers:: --harness channel_slots:: --harness channel_epoch:: \
   --harness each_job_is_taken --harness a_task_handle_cannot
 ```
 

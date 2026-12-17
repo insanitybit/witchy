@@ -143,3 +143,51 @@ impl Epoch {
         self.value.load(Ordering::Acquire) != expected
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn only_jobs_that_fit_the_team_count_as_possible_producers() {
+        let width: usize = kani::any_where(|w| *w > 0 && *w <= super::super::WIDTH);
+        let before: usize = kani::any_where(|n| *n < super::super::SLOTS);
+        let mut jobs = Unfinished(before);
+        let mut active = before.min(width);
+        active += jobs.publish(width);
+        assert_eq!(active, (before + 1).min(width));
+        active -= jobs.finish(width);
+        assert_eq!(active, before.min(width));
+        assert_eq!(jobs.0, before);
+        kani::cover!(before == width);
+    }
+
+    #[kani::proof]
+    fn no_poll_handle_revives_on_a_reused_gate() {
+        let index: usize = kani::any_where(|i| *i < COUNT);
+        let lap: u64 = kani::any_where(|n| *n < (END - FIRST) / STRIDE);
+        let handle = FIRST + 2 * index as u64 + lap * STRIDE;
+        let epoch = Epoch {
+            value: AtomicU64::new(handle),
+            armed: AtomicBool::new(false),
+        };
+        assert_eq!(epoch.arm(), Some(handle));
+        if kani::any() {
+            assert!(epoch.publish());
+            assert!(epoch.changed(handle));
+            assert!(!epoch.publish());
+        }
+        epoch.retire();
+        assert!(epoch.changed(handle));
+        if epoch.vacant() {
+            epoch.open(index);
+            assert!(epoch.changed(handle));
+            let next = epoch.arm().unwrap();
+            assert!(next > handle && next < END);
+            assert_eq!((next - FIRST) % STRIDE, 2 * index as u64);
+        } else {
+            kani::cover!(lap + 1 == (END - FIRST) / STRIDE);
+            assert!(epoch.arm().is_none());
+        }
+    }
+}
