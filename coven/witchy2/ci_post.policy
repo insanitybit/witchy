@@ -13,7 +13,7 @@
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 <standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:038e8849f9fcce2a43724bc0751dd4874fb8bf42b0df4bbb7404b621dbb3d1e70eb28f631b6db5e1c58e9d80c8e28015
 <standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:e0c8edb9f00c7048c3f23acc2ba95cc359fd32ec8ccb86e0cf2aa0c5884a692d02781ae0b2b6d5a576c701992b4fb56f
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:9ea6a8b2e53b72f63c92f380e29799d7f36a87d2823e8bff88a4ea8deb888189bb9b66c48346cf4ff933373d5e6749f8
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:dfca73104fa0a2f3ac4d0751ceddae465085b343632a8362c40f615d80c7801a8d8d193643949d7c459631f2d058381a
 <standard>/wasm-tls-kdf.wy: nothing ; no unchecked ; digest sha384:cc8554afba379567e4ac066a3ef72830be3cd6766c6d1f811f2e6772f39e36a5f7a32de5938702338c1c8f875e2a87b9
@@ -44,7 +44,7 @@ tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:c258f0ab1e6898cb805750fba1275f45c9bbb2390ede72711cf79d49ba0ca4514eadc76f6b36ad9b18b253e845a5408b
 <standard>/wasm-format.wy: nothing ; no unchecked ; digest sha384:8069730b6382ef9e9e8deddce4367f0d0997406d723a42f811bc83a4279e29acd86d573402f5b11ec5b32a4c64986e2c
-<standard>/wasm-float.wy: nothing ; no unchecked ; digest sha384:02ec3491746d456238582106619840915205eace34d96c85c56a2e9de8b179d9bf0527d42186c419652e29cfb9698a21
+<standard>/wasm-float.wy: nothing ; no unchecked ; digest sha384:b6dcf9f8ecaf93ce309f47b7a52a7a5c0c3a7652be3e7bbf7eac686b8f15d3e5c0eedc5e481de276a51034cbbf5776fb
 <standard>/wasm-json-sorted.wy: Allocator ; no unchecked ; digest sha384:67382821b6543c06938c8557dc7370a2ea1beebef48179460d6ea66d2f1cb6027cf07792a7af3e59f30c80ec3b250db2
 <standard>/wasm-json-strings.wy: nothing ; no unchecked ; digest sha384:677ceba451965bdc874260fea3c1477353909aebacbf218024525ef91c0eb0b4790afe06d992fb5cb56d8b2dc6cbc890
 <standard>/wasm-json-tree.wy: Allocator ; no unchecked ; digest sha384:a8a785a1fd7972e9e88f285c6aaabc687c3663a89b8cfe0acd8739fd9add0d714a3cd2ccf8903e1bdf0a7a26fa4bc710

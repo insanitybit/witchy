@@ -77,7 +77,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Buckets<T>.try_release` | `(input: Buckets<T>) -> Result<(), Buckets<T>>` |  |
 | `HashMapEntries<'a, K, V>.next` | `(self: &mut HashMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
 | `HashMap<K, V>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>` | An empty map of `capacity` cells. |
-| `HashMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>` | A map that holds `entries` entries without growing: the cells `put`'s three-quarters rule asks for, `ceil(4 * entries / 3)`, rounded up to odd (`new` takes cells, not entries). |
+| `HashMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>` | A map that holds `entries` entries without growing: twice as many cells, rounded up to odd (`new` takes cells, not entries), so it is half full when they are all in. |
 | `HashMap<K, V>.len` | `(map: &HashMap<K, V>) -> U64` | How many entries it holds. |
 | `HashMap<K, V>.capacity` | `(map: &HashMap<K, V>) -> U64` | How many cells it has. |
 | `HashMap<K, V>.find` | `(map: &HashMap<K, V>, key: &K) -> Result<U64, U64>` | Ok: the cell that holds this key. |

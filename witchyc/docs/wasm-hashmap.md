@@ -17,7 +17,9 @@ map.resize(&allocator, 16)       // Result<HashMap, HashMap>: a new table, every
 map.try_release() / map.release()
 ```
 
-The map is sealed. Construct it with `HashMap.new` or `HashMap.for_entries`.
+The map is sealed. Construct it with `HashMap.new` or `HashMap.for_entries`. `new` takes a
+count of cells. `for_entries` takes a count of entries and makes twice as many cells, so the
+map is half full once they are all in (three quarters full for at most 12).
 The table uses linear probing over a vector of buckets. Every bucket contains
 an initialized value, either `Vacant` or `Filled(entry)`. This lets the map
 borrow an entry through a normal vector reference. Replacing a bucket

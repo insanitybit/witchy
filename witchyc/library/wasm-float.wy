@@ -364,67 +364,203 @@ fn scaled(num: &[U64; 128], num_count: U64, den: &[U64; 128], den_count: U64, s_
     big_shift_up(&mut bottom, &mut bottom_count, s_down)
     return big_quotient(&mut top, &mut top_count, &mut bottom, bottom_count)
 
+// Powers of ten in 128 bits, for reading and writing most F64s without a big number.
+//
+// `power_of_ten(at)` is 10^(at - 351), for `at` up to 701: the top 128 bits of it, the highest
+// set. It is never above the power, and below it by less than 3 units of the last bit; `exact`
+// when it is the power. It is 5^(27 c) rounded down (a table) times 5^f (exact in 64 bits), and
+// the factor 2^(at - 351) only moves the exponent.
+type Power = .{exact: Bool, high: U64, low: U64}
+
+// 5^(27 (index - 13)), rounded down to its top 128 bits.
+fn fives(index: U64) -> .{high: U64, low: U64}:
+    if index < 13:
+        if index < 6:
+            if index < 3:
+                if index < 1:
+                    return .{high: 9244100769003082158, low: 2331608335343510136}
+                if index < 2:
+                    return .{high: 14934650266808366570, low: 5910495864778290617}
+                return .{high: 12064114410120881697, low: 12622167777931096654}
+            if index < 4:
+                return .{high: 9745314011399999080, low: 6518754469289960081}
+            if index < 5:
+                return .{high: 15744403932561434696, low: 12626303854077184414}
+            return .{high: 12718228212127407596, low: 13658706619031801779}
+        if index < 9:
+            if index < 7:
+                return .{high: 10273702932711667006, low: 6088502188546649756}
+            if index < 8:
+                return .{high: 16598062275523971834, low: 915538744049291538}
+            return .{high: 13407807929942597099, low: 10588892233814828051}
+        if index < 11:
+            if index < 10:
+                return .{high: 10830740992659433045, low: 4209185567039092847}
+            return .{high: 17498005798264095394, low: 18078137856785627587}
+        if index < 12:
+            return .{high: 14134776518227074636, low: 12292541425473992838}
+        return .{high: 11417981541647679048, low: 8601490892183123069}
+    if index < 19:
+        if index < 16:
+            if index < 14:
+                return .{high: 9223372036854775808, low: 0}
+            if index < 15:
+                return .{high: 14901161193847656250, low: 0}
+            return .{high: 12037062152420224081, low: 11065503397408397604}
+        if index < 17:
+            return .{high: 9723461371658033917, low: 7611128154919104931}
+        if index < 18:
+            return .{high: 15709099088952724969, low: 16721424822051837077}
+        return .{high: 12689709186578246116, low: 6827560182880305039}
+    if index < 22:
+        if index < 20:
+            return .{high: 10250665447337476733, low: 1466078993672598279}
+        if index < 21:
+            return .{high: 16560843210556190337, low: 10310543607939835386}
+        return .{high: 13377742608693866209, low: 7896285879677171346}
+    if index < 24:
+        if index < 23:
+            return .{high: 10806454419566533849, low: 5385653213018257806}
+        return .{high: 17458768723248864463, low: 13574758819556003052}
+    if index < 25:
+        return .{high: 14103081061443981063, low: 758345818024902856}
+    return .{high: 11392378155556871081, low: 7784369436827535057}
+
+fn power_of_ten(at: U64) -> Power:
+    let c = at / 27
+    let f = at % 27
+    let coarse = fives(c)
+    let mut five: U64 = 1
+    if f % 2 == 1:
+        five = 5
+    if f / 2 % 2 == 1:
+        five = U64.wrapping_mul(five, 25)
+    if f / 4 % 2 == 1:
+        five = U64.wrapping_mul(five, 625)
+    if f / 8 % 2 == 1:
+        five = U64.wrapping_mul(five, 390625)
+    if f / 16 == 1:
+        five = U64.wrapping_mul(five, 152587890625)
+    // 5^f has floor(f log2(5)) + 1 bits; its highest goes to bit 63.
+    five = five << (63 - (f * 1217359 >> 19))
+    let low = U64.wrapping_mul(coarse.low, five)
+    let part = U64.wrapping_mul(coarse.high, five)
+    let middle = U64.wrapping_add(part, U64.mul_high(coarse.low, five))
+    let carry: U64 = if middle < part: 1 else: 0
+    let high = U64.wrapping_add(U64.mul_high(coarse.high, five), carry)
+    // 5^0, 5^27 and 5^54 are whole in the table.
+    let whole = c >= 13 && c <= 15
+    if high >= 9223372036854775808:
+        return .{exact: whole && low == 0, high: high, low: middle}
+    return .{exact: whole && low % 9223372036854775808 == 0, high: (high << 1) | (middle >> 63), low: (middle << 1) | (low >> 63)}
+
+// floor(log2(10^(at - 351))) + 1329.
+fn power_exponent(at: U64) -> U64:
+    return ((at + 49) * 1741647 + 119952) >> 19
+
+// The top 128 of the 192 bits of factor * power, and whether the rest are zero.
+fn times_power(factor: U64, power: &Power) -> .{high: U64, low: U64, rest: Bool}:
+    let part = U64.wrapping_mul(factor, power.high)
+    let low = U64.wrapping_add(part, U64.mul_high(factor, power.low))
+    let carry: U64 = if low < part: 1 else: 0
+    return .{high: U64.wrapping_add(U64.mul_high(factor, power.high), carry), low: low, rest: U64.wrapping_mul(factor, power.low) != 0}
+
 // The decimal number in `bytes`: an optional sign, digits with an optional `.`, an optional
 // exponent (`e` or `E`, a sign, digits). Err(1): not such a number. Beyond the F64 range it is
 // infinite; below the least it is zero (with its sign).
 pub fn parse_f64(bytes: &[U8]) -> Result<F64, U64>:
-    // Proved: no step of the fast path overflows, so none is checked at run time (the digit
-    // step's check took a division). The loops also stop at 10^15, which sixteen kept digits
-    // already imply (the first kept digit is not zero, so k digits are at least 10^(k-1)): the
-    // proof reads the digit step's bound from the condition alone.
-    ensures true
-    proof:
-        auto
-    // Most numbers are short: at most 15 significant digits and a power of ten up to 22, read
-    // into a U64 and rounded once (Clinger), with no big number made (each call cleared a 1 KB
-    // array of limbs first: 57% of reading 200,000 short decimals). Anything else, malformed
-    // text included, is read by `parse_f64_exact`.
+    // Most numbers have at most 19 significant digits: w * 10^k for a w that fits a U64. The
+    // product with the power's top 128 bits is too small by less than 4 units of its lower
+    // word, which settles the rounding unless the product is that close to halfway between
+    // two F64s. Then, and for anything longer, out of the normal range or malformed,
+    // `parse_f64_exact` reads the text. The wrapping steps cannot wrap: 19 digits are below
+    // 2^64, and exponents are read to five digits.
     let length = bytes.len()
     let mut at: U64 = 0
-    let mut negative = false
+    let mut sign: U64 = 0
     if at < length && (bytes[at] == '-' || bytes[at] == '+'):
-        negative = bytes[at] == '-'
+        if bytes[at] == '-':
+            sign = 9223372036854775808
         at += 1
-    let mut mantissa: U64 = 0
-    let mut kept: U64 = 0
-    let mut any = false
-    let mut down: U64 = 0
-    // Each byte read once (the loop tests read it two or three times, each through a bounds test).
-    while at < length && kept < 16 && mantissa < 1000000000000000:
-        let c = U8.to_u64(bytes[at])
-        if c < 48 || c > 57:
+    let mut w: U64 = 0
+    let digits_from = at
+    while at < length:
+        let d = U64.wrapping_sub(U8.to_u64(bytes[at]), 48)
+        if d > 9:
             break
-        let d = c - 48
-        any = true
-        if kept > 0 || d > 0:
-            mantissa = mantissa * 10 + d
-            kept += 1
+        w = U64.wrapping_add(U64.wrapping_mul(w, 10), d)
         at += 1
+    let mut digits = at - digits_from
+    let mut down: U64 = 0
     if at < length && bytes[at] == '.':
         at += 1
-        while at < length && kept < 16 && mantissa < 1000000000000000 && down < 23:
-            let c = U8.to_u64(bytes[at])
-            if c < 48 || c > 57:
+        let fraction_from = at
+        while at < length:
+            let d = U64.wrapping_sub(U8.to_u64(bytes[at]), 48)
+            if d > 9:
                 break
-            let d = c - 48
-            any = true
-            if kept > 0 || d > 0:
-                mantissa = mantissa * 10 + d
-                kept += 1
-            down += 1
+            w = U64.wrapping_add(U64.wrapping_mul(w, 10), d)
             at += 1
-    // The whole text read, a digit seen, no exponent, within the fast path's bounds.
-    if at == length && any && kept <= 15 && down <= 22:
-        let mut power = 1.0
-        for k in 0..down:
-            power = power * 10.0
-        let mut value = F64.from_u64(mantissa) / power
-        if negative:
-            value = 0.0 - value
-            if mantissa == 0:
-                return Ok(F64.from_bits(9223372036854775808))
-        return Ok(value)
-    return parse_f64_exact(bytes)
+        down = at - fraction_from
+        digits += down
+    // Leading zeros count as digits here: 0.000... with many of them is read exactly.
+    if digits == 0 || digits > 19:
+        return parse_f64_exact(bytes)
+    let mut up: U64 = 0
+    if at < length && (bytes[at] == 'e' || bytes[at] == 'E'):
+        at += 1
+        let mut below = false
+        if at < length && (bytes[at] == '-' || bytes[at] == '+'):
+            below = bytes[at] == '-'
+            at += 1
+        let from = at
+        let mut exponent: U64 = 0
+        while at < length && at - from < 5:
+            let d = U64.wrapping_sub(U8.to_u64(bytes[at]), 48)
+            if d > 9:
+                break
+            exponent = exponent * 10 + d
+            at += 1
+        if at == from:
+            return Err(1)
+        if below:
+            down += exponent
+        else:
+            up = exponent
+    if at != length:
+        return parse_f64_exact(bytes)
+    if w == 0:
+        return Ok(F64.from_bits(sign))
+    if up == down && w < 9007199254740992:
+        return Ok(F64.from_bits(F64.bits(F64.from_u64(w)) | sign))
+    if up + 351 < down || up + 351 - down > 701:
+        return parse_f64_exact(bytes)
+    let tens = up + 351 - down
+    let power = power_of_ten(tens)
+    // The highest bit of w, by the exponent of an F64 (the bit after it cleared, so that it
+    // cannot round up to the next power of two).
+    let top = (F64.bits(F64.from_u64(w & ~(w >> 1))) >> 52) - 1023
+    let lead = 63 - top
+    let product = times_power(w << lead, &power)
+    // The product's highest bit is bit 63 or 62 of the upper word: 53 bits, then the rest.
+    let mut m = product.high >> 11
+    let mut rest = product.high % 2048
+    let mut half: U64 = 1024
+    let mut below = lead + 242
+    if product.high < 9223372036854775808:
+        m = product.high >> 10
+        rest = product.high % 1024
+        half = 512
+        below += 1
+    let field = power_exponent(tens)
+    if field <= below || field - below > 2045:
+        return parse_f64_exact(bytes)
+    if (rest == half && product.low == 0) || (rest == half - 1 && product.low >= 18446744073709551612):
+        return parse_f64_exact(bytes)
+    if rest >= half:
+        m += 1
+    // m's own highest bit adds one to the field; a carry out of 53 bits adds another.
+    return Ok(F64.from_bits((((field - below - 1) << 52) + m) | sign))
 
 // The exact reading, for every decimal number `parse_f64` takes.
 fn parse_f64_exact(bytes: &[U8]) -> Result<F64, U64>:
@@ -837,57 +973,133 @@ fn put(out: &mut Written, byte: U64):
         (*out).words[at / 8] = (*out).words[at / 8] + (byte << (at % 8 * 8))
         (*out).length = at + 1
 
-// The shortest digits by F64 arithmetic alone, for most values: the least j for which an
-// integer d below 2^53 has d / 10^j == x. Both are exact (j up to 22) and the division rounds
-// once, so that comparison is the proof that d * 10^-j reads back as x. round(x * 10^j) may be
-// off by one, so d - 1, d and d + 1 are each tried: one of them reading back is the shortest and
-// the only one of its length, which is what `repr` writes; two (just above a power of two,
-// where the gap below is half the gap above) are left to `shortest`, which takes the nearer.
-// (Taking round(x * 10^j) alone wrote 64.00000000000002 for 64.00000000000001.) Err: none
-// found, or two (no big numbers: `shortest` clears five arrays of them for every value).
+// How many decimal digits a number above zero has.
+fn digit_count(value: U64) -> U64:
+    let mut count: U64 = 1
+    let mut past: U64 = 10
+    while count < 19 && value >= past:
+        count += 1
+        past = U64.wrapping_mul(past, 10)
+    return count
+
+// A bound or value scaled by a power of ten, four times over: its whole part, the lowest bit
+// set as well when a fraction is left (rounding to odd keeps every comparison with a whole
+// number). Err: the fraction is too near 0 or 1 to tell, the power being slightly small.
+fn to_odd(factor: U64, power: &Power) -> Result<U64, U64>:
+    let product = times_power(factor, power)
+    if product.low >= 18446744073709551612 || (product.low == 0 && !(*power).exact):
+        return Err(1)
+    if product.low != 0 || product.rest:
+        return Ok(product.high | 1)
+    return Ok(product.high)
+
+// The shortest digits with no big number (Raffaello Giulietti's Schubfach): the value m 2^e and
+// the halfway points to its neighbours are scaled by 10^-k, for the k at which the gap between
+// those is from 1 to 10 wide. So at most one multiple of ten lies between them, which is then
+// the shortest; otherwise the nearer whole number that does. The halfway points themselves count
+// when m is even. Err, rarely: a product too near a whole number to tell (`shortest` does).
 fn quick_shortest(magnitude: U64) -> Result<Shortest, U64>:
-    let x = F64.from_bits(magnitude)
-    let mut power = 1.0
-    for j in 0..23:
-        let scaled = x * power
-        if scaled >= 9007199254740991.0:
-            return Err(1)
-        let middle = F64.floor(scaled + 0.5)
-        let mut found = 0.0
-        let mut hits: U64 = 0
-        for offset in 0..3:
-            let d = middle + F64.from_u64(offset) - 1.0
-            if d > 0.0 && d / power == x:
-                found = d
-                hits += 1
-        if hits > 1:
-            return Err(2)
-        if hits == 1:
-            // `found` without its trailing zeros; the point moves for each.
-            let mut digits = F64.to_i64(found).magnitude()
-            let mut stripped: U64 = 0
-            while digits % 10 == 0:
-                digits = digits / 10
-                stripped += 1
-            let mut count: U64 = 0
-            let mut left = digits
-            while left > 0:
-                count += 1
-                left = left / 10
-            return Ok(.{count: count, digits: digits, point: 400 + count + stripped - j})
-        power = power * 10.0
-    return Err(1)
+    let field = magnitude >> 52
+    let fraction = magnitude % 4503599627370496
+    let mut m = fraction
+    // e + 1100
+    let mut e: U64 = 26
+    if field > 0:
+        m = fraction + 4503599627370496
+        e = field + 25
+    // The gap below is half the gap above at a power of two (not the least normal).
+    let mut lowered: U64 = 0
+    let mut k = e * 1262611 + 3636828
+    if field > 1 && fraction == 0:
+        lowered = 1
+        k -= 524031
+    // k + 332, for k = floor(log10(the gap))
+    k = k >> 22
+    let tens = 683 - k
+    let power = power_of_ten(tens)
+    let shift = e + power_exponent(tens) - 2428
+    let value = to_odd((4 * m) << shift, &power)?
+    let mut least = to_odd((4 * m - 2 + lowered) << shift, &power)?
+    let mut most = to_odd((4 * m + 2) << shift, &power)?
+    if m % 2 == 1:
+        least += 1
+        most -= 1
+    let whole = value / 4
+    let tenth = whole / 10
+    let mut digits = whole
+    let low_in = least <= 40 * tenth
+    let high_in = 40 * tenth + 40 <= most
+    if whole >= 10 && low_in != high_in:
+        digits = tenth
+        if high_in:
+            digits += 1
+        k += 1
+        // Trailing zeros: at most 16.
+        if digits % 100000000 == 0:
+            digits = digits / 100000000
+            k += 8
+        if digits % 10000 == 0:
+            digits = digits / 10000
+            k += 4
+        while digits % 10 == 0:
+            digits = digits / 10
+            k += 1
+    else:
+        let floor_in = least <= 4 * whole
+        let next_in = 4 * whole + 4 <= most
+        if floor_in != next_in:
+            if next_in:
+                digits += 1
+        else:
+            let middle = 4 * whole + 2
+            if value > middle || (value == middle && whole % 2 == 1):
+                digits += 1
+        while digits % 10 == 0:
+            digits = digits / 10
+            k += 1
+    let count = digit_count(digits)
+    return Ok(.{count: count, digits: digits, point: 68 + count + k})
+
+// Eight decimal digits of `value` (below 10^8) as ASCII, the first in the low byte.
+fn eight_digits(value: U64) -> U64:
+    // Halves of four, then two, then one digit, in each lane at once; 5243 / 2^19 and 103 / 2^10
+    // divide numbers below 10^4 by 100 and below 100 by 10.
+    let fours = value / 10000 | (value % 10000) << 32
+    let hundreds = (U64.wrapping_mul(fours, 5243) >> 19) & 545460846719
+    let twos = U64.wrapping_add(hundreds, U64.wrapping_sub(fours, U64.wrapping_mul(hundreds, 100)) << 16)
+    let tens = (U64.wrapping_mul(twos, 103) >> 10) & 4222189076152335
+    let ones = U64.wrapping_add(tens, U64.wrapping_sub(twos, U64.wrapping_mul(tens, 10)) << 8)
+    return ones | 3472328296227680304
+
+// Adds `count` bytes (at most 8) of `word`, the first in its low byte.
+fn put_word(out: &mut Written, word: U64, count: U64):
+    let at = (*out).length
+    if count == 0 || count > 8 || at + count > 32:
+        return
+    let mut kept = word
+    if count < 8:
+        kept = word & ((1 << (count * 8)) - 1)
+    let shift = at % 8 * 8
+    (*out).words[at / 8] = (*out).words[at / 8] | (kept << shift)
+    if at % 8 + count > 8:
+        (*out).words[at / 8 + 1] = kept >> (64 - shift)
+    (*out).length = at + count
 
 // The digits of `value` (below 10^18) in a fixed width, leading zeros kept.
 fn put_digits(out: &mut Written, value: U64, width: U64):
-    let mut power: U64 = 1
-    for k in 1..width:
-        power = power * 10
     let mut left = value
-    for k in 0..width:
-        put(out, 48 + left / power % 10)
-        left = left % power
-        power = power / 10
+    let mut wide = width
+    if wide > 16:
+        // Below 100 here.
+        let top = eight_digits(value / 10000000000000000)
+        left = value % 10000000000000000
+        put_word(out, top >> ((24 - wide) * 8), wide - 16)
+        wide = 16
+    if wide > 8:
+        put_word(out, eight_digits(left / 100000000) >> ((16 - wide) * 8), wide - 8)
+        left = left % 100000000
+        wide = 8
+    put_word(out, eight_digits(left) >> ((8 - wide) * 8), wide)
 
 // `value` as the shortest decimal that reads back as it, in Python's `repr` form (at most 24
 // bytes: a sign, 17 digits, a point, `e-308`).

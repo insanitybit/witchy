@@ -7,7 +7,7 @@
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:afc19f09ccb158c6854eb385ff376e92c1b4cf91738ae4f8afcfd33262c505381391d507d4f404da031c70ab591ecd6f
 <standard>/wasm-crypto.wy: Rand, TlsSigner ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-console.wy: nothing ; no unchecked ; digest sha384:7418dc835d36ec74f4477eeb427e2225b96c91a182fe810d63fe4f45e824d001918a3b8daa8ea7aa88c452c90b40b6d3
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:9ea6a8b2e53b72f63c92f380e29799d7f36a87d2823e8bff88a4ea8deb888189bb9b66c48346cf4ff933373d5e6749f8
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:dfca73104fa0a2f3ac4d0751ceddae465085b343632a8362c40f615d80c7801a8d8d193643949d7c459631f2d058381a

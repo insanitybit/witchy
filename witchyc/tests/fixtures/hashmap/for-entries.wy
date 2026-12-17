@@ -1,5 +1,6 @@
-// `HashMap.for_entries(n)` sizes for n entries by `put`'s three-quarters rule, rounded up to an odd
-// count of cells: 300 fit in 401 cells with no growth; a count whose cells overflow is refused.
+// `HashMap.for_entries(n)` sizes for n entries to fill half of an odd count of cells, or three
+// quarters when n is at most 12: 300 get 601 cells and no growth, 3 get 5; a count whose cells
+// overflow is refused.
 import console
 import hashmap
 

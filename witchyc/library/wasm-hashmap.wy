@@ -222,7 +222,8 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                             Err(back):
                                 unreachable
 
-    // Called at aligned slots. A matching fingerprint or a vacancy ends the skip.
+    // How many slots from `index` on, within its group, can neither hold the key nor be vacant:
+    // 0 where the next one may, or the group has no fingerprints yet.
     fn skip(map: &HashMap<K, V>, index: U64, hash: U64) -> U64:
         let Reserved(tags) = &(*map).controls.groups else Unavailable:
             unreachable
@@ -230,26 +231,28 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             Ok(header):
                 let lanes = U8x16((*header).low, (*header).high)
                 let target = U8x16.splat(U8.truncate(1 + ((hash >> 17) & 127)))
-                let mut stops = lanes.eq_mask(target) | lanes.eq_mask(U8x16(0, 0))
+                let offset = index % 16
+                let stops = (lanes.eq_mask(target) | lanes.eq_mask(U8x16(0, 0))) >> offset
                 if stops == 0:
-                    return 16
-                let mut distance: U64 = 0
-                while (stops & 1) == 0:
-                    stops = stops >> 1
-                    distance += 1
-                return distance
+                    return 16 - offset
+                // The lowest bit set, by the exponent of the F64 it alone makes.
+                return (F64.bits(F64.from_u64(stops & U64.wrapping_sub(0, stops))) >> 52) - 1023
             Err(empty):
                 return 0
 
-    // A map that holds `entries` entries without growing: the cells `put`'s three-quarters rule
-    // asks for, `ceil(4 * entries / 3)`, rounded up to odd (`new` takes cells, not entries). Err(1): a count whose
+    // A map that holds `entries` entries without growing: twice as many cells, rounded up to odd
+    // (`new` takes cells, not entries), so it is half full when they are all in. `put` grows a
+    // map at three quarters, which leaves one it grew just over half full on average; sized for
+    // three quarters, a map made for its entries stayed at the slowest load there is. Up to 12
+    // entries probe few cells at any load and keep to three quarters. Err(1): a count whose
     // cells cannot be written down.
     pub fn for_entries(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>:
         if entries > 4611686018427387902:
             return Err(1)
         // Odd, as growth makes it, so strided keys reach every cell (2026-11-19).
-        let cells = (entries * 4 + 2) / 3
-        return HashMap.new(allocator, cells | 1)
+        if entries <= 12:
+            return HashMap.new(allocator, (entries * 4 + 2) / 3 | 1)
+        return HashMap.new(allocator, (entries * 2) | 1)
 
     // How many entries it holds.
     pub fn len(map: &HashMap<K, V>) -> U64:
@@ -271,7 +274,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         let mut index = hashmap_home(hash, capacity)
         let mut step: U64 = 0
         while step < capacity:
-            if index % 16 == 0 && (*map).controls.active():
+            if (*map).controls.active():
                 let distance = map.skip(index, hash)
                 if distance > 0:
                     if distance >= capacity - index:
@@ -280,7 +283,8 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                     else:
                         step += distance
                         index += distance
-                    continue
+                    if step >= capacity:
+                        break
             match (*map).cells.shared(index):
                 Ok(entry):
                     if (*entry).key.eq(key):
@@ -304,7 +308,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         let mut index = hashmap_home(hash, capacity)
         let mut step: U64 = 0
         while step < capacity:
-            if index % 16 == 0 && (*map).controls.active():
+            if (*map).controls.active():
                 let distance = map.skip(index, hash)
                 if distance > 0:
                     if distance >= capacity - index:
@@ -313,7 +317,8 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                     else:
                         step += distance
                         index += distance
-                    continue
+                    if step >= capacity:
+                        break
             match (*map).cells.shared(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
@@ -360,14 +365,14 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         while remaining > 0:
             if index == capacity:
                 index = 0
-            if index % 16 == 0:
-                let distance = map.skip(index, hash)
-                if distance > 0:
-                    if distance >= remaining:
-                        return Err(capacity)
-                    remaining -= distance
-                    index += distance
-                    continue
+            let distance = map.skip(index, hash)
+            if distance > 0:
+                if distance >= remaining:
+                    return Err(capacity)
+                remaining -= distance
+                index += distance
+                if index == capacity:
+                    index = 0
             match (*map).cells.shared(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
@@ -531,6 +536,9 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         if index == capacity:
             index = 0
         let mut step: U64 = 1
+        // How far past the hole `index` is. The hole is on an entry's probe path exactly when the
+        // entry is at least as far past its home.
+        let mut gap: U64 = 1
         while step < capacity:
             if step == 5 && indexed && map.move_tail(hole, index, capacity - step, capacity):
                 return
@@ -543,12 +551,8 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                     tag = 1 + ((hash >> 17) & 127)
                 Err(code):
                     return
-            let mut crosses = false
-            if hole < index:
-                crosses = home <= hole || home > index
-            else:
-                crosses = home <= hole && home > index
-            if crosses:
+            let wrapped: U64 = if index >= home: 0 else: capacity
+            if U64.wrapping_sub(U64.wrapping_add(index, wrapped), home) >= gap:
                 match (*map).cells.take(index):
                     Ok(moved):
                         match (*map).cells.try_init(hole, moved):
@@ -557,6 +561,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                                     map.mark(hole, tag)
                                     map.mark(index, 0)
                                 hole = index
+                                gap = 0
                             Err(back):
                                 // The hole was just emptied: it takes the entry.
                                 unreachable
@@ -567,6 +572,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             if index == capacity:
                 index = 0
             step += 1
+            gap += 1
 
     // Place an entry that the caller knows fits: its key is not in the map and there is a
     // free cell. Anything else is a broken assumption in this file, and stops the run.
