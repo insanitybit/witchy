@@ -39,9 +39,9 @@ const BINDING: &str = "ready-binding.txt";
 const RECORD: &str = "build.json";
 
 /// The adapter uses the object layout of exactly this Lean.
-const LEAN: &str = "Lean (version 4.36.0,";
+const LEAN: &str = "Lean (version 4.37.0,";
 const HEADERS: [(&str, &str); 2] = [
-    ("lean.h", "dbccdab3a0036f41494f22762adce633875e34cf8f6f7cfa2186175b0e964aa4"),
+    ("lean.h", "f996ee1ef856c03e969ecf9563c4012c565e322df61f3636d3e58bdb1ae18cd5"),
     ("config.h", "e1abf0687bccdf7496ec031aa6a958aff29c8e7141ff32b62e90934fbe929873"),
 ];
 

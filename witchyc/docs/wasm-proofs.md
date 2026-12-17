@@ -1,7 +1,7 @@
 # Fresh selected proof checks
 
 This bridge erases authored proof work from runtime code and checks every selected
-claim, including unused lemmas, with Lean 4.36.0. An executable's selected claims
+claim, including unused lemmas, with Lean 4.37.0. An executable's selected claims
 are all of its own files' and packages', and every standard-library function it emits; the
 library's others never run in it, are not sent, and are named in the report
 (`unproved_unreached`). Scalar ghost syntax is described

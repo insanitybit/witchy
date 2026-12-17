@@ -31,7 +31,7 @@ mv "$work/edited.wy" "$work/scalar.wy"
 ```
 
 The executable prints `42` before the edit and `43` afterward. With a trusted Lean
-4.36.0 installation selected by `WITCHY_WASM_LEAN_ROOT`, or with a configured
+4.37.0 installation selected by `WITCHY_WASM_LEAN_ROOT`, or with a configured
 ready binding, build the existing [Tape example](../tests/fixtures/slices/counted-projection.wy):
 
 ```sh

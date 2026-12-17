@@ -3,21 +3,21 @@ set -eu
 script_dir=${0%/*}
 [ "$script_dir" != "$0" ] || script_dir=.
 root=$(CDPATH= cd -- "$script_dir/.." && pwd)
-version=4.36.0
+version=4.37.0
 if [ -n "${WITCHY_LEAN_BIN:-}" ]; then
     bin=$WITCHY_LEAN_BIN
 else
     case "$(uname -sm)" in
         'Darwin arm64')
             platform=darwin_aarch64
-            expected=49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd ;;
+            expected=c2873ef9f2c3432ce57ae33a5a177cc5bb3a1e7d566c154ba3af5b85f0c68676 ;;
         'Linux aarch64')
             platform=linux_aarch64
-            expected=35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726 ;;
+            expected=fa099aaa5180a3fe5ee9765eacab0db88f4c7c510b39fe01d03095643fef0483 ;;
         'Linux x86_64')
             platform=linux
-            expected=2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb ;;
-        *) echo 'Set WITCHY_LEAN_BIN to the bin directory of Lean 4.36.0 for this platform.' >&2; exit 1 ;;
+            expected=7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43 ;;
+        *) echo 'Set WITCHY_LEAN_BIN to the bin directory of Lean 4.37.0 for this platform.' >&2; exit 1 ;;
     esac
     package="lean-$version-$platform"
     # One installation per user, shared by every worktree (t/dev-cache-dir).

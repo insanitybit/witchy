@@ -69,7 +69,7 @@ private def expect (input : IO.FS.Stream) (binding nonce op : String) (seq : Nat
 @[export witchy_resident_main]
 unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
   setRuntimeMemory (2048 * 1024 * 1024)
-  unless Lean.versionString == "4.36.0" && binding.utf8ByteSize ≤ 3072 &&
+  unless Lean.versionString == "4.37.0" && binding.utf8ByteSize ≤ 3072 &&
       nonce.utf8ByteSize == 32 && nonce.toList.all (fun c => c.isAlphanum) do
     throw (IO.userError "version/binding/nonce refused")
   let input ← IO.getStdin

@@ -7,7 +7,7 @@ compile_error!("the pinned Lean helper ABI requires macOS ARM64");
 use core::ffi::{c_char, c_int};
 use core::panic::PanicInfo;
 
-// Lean 4.36's 64-bit object header and single-field constructor layout.
+// Lean 4.37's 64-bit object header and single-field constructor layout.
 // This boundary is pinned to the selected SDK by the helper builder.
 #[repr(C)]
 struct LeanObject {

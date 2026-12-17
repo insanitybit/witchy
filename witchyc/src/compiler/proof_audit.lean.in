@@ -1,7 +1,7 @@
 open Lean
 #eval ((do
-  unless Lean.versionString == "4.36.0" do
-    throwError "WASM_PROOF: expected Lean 4.36.0"
+  unless Lean.versionString == "4.37.0" do
+    throwError "WASM_PROOF: expected Lean 4.37.0"
   let env ← getEnv
   unless env.header.trustLevel == 0 do
     throwError "WASM_PROOF: nonzero kernel trust level"

@@ -671,14 +671,14 @@ comparison tools. A plain `t/test` runs the comparison on seeds 0 to 1999 (about
 those files differ from every version that has passed before, and skips it otherwise. A
 pass is recorded in the shared development cache (`t/dev-cache-dir`) by the files' content,
 and the model's verdicts are kept there too, keyed by the model binary and the core it read.
-Lean 4.36.0 comes from `WITCHY_LEAN_BIN` or from the shared development cache, which
+Lean 4.37.0 comes from `WITCHY_LEAN_BIN` or from the shared development cache, which
 `t/bootstrap --proofs` fills (`scripts/bootstrap-lean.sh`, checksums pinned). `t/test`
 itself never downloads anything. `lean-toolchain` names the same version for elan users.
 
 ## Build and run
 
 ```
-export PATH=<lean 4.36.0 toolchain>/bin:$PATH
+export PATH=<lean 4.37.0 toolchain>/bin:$PATH
 cd witchyc/borrowck
 lake build                      # checker, semantics and proof (about 30 s from clean)
 ./run-tests.sh                  # corpus

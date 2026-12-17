@@ -1237,11 +1237,11 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     if let Some((helper_id, (diagnostic_key, diagnostic_schema), trust, mode)) = native_id {
         let reused = application.is_some();
         return Ok(Checked { inventory: merged(inventory), invocations, measurements,
-            fresh: format!(",\"{diagnostic_key}\":{{\"schema\":\"{diagnostic_schema}\",\"mode\":\"{mode}\"{trust},\"child_measurement_semantics\":\"request_round_trip_not_process_lifetime\",\"source_sha256\":\"{source_id}\",\"compiler_sha256\":\"{compiler_id}\",\"helper_sha256\":\"{helper_id}\",\"lean_version\":\"4.36.0\",\"model_sha256\":\"{model_id}\",\"audit_sha256\":\"{audit_id}\",\"generated_module_sha256\":\"{module_id}\",\"lean_installation_sha256\":\"{installation_id}\",\"audited_dependencies\":{dependencies},\"admission_reuse\":{reused}}}{}", cache_note(original.len())) });
+            fresh: format!(",\"{diagnostic_key}\":{{\"schema\":\"{diagnostic_schema}\",\"mode\":\"{mode}\"{trust},\"child_measurement_semantics\":\"request_round_trip_not_process_lifetime\",\"source_sha256\":\"{source_id}\",\"compiler_sha256\":\"{compiler_id}\",\"helper_sha256\":\"{helper_id}\",\"lean_version\":\"4.37.0\",\"model_sha256\":\"{model_id}\",\"audit_sha256\":\"{audit_id}\",\"generated_module_sha256\":\"{module_id}\",\"lean_installation_sha256\":\"{installation_id}\",\"audited_dependencies\":{dependencies},\"admission_reuse\":{reused}}}{}", cache_note(original.len())) });
     }
     Ok(Checked {
         inventory: merged(inventory), invocations, measurements,
-        fresh: format!(",\"fresh_kernel_checks\":{{\"schema\":\"witchy.scalar.fresh.v1\",\"source_sha256\":\"{source_id}\",\"compiler_sha256\":\"{compiler_id}\",\"model_sha256\":\"{model_id}\",\"audit_sha256\":\"{audit_id}\",\"generated_module_sha256\":\"{module_id}\",\"lean_installation_sha256\":\"{installation_id}\",\"lean_version\":\"4.36.0\",\"audited_dependencies\":{dependencies},\"axiom_allowlist\":[\"propext\",\"Classical.choice\",\"Quot.sound\"],\"admission_reuse\":false}}{}", cache_note(original.len())),
+        fresh: format!(",\"fresh_kernel_checks\":{{\"schema\":\"witchy.scalar.fresh.v1\",\"source_sha256\":\"{source_id}\",\"compiler_sha256\":\"{compiler_id}\",\"model_sha256\":\"{model_id}\",\"audit_sha256\":\"{audit_id}\",\"generated_module_sha256\":\"{module_id}\",\"lean_installation_sha256\":\"{installation_id}\",\"lean_version\":\"4.37.0\",\"audited_dependencies\":{dependencies},\"axiom_allowlist\":[\"propext\",\"Classical.choice\",\"Quot.sound\"],\"admission_reuse\":false}}{}", cache_note(original.len())),
     })
 }
 

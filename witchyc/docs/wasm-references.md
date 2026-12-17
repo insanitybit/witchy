@@ -1013,7 +1013,7 @@ The rules above are also written as a small core language with a checker and a s
 proof in Lean (`witchyc/borrowck`, OWNERSHIP-DESIGN §9). `witchyc emit-core FILE` writes
 the program's functions in that language, each with the compiler's verdict, and
 `loans fixtures` checks them with the model: `t/test borrowck` (and `t/test` when
-Lean 4.36.0 is installed, `t/bootstrap --proofs`) fails when the two disagree on a fixture
+Lean 4.37.0 is installed, `t/bootstrap --proofs`) fails when the two disagree on a fixture
 in a way `borrowck/compare-allowlist.txt` does not explain. A function the core cannot say
 (a record inside a record, a reference to a reference, arrays, `for` loops, the compiler's
 memory operations, bounds that tie lifetimes) is left out with a reason; on the fixtures

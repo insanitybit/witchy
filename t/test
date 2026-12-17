@@ -38,16 +38,16 @@ fi
 
 proof_tools=$(t/dev-cache-dir proof-checker)
 dev_cache=${proof_tools%/proof-checkers/*}
-lean_root="$dev_cache/lean-4.36.0-darwin_aarch64"
+lean_root="$dev_cache/lean-4.37.0-darwin_aarch64"
 if [ -x "$lean_root/bin/lean" ]; then
     export WITCHY_WASM_TEST_LEAN_ROOT="${WITCHY_WASM_TEST_LEAN_ROOT:-$lean_root}"
 fi
 
-# The loan checker's Lean reference model (witchyc/borrowck/README.md): Lean 4.36.0 from
+# The loan checker's Lean reference model (witchyc/borrowck/README.md): Lean 4.37.0 from
 # WITCHY_LEAN_BIN, or where `t/bootstrap --proofs` installs it. Nothing here downloads it.
 borrowck_lean=${WITCHY_LEAN_BIN:-}
 if [ -z "$borrowck_lean" ]; then
-    for candidate in "$dev_cache"/lean-4.36.0-*/bin; do
+    for candidate in "$dev_cache"/lean-4.37.0-*/bin; do
         if [ -x "$candidate/lean" ]; then borrowck_lean=$candidate; break; fi
     done
 fi
@@ -130,7 +130,7 @@ host_tests() {
 status=0
 if [ "$suite" = borrowck ]; then
     if [ -z "$borrowck_lean" ]; then
-        echo "t/test borrowck needs Lean 4.36.0: run t/bootstrap --proofs, or set WITCHY_LEAN_BIN" >&2
+        echo "t/test borrowck needs Lean 4.37.0: run t/bootstrap --proofs, or set WITCHY_LEAN_BIN" >&2
         exit 1
     fi
     # The full comparison, before merging a change to what it checks.
@@ -191,7 +191,7 @@ if [ "$suite" = all ] && [ ! -e "$dev_cache/borrowck-passed/$inputs" ]; then
         echo "Loan checking, emit-core or the reference model changed: comparing seeds 0 to 1999 (t/test borrowck runs all 20000)" >&2
         borrowck_tests 0:2000 || status=$?
     else
-        echo "Loan checking, emit-core or the reference model changed, but there is no Lean 4.36.0 to compare with (t/bootstrap --proofs)" >&2
+        echo "Loan checking, emit-core or the reference model changed, but there is no Lean 4.37.0 to compare with (t/bootstrap --proofs)" >&2
     fi
 fi
 if [ "$suite" != rust ]; then

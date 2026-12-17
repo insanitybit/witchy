@@ -40,7 +40,7 @@ it unchanged throughout the build and the session.
 The builder compiles `Resident.lean` to C with the SDK's Lean (trust 0, one thread, 2048 MB),
 compiles the Rust adapter through MBX, and links both with the SDK's `leanc`, the SDK's private
 library path and `/usr/bin/clang`. Each command has a cleared environment and 120 seconds. The
-adapter requires the Lean 4.36 macOS ARM64 object layout, so the builder refuses another version or
+adapter requires the Lean 4.37 macOS ARM64 object layout, so the builder refuses another version or
 other runtime headers. It reads the SDK's identity and the compiler's and sources' digests before
 and after, and refuses if one changed. A finished build has not been qualified: check it with the
 script below before use.

@@ -304,7 +304,7 @@ private def elaborate (base : Environment) (nonce : String) (seq : Nat)
 @[export witchy_resident_main]
 unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
   setRuntimeMemory (2048 * 1024 * 1024)
-  require (Lean.versionString == "4.36.0" && hex binding 64 && hex nonce 32) "entry identity refused"
+  require (Lean.versionString == "4.37.0" && hex binding 64 && hex nonce 32) "entry identity refused"
   let input ← IO.getStdin
   deadline 10
   let load ← request input binding nonce 0
