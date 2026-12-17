@@ -2,12 +2,17 @@
 // The active prefix has no leading zero limbs. Spare limbs are initialized
 // workspace, so operations can reuse storage across calls.
 import "wasm-vec.wy"
-
+import "wasm-string.wy"
 import "wasm-word.wy"
 
 pub sealed type BigNat:
     limbs: Vec<U64>
     used: U64
+
+// A quotient and what is left.
+pub type BigDivision:
+    quotient: BigNat
+    remainder: BigNat
 
 pub type BigOrder:
     Less
@@ -180,6 +185,530 @@ impl BigNat:
             remaining -= 1
         (*value).used = remaining
         return true
+
+    // Whether it is 0.
+    pub fn is_zero(value: &BigNat) -> Bool:
+        return (*value).used == 0
+
+    // A number of `word`.
+    pub fn from_word(allocator: &Allocator, word: U64) -> Result<BigNat, U64>:
+        let storage: Vec<U64> = Vec.filled(allocator, 1, word)?
+        return Ok(BigNat(storage, if word == 0: 0 else: 1))
+
+    // The limbs in use.
+    fn active(value: &BigNat) -> &[U64]:
+        return (*value).limbs.as_slice().part(0, (*value).used)
+
+    // Leaves out the leading zero limbs of the first `count`.
+    fn settle(value: &mut BigNat, count: U64):
+        let mut used = count
+        while used > 0 && (*value).limbs[used - 1] == 0:
+            used -= 1
+        (*value).used = used
+
+    // left * right: by Karatsuba's method when both are long. Err: no memory.
+    pub fn product(allocator: &Allocator, left: &BigNat, right: &BigNat) -> Result<BigNat, U64>:
+        let count = (*left).used + (*right).used
+        let mut result = BigNat.with_capacity(allocator, count)?
+        if left.is_zero() || right.is_zero():
+            return Ok(result)
+        using mut scratch = BigNat.with_capacity(allocator, product_scratch((*left).used, (*right).used))?:
+            multiply_into(result.limbs.as_mut_slice(), left.active(), right.active(), scratch.limbs.as_mut_slice())
+        result.settle(count)
+        return Ok(result)
+
+    // value ^ exponent, by squaring. Err: no memory.
+    pub fn power(value: &BigNat, allocator: &Allocator, exponent: U64) -> Result<BigNat, U64>:
+        if exponent == 0:
+            return BigNat.from_word(allocator, 1)
+        using root = value.power(allocator, exponent / 2)?:
+            let square = BigNat.product(allocator, &root, &root)?
+            if exponent % 2 == 0:
+                return Ok(square)
+            using even = square:
+                return BigNat.product(allocator, &even, value)
+
+    // value / divisor and the remainder: by recursive division (Burnikel and Ziegler) when both
+    // the divisor and the quotient are long. Err(0): the divisor is 0. Any other code: no memory.
+    pub fn divide(value: &BigNat, allocator: &Allocator, divisor: &BigNat) -> Result<BigDivision, U64>:
+        let count = (*divisor).used
+        if count == 0:
+            return Err(0)
+        if (*value).used < count:
+            let mut rest = BigNat.with_capacity(allocator, (*value).used)?
+            rest.copy_from(allocator, value)?
+            let none = BigNat.with_capacity(allocator, 0)?
+            return Ok(BigDivision(none, rest))
+        // Both shifted so that the divisor's highest bit is set. The value gets a limb more,
+        // which is then below the divisor's highest.
+        let shift = 63 - high_bit((*divisor).limbs[count - 1])
+        let steps = (*value).used + 1 - count
+        let mut rest = BigNat.with_capacity(allocator, (*value).used + 1)?
+        shift_up(rest.limbs.as_mut_slice(), value.active(), shift)
+        let mut quotient = BigNat.with_capacity(allocator, steps)?
+        using mut scaled = BigNat.with_capacity(allocator, count + 1)?:
+            shift_up(scaled.limbs.as_mut_slice(), divisor.active(), shift)
+            let by = scaled.limbs.as_slice().part(0, count)
+            if count == 1:
+                let left = divide_word(quotient.limbs.as_mut_slice(), rest.limbs.as_mut_slice(), by[0])
+                rest.limbs[0] = left
+            else:
+                using mut scratch = BigNat.with_capacity(allocator, count + product_scratch(count, count))?:
+                    divide_blocks(quotient.limbs.as_mut_slice(), rest.limbs.as_mut_slice(), by, scratch.limbs.as_mut_slice())
+        shift_down(rest.limbs.as_mut_slice().part(0, count), shift)
+        rest.settle(count)
+        quotient.settle(steps)
+        return Ok(BigDivision(quotient, rest))
+
+    // Its decimal digits. Err: no memory.
+    pub fn to_decimal(value: &BigNat, allocator: &Allocator) -> Result<String, U64>:
+        if value.is_zero():
+            return String.from_str(allocator, "0")
+        // 10^(19 * 16), then its square, and so on while the square is no longer than the value.
+        // Dividing by the last leaves two halves, and by the one before each of them quarters.
+        let mut powers: Vec<BigNat> = Vec.new()
+        let made = decimal_text(value, allocator, &mut powers)
+        powers.discard()
+        return made
+
+// The digits of `value`, with `powers` filled as it goes.
+fn decimal_text(value: &BigNat, allocator: &Allocator, powers: &mut Vec<BigNat>) -> Result<String, U64>:
+    let mut width: U64 = 19 * 16
+    using ten = BigNat.from_word(allocator, 10000000000000000000)?:
+        let first = ten.power(allocator, 16)?
+        if let Err(back) = (*powers).push_mut(allocator, first):
+            back.discard()
+            return Err(1)
+    while true:
+        let last = &powers[powers.len() - 1]
+        if (*last).used * 2 > (*value).used + 1:
+            break
+        let square = BigNat.product(allocator, last, last)?
+        if let Err(back) = (*powers).push_mut(allocator, square):
+            back.discard()
+            return Err(1)
+        width = width * 2
+    // The value is below the square of the last power and its two limbs of slack.
+    width = width * 2 + 40
+    let mut digits: Vec<U8> = Vec.filled(allocator, width, '0')?
+    if let Err(code) = write_digits(digits.as_mut_slice(), value, allocator, powers, powers.len()):
+        digits.close()
+        return Err(code)
+    let mut start: U64 = 0
+    while start + 1 < width && digits[start] == '0':
+        start += 1
+    let mut shown: Vec<U8> = Vec.new()
+    let copied = shown.extend_from_slice_mut(allocator, digits.as_slice().part(start, width))
+    digits.close()
+    if let Err(code) = copied:
+        shown.close()
+        return Err(1)
+    match String.from_utf8(shown):
+        Ok(text):
+            return Ok(text)
+        Err(back):
+            unreachable
+
+// Writes `value` at the end of `out`, which holds zeros and has room for it, with the first
+// `level` powers.
+fn write_digits(out: &mut [U8], value: &BigNat, allocator: &Allocator, powers: &Vec<BigNat>, level: U64) -> Result<(), U64>:
+    if value.is_zero():
+        return Ok(())
+    if level == 0:
+        using mut rest = BigNat.with_capacity(allocator, (*value).used)?:
+            rest.copy_from(allocator, value)?
+            let mut end = out.len()
+            while !rest.is_zero():
+                let count = rest.used
+                let mut group = divide_word_in_place(rest.limbs.as_mut_slice().part(0, count))
+                rest.settle(count)
+                let mut at = end
+                while group > 0:
+                    at -= 1
+                    out[at] = U8.truncate(48 + group % 10)
+                    group = group / 10
+                if !rest.is_zero():
+                    end -= 19
+        return Ok(())
+    // 19 * 16 digits for the first power, twice as many for each after it.
+    let low = (19 * 16) << (level - 1)
+    let split = out.len() - low
+    let BigDivision(high_part, low_part) = value.divide(allocator, &powers[level - 1])?
+    using above = high_part:
+        using below = low_part:
+            write_digits(out.part(0, split), &above, allocator, powers, level - 1)?
+            write_digits(out.part(split, split + low), &below, allocator, powers, level - 1)?
+    return Ok(())
+
+// Below this many limbs in the shorter factor, products are made limb by limb.
+let KARATSUBA = 32
+// Below this many limbs in the divisor or the quotient, so are quotients.
+let RECURSIVE = 48
+
+// The position of the highest bit of a number above 0: the exponent of an F64 of it, the bit
+// after the highest cleared so that it cannot round up to the next power of two.
+fn high_bit(word: U64) -> U64:
+    return (F64.bits(F64.from_u64(word & ~(word >> 1))) >> 52) - 1023
+
+// out += input * factor over input's length, and the carry out of it.
+fn add_product(out: &mut [U64], input: &[U64], factor: U64) -> U64:
+    let mut carry: U64 = 0
+    let active = out.part(0, input.len())
+    for i in 0..active.len():
+        let product = input[i].widening_mul(factor)
+        let partial = U64.wrapping_add(product.low, active[i])
+        let first: U64 = if partial < product.low: 1 else: 0
+        let sum = U64.wrapping_add(partial, carry)
+        let second: U64 = if sum < carry: 1 else: 0
+        active[i] = sum
+        // (B - 1)^2 + 2 (B - 1) = B^2 - 1: the two words hold it all.
+        carry = U64.wrapping_add(U64.wrapping_add(product.high, first), second)
+    return carry
+
+// out -= input * factor over input's length, and the borrow out of it.
+fn subtract_product(out: &mut [U64], input: &[U64], factor: U64) -> U64:
+    let mut borrow: U64 = 0
+    let active = out.part(0, input.len())
+    for i in 0..active.len():
+        let product = input[i].widening_mul(factor)
+        let low = U64.wrapping_add(product.low, borrow)
+        let first: U64 = if low < borrow: 1 else: 0
+        let before = active[i]
+        let second: U64 = if before < low: 1 else: 0
+        active[i] = U64.wrapping_sub(before, low)
+        borrow = U64.wrapping_add(U64.wrapping_add(product.high, first), second)
+    return borrow
+
+// out += input, carried on through the rest of out. The carry out of it.
+fn add_limbs(out: &mut [U64], input: &[U64]) -> U64:
+    let mut carry: U64 = 0
+    let count = input.len()
+    let active = out.part(0, count)
+    for i in 0..active.len():
+        let partial = U64.wrapping_add(active[i], input[i])
+        let first: U64 = if partial < input[i]: 1 else: 0
+        let sum = U64.wrapping_add(partial, carry)
+        let second: U64 = if sum < carry: 1 else: 0
+        active[i] = sum
+        carry = first + second
+    let mut at = count
+    while carry != 0 && at < out.len():
+        let sum = U64.wrapping_add(out[at], 1)
+        out[at] = sum
+        carry = if sum == 0: 1 else: 0
+        at += 1
+    return carry
+
+// out -= input, borrowed on through the rest of out. The borrow out of it.
+fn subtract_limbs(out: &mut [U64], input: &[U64]) -> U64:
+    let mut borrow: U64 = 0
+    let count = input.len()
+    let active = out.part(0, count)
+    for i in 0..active.len():
+        let before = active[i]
+        let partial = U64.wrapping_sub(before, input[i])
+        let first: U64 = if before < input[i]: 1 else: 0
+        let second: U64 = if partial < borrow: 1 else: 0
+        active[i] = U64.wrapping_sub(partial, borrow)
+        borrow = first + second
+    let mut at = count
+    while borrow != 0 && at < out.len():
+        let before = out[at]
+        out[at] = U64.wrapping_sub(before, 1)
+        borrow = if before == 0: 1 else: 0
+        at += 1
+    return borrow
+
+// Whether left is below right, for two of one length.
+fn limbs_below(left: &[U64], right: &[U64]) -> Bool:
+    let mut i = left.len()
+    while i > 0:
+        i -= 1
+        if left[i] != right[i]:
+            return left[i] < right[i]
+    return false
+
+// out = the difference of `high` and `low`, which may be shorter, and whether it is below zero.
+fn distance(out: &mut [U64], high: &[U64], low: &[U64]) -> Bool:
+    let count = low.len()
+    let mut above = false
+    for i in count..high.len():
+        if high[i] != 0:
+            above = true
+    let negative = !above && limbs_below(high.part(0, count), low)
+    if negative:
+        // The limbs of `high` past `count` are 0 here.
+        out.part(0, count).copy_from(low)
+        for i in count..out.len():
+            out[i] = 0
+        let gone = subtract_limbs(out, high.part(0, count))
+    else:
+        out.copy_from(high)
+        let gone = subtract_limbs(out, low)
+    return negative
+
+// Room `multiply_into` needs beside its result, for factors of these lengths.
+fn product_scratch(left: U64, right: U64) -> U64:
+    let short = if left < right: left else: right
+    if short < KARATSUBA:
+        return 0
+    // Equal lengths take four halves, rounded up, at each level: 4 * short and a few. Uneven ones
+    // take twice the shorter for a block, whose last is uneven again: the lengths go as in
+    // Euclid's algorithm, whose steps from the shorter on come to at most 3 * short together.
+    return 10 * short + 256
+
+// out = left * right. out is as long as both together, and neither is empty.
+fn multiply_into(out: &mut [U64], left: &[U64], right: &[U64], scratch: &mut [U64]):
+    if left.len() < right.len():
+        multiply_into(out, right, left, scratch)
+        return
+    let short = right.len()
+    if short < KARATSUBA:
+        for i in 0..out.len():
+            out[i] = 0
+        for j in 0..short:
+            let carry = add_product(out.part(j, j + left.len()), left, right[j])
+            out[j + left.len()] = carry
+        return
+    if left.len() == short:
+        karatsuba(out, left, right, scratch)
+        return
+    // Blocks of the longer one, each as long as the shorter.
+    for i in 0..out.len():
+        out[i] = 0
+    let mut at: U64 = 0
+    while at < left.len():
+        let end = if left.len() - at < short: left.len() else: at + short
+        let size = end - at + short
+        let (made, spare) = scratch.split_at_mut(size)
+        multiply_into(made, left.part(at, end), right, spare)
+        let length = out.len()
+        let carry = add_limbs(out.part(at, length), made)
+        at = end
+
+// multiply_into for two factors of one length.
+fn karatsuba(out: &mut [U64], left: &[U64], right: &[U64], scratch: &mut [U64]):
+    let count = left.len()
+    if count < KARATSUBA:
+        multiply_into(out, left, right, scratch)
+        return
+    // left = l1 B^low + l0 and right alike. With p0 = l0 r0 and p1 = l1 r1 the middle is
+    // l0 r1 + l1 r0 = p0 + p1 - (l1 - l0)(r1 - r0): three products in place of four.
+    let low = count / 2
+    let high = count - low
+    let twice = 2 * high
+    let taken = 4 * high + 1
+    let (mine, spare) = scratch.split_at_mut(taken)
+    let (product, middle) = mine.split_at_mut(twice)
+    // The two differences, in out while it is free.
+    let (across, unused) = out.split_at_mut(twice)
+    let (left_gap, right_gap) = across.split_at_mut(high)
+    let left_down = distance(left_gap, left.part(low, count), left.part(0, low))
+    let right_down = distance(right_gap, right.part(low, count), right.part(0, low))
+    karatsuba(product, left_gap, right_gap, spare)
+    let below = 2 * low
+    let (lower, upper) = out.split_at_mut(below)
+    karatsuba(lower, left.part(0, low), right.part(0, low), spare)
+    karatsuba(upper, left.part(low, count), right.part(low, count), spare)
+    // The middle is one limb longer than a product.
+    for i in 0..upper.len():
+        middle[i] = upper[i]
+    middle[2 * high] = 0
+    let first = add_limbs(middle, lower)
+    if left_down == right_down:
+        let gone = subtract_limbs(middle, product)
+    else:
+        let more = add_limbs(middle, product)
+    let carry = add_limbs(out.part(low, 2 * count), middle)
+
+// out = input * 2^shift, for a shift below 64 and an out one limb longer.
+fn shift_up(out: &mut [U64], input: &[U64], shift: U64):
+    let mut carry: U64 = 0
+    for i in 0..input.len():
+        out[i] = (input[i] << shift) | carry
+        carry = if shift == 0: 0 else: input[i] >> (64 - shift)
+    out[input.len()] = carry
+
+// value = value / 2^shift, for a shift below 64.
+fn shift_down(value: &mut [U64], shift: U64):
+    if shift == 0:
+        return
+    let mut carry: U64 = 0
+    let mut i = value.len()
+    while i > 0:
+        i -= 1
+        let word = value[i]
+        value[i] = (word >> shift) | carry
+        carry = word << (64 - shift)
+
+// floor((2^128 - 1) / divisor) - 2^64 for a divisor with its highest bit set, a bit at a time.
+fn reciprocal(divisor: U64) -> U64:
+    let mut rest = U64.wrapping_sub(18446744073709551615, divisor)
+    let mut found: U64 = 0
+    for i in 0..64:
+        let top = rest >> 63
+        rest = U64.wrapping_add(U64.wrapping_mul(rest, 2), 1)
+        found = U64.wrapping_mul(found, 2)
+        if top == 1 || rest >= divisor:
+            rest = U64.wrapping_sub(rest, divisor)
+            found += 1
+    return found
+
+type WordDivision:
+    quotient: U64
+    remainder: U64
+
+// (high * 2^64 + low) / divisor for a divisor with its highest bit set and high below it, by
+// its reciprocal (Moller and Granlund, 2011).
+fn divide_two(high: U64, low: U64, divisor: U64, inverse: U64) -> WordDivision:
+    let product = inverse.widening_mul(high)
+    let part = U64.wrapping_add(product.low, low)
+    let carry: U64 = if part < low: 1 else: 0
+    let mut quotient = U64.wrapping_add(U64.wrapping_add(U64.wrapping_add(product.high, high), carry), 1)
+    let mut remainder = U64.wrapping_sub(low, U64.wrapping_mul(quotient, divisor))
+    if remainder > part:
+        quotient = U64.wrapping_sub(quotient, 1)
+        remainder = U64.wrapping_add(remainder, divisor)
+    if remainder >= divisor:
+        quotient = U64.wrapping_add(quotient, 1)
+        remainder = U64.wrapping_sub(remainder, divisor)
+    return WordDivision(quotient, remainder)
+
+// quotient = value / divisor for a divisor with its highest bit set, above value's highest
+// limb. The remainder. value is one limb longer than the quotient.
+fn divide_word(quotient: &mut [U64], value: &[U64], divisor: U64) -> U64:
+    let inverse = reciprocal(divisor)
+    let mut remainder = value[quotient.len()]
+    let mut i = quotient.len()
+    while i > 0:
+        i -= 1
+        let step = divide_two(remainder, value[i], divisor, inverse)
+        quotient[i] = step.quotient
+        remainder = step.remainder
+    return remainder
+
+// value = value / 10^19. The remainder.
+fn divide_word_in_place(value: &mut [U64]) -> U64:
+    let mut remainder: U64 = 0
+    let mut i = value.len()
+    while i > 0:
+        i -= 1
+        // 15581492618384294730 is the reciprocal of 10^19, whose highest bit is set.
+        let step = divide_two(remainder, value[i], 10000000000000000000, 15581492618384294730)
+        value[i] = step.quotient
+        remainder = step.remainder
+    return remainder
+
+// quotient = value / divisor, the remainder left in value's low limbs, for a divisor of two
+// limbs or more with its highest bit set. value is as long as both together, and its highest
+// limbs, as many as the divisor's, are below the divisor. scratch holds a divisor's length and
+// what a product of two such takes.
+fn divide_blocks(quotient: &mut [U64], value: &mut [U64], divisor: &[U64], scratch: &mut [U64]):
+    let count = divisor.len()
+    let mut left = quotient.len()
+    // As many quotient limbs at a time as the divisor has; what does not make up a block comes
+    // first, so that the blocks end at 0.
+    let over = left % count
+    if over != 0:
+        left -= over
+        divide_top(quotient.part(left, left + over), value.part(left, left + over + count), divisor, scratch)
+    while left > 0:
+        left -= count
+        divide_even(quotient.part(left, left + count), value.part(left, left + 2 * count), divisor, scratch)
+
+// divide_blocks for a quotient shorter than the divisor: by the divisor's highest limbs, as
+// many as the quotient has, then less what the others add.
+fn divide_top(quotient: &mut [U64], value: &mut [U64], divisor: &[U64], scratch: &mut [U64]):
+    let count = divisor.len()
+    let size = quotient.len()
+    if size < RECURSIVE:
+        divide_limbs(quotient, value, divisor)
+        return
+    let low = count - size
+    let over = divide_even(quotient, value.part(low, low + 2 * size), divisor.part(low, count), scratch)
+    take_rest(quotient, value.part(0, count), divisor, low, over, scratch)
+
+// value -= quotient * the lowest `low` limbs of the divisor, and one off the quotient for each
+// divisor it must be given back to stay at zero or above. `over` is the quotient's limb above.
+fn take_rest(quotient: &mut [U64], value: &mut [U64], divisor: &[U64], low: U64, over: U64, scratch: &mut [U64]):
+    if low == 0:
+        return
+    let count = divisor.len()
+    let (product, spare) = scratch.split_at_mut(count)
+    multiply_into(product, quotient, divisor.part(0, low), spare)
+    let mut borrow = subtract_limbs(value, product)
+    if over != 0:
+        borrow += subtract_limbs(value.part(quotient.len(), count), divisor.part(0, low))
+    while borrow != 0:
+        take_one(quotient)
+        borrow -= add_limbs(value, divisor)
+
+fn take_one(value: &mut [U64]):
+    let mut i: U64 = 0
+    while i < value.len():
+        let before = value[i]
+        value[i] = U64.wrapping_sub(before, 1)
+        if before != 0:
+            return
+        i += 1
+
+// quotient = value / divisor for a value twice as long as both. Returns the quotient's limb
+// above, 0 or 1. The remainder is left in value's lower half.
+fn divide_even(quotient: &mut [U64], value: &mut [U64], divisor: &[U64], scratch: &mut [U64]) -> U64:
+    let count = divisor.len()
+    let mut over: U64 = 0
+    if !limbs_below(value.part(count, 2 * count), divisor):
+        let gone = subtract_limbs(value.part(count, 2 * count), divisor)
+        over = 1
+    if count < RECURSIVE:
+        divide_limbs(quotient, value, divisor)
+        return over
+    // The quotient's upper half from the upper halves, then its lower half from what is left.
+    let low = count / 2
+    let high = count - low
+    divide_top(quotient.part(low, count), value.part(low, count + low + high), divisor, scratch)
+    divide_top(quotient.part(0, low), value.part(0, count + low), divisor, scratch)
+    return over
+
+// divide_blocks a limb at a time: Knuth's algorithm D.
+fn divide_limbs(quotient: &mut [U64], value: &mut [U64], divisor: &[U64]):
+    let count = divisor.len()
+    if count == 1:
+        let left = divide_word(quotient, value, divisor[0])
+        value[0] = left
+        return
+    let high = divisor[count - 1]
+    let next = divisor[count - 2]
+    let inverse = reciprocal(high)
+    let mut j = quotient.len()
+    while j > 0:
+        j -= 1
+        let top = value[j + count]
+        let mut guess: U64 = 18446744073709551615
+        if top < high:
+            let first = divide_two(top, value[j + count - 1], high, inverse)
+            guess = first.quotient
+            let mut remainder = first.remainder
+            let below = value[j + count - 2]
+            let mut checking = true
+            while checking:
+                let product = guess.widening_mul(next)
+                checking = product.high > remainder || (product.high == remainder && product.low > below)
+                if checking:
+                    guess -= 1
+                    remainder = U64.wrapping_add(remainder, high)
+                    // Past 2^64 the guess can no longer be too large.
+                    checking = remainder >= high
+        let borrow = subtract_product(value.part(j, j + count), divisor, guess)
+        let mut left = U64.wrapping_sub(top, borrow)
+        let mut short = top < borrow
+        while short:
+            guess -= 1
+            let sum = U64.wrapping_add(left, add_limbs(value.part(j, j + count), divisor))
+            short = sum >= left
+            left = sum
+        value[j + count] = left
+        quotient[j] = guess
 
 impl Discard for BigNat:
     fn discard(value: BigNat):

@@ -1,0 +1,90 @@
+// Products, quotients, remainders and decimal text of random numbers, some with runs of zero and
+// all-ones limbs, up to 700 limbs: past the lengths where products and quotients turn recursive.
+// The expected output was checked against Python's integers.
+import big
+import console
+import string
+
+fn next(seed: &mut U64) -> U64:
+    *seed = *seed ^ (*seed << 13)
+    *seed = *seed ^ (*seed >> 7)
+    *seed = *seed ^ (*seed << 17)
+    return *seed
+
+// Random limbs, or runs of zeros and ones.
+fn number(allocator: &Allocator, seed: &mut U64, limbs: U64) -> Result<BigNat, U64>:
+    let mut made = BigNat.with_capacity(allocator, limbs + 1)?
+    let mut kind: U64 = 0
+    using one = BigNat.from_word(allocator, 1)?:
+        for i in 0..(limbs * 2):
+            if i % 8 == 0:
+                kind = next(seed) % 5
+            let mut word = next(seed) >> 32
+            if kind == 1:
+                word = 0
+            else if kind == 2:
+                word = 4294967295
+            made.multiply_word(allocator, 2147483648)?
+            made.multiply_word(allocator, 2)?
+            made.add_scaled(allocator, &one, U32.truncate(word))?
+    return Ok(made)
+
+fn show(console: &Console<Write>, allocator: &Allocator, value: &BigNat) -> Result<(), U64>:
+    // Long ones as their length and a sum over the digits, to keep the output short.
+    using text = value.to_decimal(allocator)?:
+        let digits = text.as_bytes()
+        if digits.len() <= 200:
+            console.write_string(&text)
+            console.line("")
+        else:
+            let mut sum: U64 = 0
+            for at in 0..digits.len():
+                sum = (sum * 31 + U8.to_u64(digits[at])) % 1000000007
+            console.print("${digits.len()} ${sum}")
+    return Ok(())
+
+fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let mut seed: U64 = 88172645463325252
+    for round in 0..260:
+        let mut most: U64 = 8
+        if round % 4 == 1:
+            most = 80
+        else if round % 4 == 2:
+            most = 200
+        else if round % 64 == 3:
+            most = 700
+        using a = number(allocator, &mut seed, next(&mut seed) % most)?:
+            using b = number(allocator, &mut seed, next(&mut seed) % most + 1)?:
+                show(console, allocator, &a)?
+                show(console, allocator, &b)?
+                using product = BigNat.product(allocator, &a, &b)?:
+                    show(console, allocator, &product)?
+                    // Exact, and one either side of it when there is room.
+                    if !b.is_zero():
+                        let BigDivision(q, r) = product.divide(allocator, &b)?
+                        using quotient = q:
+                            using rest = r:
+                                show(console, allocator, &quotient)?
+                                show(console, allocator, &rest)?
+                match a.divide(allocator, &b):
+                    Ok(found):
+                        let BigDivision(q, r) = found
+                        using quotient = q:
+                            using rest = r:
+                                show(console, allocator, &quotient)?
+                                show(console, allocator, &rest)?
+                    Err(code):
+                        console.print("zero ${code}")
+    return Ok(())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    // 7^0, 7^1 and 7^100.
+    if let Ok(seven) = BigNat.from_word(&allocator, 7):
+        for exponent in [0, 1, 100]:
+            if let Ok(power) = seven.power(&allocator, *exponent):
+                if let Err(code) = show(&console, &allocator, &power):
+                    console.print("failed ${code}")
+                power.discard()
+        seven.discard()
+    if let Err(code) = run(&console, &allocator):
+        console.print("failed ${code}")
