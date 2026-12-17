@@ -180,7 +180,7 @@ impl Waiter:
     // `pause` and `pause_for` given one (a number of the program's own) lose its class, so
     // the scheduler never writes where a number says (src/compiler/operations.rs `PauseToken`).
     pub fn wait(node: &mut Waiter) -> U64 suspends:
-        return memory.pause_forwarded(waiter_entry(node))
+        return memory.pause_forwarded(waiter_entry(node) + CANCELLABLE)
 
     // Waits for the key as well as what the next pause waits for: `pause(ALSO + entry)`.
     pub fn also(node: &mut Waiter) suspends:
@@ -191,6 +191,15 @@ impl Waiter:
 pub fn wait(key: U64) -> U64 suspends:
     let mut node = waiter(key)
     return node.wait()
+
+// Bit 5 is private to a waiter's request and is stripped before the wake.
+// Ordinary key waits must not park again after cancellation. Draining waits
+// still need a real completion before lending storage back to the caller.
+let CANCELLABLE = 32
+
+pub sealed fn wait_draining(key: U64) -> U64 suspends:
+    let mut node = waiter(key)
+    return memory.pause_forwarded(waiter_entry(&mut node))
 
 // Waiters' entries have slots from 2^50 (their address on), below 2^51; the native hosts
 // number timers from 2^48 to 2^49 and socket groups from 2^47, and no address reaches 2^50.
@@ -716,6 +725,17 @@ impl Scheduler:
         if (*scheduler).next == (*scheduler).queue.len():
             (*scheduler).queue.truncate_mut(0)
             (*scheduler).next = 0
+        else:
+            // A task calling pass() can keep the queue nonempty forever.
+            // Reclaim the consumed prefix between rounds, amortizing each copy
+            // against at least as many consumed words. Keep triples in order.
+            let consumed = (*scheduler).next
+            let pending = (*scheduler).queue.len() - consumed
+            if consumed >= 96 && consumed >= pending:
+                for i in 0..pending:
+                    (*scheduler).queue.index_set(i, (*scheduler).queue[consumed + i])
+                (*scheduler).queue.truncate_mut(pending)
+                (*scheduler).next = 0
         (*scheduler).compact()
         return seen
 
@@ -909,6 +929,9 @@ impl Scheduler:
             (*scheduler).enqueue(allocator, slot, request + 4)
             return
         if entry_slot(entry) >= WAITERS && entry_slot(entry) < 2 * WAITERS:
+            if entry / CANCELLABLE % 2 == 1 && (*scheduler).runners[slot * 4 + 2] / CANCELLING % 2 == 1:
+                (*scheduler).enqueue(allocator, slot, CANCELLED)
+                return
             let at = entry_slot(entry) - WAITERS
             let (key, next, task) = waiter_at(at)
             // One in a wait list is linked already, or has been woken since. It leaves with
@@ -1083,10 +1106,10 @@ fn root_result<R: 'static + Any + Discard>(at: U64) -> Option<R>:
     return memory.unbox(cell)
 
 impl Runtime:
-    // A runtime for up to 64 tasks at once, whose work runs on a stack of 16 KiB: what fits
+    // A runtime for up to 65 tasks at once, whose work runs on a stack of 16 KiB: what fits
     // the heap a program has when its build names none.
     pub fn new(allocator: &Allocator) -> Result<Runtime, RunError>:
-        return Runtime.with_limits(allocator, 64, 16384)
+        return Runtime.with_limits(allocator, 65, 16384)
 
     // A runtime for up to `tasks` tasks at once (the work `block_on` runs is one; 1 to scheduler_task_limit()),
     // whose work runs on a stack of `stack_bytes` (512 to 1 MiB, a multiple of 16).

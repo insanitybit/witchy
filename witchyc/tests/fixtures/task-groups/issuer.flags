@@ -1,0 +1,2 @@
+build: --heap-pages=4
+run-wasm: --memory-pages=16 --fuel=100000000

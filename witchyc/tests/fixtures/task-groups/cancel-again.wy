@@ -1,0 +1,22 @@
+import console
+import scheduler
+import tasks
+
+fn run(own: Allocator) suspends:
+    if wait(10) == CANCELLED:
+        if wait(11) == CANCELLED:
+            report(2)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 16384) else Err(why):
+        return
+    match runtime.block_on(fn() -> (): run(own)):
+        Ok:
+            console.line("finished")
+        Err(problem):
+            match problem:
+                Stalled:
+                    console.print_int(runtime.reported())
+                _:
+                    console.line("unexpected failure")

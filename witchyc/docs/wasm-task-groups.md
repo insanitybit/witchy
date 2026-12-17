@@ -35,7 +35,7 @@ entries, which it polls together.
 
 | | |
 |---|---|
-| `Runtime.new(&allocator)` | A runtime for up to 64 tasks at once, whose work runs on a stack of 16 KiB. `Err(NoMemory)`. |
+| `Runtime.new(&allocator)` | A runtime for up to 65 tasks at once (the root and 64 children), whose work runs on a stack of 16 KiB. `Err(NoMemory)`. |
 | `Runtime.with_limits(&allocator, tasks, stack_bytes)` | Accepts 1 to `scheduler_task_limit()` tasks including the work, with a stack of 512 bytes to 1 MiB in multiples of 16. `Err(BadLimits)` otherwise. |
 | `runtime.block_on(work)` | Runs `work`, a closure `fn() -> R` that takes over what it uses, until it finishes: `Ok(what it gave back)`. `R` is any value that can be discarded (`R: Discard`): `()`, a number, a `Result<(), U64>`, an owner. It waits on the sockets, listeners, timers and worker jobs the tasks pause on. When every task waits and nothing of the host's is waited for, nothing can wake one: every task is told to stop and stepped until it has, what the work gave back is discarded, and the result is `Err(Stalled)`. The runtime is borrowed (`&mut`), and runs the next piece of work as it ran this one (`net/run-typed.wy`). From code that is not a task: `Err(InsideTask)` otherwise, the work discarded (`net/run-task-inside.wy`). |
 | `runtime.reported()` | The sum of what the tasks of every `block_on` so far reported (`report(value)`). |
@@ -51,7 +51,7 @@ Rules the scheduler keeps:
 
 - A task is registered under a slot and the slot's generation. A step queued for a
   registration that has ended is dropped, whoever holds the slot now.
-- A round steps what is queued when it begins. When those steps raised a signal, it
+- A round steps what is queued when it begins. It reclaims consumed entries even if more work is always ready. When those steps raised a signal, it
   steps what they queued as well, and once more after that, before it waits on the host
   again: a task woken by another's signal goes on, and the one it wakes in turn, with no
   poll between (a request read, applied by the task that owns the state, and answered).
@@ -59,7 +59,9 @@ Rules the scheduler keeps:
   without end do not keep the host from being asked.
 - A wakeup carries no meaning of its own. Every wait in these libraries reads the state it
   waits for after waking and waits again if it has not changed.
-- A task being cancelled is handed `CANCELLED` at every pause until it finishes.
+- A task being cancelled is handed `CANCELLED` on every resume until it finishes.
+  Ordinary key waits made during cancellation queue the task for another turn.
+  Drains still wait for actual completion, as do explicit host waits during cleanup.
 - A task that reports 1024 times in one turn is queued behind the others, and keeps what
   it already waits on (`net/parked-keeps-waits.wy`). A wakeup queued for it before it was
   parked is handed to the pause that ends its step, not to the report it goes on from
@@ -97,7 +99,7 @@ unanswered, and a group in it starts nothing (`NoScheduler`).
 | `TaskGroup.new(&allocator, capacity, bytes)` | A group for up to `capacity` tasks at once, each with a stack of `bytes`. `Err`: no memory. |
 | `group.spawn(work)` | Starts `work`, a closure `fn() -> R` that takes over what it uses. `Ok(Handle)`, or `Err(NotStarted)`: a record of `why` (`Full`, `NoMemory`, `NoScheduler`, `AtLimit`) and `work`, the closure unstarted. |
 | `group.join(handle)` | Waits until that task has finished and takes its result: `Completed(R)`, or `Unstarted` when it was told to stop before it began. `Err(Stale)`: the result was already taken. `Err(Cancelled)`: the task waiting was told to stop. |
-| `group.next()` | Waits until some task has finished and takes its result, with its handle. `Err(Empty)`: the group holds none. |
+| `group.next()` | Waits until some task has finished and takes its result, with its handle. Both collection methods scan in rotation. `Err(Empty)`: the group holds none. |
 | `group.try_next()` | Takes the result of a task that has finished, with its handle, without waiting. `None`: none has finished since the last was taken. |
 | `group.wait_key()` | The key raised when a task of the group finishes: for an owner that waits for other things too (`let mut node = waiter(group.wait_key())`, `node.also()`) and looks with `try_next` when it is stepped. |
 | `group.finished(handle)` | Whether `join` would not wait. |
@@ -107,8 +109,7 @@ unanswered, and a group in it starts nothing (`NoScheduler`).
 | `runtime_room(&allocator)` | How many more tasks the runtime stepping this task has room for: what code that will hold a known number of tasks at once checks before it begins, as the [HTTP server](wasm-http-server.md) does. `Err(NoScheduler)`: nothing stepping this task is a runtime. `Err(NoMemory)`. |
 
 The result type is disposable (`R: Discard`). A result is taken once: by `join`, by
-`next`, or by the exit of the block, which disposes of it. A handle is a slot and the
-slot's generation. The slot is used again only after its result was taken, under a new
+`next`, or by the exit of the block, which disposes of it. A handle is a slot and a fresh generation unique across groups. A foreign handle is stale. The slot is used again only after its result was taken, under a new
 generation, so a handle kept past that names nothing (`Stale`), and a task that finished
 before anyone waited is still found by a later `join`.
 
@@ -148,11 +149,7 @@ task and the code stepping it. They are trusted as raw pointers are: nothing che
 word names a live box of the type asked for. A program that uses them is reported as
 holding unchecked operations. Application code needs none of them.
 
-## Not yet
+## Borrowing from the caller
 
-Tasks that borrow from the frame that opened the group. Work is a closure that owns what
-it uses, and a handle is not tied to its group by a brand: a handle given to another group
-names whatever holds that slot and generation there.
-
-A group's work owns what it uses. A group whose tasks are lent a reference is a
-[scope](wasm-borrowed-tasks.md).
+Use a [scope](wasm-borrowed-tasks.md) to lend data to a child or to distinguish
+the handles of different openings at compile time. Its `start` also accepts owned work.

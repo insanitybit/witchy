@@ -70,7 +70,7 @@ delivering the reply does not confirm it. An applied command is never undone.
 | Taken, not yet answered | The owner has consumed the command. | `call` returns `Abandoned`. Whatever the owner did stands. The reply is disposed of where it is given. |
 | Answered | The task owns the reply. | `call` returns it; the task disposes of it as it winds down. |
 
-- A request is named by its slot and the slot's generation. A ticket kept past its request
+- A ticket names its issuing exchange, slot and generation. A reply with a foreign ticket is disposed of without changing any request. A ticket kept past its request
   answers nothing: the reply given with it is disposed of, and the request that holds the
   slot now is untouched.
 - Each command and each reply is consumed or disposed of exactly once. Both types are

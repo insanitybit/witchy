@@ -1,0 +1,45 @@
+import console
+import tasks
+import scheduler
+import task_group
+
+fn give(own: Allocator, value: U64) -> U64 suspends:
+    return value
+
+fn run(own: Allocator) -> Result<U64, U64> suspends:
+    using mut left: TaskGroup<U64> = TaskGroup.new(&own, 1, 8192)?:
+        using mut right: TaskGroup<U64> = TaskGroup.new(&own, 1, 8192)?:
+            let a = own.share()
+            let b = own.share()
+            let Ok(first): Handle = left.spawn(fn() -> U64: give(a, 11)) else Err(refused):
+                return Err(1)
+            let Ok(second): Handle = right.spawn(fn() -> U64: give(b, 22)) else Err(refused):
+                return Err(2)
+            right.cancel(first)
+            if let Ok(_) = right.finished(first):
+                return Err(3)
+            if let Ok(_) = right.join(first):
+                return Err(4)
+            match right.join(second):
+                Ok(ended):
+                    match ended:
+                        Completed(n):
+                            return Ok(n)
+                        Unstarted:
+                            return Err(3)
+                Err(why):
+                    return Err(4)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 16384) else Err(why):
+        return
+    match runtime.block_on(fn() -> Result<U64, U64>: run(own)):
+        Ok(answer):
+            match answer:
+                Ok(n):
+                    console.print_int(n)
+                Err(e):
+                    console.print_int(e)
+        Err(problem):
+            console.line("runtime error")

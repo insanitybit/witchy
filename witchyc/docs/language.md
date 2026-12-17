@@ -576,7 +576,7 @@ sealed type Ring<T: Any + Discard>:
 - **A `Result` is not dropped.** A call that gives a `Result` is handled (`match`,
   `let Ok(v): T = ... else Err(e):`, `if let`), passed on with `?`, or ignored in so many
   words: `let _ = risky()`. Left as a statement it is refused (`result/dropped.refused.wy`,
-  `result/ignored.wy`). `let _ =` does not drop a value that holds an owner.
+  `result/ignored.wy`). `let _ =` disposes of disposable owners. Resources requiring an explicit finish must still be handled.
   The appends of `String` (`push`, `push_text`, `push_u64`, `push_format`, ...) and
   `Vec.reserve_mut` answer `Result<(), U64>`, so they are held to this rule: `Err(1)` is no
   room, `Err(2)` an argument that was refused (not a scalar, an end inside one). In a function

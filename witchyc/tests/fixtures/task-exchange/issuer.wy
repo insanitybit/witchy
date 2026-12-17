@@ -1,0 +1,58 @@
+// A foreign ticket must not consume the outstanding request.
+import console
+import scheduler
+import tasks
+import task_group
+import task_exchange
+
+fn client(port: Port<U64, U64>, n: U64) -> U64 suspends:
+    let mut mine = port
+    let result = mine.call(n)
+    mine.close()
+    match result:
+        Ok(reply):
+            return reply
+        Err(why):
+            return 0
+
+fn run(own: Allocator) -> Result<U64, U64> suspends:
+    using mut left: Exchange<U64, U64> = Exchange.new(&own, 1)?:
+        using mut right: Exchange<U64, U64> = Exchange.new(&own, 1)?:
+            using mut group: TaskGroup<U64> = TaskGroup.new(&own, 2, 8192)?:
+                let a: Port<U64, U64> = left.port(&own)?
+                let b: Port<U64, U64> = right.port(&own)?
+                let Ok(first): Handle = group.spawn(fn() -> U64: client(a, 11)) else Err(refused):
+                    return Err(1)
+                let Ok(second): Handle = group.spawn(fn() -> U64: client(b, 22)) else Err(refused):
+                    return Err(2)
+                let Ok(x): (Ticket, U64) = left.next() else Err(why):
+                    return Err(3)
+                let Ok(y): (Ticket, U64) = right.next() else Err(why):
+                    return Err(4)
+                let (tx, vx) = x
+                let (ty, vy) = y
+                right.reply(tx, vx)
+                right.reply(ty, vy)
+                left.reply(tx, vx)
+                match group.join(second):
+                    Ok(ended):
+                        match ended:
+                            Completed(n):
+                                return Ok(n)
+                            Unstarted:
+                                return Err(5)
+                    Err(why):
+                        return Err(6)
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 16384) else Err(why):
+        return
+    match runtime.block_on(fn() -> Result<U64, U64>: run(own)):
+        Ok(answer):
+            match answer:
+                Ok(n):
+                    console.print_int(n)
+                Err(e):
+                    console.print_int(e)
+        Err(problem):
+            console.line("runtime error")

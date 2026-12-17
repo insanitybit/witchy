@@ -1,0 +1,22 @@
+// A single ready task must fit independently of the number of yields.
+import console
+import scheduler
+import tasks
+
+fn run(own: Allocator) -> U64 suspends:
+    let mut i: U64 = 0
+    while i < 10000:
+        pass()
+        i += 1
+    return i
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 1, 8192) else Err(why):
+        console.line("runtime failed")
+        return
+    match runtime.block_on(fn() -> U64: run(own)):
+        Ok(n):
+            console.print_int(n)
+        Err(problem):
+            console.line("run failed")

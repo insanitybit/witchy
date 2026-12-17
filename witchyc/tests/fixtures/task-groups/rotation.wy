@@ -1,0 +1,55 @@
+// A replenished low slot must not starve its completed sibling.
+import console
+import tasks
+import scheduler
+import task_group
+
+fn give(own: Allocator, value: U64) -> U64 suspends:
+    return value
+
+fn run(own: Allocator) -> Result<U64, U64> suspends:
+    using mut group: TaskGroup<U64> = TaskGroup.new(&own, 2, 8192)?:
+        let a = own.share()
+        let b = own.share()
+        let Ok(first): Handle = group.spawn(fn() -> U64: give(a, 1)) else Err(refused):
+            return Err(1)
+        let Ok(second): Handle = group.spawn(fn() -> U64: give(b, 2)) else Err(refused):
+            return Err(2)
+        let mut i: U64 = 0
+        while i < 100:
+            pass()
+            match group.finished(second):
+                Ok(ready):
+                    if !ready:
+                        return Err(3)
+                Err(why):
+                    return Err(4)
+            match group.next():
+                Ok(pair):
+                    let (ticket, ended) = pair
+                    match ended:
+                        Completed(n):
+                            if n == 2:
+                                return Ok(i)
+                        Unstarted:
+                            return Err(5)
+                Err(why):
+                    return Err(6)
+            let c = own.share()
+            let Ok(next): Handle = group.spawn(fn() -> U64: give(c, 1)) else Err(refused):
+                return Err(7)
+            i += 1
+        return Ok(i)
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 16384) else Err(why):
+        return
+    match runtime.block_on(fn() -> Result<U64, U64>: run(own)):
+        Ok(answer):
+            match answer:
+                Ok(n):
+                    console.print_int(n)
+                Err(e):
+                    console.print_int(e)
+        Err(problem):
+            console.line("runtime error")

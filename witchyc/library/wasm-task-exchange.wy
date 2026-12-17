@@ -216,7 +216,8 @@ fn cell_end<T: Any + Discard>(word: U64, like: *const Option<T>):
     last.discard()
 
 // A request the server took: its slot and the slot's generation.
-pub type Ticket:
+pub sealed type Ticket:
+    issuer: U64
     slot: U64
     generation: U64
 
@@ -245,6 +246,7 @@ pub type TakeError:
 
 // The server's end.
 pub sealed type Exchange<C, R>:
+    issuer: U64
     desk: U64
     request: Asker
     commands: *const Option<C>
@@ -264,6 +266,9 @@ impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Exchange<C, R>:
         let replies: *const Option<R> = memory.null_ptr()
         if capacity == 0 || capacity > 4096:
             return Err(2)
+        let issuer = memory.fresh_position(allocator)
+        if issuer == 0:
+            return Err(1)
         let Ok(made): Vec<U64> = Vec.with_capacity(allocator, capacity * WIDTH) else Err(code):
             return Err(1)
         let mut slots = made
@@ -295,7 +300,7 @@ impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Exchange<C, R>:
                     let boxed: Result<Box<Desk>, Desk> = memory.try_box(allocator, Desk(slots, 0, 0, true, 0))
                     match boxed:
                         Ok(owner):
-                            return Ok(Exchange(memory.box_into_word(owner), asking, commands, replies))
+                            return Ok(Exchange(issuer, memory.box_into_word(owner), asking, commands, replies))
                         Err(lost):
                             let Desk(back, sequence, ports, open, held) = lost
                             slots = back
@@ -366,7 +371,7 @@ impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Exchange<C, R>:
                 match taken:
                     Some(command):
                         desk_set(desk, slot, STATE, TAKEN)
-                        return Some((Ticket(slot, desk_get(desk, slot, GENERATION)), command))
+                        return Some((Ticket((*exchange).issuer, slot, desk_get(desk, slot, GENERATION)), command))
                     None:
                         unreachable
         return None
@@ -392,7 +397,7 @@ impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Exchange<C, R>:
     // Places or disposes of a reply: the signal to raise, or 0 for none.
     fn answer(exchange: &mut Exchange<C, R>, ticket: Ticket, reply: R) -> U64:
         let desk = (*exchange).desk
-        if ticket.slot >= desk_capacity(desk) || desk_get(desk, ticket.slot, GENERATION) != ticket.generation:
+        if ticket.issuer != (*exchange).issuer || ticket.slot >= desk_capacity(desk) || desk_get(desk, ticket.slot, GENERATION) != ticket.generation:
             reply.discard()
             return 0
         let state = desk_get(desk, ticket.slot, STATE)
@@ -446,7 +451,7 @@ impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Exchange<C, R>:
         let desk = exchange.desk
         if desk_open(desk) || desk_ports(desk) > 0 || desk_held(desk) > 0:
             return Err(exchange)
-        let Exchange(word, asking, commands, replies) = exchange
+        let Exchange(issuer, word, asking, commands, replies) = exchange
         let owner: Box<Desk> = memory.box_from_word(word)
         let Desk(slots, sequence, ports, open, held) = memory.unbox(owner)
         let mut slot: U64 = 0

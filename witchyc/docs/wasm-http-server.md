@@ -64,7 +64,8 @@ examples print from the state once the server has stopped. A closure handed to `
 takes over what it uses and borrows nothing of `main`, so what the server uses is moved
 into the work, or made there.
 
-The runtime is the program's, and so are its limits:
+The default runtime now has room for the root and the default 64 connections.
+Use explicit limits for additional tasks or a larger root stack as shown above.
 
 - **Tasks.** Each connection is a task of the runtime, and `serve` runs in one. Make the
   runtime with `Runtime.with_limits(&allocator, tasks, stack_bytes)`, where `tasks` is

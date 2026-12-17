@@ -1041,6 +1041,6 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
                 scope.cancel_all()
                 served.answered += reaped(&mut scope)
                 while scope.len() > 0:
-                    let woke = wait(scope.wait_key())
+                    let woke = wait_draining(scope.wait_key())
                     served.answered += reaped(&mut scope)
     return Ok(served)

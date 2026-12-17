@@ -164,7 +164,7 @@ Unit tests in `using.rs` fix where the discards go.
 
 ## Not yet
 
-- No `using` without a name, and no disposer other than `Discard`.
+- A `using` binding still needs a name.
 
 ## Scopes that drain
 
