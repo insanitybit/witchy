@@ -1,0 +1,66 @@
+// F64 and Vec in typed JSON: whole values without a fraction, -0.0 with its sign, infinity and NaN
+// as null, arrays in arrays, an element or number of the wrong kind refused with what was read
+// before it discarded, names that need an escape, and the byte limit met inside a number.
+import console
+import float
+import string
+import json_tree
+import json_typed
+import vec
+
+fn written(console: &Console<Write>, allocator: &Allocator, value: F64, limit: U64):
+    match to_json_text(&value, allocator, limit):
+        Ok(text):
+            console.write_string(&text)
+            console.line("")
+            text.close()
+        Err(error):
+            match error:
+                WriteNoMemory:
+                    console.line("no memory")
+                WriteTooLarge:
+                    console.line("too large")
+
+fn rows(console: &Console<Write>, allocator: &Allocator, source: &str):
+    let Ok(text): String = String.from_str(allocator, source) else Err(code):
+        return
+    let read: Result<Vec<Vec<F64>>, JsonError> = from_json_text(&text, allocator)
+    text.close()
+    match read:
+        Ok(found):
+            if let Ok(again) = to_json_text(&found, allocator, 1000):
+                console.write_string(&again)
+                console.line("")
+                again.close()
+            found.discard()
+        Err(error):
+            match error:
+                WrongKind(wanted):
+                    console.print("wanted ${wanted}")
+                _:
+                    console.line("refused")
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for value in [2.0, -65.0, 0.1, -0.0, 1.0e15, 999999999999999.0, 1.5e300, 5.0e-324]:
+        written(&console, &allocator, *value, 100)
+    written(&console, &allocator, 1.0 / 0.0, 100)
+    written(&console, &allocator, 0.0 / 0.0, 100)
+    written(&console, &allocator, 0.12345, 7)
+    written(&console, &allocator, 0.12345, 6)
+    written(&console, &allocator, 12345.0, 4)
+    rows(&console, &allocator, "[[1,2.50],[],[-3e2]]")
+    rows(&console, &allocator, "[[1,2],[3,\"4\"]]")
+    rows(&console, &allocator, "[[1,2],3]")
+    let Ok(made): JsonWriter = JsonWriter.new(&allocator, 100) else Err(error):
+        return
+    let mut out = made
+    out.begin_object()
+    out.field("plain")
+    out.f64(0.5)
+    out.field("a\"b\\c\n")
+    out.text("\t")
+    out.end_object()
+    if let Ok(text) = out.finish():
+        console.write_string(&text)
+        console.line("")
+        text.close()

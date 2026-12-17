@@ -125,13 +125,16 @@ let back: Result<User, JsonError> = from_json_text(&text, &allocator)
 A `JsonWriter` is bounded: `JsonWriter.new(&allocator, limit)` holds at most `limit`
 bytes. A write that would pass the limit is not made and marks the writer; `finish()`
 then gives `Err(WriteTooLarge)` and no partial text (`WriteNoMemory` when the allocator
-refused). Its calls are `null`, `boolean`, `u64`, `string`, `text`, `begin_object`,
+refused). Its calls are `null`, `boolean`, `u64`, `f64`, `string`, `text`, `begin_object`,
 `field`, `end_object`, `begin_array`, `element`, `end_array`, and `value(&T)` for a
-nested `ToJson`. Commas are placed by `field` and `element`.
+nested `ToJson`. Commas are placed by `field` and `element`. `f64` writes the shortest
+text that reads back as the number, with no fraction when it is whole, and `null` for
+infinity and NaN.
 
-`from_json` reads a parsed `Json` tree. `field`, `field_u64`, `field_bool` and
-`field_string` read an object's members. `JsonError` tells apart text that is not JSON
+`from_json` reads a parsed `Json` tree. `field`, `field_u64`, `field_f64`, `field_bool`
+and `field_string` read an object's members. `JsonError` tells apart text that is not JSON
 (`Malformed(code)`), a missing member (`Missing(name)`), a member of another kind
-(`WrongKind(name)`) and no memory (`ReadNoMemory`). `U64`, `Bool` and `String` implement
-both traits. Fixture: `json/typed.wy`. The [HTTP server](wasm-http-server.md) uses these
+(`WrongKind(name)`) and no memory (`ReadNoMemory`). `U64`, `F64`, `Bool` and `String` implement
+both traits, and so does a `Vec` of what does. Fixtures: `json/typed.wy`,
+`json/typed-numbers.wy`. The [HTTP server](wasm-http-server.md) uses these
 for request bodies and replies.

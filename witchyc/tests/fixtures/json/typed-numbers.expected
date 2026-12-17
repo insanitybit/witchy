@@ -1,0 +1,17 @@
+2
+-65
+0.1
+-0.0
+1000000000000000.0
+999999999999999
+1.5e+300
+5e-324
+null
+null
+0.12345
+too large
+too large
+[[1,2.5],[],[-300]]
+wanted a number
+wanted an array
+{"plain":0.5,"a\"b\\c\n":"\t"}

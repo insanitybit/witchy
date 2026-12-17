@@ -29,6 +29,7 @@ import "wasm-vec.wy"
 import "wasm-json.wy"
 import "wasm-json-strings.wy"
 import "wasm-json-tree.wy"
+import "wasm-float.wy"
 import "wasm-tasks.wy"
 
 // Why a value was not written.
@@ -128,6 +129,29 @@ impl JsonWriter:
                 (*self).failed = 1
         (*self).first = false
 
+    // A number: the shortest text that reads back as it, with no fraction when it is whole
+    // (`2`, not `2.0`). JSON has no infinity or NaN: each is written as `null`.
+    pub fn f64(self: &mut JsonWriter, value: F64):
+        if value - value != 0.0:
+            (*self).null()
+            return
+        let size = F64.abs(value)
+        // -0.0 keeps its sign only in the general form.
+        if size < 1.0e15 && F64.floor(size) == size && F64.bits(value) != 9223372036854775808:
+            if value < 0.0:
+                (*self).raw("-")
+            (*self).u64(F64.to_i64(size).magnitude())
+            return
+        // `push_f64` writes at most 24 bytes: near the limit it is written, then measured.
+        let used = (*self).text.byte_len()
+        if (*self).failed == 0:
+            if let Err(_) = (*self).text.push_f64(&(*self).allocator, value):
+                (*self).failed = 1
+            else if (*self).text.byte_len() > (*self).limit:
+                (*self).text.cut(used)
+                (*self).failed = 2
+        (*self).first = false
+
     // A quoted string, escaped as JSON requires.
     pub fn string(self: &mut JsonWriter, value: &String):
         // Before writing: every byte may become a six-byte escape at most.
@@ -150,7 +174,18 @@ impl JsonWriter:
 
     // A quoted string from text in the program.
     pub fn text(self: &mut JsonWriter, value: &str):
-        if (*self).failed == 0:
+        let bytes = value.as_bytes()
+        let mut plain = true
+        for at in 0..bytes.len():
+            if bytes[at] == 34 || bytes[at] == 92 || bytes[at] < 32:
+                plain = false
+        if plain:
+            // Nothing to escape, as in most names: copied as it is.
+            if (*self).room(bytes.len() + 2):
+                (*self).raw("\"")
+                (*self).raw(value)
+                (*self).raw("\"")
+        else if (*self).failed == 0:
             match String.from_str(&(*self).allocator, value):
                 Ok(owned):
                     (*self).string(&owned)
@@ -206,6 +241,19 @@ impl ToJson for String:
     fn to_json(self: &String, out: &mut JsonWriter):
         out.string(self)
 
+impl ToJson for F64:
+    fn to_json(self: &F64, out: &mut JsonWriter):
+        out.f64(*self)
+
+// An array of what it holds.
+impl<T: Any + ToJson> ToJson for Vec<T>:
+    fn to_json(self: &Vec<T>, out: &mut JsonWriter):
+        out.begin_array()
+        for item in self:
+            out.element()
+            item.to_json(out)
+        out.end_array()
+
 impl FromJson for U64:
     fn from_json(value: &Json, allocator: &Allocator) -> Result<U64, JsonError>:
         match value:
@@ -221,6 +269,31 @@ impl FromJson for Bool:
                 return Ok(*flag)
             _:
                 return Err(WrongKind("true or false"))
+
+impl FromJson for F64:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<F64, JsonError>:
+        let Ok(number) = value.number() else Err(code):
+            return Err(WrongKind("a number"))
+        return Ok(number)
+
+// Every element of an array; what was read is discarded when one of them is not a T.
+impl<T: Any + FromJson + Discard> FromJson for Vec<T>:
+    fn from_json(value: &Json, allocator: &Allocator) -> Result<Vec<T>, JsonError>:
+        let Array(source) = value else _:
+            return Err(WrongKind("an array"))
+        let Ok(made): Vec<T> = Vec.with_capacity(allocator, source.len()) else Err(code):
+            return Err(ReadNoMemory)
+        let mut items = made
+        for item in source:
+            let read: Result<T, JsonError> = FromJson.from_json(item, allocator)
+            match read:
+                Ok(element):
+                    if let Err(back) = items.push_spare_mut(element):
+                        unreachable
+                Err(why):
+                    items.discard()
+                    return Err(why)
+        return Ok(items)
 
 impl FromJson for String:
     fn from_json(value: &Json, allocator: &Allocator) -> Result<String, JsonError>:
@@ -261,6 +334,13 @@ pub fn field_bool(value: &Json, name: Text) -> Result<Bool, JsonError>:
             return Ok(*flag)
         _:
             return Err(WrongKind(name))
+
+// A member that is a number.
+pub fn field_f64(value: &Json, name: Text) -> Result<F64, JsonError>:
+    let found = field(value, name)?
+    let Ok(number) = found.number() else Err(code):
+        return Err(WrongKind(name))
+    return Ok(number)
 
 // A member that is a string, copied.
 pub fn field_string(value: &Json, name: Text, allocator: &Allocator) -> Result<String, JsonError>:
