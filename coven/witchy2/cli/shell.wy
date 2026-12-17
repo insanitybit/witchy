@@ -350,6 +350,11 @@ impl Shell:
     // words. `--` ends the flags. A request for help is answered here, and anything else is
     // refused with `usage`.
     pub fn options(shell: &Shell, given: &Vec<String>, allowed: &str, most: U64, usage: &str) -> Result<Options, U64>:
+        return shell.options_after(given, allowed, most, 0, usage)
+
+    // The first `plain_count` positional words may start with a hyphen, as a base64url
+    // challenge can. Recognize declared flags, help and the end of options before counting words.
+    pub fn options_after(shell: &Shell, given: &Vec<String>, allowed: &str, most: U64, plain_count: U64, usage: &str) -> Result<Options, U64>:
         let mut flags: Vec<String> = Vec.new()
         let mut values: Vec<String> = Vec.new()
         let mut words: Vec<String> = Vec.new()
@@ -358,30 +363,34 @@ impl Shell:
         while index < given.len():
             let word = given.cell(index)
             index += 1
-            if plain || !word.starts_with_text("-"):
-                if words.len() == most:
+            if !plain && word.starts_with_text("-"):
+                if word.equals_text("--help") || word.equals_text("-h"):
+                    shell.line(usage)
+                    return Err(0)
+                if word.equals_text("--"):
+                    plain = true
+                    continue
+                let equals: U64 = if let Ok(at) = word.find_byte(U8.truncate(61), 0): at else: word.byte_len()
+                let name = shell.part(word, 0, equals)?
+                if one_of(&name, allowed):
+                    let separate = equals == word.byte_len()
+                    if separate && index == given.len():
+                        shell.complain(usage)
+                        return Err(2)
+                    let value = if separate: shell.part(given.cell(index), 0, given.cell(index).byte_len())? else: shell.part(word, equals + 1, word.byte_len())?
+                    if separate:
+                        index += 1
+                    shell.add(&mut flags, name)?
+                    shell.add(&mut values, value)?
+                    continue
+                if words.len() >= plain_count:
                     shell.complain(usage)
                     return Err(2)
-                let copy = String.from_str(&shell.allocator, word.as_str())?
-                shell.add(&mut words, copy)?
-                continue
-            if word.equals_text("--help") || word.equals_text("-h"):
-                shell.line(usage)
-                return Err(0)
-            if word.equals_text("--"):
-                plain = true
-                continue
-            let equals: U64 = if let Ok(at) = word.find_byte(U8.truncate(61), 0): at else: word.byte_len()
-            let name = shell.part(word, 0, equals)?
-            if !one_of(&name, allowed) || (equals == word.byte_len() && index == given.len()):
+            if words.len() == most:
                 shell.complain(usage)
                 return Err(2)
-            let separate = equals == word.byte_len()
-            let value = if separate: shell.part(given.cell(index), 0, given.cell(index).byte_len())? else: shell.part(word, equals + 1, word.byte_len())?
-            if separate:
-                index += 1
-            shell.add(&mut flags, name)?
-            shell.add(&mut values, value)?
+            let copy = String.from_str(&shell.allocator, word.as_str())?
+            shell.add(&mut words, copy)?
         return Ok(Options(flags, values, words))
 
 // Whether `name` is one of the words of `allowed`.

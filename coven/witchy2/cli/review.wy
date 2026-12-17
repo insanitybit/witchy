@@ -84,7 +84,9 @@ pub fn review(shell: &Shell, action: &str, given: &Vec<String>) -> Result<(), U6
     let enrolls = same(action.as_bytes(), "enroll-start".as_bytes())
     let approves = same(action.as_bytes(), "approve".as_bytes())
     let allowed: Text = if enrolls: "--staging-dir --package --replace" else: "--staging-dir"
-    let options = shell.options(given, allowed, 2, review_usage())?
+    // Both a base64url challenge and the assertion file name can start with a hyphen.
+    let plain_count: U64 = if approves: 2 else: 0
+    let options = shell.options_after(given, allowed, 2, plain_count, review_usage())?
     let others: U64 = if approves: 2 else: 1
     let count: U64 = if enrolls: 0 else: others
     let mut complete = options.have("--staging-dir") && options.words.len() == count

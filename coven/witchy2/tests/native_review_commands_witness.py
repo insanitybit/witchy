@@ -21,6 +21,25 @@ def b64(value):
     return urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
+def challenge(envelope):
+    return b64(sha384(b"coven release approval 1\0" + canonical(envelope)).digest())
+
+
+def hyphenated_challenge(staging, envelope, issued):
+    # Seed a second pending challenge in the temporary store. Changing the token alone
+    # would fail lookup before the command could check the signed assertion.
+    for n in range(4096):
+        variant = dict(envelope, nonce=b64(n.to_bytes(32, "big")))
+        token = challenge(variant)
+        if token.startswith("-") and token != issued:
+            with sqlite3.connect(staging / "coven-staging.sqlite3") as database:
+                database.execute("INSERT INTO challenges (challenge, policy, expires, envelope) "
+                                 "SELECT ?, policy, expires, ? FROM challenges WHERE challenge=?",
+                                 (token, canonical(variant), issued))
+            return token
+    raise AssertionError("could not construct a leading-hyphen challenge")
+
+
 def check(coven):
     host = "release.example.test"
     origin = "https://" + host + ":8443"
@@ -43,8 +62,11 @@ def check(coven):
         options = ["--staging-dir", staging]
         env = {"TMPDIR": str(scratch)}
 
+        def invoke(*args):
+            return subprocess.run([coven, *args], cwd=root, env=env, capture_output=True, timeout=12)
+
         def call(*args):
-            return subprocess.run([coven, *args, *options], env=env, capture_output=True, timeout=12)
+            return invoke(*args, *options)
 
         def result(*args):
             reply = call(*args)
@@ -71,15 +93,21 @@ def check(coven):
         pending_wire = result("release", "challenge", digest)
         pending = json.loads(pending_wire)
         envelope = pending["envelope"]
-        token = b64(sha384(b"coven release approval 1\0" + canonical(envelope)).digest())
+        token = challenge(envelope)
         assert pending_wire == canonical({"envelope": envelope, "origin": origin, "publicKey": {
             "allowCredentials": [{"id": ident, "type": "public-key"}], "challenge": token,
             "rpId": host, "timeout": 300000, "userVerification": "required"}}) + b"\n"
         assert envelope["intent"]["digest"] == digest
 
-        file = root / "assertion"
+        file = root / "-assertion"
+        forced = hyphenated_challenge(staging, envelope, token)
+        for args in [("--help",), (forced, "-h")]:
+            assert b"coven release approve CHALLENGE ASSERTION" in result("release", "approve", *args)
+        assertion(forced, "https://unapproved.example.test", file)
+        hyphenated = call("release", "approve", forced, file.name)
+        assert hyphenated.returncode and not hyphenated.stdout and b"assertion refused" in hyphenated.stderr, hyphenated
         assertion(token, "https://unapproved.example.test", file)
-        denied = call("release", "approve", token, file)
+        denied = invoke("release", "approve", *options, "--", token, file.name)
         assert denied.returncode and not denied.stdout and b"assertion refused" in denied.stderr, denied
         approved_assertion = assertion(token, origin, file)
         receipt = result("release", "approve", token, file)
@@ -87,7 +115,7 @@ def check(coven):
         assert len(receipt) > 16384
         assert evidence["assertion"] == approved_assertion and evidence["envelope"] == envelope
         assert result("release", "receipt", digest) == receipt
-        replay = call("release", "approve", token, file)
+        replay = invoke("release", "approve", f"--staging-dir={staging}", token, file)
         assert replay.returncode and not replay.stdout and b"consumed" in replay.stderr, replay
         with sqlite3.connect(staging / "coven-staging.sqlite3") as database:
             assert database.execute("SELECT count FROM counters").fetchall() == [(1,)]
