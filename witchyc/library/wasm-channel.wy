@@ -1,0 +1,253 @@
+// A bounded channel between tasks of one thread (`import channel`, docs/wasm-channel.md).
+//
+//     let made: Channel<U64> = Channel.new(&allocator, 16)?
+//     let Channel(sender, receiver) = made
+//     // one task
+//     sender.send(value)
+//     // another
+//     while let Ok(value) = receiver.receive():
+//         ...
+//
+// `send` waits while the channel is full and `receive` while it is empty. Values arrive in the
+// order they were sent. Either end closes when its scope ends: with every sender closed,
+// `receive` gives what is left and then `Ended`; with the receiver closed, `send` gives the
+// value back. A task told to stop while it waits stops waiting, and `send` gives its value back
+// then too: a value is the receiver's, or it is still the sender's.
+//
+// Waiting tasks are in lists the channel holds, so a send or receive that wakes one costs a
+// few words written, whatever else waits (library/wasm-scheduler.wy `park`).
+import "wasm-deque.wy"
+import "wasm-scheduler.wy"
+import "wasm-tasks.wy"
+
+// What both ends share besides the values, in a box named by its address.
+type Pipe:
+    // Open ends: how many senders, and whether the receiver is.
+    senders: U64
+    receiving: Bool
+    // Tasks waiting for room, and for a value.
+    full: Waiter
+    empty: Waiter
+impl !Move for Pipe
+
+// Why a value was not sent. It is given back.
+pub type SendError<T>:
+    // The receiver has closed.
+    Closed(T)
+    // The task was told to stop while it waited for room.
+    Cancelled(T)
+    // There is no room now (`try_send` only).
+    Full(T)
+
+// Why there is no value.
+pub type ReceiveError:
+    // Every sender has closed, and every value was received.
+    Ended
+    // The task was told to stop while it waited.
+    Stopped
+
+// The end values go in at. `share` makes another.
+pub sealed type Sender<T>:
+    pipe: U64
+    // The values: a `Deque<T>` in a box named by its address.
+    queue: U64
+    values: *const T
+
+// The end values come out of. There is one.
+pub sealed type Receiver<T>:
+    pipe: U64
+    queue: U64
+    values: *const T
+
+// The two ends of a new channel: `let Channel(sender, receiver) = made`.
+pub type Channel<T>:
+    sender: Sender<T>
+    receiver: Receiver<T>
+
+impl<T: 'static + Any + Discard> Channel<T>:
+    // A channel that holds up to `capacity` values (1 or more). Err(1): no memory. Err(2): a
+    // capacity of 0.
+    pub fn new(allocator: &Allocator, capacity: U64) -> Result<Channel<T>, U64>:
+        if capacity == 0:
+            return Err(2)
+        let Ok(made): Deque<T> = Deque.new(allocator, capacity) else Err(code):
+            return Err(1)
+        let held: Result<Box<Deque<T>>, Deque<T>> = memory.try_box(allocator, made)
+        let Ok(values): Box<Deque<T>> = held else Err(back):
+            back.discard()
+            return Err(1)
+        let boxed: Result<Box<Pipe>, ()> = memory.try_box_with(allocator, fn() -> Pipe: Pipe(1, true, wait_list_head(), wait_list_head()))
+        let Ok(built): Box<Pipe> = boxed else Err(none):
+            let unused: Deque<T> = memory.unbox(values)
+            unused.discard()
+            return Err(1)
+        let mut owner = built
+        let inner = memory.box_mut(&mut owner)
+        wait_list(&mut (*inner).full)
+        wait_list(&mut (*inner).empty)
+        let pipe = memory.box_into_word(owner)
+        let queue = memory.box_into_word(values)
+        return Ok(Channel(Sender(pipe, queue, memory.null_ptr()), Receiver(pipe, queue, memory.null_ptr())))
+
+// Puts a value in last. Err(the value): there is no room.
+fn push<T: 'static + Any + Discard>(queue: U64, value: T) -> Result<(), T>:
+    let mut owner: Box<Deque<T>> = memory.box_from_word(queue)
+    let values = memory.box_mut(&mut owner)
+    let pushed: Result<(), T> = (*values).push_back_mut(value)
+    let kept = memory.box_into_word(owner)
+    return pushed
+
+// Takes the oldest value out. Err: there is none.
+fn pop<T: 'static + Any + Discard>(queue: U64, like: *const T) -> Result<T, U64>:
+    let mut owner: Box<Deque<T>> = memory.box_from_word(queue)
+    let values = memory.box_mut(&mut owner)
+    let popped: Result<T, U64> = (*values).pop_front_mut()
+    let kept = memory.box_into_word(owner)
+    return popped
+
+// How many values wait, and how many more fit.
+fn held<T: 'static + Any + Discard>(queue: U64, like: *const T) -> (U64, U64):
+    let owner: Box<Deque<T>> = memory.box_from_word(queue)
+    let values = memory.box_ref(&owner)
+    let count = (*values).len()
+    let seen = (count, (*values).capacity() - count)
+    let kept = memory.box_into_word(owner)
+    return seen
+
+// How many senders are open, and whether the receiver is.
+fn ends(word: U64) -> (U64, Bool):
+    let owner: Box<Pipe> = memory.box_from_word(word)
+    let pipe = memory.box_ref(&owner)
+    let seen = ((*pipe).senders, (*pipe).receiving)
+    let kept = memory.box_into_word(owner)
+    return seen
+
+// Wakes the task that has waited longest for room, or for a value.
+fn wake_one(word: U64, room: Bool):
+    let owner: Box<Pipe> = memory.box_from_word(word)
+    let pipe = memory.box_ref(&owner)
+    if room:
+        wake_first(&(*pipe).full)
+    else:
+        wake_first(&(*pipe).empty)
+    let kept = memory.box_into_word(owner)
+
+// Waits for room, or for a value.
+fn wait_for(word: U64, room: Bool) -> U64 suspends:
+    let owner: Box<Pipe> = memory.box_from_word(word)
+    let pipe = memory.box_ref(&owner)
+    let mut list = memory.address(&(*pipe).empty)
+    if room:
+        list = memory.address(&(*pipe).full)
+    let kept = memory.box_into_word(owner)
+    return park(list)
+
+// Closes a sender, or the receiver: true when it was the last end.
+fn leave(word: U64, sender: Bool) -> Bool:
+    let mut owner: Box<Pipe> = memory.box_from_word(word)
+    let pipe = memory.box_mut(&mut owner)
+    if sender:
+        (*pipe).senders -= 1
+        if (*pipe).senders == 0:
+            wake_every(&(*pipe).empty)
+    else:
+        (*pipe).receiving = false
+        wake_every(&(*pipe).full)
+    let last = (*pipe).senders == 0 && !(*pipe).receiving
+    let kept = memory.box_into_word(owner)
+    return last
+
+// Gives back the memory of a channel with no end open.
+fn end<T: 'static + Any + Discard>(word: U64, queue: U64, like: *const T):
+    let pipe: Box<Pipe> = memory.box_from_word(word)
+    let owner: Box<Deque<T>> = memory.box_from_word(queue)
+    let values: Deque<T> = memory.unbox(owner)
+    values.discard()
+
+impl<T: 'static + Any + Discard> Sender<T>:
+    // Sends `value`, waiting while the channel is full.
+    pub fn send(sender: &Sender<T>, value: T) -> Result<(), SendError<T>> suspends:
+        while true:
+            let (waiting, room) = held((*sender).queue, (*sender).values)
+            let (senders, receiving) = ends((*sender).pipe)
+            if room > 0 || !receiving:
+                return (*sender).try_send(value)
+            if wait_for((*sender).pipe, true) == CANCELLED:
+                // It may have been woken for room, which is then the next task's.
+                let (count, free) = held((*sender).queue, (*sender).values)
+                if free > 0:
+                    wake_one((*sender).pipe, true)
+                return Err(Cancelled(value))
+        return Err(Cancelled(value))
+
+    // Sends `value` if there is room now.
+    pub fn try_send(sender: &Sender<T>, value: T) -> Result<(), SendError<T>>:
+        let (senders, receiving) = ends((*sender).pipe)
+        if !receiving:
+            return Err(Closed(value))
+        if let Err(back) = push((*sender).queue, value):
+            return Err(Full(back))
+        wake_one((*sender).pipe, false)
+        return Ok(())
+
+    // Another sender for the same channel, to move into another task.
+    pub fn share(sender: &Sender<T>) -> Sender<T>:
+        let mut owner: Box<Pipe> = memory.box_from_word((*sender).pipe)
+        let pipe = memory.box_mut(&mut owner)
+        (*pipe).senders += 1
+        let kept = memory.box_into_word(owner)
+        return Sender((*sender).pipe, (*sender).queue, (*sender).values)
+
+    // How many values wait to be received.
+    pub fn len(sender: &Sender<T>) -> U64:
+        let (count, room) = held((*sender).queue, (*sender).values)
+        return count
+
+impl<T: 'static + Any + Discard> Receiver<T>:
+    // The next value, waiting while there is none.
+    pub fn receive(receiver: &mut Receiver<T>) -> Result<T, ReceiveError> suspends:
+        while true:
+            if let Ok(value) = pop((*receiver).queue, (*receiver).values):
+                wake_one((*receiver).pipe, true)
+                return Ok(value)
+            let (senders, receiving) = ends((*receiver).pipe)
+            if senders == 0:
+                return Err(Ended)
+            if wait_for((*receiver).pipe, false) == CANCELLED:
+                return Err(Stopped)
+        return Err(Stopped)
+
+    // The next value if there is one now. Err(Ended): there will be none.
+    pub fn try_receive(receiver: &mut Receiver<T>) -> Result<Option<T>, ReceiveError>:
+        if let Ok(value) = pop((*receiver).queue, (*receiver).values):
+            wake_one((*receiver).pipe, true)
+            return Ok(Some(value))
+        let (senders, receiving) = ends((*receiver).pipe)
+        if senders == 0:
+            return Err(Ended)
+        return Ok(None)
+
+    // How many values wait to be received.
+    pub fn len(receiver: &Receiver<T>) -> U64:
+        let (count, room) = held((*receiver).queue, (*receiver).values)
+        return count
+
+impl<T: 'static + Any + Discard> Discard for Sender<T>:
+    fn discard(self: Sender<T>):
+        let Sender(pipe, queue, values) = self
+        if leave(pipe, true):
+            end(pipe, queue, values)
+
+// What no one received goes with the receiver.
+impl<T: 'static + Any + Discard> Discard for Receiver<T>:
+    fn discard(self: Receiver<T>):
+        let Receiver(pipe, queue, values) = self
+        let last = leave(pipe, false)
+        while let Ok(value) = pop(queue, values):
+            value.discard()
+        if last:
+            end(pipe, queue, values)
+
+// State kept on one executor or accessed only by its owner.
+impl !Send for Sender
+impl !Send for Receiver

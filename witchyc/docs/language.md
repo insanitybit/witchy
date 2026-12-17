@@ -665,7 +665,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |
 | Function values, inferred closure types, captures, closures used once, `fn` and `once fn` as bounds and as the trait of an impl (several on one type), and `nosuspend` on a function's, impl's or `gen fn`'s type parameter | [Closures](wasm-closures.md) |
 | `gen fn`, `yield`, generator methods, nested generators, and generators that hold a sequence or a function value | [Generators](wasm-generators.md) |
-| Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
+| Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [channel](wasm-channel.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
 | Parallel work, transfer and sharing | [Threads, scoped slices, worker queues, `!Send` and `!Sync`](parallel.md) |
 | Contracts, `old`, loop invariants, `assert`, lemmas, named predicates, and guarded clauses | [Contracts](#contracts-and-proofs), [proof models](wasm-proofs.md), [named predicates](wasm-spec-predicates.md) |
 | `pure fn`, `nopanic fn`, `unreachable`, and defined runtime traps | [Function guarantees](#contracts-and-proofs), [trap diagnostics](wasm-traps.md) |

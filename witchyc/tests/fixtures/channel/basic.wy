@@ -1,0 +1,43 @@
+// Values cross in order through channels of one and of three, and the receiver ends when the
+// last sender does.
+import channel
+import console
+import scheduler
+import task_group
+
+fn count(sender: Sender<U64>, from: U64, to: U64) -> U64 suspends:
+    for value in from..to:
+        if let Err(why) = sender.send(value):
+            return 1
+    return 0
+
+fn relay(input: Receiver<U64>, output: Sender<U64>) -> U64 suspends:
+    let mut values = input
+    while let Ok(value) = values.receive():
+        if let Err(why) = output.send(value * 2):
+            return 1
+    return 0
+
+fn run(console: Console<Write>, own: Allocator) -> Result<(), U64> suspends:
+    for size in [1, 3]:
+        let first_made: Channel<U64> = Channel.new(&own, *size)?
+        let Channel(first, middle) = first_made
+        let second_made: Channel<U64> = Channel.new(&own, *size)?
+        let Channel(second, last) = second_made
+        let mut results = last
+        using mut group: TaskGroup<U64> = TaskGroup.new(&own, 3, 8192)?:
+            let input: Sender<U64> = first
+            let from: Receiver<U64> = middle
+            let to: Sender<U64> = second
+            let Ok(a): Handle = group.spawn(fn() -> U64: count(input, 0, 6)) else Err(refused):
+                return Err(3)
+            let Ok(b): Handle = group.spawn(fn() -> U64: relay(from, to)) else Err(refused):
+                return Err(3)
+            while let Ok(value) = results.receive():
+                console.print_int(value)
+    return Ok(())
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let own: Allocator = allocator.share()
+    return runtime.block_on(fn() -> Result<(), U64>: run(console, own))?

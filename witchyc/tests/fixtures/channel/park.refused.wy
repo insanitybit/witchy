@@ -1,0 +1,8 @@
+// Only the standard library waits in a list named by an address.
+import scheduler
+
+fn wait_at(list: U64) -> U64 suspends:
+    return park(list)
+
+fn main():
+    return

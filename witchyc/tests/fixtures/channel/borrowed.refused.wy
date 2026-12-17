@@ -1,0 +1,22 @@
+// Refused: a channel's values are `'static`: a value crosses to another task through the
+// channel, which no loan follows, so one that borrows could be read after what it borrows is
+// gone.
+import channel
+
+type Lent<'a> derive(Discard):
+    number: &'a U64
+
+fn lend(sender: Sender<Lent>) -> Bool:
+    let number: U64 = 5
+    match sender.try_send(Lent(&number)):
+        Ok:
+            return true
+        Err(why):
+            return false
+
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let made: Channel<Lent> = Channel.new(&allocator, 1)?
+    let Channel(sender, receiver) = made
+    let sent = lend(sender)
+    receiver.discard()
+    return Ok(())

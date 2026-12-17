@@ -57,7 +57,25 @@ A task parked after 1024 reports is queued to go on from the report it paused at
 no word. A wakeup queued for it before that is put behind it, and handed to the pause that
 ends the task's step.
 
-What is unchecked, and why it holds:
+## Wait lists
+
+A key is for state that many kinds of task may wait on. What is waited for at one place (the
+room in a [channel](wasm-channel.md), its values) has a list of its own instead, whose head is a
+`Waiter` in the owner's box. `park` links a waiter in it and pauses; `wake_first` takes the first
+out. No key is hashed, no list searched, and the waking task does not pause: a waiter's `home`
+names the head of its scheduler's *woken* list, `wake_first` moves it there, and the scheduler
+queues what is in that list when the step ends. These are `pub sealed fn`: lists are named by
+address, so only the library uses them.
+
+- `park` makes the waiter in its own frame, which it leaves only by taking the waiter out of
+  whichever list holds it (`discard`). So a waiter found in a list belongs to a live task, and
+  the scheduler that steps it, whose list `home` names, is open.
+- Until the scheduler has the wait, `home` is `UNSEEN`: a task stepped by `join` may be woken by
+  another that `join` steps before either wait is handed up. It is then marked `WOKEN`, and the
+  scheduler queues its task when the wait comes.
+- No wake is lost between reading the state and parking, because no other task runs between.
+
+## What is unchecked, and why it holds
 
 - The scheduler reads a waiter's address as a box (`memory.box_from_word`), writes its links
   and gives the word back, as it does a request (`Ask`). Only the scheduler and a waiter's own

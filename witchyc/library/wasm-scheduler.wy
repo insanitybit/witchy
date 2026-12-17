@@ -149,6 +149,9 @@ pub sealed type Waiter:
     key: U64
     // The slot of the task waiting, once the scheduler has linked it.
     task: U64
+    // For one that waits in a wait list (`park`): UNSEEN, then the head of its scheduler's
+    // woken list once the scheduler has its wait, then WOKEN. 0 for one that waits for a key.
+    home: U64
 impl !Move for Waiter
 
 // Leaving its scope still linked (its task stepped for something else, or told to stop),
@@ -164,7 +167,7 @@ impl Discard for Waiter:
 // A wait for `key`, to keep in a local and pause on (`let mut node = waiter(key)`):
 // `node.wait()`, or with other waits, `node.also()` before the pause that ends the step.
 pub fn waiter(key: U64) -> Waiter:
-    return Waiter(Links(0, 0), key, 0)
+    return Waiter(Links(0, 0), key, 0, 0)
 
 // The entry a task pauses on for a waiter: its address in the waiters' class. A step
 // continued because its key was raised is handed this plus 4.
@@ -252,6 +255,82 @@ fn link(head: U64, at: U64, slot: U64):
     let kept = memory.box_into_word(node)
     if !linked:
         set_next(last, at)
+
+// Wait lists. A key is looked up; a list is held by what is waited for (a channel's room, its
+// values), so a wake takes the first waiter from it and is done. The head is a waiter in the
+// owner's box, linked to itself while nobody waits. A waiter in one is in the frame of `park`,
+// which takes it out before it returns, so its task is alive and so is the scheduler stepping
+// it: `home` is the head of that scheduler's woken list, where a wake moves the waiter. The
+// scheduler queues what is there when the step that did it ends, so waking does not pause.
+let UNSEEN = 1
+let WOKEN = 2
+
+// Makes the waiter at `head` the head of an empty list.
+pub sealed fn wait_list(head: &mut Waiter):
+    let at = memory.address(head)
+    (*head).links.prev = at
+    (*head).links.next = at
+
+// A waiter to make a wait list's head of (`wait_list`), where it will stay.
+pub sealed fn wait_list_head() -> Waiter:
+    return Waiter(Links(0, 0), 0, 0, 0)
+
+// Links the waiter at `at`, in no list, last before `head`.
+fn link_last(head: U64, at: U64):
+    let mut sentinel: Box<Waiter> = memory.box_from_word(head)
+    let first = memory.box_mut(&mut sentinel)
+    let last = (*first).links.prev
+    (*first).links.prev = at
+    let back = memory.box_into_word(sentinel)
+    let mut node: Box<Waiter> = memory.box_from_word(at)
+    let inner = memory.box_mut(&mut node)
+    (*inner).links.prev = last
+    (*inner).links.next = head
+    let kept = memory.box_into_word(node)
+    set_next(last, at)
+
+// The task and the home of the waiter at `at`.
+fn home_at(at: U64) -> (U64, U64):
+    let node: Box<Waiter> = memory.box_from_word(at)
+    let inner = memory.box_ref(&node)
+    let seen = ((*inner).task, (*inner).home)
+    let kept = memory.box_into_word(node)
+    return seen
+
+fn set_home(at: U64, task: U64, home: U64):
+    let mut node: Box<Waiter> = memory.box_from_word(at)
+    let inner = memory.box_mut(&mut node)
+    (*inner).task = task
+    (*inner).home = home
+    let kept = memory.box_into_word(node)
+
+// Waits in the list whose head is at `head` until woken, as `wait` does for a key: after reading the state
+// waited for, with no pause between.
+pub sealed fn park(head: U64) -> U64 suspends:
+    let mut node = waiter(0)
+    let at = memory.address(&node)
+    set_home(at, 0, UNSEEN)
+    link_last(head, at)
+    return node.wait()
+
+// Wakes the task that has waited longest in the list of `head`, if any. It does not pause.
+pub sealed fn wake_first(head: &Waiter):
+    let at = (*head).links.next
+    if at == memory.address(head):
+        return
+    let (task, home) = home_at(at)
+    unlink(at)
+    // Not handed up yet: a task stepping this one (`join`) holds its wait. The scheduler
+    // reads WOKEN when it comes.
+    if home == UNSEEN:
+        set_home(at, task, WOKEN)
+    else:
+        link_last(home, at)
+
+// Wakes every task waiting in the list of `head`.
+pub sealed fn wake_every(head: &Waiter):
+    while (*head).links.next != memory.address(head):
+        wake_first(head)
 
 // Lets every task already queued run before this one goes on.
 pub fn pass() suspends:
@@ -383,6 +462,10 @@ pub sealed type Scheduler:
     // Tasks to step: slot, generation and the word to step with, three to a task.
     queue: Vec<U64>
     next: U64
+    // The head of the list of its tasks' waiters that a wait list has woken (`wake_first`),
+    // and whether this pass of the round queued any.
+    woken: U64
+    woke: Bool
     live: U64
     // Tasks the scheduler owns that have finished, and what tasks reported.
     finished: U64
@@ -398,13 +481,21 @@ fn bucket_of(key: U64) -> U64:
 
 // A head for a list of waiters, alone in it: its address, or Err(1) with no memory.
 fn list_head(allocator: &Allocator) -> Result<U64, U64>:
-    let made: Result<Box<Waiter>, ()> = memory.try_box_with(allocator, fn() -> Waiter: Waiter(Links(0, 0), 0, 0))
+    let made: Result<Box<Waiter>, ()> = memory.try_box_with(allocator, fn() -> Waiter: Waiter(Links(0, 0), 0, 0, 0))
     let Ok(owner): Box<Waiter> = made else Err(none):
         return Err(1)
     let head = memory.box_into_word(owner)
     set_next(head, head)
     set_prev(head, head)
     return Ok(head)
+
+// Gives back a head whose list is empty.
+fn end_list(word: U64):
+    let (none, first, nobody) = waiter_at(word)
+    if first != word:
+        unreachable
+    set_next(word, 0)
+    let head: Box<Waiter> = memory.box_from_word(word)
 
 // Maximum tasks in one scheduler. Other schedulers and directly spawned
 // tasks share the native process table. Allocation can still fail earlier.
@@ -483,13 +574,23 @@ impl Scheduler:
             buckets.close()
             return Err(1)
         buckets.index_set(0, head)
+        let Ok(woken) = list_head(allocator) else Err(code):
+            runners.close()
+            free.close()
+            entries.close()
+            owners.close()
+            queue.close()
+            buckets.close()
+            end_list(head)
+            return Err(1)
         let raised: Vec<U64> = Vec.new()
-        return Ok(Scheduler(runners, free, entries, owners, GONE, buckets, raised, queue, 0, 0, 0, 0))
+        return Ok(Scheduler(runners, free, entries, owners, GONE, buckets, raised, queue, 0, woken, false, 0, 0, 0))
 
     // Whether nothing can happen: no task is queued, and none waits on anything of the
     // host's. Tasks still live then wait only for keys no task will raise.
     pub fn idle(scheduler: &Scheduler) -> Bool:
-        return (*scheduler).next == (*scheduler).queue.len() && (*scheduler).entries.len() == 1
+        let (none, first, nobody) = waiter_at((*scheduler).woken)
+        return (*scheduler).next == (*scheduler).queue.len() && (*scheduler).entries.len() == 1 && first == (*scheduler).woken
 
     // Tasks not yet finished, registered ones included.
     pub fn len(scheduler: &Scheduler) -> U64:
@@ -544,6 +645,8 @@ impl Scheduler:
     // when the scheduler is `idle` the round does nothing (`ready` is false).
     pub fn step_ready(scheduler: &mut Scheduler, allocator: &Allocator) -> Round:
         (*scheduler).raised.truncate_mut(0)
+        // Woken by a step of another scheduler's, if any is.
+        (*scheduler).queue_woken(allocator)
         if (*scheduler).entries.len() == 1:
             return (*scheduler).round(allocator, 0)
         // While tasks are queued the poll must not wait: an entry that names no socket,
@@ -603,8 +706,9 @@ impl Scheduler:
                     // the one woken, and a key raised meanwhile still finds them.
                     (*scheduler).forget(slot)
                     (*scheduler).advance(allocator, slot, word)
-            if (*scheduler).next == end && passes < 2 && (*scheduler).raised.len() > 0:
+            if (*scheduler).next == end && passes < 2 && ((*scheduler).raised.len() > 0 || (*scheduler).woke):
                 passes += 1
+                (*scheduler).woke = false
                 end = (*scheduler).queue.len()
                 // A key is remembered for the waits that begin among the steps it was
                 // raised in, as it is from one round to the next.
@@ -650,6 +754,20 @@ impl Scheduler:
                             else:
                                 (*scheduler).record(allocator, token, slot)
                                 going = false
+        (*scheduler).queue_woken(allocator)
+
+    // Queues every task whose waiter a wait list has woken, in the order they were.
+    fn queue_woken(scheduler: &mut Scheduler, allocator: &Allocator):
+        let head = (*scheduler).woken
+        let (none, first, nobody) = waiter_at(head)
+        let mut at = first
+        while at != head:
+            let (key, next, slot) = waiter_at(at)
+            unlink(at)
+            set_home(at, slot, WOKEN)
+            (*scheduler).enqueue(allocator, slot, (WAITERS + at) * 256 + 5)
+            (*scheduler).woke = true
+            at = next
 
     // Ends the registration of the task in `slot`, which has finished.
     fn finish(scheduler: &mut Scheduler, allocator: &Allocator, slot: U64):
@@ -793,6 +911,15 @@ impl Scheduler:
         if entry_slot(entry) >= WAITERS && entry_slot(entry) < 2 * WAITERS:
             let at = entry_slot(entry) - WAITERS
             let (key, next, task) = waiter_at(at)
+            // One in a wait list is linked already, or has been woken since. It leaves with
+            // the frame of `park`, so the task needs no look through the lists when it ends.
+            let (before, home) = home_at(at)
+            if home != 0:
+                if home == WOKEN:
+                    (*scheduler).enqueue(allocator, slot, request + 4)
+                else:
+                    set_home(at, slot, (*scheduler).woken)
+                return
             if (*scheduler).was_raised(key):
                 (*scheduler).enqueue(allocator, slot, request + 4)
                 return
@@ -878,7 +1005,7 @@ impl Scheduler:
     pub fn close(scheduler: Scheduler) -> Result<(), Scheduler>:
         if scheduler.live > 0:
             return Err(scheduler)
-        let Scheduler(runners, free, entries, owners, first_gone, buckets, raised, queue, next, live, finished, reported) = scheduler
+        let Scheduler(runners, free, entries, owners, first_gone, buckets, raised, queue, next, woken, woke, live, finished, reported) = scheduler
         runners.close()
         free.close()
         entries.close()
@@ -888,11 +1015,8 @@ impl Scheduler:
         for bucket in 0..BUCKETS:
             let word = buckets[bucket * 2]
             if word != 0 && (bucket == 0 || word != shared):
-                let (none, first, nobody) = waiter_at(word)
-                if first != word:
-                    unreachable
-                set_next(word, 0)
-                let head: Box<Waiter> = memory.box_from_word(word)
+                end_list(word)
+        end_list(woken)
         buckets.close()
         raised.close()
         queue.close()

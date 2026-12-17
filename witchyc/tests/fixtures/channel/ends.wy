@@ -1,0 +1,207 @@
+// What becomes of each value and each waiting task when ends close and tasks are told to stop.
+// Every value is a `Counted`, which adds one to a shared count when it is disposed of, so a
+// value lost or disposed of twice shows.
+import channel
+import console
+import scheduler
+import task_group
+import tasks
+
+type Counted:
+    number: U64
+    gone: U64
+
+impl Discard for Counted:
+    fn discard(self: Counted):
+        let Counted(number, gone) = self
+        let mut owner: Box<U64> = memory.box_from_word(gone)
+        let count = memory.box_mut(&mut owner)
+        *count = *count + 1
+        let kept = memory.box_into_word(owner)
+
+fn disposed(gone: U64) -> U64:
+    let owner: Box<U64> = memory.box_from_word(gone)
+    let count = *memory.box_ref(&owner)
+    let kept = memory.box_into_word(owner)
+    return count
+
+// Sends one value: 1 sent, 2 closed, 3 told to stop, 4 full.
+fn send_one(sender: Sender<Counted>, number: U64, gone: U64) -> U64 suspends:
+    match sender.send(Counted(number, gone)):
+        Ok:
+            return 1
+        Err(why):
+            match why:
+                Closed(back):
+                    return 2
+                Cancelled(back):
+                    return 3
+                Full(back):
+                    return 4
+
+fn receive_one(receiver: Receiver<Counted>) -> U64 suspends:
+    let mut values = receiver
+    match values.receive():
+        Ok(value):
+            return 100 + value.number
+        Err(why):
+            match why:
+                Ended:
+                    return 5
+                Stopped:
+                    return 6
+
+fn ended(group: &mut TaskGroup<U64>, handle: Handle) -> U64 suspends:
+    match group.join(handle):
+        Ok(end):
+            match end:
+                Completed(value):
+                    return value
+                Unstarted:
+                    return 80
+        Err(why):
+            return 90
+
+fn start(group: &mut TaskGroup<U64>, sender: &Sender<Counted>, number: U64, gone: U64) -> Result<Handle, U64> suspends:
+    let own: Sender<Counted> = sender.share()
+    let Ok(handle): Handle = group.spawn(fn() -> U64: send_one(own, number, gone)) else Err(refused):
+        return Err(3)
+    return Ok(handle)
+
+fn waiting(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+    let made: Channel<Counted> = Channel.new(own, 1)?
+    let Channel(sender, receiver) = made
+    let mut values: Receiver<Counted> = receiver
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 8, 8192)?:
+        // `a` fills the channel; `b`, `c` and `d` wait for room, in that order.
+        let a = start(&mut group, &sender, 1, gone)?
+        let b = start(&mut group, &sender, 2, gone)?
+        let c = start(&mut group, &sender, 3, gone)?
+        let d = start(&mut group, &sender, 4, gone)?
+        pass()
+        match sender.try_send(Counted(9, gone)):
+            Ok:
+                return Err(10)
+            Err(why):
+                match why:
+                    Full(back):
+                        console.line("full")
+                    Closed(back):
+                        return Err(11)
+                    Cancelled(back):
+                        return Err(12)
+        // `b` is told to stop while it waits. Then the room `a`'s value leaves wakes `c`, which
+        // is told to stop before it runs: the room is `d`'s.
+        group.cancel(b)
+        pass()
+        match values.try_receive():
+            Ok(found):
+                if let Some(value) = found:
+                    console.print_int(value.number)
+            Err(why):
+                return Err(13)
+        group.cancel(c)
+        match values.receive():
+            Ok(value):
+                console.print_int(value.number)
+            Err(why):
+                return Err(14)
+        console.print_int(ended(&mut group, a))
+        console.print_int(ended(&mut group, b))
+        console.print_int(ended(&mut group, c))
+        console.print_int(ended(&mut group, d))
+        console.print_int(disposed(gone))
+        // The receiver closes with one value in the channel and one sender waiting.
+        let e = start(&mut group, &sender, 5, gone)?
+        let f = start(&mut group, &sender, 6, gone)?
+        pass()
+        values.discard()
+        console.print_int(ended(&mut group, e))
+        console.print_int(ended(&mut group, f))
+        let g = start(&mut group, &sender, 7, gone)?
+        console.print_int(ended(&mut group, g))
+        console.print_int(disposed(gone))
+    return Ok(())
+
+fn receiving(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 8192)?:
+        // Told to stop while it waits for a value.
+        let first: Channel<Counted> = Channel.new(own, 2)?
+        let Channel(sender, receiver) = first
+        let taking: Receiver<Counted> = receiver
+        let Ok(a): Handle = group.spawn(fn() -> U64: receive_one(taking)) else Err(refused):
+            return Err(3)
+        pass()
+        group.cancel(a)
+        console.print_int(ended(&mut group, a))
+        sender.discard()
+        // The last of two senders closes while it waits.
+        let second: Channel<Counted> = Channel.new(own, 2)?
+        let Channel(one, values) = second
+        let two = one.share()
+        let waits: Receiver<Counted> = values
+        let Ok(b): Handle = group.spawn(fn() -> U64: receive_one(waits)) else Err(refused):
+            return Err(3)
+        pass()
+        one.discard()
+        pass()
+        let running = group.finished(b)
+        if let Ok(over) = running:
+            if over:
+                return Err(20)
+        two.discard()
+        console.print_int(ended(&mut group, b))
+        // Values sent before the sender closed are still received.
+        let third: Channel<Counted> = Channel.new(own, 2)?
+        let Channel(last, left) = third
+        let mut rest: Receiver<Counted> = left
+        console.print_int(send_one(last, 7, gone))
+        console.print_int(rest.len())
+        console.print_int(receive_one(rest))
+    console.print_int(disposed(gone))
+    return Ok(())
+
+fn producer(sender: Sender<Counted>, gone: U64) suspends:
+    for number in 0..5:
+        if let Err(why) = sender.send(Counted(number, gone)):
+            report(1000000)
+
+fn consumer(receiver: Receiver<Counted>) suspends:
+    let mut values = receiver
+    while let Ok(value) = values.receive():
+        report(value.number + 1)
+
+// Two tasks stepped by `both` wake each other before the scheduler has seen either wait.
+fn joined(own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+    let made: Channel<Counted> = Channel.new(own, 1)?
+    let Channel(sender, receiver) = made
+    let input: Sender<Counted> = sender
+    let output: Receiver<Counted> = receiver
+    return both(own, 8192, fn() -> (): consumer(output), fn() -> (): producer(input, gone))
+
+fn run(console: Console<Write>, own: Allocator) -> Result<(), U64> suspends:
+    let none: Result<Channel<U64>, U64> = Channel.new(&own, 0)
+    match none:
+        Ok(made):
+            return Err(30)
+        Err(code):
+            console.print_int(code)
+    let boxed: Result<Box<U64>, U64> = memory.try_box(&own, 0)
+    let Ok(count): Box<U64> = boxed else Err(lost):
+        return Err(1)
+    let gone = memory.box_into_word(count)
+    waiting(&console, &own, gone)?
+    receiving(&console, &own, gone)?
+    joined(&own, gone)?
+    console.print_int(disposed(gone))
+    let back: Box<U64> = memory.box_from_word(gone)
+    let last = memory.unbox(back)
+    return Ok(())
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut runtime = Runtime.new(&allocator)?
+    let own: Allocator = allocator.share()
+    let out: Console<Write> = console.share()
+    runtime.block_on(fn() -> Result<(), U64>: run(out, own))??
+    console.print_int(runtime.reported())
+    return Ok(())

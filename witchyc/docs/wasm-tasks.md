@@ -116,6 +116,7 @@ bad token cannot stop the others.
 `join`, `race`, `both` and `TaskSet` step tasks from the task that made them. A
 [task group](wasm-task-groups.md) instead registers its tasks with the scheduler running the
 program, holds their typed results, and drains on every exit of its block. A
+[channel](wasm-channel.md) carries values one way between tasks; a
 [task exchange](wasm-task-exchange.md) carries owned commands and replies between such
 tasks and the code that owns state.
 
