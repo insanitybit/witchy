@@ -373,9 +373,12 @@ pub sealed type Scheduler:
     // Everything before this position is still live. Most rounds
     // rearm a few sockets at the end of a long list of idle ones.
     first_gone: U64
-    // The head of the list of waiters (a `Waiter` of its own, boxed: its address), and the
-    // keys raised since the last poll.
-    waiters: U64
+    // Two numbers to a bucket of keys: the head of its list of waiters (a `Waiter` of the
+    // scheduler's own, boxed: its address; 0 until a task first waits there), and where in
+    // `raised` the last of its keys is, which holds only if that is still a key of the bucket.
+    buckets: Vec<U64>
+    // The keys raised since the last poll, each with the position after that of the one
+    // raised before it in its bucket (0: none).
     raised: Vec<U64>
     // Tasks to step: slot, generation and the word to step with, three to a task.
     queue: Vec<U64>
@@ -384,6 +387,24 @@ pub sealed type Scheduler:
     // Tasks the scheduler owns that have finished, and what tasks reported.
     finished: U64
     reported: U64
+
+// Lists of waiters: a raise walks one of them. A power of two.
+let BUCKETS = 256
+
+// The bucket of a key. Keys are mostly addresses and small numbers, so the product's top
+// bits spread both.
+fn bucket_of(key: U64) -> U64:
+    return U64.wrapping_mul(key, 11400714819323198485) >> 56
+
+// A head for a list of waiters, alone in it: its address, or Err(1) with no memory.
+fn list_head(allocator: &Allocator) -> Result<U64, U64>:
+    let made: Result<Box<Waiter>, ()> = memory.try_box_with(allocator, fn() -> Waiter: Waiter(Links(0, 0), 0, 0))
+    let Ok(owner): Box<Waiter> = made else Err(none):
+        return Err(1)
+    let head = memory.box_into_word(owner)
+    set_next(head, head)
+    set_prev(head, head)
+    return Ok(head)
 
 // Maximum tasks in one scheduler. Other schedulers and directly spawned
 // tasks share the native process table. Allocation can still fail earlier.
@@ -444,19 +465,26 @@ impl Scheduler:
             unreachable
         if let Err(_) = owners.push_spare_mut(GONE):
             unreachable
-        let made: Result<Box<Waiter>, ()> = memory.try_box_with(allocator, fn() -> Waiter: Waiter(Links(0, 0), 0, 0))
-        let Ok(head): Box<Waiter> = made else Err(none):
+        let Ok(buckets_made): Vec<U64> = Vec.filled(allocator, 2 * BUCKETS, 0) else Err(code):
             runners.close()
             free.close()
             entries.close()
             owners.close()
             queue.close()
             return Err(1)
-        let waiters = memory.box_into_word(head)
-        set_next(waiters, waiters)
-        set_prev(waiters, waiters)
+        let mut buckets = buckets_made
+        // The first list is made now: a bucket whose own cannot be made later shares it.
+        let Ok(head) = list_head(allocator) else Err(code):
+            runners.close()
+            free.close()
+            entries.close()
+            owners.close()
+            queue.close()
+            buckets.close()
+            return Err(1)
+        buckets.index_set(0, head)
         let raised: Vec<U64> = Vec.new()
-        return Ok(Scheduler(runners, free, entries, owners, GONE, waiters, raised, queue, 0, 0, 0, 0))
+        return Ok(Scheduler(runners, free, entries, owners, GONE, buckets, raised, queue, 0, 0, 0, 0))
 
     // Whether nothing can happen: no task is queued, and none waits on anything of the
     // host's. Tasks still live then wait only for keys no task will raise.
@@ -702,17 +730,57 @@ impl Scheduler:
     fn raise_key(scheduler: &mut Scheduler, allocator: &Allocator, key: U64):
         if key == 0:
             return
-        let head = (*scheduler).waiters
-        let (none, first, nobody) = waiter_at(head)
-        let mut at = first
-        while at != head:
-            let (waiting, next, owner) = waiter_at(at)
-            if waiting == key:
-                unlink(at)
-                (*scheduler).enqueue(allocator, owner, (WAITERS + at) * 256 + 5)
-            at = next
+        let bucket = bucket_of(key)
+        let head = (*scheduler).buckets[bucket * 2]
+        if head != 0:
+            let (none, first, nobody) = waiter_at(head)
+            let mut at = first
+            while at != head:
+                let (waiting, next, owner) = waiter_at(at)
+                if waiting == key:
+                    unlink(at)
+                    (*scheduler).enqueue(allocator, owner, (WAITERS + at) * 256 + 5)
+                at = next
+        if (*scheduler).was_raised(key):
+            return
+        let before = (*scheduler).last_raised(bucket)
+        let position = (*scheduler).raised.len()
         if let Err(_) = (*scheduler).raised.push_mut(allocator, key):
             unreachable
+        if let Err(_) = (*scheduler).raised.push_mut(allocator, before):
+            unreachable
+        (*scheduler).buckets.index_set(bucket * 2 + 1, position)
+
+    // The position after that of the bucket's last raised key, 0 when it has none. What the
+    // bucket notes is from an earlier pass unless a key of its own is there: one pushed since
+    // would have moved the note.
+    fn last_raised(scheduler: &Scheduler, bucket: U64) -> U64:
+        let position = (*scheduler).buckets[bucket * 2 + 1]
+        if position < (*scheduler).raised.len() && bucket_of((*scheduler).raised[position]) == bucket:
+            return position + 1
+        return 0
+
+    // Whether `key` was raised since the keys were last forgotten.
+    fn was_raised(scheduler: &Scheduler, key: U64) -> Bool:
+        let mut after = (*scheduler).last_raised(bucket_of(key))
+        while after != 0:
+            if (*scheduler).raised[after - 1] == key:
+                return true
+            after = (*scheduler).raised[after]
+        return false
+
+    // The head of the list that waiters of `key` are linked in, made at the first. With no
+    // memory for one the bucket shares the first bucket's from then on.
+    fn list_for(scheduler: &mut Scheduler, allocator: &Allocator, key: U64) -> U64:
+        let at = bucket_of(key) * 2
+        let known = (*scheduler).buckets[at]
+        if known != 0:
+            return known
+        let mut head = (*scheduler).buckets[0]
+        if let Ok(made) = list_head(allocator):
+            head = made
+        (*scheduler).buckets.index_set(at, head)
+        return head
 
     // Keeps `entry` for the task in `slot`, as a request only: what a task pauses with is
     // never taken as already ready.
@@ -725,13 +793,11 @@ impl Scheduler:
         if entry_slot(entry) >= WAITERS && entry_slot(entry) < 2 * WAITERS:
             let at = entry_slot(entry) - WAITERS
             let (key, next, task) = waiter_at(at)
-            let mut j: U64 = 0
-            while j < (*scheduler).raised.len():
-                if (*scheduler).raised[j] == key:
-                    (*scheduler).enqueue(allocator, slot, request + 4)
-                    return
-                j += 1
-            link((*scheduler).waiters, at, slot)
+            if (*scheduler).was_raised(key):
+                (*scheduler).enqueue(allocator, slot, request + 4)
+                return
+            let head = (*scheduler).list_for(allocator, key)
+            link(head, at, slot)
             if (*scheduler).runners[slot * 4 + 2] / LINKED % 2 == 0:
                 (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + LINKED)
             return
@@ -763,14 +829,16 @@ impl Scheduler:
     // waiters unlinked themselves as their scopes ended, so only one in memory the task never
     // gave back can be left.
     fn forget_waiters(scheduler: &mut Scheduler, slot: U64):
-        let head = (*scheduler).waiters
-        let (none, first, nobody) = waiter_at(head)
-        let mut at = first
-        while at != head:
-            let (key, next, task) = waiter_at(at)
-            if task == slot:
-                unlink(at)
-            at = next
+        for bucket in 0..BUCKETS:
+            let head = (*scheduler).buckets[bucket * 2]
+            if head != 0:
+                let (none, first, nobody) = waiter_at(head)
+                let mut at = first
+                while at != head:
+                    let (key, next, task) = waiter_at(at)
+                    if task == slot:
+                        unlink(at)
+                    at = next
 
     fn remove_entry(scheduler: &mut Scheduler, position: U64):
         if position < (*scheduler).first_gone:
@@ -810,17 +878,22 @@ impl Scheduler:
     pub fn close(scheduler: Scheduler) -> Result<(), Scheduler>:
         if scheduler.live > 0:
             return Err(scheduler)
-        let Scheduler(runners, free, entries, owners, first_gone, waiters, raised, queue, next, live, finished, reported) = scheduler
+        let Scheduler(runners, free, entries, owners, first_gone, buckets, raised, queue, next, live, finished, reported) = scheduler
         runners.close()
         free.close()
         entries.close()
         owners.close()
-        // Every task has finished, unlinking what it had linked, so the head is alone.
-        let (none, first, nobody) = waiter_at(waiters)
-        if first != waiters:
-            unreachable
-        set_next(waiters, 0)
-        let head: Box<Waiter> = memory.box_from_word(waiters)
+        // Every task has finished, unlinking what it had linked, so each head is alone.
+        let shared = buckets[0]
+        for bucket in 0..BUCKETS:
+            let word = buckets[bucket * 2]
+            if word != 0 && (bucket == 0 || word != shared):
+                let (none, first, nobody) = waiter_at(word)
+                if first != word:
+                    unreachable
+                set_next(word, 0)
+                let head: Box<Waiter> = memory.box_from_word(word)
+        buckets.close()
         raised.close()
         queue.close()
         return Ok(())
