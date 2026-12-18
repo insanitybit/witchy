@@ -99,8 +99,8 @@ fn run(console: &Console<Write>, allocator: &Allocator, tally: &mut Tally, reade
         let mut pattern: Vec<U8> = Vec.new()
         for i in 0..count:
             reader.bytes(&mut pattern, allocator)?
-            if overlapping && all:
-                RegexSet.add(allocator, &mut tree, pattern.as_slice(), options)?
+            if compiles:
+                Regex.add(allocator, &mut tree, pattern.as_slice(), options)?
         let mut hay: Vec<U8> = Vec.new()
         reader.bytes(&mut hay, allocator)?
         let field = reader.field()
@@ -125,48 +125,54 @@ fn run(console: &Console<Write>, allocator: &Allocator, tally: &mut Tally, reade
                             which.push_format(allocator, "${i};")?
                     check(console, tally, name, "which", which.as_bytes(), got.as_bytes())
             return Ok(())
-        if count != 1 || all || overlapping:
+        if all || overlapping:
             (*tally).skipped = (*tally).skipped + 1
             return Ok(())
-        let Ok(text) = str.from_utf8_bytes(pattern.as_slice()) else Err(_):
+        if !compiles:
+            let refused = match Regex.add(allocator, &mut tree, pattern.as_slice(), options):
+                Ok(_):
+                    false
+                Err(_):
+                    true
+            if refused:
+                check(console, tally, name, "compile", said(false), said(false))
+                return Ok(())
+            match Regex.finish(allocator, &tree, options):
+                Err(_):
+                    check(console, tally, name, "compile", said(false), said(false))
+                Ok(made):
+                    made.discard()
+                    check(console, tally, name, "compile", said(false), said(true))
             return Ok(())
-        match Regex.with_options(allocator, text, options):
-            Err(error):
-                check(console, tally, name, error.message(), said(compiles), said(false))
-            Ok(made):
-                using regex: Regex = made:
-                    if !compiles:
-                        check(console, tally, name, "compile", said(false), said(true))
-                        return Ok(())
-                    using mut cache: Cache = regex.cache(allocator)?:
-                        let input = Input(hay.as_slice(), from, to, anchored)
-                        check(console, tally, name, "is_match", yes, said(regex.is_match_in(&mut cache, input)))
-                        // Only the crate's own engines stop early, so only they can be asked where.
-                        if earliest:
-                            return Ok(())
-                        for round in 0..2:
-                            got.clear()
-                            let mut left = limit
-                            let mut all_matches = regex.iter_in(&mut cache, input, round == 1)
-                            while left > 0:
-                                left -= 1
-                                let found = all_matches.next()
-                                if let None = found:
-                                    break
-                                if got.byte_len() > 0:
-                                    got.push_text(allocator, ";")?
-                                got.push_text(allocator, "0:")?
-                                span(&mut got, allocator, found)?
-                                if round == 1:
-                                    for g in 1..regex.group_count():
-                                        got.push_text(allocator, ",")?
-                                        span(&mut got, allocator, all_matches.group(g))?
-                            if round == 1:
-                                check(console, tally, name, "captures", want, got.as_bytes())
-                            else:
-                                let mut plain = String.new(allocator)?
-                                wholes(&mut plain, allocator, want)?
-                                check(console, tally, name, "find", plain.as_bytes(), got.as_bytes())
+        using regex: Regex = Regex.finish(allocator, &tree, options)?:
+            using mut cache: Cache = regex.cache(allocator)?:
+                let input = Input(hay.as_slice(), from, to, anchored)
+                check(console, tally, name, "is_match", yes, said(regex.is_match_in(&mut cache, input)))
+                // Only the crate's own engines stop early, so only they can be asked where.
+                if earliest:
+                    return Ok(())
+                // Those of several patterns expect each pattern's groups by themselves.
+                for round in 0..(if count == 1: 2 else: 1):
+                    got.clear()
+                    let mut left = limit
+                    let mut all_matches = regex.iter_in(&mut cache, input, round == 1)
+                    while left > 0:
+                        left -= 1
+                        let Some(found) = all_matches.next() else None:
+                            break
+                        if got.byte_len() > 0:
+                            got.push_text(allocator, ";")?
+                        got.push_format(allocator, "${found.pattern}:${found.start}-${found.end}")?
+                        if round == 1:
+                            for g in 1..regex.group_count():
+                                got.push_text(allocator, ",")?
+                                span(&mut got, allocator, all_matches.group(g))?
+                    if round == 1:
+                        check(console, tally, name, "captures", want, got.as_bytes())
+                    else:
+                        let mut plain = String.new(allocator)?
+                        wholes(&mut plain, allocator, want)?
+                        check(console, tally, name, "find", plain.as_bytes(), got.as_bytes())
     return Ok(())
 
 fn said(yes: Bool) -> &'static [U8]:

@@ -606,7 +606,12 @@ const TOO_MANY: U64 = 255
 
 // `split_scalars`: let an empty match fall inside a scalar, as a search over bytes may.
 pub fn compile(tree: &Tree, allocator: &Allocator, split_scalars: Bool, terminator: U64, limit: U64) -> Result<Program, U64>:
-    let mut bytes = split_scalars
+    // Symbols that are scalars give the same answers, but for empty matches inside one.
+    let mut bytes = terminator > 127
+    if split_scalars:
+        for root in &(*tree).roots:
+            if can_be_empty(tree, U32.to_u64(*root)):
+                bytes = true
     for node in &(*tree).nodes:
         let kind = U32.to_u64((*node).kind)
         if kind == BYTE || kind == BYTES:

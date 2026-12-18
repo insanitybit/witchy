@@ -1,0 +1,436 @@
+// Skipping to where a match could start, sixteen bytes at a time.
+//
+// From a pattern come sequences of byte sets, one of which every match must begin with:
+// `(?i)ab|\d-` gives [Aa][Bb] and [0-9][-]. A block of text is tested against up to three
+// of their positions at once, each position by two table lookups on the halves of a byte
+// (as in Hyperscan's Teddy, where whole sets stand in place of single bytes). What passes
+// is checked against the sequences, and only then is the automaton woken.
+import simd
+import vec
+import "set.wy"
+import "syntax.wy"
+import "program.wy"
+
+const LONGEST: U64 = 12
+const MOST_SEQUENCES: U64 = 256
+
+// Sequences end to end, four words for each set. `ends` holds where each ends, in sets, and
+// the bit OPEN while more may be added to it.
+type Sequences derive(Discard):
+    sets: Vec<U64>
+    ends: Vec<U32>
+
+const OPEN: U64 = 2147483648
+
+pub type Prefilter derive(Discard):
+    sequences: Sequences
+    // Which eighth of the tables each sequence is in.
+    bucket: Vec<U8>
+    // For each place tested, 16 bytes for low halves and 16 for high ones, a bit a bucket.
+    tables: Vec<U8>
+    // The places tested, from the start of a match, and how many.
+    first: U64
+    second: U64
+    third: U64
+    places: U64
+    // A single sequence whose sets at the places are a byte, or two that differ in a bit.
+    pair: Bool
+    mask0: U64
+    byte0: U64
+    mask1: U64
+    byte1: U64
+    useful: Bool
+
+fn push(list: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
+    if let Err(_) = list.push_mut(allocator, item):
+        return Err(MEMORY)
+    return Ok(())
+
+fn new_sequences() -> Sequences:
+    return Sequences(Vec.new(), Vec.new())
+
+fn end_of(s: &Sequences, i: U64) -> U64:
+    return U32.to_u64((*s).ends[i]) & (OPEN - 1)
+
+fn start_of(s: &Sequences, i: U64) -> U64:
+    return if i == 0: 0 else: end_of(s, i - 1)
+
+fn is_open(s: &Sequences, i: U64) -> Bool:
+    return U32.to_u64((*s).ends[i]) & OPEN != 0
+
+fn copy_one(to: &mut Sequences, from: &Sequences, i: U64, allocator: &Allocator) -> Result<(), U64>:
+    for word in start_of(from, i) * 4..end_of(from, i) * 4:
+        push(&mut (*to).sets, allocator, (*from).sets[word])?
+    return Ok(())
+
+fn close_one(to: &mut Sequences, allocator: &Allocator, open: Bool) -> Result<(), U64>:
+    let end = (*to).sets.len() / 4
+    let from = if (*to).ends.len() == 0: 0 else: end_of(to, (*to).ends.len() - 1)
+    return put(&mut (*to).ends, allocator, end | (if open && end - from < LONGEST: OPEN else: 0))
+
+fn copy_all(to: &mut Sequences, from: &Sequences, allocator: &Allocator, open: Bool) -> Result<(), U64>:
+    for i in 0..(*from).ends.len():
+        copy_one(to, from, i, allocator)?
+        close_one(to, allocator, open && is_open(from, i))?
+    return Ok(())
+
+fn put_in(words: &mut [U64; 16], at: U64, from: U64, to: U64):
+    for b in from..to + 1:
+        words[at * 4 + b / 64] = words[at * 4 + b / 64] | (1 << (b % 64))
+
+// What each sequence so far becomes with a set after it. Scalars of each UTF-8 length
+// become one sequence, of the bytes that any of them has at each place.
+fn extend_set(before: &Sequences, set: &[U64], bytes: Bool, allocator: &Allocator) -> Result<Sequences, U64>:
+    let mut made = new_sequences()
+    for i in 0..(*before).ends.len():
+        if !is_open(before, i):
+            copy_one(&mut made, before, i, allocator)?
+            close_one(&mut made, allocator, false)?
+            continue
+        let mut least: U64 = 0
+        let tops: [U64; 4] = [127, 2047, 65535, 1114111]
+        for size in 1..5:
+            let mut words: [U64; 16] = [0; 16]
+            let top = if bytes: 255 else: tops[size - 1]
+            let mut some = false
+            for range in set:
+                let from = U64.max(low(*range), least)
+                let to = U64.min(high(*range), top)
+                if from > to:
+                    continue
+                some = true
+                if size == 1:
+                    put_in(&mut words, 0, from, to)
+                    continue
+                let (a, _) = encoded(from)
+                let (b, _) = encoded(to)
+                // Once the ends differ in a byte, any may follow it.
+                let mut equal = true
+                for j in 0..size:
+                    let x = (a >> (8 * j)) & 255
+                    let y = (b >> (8 * j)) & 255
+                    if equal:
+                        put_in(&mut words, j, x, y)
+                    else:
+                        put_in(&mut words, j, 128, 191)
+                    if x != y:
+                        equal = false
+            least = top + 1
+            if some:
+                copy_one(&mut made, before, i, allocator)?
+                for word in 0..size * 4:
+                    push(&mut made.sets, allocator, words[word])?
+                close_one(&mut made, allocator, true)?
+            if bytes:
+                break
+    return Ok(made)
+
+fn crowded(s: &Sequences) -> Bool:
+    return (*s).ends.len() > MOST_SEQUENCES
+
+// The same sequences, none to be added to.
+fn cut(s: &Sequences, allocator: &Allocator) -> Result<Sequences, U64>:
+    let mut made = new_sequences()
+    copy_all(&mut made, s, allocator, false)?
+    return Ok(made)
+
+fn any_open(s: &Sequences) -> Bool:
+    for end in &(*s).ends:
+        if U32.to_u64(*end) & OPEN != 0:
+            return true
+    return false
+
+fn extend(tree: &Tree, at: U64, before: &Sequences, allocator: &Allocator) -> Result<Sequences, U64>:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    let mut made = new_sequences()
+    if kind == EMPTY || kind == LOOK || !any_open(before):
+        copy_all(&mut made, before, allocator, true)?
+        return Ok(made)
+    if kind == CHAR || kind == BYTE:
+        let one: [U64; 1] = [(a << 32) | a]
+        return extend_set(before, one.slice(), kind == BYTE, allocator)
+    if kind == SET || kind == BYTES:
+        let longer = extend_set(before, tree.set(a), kind == BYTES, allocator)?
+        return if crowded(&longer): cut(before, allocator) else: Ok(longer)
+    if kind == GROUP:
+        return extend(tree, a, before, allocator)
+    if kind == LIST:
+        copy_all(&mut made, before, allocator, true)?
+        let mut child = a
+        while child != NONE && any_open(&made):
+            let mut longer = extend(tree, child, &made, allocator)?
+            memory.exchange(&mut made, &mut longer)
+            child = U32.to_u64(tree.node(child).next)
+        return Ok(made)
+    if kind == CHOICE:
+        let mut child = a
+        while child != NONE:
+            let part = extend(tree, child, before, allocator)?
+            copy_all(&mut made, &part, allocator, true)?
+            if crowded(&made):
+                return cut(before, allocator)
+            child = U32.to_u64(tree.node(child).next)
+        return Ok(made)
+    let least = U32.to_u64(node.b)
+    let most = U32.to_u64(node.c)
+    copy_all(&mut made, before, allocator, true)?
+    for i in 0..U64.min(least, LONGEST):
+        if !any_open(&made):
+            break
+        let mut longer = extend(tree, a, &made, allocator)?
+        memory.exchange(&mut made, &mut longer)
+    if least == most:
+        return Ok(made)
+    if least > 0:
+        return cut(&made, allocator)
+    // None of it, or some and then who knows.
+    let part = extend(tree, a, before, allocator)?
+    copy_all(&mut made, &part, allocator, most == 1)?
+    if crowded(&made):
+        return cut(before, allocator)
+    return Ok(made)
+
+// Roughly how often a byte is met, in ten-thousandths.
+fn common(byte: U64) -> U64:
+    if byte >= 'a' && byte <= 'z':
+        // etaoinshrdlu...
+        let often = "650150250350900200180450600020070350220550600170020500530750250090180030170020".as_bytes()
+        let at = (byte - 'a') * 3
+        return (U8.to_u64(often[at]) - '0') * 100 + (U8.to_u64(often[at + 1]) - '0') * 10 + U8.to_u64(often[at + 2]) - '0'
+    if byte == ' ':
+        return 1500
+    if byte == 10 || byte == '.' || byte == ',' || byte == '"' || byte == '-' || byte == '_' || byte == '(' || byte == ')' || byte == 39:
+        return 120
+    if byte >= '0' && byte <= '9':
+        return 100
+    if byte >= 'A' && byte <= 'Z':
+        return 40
+    // The leads of Cyrillic and Han are every second and third byte of such text.
+    if byte == 208 || byte == 209:
+        return 2000
+    if byte >= 228 && byte <= 233:
+        return 500
+    if byte >= 128 && byte < 192:
+        return 150
+    return if byte < 32 || byte > 191: 5 else: 60
+
+fn weigh(sets: &Vec<U64>, at: U64) -> F64:
+    let mut sum: U64 = 0
+    for w in 0..4:
+        let mut bits = sets[at * 4 + w]
+        while bits != 0:
+            sum += common(w * 64 + U64.trailing_zeros(bits))
+            bits = bits & (bits - 1)
+    return F64.from_u64(U64.min(sum, 10000)) / 10000.0
+
+// The bits of a set that vary, when it is every byte with some value elsewhere and at most
+// two of them: a mask and a value. Else a mask of 0.
+fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
+    let mut all: U64 = 255
+    let mut any: U64 = 0
+    let mut count: U64 = 0
+    for b in 0..256:
+        if (sets[at * 4 + b / 64] >> (b % 64)) & 1 != 0:
+            all = all & b
+            any = any | b
+            count += 1
+    let vary = all ^ any
+    if count == 1 || (count == 2 && vary & (vary - 1) == 0):
+        return (255 ^ vary, all)
+    return (0, 0)
+
+fn none_useful() -> Prefilter:
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false)
+
+pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
+    let mut found = new_sequences()
+    let mut empty = new_sequences()
+    close_one(&mut empty, allocator, true)?
+    for root in &(*tree).roots:
+        let part = extend(tree, U32.to_u64(*root), &empty, allocator)?
+        copy_all(&mut found, &part, allocator, false)?
+        if crowded(&found):
+            return Ok(none_useful())
+    let count = found.ends.len()
+    let mut shortest = LONGEST
+    for i in 0..count:
+        shortest = U64.min(shortest, end_of(&found, i) - start_of(&found, i))
+    if count == 0 || shortest == 0:
+        return Ok(none_useful())
+
+    // Take the place that leaves the least, up to three times.
+    let mut rates: Vec<F64> = Vec.filled(allocator, count, 1.0)?
+    let mut weights: Vec<F64> = Vec.with_capacity(allocator, count * shortest)?
+    for i in 0..count:
+        for place in 0..shortest:
+            if let Err(_) = weights.push_spare_mut(weigh(&found.sets, start_of(&found, i) + place)):
+                return Err(MEMORY)
+    let mut chosen: [U64; 3] = [0; 3]
+    let mut places: U64 = 0
+    let mut rate = 1.0
+    while places < 3 && places < shortest && rate > 0.00002:
+        let mut best = 2.0 * F64.from_u64(count)
+        let mut best_at: U64 = 0
+        for place in 0..shortest:
+            if places > 0 && (place == chosen[0] || (places > 1 && place == chosen[1])):
+                continue
+            let mut sum = 0.0
+            for i in 0..count:
+                sum += rates[i] * weights[i * shortest + place]
+            if sum < best:
+                best = sum
+                best_at = place
+        for i in 0..count:
+            rates[i] = rates[i] * weights[i * shortest + best_at]
+        chosen[places] = best_at
+        places += 1
+        rate = best
+    if rate > 0.02:
+        return Ok(none_useful())
+
+    let mut made = none_useful()
+    made.first = chosen[0]
+    made.second = if places > 1: chosen[1] else: chosen[0]
+    made.third = if places > 2: chosen[2] else: made.second
+    made.places = places
+    made.useful = true
+    if count == 1:
+        let (mask0, byte0) = masked(&found.sets, made.first)
+        let (mask1, byte1) = masked(&found.sets, made.second)
+        if mask0 != 0 && mask1 != 0:
+            made.pair = true
+            made.mask0 = mask0
+            made.byte0 = byte0
+            made.mask1 = mask1
+            made.byte1 = byte1
+    // Sequences alike at the first place tested go together.
+    let mut tables: Vec<U8> = Vec.filled(allocator, 96, 0)?
+    let mut heads: Vec<U64> = Vec.new()
+    for i in 0..count:
+        let head = (start_of(&found, i) + chosen[0]) * 4
+        let mut bucket = heads.len() / 4
+        for b in 0..heads.len() / 4:
+            if heads[b * 4] == found.sets[head] && heads[b * 4 + 1] == found.sets[head + 1] && heads[b * 4 + 2] == found.sets[head + 2] && heads[b * 4 + 3] == found.sets[head + 3]:
+                bucket = b
+                break
+        if bucket == heads.len() / 4:
+            if bucket < 8:
+                for w in 0..4:
+                    push(&mut heads, allocator, found.sets[head + w])?
+            else:
+                bucket = i % 8
+        if let Err(_) = made.bucket.push_mut(allocator, U8.truncate(bucket)):
+            return Err(MEMORY)
+        for t in 0..3:
+            let place = if t == 0: made.first else: if t == 1: made.second else: made.third
+            let set = (start_of(&found, i) + place) * 4
+            let bit = U8.truncate(1 << bucket)
+            for b in 0..256:
+                if (found.sets[set + b / 64] >> (b % 64)) & 1 != 0:
+                    tables[t * 32 + b % 16] = tables[t * 32 + b % 16] | bit
+                    tables[t * 32 + 16 + b / 16] = tables[t * 32 + 16 + b / 16] | bit
+    memory.exchange(&mut made.tables, &mut tables)
+    memory.exchange(&mut made.sequences, &mut found)
+    return Ok(made)
+
+// Whether a sequence of one of the buckets is at a place.
+fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> Bool:
+    let sequences = &(*p).sequences
+    let count = (*sequences).ends.len()
+    for i in 0..count:
+        if (buckets >> U8.to_u64((*p).bucket[i])) & 1 == 0:
+            continue
+        let from = start_of(sequences, i)
+        let size = end_of(sequences, i) - from
+        if size > text.len() - at:
+            continue
+        let mut good = true
+        for j in 0..size:
+            let b = U8.to_u64(text[at + j])
+            if ((*sequences).sets[(from + j) * 4 + b / 64] >> (b % 64)) & 1 == 0:
+                good = false
+                break
+        if good:
+            return true
+    return false
+
+// The first place at or after `from` where a match could start, or the text's length.
+pub fn next_candidate(p: &Prefilter, text: &[U8], from: U64) -> U64:
+    let reach = U64.max((*p).first, U64.max((*p).second, (*p).third)) + 16
+    let mut at = from
+    if text.len() >= reach && at <= text.len() - reach:
+        at = if (*p).pair: pairs(p, text, from, text.len() - reach) else: blocks(p, text, from, text.len() - reach)
+        if at <= text.len() - reach:
+            return at
+    // The rest is under a block and a reach long: test it with nothing after it.
+    if at >= text.len():
+        return text.len()
+    let rest = text.len() - at
+    let mut tail: [U8; 64] = [0; 64]
+    tail.slice_mut().part(0, rest).copy_from(text.part(at, text.len()))
+    return U64.min(at + blocks(p, tail.slice(), 0, rest - 1), text.len())
+
+// Blocks that start at from ..= last. A place past `last` when there is no candidate.
+fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
+    let mask0 = U8x16.splat(U8.truncate((*p).mask0))
+    let mask1 = U8x16.splat(U8.truncate((*p).mask1))
+    let byte0 = U8x16.splat(U8.truncate((*p).byte0))
+    let byte1 = U8x16.splat(U8.truncate((*p).byte1))
+    let first = (*p).first
+    let second = (*p).second
+    let mut at = from
+    while at <= last:
+        while at + 48 <= last:
+            let a0 = U8x16.load(text, at + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + second).bit_and(mask1).cmp_eq(byte1))
+            let a1 = U8x16.load(text, at + 16 + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + 16 + second).bit_and(mask1).cmp_eq(byte1))
+            let a2 = U8x16.load(text, at + 32 + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + 32 + second).bit_and(mask1).cmp_eq(byte1))
+            let a3 = U8x16.load(text, at + 48 + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + 48 + second).bit_and(mask1).cmp_eq(byte1))
+            if a0.bit_or(a1).bit_or(a2.bit_or(a3)).any():
+                break
+            at += 64
+        // The block with the hit is among the next four.
+        let end = U64.min(last, at + 63)
+        while at <= end:
+            let hits = U8x16.load(text, at + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + second).bit_and(mask1).cmp_eq(byte1))
+            let mut bits = hits.bitmask()
+            while bits != 0:
+                let place = at + U64.trailing_zeros(bits)
+                if check(p, text, place, 255):
+                    return place
+                bits = bits & (bits - 1)
+            at += 16
+    return at
+
+fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
+    let tables = (*p).tables.as_slice()
+    let low0 = U8x16.load(tables, 0)
+    let high0 = U8x16.load(tables, 16)
+    let low1 = U8x16.load(tables, 32)
+    let high1 = U8x16.load(tables, 48)
+    let low2 = U8x16.load(tables, 64)
+    let high2 = U8x16.load(tables, 80)
+    let half = U8x16.splat(15)
+    let nothing = U8x16.splat(0)
+    let first = (*p).first
+    let second = (*p).second
+    let third = (*p).third
+    let mut at = from
+    while at <= last:
+        let x = U8x16.load(text, at + first)
+        let y = U8x16.load(text, at + second)
+        let z = U8x16.load(text, at + third)
+        let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(x.shift_right(4)))
+        let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(y.shift_right(4)))
+        let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(z.shift_right(4)))
+        let hits = hit0.bit_and(hit1).bit_and(hit2)
+        if hits.any():
+            let mut bits = 65535 ^ hits.cmp_eq(nothing).bitmask()
+            while bits != 0:
+                let i = U64.trailing_zeros(bits)
+                if check(p, text, at + i, U8.to_u64(hits.lane(i))):
+                    return at + i
+                bits = bits & (bits - 1)
+        at += 16
+    return at

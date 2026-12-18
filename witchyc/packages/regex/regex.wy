@@ -16,6 +16,7 @@ import "syntax.wy"
 import "program.wy"
 import "pike.wy"
 import "dfa.wy"
+import "prefilter.wy"
 
 // Why a pattern was refused, and the byte of it where that was seen.
 pub type Error:
@@ -54,6 +55,8 @@ impl Options:
 pub type Match:
     start: U64
     end: U64
+    // Which pattern matched, for a Regex of several.
+    pattern: U64
 
 // A text and the part of it to search. Assertions still see what is around the part.
 pub type Input<'a>:
@@ -87,11 +90,14 @@ fn scalar_around(text: &[U8], at: U64) -> Match:
             lead -= 1
         let scalar = decode_utf8(text, lead)
         if lead < at && lead + scalar.size > at:
-            return Match(lead, lead + scalar.size)
-    return Match(at, at)
+            return Match(lead, lead + scalar.size, 0)
+    return Match(at, at, 0)
 
 pub type Regex derive(Discard):
     program: Vec<Program>
+    filter: Vec<Prefilter>
+    // Only the start of the text can start a match.
+    rooted: Bool
     // Every group's name in order, each ended by a NUL.
     names: Vec<U8>
     utf8: Bool
@@ -114,7 +120,7 @@ fn boxed<T: Any + Discard>(allocator: &Allocator, value: T) -> Result<Vec<T>, U6
         return Err(MEMORY)
     return Ok(made)
 
-fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U64, tags: U64, all_tags: U64) -> Result<Cache, U64>:
+fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U64, tags: U64, all_tags: U64, skips: Bool) -> Result<Cache, U64>:
     let pike = Pike.new(program, allocator, slots.len())?
     let pikes = boxed(allocator, pike)?
     let mut dfas: Vec<Dfa> = Vec.new()
@@ -123,7 +129,7 @@ fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U6
         if i == 1 && all_tags == tags:
             break
         let count = if i == 0: tags else: all_tags
-        let dfa = Dfa.new(program, allocator, count, size)?
+        let dfa = Dfa.new(program, allocator, count, size, skips)?
         if let Err(back) = dfas.push_mut(allocator, dfa):
             back.discard()
             return Err(MEMORY)
@@ -134,10 +140,17 @@ fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U6
     return Ok(Cache(pikes, dfas, makers, slots))
 
 // Search with the automaton, or the PikeVM when that gives up.
-fn seek(program: &Program, cache: &mut Cache, which: U64, input: Input, soon: Bool, slots: &mut [U64]) -> U64:
+fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, soon: Bool, slots: &mut [U64]) -> U64:
+    let program = (*regex).program.cell(0)
+    let filter = (*regex).filter.cell(0)
+    let mut input = given
+    if (*regex).rooted:
+        if input.from > 0:
+            return NONE
+        input.anchored = true
     let dfa = (*cache).dfas.cell_mut(which)
     let maker = (*cache).makers.cell_mut(which)
-    let found = run(program, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
+    let found = run(program, filter, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
     if found != GAVE_UP:
         return found
     let pike = (*cache).pike.cell_mut(0)
@@ -149,17 +162,33 @@ impl Regex:
 
     pub fn with_options(allocator: &Allocator, pattern: &str, options: Options) -> Result<Regex, Error>:
         using mut tree: Tree = Tree.new(allocator)?:
-            parse(&mut tree, pattern.as_bytes(), allocator, flags_of(options), U8.to_u64(options.line_terminator), options.utf8)?
-            let names = names_of(&tree, allocator)?
-            let program = compile(&tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit)?
-            let held = boxed(allocator, program)?
-            return Ok(Regex(held, names, options.utf8, options.cache_size))
+            Regex.add(allocator, &mut tree, pattern.as_bytes(), options)?
+            return Regex.finish(allocator, &tree, options)
+
+    // Add one of several patterns to a tree for `finish`. Of two that match at one place the
+    // one added first wins, as if they stood either side of a `|`. Groups are numbered on
+    // from those of the patterns before, and group 0 is the whole match of any.
+    pub fn add(allocator: &Allocator, tree: &mut Tree, pattern: &[U8], options: Options) -> Result<(), Error>:
+        parse(tree, pattern, allocator, flags_of(options), U8.to_u64(options.line_terminator), options.utf8)?
+        return Ok(())
+
+    pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<Regex, Error>:
+        let names = names_of(tree, allocator)?
+        let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit)?
+        let held = boxed(allocator, program)?
+        let filter = prefilter(tree, allocator)?
+        let filters = boxed(allocator, filter)?
+        let mut rooted = true
+        for root in &(*tree).roots:
+            rooted = rooted && starts_rooted(tree, U32.to_u64(*root))
+        return Ok(Regex(held, filters, rooted, names, options.utf8, options.cache_size))
 
     pub fn cache(self: &Regex, allocator: &Allocator) -> Result<Cache, U64>:
         let program = (*self).program.cell(0)
         let groups = (*program).groups
         let slots: Vec<U64> = Vec.filled(allocator, groups * 2, UNSET)?
-        return new_cache(program, allocator, slots, (*self).cache_size, 1, groups * 2 - 1)
+        let filter = (*self).filter.cell(0)
+        return new_cache(program, allocator, slots, (*self).cache_size, 1, groups * 2 - 1, (*filter).useful)
 
     // Groups, the whole match included.
     pub fn group_count(self: &Regex) -> U64:
@@ -201,8 +230,7 @@ impl Regex:
         if input.from > input.to:
             return false
         let mut none: [U64; 1] = [0]
-        let program = (*self).program.cell(0)
-        return seek(program, cache, 0, input, true, none.slice_mut().part(0, 0)) != NONE
+        return seek(self, cache, 0, input, true, none.slice_mut().part(0, 0)) != NONE
 
     pub fn find(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
         return self.find_in(cache, Input.of(text))
@@ -212,10 +240,10 @@ impl Regex:
         if input.from > input.to:
             return None
         let mut slots: [U64; 2] = [0; 2]
-        let program = (*self).program.cell(0)
-        if seek(program, cache, 0, input, false, slots.slice_mut()) == NONE:
+        let found = seek(self, cache, 0, input, false, slots.slice_mut())
+        if found == NONE:
             return None
-        return Some(Match(slots[0], slots[1]))
+        return Some(Match(slots[0], slots[1], found))
 
     // Like `find`, and keeps where each group matched for `cache.group`.
     pub fn captures(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
@@ -225,16 +253,15 @@ impl Regex:
         let input = if (*self).utf8: given.whole() else: given
         if input.from > input.to:
             return None
-        let program = (*self).program.cell(0)
         // The slots leave the cache while it is searched with.
         let mut slots: Vec<U64> = Vec.new()
         memory.exchange(&mut slots, &mut (*cache).slots)
         let which = (*cache).dfas.len() - 1
-        let found = seek(program, cache, which, input, false, slots.as_mut_slice())
+        let found = seek(self, cache, which, input, false, slots.as_mut_slice())
         memory.exchange(&mut slots, &mut (*cache).slots)
         if found == NONE:
             return None
-        return Some(Match((*cache).slots[0], (*cache).slots[1]))
+        return Some(Match((*cache).slots[0], (*cache).slots[1], found))
 
     pub fn find_iter<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Matches<'a>:
         return Matches(self, cache, Input.of(text), NONE_YET, false)
@@ -255,7 +282,7 @@ impl Cache:
         let end = (*self).slots[index * 2 + 1]
         if start == UNSET || end == UNSET:
             return None
-        return Some(Match(start, end))
+        return Some(Match(start, end, 0))
 
 const NONE_YET: U64 = 18446744073709551615
 
@@ -318,6 +345,26 @@ fn flags_of(options: Options) -> U64:
         flags = flags | UNICODE
     return flags
 
+// Whether every match begins with `^` or `\A`.
+fn starts_rooted(tree: &Tree, at: U64) -> Bool:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    if kind == LOOK:
+        return a == AT_START
+    if kind == GROUP || kind == LIST:
+        return starts_rooted(tree, a)
+    if kind == GREEDY || kind == LAZY:
+        return U32.to_u64(node.b) > 0 && starts_rooted(tree, a)
+    if kind == CHOICE:
+        let mut child = a
+        while child != NONE:
+            if !starts_rooted(tree, child):
+                return false
+            child = U32.to_u64(tree.node(child).next)
+        return true
+    return false
+
 fn names_of(tree: &Tree, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let mut made: Vec<U8> = Vec.new()
     for group in 0..tree.groups():
@@ -336,13 +383,8 @@ impl RegexSet:
     pub fn new(allocator: &Allocator, patterns: &[Text], options: Options) -> Result<RegexSet, Error>:
         using mut tree: Tree = Tree.new(allocator)?:
             for pattern in patterns:
-                RegexSet.add(allocator, &mut tree, (*pattern).as_str().as_bytes(), options)?
+                Regex.add(allocator, &mut tree, (*pattern).as_str().as_bytes(), options)?
             return RegexSet.finish(allocator, &tree, options)
-
-    // One pattern more for a set that `finish` will make.
-    pub fn add(allocator: &Allocator, tree: &mut Tree, pattern: &[U8], options: Options) -> Result<(), Error>:
-        parse(tree, pattern, allocator, flags_of(options), U8.to_u64(options.line_terminator), options.utf8)?
-        return Ok(())
 
     pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<RegexSet, Error>:
         let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit)?
@@ -355,7 +397,7 @@ impl RegexSet:
 
     pub fn cache(self: &RegexSet, allocator: &Allocator) -> Result<Cache, U64>:
         let program = (*self).program.cell(0)
-        return new_cache(program, allocator, Vec.new(), 0, 0, 0)
+        return new_cache(program, allocator, Vec.new(), 0, 0, 0, false)
 
     pub fn is_match(self: &RegexSet, cache: &mut Cache, text: &[U8]) -> Bool:
         let mut none: [U64; 1] = [0]
