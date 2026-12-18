@@ -824,6 +824,12 @@ impl<'a> Parser<'a>:
                     let _ = self.bump()
                 if self.has(SWAP):
                     lazy = !lazy
+                // More than one of nothing is one, or patterns could be huge for no reason.
+                if is_nothing(tree, last):
+                    least = U64.min(least, 1)
+                    most = U64.min(most, 1)
+                if least == 1 && most == 1:
+                    continue
                 let made = new_node(tree, allocator, if lazy: LAZY else: GREEDY, last, least, most)?
                 if before == NONE:
                     first = made
@@ -867,6 +873,25 @@ impl<'a> Parser<'a>:
             link(tree, end, made)
             end = made
         return new_node(tree, allocator, CHOICE, first, 0, 0)
+
+// Whether a node can only match the empty text.
+fn is_nothing(tree: &Tree, at: U64) -> Bool:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    if kind == EMPTY || kind == LOOK:
+        return true
+    if kind == GROUP:
+        return is_nothing(tree, U32.to_u64(node.a))
+    if kind == GREEDY || kind == LAZY:
+        return node.c == 0 || is_nothing(tree, U32.to_u64(node.a))
+    if kind == LIST || kind == CHOICE:
+        let mut child = U32.to_u64(node.a)
+        while child != NONE:
+            if !is_nothing(tree, child):
+                return false
+            child = U32.to_u64(tree.node(child).next)
+        return true
+    return false
 
 fn combine(left: &Vec<U64>, set: &mut Vec<U64>, operator: U64, allocator: &Allocator) -> Result<(), U64>:
     if operator == '&':

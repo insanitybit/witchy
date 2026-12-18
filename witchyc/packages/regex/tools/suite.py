@@ -1,5 +1,5 @@
-# Turns the TOML tests of Rust's regex crate into lines tests/suite.wy reads.
-# python3 tools/suite.py RUST_REGEX_DIRECTORY > tests/suite.txt      (Python 3.11 or later)
+# Turns the TOML tests of Rust's regex crate into lines suite/main.wy reads.
+# python3 tools/suite.py RUST_REGEX_DIRECTORY > suite/cases.txt      (Python 3.11 or later)
 #
 # A line is one test: fields between spaces, texts in hexadecimal after an `x`.
 #   name flags terminator from to limit patterns... haystack expected

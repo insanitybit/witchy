@@ -11,6 +11,7 @@
 // cannot fail. Text is bytes: what is not UTF-8 matches only what asks for bytes.
 import vec
 import option
+import string
 import utf
 import "syntax.wy"
 import "program.wy"
@@ -216,9 +217,12 @@ impl Regex:
         return None
 
     pub fn group_index(self: &Regex, name: &str) -> Option<U64>:
+        return self.group_of(name.as_bytes())
+
+    fn group_of(self: &Regex, name: &[U8]) -> Option<U64>:
         for i in 1..self.group_count():
             if let Some(said) = self.group_name(i):
-                if same(said.as_bytes(), name.as_bytes()):
+                if same(said.as_bytes(), name):
                     return Some(i)
         return None
 
@@ -273,6 +277,101 @@ impl Regex:
     pub fn iter_in<'a>(self: &'a Regex, cache: &'a mut Cache, input: Input<'a>, groups: Bool) -> Matches<'a>:
         return Matches(self, cache, input, NONE_YET, groups)
 
+    // The parts between matches, in turn: one more than there are matches.
+    pub fn split<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Split<'a>:
+        return Split(self.find_iter(cache, text), 0, NONE_YET)
+
+    // At most `limit` parts, the last of them all that is left.
+    pub fn splitn<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8], limit: U64) -> Split<'a>:
+        return Split(self.find_iter(cache, text), 0, limit)
+
+    // `text` with its first match replaced. In `template`, `$1`, `$name`, `${1}` and `${name}` stand
+    // for what a group matched, nothing if it did not, and `$$` for a dollar. A name without
+    // braces is as long as it can be: `$1a` is the group named "1a".
+    pub fn replace(self: &Regex, cache: &mut Cache, allocator: &Allocator, text: &str, template: &str) -> Result<String, U64>:
+        return self.replacen(cache, allocator, text, template, 1)
+
+    pub fn replace_all(self: &Regex, cache: &mut Cache, allocator: &Allocator, text: &str, template: &str) -> Result<String, U64>:
+        return self.replacen(cache, allocator, text, template, 0)
+
+    // Replace the first `limit` matches, or every one for 0.
+    pub fn replacen(self: &Regex, cache: &mut Cache, allocator: &Allocator, text: &str, template: &str, limit: U64) -> Result<String, U64>:
+        let mut made: Vec<U8> = Vec.new()
+        self.replace_into(cache, allocator, &mut made, text.as_bytes(), template.as_bytes(), limit, true)?
+        // Only a pattern that may match part of a scalar can have made this not UTF-8.
+        match String.from_utf8(made):
+            Ok(good):
+                return Ok(good)
+            Err(bad):
+                bad.discard()
+                return Err(NOT_UTF8)
+
+    // As `replacen`, for any bytes, added to the end of `out`. Without `expand` a dollar in
+    // `template` is only a dollar.
+    pub fn replace_into(self: &Regex, cache: &mut Cache, allocator: &Allocator, out: &mut Vec<U8>, text: &[U8], template: &[U8], limit: U64, expand: Bool) -> Result<(), U64>:
+        let mut groups = false
+        if expand:
+            for c in template:
+                groups = groups || *c == 36
+        let mut at: U64 = 0
+        let mut done: U64 = 0
+        let mut found = self.iter_in(cache, Input.of(text), groups)
+        while limit == 0 || done < limit:
+            let Some(m) = found.next() else None:
+                break
+            out.extend_from_slice_mut(allocator, text.part(at, m.start))?
+            if groups:
+                let shown = &*found.cache
+                self.expand(shown, allocator, out, text, template)?
+            else:
+                out.extend_from_slice_mut(allocator, template)?
+            at = m.end
+            done += 1
+        return out.extend_from_slice_mut(allocator, text.part(at, text.len()))
+
+    // Add `template` to `out`, its references standing for the groups of the last `captures`.
+    pub fn expand(self: &Regex, cache: &Cache, allocator: &Allocator, out: &mut Vec<U8>, text: &[U8], template: &[U8]) -> Result<(), U64>:
+        let mut at: U64 = 0
+        while at < template.len():
+            let mut dollar = at
+            while dollar < template.len() && template[dollar] != 36:
+                dollar += 1
+            out.extend_from_slice_mut(allocator, template.part(at, dollar))?
+            if dollar == template.len():
+                break
+            at = dollar + 1
+            if at < template.len() && template[at] == 36:
+                at += 1
+                out.extend_from_slice_mut(allocator, template.part(dollar, at - 1))?
+                continue
+            let braced = at < template.len() && template[at] == '{'
+            let from = if braced: at + 1 else: at
+            let mut to = from
+            while to < template.len() && (name_letter(template[to]) || (braced && template[to] != '}')):
+                to += 1
+            if to == from && !braced || (braced && to == template.len()):
+                // Not a reference after all.
+                out.extend_from_slice_mut(allocator, template.part(dollar, at))?
+                continue
+            at = if braced: to + 1 else: to
+            if let Some(index) = self.reference(template.part(from, to)):
+                if let Some(g) = cache.group(index):
+                    out.extend_from_slice_mut(allocator, text.part(g.start, g.end))?
+        return Ok(())
+
+    // The group a reference names, by number if it is one.
+    fn reference(self: &Regex, name: &[U8]) -> Option<U64>:
+        let mut value: U64 = 0
+        let mut digits = name.len() > 0 && name.len() < 10
+        for c in name:
+            if *c < '0' || *c > '9':
+                digits = false
+                break
+            value = (value * 10 + U8.to_u64(*c) - '0') % 10000000000
+        if digits:
+            return Some(value)
+        return self.group_of(name)
+
 impl Cache:
     // Where a group matched in the last `captures` search that found a match.
     pub fn group(self: &Cache, index: U64) -> Option<Match>:
@@ -326,6 +425,43 @@ impl<'a> Iterator for Matches<'a>:
         (*self).input.from = m.end
         (*self).last = m.end
         return Some(m)
+
+// What lies between matches.
+pub type Split<'a>:
+    matches: Matches<'a>
+    // Where the next part starts, or NONE_YET after the last.
+    at: U64
+    left: U64
+
+impl<'a> Iterator for Split<'a>:
+    type Item = Match
+    pub fn next(self: &mut Split<'a>) -> Option<Match>:
+        let from = (*self).at
+        if from == NONE_YET || (*self).left == 0:
+            return None
+        (*self).left = (*self).left - 1
+        let to = (*self).matches.input.to
+        if (*self).left > 0:
+            if let Some(m) = (*self).matches.next():
+                (*self).at = m.end
+                return Some(Match(from, m.start, 0))
+        (*self).at = NONE_YET
+        return Some(Match(from, to, 0))
+
+fn name_letter(c: U8) -> Bool:
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+
+// A pattern that matches a text as it is written.
+pub fn escape(allocator: &Allocator, text: &str) -> Result<String, U64>:
+    let special = "\\.+*?()|[]{}^\$#&-~".as_bytes()
+    let mut made = String.new(allocator)?
+    for c in text.chars():
+        for s in special:
+            if U8.to_u64(*s) == c:
+                made.push(allocator, 92)?
+                break
+        made.push(allocator, c)?
+    return Ok(made)
 
 fn flags_of(options: Options) -> U64:
     let mut flags: U64 = 0
