@@ -638,8 +638,8 @@ pub enum Kept {
 
 // A new AST field requires an explicit equality decision.
 macro_rules! equal_fields_except {
-    ($value:expr, $other:expr, $ty:ident, $omitted:ident, $($field:ident),+ $(,)?) => {{
-        let $ty { $omitted: _, $($field),+ } = $value;
+    ($value:expr, $other:expr, $ty:ident, [$($omitted:ident),+], $($field:ident),+ $(,)?) => {{
+        let $ty { $($omitted: _,)+ $($field),+ } = $value;
         true $(&& $field == &$other.$field)+
     }};
 }
@@ -673,8 +673,10 @@ impl Program {
             && *immovable == other.immovable && *unmoved == other.unmoved
     }
 
-    pub(crate) fn same_except_body(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, worker_limits, immovable, unmoved)
+    // The checkpoint compares the literal table separately. A literal in the syntax
+    // names a slot, so equal syntax alone cannot establish that its bytes still match.
+    pub(crate) fn same_except_body_and_literals(&self, other: &Self, index: usize) -> bool {
+        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, worker_limits, immovable, unmoved)
             || self.declarations.len() != other.declarations.len()
         {
             return false;
@@ -685,7 +687,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, [body], name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
                 _ => false,
             }
         })

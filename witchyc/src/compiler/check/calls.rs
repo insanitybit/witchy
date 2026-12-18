@@ -29,7 +29,7 @@ impl Checker<'_> {
                     return Err(error("static UTF-8 backing requires a generated literal index"));
                 };
                 let ty = self.layouts.str_borrow();
-                let bytes = self.layouts.literal_bytes(*index).unwrap_or_else(|| "".into());
+                let bytes = self.layouts.literal_bytes(*index, self.literal_prefix).unwrap_or_else(|| "".into());
                 (ty, Value::StaticStr(bytes))
             }
             a::Expression::Name(name) if name == "#validated_utf8_view" => {

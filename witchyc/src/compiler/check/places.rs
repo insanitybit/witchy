@@ -373,7 +373,7 @@ impl Checker<'_> {
     /// A text literal as the parser writes it, `Text(index)` (parser/expression.rs).
     pub(super) fn literal(&self, expr: &a::Expr) -> bool {
         matches!(&expr.kind, a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(name) if name == "Text") && !self.scope.contains_key("Text")
-            && matches!(args.as_slice(), [a::Expr { kind: a::Expression::Integer(index), .. }] if self.layouts.literal_bytes(*index).is_some()))
+            && matches!(args.as_slice(), [a::Expr { kind: a::Expression::Integer(index), .. }] if self.layouts.literal_bytes(*index, self.literal_prefix).is_some()))
     }
     /// A `Text` (or `&Text`) where a `&str` is expected: its `as_str()`.
     pub(super) fn text_as_str(&self, expr: &a::Expr, expected: Ty) -> Option<a::Expr> {

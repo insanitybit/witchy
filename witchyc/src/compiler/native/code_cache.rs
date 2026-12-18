@@ -182,6 +182,36 @@ fn main(out: Console<Write>):
     }
 
     #[test]
+    fn entry_literal_edits_refresh_bytes_and_respect_earlier_reads() {
+        let mut session = Session::default();
+        let compile = |source: &str, state: Option<&mut Session>| {
+            native::compile(source, &[0], None, &|_, _| Ok(()), None, state).unwrap()
+        };
+        let mut previous = Vec::new();
+        for (prefix, entry, reuse) in [
+            ("pine", "blue", false),
+            ("pine", "gold", true),
+            ("mint", "gold", false),
+            ("mint", "mint", false),
+        ] {
+            let source = format!(r#"fn earlier() -> &'static str:
+    return "{prefix}"
+
+fn main(out: Console<Write>):
+    let text: Text = "{entry}"
+    out.print_int(U8.to_u64(earlier().as_bytes()[0]))
+    out.print_int(U8.to_u64(text.as_str().as_bytes()[0]))
+"#);
+            let (object, times) = compile(&source, Some(&mut session));
+            let (fresh, _) = compile(&source, None);
+            assert_eq!(times.reused_bodies > 0, reuse);
+            assert!(object.bytes == fresh.bytes);
+            assert!(object.bytes != previous);
+            previous = object.bytes;
+        }
+    }
+
+    #[test]
     fn suffix_signature_change_invalidates_checked_prefix() {
         let source = "fn earlier() -> U64:
     return later(false)

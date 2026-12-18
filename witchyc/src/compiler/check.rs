@@ -307,6 +307,8 @@ struct LoopEdges {
 }
 
 struct Checker<'a> {
+    /// Number of literal slots through the highest one read by the bodies checked so far.
+    literal_prefix: &'a std::cell::Cell<usize>,
     test_edges: &'a BTreeSet<(u32, u32)>,
     assertion_result: Option<Ty>,
     /// Most recently visited source expression; locates errors raised without a span.

@@ -1823,8 +1823,25 @@ impl Types {
             SliceType::Utf8 => Ty::Unsigned(Scalar::U8),
         }
     }
-    pub fn literal_bytes(&self, id: u64) -> Option<std::sync::Arc<str>> {
-        self.text_literals.get(usize::try_from(id).ok()?).cloned()
+    pub fn literal_bytes(&self, id: u64, prefix: &std::cell::Cell<usize>) -> Option<std::sync::Arc<str>> {
+        let index = usize::try_from(id).ok()?;
+        let bytes = self.text_literals.get(index)?;
+        prefix.set(prefix.get().max(index + 1));
+        Some(bytes.clone())
+    }
+    /// The same table length preserves failed lookups. Keep every slot read by a
+    /// retained body, and give the bodies about to be checked the current bytes.
+    pub fn with_literals(&self, texts: &[String], prefix: usize) -> Option<Self> {
+        if self.text_literals.len() != texts.len()
+            || self.text_literals[..prefix].iter().zip(texts).any(|(old, new)| old.as_ref() != new)
+        {
+            return None;
+        }
+        let mut layouts = self.clone();
+        for (slot, text) in layouts.text_literals[prefix..].iter_mut().zip(&texts[prefix..]) {
+            if slot.as_ref() != text { *slot = text.as_str().into(); }
+        }
+        Some(layouts)
     }
     pub fn str_borrow(&mut self) -> Ty {
         let id = self.intern_slice(SliceType::Utf8);

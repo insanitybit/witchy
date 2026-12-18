@@ -19,6 +19,7 @@ struct CheckpointEnvironment {
 
 #[derive(Clone)]
 struct BodyCheckpoint {
+    literal_prefix: usize,
     environment: Option<CheckpointEnvironment>,
     entry: Boundary,
     imports: Option<Box<Boundary>>,
@@ -333,13 +334,14 @@ impl BodyCheckpoint {
             || entry.parameters.iter().any(|(_, ty)| matches!(ty, a::Type::Borrow { .. }))
             || matches!(&entry.result, a::Type::Named(name, _) if program.immovable.iter().any(|(n, _)| n == name))
             || env.signatures.get("main")?.shape != Shape::of(entry)
-            || !program.same_except_body(&self.input, self.entry.index)
+            || !program.same_except_body_and_literals(&self.input, self.entry.index)
         {
             return None;
         }
         Some(CheckpointEnvironment {
             target, main: env.main, secret_slots: env.secret_slots.clone(),
-            layouts: self.entry.layouts.clone(), signatures: env.signatures.clone(),
+            layouts: self.entry.layouts.with_literals(&program.text_literals, self.literal_prefix)?,
+            signatures: env.signatures.clone(),
             reach: env.reach.clone(), impls: env.impls.clone(),
         })
     }
@@ -454,6 +456,8 @@ fn check_bodies(
     let mut observing: Option<(&std::ops::Range<usize>, usize)> = None;
     let mut pending: Option<BodyCheckpoint> = None;
     let mut boundary = None;
+    // A prefix restored without its read history keeps the entire table.
+    let literal_prefix = std::cell::Cell::new(if start == 0 { 0 } else { program.text_literals.len() });
     let mut reused = functions.len();
     let opaque_declaration = |declaration: &a::Declaration| {
         matches!(declaration, a::Declaration::Function(function)
@@ -529,6 +533,7 @@ fn check_bodies(
         }
         if !restored && first.is_none() && required.is_empty() && checkpoint == Some(slot) {
             pending = Some(BodyCheckpoint {
+                literal_prefix: literal_prefix.get(),
                 environment: environment.take(),
                 entry: Boundary { index: slot, functions: functions.len(), layouts: layouts.clone(),
                     sites: assertion_sites.clone() },
@@ -555,6 +560,7 @@ fn check_bodies(
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
             crate::compiler::early_exit::forget_guards();
             let mut checker = Checker {
+                literal_prefix: &literal_prefix,
                 test_edges: &program.test_edges, assertion_result,
                 signatures: library::Signatures { items: &signatures,
                     reads: cache.as_ref().and_then(|c| c.library_reads.as_ref()).filter(|_| checkpoint.is_some_and(|index| slot < index)) },

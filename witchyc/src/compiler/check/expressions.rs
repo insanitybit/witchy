@@ -30,7 +30,7 @@ impl Checker<'_> {
             && let a::Expression::Call(callee, args) = &expr.kind
             && matches!(&callee.kind, a::Expression::Name(name) if name == "Text")
             && let [a::Expr { kind: a::Expression::Integer(index), .. }] = args.as_slice()
-            && let Some(bytes) = self.layouts.literal_bytes(*index)
+            && let Some(bytes) = self.layouts.literal_bytes(*index, self.literal_prefix)
         {
             // Program data has no stack or heap loan to carry.
             let ty = self.layouts.str_borrow();
