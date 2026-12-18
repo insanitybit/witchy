@@ -33,6 +33,7 @@ import "wasm-tls.wy"
 import "wasm-https-client.wy"
 import "wasm-json-tree.wy"
 import "wasm-json-typed.wy"
+import "wasm-json-reader.wy"
 
 // The bounds a client keeps.
 pub type ClientConfig:
@@ -350,8 +351,16 @@ impl Call:
             return call
         match to_json_text(value, &call.allocator, 16777216):
             Ok(text):
-                call = (call).body("application/json", text.as_bytes())
-                text.close()
+                call = (call).header("Content-Type", "application/json")
+                if call.failed == 0:
+                    // Keep the writer's allocation. It already contains the
+                    // complete initialized request, including an empty body.
+                    let mut bytes = String.into_bytes(text)
+                    memory.exchange(&mut call.body, &mut bytes)
+                    bytes.close()
+                    call.has_body = true
+                else:
+                    text.close()
             Err(error):
                 call.fail(7)
         return call
@@ -417,6 +426,7 @@ type Kept:
     head: Vec<U8>
     body: Vec<U8>
     line: Vec<U8>
+    request: Vec<U8>
     // Connections opened so far.
     opened: U64
 
@@ -494,9 +504,10 @@ impl HttpClient:
             close_all(roots, transcript, plaintext, wire, head, body, line)
             let closed = own.raw_close()
             return Err(SetupNoMemory)
-        let boxed: Result<Box<Kept>, Kept> = memory.try_box(allocator, Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, 0))
+        let boxed: Result<Box<Kept>, Kept> = memory.try_box(allocator, Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, Vec.new(), 0))
         let Ok(kept): Box<Kept> = boxed else Err(back):
-            let Kept(text, bounds, a, b, c, d, e, f, g, count) = back
+            let Kept(text, bounds, a, b, c, d, e, f, g, request, count) = back
+            request.close()
             close_all(a, b, c, d, e, f, g)
             let closed = own.raw_close()
             return Err(SetupNoMemory)
@@ -577,6 +588,17 @@ impl HttpClient:
     pub fn json<T: Any + FromJson>(self: &mut HttpClient, call: Call) -> Result<T, ClientError> suspends:
         let text = (*self).text(call)?
         let decoded: Result<T, JsonError> = from_json_text(&text, &(*self).allocator)
+        text.close()
+        match decoded:
+            Ok(value):
+                return Ok(value)
+            Err(error):
+                return Err(DecodeFailed(error))
+
+    // Use a streaming decoder for types which supply one.
+    pub fn json_direct<T: Any + ReadJson + Discard>(self: &mut HttpClient, call: Call) -> Result<T, ClientError> suspends:
+        let text = (*self).text(call)?
+        let decoded: Result<T, JsonError> = from_json_direct(&text, &(*self).allocator)
         text.close()
         match decoded:
             Ok(value):
@@ -671,7 +693,14 @@ impl HttpClient:
                 head.close()
                 return Err(ExchangeFailed(error))
         let outcome = (*self).exchange(head.as_slice(), body, Span.of(method.as_str().as_bytes()).equals_text("HEAD"), timer, due)
-        head.close()
+        // Retain a bounded request buffer with this origin only. No borrowed
+        // response data or socket state is placed in the scratch buffer.
+        let mut scratch = head
+        if scratch.capacity() <= 32768:
+            scratch.clear_mut()
+            let kept = memory.box_mut(&mut (*self).kept)
+            memory.exchange(&mut (*kept).request, &mut scratch)
+        scratch.close()
         match outcome:
             Ok(pair):
                 let (response, reusable) = pair
@@ -682,11 +711,12 @@ impl HttpClient:
                 (*self).disconnect()
                 return Err(error)
 
-    fn request_head(self: &HttpClient, method: Text, path: &[U8], fields: &[U8], length: U64, has_body: Bool) -> Result<Vec<U8>, ClientError>:
-        let kept: &Kept = memory.box_ref(&(*self).kept)
+    fn request_head(self: &mut HttpClient, method: Text, path: &[U8], fields: &[U8], length: U64, has_body: Bool) -> Result<Vec<U8>, ClientError>:
+        let kept: &mut Kept = memory.box_mut(&mut (*self).kept)
         let Ok(parsed): HttpOrigin = url.parse_origin(Span.of((*kept).origin.as_str().as_bytes())) else Err(why):
             return Err(RequestInvalid(TargetNotRelative))
         let mut head: Vec<U8> = Vec.new()
+        memory.exchange(&mut (*kept).request, &mut head)
         if let Err(code) = head_into(&mut head, &(*self).allocator, method.as_str().as_bytes(), path, parsed.authority().as_bytes(), fields, length, has_body):
             head.close()
             return Err(RequestInvalid(RequestNoMemory))
@@ -739,7 +769,8 @@ impl HttpClient:
                 open.close()
             None:
                 ()
-        let Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, count) = memory.unbox(kept)
+        let Kept(origin, config, roots, transcript, plaintext, wire, head, body, line, request, count) = memory.unbox(kept)
+        request.close()
         close_all(roots, transcript, plaintext, wire, head, body, line)
         let closed = net.raw_close()
 

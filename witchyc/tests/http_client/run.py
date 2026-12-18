@@ -128,6 +128,8 @@ class Peer:
             self.answer(conn, 200, ADA, extra=f"X-Saw-Trace: {trace}\r\n" if trace else "")
         elif target.startswith("/users/"):
             self.answer(conn, 404, b'{"error":"no such user"}')
+        elif target == "/n":
+            self.answer(conn, 200, b"42")
         elif target == "/bad-json":
             self.answer(conn, 200, b'{"id": ')
         elif target == "/wrong-shape":
@@ -157,13 +159,12 @@ class Peer:
 
 def launch(program, native, net, roots):
     if native:
-        command = [program, "--output", "--allocator", "--clock", "--rand", f"--net={net}", f"--dir={roots}",
-                   "--deadline-ms=30000"]
+        command = [program, "--output", "--allocator", "--clock", "--rand", f"--net={net}", f"--dir={roots}"]
     else:
         command = [os.environ["WITCHY_WASMTIME_HOST"], program, "--output", "--allocator", "--rand", "--clock",
                    f"--dir={roots}", f"--net={net}", "--memory-pages=128", "--module-bytes=2097152",
                    "--fuel=20000000000", "--deadline-ms=30000"]
-    return subprocess.run(command, capture_output=True, timeout=60)
+    return subprocess.run(command, capture_output=True, timeout=30 if native else 60)
 
 
 def main():
@@ -199,6 +200,8 @@ def main():
         # connection arrived once.
         assert not any(target.startswith("/never") for target in targets), targets
         assert targets.count("/count/stale") == 1, targets
+        short = [headers for _, target, headers in good.log if target == "/n"]
+        assert len(short) == 1 and "x-trace" not in short[0] and "content-length" not in short[0], short
         assert "/echo/a%2Fb%3Fc%23d%20e%25..%2F?q=a%2Fb%3Fc%23d%20e%25..%2F" in targets, targets
         # A refused redirect is not followed anywhere, and a refused certificate gets no request.
         assert untrusted.log == [] and misnamed.log == [], (untrusted.log, misnamed.log)

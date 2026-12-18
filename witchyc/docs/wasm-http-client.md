@@ -58,6 +58,7 @@ with `/`), `PlaceholderUnbound` (a `{name}` was given no value), `PlaceholderUnk
 | Call | Gives |
 | --- | --- |
 | `client.json<T>(call)` | Sends, checks for a 2xx status, and decodes the body by `FromJson`: `Result<T, ClientError>`. |
+| `client.json_direct<T>(call)` | Checks for 2xx and decodes with `ReadJson` and `Discard`, returning `Result<T, ClientError>`. |
 | `client.text(call)` | The same, with the body as a `String`. |
 | `client.send(call)` | The response whatever its status: `ClientResponse` with `status()`, `success()`, `header(name)`, `body()`, `text(&allocator)` and `close()`. |
 
@@ -72,7 +73,7 @@ calling one from `main` is refused when compiled.
 | `RequestInvalid(RequestError)` | The request could not be made. Nothing was sent. |
 | `ExchangeFailed(ExchangeError)` | No whole response: `ConnectFailed(code)`, `HandshakeRefused`, `WriteFailed`, `ReadFailed`, `ResponseInvalid`, `ExchangeTimedOut`, `ExchangeCancelled`, `RedirectRefused`, `RedirectLimit`, `ExchangeNoMemory`. |
 | `LimitExceeded(LimitError)` | The response head or body passed its limit: `HeadOverLimit`, `BodyOverLimit`. |
-| `StatusUnsuccessful(status)` | A whole response whose status is not 2xx (`json` and `text` only). |
+| `StatusUnsuccessful(status)` | A whole response whose status is not 2xx (`json`, `json_direct` and `text` only). |
 | `DecodeFailed(JsonError)` | A 2xx response whose body did not decode. |
 
 A missing user (`StatusUnsuccessful(404)`) is therefore told apart from a body that is
@@ -83,6 +84,13 @@ not the JSON asked for, and both from an exchange that failed.
 A terminal operation holds the client's one connection and its scratch space for the
 whole exchange, pauses included. A task that needs exchanges of its own owns its own
 client: a client moved into one task is gone from the other (`http-client/two-tasks.refused.wy`).
+
+The client can reuse one request head buffer for its origin. It clears
+the length after an exchange and releases buffers larger than 32 KiB.
+After encoding, `json_body` takes the writer's byte vector directly.
+Response ownership and the conditions for reusing a connection are unchanged.
+See [direct typed decoding](wasm-json.md#direct-typed-decoding) for
+`json_direct`.
 
 | Event | What the client does |
 | --- | --- |

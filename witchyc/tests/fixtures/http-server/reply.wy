@@ -56,6 +56,21 @@ fn limit(console: &Console<Write>, allocator: &Allocator):
     console.print("past it: ok ${reply.ok()}")
     reply.discard()
 
+// A writer can donate its buffer to an empty reply. A second writer
+// must append to the first, counting the prefix against the same limit.
+fn append(console: &Console<Write>, allocator: &Allocator):
+    let Ok(made): Reply = Reply.new(allocator, 5) else Err(code):
+        return
+    let mut reply = made
+    let value: U64 = 12
+    reply.json(&value)
+    reply.text(" ")
+    reply.json(&value)
+    console.print("joined ${reply.len()} ${reply.ok()}")
+    reply.json(&value)
+    console.print("over ${reply.status()} ${reply.len()} ${reply.ok()}")
+    reply.discard()
+
 fn outcome(console: &Console<Write>, allocator: &Allocator, given: Result<Created<Text>, Conflict>):
     let Ok(made): Reply = Reply.new(allocator, 64) else Err(code):
         return
@@ -79,6 +94,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     show(&console, &allocator, &users, 1, 21)
     show(&console, &allocator, &users, 1, 20)
     limit(&console, &allocator)
+    append(&console, &allocator)
     outcome(&console, &allocator, Ok(Created("made")))
     outcome(&console, &allocator, Err(Conflict("taken")))
     users.discard()

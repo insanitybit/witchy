@@ -152,6 +152,11 @@ Result<Self, ()>`. A percent sign not followed by two hex digits is a 400.
 A command is owned: it holds nothing of the request's buffers. It implements `Discard`,
 which runs when a command is withdrawn before it is applied.
 
+For a type implementing `ReadJson` and `Discard`, use
+`request.json_direct(&allocator)` to decode a UTF-8 body in source order.
+It uses the same error mapping as `request.json`. See
+[direct typed decoding](wasm-json.md#direct-typed-decoding).
+
 ## Replies
 
 `apply` writes its answer into `reply`:
@@ -217,6 +222,16 @@ What a connection is answered without `extract`:
 
 HTTP/1.1 connections are kept open between requests unless either side says `close`;
 requests sent together on one connection are answered in order.
+
+The server keeps at most one idle set of request and response buffers
+between connections. Only configurations with at most 64 KiB for the
+request head and 128 KiB for the body can retain a set. Each active
+connection owns its own buffers. A decoder exposes only the bytes of the
+current message. Connections keep pipelined input in their own read buffer.
+Short response bodies can share one write with the head. Larger bodies
+remain separate. An empty `Reply` can take the JSON writer's completed
+buffer. Later writes append within the remaining byte limit. Leaving
+the server releases the spare set.
 
 ## Requests, cancellation and stopping
 

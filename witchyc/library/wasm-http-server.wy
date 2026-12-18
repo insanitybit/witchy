@@ -61,6 +61,7 @@ import "wasm-http.wy"
 import "wasm-http-framing.wy"
 import "wasm-json-tree.wy"
 import "wasm-json-typed.wy"
+import "wasm-json-reader.wy"
 
 // The bounds a server keeps.
 pub type Limits:
@@ -369,17 +370,28 @@ impl Request:
             return Err(bad_request("the body is not UTF-8 text"))
         let read: Result<T, JsonError> = from_json_text(&text, allocator)
         text.close()
-        match read:
-            Ok(value):
-                return Ok(value)
-            Err(error):
-                match error:
-                    Malformed(code):
-                        return Err(bad_request("the body is not JSON"))
-                    ReadNoMemory:
-                        return Err(Direct(503, "text/plain", "no memory for this request"))
-                    _:
-                        return Err(bad_request("the body is not the JSON this route takes"))
+        return request_result(read)
+
+    // Typed decoding without the intermediate JSON tree.
+    pub fn json_direct<T: Any + ReadJson + Discard>(self: &Request, allocator: &Allocator) -> Result<T, Direct>:
+        let Ok(text): String = String.from_utf8_bytes(allocator, (*self).content.as_bytes()) else Err(code):
+            return Err(bad_request("the body is not UTF-8 text"))
+        let read: Result<T, JsonError> = from_json_direct(&text, allocator)
+        text.close()
+        return request_result(read)
+
+fn request_result<T: Any>(read: Result<T, JsonError>) -> Result<T, Direct>:
+    match read:
+        Ok(value):
+            return Ok(value)
+        Err(error):
+            match error:
+                Malformed(code):
+                    return Err(bad_request("the body is not JSON"))
+                ReadNoMemory:
+                    return Err(Direct(503, "text/plain", "no memory for this request"))
+                _:
+                    return Err(bad_request("the body is not the JSON this route takes"))
 
 // --- Answers ---
 
@@ -483,8 +495,15 @@ impl Reply:
         match out.finish():
             Ok(text):
                 (*self).kind = "application/json"
-                (*self).text(text.as_str())
-                text.close()
+                // The writer already enforced the remaining byte limit.
+                // An empty reply can take ownership of its buffer.
+                if used == 0:
+                    let mut body = text
+                    memory.exchange(&mut (*self).body, &mut body)
+                    body.close()
+                else:
+                    (*self).text(text.as_str())
+                    text.close()
             Err(error):
                 match error:
                     WriteNoMemory:
@@ -619,6 +638,45 @@ pub trait Apply<C>:
 
 // --- A connection ---
 
+// The server can keep one idle set of workspaces for the next connection.
+// A running task owns its buffers. No socket, request, decoder or authority
+// crosses connections. Only the initialized prefixes of the new message
+// are visible to extraction, and a failed parse always closes the socket.
+type ServerBuffers:
+    head: Vec<U8>
+    content: Vec<U8>
+    output: String
+
+impl Discard for ServerBuffers:
+    fn discard(self: ServerBuffers):
+        let ServerBuffers(head, content, output) = self
+        head.close()
+        content.close()
+        output.close()
+
+fn request_buffers(spare: Option<ServerBuffers>, allocator: &Allocator, limits: Limits) -> Result<ServerBuffers, U64>:
+    if let Some(available) = spare:
+        return Ok(available)
+    let zero: U8 = 0
+    let head: Vec<U8> = Vec.filled(allocator, limits.head_bytes, zero)?
+    let Ok(content): Vec<U8> = Vec.filled(allocator, limits.body_bytes, zero) else Err(code):
+        head.close()
+        return Err(code)
+    let Ok(output): String = String.new(allocator) else Err(code):
+        head.close()
+        content.close()
+        return Err(code)
+    return Ok(ServerBuffers(head, content, output))
+
+type FinishedConnection:
+    answers: U64
+    storage: Option<ServerBuffers>
+
+impl Discard for FinishedConnection:
+    fn discard(self: FinishedConnection):
+        let FinishedConnection(count, storage) = self
+        storage.discard()
+
 // The work of a connection's task: what it takes over. It is lent the routes (`&X`) by the
 // scope `serve` holds its connections in, and gives back how many requests it answered.
 type Serving<C, X>:
@@ -627,19 +685,21 @@ type Serving<C, X>:
     allocator: Allocator
     clock: Clock
     limits: Limits
+    spare: Option<ServerBuffers>
 
-impl<C: 'static + Any + Discard, X: 'static + Any + Extract<C>> once fn(&X) -> U64 for Serving<C, X>:
-    fn call_once(self: Serving<C, X>, a0: &X) -> U64:
-        let Serving(socket, port, allocator, clock, limits) = self
+impl<C: 'static + Any + Discard, X: 'static + Any + Extract<C>> once fn(&X) -> FinishedConnection for Serving<C, X>:
+    fn call_once(self: Serving<C, X>, a0: &X) -> FinishedConnection:
+        let Serving(socket, port, allocator, clock, limits, spare) = self
         let mut service = port
         let mut given: Commands<C> = Commands(service.shut_key())
-        let count = connection(a0, socket, &mut given, &mut service, allocator, clock, limits)
+        let count = connection(a0, socket, &mut given, &mut service, allocator, clock, limits, spare)
         service.close()
         return count
 
     // Told to stop before it began: the connection is closed, with nothing read.
     fn discard(self: Serving<C, X>):
-        let Serving(socket, port, allocator, clock, limits) = self
+        let Serving(socket, port, allocator, clock, limits, spare) = self
+        spare.discard()
         socket.close()
         port.close()
 
@@ -723,17 +783,32 @@ fn write_by(socket: &Socket, clock: &Clock, timer: U64, due: U64, bytes: &[U8]) 
                         return false
     return true
 
-// Writes a whole response before the timer is due.
-fn respond_by(socket: &Socket, clock: &Clock, allocator: &Allocator, timer: U64, due: U64, status: U64, kind: &str, body: &[U8], keep: Bool) -> Bool suspends:
-    let Ok(head): String = head_text(allocator, status, kind, body.len(), keep) else Err(code):
+// A short response fits in one write. Fall back to two writes if the
+// optional append cannot reserve space. Keep unusually large heads local.
+fn respond_by(socket: &Socket, clock: &Clock, allocator: &Allocator, output: &mut String, timer: U64, due: U64, status: U64, kind: &str, body: &str, keep: Bool) -> Bool suspends:
+    if kind.len() > 512:
+        let Ok(head): String = head_text(allocator, status, kind, body.len(), keep) else Err(code):
+            return false
+        let sent = write_by(socket, clock, timer, due, head.as_bytes())
+        head.close()
+        return sent && write_by(socket, clock, timer, due, body.as_bytes())
+    output.clear()
+    if let Err(code) = output.reserve(allocator, 160):
         return false
-    let mut sent = write_by(socket, clock, timer, due, head.as_bytes())
-    head.close()
-    if sent:
-        sent = write_by(socket, clock, timer, due, body)
-    return sent
+    if let Err(code) = head_into(output, allocator, status, kind, body.len(), keep):
+        return false
+    if body.len() <= 512:
+        match output.reserve(allocator, body.len()):
+            Ok:
+                if let Err(code) = output.push_text(allocator, body):
+                    return false
+                return write_by(socket, clock, timer, due, output.as_bytes())
+            Err(code):
+                ()
+    if !write_by(socket, clock, timer, due, output.as_bytes()):
+        return false
+    return write_by(socket, clock, timer, due, body.as_bytes())
 
-// The status that answers a request the framing refused.
 fn framing_status(reason: FramingError) -> U64:
     match reason:
         HeaderLimit:
@@ -804,22 +879,21 @@ pub fn serve_connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C
         socket.close()
         return Err(BadLimits)
     let mut session: Independent<C, S> = Independent(0, false)
-    return Ok(connection(routes, socket, &mut session, state, allocator.share(), clock.share(), limits))
+    let FinishedConnection(count, storage) = connection(routes, socket, &mut session, state, allocator.share(), clock.share(), limits, None)
+    storage.discard()
+    return Ok(count)
 
 // Serves one connection: request after request until it closes, is told to stop, or runs
 // out of time. Gives back how many requests it answered.
-fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any, D: Any + Dispatch<C, S>>(routes: &X, socket: Socket, session: &mut D, state: &mut S, allocator: Allocator, clock: Clock, limits: Limits) -> U64 suspends:
+fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any, D: Any + Dispatch<C, S>>(routes: &X, socket: Socket, session: &mut D, state: &mut S, allocator: Allocator, clock: Clock, limits: Limits, spare: Option<ServerBuffers>) -> FinishedConnection suspends:
     let mut answers: U64 = 0
-    let zero: U8 = 0
-    let Ok(head): Vec<U8> = Vec.filled(&allocator, limits.head_bytes, zero) else Err(code):
+    let Ok(buffers) = request_buffers(spare, &allocator, limits) else Err(code):
         refuse(socket)
-        return answers
-    let Ok(content): Vec<U8> = Vec.filled(&allocator, limits.body_bytes, zero) else Err(code):
-        head.close()
-        refuse(socket)
-        return answers
+        return FinishedConnection(0, None)
+    let ServerBuffers(head, content, output) = buffers
     let mut head_space = head
     let mut body_space = content
+    let mut response = output
     let mut line: [U8; 256] = [0; 256]
     let mut input_space: [U8; 256] = [0; 256]
     let mut start: U64 = 0
@@ -830,8 +904,7 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any,
     while serving:
         let due = clock.now_ms() + limits.exchange_ms
         let timer = clock.timer(due)
-        // Read and frame one request, a byte of what has come at a time: the bytes after
-        // its end are the next request's.
+        // Feed a complete read and keep the next request's bytes in place.
         let mut decoder = request_decoder()
         let mut status: U64 = 0
         let mut any = start < end
@@ -859,13 +932,14 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any,
                             _:
                                 serving = false
             else:
-                let fed = decoder.push_bytes(Span.of(accepted.slice().part(0, named)), input_space.slice().part(start, start + 1), head_space.as_mut_slice(), body_space.as_mut_slice(), line.slice_mut())
-                start += 1
-                if let Err(why) = fed:
-                    status = framing_status(why)
+                match decoder.push_prefix(Span.of(accepted.slice().part(0, named)), input_space.slice().part(start, end), head_space.as_mut_slice(), body_space.as_mut_slice(), line.slice_mut()):
+                    Ok(used):
+                        start += used
+                    Err(why):
+                        status = framing_status(why)
         if status != 0:
             // Refused by its framing: answered, and the connection closed.
-            let sent = respond_by(&socket, &clock, &allocator, timer, due, status, "text/plain", reason(status).as_str().as_bytes(), false)
+            let sent = respond_by(&socket, &clock, &allocator, &mut response, timer, due, status, "text/plain", reason(status).as_str(), false)
             answers += 1
             serving = false
         else if serving:
@@ -886,13 +960,13 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any,
                     let extracted: Result<C, Direct> = routes.extract(&request, &allocator)
                     match extracted:
                         Err(answer):
-                            answered = respond_by(&socket, &clock, &allocator, timer, due, answer.status, answer.kind.as_str(), answer.body.as_str().as_bytes(), keep)
+                            answered = respond_by(&socket, &clock, &allocator, &mut response, timer, due, answer.status, answer.kind.as_str(), answer.body.as_str(), keep)
                         Ok(command):
                             match (*session).answer(state, command, &allocator, limits):
                                 Ok(reply):
                                     if (*session).stopping():
                                         keep = false
-                                    answered = respond_by(&socket, &clock, &allocator, timer, due, reply.status, reply.kind.as_str(), reply.body.as_bytes(), keep)
+                                    answered = respond_by(&socket, &clock, &allocator, &mut response, timer, due, reply.status, reply.kind.as_str(), reply.body.as_str(), keep)
                                     reply.discard()
                                 Err(why):
                                     keep = false
@@ -901,23 +975,25 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any,
                                             unsent.discard()
                                         Closed(unsent):
                                             unsent.discard()
-                                            answered = respond_by(&socket, &clock, &allocator, timer, due, 503, "text/plain", "the server is stopping".as_bytes(), false)
+                                            answered = respond_by(&socket, &clock, &allocator, &mut response, timer, due, 503, "text/plain", "the server is stopping", false)
                                         NoScheduler(unsent):
                                             unsent.discard()
                                         Dropped:
-                                            answered = respond_by(&socket, &clock, &allocator, timer, due, 503, "text/plain", "the server is stopping".as_bytes(), false)
+                                            answered = respond_by(&socket, &clock, &allocator, &mut response, timer, due, 503, "text/plain", "the server is stopping", false)
                                         _:
                                             answered = false
                 Err(bad):
-                    answered = respond_by(&socket, &clock, &allocator, timer, due, 400, "text/plain", "Bad Request".as_bytes(), false)
+                    answered = respond_by(&socket, &clock, &allocator, &mut response, timer, due, 400, "text/plain", "Bad Request", false)
             if answered:
                 answers += 1
             serving = answered && keep
         clock.end_timer(timer)
     socket.close()
-    head_space.close()
-    body_space.close()
-    return answers
+    let returned = ServerBuffers(head_space, body_space, response)
+    if limits.head_bytes > 65536 || limits.body_bytes > 131072:
+        returned.discard()
+        return FinishedConnection(answers, None)
+    return FinishedConnection(answers, Some(returned))
 
 // --- The server ---
 
@@ -961,15 +1037,21 @@ fn refuse(socket: Socket):
 
 // Takes back the place of every task that has ended: how many requests those tasks
 // answered. A task told to stop before it began answered none.
-fn reaped<G: Brand>(scope: &mut Scope<G, U64>) -> U64:
+fn reaped<G: Brand>(scope: &mut Scope<G, FinishedConnection>, spare: &mut Option<ServerBuffers>) -> U64:
     let mut answered: U64 = 0
     let mut looking = true
     while looking:
         match scope.try_next():
             Some(ended):
                 match ended:
-                    Completed(count):
+                    Completed(done):
+                        let FinishedConnection(count, storage) = done
                         answered += count
+                        if spare.is_none():
+                            let unused = spare.replace(storage)
+                            unused.discard()
+                        else:
+                            storage.discard()
                     Unstarted:
                         looking = true
             None:
@@ -1008,17 +1090,18 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
     let mut served = Served(0, 0, 0, 0)
     // Leaving this block gives the exchange back; by then every task has closed its port.
     using mut desk = open:
-        let Ok(group): TaskGroup<U64> = TaskGroup.new(allocator, limits.connections, limits.stack_bytes) else Err(code):
+        let Ok(group): TaskGroup<FinishedConnection> = TaskGroup.new(allocator, limits.connections, limits.stack_bytes) else Err(code):
             return Err(ServeNoMemory)
         brand borrowing(group) as tasks:
             // Leaving this block waits for every connection's task: only then are the routes
             // no longer lent.
             using mut scope = tasks:
+                let mut spare: Option<ServerBuffers> = None
                 let mut stopping = false
                 // Whether this task was itself told to stop.
                 let mut told = false
                 while !stopping:
-                    served.answered += reaped(&mut scope)
+                    served.answered += reaped(&mut scope, &mut spare)
                     // A task for every connection that is waiting now; one past the limit is refused.
                     let mut waiting = true
                     while waiting:
@@ -1033,13 +1116,14 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
                             served.refused += 1
                             refuse(socket)
                             continue
-                        let work: Serving<C, X> = Serving(socket, port, allocator.share(), clock.share(), limits)
+                        let work: Serving<C, X> = Serving(socket, port, allocator.share(), clock.share(), limits, spare.take())
                         match scope.spawn(routes, work):
                             Ok(child):
                                 served.accepted += 1
                             Err(unstarted):
                                 // No memory for the task, or no room in the runtime: answered 503.
-                                let Serving(unserved, unused, own, time, bounds) = unstarted.work
+                                let Serving(unserved, unused, own, time, bounds, back) = unstarted.work
+                                spare.replace(back).discard()
                                 unused.close()
                                 refuse(unserved)
                                 served.refused += 1
@@ -1084,7 +1168,7 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
                     let timer = clock.timer(until)
                     let mut finishing = true
                     while finishing:
-                        served.answered += reaped(&mut scope)
+                        served.answered += reaped(&mut scope, &mut spare)
                         if scope.len() == 0 || clock.now_ms() >= until:
                             finishing = false
                         else:
@@ -1095,8 +1179,9 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
                 // The rest are told to stop. Told to stop itself or not, this task waits for
                 // each: their memory is the scope's, and they are lent the routes.
                 scope.cancel_all()
-                served.answered += reaped(&mut scope)
+                served.answered += reaped(&mut scope, &mut spare)
                 while scope.len() > 0:
                     let woke = wait_draining(scope.wait_key())
-                    served.answered += reaped(&mut scope)
+                    served.answered += reaped(&mut scope, &mut spare)
+                spare.discard()
     return Ok(served)

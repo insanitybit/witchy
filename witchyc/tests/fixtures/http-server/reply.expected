@@ -4,5 +4,7 @@ user 1 within 21: status 200 bytes 21 ok true
 user 1 within 20: status 500 bytes 0 ok false
 at the limit: bytes 8 ok true
 past it: ok false
+joined 5 true
+over 500 0 false
 result: status 201 bytes 4
 result: status 409 bytes 5

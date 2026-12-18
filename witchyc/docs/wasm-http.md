@@ -136,6 +136,12 @@ the same mutable head, body, and chunk-line buffers on every call.
    `body_len()`. A response also reports `status()`. Discard the
    buffers' contents on error.
 
+For pipelined requests use `RequestDecoder.push_prefix` with the same
+arguments as `push_bytes`. It returns the number of bytes consumed from this
+fragment, stopping at the end of the first message. Keep the suffix for a
+fresh decoder. A completed decoder consumes zero further bytes. Discard a
+failed decoder. `push_bytes` still refuses a suffix after completion.
+
 Use `head_response_decoder()` for a response to HEAD. It handles
 informational responses and completes at the final head delimiter.
 Pass empty body and chunk-line slices. Content-Length describes the

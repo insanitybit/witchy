@@ -111,8 +111,18 @@ impl RequestDecoder:
 
     // Supply the configured HTTP authority and the same workspaces on each call.
     pub fn push_bytes(self: &mut RequestDecoder, authority: Span, input: &[U8], head: &mut [U8], body: &mut [U8], line: &mut [U8]) -> Result<(), FramingError>:
+        let used = self.push_prefix(authority, input, head, body, line)?
+        if used != input.len():
+            (*self).frame.phase = Failed
+            return Err(InvalidRequest)
+        return Ok(())
+
+    // Consume only this request. Return the offset of the next one, or
+    // input.len() if the whole chunk belongs to this request. Carry the
+    // unconsumed suffix to a fresh decoder after the response is sent.
+    pub fn push_prefix(self: &mut RequestDecoder, authority: Span, input: &[U8], head: &mut [U8], body: &mut [U8], line: &mut [U8]) -> Result<U64, FramingError>:
         let window = BodyWindow(0, body.len())
-        let decoded = advance(&mut (*self).frame, input, head, body, line, window, true, authority)
+        let decoded = advance_prefix(&mut (*self).frame, input, head, body, line, window, true, authority)
         if let Err(reason) = decoded:
             (*self).frame.phase = Failed
             if let InvalidResponse = reason:
@@ -263,6 +273,12 @@ type BodyWindow:
     maximum: U64
 
 fn advance(state: &mut ResponseDecoder, input: &[U8], head: &mut [U8], body: &mut [U8], line: &mut [U8], window: BodyWindow, request: Bool, authority: Span) -> Result<(), FramingError>:
+    let used = advance_prefix(state, input, head, body, line, window, request, authority)?
+    if used != input.len():
+        return Err(InvalidResponse)
+    return Ok(())
+
+fn advance_prefix(state: &mut ResponseDecoder, input: &[U8], head: &mut [U8], body: &mut [U8], line: &mut [U8], window: BodyWindow, request: Bool, authority: Span) -> Result<U64, FramingError>:
     let mut at: U64 = 0
     while at < input.len():
         match (*state).phase:
@@ -303,9 +319,11 @@ fn advance(state: &mut ResponseDecoder, input: &[U8], head: &mut [U8], body: &mu
             Trailers:
                 add_trailer_byte(state, input[at], line, request)?
                 at += 1
-            _:
+            Done:
+                return Ok(at)
+            Failed:
                 return Err(InvalidResponse)
-    return Ok(())
+    return Ok(at)
 
 fn copy_body(state: &mut ResponseDecoder, input: &[U8], output: &mut [U8], window: BodyWindow) -> Result<U64, FramingError>:
     let used = (*state).body_used

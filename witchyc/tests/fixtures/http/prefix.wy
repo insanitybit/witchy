@@ -1,0 +1,45 @@
+// Feed every possible split, including a suffix belonging to a second
+// message in the same input. The original strict API refuses that suffix.
+import console
+import http_framing
+import span
+import text
+
+fn splits(input: &[U8], next: &[U8]) -> U64:
+    let named = Span.of("test".as_bytes())
+    let mut head: [U8; 128] = [0; 128]
+    let mut body: [U8; 3] = [0; 3]
+    let mut line: [U8; 32] = [0; 32]
+    let boundary = input.len() - next.len()
+    for cut in 0..input.len() + 1:
+        let mut first = request_decoder()
+        let Ok(a) = first.push_prefix(named, input.part(0, cut), head.slice_mut(), body.slice_mut(), line.slice_mut()) else Err(why):
+            return 1
+        if a > cut || first.complete() != (cut >= boundary):
+            return 2
+        let Ok(b) = first.push_prefix(named, input.part(cut, input.len()), head.slice_mut(), body.slice_mut(), line.slice_mut()) else Err(why):
+            return 3
+        if a + b != boundary || !first.complete() || first.body_len() != 3 || body[0] != 65 || body[1] != 66 || body[2] != 67:
+            return 4
+        let mut second = request_decoder()
+        if let Err(why) = second.push_bytes(named, input.part(boundary, input.len()), head.slice_mut(), body.slice_mut(), line.slice_mut()):
+            return 5
+        if !second.complete() || second.body_len() != 0:
+            return 6
+    let mut strict = request_decoder()
+    match strict.push_bytes(named, input, head.slice_mut(), body.slice_mut(), line.slice_mut()):
+        Ok:
+            return 7
+        Err(why):
+            if strict.complete():
+                return 8
+    let mut wrong = request_decoder()
+    if let Err(why) = wrong.push_prefix(Span.of("other".as_bytes()), input, head.slice_mut(), body.slice_mut(), line.slice_mut()):
+        if let WrongAuthority = why:
+            return 0
+    return 9
+
+fn main(out: Console<Write>):
+    let next = "GET / HTTP/1.1\r\nHost: test\r\n\r\n".as_bytes()
+    out.print_int(splits("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 3\r\n\r\nABCGET / HTTP/1.1\r\nHost: test\r\n\r\n".as_bytes(), next))
+    out.print_int(splits("POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n2\r\nBC\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: test\r\n\r\n".as_bytes(), next))

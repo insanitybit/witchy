@@ -32,7 +32,11 @@ impl Extract<Command> for Routes:
         if self.count.matches(request):
             return Ok(Count)
         if self.stop.matches(request):
-            return Ok(Stop)
+            // The body follows three shorter, bodyless requests in the
+            // same workspace. The decoder must see exactly one number.
+            let code: U64 = request.json_direct(allocator)?
+            if code == 17:
+                return Ok(Stop)
         return Err(not_found())
 
 fn routes() -> Result<Routes, RouteError>:
@@ -82,7 +86,7 @@ fn client(net: Net, allocator: Allocator) -> U64 suspends:
     answered += ask(&first, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 49)
     answered += ask(&first, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 50)
     answered += ask(&first, "GET /count HTTP/1.1\r\nHost: 127.0.0.1:47652\r\n\r\n", 51)
-    answered += ask(&first, "POST /stop HTTP/1.1\r\nHost: 127.0.0.1:47652\r\nContent-Length: 0\r\n\r\n", 48)
+    answered += ask(&first, "POST /stop HTTP/1.1\r\nHost: 127.0.0.1:47652\r\nContent-Length: 2\r\n\r\n17", 48)
     first.close()
     let Ok(second): Socket = net.connect("127.0.0.1:47652") else Err(error):
         return 9004

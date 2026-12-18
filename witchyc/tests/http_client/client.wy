@@ -13,6 +13,7 @@ import span
 import rand
 import tls_trust_pem
 import json_tree
+import json_reader
 import json_typed
 import http_client
 
@@ -198,7 +199,8 @@ fn checks(api: &mut HttpClient, clock: &Clock) -> Result<U64, U64> suspends:
     let grace = NewUser("Grace")
     if is_user(api.json(api.post("/users").json_body(&grace)), 2, "Grace") != 0:
         return Err(21)
-    // 22: the response itself, for a caller that wants status and headers.
+    // 22: inspect the headers and then reuse the connection for
+    // a shorter request with no custom header and a typed response.
     match api.send(api.get("/users/1").header("X-Trace", "abc")):
         Ok(response):
             let mut good = response.status() == 200 && response.success() && response.body().len() == 21
@@ -217,6 +219,12 @@ fn checks(api: &mut HttpClient, clock: &Clock) -> Result<U64, U64> suspends:
                 return Err(22)
         Err(error):
             return Err(22)
+    let opened = api.opened()
+    let direct: Result<U64, ClientError> = api.json_direct(api.get("/n"))
+    let Ok(number) = direct else Err(error):
+        return Err(22)
+    if number != 42 || api.opened() != opened:
+        return Err(22)
     // 23: headers the client writes itself cannot be given.
     if text_kind(api.text(api.get("/users/1").header("Host", "elsewhere.test"))) != 15 || text_kind(api.text(api.get("/users/1").header("X-A", "b\r\nX-C: d"))) != 15:
         return Err(23)

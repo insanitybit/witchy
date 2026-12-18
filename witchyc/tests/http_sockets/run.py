@@ -17,8 +17,8 @@ def build(source, output, native):
 
 
 def host(program, native, *flags):
-    command = [program] if native else [os.environ["WITCHY_WASMTIME_HOST"], program, "--fuel=8000000"]
-    return subprocess.Popen([*command, "--deadline-ms=3000", *flags],
+    command = [program] if native else [os.environ["WITCHY_WASMTIME_HOST"], program, "--fuel=8000000", "--deadline-ms=3000"]
+    return subprocess.Popen([*command, *flags],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
