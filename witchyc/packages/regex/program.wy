@@ -97,7 +97,7 @@ fn patch(program: &mut Program, at: U64, out: U64, arg: U64):
     (*place).out = U32.truncate(out)
     (*place).arg = U32.truncate(arg)
 
-fn can_be_empty(tree: &Tree, at: U64) -> Bool:
+pub fn can_be_empty(tree: &Tree, at: U64) -> Bool:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     if kind == EMPTY || kind == LOOK:

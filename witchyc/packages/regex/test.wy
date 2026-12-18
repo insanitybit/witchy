@@ -438,3 +438,28 @@ test fn scalars_of_every_size_are_told_apart(allocator: &Allocator) -> Result<()
     agrees(allocator, "\\p{L}{2,}\\P{L}", text.as_slice())?
     agrees(allocator, "[^\\p{Lu}]{30,}\\p{Lu}", text.as_slice())?
     return agrees(allocator, "(?s).\\p{So}+[\\u{10000}-\\u{20000}]*\$", text.as_slice())
+
+test fn what_cannot_be_of_a_match_is_passed_over(allocator: &Allocator) -> Result<(), Failure>:
+    // The letter found first belongs to the lead of the one after it.
+    finds(allocator, "(?:[a-e][^!]{16,40}|Q)Q", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzQQ", "30-32;")?
+    finds(allocator, "(?:[a-e][^!]{16,40}|Q)Q", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzQ, QQ", "33-35;")?
+    // Here it may be a match without any lead.
+    finds(allocator, "(?:[a-e][^!]{16,40})?Q", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzQ", "30-31;")?
+    let text = repeated(allocator, " ,Q QQ, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaQ -- жQж Q", 12, " Q")?
+    agrees(allocator, "\\w+Q", text.as_slice())?
+    agrees(allocator, "\\w*Q", text.as_slice())?
+    agrees(allocator, "[^ ]{3,60}Q", text.as_slice())?
+    return agrees(allocator, "\\b[a-z]{20,}Q|\\w+ж", text.as_slice())
+
+// These are told by a byte or two that all have, and then one from another.
+test fn words_that_begin_alike_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
+    let text = repeated(allocator, "Street, Sherlock; Strand shers Жизнь жизнь Жар Stranger", 9, " Street")?
+    // All the engines ask the same prefilter, so what it finds is written out here.
+    finds(allocator, "Sherlock|Street", "a Street, a Sherlock, a Strand and some more", "2-8;12-20;")?
+    finds(allocator, "Sherlock|Street|Strand", "a Street, a Sherlock, a Strand and some more", "2-8;12-20;24-30;")?
+    finds(allocator, "(?i)жар|жи", "Жар, жар, ЖИ, жи and some more after that", "0-6;8-14;16-20;22-26;")?
+    agrees(allocator, "Sherlock|Street", text.as_slice())?
+    agrees(allocator, "Sherlock|Street|Strand", text.as_slice())?
+    agrees(allocator, "(?i)sherlock|(?i)street", text.as_slice())?
+    agrees(allocator, "(?i)жизнь", text.as_slice())?
+    return agrees(allocator, "Stranger|Strand|Street,", text.as_slice())

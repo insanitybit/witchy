@@ -294,7 +294,7 @@ impl Regex:
         let groups = (*program).groups
         let slots: Vec<U64> = Vec.filled(allocator, groups * 2, UNSET)?
         let filter = (*self).filter.cell(0)
-        return new_cache(program, (*self).turns && (*self).cache_size > 0, allocator, slots, (*self).cache_size, 1, groups * 2 - 1, (*filter).useful)
+        return new_cache(program, (*self).turns && (*self).cache_size > 0, allocator, slots, (*self).cache_size, 1, groups * 2 - 1, is_useful(filter))
 
     // Groups, the whole match included.
     pub fn group_count(self: &Regex) -> U64:
@@ -373,7 +373,7 @@ impl Regex:
         let which = (*cache).dfas.len() - 1
         let mut seen = false
         let filter = (*self).filter.cell(0)
-        if (*filter).useful && !input.anchored && !(*self).rooted && !(*self).tailed:
+        if is_useful(filter) && !input.anchored && !(*self).rooted && !(*self).tailed:
             let dfa = (*cache).dfas.cell_mut(which)
             input.from = sighted(self, dfa, (*cache).rear.cell_mut(0), input.text, input.from, input.to)
             if input.from == NONE:

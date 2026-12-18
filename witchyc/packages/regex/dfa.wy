@@ -1013,20 +1013,28 @@ pub fn start_of(program: &Program, rear: &mut Rear, text: &[U8], from: U64, to: 
     return earliest((*room).made.cell(0), (*rear).dfas.cell_mut(0), (*rear).makers.cell_mut(0), text, from, to, lead)
 
 // To go back this far by bytes and then forward again costs no more than to ask the automaton.
-const STEPS: U64 = 48
+const STEPS: U64 = 16
 
 // The first place at or after `from` where a match could start, or the text's length.
 pub fn next_candidate(filter: &Prefilter, program: &Program, rear: &mut Rear, text: &[U8], from: U64) -> U64:
-    let found = next_sequence(filter, text, from).at
-    if (*filter).back_most == 0 || found == text.len():
+    let mut found = next_sequence(filter, text, from).at
+    if (*filter).back_most == 0:
         return found
-    let near = step_back(filter, text, from, found, STEPS)
-    if near + STEPS > found || near == from:
-        return near
-    let start = start_of(program, rear, text, from, found, true)
-    if start == GAVE_UP:
-        return step_back(filter, text, from, found, NONE)
-    return if start == NONE: found else: start
+    let mut least = from
+    while found < text.len():
+        let near = step_back(filter, text, least, found, STEPS)
+        if near + STEPS > found || near == least:
+            return near
+        let start = start_of(program, rear, text, least, found, true)
+        if start == GAVE_UP:
+            return step_back(filter, text, least, found, NONE)
+        // A match may start here too, but then what was found is not yet what it goes on to.
+        if start < found || (start == found && !(*filter).led):
+            return start
+        // No match has come as far as this, so none that starts before it is left.
+        least = found
+        found = next_sequence(filter, text, found + 1).at
+    return found
 
 // As the PikeVM's search, with slots[0] and slots[1] the match and the rest its groups when
 // the automaton has tags for them. GAVE_UP when the PikeVM should do it.

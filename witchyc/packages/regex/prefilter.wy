@@ -11,6 +11,7 @@ import vec
 import "set.wy"
 import "syntax.wy"
 import "program.wy"
+import "program.wy"
 
 // How far into a match the places tested may be, and how far when there is but one sequence.
 const DEEPEST: U64 = 12
@@ -18,6 +19,8 @@ const DEEPEST_ALONE: U64 = 32
 // How long a sequence may be. Past DEEPEST one only grows while there is no choice.
 const LONGEST: U64 = 48
 const MOST_SEQUENCES: U64 = 256
+// Sequences met less often than this are as good as any.
+const SELDOM: U64 = 5  // in ten-thousandths
 
 // Sequences end to end, four words for each set. `ends` holds where each ends, in sets, and
 // the bit OPEN while more may be added to it.
@@ -33,24 +36,27 @@ pub type Prefilter derive(Discard):
     bucket: Vec<U8>
     // For each place tested, 16 bytes for low halves and 16 for high ones, a bit a bucket.
     tables: Vec<U8>
-    // The places tested, from the start of a match, and how many.
+    // The places tested, from the start of a match, and how many: 0 when it is of no use.
     first: U64
     second: U64
     third: U64
     places: U64
-    // A single sequence whose sets at the places are a byte, or two that differ in a bit.
+    // About how many places of a text are expected to pass, of each that is tested.
+    rate: F64
+    // What may be at each place, in any sequence, is a byte or two that differ in a bit.
     pair: Bool
     mask0: U64
     byte0: U64
     mask1: U64
     byte1: U64
-    useful: Bool
     // What was found may come after a part of the match that has no sequences worth testing
     // for. Such a part is at most `back_most` bytes, all of them in the set `back`.
     back: Vec<U64>
     back_most: U64
     // The node that the sequences begin with, when there is such a part.
     inner: U64
+    // Whether that part matches something at least.
+    led: Bool
     // The sequences are the whole pattern, the better first: what is found is the match.
     exact: Bool
     // CARD bytes for each sequence, to check sixteen of its places at once: their masks, what
@@ -317,8 +323,11 @@ fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
         return (255 ^ vary, all)
     return (0, 0)
 
+pub fn is_useful(p: &Prefilter) -> Bool:
+    return (*p).places > 0
+
 fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0, NONE, false, Vec.new())
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 1.0, false, 0, 0, 0, 0, Vec.new(), 0, NONE, false, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
 fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
@@ -361,11 +370,13 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
         copy_all(&mut found, &part, allocator, false)?
         if crowded(&found):
             return Ok(none_useful())
-    let mut made = choose(found, allocator)?
-    made.exact = made.useful && exact
-    if made.useful || (*tree).roots.len() != 1:
+    let mut made = choose(found, 0.02, allocator)?
+    made.exact = is_useful(&made) && exact
+    if made.exact || (*tree).roots.len() != 1 || (is_useful(&made) && made.rate * 10000.0 < F64.from_u64(SELDOM)):
         return Ok(made)
-    // Perhaps something later in the pattern is worth looking for.
+    // Perhaps something later in the pattern is better to look for. To go back from that costs
+    // more, so it has to be much less often met.
+    let mut limit = if is_useful(&made): made.rate / 8.0 else: 0.02
     let mut at = U32.to_u64((*tree).roots[0])
     while tree.node(at).kind == U32.truncate(GROUP):
         at = U32.to_u64(tree.node(at).a)
@@ -375,9 +386,11 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut most: U64 = 0
     let mut child = U32.to_u64(tree.node(at).a)
     let mut tries: U64 = 0
+    let mut led = false
     while tries < 8:
         tries += 1
         most = U64.min(most + bytes_of(tree, child, &mut back, allocator)?, NONE)
+        led = led || !can_be_empty(tree, child)
         child = U32.to_u64(tree.node(child).next)
         if child == NONE:
             break
@@ -388,16 +401,22 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
             let mut longer = extend(tree, part, &rest, allocator)?
             memory.exchange(&mut rest, &mut longer)
             part = U32.to_u64(tree.node(part).next)
-        let mut later = choose(rest, allocator)?
-        if later.useful:
-            memory.exchange(&mut later.back, &mut back)
+        let mut later = choose(rest, limit, allocator)?
+        if is_useful(&later):
+            for word in &back:
+                push(&mut later.back, allocator, *word)?
             later.back_most = most
             later.inner = child
-            return Ok(later)
+            later.led = led
+            limit = later.rate / 8.0
+            memory.exchange(&mut made, &mut later)
+            if made.rate * 10000.0 < F64.from_u64(SELDOM):
+                break
     return Ok(made)
 
-// The best places to test sequences at, and the tables for that.
-fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
+// The best places to test sequences at, and the tables for that. None is useful when more than
+// `limit` of all places would pass.
+fn choose(given: Sequences, limit: F64, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = given
     let count = found.ends.len()
     let mut shortest = if count == 1: DEEPEST_ALONE else: DEEPEST
@@ -430,6 +449,9 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
             if sum < best:
                 best = sum
                 best_at = place
+        // To test a place that lets most pass is slower than to check those in full.
+        if places > 0 && best > rate * 0.25:
+            break
         for i in 0..count:
             rates[i] = rates[i] * weights[i * shortest + best_at]
         chosen[places] = best_at
@@ -437,7 +459,7 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
         rate = best
         if places == 2:
             enough = 0.001
-    if rate > 0.02:
+    if rate > limit:
         return Ok(none_useful())
 
     let mut made = none_useful()
@@ -445,21 +467,13 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
     made.second = if places > 1: chosen[1] else: chosen[0]
     made.third = if places > 2: chosen[2] else: made.second
     made.places = places
-    made.useful = true
-    if count == 1:
-        let (mask0, byte0) = masked(&found.sets, made.first)
-        let (mask1, byte1) = masked(&found.sets, made.second)
-        if mask0 != 0 && mask1 != 0:
-            made.pair = true
-            made.mask0 = mask0
-            made.byte0 = byte0
-            made.mask1 = mask1
-            made.byte1 = byte1
+    made.rate = rate
+    find_pair(&found, shortest, &mut made, allocator)?
     // Sequences alike at the first place tested go together.
     let mut tables: Vec<U8> = Vec.filled(allocator, 96, 0)?
     let mut heads: Vec<U64> = Vec.new()
     for i in 0..count:
-        let head = (start_of(&found, i) + chosen[0]) * 4
+        let head = (start_of(&found, i) + made.first) * 4
         let mut bucket = heads.len() / 4
         for b in 0..heads.len() / 4:
             if heads[b * 4] == found.sets[head] && heads[b * 4 + 1] == found.sets[head + 1] && heads[b * 4 + 2] == found.sets[head + 2] && heads[b * 4 + 3] == found.sets[head + 3]:
@@ -496,6 +510,63 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
     memory.exchange(&mut made.tables, &mut tables)
     memory.exchange(&mut made.sequences, &mut found)
     return Ok(made)
+
+// What it costs to test a block by tables for each place, to compare one byte of each, and to look
+// at a place that passed, in tenths of a cycle. The last grows with the sequences there are.
+const BY_TABLE: U64 = 22
+const BY_BYTE: U64 = 10
+const TO_CHECK: U64 = 300
+
+// Compare bytes, if it is cheaper than the tables for the places chosen: at one or two places
+// where all sequences have the same byte, or two that differ in a bit.
+fn find_pair(found: &Sequences, shortest: U64, made: &mut Prefilter, allocator: &Allocator) -> Result<(), U64>:
+    let count = (*found).ends.len()
+    let check_cost = F64.from_u64((TO_CHECK + 100 * count) * 16)
+    let best = F64.from_u64(BY_TABLE * (*made).places) + (*made).rate * check_cost
+    let mut either: Vec<U64> = Vec.filled(allocator, shortest * 4, 0)?
+    for i in 0..count:
+        for word in 0..shortest * 4:
+            either[word] = either[word] | (*found).sets[start_of(found, i) * 4 + word]
+    let mut first = NONE
+    let mut second = NONE
+    let mut rate0 = 1.0
+    let mut rate1 = 1.0
+    for place in 0..shortest:
+        let (mask, _) = masked(&either, place)
+        if mask == 0:
+            continue
+        let rate = weigh(&either, place)
+        if rate < rate0:
+            second = first
+            rate1 = rate0
+            first = place
+            rate0 = rate
+        else if rate < rate1:
+            second = place
+            rate1 = rate
+    if first == NONE:
+        return Ok(())
+    let one = F64.from_u64(BY_BYTE) + rate0 * check_cost
+    let two = F64.from_u64(BY_BYTE * 2) + rate0 * rate1 * check_cost
+    let alone = second == NONE || one < two
+    let least = if alone: one else: two
+    if least > best:
+        return Ok(())
+    if alone:
+        second = first
+    let (mask0, byte0) = masked(&either, first)
+    let (mask1, byte1) = masked(&either, second)
+    (*made).pair = true
+    (*made).places = if alone: 1 else: 2
+    (*made).rate = if alone: rate0 else: rate0 * rate1
+    (*made).first = first
+    (*made).second = second
+    (*made).third = second
+    (*made).mask0 = mask0
+    (*made).byte0 = byte0
+    (*made).mask1 = mask1
+    (*made).byte1 = byte1
+    return Ok(())
 
 // The size of the first sequence of some buckets that is at a place, or 0.
 fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> U64:
@@ -584,6 +655,9 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
 
 // Blocks that start at from ..= last, of which the last may have places in it already tested.
 // A size of 0 when there is no candidate.
+//
+// Where hits are many the next is near, so a few blocks are looked at one by one, before going on
+// several at a time. What does either calls nothing, to keep its vectors in registers.
 fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
     let mask0 = U8x16.splat(U8.truncate((*p).mask0))
     let mask1 = U8x16.splat(U8.truncate((*p).mask1))
@@ -591,25 +665,53 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
     let byte1 = U8x16.splat(U8.truncate((*p).byte1))
     let first = (*p).first
     let second = (*p).second
+    // Of a single sequence, which is mostly short, one look at its card tells.
+    let cards = (*p).cards.as_slice()
+    let size = U32.to_u64((*p).sequences.ends[0]) & ~OPEN
+    let one = (*p).sequences.ends.len() == 1
+    let masks = if one: U8x16.load(cards, 0) else: U8x16.splat(0)
+    let bytes = if one: U8x16.load(cards, 16) else: U8x16.splat(0)
+    let short = one && cards[32] == 1 && size <= 16
     let mut at = from
     while at < last + 16:
+        let place = near_pair(text, at, last, first, second, mask0, byte0, mask1, byte1, masks, bytes)
+        if place != NONE_NEAR:
+            if short && place + 16 <= text.len():
+                return Found(place, size)
+            let checked = check(p, text, place, 255)
+            if checked > 0:
+                return Found(place, checked)
+            at = place + 1
+            continue
+        at += NEAR_BYTES
         if at + 48 <= last:
-            at += pairs_apart(text.part(at + first, last + first + 16), text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
-        // The block with the hit is among the next four.
-        let end = U64.min(last + 16, at + 64)
-        while at < end:
-            let tested = at - U64.min(at, last)
-            at -= tested
-            let hits = U8x16.load(text, at + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + second).bit_and(mask1).cmp_eq(byte1))
-            let mut bits = hits.bitmask() & (65535 << tested)
+            let text0 = text.part(at + first, last + first + 16)
+            if (*p).places == 1:
+                at += ones_apart(text0, mask0, byte0)
+            else:
+                at += pairs_apart(text0, text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
+    return Found(at, 0)
+
+const NEAR_BYTES: U64 = 64
+const NONE_NEAR: U64 = 18446744073709551615
+
+// The first place in the next NEAR_BYTES that passes both tests and the sequence's card, or only
+// the tests where there is no room for that.
+fn near_pair(text: &[U8], from: U64, last: U64, first: U64, second: U64, mask0: U8x16, byte0: U8x16, mask1: U8x16, byte1: U8x16, masks: U8x16, bytes: U8x16) -> U64:
+    let mut step = from
+    let end = U64.min(last + 16, from + NEAR_BYTES)
+    while step < end:
+        let at = U64.min(step, last)
+        let hits = U8x16.load(text, at + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + second).bit_and(mask1).cmp_eq(byte1))
+        if hits.any():
+            let mut bits = hits.bitmask() & (65535 << ((step - at) & 63))
             while bits != 0:
                 let place = at + U64.trailing_zeros(bits)
-                let size = check(p, text, place, 255)
-                if size > 0:
-                    return Found(place, size)
+                if place + 16 > text.len() || !U8x16.load(text, place).bit_and(masks).bit_xor(bytes).any():
+                    return place
                 bits = bits & (bits - 1)
-            at += 16
-    return Found(at, 0)
+        step += 16
+    return NONE_NEAR
 
 // Each byte's high four bits. U8x16.shift_right is a call, as it calls others, and a call
 // here would put every vector in memory.
@@ -625,40 +727,52 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
     let high1 = U8x16.load(tables, 48)
     let low2 = U8x16.load(tables, 64)
     let high2 = U8x16.load(tables, 80)
-    let half = U8x16.splat(15)
-    let nothing = U8x16.splat(0)
     let first = (*p).first
     let second = (*p).second
     let third = (*p).third
     let mut at = from
     while at < last + 16:
+        let near = near_block(text, at, last, first, second, third, low0, high0, low1, high1, low2, high2)
+        if near != NONE_NEAR:
+            let place = near & ((1 << 56) - 1)
+            let size = check(p, text.part(0, room), place, near >> 56)
+            if size > 0:
+                return Found(place, size)
+            at = place + 1
+            continue
+        at += NEAR_BYTES
         if at + 16 <= last:
             let text0 = text.part(at + first, last + first + 16)
             let text1 = text.part(at + second, last + second + 16)
-            if (*p).places < 3:
+            if (*p).places == 1:
+                at += blocks_by_one(text0, low0, high0)
+            else if (*p).places == 2:
                 at += blocks_by_two(text0, text1, low0, high0, low1, high1)
             else:
                 at += blocks_apart(text0, text1, text.part(at + third, last + third + 16), low0, high0, low1, high1, low2, high2)
-        let end = U64.min(last + 16, at + 32)
-        while at < end:
-            let tested = at - U64.min(at, last)
-            at -= tested
-            let x = U8x16.load(text, at + first)
-            let y = U8x16.load(text, at + second)
-            let z = U8x16.load(text, at + third)
-            let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
-            let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
-            let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(high_half(z)))
-            let hits = hit0.bit_and(hit1).bit_and(hit2)
-            let mut bits = (65535 ^ hits.cmp_eq(nothing).bitmask()) & (65535 << tested)
-            while bits != 0:
-                let i = U64.trailing_zeros(bits)
-                let size = check(p, text.part(0, room), at + i, U8.to_u64(hits.lane(i)))
-                if size > 0:
-                    return Found(at + i, size)
-                bits = bits & (bits - 1)
-            at += 16
     return Found(at, 0)
+
+// The first place in the next NEAR_BYTES that passes the tests, with its buckets above that.
+fn near_block(text: &[U8], from: U64, last: U64, first: U64, second: U64, third: U64, low0: U8x16, high0: U8x16, low1: U8x16, high1: U8x16, low2: U8x16, high2: U8x16) -> U64:
+    let half = U8x16.splat(15)
+    let mut step = from
+    let end = U64.min(last + 16, from + NEAR_BYTES)
+    while step < end:
+        let at = U64.min(step, last)
+        let x = U8x16.load(text, at + first)
+        let y = U8x16.load(text, at + second)
+        let z = U8x16.load(text, at + third)
+        let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
+        let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
+        let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(high_half(z)))
+        let hits = hit0.bit_and(hit1).bit_and(hit2)
+        if hits.any():
+            let bits = (65535 ^ hits.cmp_eq(U8x16.splat(0)).bitmask()) & (65535 << ((step - at) & 63))
+            if bits != 0:
+                let i = U64.trailing_zeros(bits)
+                return (at + i) | (U8.to_u64(hits.lane(i)) << 56)
+        step += 16
+    return NONE_NEAR
 
 // As `glance`, a byte at a time.
 fn peek(tables: &[U8], text: &[U8], from: U64, first: U64, second: U64) -> Bool:
@@ -761,6 +875,43 @@ fn blocks_by_two(text0: &[U8], text1: &[U8], low0: U8x16, high0: U8x16, low1: U8
         if a0.bit_and(a1).bit_or(b0.bit_and(b1)).any():
             return at
         at += 32
+    return at
+
+// The same when one place is.
+fn blocks_by_one(text0: &[U8], low0: U8x16, high0: U8x16) -> U64:
+    ensures true
+    proof:
+        auto
+    let half = U8x16.splat(15)
+    let mut at: U64 = 0
+    while text0.len() - at >= 32:
+        invariant at <= text0.len()
+        let v0 = text0.part_proved(at, at + 32)
+        let x = U8x16.load_proved(v0, 0)
+        let u = U8x16.load_proved(v0, 16)
+        let a = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
+        let b = low0.swizzle(u.bit_and(half)).bit_and(high0.swizzle(high_half(u)))
+        if a.bit_or(b).any():
+            return at
+        at += 32
+    return at
+
+// The same for a byte, or two that differ in a bit, four blocks at a time.
+fn ones_apart(text0: &[U8], mask0: U8x16, byte0: U8x16) -> U64:
+    ensures true
+    proof:
+        auto
+    let mut at: U64 = 0
+    while text0.len() - at >= 64:
+        invariant at <= text0.len()
+        let v = text0.part_proved(at, at + 64)
+        let a0 = U8x16.load_proved(v, 0).bit_and(mask0).cmp_eq(byte0)
+        let a1 = U8x16.load_proved(v, 16).bit_and(mask0).cmp_eq(byte0)
+        let a2 = U8x16.load_proved(v, 32).bit_and(mask0).cmp_eq(byte0)
+        let a3 = U8x16.load_proved(v, 48).bit_and(mask0).cmp_eq(byte0)
+        if a0.bit_or(a1).bit_or(a2.bit_or(a3)).any():
+            return at
+        at += 64
     return at
 
 // The same for pairs, four blocks at a time.
