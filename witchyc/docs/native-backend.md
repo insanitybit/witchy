@@ -1840,9 +1840,13 @@ uses the existing vector value. Equal SSA operands use one broadcast.
 
 On macOS ARM64 a pair of running sums can use separate registers after
 inlining. Packing a quotient into a pair can make both sums wait for
-the later division operand. When both division inputs come from
-existing scalar values, the compiler can keep two independent chains.
-The private argument and result conventions stay unchanged.
+the later division operand. Both division inputs must already come
+from scalar values. The cost model looks for two integer-to-float
+conversions where one integer feeds the calculation of the other
+through one or two arithmetic operations in the update block. One
+division can begin while the other divisor is being formed. Independent
+conversions and ordinary floating-point pairs keep their packed
+arithmetic. The private argument and result conventions stay unchanged.
 
 The rewrite needs one incoming seed and one update, both passed by
 unconditional jumps. It checks all uses, including branch arguments and

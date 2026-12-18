@@ -58,6 +58,60 @@ fn fields(f: &Function, value: Value) -> Option<[Value; 2]> {
     Some(pair.map(|v| d.resolve_aliases(v)))
 }
 
+// Profitability only. Two divides and two adds use more arithmetic
+// instructions than a packed divide and add. Prefer the scalar schedule
+// when one integer divisor feeds the calculation of the other. A scalar
+// conversion and divide can then start before the second lane is ready.
+// Look through at most two local operations. Keep the original checked
+// instructions, their results and their trap sites intact.
+fn staggered_divisors(f: &Function, block: Block, divisors: [Value; 2]) -> bool {
+    fn depends(f: &Function, block: Block, later: Value, earlier: Value, depth: u8) -> bool {
+        let Some(inst) = definition(f, later) else {
+            return false;
+        };
+        if f.layout.inst_block(inst) != Some(block) {
+            return false;
+        }
+        let Data::Binary {
+            opcode:
+                Op::Iadd
+                | Op::Isub
+                | Op::Imul
+                | Op::Ishl
+                | Op::Ushr
+                | Op::Sshr
+                | Op::UaddOverflow
+                | Op::SaddOverflow
+                | Op::UsubOverflow
+                | Op::SsubOverflow
+                | Op::UmulOverflow
+                | Op::SmulOverflow,
+            args,
+        } = f.dfg.insts[inst]
+        else {
+            return false;
+        };
+        args.into_iter().any(|v| {
+            let v = f.dfg.resolve_aliases(v);
+            v == earlier || depth > 1 && depends(f, block, v, earlier, depth - 1)
+        })
+    }
+    let [Some(a), Some(b)] = divisors.map(|v| {
+        let inst = definition(f, v)?;
+        let Data::Unary {
+            opcode: Op::FcvtFromUint | Op::FcvtFromSint,
+            arg,
+        } = f.dfg.insts[inst]
+        else {
+            return None;
+        };
+        (f.layout.inst_block(inst) == Some(block)).then(|| f.dfg.resolve_aliases(arg))
+    }) else {
+        return false;
+    };
+    a != b && (depends(f, block, a, b, 2) || depends(f, block, b, a, 2))
+}
+
 fn candidate(f: &Function, sum: Inst, fuel: &mut usize) -> Option<Fold> {
     let d = &f.dfg;
     let Data::Binary {
@@ -93,11 +147,8 @@ fn candidate(f: &Function, sum: Inst, fuel: &mut usize) -> Option<Fold> {
     };
     let numerators = fields(f, num)?;
     let denominators = fields(f, den)?;
-    if numerators[0] == numerators[1] && denominators[0] == denominators[1] {
-        return None;
-    }
     let body = f.layout.inst_block(sum)?;
-    if f.layout.inst_block(divide)? != body {
+    if f.layout.inst_block(divide)? != body || !staggered_divisors(f, body, denominators) {
         return None;
     }
     let back = f.layout.last_inst(body)?;

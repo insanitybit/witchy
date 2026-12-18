@@ -10136,7 +10136,10 @@ fn ratios(data: &[F64], seed: F64) -> Output:
     for i in 0..data.len():
         let x = data[i]
         let gains = Scores(x, x)
-        let scales = Scores(x + 1.0, x + 2.0)
+        let count = U64.wrapping_add(i, 5)
+        let width = U64.wrapping_mul(count, count)
+        let next = U64.wrapping_add(width, count)
+        let scales = Scores(F64.from_u64(width), F64.from_u64(next))
         sums = Scores(sums.left + gains.left / scales.left,
             sums.right + gains.right / scales.right)
     return Output(F64.bits(sums.left), F64.bits(sums.right))
@@ -10152,7 +10155,10 @@ fn residuals(data: &[F64], seed: F64) -> Output:
     for i in 0..data.len():
         let x = data[i]
         let gains = Scores(x, x + 1.0)
-        let scales = Scores(x + 3.0, x + 3.0)
+        let count = U64.wrapping_add(i, 7)
+        let width = U64.wrapping_mul(count, count)
+        let volume = U64.wrapping_mul(width, count)
+        let scales = Scores(F64.from_u64(volume), F64.from_u64(width))
         sums = difference(quotient(gains, scales), sums)
     return Output(F64.bits(sums.left), F64.bits(sums.right))
 
@@ -10161,10 +10167,22 @@ fn transfer(values: &[F64], seed: F64) -> Scores:
     for i in 0..values.len():
         let x = values[i]
         let nums = Scores(x, x)
-        let dens = Scores(x + 1.0, x + 2.0)
+        let count = U64.wrapping_add(i, 1)
+        let next = U64.wrapping_add(count, 1)
+        let dens = Scores(F64.from_u64(count), F64.from_u64(next))
         sums = Scores(sums.left + nums.left / dens.left,
             sums.right + nums.right / dens.right)
     return sums
+
+fn simultaneous(data: &[F64], seed: F64) -> Output:
+    let mut sums = Scores(seed, -0.0)
+    for i in 0..data.len():
+        let x = data[i]
+        let nums = Scores(x, x)
+        let dens = Scores(x + 1.0, x + 2.0)
+        sums = Scores(sums.left + nums.left / dens.left,
+            sums.right + nums.right / dens.right)
+    return Output(F64.bits(sums.left), F64.bits(sums.right))
 
 fn scaled(data: &[F64], divisor: Scores) -> Output:
     let mut sums = Scores(0.0, -0.0)
@@ -10191,23 +10209,29 @@ fn main(out: Console<Write>):
         let c = scaled(chunk, Scores(0.25, 2.0))
         out.print_int(c.a)
         out.print_int(c.b)
+        let d = simultaneous(chunk, 1.0)
+        out.print_int(d.a)
+        out.print_int(d.b)
 """)
     # Compute both lanes independently. Every prefix includes the exact
     # original seed, including the sign of zero for the empty prefix.
     expected = []
     a, b, c, d = 0.5, -0.0, -0.0, -1.0
     e, f, g, h = 0.25, 0.5, 0.0, -0.0
-    for x in [None, 1.0, 3.0, 5.0, -0.5, -0.0, 0.5, 1e-13]:
+    u, v = 1.0, -0.0
+    for i, x in enumerate([None, 1.0, 3.0, 5.0, -0.5, -0.0, 0.5, 1e-13], start=-1):
         if x is not None:
-            a += x / (x + 1.0)
-            b += x / (x + 2.0)
-            c = x / (x + 3.0) - c
-            d = (x + 1.0) / (x + 3.0) - d
-            e += x / (x + 1.0)
-            f += x / (x + 2.0)
+            a += x / (i + 5)**2
+            b += x / ((i + 5) * (i + 6))
+            c = x / (i + 7)**3 - c
+            d = (x + 1.0) / (i + 7)**2 - d
+            e += x / (i + 1)
+            f += x / (i + 2)
             g += x / 0.25
             h += (x + 1.0) / 2.0
-        for value in (a, b, c, d, e, f, g, h):
+            u += x / (x + 1.0)
+            v += x / (x + 2.0)
+        for value in (a, b, c, d, e, f, g, h, u, v):
             expected.append(str(struct.unpack("<Q", struct.pack("<d", value))[0]))
     output = ("\n".join(expected) + "\n").encode()
     for enabled in (True, False):
@@ -10222,8 +10246,8 @@ fn main(out: Console<Write>):
         # recurrence splits too, within the one-per-function budget.
         assert sites == ({"ratios", "residuals", "main"} if selected else set()), sites
         if arm_counts or platform.machine() in ("x86_64", "AMD64"):
-            for name in ("ratios", "residuals", "transfer", "scaled"):
-                # A whole-pair exit and an already packed divisor retain SIMD.
+            for name in ("ratios", "residuals", "transfer", "scaled", "simultaneous"):
+                # Keep SIMD for whole pairs, packed inputs and equal-depth divisors.
                 count = 2 if name in sites else 1
                 assert functions[name].count(" = fdiv") == count, functions[name]
 
