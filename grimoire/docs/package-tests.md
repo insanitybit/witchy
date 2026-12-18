@@ -47,6 +47,12 @@ Diagnostics name your files (`tests/samples.wy:12:5`), not the staged copy the s
 
 ## One command, and the time a case gets
 
+The runner can start up to four consecutive cases together when it knows all
+their dependencies and they take no inputs beyond a private allocator. Each
+has its own process. The runner reports results and records passes in suite
+order, stopping at the first failure. Cases with other inputs, `always` cases,
+calls into package C code and runs with `--task-order` execute one at a time.
+
 `grimoire test .` runs the native cases and then each executable the manifest declares with `[[test]]` (name, project, exact stdout, and optionally `stdin`: the text given as its standard input when its grant document grants `[input] ... = { stdin = true }`; empty otherwise), and fails if either fails. With a selecting flag (`--case`, `--filter`, `--list`) it runs the native cases only; `--projects` runs only the declared executables.
 
 A case may run for 100 ms. That is the time the host measures inside the case: the host's own start and the module's compilation, which the first case of a run triggers, are not charged to it. Set another limit, from 25 to 4000 ms, for a run with `--case-deadline-ms N` or for the package in its manifest:

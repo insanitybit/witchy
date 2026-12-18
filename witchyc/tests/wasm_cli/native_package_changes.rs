@@ -122,6 +122,22 @@ fn a_case_runs_again_only_when_what_it_reaches_changes() {
 }
 
 #[test]
+fn independent_cases_report_and_cache_in_order_until_the_first_failure() {
+    let suite = Suite::new();
+    suite.write("test.wy", &TESTS.replace("fn scores()", "fn scores(allocator: &Allocator)"));
+    // The four independent cases have distinct inputs. Even if the last one
+    // finishes first, the failure stops both reporting and recording results.
+    suite.write("values.wy", &VALUES.replace("self.left * 2", "self.left * 3"));
+    let failure = suite.run("3", &[]);
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("assertion failed in test.wy::scores"), "{failure:?}");
+    assert_eq!(String::from_utf8(failure.stdout).unwrap(), "ok test.wy::sums\nok test.wy::limits\n");
+    suite.write("values.wy", VALUES);
+    assert_eq!(suite.ran("3"), ["scores", "doubles", "takes"]);
+    assert!(suite.ran("3").is_empty());
+}
+
+#[test]
 fn an_always_test_runs_every_time() {
     let suite = Suite::new();
     let always = TESTS.replace("test fn limits", "always test fn limits");

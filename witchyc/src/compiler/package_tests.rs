@@ -397,6 +397,8 @@ struct RunCase {
     input: Option<Vec<u8>>,
     directories: Vec<TestDirectory>,
     enabled: bool,
+    /// All dependencies are known and the case needs at most a private allocator.
+    independent: bool,
 }
 
 impl RunCase {
@@ -668,7 +670,10 @@ fn run_cases(
     mut changes: Option<&mut changes::Changes<'_>>,
     mut times: Option<&mut times::Times>,
 ) -> Result<(), String> {
-    for (index, case) in run.cases.iter().enumerate() {
+    let NativeRun { cases, assertions, case_deadline, .. } = run;
+    let run_one = |&index: &usize| run_native_case(output, index, &cases[index], assertions, *case_deadline, None);
+    let mut pending = Vec::new().into_iter();
+    for (index, case) in cases.iter().enumerate() {
         if !case.enabled { continue; }
         if case.cached { println!("ok {} (cached)", case.name); continue; }
         if let Some(order) = &run.selection.task_order {
@@ -679,7 +684,17 @@ fn run_cases(
             println!("ok {} ({summary})", case.name);
             continue;
         }
-        let mut result = run_native_case(output, index, case, &run.assertions, run.case_deadline, None);
+        // Most of the time in a short case can be starting its process and sandbox.
+        // Overlap a few independent cases. Stop at any other case, and report and
+        // keep results in suite order only up to the first failure.
+        if pending.len() == 0 && case.independent {
+            let batch: Vec<_> = (index..cases.len()).take(4).take_while(|&i| {
+                let next = &cases[i];
+                next.independent && next.enabled && !next.cached
+            }).collect();
+            pending = super::parallel::map(&batch, run_one).into_iter();
+        }
+        let mut result = pending.next().unwrap_or_else(|| run_one(&index));
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         if let (Some(changes), Some(Ok(key))) = (changes.as_deref_mut(), &case.key) {
             if let Err(why) = &mut result && changes.has_passed(&case.name, key) {
@@ -698,11 +713,12 @@ fn run_cases(
     Ok(())
 }
 
-fn private_case_input(output: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
+fn private_case_input(output: &Path, index: usize, bytes: &[u8]) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let path = output.join("stdin");
+    // A child may still be reading its case number when its neighbour starts.
+    let path = output.join(format!("stdin-{index}"));
     std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
         .open(&path)?.write_all(bytes)?;
     std::fs::File::open(path)
@@ -726,7 +742,7 @@ fn run_native_case(
     let name = &case.name;
     let problem = |error: std::io::Error| format!("{name}: {error}");
     let input = match &case.input {
-        Some(bytes) => private_case_input(output, bytes),
+        Some(bytes) => private_case_input(output, index, bytes),
         None => std::fs::File::open(output.join(format!("case-{index}/input"))),
     }.map_err(problem)?;
     let image = output.join(format!("suite-{}", case.group));
@@ -1585,7 +1601,13 @@ fn build_snapshot(
             };
             build_native_image(&input, (!inspect).then_some(output), group, &snapshot, &source, checked, dirs, releases, proof_selection, &wanted)?;
             for ((key, cached), &index) in found.into_inner().into_iter().zip(selected) {
-                if let Some(run) = run.as_deref_mut() { (run.cases[index].key, run.cases[index].cached) = (Some(key), cached); }
+                if let Some(run) = run.as_deref_mut() {
+                    let prepared = &mut run.cases[index];
+                    // Keep always-run cases and calls into foreign code in sequence.
+                    prepared.independent = key.is_ok() && cases[index].slots.iter()
+                        .all(|(_, slot)| matches!(slot, Slot::Allocator | Slot::OwnedAllocator));
+                    (prepared.key, prepared.cached) = (Some(key), cached);
+                }
             }
             if inspect { continue; }
             for &index in selected {
