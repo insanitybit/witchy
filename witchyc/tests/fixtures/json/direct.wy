@@ -1,0 +1,94 @@
+// Typed decoding with nested objects, escaped field names, unknown
+// members, duplicate keys, malformed input, and partial ownership.
+import console
+import float
+import string
+import text
+import json_typed
+import json_reader
+import vec
+
+type Sample derive(Discard):
+    id: U64
+    value: F64
+
+impl ReadJson for Sample:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<Sample, JsonError>:
+        reader.begin_object()?
+        let mut id: Option<U64> = None
+        let mut value: Option<F64> = None
+        while reader.next_field()?:
+            if reader.field_is("id"):
+                let number = reader.u64()?
+                if let None = id:
+                    id = Some(number)
+            else if reader.field_is("value"):
+                value = Some(reader.f64()?)
+            else:
+                reader.skip_value()?
+        let Some(n) = id else None:
+            return Err(Missing("id"))
+        let Some(x) = value else None:
+            return Err(Missing("value"))
+        return Ok(Sample(n, x))
+
+impl ToJson for Sample:
+    fn to_json(self: &Sample, out: &mut JsonWriter):
+        out.begin_object()
+        out.field("id")
+        out.u64(self.id)
+        out.field("value")
+        out.f64(self.value)
+        out.end_object()
+
+fn decode(out: &Console<Write>, heap: &Allocator, source: &str):
+    let Ok(text) = String.from_str(heap, source) else Err(code):
+        unreachable
+    let result: Result<Vec<Sample>, JsonError> = from_json_direct(&text, heap)
+    text.close()
+    match result:
+        Ok(items):
+            let Ok(output) = to_json_text(&items, heap, 4096) else Err(code):
+                unreachable
+            out.write_string(&output)
+            out.line("")
+            output.close()
+            items.discard()
+        Err(reason):
+            match reason:
+                Malformed(code):
+                    out.print_int(code)
+                Missing(key):
+                    out.line("missing")
+                WrongKind(key):
+                    out.line("kind")
+                ReadNoMemory:
+                    unreachable
+
+fn strings(out: &Console<Write>, heap: &Allocator, source: &str):
+    let Ok(text) = String.from_str(heap, source) else Err(code):
+        unreachable
+    let result: Result<Vec<Vec<String>>, JsonError> = from_json_direct(&text, heap)
+    text.close()
+    match result:
+        Ok(items):
+            let Ok(output) = to_json_text(&items, heap, 4096) else Err(code):
+                unreachable
+            out.write_string(&output)
+            out.line("")
+            output.close()
+            items.discard()
+        Err(reason):
+            out.line("refused")
+
+fn main(console: Console<Write>, allocator: Allocator):
+    decode(&console, &allocator, " [ ] ")
+    decode(&console, &allocator, "[{\"value\":2.5,\"ignore\":[null,{\"nested\":true},false,\"\\u0042\",3.5],\"\\u0069d\":7,\"id\":9},{\"id\":99,\"value\":-5.1e2}]")
+    decode(&console, &allocator, "[{\"id\":1}]")
+    decode(&console, &allocator, "[{\"id\":-1,\"value\":0.0}]")
+    decode(&console, &allocator, "[{\"id\":1,\"value\":0.0},]")
+    decode(&console, &allocator, "[{\"unused\":\"\\uDC00\"}]")
+    decode(&console, &allocator, "[] 7")
+    strings(&console, &allocator, "[[],[\"a\\nb\",\"雪\"]]")
+    strings(&console, &allocator, "[[\"owned\"],[\"also owned\",false]]")
+    strings(&console, &allocator, "[[\"ok\"]] trailing")

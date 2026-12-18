@@ -6,27 +6,63 @@ pub type JsonStringEncoding:
     JsonUtf8
     JsonAscii
 
+// Append escaped UTF-8 directly from a loan. Only ASCII delimiters and
+// controls interrupt a run, so every cut is on a scalar boundary.
+// The limit applies to the quoted value, including both quotes. On
+// failure retain the preceding bytes. Err(1) is allocation, Err(2) size.
+pub fn append_json_text(output: &mut String, allocator: &Allocator, source: &str, limit: U64) -> Result<(), U64>:
+    if limit < 2 || source.len() > limit - 2:
+        return Err(2)
+    let keep = output.byte_len()
+    let result = quote_utf8(output, allocator, source, limit - 2 - source.len())
+    if let Err(_) = result:
+        output.cut(keep)
+    return result
+
+fn quote_utf8(output: &mut String, allocator: &Allocator, text: &str, extra: U64) -> Result<(), U64>:
+    let mut room = extra
+    output.push_text(allocator, "\"")?
+    let bytes = text.as_bytes()
+    let mut start: U64 = 0
+    for at in 0..bytes.len():
+        let b = bytes[at]
+        if b == 34 || b == 92 || b < 32:
+            // The original byte is accounted for. The short escapes add
+            // one byte, the other controls use six bytes in total.
+            let short = b == 34 || b == 92 || b == 8 || b == 9 || b == 10 || b == 12 || b == 13
+            let needed: U64 = if short: 1 else: 5
+            if needed > room:
+                return Err(2)
+            room -= needed
+            if start < at:
+                output.push_text(allocator, text.part(start, at))?
+            escape_scalar(output, allocator, U8.to_u64(b))?
+            start = at + 1
+    if start < bytes.len():
+        output.push_text(allocator, text.part(start, bytes.len()))?
+    return output.push_text(allocator, "\"")
+
 // Append a quoted string. Restore the original bytes of output on failure.
 pub fn append_json_string(output: &mut String, allocator: &Allocator, source: &String, encoding: JsonStringEncoding) -> Result<(), U64>:
-    let keep = output.byte_len()
-    let ascii = match encoding:
+    match encoding:
         JsonUtf8:
-            false
+            return append_json_text(output, allocator, source.as_str(), 18446744073709551615)
         JsonAscii:
-            true
-    let appended = append_quoted(output, allocator, source, ascii)
+            ()
+    let keep = output.byte_len()
+    let appended = append_ascii(output, allocator, source)
     if let Err(reason) = appended:
         output.cut(keep)
     return appended
 
-fn append_quoted(output: &mut String, allocator: &Allocator, text: &String, ascii: Bool) -> Result<(), U64>:
+fn append_ascii(output: &mut String, allocator: &Allocator, text: &String) -> Result<(), U64>:
     output.push_text(allocator, "\"")?
     let bytes = text.as_bytes()
     let mut start: U64 = 0
     let mut at: U64 = 0
     while at < bytes.len():
         let byte = bytes[at]
-        if byte == 34 || byte == 92 || byte < 32 || (ascii && byte >= 127):
+        if byte == 34 || byte == 92 || byte < 32 || byte >= 127:
             output.push_part(allocator, text, start, at)?
             let scalar = text.scalar_at(at)?
             escape_scalar(output, allocator, scalar.value)?

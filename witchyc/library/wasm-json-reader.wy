@@ -1,0 +1,252 @@
+// Direct typed decoding from a borrowed JSON document. Keep the states of
+// open arrays and objects in a word. Only requested strings and the result
+// need owned storage. The tree-based FromJson interface remains independent.
+import "wasm-json.wy"
+import "wasm-json-typed.wy"
+import "wasm-string.wy"
+import "wasm-vec.wy"
+import "wasm-float.wy"
+import "wasm-tasks.wy"
+
+pub sealed type JsonReader<'a>:
+    source: &'a String
+    at: U64
+    depth: U64
+    objects: U64
+    key: U64
+    first: Bool
+    pending: Bool
+
+pub trait ReadJson:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<Self, JsonError>
+
+// A complete document must contain exactly one value. An error after a
+// successful conversion, including trailing input, still owns the result.
+pub fn from_json_direct<T: Any + ReadJson + Discard>(text: &String, allocator: &Allocator) -> Result<T, JsonError>:
+    let mut reader = JsonReader(text, 0, 0, 0, 0, true, true)
+    let read: Result<T, JsonError> = ReadJson.read_json(&mut reader, allocator)
+    let Ok(value) = read else Err(why):
+        return Err(why)
+    if reader.pending || reader.depth != 0:
+        value.discard()
+        return Err(Malformed(2))
+    if json_space(text, reader.at) != text.byte_len():
+        value.discard()
+        return Err(Malformed(6))
+    return Ok(value)
+
+impl JsonReader:
+    fn start(self: &JsonReader) -> Result<U64, JsonError>:
+        if !self.pending:
+            return Err(Malformed(2))
+        let at = json_space(self.source, self.at)
+        if at >= self.source.byte_len():
+            return Err(Malformed(1))
+        return Ok(at)
+
+    fn consumed(self: &mut JsonReader, end: U64):
+        self.at = end
+        self.pending = false
+        self.first = false
+
+    fn open(self: &mut JsonReader, kind: U64) -> Result<(), JsonError>:
+        let at = self.start()?
+        let byte = json_byte(self.source, at)
+        if kind == 0 && byte != 91:
+            return Err(WrongKind("an array"))
+        if kind == 1 && byte != 123:
+            return Err(WrongKind("an object"))
+        if self.depth == 32:
+            return Err(Malformed(4))
+        self.objects = (self.objects << 1) | kind
+        self.depth += 1
+        self.at = at + 1
+        self.first = true
+        self.pending = false
+        return Ok(())
+
+    pub fn begin_array(self: &mut JsonReader) -> Result<(), JsonError>:
+        return self.open(0)
+
+    pub fn begin_object(self: &mut JsonReader) -> Result<(), JsonError>:
+        return self.open(1)
+
+    // A separator commits to one more value. Closing a container also
+    // completes one value in its parent, so the parent cannot be empty.
+    fn next_value(self: &mut JsonReader, kind: U64, close: U64) -> Result<Bool, JsonError>:
+        if self.pending || self.depth == 0 || (self.objects & 1) != kind:
+            return Err(Malformed(2))
+        let mut at = json_space(self.source, self.at)
+        if json_byte(self.source, at) == close:
+            self.objects = self.objects >> 1
+            self.depth -= 1
+            self.consumed(at + 1)
+            return Ok(false)
+        if !self.first:
+            let Ok(after) = json_expect(self.source, at, 44) else Err(code):
+                return Err(Malformed(code))
+            at = json_space(self.source, after)
+        if at >= self.source.byte_len():
+            return Err(Malformed(1))
+        if json_byte(self.source, at) == close:
+            return Err(Malformed(2))
+        // Commit the cursor only after validating the full name and
+        // separator. A malformed key cannot become the pending value.
+        self.key = 0
+        if kind == 1:
+            let Ok(before) = json_expect(self.source, at, 34) else Err(code):
+                return Err(Malformed(code))
+            let Ok(after) = json_skip_string(self.source, before) else Err(code):
+                return Err(Malformed(code))
+            let Ok(end) = json_expect(self.source, json_space(self.source, after), 58) else Err(code):
+                return Err(Malformed(code))
+            self.key = before
+            at = end
+        self.at = at
+        self.pending = true
+        return Ok(true)
+
+    // True precedes one element. False consumes the closing bracket.
+    pub fn next_element(self: &mut JsonReader) -> Result<Bool, JsonError>:
+        return self.next_value(0, 93)
+
+    // While the next member is pending, compare its decoded name
+    // directly with field literals. Repeated keys remain in source order.
+    pub fn next_field(self: &mut JsonReader) -> Result<Bool, JsonError>:
+        return self.next_value(1, 125)
+
+    pub fn field_is(self: &JsonReader, name: &str) -> Bool:
+        return self.pending && self.key != 0 && json_key_equals(self.source, self.key, name)
+
+    // For a dictionary or an unknown schema, take an owned name instead.
+    pub fn next_key(self: &mut JsonReader, allocator: &Allocator) -> Result<Option<String>, JsonError>:
+        let more = self.next_field()?
+        if !more:
+            return Ok(None)
+        let Ok(parsed) = json_string(self.source, self.key, allocator) else Err(code):
+            if code == 5:
+                return Err(ReadNoMemory)
+            return Err(Malformed(code))
+        let JsonText(key, after) = parsed
+        return Ok(Some(key))
+
+    pub fn string(self: &mut JsonReader, allocator: &Allocator) -> Result<String, JsonError>:
+        let at = self.start()?
+        if json_byte(self.source, at) != 34:
+            return Err(WrongKind("a string"))
+        let Ok(parsed) = json_string(self.source, at + 1, allocator) else Err(code):
+            if code == 5:
+                return Err(ReadNoMemory)
+            return Err(Malformed(code))
+        let JsonText(text, next) = parsed
+        self.consumed(next)
+        return Ok(text)
+
+    pub fn boolean(self: &mut JsonReader) -> Result<Bool, JsonError>:
+        let at = self.start()?
+        let b = json_byte(self.source, at)
+        if b != 116 && b != 102:
+            return Err(WrongKind("true or false"))
+        let word: &str = if b == 116: "true" else: "false"
+        let Ok(end) = json_word(self.source, at, word) else Err(code):
+            return Err(Malformed(code))
+        self.consumed(end)
+        return Ok(b == 116)
+
+    pub fn take_null(self: &mut JsonReader) -> Result<Bool, JsonError>:
+        let at = self.start()?
+        if json_byte(self.source, at) != 110:
+            return Ok(false)
+        let Ok(end) = json_word(self.source, at, "null") else Err(code):
+            return Err(Malformed(code))
+        self.consumed(end)
+        return Ok(true)
+
+    fn number_end(self: &JsonReader, at: U64) -> Result<U64, JsonError>:
+        let b = json_byte(self.source, at)
+        if b != 45 && (b < 48 || b > 57):
+            return Err(WrongKind("a number"))
+        let Ok(end) = json_number(self.source, at) else Err(code):
+            return Err(Malformed(code))
+        return Ok(end)
+
+    pub fn u64(self: &mut JsonReader) -> Result<U64, JsonError>:
+        let at = self.start()?
+        let end = self.number_end(at)?
+        let Ok(value) = json_u64(self.source, at, end) else Err(code):
+            return Err(WrongKind("a whole number"))
+        self.consumed(end)
+        return Ok(value)
+
+    pub fn f64(self: &mut JsonReader) -> Result<F64, JsonError>:
+        let at = self.start()?
+        let end = self.number_end(at)?
+        let Ok(value) = parse_f64(self.source.as_bytes().part(at, end)) else Err(code):
+            return Err(WrongKind("a number"))
+        self.consumed(end)
+        return Ok(value)
+
+    // Unknown members still need complete syntax checking. Their numbers
+    // need no conversion and strings need no allocation.
+    pub fn skip_value(self: &mut JsonReader) -> Result<(), JsonError>:
+        let at = self.start()?
+        let byte = json_byte(self.source, at)
+        if byte == 91:
+            self.begin_array()?
+            while self.next_element()?:
+                self.skip_value()?
+        else if byte == 123:
+            self.begin_object()?
+            while self.next_field()?:
+                self.skip_value()?
+        else if byte == 34:
+            let Ok(end) = json_skip_string(self.source, at + 1) else Err(code):
+                return Err(Malformed(code))
+            self.consumed(end)
+        else if byte == 116 || byte == 102:
+            let _ = self.boolean()?
+        else if byte == 110:
+            let _ = self.take_null()?
+        else:
+            let Ok(end) = json_number(self.source, at) else Err(code):
+                return Err(Malformed(code))
+            self.consumed(end)
+        return Ok(())
+
+impl ReadJson for U64:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<U64, JsonError>:
+        return reader.u64()
+
+impl ReadJson for F64:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<F64, JsonError>:
+        return reader.f64()
+
+impl ReadJson for Bool:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<Bool, JsonError>:
+        return reader.boolean()
+
+impl ReadJson for String:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<String, JsonError>:
+        return reader.string(allocator)
+
+impl<T: Any + Discard + ReadJson> ReadJson for Vec<T>:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<Vec<T>, JsonError>:
+        reader.begin_array()?
+        let Ok(made): Vec<T> = Vec.with_capacity(allocator, 0) else Err(code):
+            return Err(ReadNoMemory)
+        let mut items = made
+        while true:
+            let Ok(more) = reader.next_element() else Err(reason):
+                items.discard()
+                return Err(reason)
+            if !more:
+                return Ok(items)
+            let item: Result<T, JsonError> = ReadJson.read_json(reader, allocator)
+            let Ok(value) = item else Err(reason):
+                items.discard()
+                return Err(reason)
+            if let Err(back) = items.push_mut(allocator, value):
+                back.discard()
+                items.discard()
+                return Err(ReadNoMemory)
+        unreachable

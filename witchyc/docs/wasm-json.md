@@ -138,3 +138,51 @@ and `field_string` read an object's members. `JsonError` tells apart text that i
 both traits, and so does a `Vec` of what does. Fixtures: `json/typed.wy`,
 `json/typed-numbers.wy`. The [HTTP server](wasm-http-server.md) uses these
 for request bodies and replies.
+
+## Direct typed decoding
+
+Import `json_reader` and `json_typed` to read a borrowed `String` into an owned
+value in one traversal. `from_json_direct<T>(&text, &allocator)` requires
+`ReadJson` and `Discard`. It builds no intermediate `Json` tree. A type
+implementing `FromJson` can continue to use `from_json_text`, for example
+when it needs random access to several parts of the document.
+
+```witchy
+type Counts derive(Discard):
+    visits: U64
+
+impl ReadJson for Counts:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<Counts, JsonError>:
+        reader.begin_object()?
+        let mut visits: Option<U64> = None
+        while reader.next_field()?:
+            if reader.field_is("visits"):
+                visits = Some(reader.u64()?)
+            else:
+                reader.skip_value()?
+        let Some(n) = visits else None:
+            return Err(Missing("visits"))
+        return Ok(Counts(n))
+```
+
+Each implementation consumes one value. The example accepts repeated
+`visits` fields and keeps the last value. Choose the duplicate policy in the
+decoder. `next_field` checks the entire name and the colon. `field_is` compares
+the name with a literal, including Unicode escapes, without allocating.
+Use `next_key(allocator)` for dynamic names and close each returned `String`.
+Both iteration methods consume the closing brace when the object ends.
+
+After `begin_array()`, call `next_element()?` before each element. A false result
+consumes the closing bracket. Use `string(allocator)`, `boolean()`, `u64()`,
+`f64()` or another `ReadJson.read_json(reader, allocator)` to consume a pending
+value. `take_null()` consumes a null and otherwise leaves the value pending.
+`skip_value()` validates unknown values including escapes and nested members.
+The reader accepts up to 32 open containers and requires exactly one complete
+document. A typed decoder may return a type error before it reaches a later
+syntax error.
+
+Scalars, strings and vectors have built-in implementations. On failure,
+release any owned fields already read. The vector decoder discards partial
+elements. The outer reader discards a successfully built value if unconsumed
+input or trailing text remains. See the [nested example](../tests/fixtures/json/direct.wy)
+and [boundary cases](../tests/fixtures/json/direct-limits.wy).

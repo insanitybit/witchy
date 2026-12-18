@@ -143,6 +143,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-thread-channel.wy", include_str!("../../library/wasm-thread-channel.wy")),
     ("wasm-channel.wy", include_str!("../../library/wasm-channel.wy")),
     ("wasm-json-typed.wy", include_str!("../../library/wasm-json-typed.wy")),
+    ("wasm-json-reader.wy", include_str!("../../library/wasm-json-reader.wy")),
     ("wasm-http-client.wy", include_str!("../../library/wasm-http-client.wy")),
     ("wasm-http-server.wy", include_str!("../../library/wasm-http-server.wy")),
     ("wasm-encoding.wy", include_str!("../../library/wasm-encoding.wy")),

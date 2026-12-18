@@ -1,0 +1,90 @@
+// Streaming syntax, escaped names and the exact output limit.
+import console
+import json_typed
+import json_reader
+import string
+import text
+
+type Count derive(Discard):
+    n: U64
+
+impl ReadJson for Count:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<Count, JsonError>:
+        reader.begin_object()?
+        let mut seen: U64 = 0
+        while reader.next_field()?:
+            if reader.field_is("雪𝄞"):
+                if reader.take_null()?:
+                    seen += 1
+                else if reader.boolean()?:
+                    seen += 10
+            else:
+                reader.skip_value()?
+        return Ok(Count(seen))
+
+type Dictionary derive(Discard):
+    n: U64
+
+impl ReadJson for Dictionary:
+    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<Dictionary, JsonError>:
+        reader.begin_object()?
+        let mut seen: U64 = 0
+        while let Some(key) = reader.next_key(allocator)?:
+            if key.equals_text("ab"):
+                seen += 1
+            key.close()
+            reader.skip_value()?
+        return Ok(Dictionary(seen))
+
+fn read(out: &Console<Write>, heap: &Allocator, source: &str):
+    let Ok(text) = String.from_str(heap, source) else Err(code):
+        unreachable
+    let test: Result<Count, JsonError> = from_json_direct(&text, heap)
+    text.close()
+    match test:
+        Ok(count):
+            out.print_int(count.n)
+        Err(error):
+            match error:
+                Malformed(code):
+                    out.print_int(100 + code)
+                _:
+                    out.line("wrong kind")
+
+fn quote(out: &Console<Write>, heap: &Allocator, word: &str, limit: U64):
+    let Ok(made) = JsonWriter.new(heap, limit) else Err(error):
+        unreachable
+    let mut writer = made
+    writer.text(word)
+    match writer.finish():
+        Ok(value):
+            out.print_int(value.byte_len())
+            value.close()
+        Err(error):
+            match error:
+                WriteNoMemory:
+                    unreachable
+                WriteTooLarge:
+                    out.line("too large")
+
+fn main(console: Console<Write>, allocator: Allocator):
+    read(&console, &allocator, "{\"雪𝄞\":null,\"\\u96ea\\ud834\\udd1e\":true,\"x\":[],\"雪\\ud834\\udd1e\":false}")
+    read(&console, &allocator, "{\"x\":true,}")
+    read(&console, &allocator, "{\"x\"}")
+    read(&console, &allocator, "{\"x\":01}")
+    read(&console, &allocator, "{\"x\":[1,2,]}")
+    read(&console, &allocator, "{\"\\uD834\":true}")
+    read(&console, &allocator, "{\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}")
+    read(&console, &allocator, "{\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}")
+    let Ok(text) = String.from_str(&allocator, "{\"ab\":true,\"a\\u0062\":null,\"unknown\":{}}") else Err(code):
+        unreachable
+    let parsed: Result<Dictionary, JsonError> = from_json_direct(&text, &allocator)
+    text.close()
+    if let Ok(found) = parsed:
+        console.print_int(found.n)
+    quote(&console, &allocator, "", 1)
+    quote(&console, &allocator, "", 2)
+    quote(&console, &allocator, "雪\n", 6)
+    quote(&console, &allocator, "雪\n", 7)
+    quote(&console, &allocator, "a\"\\", 6)
+    quote(&console, &allocator, "a\"\\", 7)

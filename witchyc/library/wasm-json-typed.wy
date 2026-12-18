@@ -119,11 +119,16 @@ impl JsonWriter:
         (*self).first = false
 
     pub fn u64(self: &mut JsonWriter, value: U64):
-        let mut digits: U64 = 1
-        let mut rest = value / 10
-        while rest > 0:
-            digits += 1
-            rest = rest / 10
+        // Most numbers fit even at full width. Only count the digits
+        // when the exact length affects the writer's limit.
+        let mut digits: U64 = 20
+        let used = (*self).text.byte_len()
+        if used <= (*self).limit && (*self).limit - used < 20:
+            digits = 1
+            let mut rest = value / 10
+            while rest > 0:
+                digits += 1
+                rest = rest / 10
         if (*self).room(digits):
             if let Err(_) = (*self).text.push_decimal(&(*self).allocator, value):
                 (*self).failed = 1
@@ -154,44 +159,15 @@ impl JsonWriter:
 
     // A quoted string, escaped as JSON requires.
     pub fn string(self: &mut JsonWriter, value: &String):
-        // Before writing: every byte may become a six-byte escape at most.
-        let most = value.byte_len() * 6 + 2
+        (*self).text(value.as_str())
+
+    // No temporary owned string is needed for an escaped field name.
+    pub fn text(self: &mut JsonWriter, value: &str):
         if (*self).failed == 0:
             let used = (*self).text.byte_len()
-            if used + most <= (*self).limit:
-                if let Err(_) = append_json_string(&mut (*self).text, &(*self).allocator, value, JsonUtf8):
-                    (*self).failed = 1
-            else:
-                // Written, then measured: over the limit it is taken back.
-                match append_json_string(&mut (*self).text, &(*self).allocator, value, JsonUtf8):
-                    Ok:
-                        if (*self).text.byte_len() > (*self).limit:
-                            (*self).text.cut(used)
-                            (*self).failed = 2
-                    Err(code):
-                        (*self).failed = 1
-        (*self).first = false
-
-    // A quoted string from text in the program.
-    pub fn text(self: &mut JsonWriter, value: &str):
-        let bytes = value.as_bytes()
-        let mut plain = true
-        for at in 0..bytes.len():
-            if bytes[at] == 34 || bytes[at] == 92 || bytes[at] < 32:
-                plain = false
-        if plain:
-            // Nothing to escape, as in most names: copied as it is.
-            if (*self).room(bytes.len() + 2):
-                (*self).raw("\"")
-                (*self).raw(value)
-                (*self).raw("\"")
-        else if (*self).failed == 0:
-            match String.from_str(&(*self).allocator, value):
-                Ok(owned):
-                    (*self).string(&owned)
-                    owned.close()
-                Err(code):
-                    (*self).failed = 1
+            let room = (*self).limit - used
+            if let Err(code) = append_json_text(&mut (*self).text, &(*self).allocator, value, room):
+                (*self).failed = code
         (*self).first = false
 
     pub fn begin_object(self: &mut JsonWriter):
