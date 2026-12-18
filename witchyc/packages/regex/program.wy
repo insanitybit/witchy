@@ -635,7 +635,7 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
     return Ok(true)
 
 fn in_set(sets: &Vec<U64>, set_at: &Vec<U32>, s: U64, c: U64) -> Bool:
-    return contains(sets.as_slice().part(U32.to_u64(set_at[s]), U32.to_u64(set_at[s + 1])), c)
+    return set.contains(sets.as_slice().part(U32.to_u64(set_at[s]), U32.to_u64(set_at[s + 1])), c)
 
 // The class of a scalar, in scalar mode.
 pub fn class_of(program: &Program, c: U64) -> U64:
