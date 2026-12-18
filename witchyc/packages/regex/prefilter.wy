@@ -403,7 +403,9 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut chosen: [U64; 3] = [0; 3]
     let mut places: U64 = 0
     let mut rate = 1.0
-    while places < 3 && places < shortest && rate > 0.00002:
+    // To test another place takes as long as to check about one in a thousand of them in full.
+    let mut enough = 0.00002
+    while places < 3 && places < shortest && rate > enough:
         let mut best = 2.0 * F64.from_u64(count)
         let mut best_at: U64 = 0
         for place in 0..shortest:
@@ -420,6 +422,8 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
         chosen[places] = best_at
         places += 1
         rate = best
+        if places == 2:
+            enough = 0.001
     if rate > 0.02:
         return Ok(none_useful())
 
@@ -505,13 +509,13 @@ pub fn next_candidate(p: &Prefilter, text: &[U8], from: U64) -> U64:
 
 pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     let reach = U64.max((*p).first, U64.max((*p).second, (*p).third)) + 16
-    let mut at = from
-    if text.len() >= reach && at <= text.len() - reach:
-        let found = if (*p).pair: pairs(p, text, from, text.len() - reach) else: blocks(p, text, from, text.len() - reach, text.len())
-        if found.size > 0:
-            return found
-        at = found.at
-    // The rest is under a block and a reach long: test it with zeros after it.
+    if text.len() >= reach:
+        // The last block ends with the last place a sequence can start at.
+        let last = text.len() - reach
+        let found = if (*p).pair: pairs(p, text, from, last) else: blocks(p, text, from, last, text.len())
+        return if found.size == 0: Found(text.len(), 0) else: found
+    // Less than a block: test it with zeros after it.
+    let at = from
     if at >= text.len():
         return Found(text.len(), 0)
     let rest = text.len() - at
@@ -520,7 +524,8 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     let found = blocks(p, tail.slice(), 0, rest - 1, rest)
     return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
 
-// Blocks that start at from ..= last. A place past `last` when there is no candidate.
+// Blocks that start at from ..= last, of which the last may have places in it already tested.
+// A size of 0 when there is no candidate.
 fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
     let mask0 = U8x16.splat(U8.truncate((*p).mask0))
     let mask1 = U8x16.splat(U8.truncate((*p).mask1))
@@ -529,13 +534,16 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
     let first = (*p).first
     let second = (*p).second
     let mut at = from
-    while at <= last:
-        at += pairs_apart(text.part(at + first, last + first + 16), text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
+    while at < last + 16:
+        if at + 48 <= last:
+            at += pairs_apart(text.part(at + first, last + first + 16), text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
         // The block with the hit is among the next four.
-        let end = U64.min(last, at + 63)
-        while at <= end:
+        let end = U64.min(last + 16, at + 64)
+        while at < end:
+            let tested = at - U64.min(at, last)
+            at -= tested
             let hits = U8x16.load(text, at + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + second).bit_and(mask1).cmp_eq(byte1))
-            let mut bits = hits.bitmask()
+            let mut bits = hits.bitmask() & (65535 << tested)
             while bits != 0:
                 let place = at + U64.trailing_zeros(bits)
                 let size = check(p, text, place, 255)
@@ -565,12 +573,18 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
     let second = (*p).second
     let third = (*p).third
     let mut at = from
-    while at <= last:
-        at += blocks_apart(text.part(at + first, last + first + 16), text.part(at + second, last + second + 16), text.part(at + third, last + third + 16), low0, high0, low1, high1, low2, high2)
-        if at > last:
-            break
-        let end = U64.min(last, at + 31)
-        while at <= end:
+    while at < last + 16:
+        if at + 16 <= last:
+            let text0 = text.part(at + first, last + first + 16)
+            let text1 = text.part(at + second, last + second + 16)
+            if (*p).places < 3:
+                at += blocks_by_two(text0, text1, low0, high0, low1, high1)
+            else:
+                at += blocks_apart(text0, text1, text.part(at + third, last + third + 16), low0, high0, low1, high1, low2, high2)
+        let end = U64.min(last + 16, at + 32)
+        while at < end:
+            let tested = at - U64.min(at, last)
+            at -= tested
             let x = U8x16.load(text, at + first)
             let y = U8x16.load(text, at + second)
             let z = U8x16.load(text, at + third)
@@ -578,7 +592,7 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
             let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
             let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(high_half(z)))
             let hits = hit0.bit_and(hit1).bit_and(hit2)
-            let mut bits = 65535 ^ hits.cmp_eq(nothing).bitmask()
+            let mut bits = (65535 ^ hits.cmp_eq(nothing).bitmask()) & (65535 << tested)
             while bits != 0:
                 let i = U64.trailing_zeros(bits)
                 let size = check(p, text.part(0, room), at + i, U8.to_u64(hits.lane(i)))
@@ -614,6 +628,30 @@ fn blocks_apart(text0: &[U8], text1: &[U8], text2: &[U8], low0: U8x16, high0: U8
         let b1 = low1.swizzle(v.bit_and(half)).bit_and(high1.swizzle(high_half(v)))
         let b2 = low2.swizzle(w.bit_and(half)).bit_and(high2.swizzle(high_half(w)))
         if a0.bit_and(a1).bit_and(a2).bit_or(b0.bit_and(b1).bit_and(b2)).any():
+            return at
+        at += 32
+    return at
+
+// The same when two places are tested.
+fn blocks_by_two(text0: &[U8], text1: &[U8], low0: U8x16, high0: U8x16, low1: U8x16, high1: U8x16) -> U64:
+    ensures true
+    proof:
+        auto
+    let half = U8x16.splat(15)
+    let mut at: U64 = 0
+    while text0.len() - at >= 32 && text1.len() - at >= 32:
+        invariant at <= text0.len() && at <= text1.len()
+        let v0 = text0.part_proved(at, at + 32)
+        let x = U8x16.load_proved(v0, 0)
+        let u = U8x16.load_proved(v0, 16)
+        let v1 = text1.part_proved(at, at + 32)
+        let y = U8x16.load_proved(v1, 0)
+        let v = U8x16.load_proved(v1, 16)
+        let a0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
+        let a1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
+        let b0 = low0.swizzle(u.bit_and(half)).bit_and(high0.swizzle(high_half(u)))
+        let b1 = low1.swizzle(v.bit_and(half)).bit_and(high1.swizzle(high_half(v)))
+        if a0.bit_and(a1).bit_or(b0.bit_and(b1)).any():
             return at
         at += 32
     return at
