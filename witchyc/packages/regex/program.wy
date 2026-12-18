@@ -599,6 +599,9 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
     (*program).tables[ABOUT + classes] = U8.truncate(IS_EDGE)
     for i in 0..edges.len():
         let c = U32.to_u64(class[i])
+        // What holds for one symbol of a class holds for all.
+        if (*program).tables[SIZE + c] != 0:
+            continue
         let (_, size) = encoded(if bytes: 0 else: edges[i])
         (*program).tables[SIZE + c] = U8.truncate(size)
         for s in 0..own:

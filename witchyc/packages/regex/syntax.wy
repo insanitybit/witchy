@@ -137,12 +137,23 @@ fn set_node(tree: &mut Tree, allocator: &Allocator, set: &Vec<U64>, bytes: Bool)
         if bytes && low(set[0]) > 127:
             return new_node(tree, allocator, BYTE, low(set[0]), 0, 0)
         return new_node(tree, allocator, CHAR, low(set[0]), 0, 0)
+    let many = bytes && count > 0 && high(set[count - 1]) > 127
+    // The same set again is common: look for it among the sets there are.
+    for s in 0..(*tree).set_at.len() - 1:
+        let from = U32.to_u64((*tree).set_at[s])
+        if U32.to_u64((*tree).set_at[s + 1]) - from != count:
+            continue
+        let mut i: U64 = 0
+        while i < count && (*tree).ranges[from + i] == set[i]:
+            i += 1
+        if i == count:
+            return new_node(tree, allocator, if many: BYTES else: SET, s, 0, 0)
     for range in set:
         if let Err(_) = (*tree).ranges.push_mut(allocator, *range):
             return Err(MEMORY)
     let end = (*tree).ranges.len()
     put(&mut (*tree).set_at, allocator, end)?
-    let kind = if bytes && count > 0 && high(set[count - 1]) > 127: BYTES else: SET
+    let kind = if many: BYTES else: SET
     let index = (*tree).set_at.len() - 2
     return new_node(tree, allocator, kind, index, 0, 0)
 
