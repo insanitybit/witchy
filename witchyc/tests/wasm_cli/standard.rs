@@ -88,9 +88,20 @@ fn packaged_library_preserves_proof_and_authority_checks() {
         "{unconfigured:?}"
     );
     assert!(fs::read(&output).unwrap() == expected);
+    // A large client can lex while its library checkpoint is decoded. A
+    // suffix that fails to lex must still give the full parser's diagnostic.
+    let long = format!("{simple}{}", "// application source\n".repeat(1024));
+    let restored = build(&long, true);
+    assert!(restored.status.success(), "{restored:?}");
+    assert!(String::from_utf8_lossy(&restored.stderr).contains("declarations"));
+    assert!(fs::read(&output).unwrap() == expected);
     let contract = "import console\nfn identity(x: U64) -> U64:\n    requires x == 7\n    ensures result == 8\n    return x\nfn main(out: Console<Write>):\n    out.print_int(identity(7))\n";
     for (source, diagnostic) in [
         (contract, "W0402"),
+        (
+            &format!("{long}fn bad():\n    let x = \"missing\n"),
+            "W0005",
+        ),
         (
             &simple.replace("Write", "Read"),
             "requires available Console<Write>",

@@ -217,19 +217,14 @@ impl Resident {
     }
 }
 
-type Restored = (Parser, Vec<Declaration>, BTreeSet<String>);
-pub(super) fn resume(
-    library: &Library,
-    source: &str,
-    modules: &[usize],
-    target: Target,
-    cache: Option<&mut Prefix>,
-) -> Option<Restored> {
-    let end = library.end;
-    if !library.has_syntax() || source.len() > 1_048_576 || !source[..end].ends_with('\n') {
-        return None;
-    }
-    let suffix = source.get(end..)?;
+struct Suffix {
+    at: usize,
+    tokens: Vec<Token>,
+    renamer: super::private_types::Renamer,
+    sites: super::constant::Sites,
+}
+
+fn prepare_suffix(suffix: &str, end: usize, modules: &[usize], target: Target) -> Option<Suffix> {
     let mut tokens = crate::lexer::lex(suffix).ok()?;
     for token in &mut tokens {
         token.span.start += end;
@@ -260,13 +255,66 @@ pub(super) fn resume(
         standard::trace(|| "syntax miss (shared type names)".into());
         return None;
     }
+    Some(Suffix {
+        at,
+        tokens,
+        renamer,
+        sites,
+    })
+}
+
+type Restored = (Parser, Vec<Declaration>, BTreeSet<String>);
+pub(super) fn resume(
+    library: &Library,
+    source: &str,
+    modules: &[usize],
+    target: Target,
+    cache: Option<&mut Prefix>,
+) -> Option<Restored> {
+    let end = library.end;
+    if !library.has_syntax() || source.len() > 1_048_576 || !source[..end].ends_with('\n') {
+        return None;
+    }
+    let suffix = source.get(end..)?;
+    let prepare = || prepare_suffix(suffix, end, modules, target);
+    // For a large suffix, its tokens and the packaged syntax can be
+    // prepared independently. Only the parser thread handles source or a
+    // resident checkpoint. All the usual compatibility checks follow.
+    let (
+        Suffix {
+            at,
+            tokens,
+            renamer,
+            sites,
+        },
+        loaded,
+    ) = if cache.is_none()
+        && suffix.len() >= 16 * 1024
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+    {
+        std::thread::scope(|scope| {
+            let pending = std::thread::Builder::new()
+                .stack_size(crate::compiler::COMPILER_STACK)
+                .spawn_scoped(scope, || Loaded::load(library));
+            let suffix = prepare()?;
+            let loaded = match pending {
+                Ok(job) => job
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
+                Err(_) => Loaded::load(library)?,
+            };
+            Some((suffix, loaded))
+        })?
+    } else {
+        (prepare()?, Resident::take(cache, library)?)
+    };
     let Loaded {
         mut tail,
         types,
         reads,
         mut state,
         declarations,
-    } = Resident::take(cache, library)?;
+    } = loaded;
     // Detect even a private type which would rename a library declaration.
     for pair in tokens.windows(2) {
         if let (Kind::Name(keyword), Kind::Name(name)) = (&pair[0].kind, &pair[1].kind)
