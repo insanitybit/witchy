@@ -45,6 +45,8 @@ struct Connecting {
 struct Socket {
     source: Source,
     accepted: bool,
+    /// A datagram socket: it takes the datagram operations and no other transfer.
+    datagram: bool,
     grouped: bool,
     busy: bool,
     connecting: Option<Connecting>,
@@ -161,6 +163,52 @@ unsafe fn transfer(queue: &mut List<u8>, fd: c_int, op: u64, operand: u64, count
     };
     let size = operate(fd, operation);
     if size < 0 { transfer_error(size) } else { size as u64 }
+}
+
+/// One datagram out or in on a connected datagram socket: `count | error << 32`. A send is
+/// all of the bytes or none. A receive takes the next datagram, cut off at the span given,
+/// and waits two seconds for one.
+unsafe fn datagram_transfer(fd: c_int, op: u64, operand: u64, count: u64) -> u64 {
+    const EINTR: c_int = 4;
+    #[cfg(target_os = "macos")]
+    const EAGAIN: c_int = 35;
+    #[cfg(target_os = "linux")]
+    const EAGAIN: c_int = 11;
+    #[cfg(target_os = "macos")]
+    const ECONNREFUSED: c_int = 61;
+    #[cfg(target_os = "linux")]
+    const ECONNREFUSED: c_int = 111;
+    const WAIT_MS: c_int = 2000;
+    let sending = op == DATAGRAM_SEND;
+    if sending && count > DATAGRAM_LIMIT { return TOO_LARGE << 32; }
+    let len = count.min(65_536) as usize;
+    let bytes = if len == 0 { core::ptr::NonNull::dangling().as_ptr() } else { operand as usize as *mut u8 };
+    if bytes.is_null() { return IO << 32; }
+    let mut waited = false;
+    loop {
+        // SAFETY: the guest dispatcher supplies a span of count bytes, readable for a send
+        // and writable for a receive. len is at most count.
+        let result = unsafe {
+            if sending { super::sys::send(fd, core::slice::from_raw_parts(bytes, len), 0) }
+            else { super::sys::recv(fd, core::slice::from_raw_parts_mut(bytes, len), 0) }
+        };
+        if result >= 0 {
+            let moved = result as usize;
+            // A datagram is not sent in part; one longer than the span is cut off at it.
+            return if sending && moved != len { IO << 32 } else { moved.min(len) as u64 };
+        }
+        match super::errno::get() {
+            EINTR => {}
+            EAGAIN if !waited => {
+                waited = true;
+                if super::socket_primitives::ready(fd, sending, WAIT_MS) != 1 { return TIMED_OUT << 32; }
+            }
+            EAGAIN => return TIMED_OUT << 32,
+            // The peer said nothing listens there, in answer to an earlier datagram.
+            ECONNREFUSED => return REFUSED << 32,
+            _ => return IO << 32,
+        }
+    }
 }
 
 struct NetworkGroup {
@@ -478,7 +526,20 @@ fn socket_open(op: u64, endpoint: u32) -> u64 {
             let Some(remote) = REMOTES.get(endpoint as usize) else {
                 return FAILED_HANDLE + REFUSED;
             };
-            threads::outside_network(|| stream_operation(&[remote], -1, &mut fd, Stream::Connect(0)))
+            if op == DATAGRAM {
+                // The first of the launcher's numeric answers that a socket can be made for.
+                fd = threads::outside_network(|| {
+                    remote.addresses.iter().zip(&remote.lengths).take(remote.count as usize)
+                        .filter_map(|(address, &len)| address.0.get(..len as usize))
+                        .map(super::socket_primitives::witchy_io_datagram)
+                        .find(|&made| made >= 0)
+                        .unwrap_or(-1)
+                });
+                if fd < 0 { return FAILED_HANDLE + IO; }
+                0
+            } else {
+                threads::outside_network(|| stream_operation(&[remote], -1, &mut fd, Stream::Connect(0)))
+            }
         };
         if status != 0 {
             return FAILED_HANDLE + match status {
@@ -497,7 +558,7 @@ fn socket_open(op: u64, endpoint: u32) -> u64 {
             let token = FIRST_SOCKET + generation * SOCKET_INDICES as u64 + index as u64;
             Socket {
                 source: Source { token, fd, attempt },
-                accepted, grouped: false, busy: false, connecting, failure: 0, queued: List::new(),
+                accepted, datagram: op == DATAGRAM, grouped: false, busy: false, connecting, failure: 0, queued: List::new(),
             }
         })?;
         Some(table.get(index)?.source.token)
@@ -515,6 +576,12 @@ fn socket_open(op: u64, endpoint: u32) -> u64 {
 }
 
 const NET: u64 = 4;
+/// The operations of a datagram socket: make one for the address spelled, send one, take one.
+const DATAGRAM: u64 = 22;
+const DATAGRAM_SEND: u64 = 23;
+const DATAGRAM_RECEIVE: u64 = 24;
+/// The most a datagram holds over IPv4: 65535 less the IP and UDP headers.
+const DATAGRAM_LIMIT: u64 = 65_507;
 const FIRST_NARROWED: u64 = 65_536;
 const ENDPOINT_LIMIT: usize = 16;
 const FAILED_HANDLE: u64 = 8;
@@ -671,7 +738,7 @@ unsafe fn net_operation(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
     let listener_grant = handle == LISTENER && listening;
     let failed = handle > FAILED_HANDLE && handle <= FAILED_HANDLE + 7;
     match op {
-        0..=2 | 14 | 20 | 21 => {
+        0..=2 | 14 | 20 | 21 | DATAGRAM => {
             if !net {
                 socket_trap();
             }
@@ -738,6 +805,9 @@ unsafe fn net_operation(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
     let (accepted, source, pending, failure) = SOCKETS.with(|table| {
         let socket = table.get_mut(index).unwrap_or_else(|| socket_trap());
         if socket.source.token != handle || socket.grouped || socket.busy { socket_trap(); }
+        // A datagram socket is no stream, and a stream no datagram socket: either may be
+        // asked its status and closed.
+        if !matches!(op, 3 | 6) && socket.datagram != matches!(op, DATAGRAM_SEND | DATAGRAM_RECEIVE) { socket_trap(); }
         if !matches!(op, 3 | 6) && (socket.connecting.is_some() || socket.failure != 0) {
             socket_trap();
         }
@@ -749,6 +819,10 @@ unsafe fn net_operation(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
         4 | 5 | 7 | 8 | 12 | 13 => with_socket(index, |fd, queue| {
             // SAFETY: the guest supplied the span for this transfer.
             unsafe { transfer(queue, fd, op, operand, count) }
+        }),
+        DATAGRAM_SEND | DATAGRAM_RECEIVE => with_socket(index, |fd, _| {
+            // SAFETY: the guest supplied the span for this transfer.
+            unsafe { datagram_transfer(fd, op, operand, count) }
         }),
         6 => socket_close(index),
         10 if accepted && count != 0 => {

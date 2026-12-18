@@ -494,13 +494,16 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
     for number in [abi::FUTEX, abi::SET_ROBUST_LIST, abi::RSEQ, abi::SCHED_YIELD] {
         code.syscall(number, &[result(ALLOW)]);
     }
-    // TCP sockets only, and only when an endpoint is granted.
+    // TCP and UDP sockets over IPv4 and IPv6 only, and only when an endpoint is granted.
+    // Landlock limits the ports a TCP socket connects to. It has no rule for UDP, so which
+    // address a datagram socket is connected to is the runtime's check alone (net_guest.rs);
+    // `sendto` below still refuses a destination of the call's own.
     code.syscall(
         abi::SOCKET,
         &[
             load(16),
             equal(2, 1, 0),
-            equal(10, 0, 7),
+            equal(10, 0, 12),
             load(24),
             Filter {
                 code: 0x54,
@@ -508,10 +511,17 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
                 no: 0,
                 value: !(0x800 | 0x80000),
             },
+            // A stream socket, of protocol 0 or TCP.
             equal(1, 0, 4),
             load(32),
             equal(0, 1, 0),
-            equal(6, 0, 1),
+            equal(6, 0, 6),
+            result(if dials { ALLOW } else { DENY }),
+            // A datagram socket, of protocol 0 or UDP.
+            equal(2, 0, 4),
+            load(32),
+            equal(0, 1, 0),
+            equal(17, 0, 1),
             result(if dials { ALLOW } else { DENY }),
             result(DENY),
         ],

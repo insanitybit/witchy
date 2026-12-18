@@ -1330,3 +1330,48 @@ fn macos_native_stream_records_entries_and_unicode() {
     assert!(limited.status.success() && limited.stdout.is_empty(), "{limited:?}");
     assert_eq!(fs::read(fixture.0.join("output")).unwrap(), b"original");
 }
+
+/// A datagram socket for a granted address exchanges datagrams with that address, is handed
+/// nothing another address sends, and is not made for an address the launch did not grant.
+#[test]
+fn macos_native_datagrams_reach_the_granted_address_alone() {
+    use std::net::UdpSocket;
+    let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let address = format!("127.0.0.1:{}", peer.local_addr().unwrap().port());
+    let fixture = Fixture::new();
+    let mut source = String::from("fn main(console: Console<Write>, net: Net):\n");
+    for byte in address.bytes() { source.push_str(&format!("    net.raw_addr_byte(U8.truncate({byte}))\n")); }
+    source.push_str(r#"    let socket = net.raw_datagram()
+    console.print_int(socket.raw_status())
+    if socket.raw_status() != 0:
+        let failed = socket.raw_close()
+        return
+    let message: [U8; 3] = [97, 98, 99]
+    console.print_int(socket.raw_datagram_send(message.slice()))
+    let mut buffer: [U8; 2] = [0, 0]
+    console.print_int(socket.raw_datagram_recv(buffer.slice_mut()))
+    console.print_int(U8.to_u64(buffer[0]) * 1000 + U8.to_u64(buffer[1]))
+    let closed = socket.raw_close()
+"#);
+    fs::write(fixture.0.join("main.wy"), source).unwrap();
+    fixture.runtime_program("main.wy", "client", None);
+    let client = fixture.0.join("client");
+    let echo = std::thread::spawn(move || {
+        let mut buffer = [0u8; 64];
+        let (count, sender) = peer.recv_from(&mut buffer).unwrap();
+        // Not the address the socket was made for: the program is never handed this.
+        UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"zz", sender).unwrap();
+        peer.send_to(&buffer[..count].to_ascii_uppercase(), sender).unwrap();
+        buffer[..count].to_vec()
+    });
+    let run = Command::new(&client).args(["--output", &format!("--net={address}")]).output().unwrap();
+    assert_eq!(echo.join().unwrap(), b"abc");
+    assert!(run.status.success(), "{run:?}");
+    // Made; three bytes sent; "ABC" cut off at the two-byte buffer: 'A' and 'B'.
+    assert_eq!(run.stdout, b"0\n3\n2\n65066\n", "{run:?}");
+    // Another address is granted and this one is not: no socket is made (status 1).
+    let other = Command::new(&client).args(["--output", "--net=127.0.0.1:9"]).output().unwrap();
+    assert!(other.status.success(), "{other:?}");
+    assert_eq!(other.stdout, b"1\n", "{other:?}");
+}

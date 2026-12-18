@@ -282,7 +282,7 @@ pub(super) enum HostOp {
     /// dialled or a slice too short. From the run's grant, never from what the peer sent.
     NetAcceptedOn,
     /// A datagram socket whose one peer is the address built, if the `Net` reaches it. Always
-    /// a new handle; `NetStatus` says whether it failed. The Wasm host's alone.
+    /// a new handle; `NetStatus` says whether it failed.
     NetDatagram,
     /// The slice as one datagram to the peer: `count | error << 32`.
     NetDatagramSend,

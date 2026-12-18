@@ -107,6 +107,25 @@ pub(super) fn start_dial(address: &[u8]) -> Option<(c_int, bool)> {
     None
 }
 
+/// A datagram socket connected to `address`, one launch-resolved numeric
+/// answer: it sends there alone, and is handed only what comes from there.
+/// Connecting one sends nothing and does not wait. The descriptor does not
+/// block: its owner waits with `ready`.
+pub(super) fn witchy_io_datagram(address: &[u8]) -> c_int {
+    unsafe extern "C" {
+        safe fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int;
+    }
+    const SOCK_DGRAM: c_int = 2;
+    let &[first, second, ..] = address else { return -1 };
+    let fd = witchy_io_private_descriptor(socket(family([first, second]), SOCK_DGRAM, 0));
+    if fd < 0 { return -1; }
+    if sys::set_status_flags(fd, O_NONBLOCK) >= 0 && sys::connect(fd, address) == 0 {
+        return fd;
+    }
+    close(fd);
+    -1
+}
+
 /// SO_ERROR is meaningful only after readiness. Reading it consumes the
 /// error, so only the owner calls this, never a poll on an integer token.
 pub(super) fn dial_succeeded(fd: c_int) -> bool {

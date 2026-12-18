@@ -26,29 +26,36 @@ def echo(peer, count, seen):
         peer.sendto(data.upper(), sender)
 
 
+def exchange(work, peer, address, build, launch):
+    """Build the program with `build`, run it with `launch` against the peer, and check both ends."""
+    source = work / "exchange.wy"
+    source.write_text((HERE / "exchange.wy").read_text().replace("TEST_ADDRESS", address))
+    program = work / "exchange"
+    subprocess.run([os.environ["WITCHYC"], "build", source, "-o", program, *build], check=True, stdout=subprocess.DEVNULL, timeout=120)
+    seen = []
+    server = threading.Thread(target=echo, args=(peer, 4, seen))
+    server.start()
+    run = subprocess.run([*launch, program, "--output", f"--net={address}"], capture_output=True, timeout=30)
+    server.join(timeout=10)
+    assert seen == [b"abc", b"bbc", b"cbc", b"0123456789:;"], (seen, run)
+    # 'A', 'B', 'C' with three bytes each; then eight bytes kept of twelve, the last '7'.
+    assert (run.returncode, run.stdout) == (0, b"3065\n3066\n3067\n8055\n"), (run.returncode, run.stdout, run.stderr)
+    # An address the run did not grant makes no socket.
+    other = subprocess.run([*launch, program, "--output", "--net=127.0.0.1:9"], capture_output=True, timeout=30)
+    assert (other.returncode, other.stdout) == (0, b"no socket\n"), (other.returncode, other.stdout, other.stderr)
+
+
 def main():
-    with tempfile.TemporaryDirectory() as scratch, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
-        work = Path(scratch)
-        peer.bind(("127.0.0.1", 0))
-        peer.settimeout(5)
-        address = f"127.0.0.1:{peer.getsockname()[1]}"
-        source = work / "exchange.wy"
-        source.write_text((HERE / "exchange.wy").read_text().replace("TEST_ADDRESS", address))
-        program = work / "exchange.wasm"
-        subprocess.run([os.environ["WITCHYC"], "build", source, "-o", program], check=True, stdout=subprocess.DEVNULL, timeout=60)
-        seen = []
-        server = threading.Thread(target=echo, args=(peer, 4, seen))
-        server.start()
-        run = subprocess.run([os.environ["WITCHY_WASMTIME_HOST"], program, "--output", f"--net={address}", "--deadline-ms=8000"],
-                             capture_output=True, timeout=20)
-        server.join(timeout=10)
-        assert seen == [b"abc", b"bbc", b"cbc", b"0123456789:;"], seen
-        # 'A', 'B', 'C' with three bytes each; then eight bytes kept of twelve, the last '7'.
-        assert (run.returncode, run.stdout) == (0, b"3065\n3066\n3067\n8055\n"), (run.returncode, run.stdout, run.stderr)
-        # An address the run did not grant makes no socket.
-        other = subprocess.run([os.environ["WITCHY_WASMTIME_HOST"], program, "--output", "--net=127.0.0.1:9", "--deadline-ms=8000"],
-                               capture_output=True, timeout=20)
-        assert (other.returncode, other.stdout) == (0, b"no socket\n"), (other.returncode, other.stdout, other.stderr)
+    targets = [("wasm", [], [os.environ["WITCHY_WASMTIME_HOST"]])]
+    # A native executable takes its grants itself.
+    if os.environ.get("WITCHY_UDP_NATIVE", "1") != "0":
+        targets.append(("native", ["--target=native"], []))
+    for name, build, launch in targets:
+        with tempfile.TemporaryDirectory() as scratch, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+            peer.bind(("127.0.0.1", 0))
+            peer.settimeout(5)
+            exchange(Path(scratch), peer, f"127.0.0.1:{peer.getsockname()[1]}", build, launch)
+            print(f"udp {name} ok")
     print("udp ok")
 
 

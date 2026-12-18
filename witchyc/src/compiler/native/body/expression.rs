@@ -856,7 +856,9 @@ impl Body<'_, '_> {
                     HostOp::Poll => 19,
                     HostOp::NetOnlyBytes => 20,
                     HostOp::NetConnectBytes => 21,
-                    HostOp::NetDatagram | HostOp::NetDatagramSend | HostOp::NetDatagramRecv => return Err(error("a datagram socket requires the Wasm target")),
+                    HostOp::NetDatagram => 22,
+                    HostOp::NetDatagramSend => 23,
+                    HostOp::NetDatagramRecv => 24,
                     _ => return Err(error(format_args!("host operation {op:?} has no native lowering"))),
                 };
                 let mut args = vec![self.constant(opcode)];

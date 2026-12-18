@@ -121,10 +121,12 @@ there. Bytes sent and received count against the run's network budget (`--net-by
 A `Datagram` is not a connection, and a connection is not made into one
 (`net/datagram-stream.refused.wy`, `net/datagram-forged.refused.wy`).
 
-Datagram sockets are the Wasm host's. A program that makes one is refused for a native
-target (`a datagram socket requires the Wasm target`): the native sandbox admits stream
-sockets to the granted addresses alone, and widening it is a change to that boundary, not
-to the library. Receiving on a granted port, the server's side, is not offered on either.
+Both targets make datagram sockets. Under the Wasm host the host makes the socket; a native
+executable makes it itself, for an address its launch granted (`--net=HOST:PORT`), and its
+sandbox admits UDP sockets only when some address is granted. On Linux the sandbox limits
+the ports a TCP socket connects to and has no such rule for UDP, so there the granted
+address is the runtime's check alone. Receiving on a granted port, the server's side, is
+not offered on either target.
 
 `tests/udp/run.py` exchanges datagrams with a loopback peer, with a stray datagram from
 another port that the program must not see:
