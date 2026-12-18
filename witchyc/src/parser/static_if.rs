@@ -98,7 +98,7 @@ fn condition(tokens: &[Token], target: Target, at: &Token) -> Result<bool, Diagn
     Err(error(at, "unknown static target fact or value"))
 }
 
-fn block(tokens: &[Token], start: usize, at: &Token) -> Result<usize, Diagnostic> {
+pub(super) fn block(tokens: &[Token], start: usize, at: &Token) -> Result<usize, Diagnostic> {
     if !matches!(tokens.get(start).map(|t| &t.kind), Some(Kind::Indent)) {
         return Err(error(at, "expected an indented static branch"));
     }

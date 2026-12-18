@@ -41,7 +41,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
     m.count()?;
     match &e.kind {
         // A literal's static bytes: nothing the record model reads, and nothing it changes.
-        Value::StaticStr(_)=>Ok(vec![(s,Symbol::Unknown)]),
+        Value::Frozen(_) | Value::StaticStr(_)=>Ok(vec![(s,Symbol::Unknown)]),
         Value::Unit=>Ok(vec![(s,Symbol::Unit)]),Value::U64(n)=>Ok(vec![(s,Symbol::Nat(format!("({n} : Nat)")))]),Value::Bool(b)=>Ok(vec![(s,Symbol::Prop(if *b{"True"}else{"False"}.into()))]),
         Value::ReadPlace(p)|Value::Move{place:p,..}|Value::Extract{place:p,..}|Value::Address(p)=>{
             let v=if exclusive_place(m,p) {
@@ -237,6 +237,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
         // Widening, and narrowing a value already reduced below the target's range, keep the number.
         Value::Widen(v)=>value(m,s,v,needed_after),
         Value::ProofUtf8(_) => return Err(error("UTF-8 refinement requires a memory proof")),
+        Value::Compile(..)=>Err(error("static operation in a record proof")),
         Value::Discard(v)=>Ok(value(m,s,v,needed_after)?.into_iter().map(|(s,_)|(s,Symbol::Unit)).collect()),
         _=>Err(error("record contracts unsupported runtime expression; no calls, allocation, loops or other storage operations")),
     }
@@ -392,7 +393,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{value(a,out);value(b,out);},
         Value::SliceOf(p,_)=>place(p,out),Value::SliceLen(v)=>value(v,out),
         Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{value(a,out);value(b,out);value(c,out);},
-        Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
+        Value::Compile(_, v) | Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, _, fs) | Value::BoxOp(_, _, fs)=>for v in fs{value(v,out);},Value::Print(p,v,_)=>{place(p,out);value(v,out);},Value::Read(p,_)=>place(p,out),Value::Host(_,p,vs)=>{if let Some(p)=p{place(p,out);}for v in vs{value(v,out);}},Value::Exchange(a,b)=>{place(a,out);place(b,out);},
         Value::TaskSpawn{allocator,bytes,entry}=>{value(allocator,out);value(bytes,out);value(entry,out);},
         Value::TaskStep(v,w)=>{value(v,out);value(w,out);},
@@ -401,7 +402,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::ThreadJoin(v)=>{out.words=true;value(v,out);},
         Value::ThreadSpawn{target,entry}=>{for t in target.operands(){value(t,out);}value(entry,out);},
         Value::Worker(_,vs)|Value::Foreign(_,vs)=>{out.words=true;for v in vs{value(v,out);}},
-        Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
+        Value::Frozen(_) | Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn walk(body:&[Stmt],out:&mut ProofOnlyNodes){for s in body{match s{
         Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>value(v,out),Stmt::StorePlace(_, p,op,v)=>{if op.is_some(){out.arithmetic.insert(s as *const Stmt as usize);}place(p,out);value(v,out);},Stmt::Replace(_,p,v)=>{place(p,out);value(v,out);},

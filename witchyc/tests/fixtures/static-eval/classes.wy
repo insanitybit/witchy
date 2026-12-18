@@ -1,0 +1,63 @@
+import console
+import vec
+import "parts/classes.wy"
+
+type Tables:
+    code: &'static [U8]
+    masks: &'static [U64]
+
+const PROGRAM = static(allocator):
+    match classes.compile_classes(&allocator, "[a-z]+[a-z][0-9]+", 1024):
+        Ok(compiled):
+            let Compiled(code, masks) = compiled
+            return Tables(code.freeze(), masks.freeze())
+        Err(at):
+            static error "invalid class program", at
+
+const INVALID: U64 = static(allocator):
+    match classes.compile_classes(&allocator, "[z-a]", 1024):
+        Ok(compiled):
+            let Compiled(code, masks) = compiled
+            code.discard()
+            masks.discard()
+            static error "accepted a reversed range"
+        Err(at):
+            return at
+
+fn compare(console: &Console<Write>, runtime: &[U8], masks: &[U64], input: &str):
+    let tables = PROGRAM
+    let fixed = classes.full_match(tables.code, tables.masks, input)
+    if fixed != classes.full_match(runtime, masks, input):
+        console.print_int(99)
+    if fixed:
+        console.print_int(1)
+    else:
+        console.print_int(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match classes.compile_classes(&allocator, "[a-z]+[a-z][0-9]+", 128):
+        Ok(compiled):
+            let Compiled(code, masks) = compiled
+            let program = code.as_slice()
+            let slow = masks.as_slice()
+            if slow.len() != 0:
+                console.print_int(97)
+            compare(&console, program, slow, "ab2")
+            compare(&console, program, slow, "abc234")
+            compare(&console, program, slow, "a2")
+            compare(&console, program, slow, "ab")
+            compare(&console, program, slow, "abc234!")
+            compare(&console, program, slow, "")
+            compare(&console, program, slow, "café1")
+            masks.discard()
+            code.discard()
+        Err(at):
+            console.print_int(98)
+    match classes.compile_classes(&allocator, "[z-a]", 128):
+        Ok(compiled):
+            let Compiled(code, masks) = compiled
+            code.discard()
+            masks.discard()
+        Err(at):
+            if at == INVALID:
+                console.print_int(at)

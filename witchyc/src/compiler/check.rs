@@ -309,6 +309,8 @@ struct LoopEdges {
 struct Checker<'a> {
     /// Number of literal slots through the highest one read by the bodies checked so far.
     literal_prefix: &'a std::cell::Cell<usize>,
+    static_initializer: bool,
+    infer_constant: bool,
     test_edges: &'a BTreeSet<(u32, u32)>,
     assertion_result: Option<Ty>,
     /// Most recently visited source expression; locates errors raised without a span.
@@ -604,19 +606,21 @@ pub(super) fn program(program: &a::Program) -> Result<Program> {
 }
 
 pub(super) fn program_for_target(program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>) -> Result<Program> {
-    with_library(program, target, cache, None)
+    with_library(program, target, cache, None, None)
 }
 
 pub(super) fn with_library(
     program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>,
-    library: Option<&crate::compiler::standard::Library>,
+    library: Option<&crate::compiler::standard::Library>, source: Option<&str>,
 ) -> Result<Program> {
     // A refusal with no place of its own, made while checking one function, is placed at it.
     let mut at = None;
-    checked_program(program, &mut at, target, cache, library).map_err(|mut e| {
+    let mut logical = checked_program(program, &mut at, target, cache, library).map_err(|mut e| {
         if e.span == (0..0) && let Some(span) = at { e.span = span; }
         e
-    })
+    })?;
+    super::static_eval::evaluate(program, &mut logical, target, source)?;
+    Ok(logical)
 }
 /// The same declaration pass feeds body checking and clients which reflect a signature.
 pub(super) struct CheckedDeclarations {

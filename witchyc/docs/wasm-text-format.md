@@ -25,10 +25,10 @@ A literal is a `Text` where the type asked for is one (`let t: Text = "x"`, a `T
 in an array with no type written, and under `&` (`map.get(&"pen")`, a `&F` given to a
 generic `F`); everywhere else it is a `&str`.
 
-The same text written twice is one literal. At most 4096 different literals per program; on
-Wasm, all of a program's literal bytes fit the region below the heap (31,744 bytes in a heap
-module; the largest program in the workspace uses 4,793). A `Text` whose number names no
-literal reads as empty.
+The same text written twice is one literal. A program can have up to 4096
+distinct literals. On Wasm, UTF-8 literals and [frozen tables](wasm-constants.md)
+share the [reserved data region](design-slices.md). A `Text` whose number
+names no literal reads as empty.
 
 ## `Show`
 

@@ -1,0 +1,40 @@
+import console
+import vec
+import "parts/digits.wy"
+
+const DIGITS: &'static [U8] = static(allocator):
+    match digits.parse_digits(&allocator, "0,7,3,2,9,8"):
+        Ok(parsed):
+            return parsed.freeze()
+        Err(problem):
+            match problem:
+                ExpectedDigit(at):
+                    static error "expected a digit", at
+                ExpectedComma(at):
+                    static error "expected a comma", at
+                NoRoom:
+                    static error "could not allocate digit buffer"
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match digits.parse_digits(&allocator, "0,7,3,2,9,8"):
+        Ok(parsed):
+            let data = parsed.as_slice()
+            let fixed = DIGITS
+            for i in 0..data.len():
+                if fixed[i] != data[i]:
+                    console.print_int(99)
+                console.print_int(U8.to_u64(fixed[i]))
+            parsed.discard()
+        Err(problem):
+            console.print_int(98)
+    match digits.parse_digits(&allocator, "0,7,"):
+        Ok(parsed):
+            parsed.discard()
+        Err(problem):
+            match problem:
+                ExpectedDigit(at):
+                    console.print_int(at)
+                ExpectedComma(at):
+                    console.print_int(97)
+                NoRoom:
+                    console.print_int(96)

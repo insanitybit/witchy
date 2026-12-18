@@ -288,8 +288,11 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
     if heap {
         encoded.extend(super::allocator::bodies(program));
     }
+    if let Some(message) = literals.frozen_error {
+        return Err(Diagnostic::new("W0401", 0..0, message));
+    }
     if literals.overflow {
-        return Err(Diagnostic::new("W0401", 0..0, format!("static UTF-8 bytes exceed the Wasm literal region: a program's literals share the {} bytes between the stack and the heap; read long text from a file or the input instead of writing it as literals", super::allocator::HEAP_LOW - u64::from(super::allocator::STACK_HIGH))));
+        return Err(Diagnostic::new("W0401", 0..0, format!("static UTF-8 bytes exceed the Wasm literal region: a program's literals share the {} bytes between the stack and the heap; read long text from a file or the input instead of writing it as literals", literals.high - u64::from(super::allocator::STACK_HIGH))));
     }
     if memory_exported {
         let mut memory = Vec::new();
@@ -306,13 +309,21 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
         code.extend(body);
     }
     section(&mut out, 10, code);
-    if !literals.bytes.is_empty() {
-        // One active program-memory segment, at the first byte above the stack.
-        let mut data = vec![1, 0, 0x41];
-        signed(&mut data, i64::from(super::allocator::STACK_HIGH));
-        data.push(0x0b);
-        unsigned(&mut data, literals.bytes.len() as u32);
-        data.extend(literals.bytes);
+    if !literals.bytes.is_empty() || !literals.frozen.is_empty() {
+        // Keep the original text segment (even when empty) so the host
+        // validates it as UTF-8. A second segment holds only binary tables.
+        let mut data = vec![if literals.frozen.is_empty() { 1 } else { 2 }];
+        let mut segment = |base: u64, bytes: &[u8]| {
+            data.extend([0, 0x41]);
+            signed(&mut data, base as i64);
+            data.push(0x0b);
+            unsigned(&mut data, bytes.len() as u32);
+            data.extend_from_slice(bytes);
+        };
+        segment(u64::from(super::allocator::STACK_HIGH), &literals.bytes);
+        if !literals.frozen.is_empty() {
+            segment(literals.high, &literals.frozen_bytes());
+        }
         section(&mut out, 11, data);
     }
     // `witchy.secret-slots`, only in a program whose `main` takes fixed secrets: each slot's
@@ -377,7 +388,11 @@ fn memory_section(out: &mut Vec<u8>, heap: Option<super::allocator::Heap>) {
 }
 
 struct Literals {
+    frozen: std::collections::BTreeMap<std::sync::Arc<crate::compiler::logical_body::Frozen>, u32>,
+    frozen_error: Option<String>,
+    // Text grows up from STACK_HIGH. Frozen tables grow down from limit.
     high: u64,
+    limit: u64,
     addresses: std::collections::BTreeMap<std::sync::Arc<str>, u32>,
     bytes: Vec<u8>,
     overflow: bool,
@@ -386,7 +401,33 @@ struct Literals {
 impl Literals {
     fn new(heap: bool) -> Self {
         let high = if heap { super::allocator::HEAP_LOW } else { u64::from(frame::PAGES) * 65_536 };
-        Self { high, addresses: Default::default(), bytes: Vec::new(), overflow: false }
+        Self { high, limit: high, frozen: Default::default(), frozen_error: None, addresses: Default::default(), bytes: Vec::new(), overflow: false }
+    }
+
+    fn frozen_address(&mut self, object: &std::sync::Arc<crate::compiler::logical_body::Frozen>) -> u32 {
+        if object.bytes.is_empty() { return super::allocator::STACK_HIGH; }
+        if let Some(&at) = self.frozen.get(object) { return at; }
+        let base = u64::from(super::allocator::STACK_HIGH);
+        let at = (base + self.bytes.len() as u64).next_multiple_of(8);
+        let available = self.high.saturating_sub(at);
+        if object.bytes.len() as u64 > available {
+            self.frozen_error.get_or_insert_with(|| format!(
+                "frozen constant {} needs {} bytes, only {available} bytes remain in the Wasm data region",
+                object.name, object.bytes.len()));
+            return 0;
+        }
+        self.high -= (object.bytes.len() as u64).next_multiple_of(8);
+        self.frozen.insert(object.clone(), self.high as u32);
+        self.high as u32
+    }
+
+    fn frozen_bytes(&self) -> Vec<u8> {
+        let mut data = vec![0; (self.limit - self.high) as usize];
+        for (object, &address) in &self.frozen {
+            let start = (u64::from(address) - self.high) as usize;
+            data[start..start + object.bytes.len()].copy_from_slice(&object.bytes);
+        }
+        data
     }
 
     fn address(&mut self, text: &std::sync::Arc<str>) -> u32 {
@@ -621,4 +662,32 @@ fn arithmetic(op: Binary) -> Vec<u8> {
     }
     out.push(0x0b);
     out
+}
+
+#[cfg(test)]
+#[test]
+fn frozen_literals_are_aligned_shared_and_checked_against_the_linked_region() {
+    use crate::compiler::logical_body::Frozen;
+    use std::sync::Arc;
+    for heap in [false, true] {
+        let mut literals = Literals::new(heap);
+        literals.address(&"abc".into());
+        let table = Arc::new(Frozen { name: "WORDS".into(), bytes: vec![1; 24], length: 3 });
+        let start = literals.frozen_address(&table);
+        assert_eq!(start % 8, 0);
+        assert_eq!(literals.frozen_address(&table), start);
+        assert_eq!(literals.bytes, b"abc");
+        assert_eq!(literals.limit, u64::from(start) + 24);
+        let narrow = Arc::new(Frozen { name: "BYTE".into(), bytes: vec![255], length: 1 });
+        assert_eq!(literals.frozen_address(&narrow), start - 8);
+        let packed = literals.frozen_bytes();
+        assert_eq!(&packed[..8], &[255, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&packed[8..], &[1; 24]);
+        let available = literals.high as usize - super::allocator::STACK_HIGH as usize - 8;
+        let extra = Arc::new(Frozen { name: "TOO_LARGE".into(), bytes: vec![2; available + 1], length: (available + 1) as u64 });
+        literals.frozen_address(&extra);
+        assert_eq!(literals.frozen_bytes(), packed);
+        assert_eq!(literals.frozen_error.unwrap(),
+            format!("frozen constant TOO_LARGE needs {} bytes, only {available} bytes remain in the Wasm data region", available + 1));
+    }
 }

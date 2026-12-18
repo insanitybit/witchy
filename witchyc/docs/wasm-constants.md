@@ -1,45 +1,129 @@
 # Module constants
 
-```
-let WIDTH = 16
-let CELLS = WIDTH * WIDTH
-let DEBUG: Bool = false
-```
-
-A top-level `let` declares a module constant, as in Witchy 1 (book:
-tour-modules.md). It is evaluated when the program is parsed and every use of
-the name in an expression is the value itself. There is no global state and no
-run-time cost.
-
-- The value is a `U64` or a `Bool`, made of literals, `+ - * / %`, comparisons,
-  `&& || !` and constants declared above it. Overflow, going below zero and
-  division by zero are refused, as in any arithmetic.
-- A written type must match the value.
-- A constant's name means the constant everywhere. Declaring a local, parameter,
-  loop variable, match binder or function with the same name is refused, since
-  every use of it would read as the constant.
-- A `U64` constant is substituted as a literal, so like any literal it can stand
-  where a narrower number is expected if its value fits there.
-
-Implemented in `src/parser/constant.rs`: a pass over the tokens before parsing
-lifts the top-level `let` lines out, so nothing after the parser changes.
-
-## Compile-time function calls
+A module-level `const` or `let` requires a value during compilation. A failed
+initializer stops the build. The programmer can use the same function with
+runtime arguments.
 
 ```witchy
-const fn bucket_mask(capacity: U64) -> U64:
-    return capacity - 1
+const fn count_digits(input: &str) -> U64:
+    let bytes = input.as_bytes()
+    let mut count: U64 = 0
+    for i in 0..bytes.len():
+        if bytes[i] >= 48 && bytes[i] <= 57:
+            count += 1
+    return count
 
-const SMALL_MASK: U64 = bucket_mask(16)
+const DIGITS = count_digits("a1b2")
+
+fn count_from_input(input: &str) -> U64:
+    return count_digits(input)
 ```
 
-A module-scope `const` uses the same scope and visibility rules as a
-module-scope `let`. Evaluation is required. An overflow, underflow or division
-by zero refuses the build. Calling `bucket_mask(capacity)` in an ordinary
-function still works with a runtime argument and uses checked arithmetic.
+`DIGITS` is two. The caller of `count_from_input` supplies its own text.
 
-The initial const-function subset accepts `U64` and `Bool`, one explicit
-`return` expression, scalar operators, and calls to earlier const functions
-in the same file. Define a const function before the initializer that calls
-it. Compile-time evaluation is bounded. Ordinary calls still go through
-source checking and native or Wasm lowering.
+## Scope and types
+
+Ordinary module privacy applies. Use `pub const` to export a constant or
+`pub const fn` to offer a function. Declare an inferred constant before its
+uses. A local, field, parameter, loop variable, pattern or function cannot
+reuse a constant's name in its scope.
+
+```witchy
+let WIDTH = 16
+const CELLS: U64 = WIDTH * WIDTH
+const DEBUG: Bool = false
+```
+
+Simple `U64` and `Bool` expressions are available to the parser as literals.
+An earlier integer constant can supply an array length or repetition count,
+as in `let values: [U8; WIDTH] = [0; WIDTH]`. A numeric literal can stand
+where a narrower unsigned number is expected if its value fits. For early
+substitution a `const fn` must be a single scalar return expression using
+parameters and earlier scalar functions in the same file. The parser limits
+these expressions to 4,096 evaluation steps and 64 levels of nesting.
+
+The checker handles larger computations after resolving types. A result
+annotation gives constructors and numeric expressions their expected type.
+These checked computations can use local mutation, loops, matching, calls,
+arrays, records, sums, borrows and the ordinary checked integer operations.
+They cannot determine a type's layout. Arithmetic uses the selected target's
+widths, including a 32-bit `Usize` on Wasm. Only executed expressions can
+trap. All ordinary branches must be well-typed and statically eligible.
+
+## Temporary allocation
+
+A `static(allocator):` initializer binds a fresh allocator for the duration
+of the block. Pass `&allocator` to an ordinary `const fn`. This grants no
+runtime authority. The block may return a scalar, a fixed value, a shared
+static slice or a record of such values.
+
+```witchy
+import vec
+
+const TABLE: &'static [U8] = static(allocator):
+    let mut bytes: Vec<U8> = Vec.new()
+    for i in 0..300:
+        if let Err(item) = bytes.push_mut(&allocator, U8.truncate(i * 73 + 11)):
+            static error "cannot allocate byte table"
+    return bytes.freeze()
+```
+
+`push_mut` returns the item on allocation failure and preserves the vector.
+An initializer can recover from a library error or stop the build with
+`static error "expected a digit", offset`. The offset is a zero-based byte
+index in decoded UTF-8. A diagnostic can also be an ordinary Copy record
+with fields `message: &'static str` and `offset: U64`, in that order. Use
+`static error problem` to report it.
+
+`freeze()` consumes a standard `Vec<T>` in the initializer. It requires
+ownership and the end of any loan that prevents a move. Only the initialized
+elements are published. A plain `as_slice()` still borrows the vector.
+Dispose of remaining owners on every successful path. An aborted initializer
+loses its private storage and publishes nothing.
+
+An element may contain integers, booleans, arrays and immutable Copy records
+or sums of these. References inside an element, interior mutation such as
+`Cell`, owners, pointers and capabilities are refused. Store graph edges as
+indices. Separate frozen vectors may be fields of one returned record.
+The native backend emits aligned read-only data. Wasm puts the UTF-8 text
+segment just above the stack. If a program uses frozen bytes, a second
+active data segment extends down from the top of the reserved region in
+units of eight bytes. The first segment can be empty in that case. Both
+segments together fit in 64,512 bytes, or 31,744 bytes with a guest heap.
+Use the host built with this compiler for Wasm modules with frozen data.
+It validates the segments and rejects host writes to the reserved region.
+Witchy exposes only shared access.
+
+## What can run
+
+Only `const fn` calls and supported primitive operations may participate,
+including selected methods and disposal. A generic `const fn` may serve
+different types in each phase. A static call requires the selected trait
+implementations to be eligible, including calls on untaken branches. Runtime
+code can still discard a `Vec<String>` when `String.discard` is runtime-only.
+The same ownership and proof obligations apply in both phases.
+
+Only the initializer can request a static allocator, freeze a vector or
+issue a static error. Host operations, tasks, foreign calls, floating-point
+and packed operations are unavailable during evaluation. Early `static if`
+selection still controls which source is checked.
+
+The compiler limits each checked initializer to 2,000,000 steps, 64 calls on the
+stack, 8 MiB of live allocation storage, 262,144 live cells, 65,536 allocation
+identities, 16 MiB allocated cumulatively and 4 MiB of frozen output.
+Together the retained constant values have a 32 MiB limit per program.
+A limit failure is a compiler diagnostic. The Wasm data region also limits the
+combined program data after linking. A size error identifies the offending
+table, its byte count and the space remaining.
+
+A compiler session can reuse a successful result when the checked computation,
+input, layouts and target settings still match. It rechecks proof obligations
+separately. A failed edit leaves the last published program intact.
+
+See the [digit parser](../tests/fixtures/static-eval/digits.wy), its
+[shared implementation](../tests/fixtures/static-eval/parts/digits.wy)
+and the [bounded regex example](../tests/fixtures/static-eval/classes.wy).
+The latter supports ASCII ranges and `+`. It compares the same matcher
+with precomputed transition masks and with a compact runtime program.
+The [layout fixture](../tests/fixtures/static-eval/layout.wy) reads frozen
+records, sum variants and an empty slice without a runtime allocator.

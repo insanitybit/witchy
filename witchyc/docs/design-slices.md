@@ -113,9 +113,13 @@ the guarantee that those bytes are valid UTF-8.
   the bytes with a bulk copy. Its input type supplies the UTF-8 guarantee.
 
 On native targets the compiler interns literal bytes into read-only storage.
-On Wasm the host admits one UTF-8 data segment in the region between the
-stack and heap and rejects overlapping bulk host writes. The region holds up
-to 31,744 bytes in heap modules and 64,512 bytes in frame-only modules. The Wasm opcode scan checks which memory instructions address.
+On Wasm the host checks a UTF-8 segment starting just above the stack. An
+optional second segment contains [frozen tables](wasm-constants.md). It
+starts on an eight-byte boundary and ends at the top of the reserved region.
+The host checks both extents, rejects overlap and forbids bulk host writes
+into this region. Text and padded tables together fit in 31,744 bytes in
+heap modules and 64,512 bytes in frame-only modules. The Wasm opcode scan
+checks which memory instructions address.
 The compiler's borrow checker and emitter enforce which addresses Witchy code
 can write within program memory.
 

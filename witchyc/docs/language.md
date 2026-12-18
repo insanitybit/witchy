@@ -638,7 +638,8 @@ and the [Wasmtime host](wasm-production-build.md).
 | Feature | Guide or example |
 |---|---|
 | Numeric widths, checked conversions, bitwise operations, signed numbers, and F64 | [Numbers](#values), [bits](wasm-bits.md), [signed](wasm-signed.md), [F64](wasm-f64.md) |
-| Constants, literal defaults, argument labels, and caller-site defaults | [Constants](wasm-constants.md), [functions](wasm-functions.md), [package tests](#package-tests) |
+| Module constants, `const fn`, temporary allocation and frozen slices | [Constants](wasm-constants.md), [digit parser](../tests/fixtures/static-eval/digits.wy) |
+| Literal defaults, argument labels and caller-site defaults | [functions](wasm-functions.md), [package tests](#package-tests) |
 | Type arguments written at a call (`zero<U64>()`, `value.method<Bool>(x)`) | [Generic functions](wasm-generic-functions.md#type-arguments-written-at-a-call) |
 | Generic functions and records, the kind `Any`, `T: 'static`, type arguments that borrow (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, associated types with lifetimes (`type Item<'a>`), `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [type arguments that borrow](wasm-views.md#a-view-as-a-type-argument) |
 | Traits with type parameters and associated types, several impls of one trait for a type chosen by the trait's arguments, and lifetimes on a trait's method | [Traits](wasm-traits.md) |

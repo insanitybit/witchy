@@ -13,14 +13,14 @@ impl Walk<'_>{
             Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{self.value(a);self.value(b);},
             Value::SliceOf(p,_)=>self.place(p),Value::SliceLen(v)=>self.value(v),
             Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{self.value(a);self.value(b);self.value(c);},
-            Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v),
+            Value::Compile(_, v) | Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v),
             Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, _, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v);},Value::Print(p,v,_)=>{self.place(p);self.value(v);},Value::Read(p,_)=>self.place(p),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p);}for v in vs{self.value(v);}},Value::Exchange(a,b)=>{self.place(a);self.place(b);}
             Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator);self.value(bytes);self.value(entry);}
             Value::TaskStep(v,w)=>{self.value(v);self.value(w);}
             Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)|Value::ThreadJoin(v)=>self.value(v),
             Value::ThreadSpawn{target,entry}=>{for t in target.operands(){self.value(t);}self.value(entry);}
             Value::Worker(_,vs)|Value::Foreign(_,vs)=>for v in vs{self.value(v);},
-            Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
+            Value::Frozen(_) | Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
         }}
         fn body(&mut self,body:&[Stmt]){for s in body{match s{
             Stmt::Set(_,e)|Stmt::Eval(e)|Stmt::Return(e, _, _)=>self.value(e),

@@ -1,7 +1,7 @@
 # Source capabilities for the public HTTPS mirror probe.
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
-<standard>/wasm-vec.wy: Allocator ; digest sha384:7d5df26b5aa7ac12242e27db1be532b8dd1e430d9ab982f133ad4d25194325bda226e16d2f3d39b9a528c5e59cd00115
+<standard>/wasm-vec.wy: Allocator ; digest sha384:5e1aaf49a5846e5ca84ce424046c9df540d10165ff22b4df00ac7dc068d7a5189635df19c4a14125bce6b7da66f05b71
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:3e4836e3a3c8765d3883015d633f5e9ba96122535f08ffcfe5b41ca3b81bb9b3f026218e94ccd117e9256d4290c480ea
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9

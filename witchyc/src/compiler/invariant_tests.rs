@@ -104,7 +104,7 @@ fn an_unchecked_take_needs_a_proof_and_its_bound_and_occupancy_are_obligations()
         assert_ne!(body(&prepared(&changed,"fn main():\n    return\n").unwrap(),name),body(goals,name));
     }
     // It moves the value out, so the element may own; nothing is copied.
-    assert!(LIBRARY.contains("impl<T: Any> Vec<T>:")&&LIBRARY.contains("    pub fn take_last(input: Vec<T>)"));
+    assert!(LIBRARY.contains("impl<T: Any> Vec<T>:")&&LIBRARY.contains("    pub const fn take_last(input: Vec<T>)"));
 }
 #[test]
 fn a_proved_body_shows_what_its_proved_callees_require(){

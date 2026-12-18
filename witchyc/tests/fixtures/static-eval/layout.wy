@@ -1,0 +1,56 @@
+import console
+import vec
+
+type Op:
+    Halt
+    Byte(U8)
+    Wide(U64)
+
+type Entry:
+    kind: U8
+    word: U32
+
+const OPS: &'static [Op] = static(a):
+    let mut ops: Vec<Op> = Vec.new()
+    if let Err(item) = ops.push_mut(&a, Halt):
+        static error "allocation"
+    if let Err(item) = ops.push_mut(&a, Byte(255)):
+        static error "allocation"
+    if let Err(item) = ops.push_mut(&a, Wide(256)):
+        static error "allocation"
+    return ops.freeze()
+
+const ENTRIES = static(a):
+    let mut entries: Vec<Entry> = Vec.new()
+    if let Err(item) = entries.push_mut(&a, Entry(7, 11)):
+        static error "allocation"
+    if let Err(item) = entries.push_mut(&a, Entry(255, 65537)):
+        static error "allocation"
+    return entries.freeze()
+
+const EMPTY: &'static [U8] = static(a):
+    let bytes: Vec<U8> = Vec.new()
+    return bytes.freeze()
+
+const fn read(data: &[Op], index: U64) -> U64:
+    match data[index]:
+        Halt:
+            return 0
+        Byte(n):
+            return U8.to_u64(n)
+        Wide(n):
+            return n
+
+const WIDE: U64 = read(OPS, 2)
+
+fn main(console: Console<Write>):
+    let ops = OPS
+    for i in 0..ops.len():
+        console.print_int(read(ops, i))
+    console.print_int(WIDE)
+    let entries = ENTRIES
+    let row = entries[1]
+    console.print_int(U8.to_u64(row.kind))
+    console.print_int(U32.to_u64(row.word))
+    let empty = EMPTY
+    console.print_int(empty.len())

@@ -223,6 +223,9 @@ fn failure(goal: &Goal, message: String) -> Failure {
     }
 }
 fn call_refusal(function: &str, callee: &str) -> String {
+    if let Some(name) = super::static_eval::constant(function) {
+        return format!("proof failed: in constant `{name}`, a call to `{callee}` does not establish the callee's `requires`");
+    }
     format!("proof failed: in function `{function}`, a call to `{callee}` does not establish the callee's `requires`")
 }
 /// A request Lean refused: each goal it named, with its message, is kept for the explanation and

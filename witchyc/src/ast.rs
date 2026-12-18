@@ -185,7 +185,7 @@ pub struct Lemma {
 /// points here. Only the parser makes `Written`; the others are the checker's own lowerings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
-pub struct Site { pub span: std::ops::Range<usize>, pub why: Why }
+pub struct Site { #[image_location] pub span: std::ops::Range<usize>, pub why: Why }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub enum Why {
@@ -324,6 +324,8 @@ pub struct PostconditionArm {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct Function {
+    /// A body checked for both ordinary calls and compile-time evaluation.
+    pub const_fn: bool,
     pub name: String,
     pub generics: Vec<String>,
     /// How many of them, the first, are its impl block's and not its own.
@@ -689,7 +691,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, [body], name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, [body], const_fn, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
                 _ => false,
             }
         })

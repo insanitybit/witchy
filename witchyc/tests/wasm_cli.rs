@@ -13,6 +13,9 @@ use compiler_session::CompilerSession;
 #[path = "wasm_cli/diagnostic_proofs.rs"]
 mod diagnostic_proofs;
 
+#[path = "wasm_cli/static_eval.rs"]
+mod static_eval;
+
 #[path = "wasm_cli/standard.rs"]
 mod standard;
 

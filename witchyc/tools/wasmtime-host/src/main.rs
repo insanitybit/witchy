@@ -2135,7 +2135,7 @@ fn guest_range(caller: &mut Caller<'_, State>, packed: i64) -> wasmtime::Result<
     if address.checked_add(length).is_none_or(|end| end > memory.data_size(&*caller)) { return Err(reject("bulk operation outside the program's memory")); }
     Ok((memory, address, length))
 }
-// Literal bytes live between the frame stack and the heap. Read-only host
+// Text and frozen data live between the stack and the heap. Read-only host
 // operations can consume them, but host writes must stay outside that region.
 fn check_guest_write(address: usize, length: usize, memory_size: usize) -> wasmtime::Result<()> {
     if length != 0 && address < profile::literal_high(memory_size > 131_072) as usize
@@ -3030,23 +3030,36 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             }
             Payload::DataSection(data) => {
                 use wasmtime::wasmparser::{DataKind, Operator};
-                if memories == 0 || data.count() != 1 {
+                let count = data.count();
+                if memories == 0 || !(1..=2).contains(&count) {
                     return Err(reject("literal data segment shape"));
                 }
-                for segment in data {
+                let high = profile::literal_high(memories == 2);
+                let mut text_end = profile::STACK_HIGH;
+                for (index, segment) in data.into_iter().enumerate() {
                     let segment = segment?;
                     let DataKind::Active { memory_index: 0, offset_expr } = segment.kind else {
                         return Err(reject("literal segment must initialize program memory"));
                     };
                     let mut ops = offset_expr.get_operators_reader();
-                    if !matches!(ops.read()?, Operator::I32Const { value } if i64::from(value) == profile::STACK_HIGH)
-                        || !matches!(ops.read()?, Operator::End)
-                        || !ops.eof()
-                        || segment.data.is_empty()
-                        || segment.data.len() as i64 > profile::literal_high(memories == 2) - profile::STACK_HIGH
-                        || std::str::from_utf8(segment.data).is_err()
+                    let Operator::I32Const { value } = ops.read()? else {
+                        return Err(reject("invalid literal address"));
+                    };
+                    let start = i64::from(value);
+                    let end = start + segment.data.len() as i64;
+                    if !matches!(ops.read()?, Operator::End) || !ops.eof()
+                        || start < text_end || end > high
                     {
                         return Err(reject("literal data outside the Wasm literal region"));
+                    }
+                    if index == 0 {
+                        if start != profile::STACK_HIGH || (count == 1 && segment.data.is_empty())
+                            || std::str::from_utf8(segment.data).is_err() {
+                            return Err(reject("invalid UTF-8 literal data"));
+                        }
+                        text_end = end;
+                    } else if start % 8 != 0 || end != high || segment.data.is_empty() {
+                        return Err(reject("invalid frozen data extent"));
                     }
                 }
             }

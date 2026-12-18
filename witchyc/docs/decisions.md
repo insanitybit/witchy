@@ -8479,3 +8479,21 @@ The [Cores guide](cores.md) describes the public operations.
 - In native package tests, `--task-order` can sample or enumerate ready
   orders on one worker. These runs bypass the test result cache. A replay
   controls cooperative order only. It cannot fix the timing of host events.
+
+## Evaluating module constants with temporary storage (2026-12-18)
+
+- A [constant](wasm-constants.md) can use a checked `const fn` with loops,
+  borrows and fallible calls. Keep early folding for the scalar expressions
+  used in type layout. Interpret richer initializers on the same resolved
+  bodies as runtime code. Check even branches the given input skips. Preserve
+  the original bodies for proofs, including when a prior evaluation is reused.
+- The `static(allocator):` block owns a private store. Give the allocator to
+  the same [digit parser](../tests/fixtures/static-eval/parts/digits.wy) in
+  either phase. Library code chooses how to grow a vector and recover from
+  failure. Deterministic resource limits stop compilation.
+- `Vec.freeze()` consumes the vector in the initializer and publishes just
+  its initialized prefix. Require immutable Copy elements with no references,
+  including inside sealed representations. Encode fields at target offsets
+  and clear padding. Emit one aligned object for repeated reads of a frozen
+  slice. The Wasm data region is writable at the machine level, so Witchy
+  permits only shared access. No runtime allocator grant is needed to read it.

@@ -41,6 +41,11 @@ impl Checker<'_> {
             let shown = name.split('@').next().unwrap_or(name);
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{shown}` is offered only to the files of its own package (`pub sealed fn`){}: no other file calls it", if self.reach.standard(sig.module) { ", the standard library" } else { "" })));
         }
+        if sig.result == Ty::Unit && name.starts_with("#constantI") {
+            let message = if sig.definition == self.definition { "cyclic constant initializer" }
+                else { "give this constant a result type or declare it before this use" };
+            return Err(Diagnostic::new("W0401", name_span.clone(), message));
+        }
         if !sig.opaque_bounds.is_empty() && sig.result == Ty::Unit {
             if sig.definition == self.definition && let Some(hidden) = self.inferred_opaque_result {
                 // A recursive call inside a defining body can use the representation

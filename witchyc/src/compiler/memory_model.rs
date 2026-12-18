@@ -36,14 +36,14 @@ impl Inventory{
         Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{self.value(a,program);self.value(b,program);},
         Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)=>self.value(v,program),
         Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
-        Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
+        Value::Compile(_, v) | Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, _, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},
         Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)|Value::ThreadJoin(v)=>self.value(v,program),
         Value::ThreadSpawn{target,entry}=>{for t in target.operands(){self.value(t,program);}self.value(entry,program);},
         Value::Worker(_,vs)|Value::Foreign(_,vs)=>for v in vs{self.value(v,program);},
-        Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
+        Value::Frozen(_) | Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn body(&mut self,body:&[Stmt],program:&Program){for s in body{match s{
         Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>self.value(v,program),Stmt::StorePlace(_, p,op,v)=>{self.stores_arithmetic|=op.is_some();self.place(p,program);self.value(v,program);},Stmt::Replace(_,p,v)=>{self.place(p,program);self.value(v,program);},
@@ -957,7 +957,7 @@ impl Model<'_>{
         Ok(Goal{source_name:self.function.name.clone(),statement,nodes:self.nodes,source:Some(identity),prover:Some(prover)})
     }
 }
-fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_, _,a,b)=>pure_guard(a)&&pure_guard(b),_=>false}}
+fn pure_guard(e:&Expr)->bool{match &e.kind{Value::Frozen(_) | Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_, _,a,b)=>pure_guard(a)&&pure_guard(b),_=>false}}
 fn contains_loop(body:&[Stmt])->bool{body.iter().any(|s|match s{Stmt::While(..)=>true,Stmt::If(_,a,b)=>contains_loop(a)||contains_loop(b),Stmt::Match{arms,..}=>arms.iter().any(|a|contains_loop(&a.body)),_=>false})}
 fn nat(s:&Symbol)->Result<&str>{if let Symbol::Nat(n)=s{Ok(n)}else{Err(error("memory proof expected U64 symbolic value"))}}
 fn prop(s:&Symbol)->Result<&str>{if let Symbol::Prop(n)=s{Ok(n)}else{Err(error("memory proof expected Bool symbolic value"))}}

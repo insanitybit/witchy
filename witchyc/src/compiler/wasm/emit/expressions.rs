@@ -4,6 +4,12 @@ use crate::compiler::scalar_vc::CheckSite;
 impl Emitter<'_> {
     pub(super) fn expr(&mut self, out: &mut Vec<u8>, expr: &Expr) {
         match &expr.kind {
+            Value::Frozen(object) => {
+                out.push(0x41);
+                signed(out, i64::from(self.literals.frozen_address(object)));
+                out.push(0x42);
+                signed(out, object.length as i64);
+            }
             Value::StaticStr(text) => {
                 out.push(0x41);
                 signed(out, i64::from(self.literals.address(text)));

@@ -24,6 +24,36 @@ impl Checker<'_> {
 
     pub(super) fn call_expression(&mut self, expr: &a::Expr, callee: &a::Expr, args: &[a::Expr], expected: Option<Ty>) -> Result<Expr> {
         let (t, kind) = match &callee.kind {
+            a::Expression::Name(name) if name == "#static_allocator" && self.static_initializer && args.is_empty() => {
+                (Ty::Allocator, Value::EntryAllocator)
+            }
+            a::Expression::Name(name) if name == "#static_error" => {
+                if !self.static_initializer { return Err(error("static error belongs in a constant initializer")); }
+                let Some(first) = args.first() else { return Err(error("static error needs a message")); };
+                let message_ty = self.layouts.str_borrow();
+                let value = self.expr(first)?;
+                let (message, detail) = if let Value::StaticStr(text) = value.kind {
+                    let offset = match args.get(1) {
+                        Some(index) => self.expect(index, Ty::U64)?,
+                        None => Expr { ty: Ty::Unit, kind: Value::Unit },
+                    };
+                    (Some(text.to_string()), offset)
+                } else if args.len() == 1 && self.layouts.sealed_in(value.ty).is_none()
+                    && let Some(record) = self.layouts.get(value.ty)
+                    && let [message, offset] = record.fields.as_slice()
+                    && message.name == "message" && message.ty == message_ty
+                    && offset.name == "offset" && offset.ty == Ty::U64
+                    && self.layouts.properties(value.ty).copy
+                {
+                    (None, value)
+                } else {
+                    return Err(error("static error expects a literal with an optional byte offset, or a record with `message: &str` and `offset: U64`"));
+                };
+                let op = crate::compiler::logical_body::StaticOp::Error {
+                    message, start: expr.span.start, end: expr.span.end,
+                };
+                (Ty::Unit, Value::Compile(op, Box::new(detail)))
+            }
             a::Expression::Name(name) if name == "#static_utf8_literal" => {
                 let [a::Expr { kind: a::Expression::Integer(index), .. }] = args else {
                     return Err(error("static UTF-8 backing requires a generated literal index"));

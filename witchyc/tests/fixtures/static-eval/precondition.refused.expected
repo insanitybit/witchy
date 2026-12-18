@@ -1,0 +1,2 @@
+proof failed: in constant `COUNT`, a call to `verified` does not establish the callee's `requires`
+requires n > 0

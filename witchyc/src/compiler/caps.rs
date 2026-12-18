@@ -482,6 +482,9 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
         for at in reached.clone() {
             let f = &functions[at as usize];
             for call in &f.calls {
+                // Initializer calls survive for proof selection only. Even the
+                // initializer itself is absent from the runtime function count.
+                if program.constants.contains_key(&call.definition.0) { continue; }
                 changed |= reached.insert(call.definition.0);
                 for (index, argument) in call.substitutions.iter().enumerate() {
                     changed |= give(types, &mut given, (call.definition.0, index as u32), *argument);

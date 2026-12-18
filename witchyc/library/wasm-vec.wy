@@ -14,7 +14,7 @@ pub type VecTaken<T>:
 
 impl<T: Any> Vec<T>:
     // An empty Vec with room for `requested` elements. Err: no room.
-    pub fn with_capacity(allocator: &Allocator, requested: U64) -> Result<Vec<T>, U64>:
+    pub const fn with_capacity(allocator: &Allocator, requested: U64) -> Result<Vec<T>, U64>:
         ensures match result:
             Ok(output):
                 output.length == 0
@@ -32,7 +32,7 @@ impl<T: Any> Vec<T>:
 
     // An empty Vec with no room. It takes no allocator, touches no heap and cannot fail.
     // The first push that needs room takes the allocator.
-    pub fn new() -> Vec<T>:
+    pub const fn new() -> Vec<T>:
         ensures result.length == 0
         ensures result.capacity == 0
         proof:
@@ -41,16 +41,16 @@ impl<T: Any> Vec<T>:
         return Vec(buffer, 0, 0)
 
     // How many elements it holds.
-    pub fn len(value: &Vec<T>) -> U64:
+    pub const fn len(value: &Vec<T>) -> U64:
         return (*value).length
 
     // How many it has room for before it must grow.
-    pub fn capacity(value: &Vec<T>) -> U64:
+    pub const fn capacity(value: &Vec<T>) -> U64:
         return (*value).capacity
 
 impl<T> Vec<T>:
     // A copy of the element at `index`. Err(1): not an element.
-    pub fn get(value: &Vec<T>, index: U64) -> Result<T, U64>:
+    pub const fn get(value: &Vec<T>, index: U64) -> Result<T, U64>:
         ensures memory.unchanged(value.data, old(value.data))
         ensures value.length == old(value.length)
         ensures value.capacity == old(value.capacity)
@@ -76,7 +76,7 @@ impl<T: Any> StableDeref for Vec<T>
 impl<T: Any> Walk for Vec<T>:
     type Item = T
     // A reference to an element in place. The vector stays lent while the reference is used.
-    pub fn at(value: &Vec<T>, index: U64) -> Result<&T, U64>:
+    pub const fn at(value: &Vec<T>, index: U64) -> Result<&T, U64>:
         ensures match result:
             Ok(item):
                 index < value.length
@@ -95,7 +95,7 @@ impl<T: Any> WalkMut for Vec<T>:
     type Item = T
     // A reference to an element for changing it where it is. The vector stays lent,
     // and cannot be used otherwise, while the reference is.
-    pub fn at_mut(value: &mut Vec<T>, index: U64) -> Result<&mut T, U64>:
+    pub const fn at_mut(value: &mut Vec<T>, index: U64) -> Result<&mut T, U64>:
         ensures memory.same_allocation(value.data, old(value.data))
         ensures value.length == old(value.length)
         ensures value.capacity == old(value.capacity)
@@ -115,11 +115,11 @@ impl<T: Any> WalkMut for Vec<T>:
 // `items[index] = item` past the end: a mistake in the program, so the run stops here. It has no
 // contract, so `index_set`, which has one, shows its `ensures` on every path that returns and
 // does not have to show that this one is never taken.
-fn index_past_end():
+const fn index_past_end():
     unreachable
 
 // Empty the first `count` cells, which are the ones that hold a value. Nothing else is touched.
-fn memory_take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
+const fn memory_take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
     ensures memory.empty_range(buffer, 0, count)
@@ -252,7 +252,7 @@ fn memory_fill<T>(buffer: &mut Allocation<T>, count: U64, item: T):
 
 impl<T> Vec<T>:
     // The cells past `length` are empty already, so only the first `length` are emptied.
-    pub fn close(input: Vec<T>):
+    pub const fn close(input: Vec<T>):
         ensures memory.released(old(input.data))
         proof:
             auto
@@ -264,7 +264,7 @@ impl<T> Vec<T>:
 
 impl<T: Any> Vec<T>:
     // Release an empty Vec. Err: it is not empty, and comes back.
-    pub fn try_release(input: Vec<T>) -> Result<(), Vec<T>>:
+    pub const fn try_release(input: Vec<T>) -> Result<(), Vec<T>>:
         ensures match result:
             Ok:
                 memory.released(old(input.data))
@@ -281,7 +281,7 @@ impl<T: Any> Vec<T>:
         return Ok(())
 
     // Append into room already there, by value. Err: no room left; both come back.
-    pub fn push_spare(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:
+    pub const fn push_spare(input: Vec<T>, item: T) -> Result<Vec<T>, VecPushError<T>>:
         ensures match result:
             Ok(output):
                 memory.same_allocation(output.data, old(input.data))
@@ -306,7 +306,7 @@ impl<T: Any> Vec<T>:
         return Err(VecPushError(vector, item))
 
     // Take the last element out, by value. Err: it is empty, and comes back.
-    pub fn take_last(input: Vec<T>) -> Result<VecTaken<T>, Vec<T>>:
+    pub const fn take_last(input: Vec<T>) -> Result<VecTaken<T>, Vec<T>>:
         ensures match result:
             Ok(out):
                 memory.same_allocation(out.vector.data, old(input.data))
@@ -332,7 +332,7 @@ impl<T: Any> Vec<T>:
 
 // Move the first `count` values of one buffer into the same cells of another.
 // Nothing is copied, so the values may own storage.
-fn memory_move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, count: U64):
+const fn memory_move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocation<T>, count: U64):
     requires count <= memory.capacity(source)
     requires count <= memory.capacity(target)
     requires memory.initialized_range(source, 0, count)
@@ -349,7 +349,7 @@ fn memory_move_prefix<T: Any>(source: &mut Allocation<T>, target: &mut Allocatio
     return
 
 // Release a buffer that holds nothing. The failure arm cannot be reached.
-fn prefix_release_empty<T: Any>(input: Allocation<T>, capacity: U64):
+const fn prefix_release_empty<T: Any>(input: Allocation<T>, capacity: U64):
     requires memory.empty_all(input)
     requires capacity == memory.capacity(input)
     ensures memory.released(old(input))
@@ -360,7 +360,7 @@ fn prefix_release_empty<T: Any>(input: Allocation<T>, capacity: U64):
 
 impl<T: Any> Vec<T>:
     // Make room for `requested` elements in all, by value. Err: no room; the Vec comes back unchanged.
-    pub fn reserve(input: Vec<T>, allocator: &Allocator, requested: U64) -> Result<Vec<T>, Vec<T>>:
+    pub const fn reserve(input: Vec<T>, allocator: &Allocator, requested: U64) -> Result<Vec<T>, Vec<T>>:
         ensures match result:
             Ok(output):
                 output.length == old(input.length)
@@ -401,7 +401,7 @@ impl<T: Any> Vec<T>:
                 return Err(input)
 
     // Append, growing when full, by value. Err: no room; both come back.
-    pub fn push(input: Vec<T>, allocator: &Allocator, item: T) -> Result<Vec<T>, VecPushError<T>>:
+    pub const fn push(input: Vec<T>, allocator: &Allocator, item: T) -> Result<Vec<T>, VecPushError<T>>:
         ensures match result:
             Ok(output):
                 output.length == old(input.length) + 1
@@ -427,7 +427,7 @@ impl<T: Any> Vec<T>:
                 return Err(VecPushError(original, item))
 
     // Append into room already there. Err: no room left, and the item comes back.
-    pub fn push_spare_mut(vector: &mut Vec<T>, item: T) -> Result<(), T>:
+    pub const fn push_spare_mut(vector: &mut Vec<T>, item: T) -> Result<(), T>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         ensures match result:
@@ -449,7 +449,7 @@ impl<T: Any> Vec<T>:
         return Err(item)
 
     // Move the last element out. Err(2): the vector is empty.
-    pub fn take_last_mut(vector: &mut Vec<T>) -> Result<T, U64>:
+    pub const fn take_last_mut(vector: &mut Vec<T>) -> Result<T, U64>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         ensures match result:
@@ -475,7 +475,7 @@ impl<T: Any> Vec<T>:
 
     // Put `item` where the element at `index` was and hand that element back.
     // Err: there is no such element; the item comes back.
-    pub fn replace_mut(vector: &mut Vec<T>, index: U64, item: T) -> Result<T, T>:
+    pub const fn replace_mut(vector: &mut Vec<T>, index: U64, item: T) -> Result<T, T>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         ensures vector.length == old(vector.length)
@@ -538,12 +538,12 @@ impl<T> Vec<T>:
     // It is the element of `as_slice` at `index`, read with a test against the slice's length,
     // and nothing else: so `for i in a..v.len(): ... v[i]` reads it with no test, the slice being
     // as long as `v.len()` (`as_slice`'s `ensures`; check/methods.rs `counted_container`).
-    pub fn index(vector: &Vec<T>, index: U64) -> T:
+    pub const fn index(vector: &Vec<T>, index: U64) -> T:
         return vector.as_slice()[index]
 
     // `items[index] = item`. There being no element at `index` is a mistake in the
     // program, and the run stops with a trap; `set` is the call that asks.
-    pub fn index_set(vector: &mut Vec<T>, index: U64, item: T):
+    pub const fn index_set(vector: &mut Vec<T>, index: U64, item: T):
         ensures vector.len() == old(vector.len())
         ensures vector.capacity() == old(vector.capacity())
         ensures elements.kept_except(vector.data, index)
@@ -557,7 +557,7 @@ impl<T> Vec<T>:
                 index_past_end()
 
     // Store a value over the element at `index`. Err(1): there is no such element.
-    pub fn set(vector: &mut Vec<T>, index: U64, item: T) -> Result<(), U64>:
+    pub const fn set(vector: &mut Vec<T>, index: U64, item: T) -> Result<(), U64>:
         ensures vector.len() == old(vector.len())
         ensures vector.capacity() == old(vector.capacity())
         ensures match result:
@@ -702,7 +702,7 @@ impl<T: Any> Vec<T>:
 
     // Make room for at least `requested` elements. Err(1): the allocator had no
     // room, and the vector is as it was.
-    pub fn reserve_mut(vector: &mut Vec<T>, allocator: &Allocator, requested: U64) -> Result<(), U64>:
+    pub const fn reserve_mut(vector: &mut Vec<T>, allocator: &Allocator, requested: U64) -> Result<(), U64>:
         ensures vector.length == old(vector.length)
         ensures memory.equal_prefix(vector.data, old(vector.data), vector.length)
         ensures vector.capacity >= old(vector.capacity)
@@ -731,7 +731,7 @@ impl<T: Any> Vec<T>:
                 prefix_release_empty(back.data, 0)
                 return Err(1)
 
-    fn grow_for_push(vector: &mut Vec<T>, allocator: &Allocator) -> Result<(), U64>:
+    const fn grow_for_push(vector: &mut Vec<T>, allocator: &Allocator) -> Result<(), U64>:
         ensures vector.len() == old(vector.len())
         ensures elements.kept_below(vector.data, vector.len())
         proof:
@@ -744,7 +744,7 @@ impl<T: Any> Vec<T>:
 
     // Append, doubling the capacity when the vector is full. Err: the allocator
     // had no room; the item comes back and the vector is as it was.
-    pub fn push_mut(vector: &mut Vec<T>, allocator: &Allocator, item: T) -> Result<(), T>:
+    pub const fn push_mut(vector: &mut Vec<T>, allocator: &Allocator, item: T) -> Result<(), T>:
         ensures match result:
             Ok:
                 vector.len() == old(vector.len()) + 1
@@ -765,7 +765,7 @@ impl<T: Any> Vec<T>:
 
 impl<T: Any> Vec<T>:
     // `&v[i]`: a reference to the element at `index`; past the end the run stops, as `v[i]`.
-    pub fn cell(vector: &Vec<T>, index: U64) -> &T:
+    pub const fn cell(vector: &Vec<T>, index: U64) -> &T:
         match vector.at(index):
             Ok(item):
                 return item
@@ -773,7 +773,7 @@ impl<T: Any> Vec<T>:
                 unreachable
 
     // `&mut v[i]`: the same, to change the element where it is.
-    pub fn cell_mut(vector: &mut Vec<T>, index: U64) -> &mut T:
+    pub const fn cell_mut(vector: &mut Vec<T>, index: U64) -> &mut T:
         match vector.at_mut(index):
             Ok(item):
                 return item
@@ -783,7 +783,7 @@ impl<T: Any> Vec<T>:
     // The elements as a slice (docs/design-slices.md): every cell below the length holds a
     // value, which the type's invariant says and the proof uses. The vector stays lent while
     // the slice is used.
-    pub fn as_slice(value: &Vec<T>) -> &[T]:
+    pub const fn as_slice(value: &Vec<T>) -> &[T]:
         ensures value.length == old(value.length)
         ensures result.len() == value.length
         proof:
@@ -798,17 +798,17 @@ impl<T: Any> Vec<T>:
 
     // The elements in order, as one slice: what `for item in &v` walks (iteration.rs: a type with
     // `elements` is walked over it, the length read once and no test per element).
-    pub fn elements(value: &Vec<T>) -> &[T]:
+    pub const fn elements(value: &Vec<T>) -> &[T]:
         return value.as_slice()
 
     // The elements in order, as one unique slice: what `for item in &mut v` walks.
-    pub fn elements_mut(value: &mut Vec<T>) -> &mut [T]:
+    pub const fn elements_mut(value: &mut Vec<T>) -> &mut [T]:
         return value.as_mut_slice()
 
     // The elements as a `&mut [T]`: they may be written, and the vector stays lent uniquely while
     // the slice is used. Every cell below the length keeps a value: a slice can replace an
     // element, never take it out, so the type's invariant still holds after.
-    pub fn as_mut_slice(value: &mut Vec<T>) -> &mut [T]:
+    pub const fn as_mut_slice(value: &mut Vec<T>) -> &mut [T]:
         ensures value.length == old(value.length)
         ensures result.len() == value.length
         proof:
@@ -1074,7 +1074,7 @@ impl Vec<U8>:
 
 // Each item is discarded, the last first, and the memory given back.
 impl<T: Any + Discard> Discard for Vec<T>:
-    fn discard(self: Vec<T>):
+    const fn discard(self: Vec<T>):
         let mut rest = self
         while rest.len() > 0:
             match rest.take_last_mut():

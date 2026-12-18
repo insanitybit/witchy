@@ -4,7 +4,7 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, parse_macro_input};
 
-#[proc_macro_derive(Image)]
+#[proc_macro_derive(Image, attributes(image_location))]
 pub fn image(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = input.ident;
@@ -15,12 +15,19 @@ pub fn image(input: TokenStream) -> TokenStream {
         let slots: Vec<_> = (0..members.len())
             .map(|n| format_ident!("field{n}"))
             .collect();
+        let writes = fields.iter().zip(&slots).map(|(field, slot)| {
+            if field.attrs.iter().any(|a| a.path().is_ident("image_location")) {
+                quote!(out.location(#slot);)
+            } else {
+                quote!(crate::image::Image::encode(#slot, out);)
+            }
+        });
         let write_tag = tag.map(|n| quote!(out.push(#n);));
         let read_tag = tag.map(|n| quote!(#n =>));
         enc.push(quote! {
             #path { #(#members: #slots),* } => {
                 #write_tag
-                #(crate::image::Image::encode(#slots, out);)*
+                #(#writes)*
             }
         });
         dec.push(quote! {

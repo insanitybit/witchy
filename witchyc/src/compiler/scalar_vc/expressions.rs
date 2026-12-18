@@ -387,7 +387,7 @@ impl Context<'_> {
     pub(super) fn walk(&mut self, e: &Expr) -> Result<()> {
         self.count()?;
         match &e.kind {
-            Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::EntryHost(..) | Value::HostArgument(_) => {}
+            Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::EntryHost(..) | Value::HostArgument(_) => {}
             // A `&mut` reference that is kept, not handed straight to one operation: a store through it
             // may come at any later point.
             Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { mutable: true, .. }) || self.kept_pool(e) => { self.place(place)?; self.lend_under(place.root, Vec::new()); }
@@ -465,7 +465,7 @@ impl Context<'_> {
                 self.forget_box_contents(&args[0]);
             }
             Value::TryAlloc { allocator, capacity, .. } => { self.lend(allocator)?; self.effects(capacity)?; }
-            Value::Discard(inner) | Value::ProofUtf8(inner) | Value::Widen(inner) | Value::Not(inner)
+            Value::Compile(_, inner) | Value::Discard(inner) | Value::ProofUtf8(inner) | Value::Widen(inner) | Value::Not(inner)
             | Value::Project(inner, _) | Value::Retag(inner, _) | Value::Repeat(inner, _) => self.effects(inner)?,
             Value::Storage { receiver, index, value, .. } => {
                 self.lend(receiver)?; self.effects(index)?;

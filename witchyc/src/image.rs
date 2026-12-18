@@ -22,6 +22,7 @@ pub(crate) struct Shift {
 pub(crate) struct Writer {
     bytes: Vec<u8>,
     pub(crate) invalid: bool,
+    ignore_locations: bool,
     symbols: Option<BTreeMap<&'static str, usize>>,
     pub(crate) shift: Shift,
 }
@@ -45,6 +46,20 @@ pub(crate) struct Section {
 }
 
 impl Writer {
+    /// Only for comparing computations. A real library image always retains
+    /// all locations, including the ones needed solely for diagnostics.
+    pub(crate) fn comparison() -> Self {
+        Self { ignore_locations: true, ..Self::default() }
+    }
+
+    pub(crate) fn location<T: Image + Default>(&mut self, field: &T) {
+        if self.ignore_locations {
+            T::default().encode(self);
+        } else {
+            field.encode(self);
+        }
+    }
+
     pub(crate) fn section() -> Self {
         Self {
             symbols: Some(Default::default()),

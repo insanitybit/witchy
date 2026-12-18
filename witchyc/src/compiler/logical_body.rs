@@ -139,6 +139,25 @@ impl WorkerTarget {
     }
 }
 
+/// Operations valid only in a constant initializer, removed before lowering.
+#[derive(Clone, Debug, witchy_library_image::Image)]
+pub(super) enum StaticOp {
+    Freeze,
+    Error {
+        message: Option<String>,
+        #[image_location] start: usize,
+        #[image_location] end: usize,
+    },
+}
+
+/// Initialized, target-encoded, pointer-free elements. Length counts elements.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, witchy_library_image::Image)]
+pub(super) struct Frozen {
+    pub bytes: Vec<u8>,
+    pub length: u64,
+    pub name: String,
+}
+
 #[derive(Clone, Debug)]
 #[derive(witchy_library_image::Image)]
 pub(super) enum Value {
@@ -146,6 +165,8 @@ pub(super) enum Value {
     HostArgument(super::host::ImplicitArgument),
     /// Immutable UTF-8 bytes stored for the lifetime of the executable.
     StaticStr(std::sync::Arc<str>),
+    Frozen(std::sync::Arc<Frozen>),
+    Compile(StaticOp, Box<Expr>),
     Unit,
     U64(u64),
     Bool(bool),
@@ -258,6 +279,7 @@ pub(super) struct Invariants {
     /// Clauses over the scalar locals in scope, by local id.
     pub scalar: Vec<super::contract::Prop>,
     /// Where the loop is written (its condition, or a `for`'s range): for a refusal's place only.
+    #[image_location]
     pub at: Option<(usize, usize)>,
 }
 #[derive(Clone, Debug)]
@@ -268,7 +290,7 @@ pub(super) enum Stmt {
     Eval(Expr),
     /// The value, the locals that end here, and where the `return` is written (its value's
     /// place; `None` for one the checker wrote or a bare `return`): for a refusal's place only.
-    Return(Expr, Vec<u32>, Option<(usize, usize)>),
+    Return(Expr, Vec<u32>, #[image_location] Option<(usize, usize)>),
     Expire(Vec<u32>),
     Replace(u32, Place, Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
@@ -326,6 +348,7 @@ pub(super) struct InstanceCall {
     pub args: Vec<Expr>,
     pub result: Ty,
     /// Where the call is written: for a refusal's line only (instances.rs).
+    #[image_location]
     pub at: (u32, u32),
 }
 /// Without `at`: two calls that are one call written twice show alike.
@@ -341,6 +364,7 @@ pub(super) struct LogicalLocal {
     pub id: u32,
     pub ty: Ty,
     pub mutable: bool,
+    #[image_location]
     pub span: Option<(usize, usize)>,
 }
 #[derive(Clone, Debug)]
@@ -349,6 +373,7 @@ pub(super) struct Arm { pub payload: Ty, pub binding: Option<u32>, pub body: Vec
 #[derive(Clone, Debug)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Function {
+    pub const_fn: bool,
     pub definition: FunctionId,
     pub type_parameters: Vec<TypeParameter>,
     pub calls: Vec<CallEdge>,
@@ -383,8 +408,10 @@ pub(super) struct Function {
     /// names the three statements the checker wrote for one assignment. No source can make one.
     pub overwrites: BTreeSet<u32>,
     /// Where each call with a contract is written, by its `contract_site`: for a refusal's line only.
+    #[image_location]
     pub call_spans: Vec<(usize, usize)>,
     /// Where its name is written: for the place of a refusal of its contract that has none.
+    #[image_location]
     pub span: (usize, usize),
 }
 #[derive(Clone, Copy, Debug)]
@@ -410,6 +437,9 @@ pub(super) struct TypeParameter { pub ty: Ty, pub name: String, pub family: Para
 pub(super) struct CallEdge { pub definition: FunctionId, pub substitutions: Vec<Ty> }
 #[derive(Clone, Debug)]
 pub(super) struct Program {
+    /// Evaluated roots by definition. Keep their checked bodies for the
+    /// ordinary proof pipeline, including preconditions at static calls.
+    pub constants: std::collections::BTreeMap<u32, Expr>,
     pub assertion_sites: std::collections::BTreeMap<(usize,usize),(u32,String,String)>,
     pub functions: Vec<Function>,
     pub main: FunctionId,

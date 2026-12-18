@@ -442,7 +442,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             // A value that owns nothing is discarded by doing nothing, so it can sit beside owners.
             let text_type = declarations.iter().any(|d| matches!(d, Declaration::Record { name, .. } if name == text_literal::TYPE));
             for plain in ["U64", "Bool", "U8", "U16", "U32", "F64"].into_iter().chain(text_type.then_some(text_literal::TYPE)) {
-                text.push_str(&format!("impl Discard for {plain}:\n    fn discard(self: {plain}):\n        return\n\n"));
+                text.push_str(&format!("impl Discard for {plain}:\n    const fn discard(self: {plain}):\n        return\n\n"));
             }
             // So is a range, which is two numbers: a sequence that must say how it ends
             // (`I: Any + Iterator + Discard`) may be one.
@@ -450,7 +450,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 for plain in [RANGE, RANGE_INCLUSIVE] { text.push_str(&format!("impl Discard for {plain}:\n    fn discard(self: {plain}):\n        return\n\n")); }
             }
             // So is the unit value: `Result<(), E>` is then discarded as any other `Result` is.
-            text.push_str("impl Discard for ():\n    fn discard(self: ()):\n        return\n\n");
+            text.push_str("impl Discard for ():\n    const fn discard(self: ()):\n        return\n\n");
             text.push_str("impl<T: Any + Discard, E: Any + Discard> Discard for Result<T, E>:\n    fn discard(self: Result<T, E>):\n        match self:\n            Ok(item):\n                item.discard()\n            Err(error):\n                error.discard()\n\n");
         }
         // An anonymous record is discarded as a declared one that derives it is: field by field.
@@ -1232,14 +1232,21 @@ impl Parser {
         if matches!(name.as_str(), "Console" | "Dir" | "File") { self.uses.truncate(recorded); }
         Ok(Type::Named(name, args))
     }
+    // Both fixed array types and repetition counts are laid out before
+    // body checking. Only a literal or an already folded scalar can be used.
     fn integer(&mut self) -> Result<u64, Diagnostic> {
-        match self.token().kind {
-            Kind::Integer(n) => {
-                self.take();
-                Ok(n)
+        let n = match &self.token().kind {
+            Kind::Integer(n) => *n,
+            Kind::Name(name) if self.constants.contains_key(name) => {
+                let Expression::Integer(n) = &self.constants[name] else {
+                    return Err(self.error("an array length needs an integer literal or a scalar constant known before body checking"));
+                };
+                *n
             }
-            _ => Err(self.error("expected an integer")),
-        }
+            _ => return Err(self.error("expected an integer")),
+        };
+        self.take();
+        Ok(n)
     }
     fn declaration(&mut self) -> Result<Declaration, Diagnostic> { self.declaration_in(false,false) }
     fn declaration_in(&mut self, test_entry: bool, original: bool) -> Result<Declaration, Diagnostic> {
@@ -1288,7 +1295,7 @@ impl Parser {
         Ok(declaration)
     }
     fn declaration_after(&mut self, public: bool) -> Result<Declaration, Diagnostic> {
-        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
+        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "const" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
             return Err(self.error("`pub` goes before `fn`, `type`, `trait` or `capability`"));
         }
         // `grantable capability UiRoot:`: policy data `main` may take, granted by the run.
@@ -1407,6 +1414,10 @@ impl Parser {
             if !public { return Err(self.error("`sealed fn` is written `pub sealed fn`: it offers a function to the other files of its package, and a function without `pub` is its own file's already")); }
             self.take();
         }
+        let const_fn = self.keyword("const");
+        if const_fn && !matches!(&self.token().kind, Kind::Name(n) if n == "fn") {
+            return Err(self.error("expected a function after `const`"));
+        }
         let pure = self.keyword("pure");
         let at = self.token().span.clone();
         let nopanic = self.keyword("nopanic").then_some(at);
@@ -1414,6 +1425,7 @@ impl Parser {
         if self.keyword("fn") {
             let at = self.token().span.clone();
             let mut function = self.function()?;
+            function.const_fn = const_fn;
             function.pure = pure;
             function.nopanic = nopanic;
             function.sealed = sealed_function;
@@ -1556,13 +1568,14 @@ impl Parser {
                     continue;
                 }
                 let public = self.keyword("pub");
+                let const_fn = self.keyword("const");
                 let pure = self.keyword("pure");
                 let at = self.token().span.clone();
                 let nopanic = self.keyword("nopanic").then_some(at);
                 // `gen fn` in an impl: a generator method. Its state type and `next` go beside
                 // the program's other declarations; the method itself makes the state.
                 if implements.is_none() && matches!(&self.token().kind, Kind::Name(n) if n == "gen") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
-                    if pure || nopanic.is_some() { return Err(Diagnostic::new("W0100", method_span, "a generator method is not `pure` or `nopanic`")); }
+                    if const_fn || pure || nopanic.is_some() { return Err(Diagnostic::new("W0100", method_span, "a generator method cannot be `const`, `pure` or `nopanic`")); }
                     let Type::Named(owner, _) = &target else { return Err(Diagnostic::new("W0100", method_span, "a generator method belongs to a named type")); };
                     let at = self.token().span.clone();
                     self.take();
@@ -1611,6 +1624,7 @@ impl Parser {
                     return Err(self.error(format!("expected method declaration: an `impl` holds methods, each starting with `fn`; found {found}")));
                 }
                 let mut method = self.function()?;
+                method.const_fn = const_fn;
                 method.pure = pure;
                 method.nopanic = nopanic;
                 // A trait's methods are as visible as the trait.
@@ -1839,8 +1853,7 @@ impl Parser {
             _ => "something else".to_string(),
         };
         let hint = match &self.token().kind {
-            // A module constant is a top-level `let NAME = value` (parser/constant.rs).
-            Kind::Name(n) if matches!(n.as_str(), "const" | "static") => ": a module constant is written `let NAME = value`, with a value made of numbers, Bools, operators and earlier constants",
+            Kind::Name(n) if matches!(n.as_str(), "const" | "static") => ": declare a constant with `const NAME = value` or `const NAME = static(allocator):`",
             Kind::Name(n) if n == "var" => ": a module has no variables; a constant is written `let NAME = value`",
             Kind::Name(n) if matches!(n.as_str(), "struct" | "enum" | "class" | "record") => ": records and sums are both declared with `type`",
             Kind::Name(n) if matches!(n.as_str(), "def" | "func" | "function" | "fun") => ": functions are declared with `fn`",
@@ -2125,7 +2138,7 @@ impl Parser {
         nosuspend.resize(generics.len(), false);
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
+            return Ok(Function { const_fn: false, name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
         let (requires, ensures, keeps, body) = self.nested(|parser| {
             parser.open_block()?;
@@ -2162,7 +2175,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
+        Ok(Function { const_fn: false, name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;
@@ -2318,6 +2331,19 @@ impl Parser {
         Ok(no.pop().expect("one arm"))
     }
     fn statement(&mut self) -> Result<Statement, Diagnostic> {
+        if matches!(&self.token().kind, Kind::Name(n) if n == "static")
+            && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "error")
+        {
+            let span = self.take().span.clone();
+            self.take();
+            let mut args = vec![self.expression(0)?];
+            if self.symbol(",") { args.push(self.expression(0)?); }
+            self.expect(Kind::Newline)?;
+            let callee = Expr { kind: Expression::Name("#static_error".into()), span: span.clone() };
+            let call = Expr { kind: Expression::Call(Box::new(callee), args), span: span.clone() };
+            return Ok(Statement::Block(vec![Statement::Expr(call),
+                Statement::Unreachable(Site { span, why: Why::Written })]));
+        }
         if self.keyword("proof") { return Ok(Statement::Proof(self.proof_steps()?)); }
         // `yield value`: the next value of the `gen fn` being read.
         // `yield` outside a `gen fn` (a closure inside one is outside it too).
