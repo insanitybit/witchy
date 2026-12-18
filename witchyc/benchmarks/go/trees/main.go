@@ -2,15 +2,15 @@ package main
 
 import "fmt"
 
-type Tree struct{ children []*Tree }
+type Tree struct{ left, right *Tree }
 
 func build(d int) *Tree {
 	if d == 0 { return &Tree{} }
-	return &Tree{children: []*Tree{build(d - 1), build(d - 1)}}
+	return &Tree{build(d - 1), build(d - 1)}
 }
 func check(t *Tree) int {
 	c := 1
-	for _, ch := range t.children { c += check(ch) }
+	if t.left != nil { c += check(t.left) + check(t.right) }
 	return c
 }
 func main() {

@@ -160,6 +160,7 @@ def main():
     print("Benchmarks Game workloads at local input sizes.")
     if options.parallel:
         print("Witchy uses native threads. Worker startup and joins are timed.")
+        print("Most Go programs here use one thread, so these ratios do not compare the languages.")
     temporary = tempfile.TemporaryDirectory(prefix="witchy-bench-")
     work = os.path.realpath(temporary.name)
     rust = None
