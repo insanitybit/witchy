@@ -1,6 +1,8 @@
-// Fill all native task slots. The refused spawn returns both omitted fields.
+// Fill the native task table. The refused spawn returns both omitted fields.
+// Drain one task at a time so its stack is released before starting the next.
 import console
 import tasks
+import vec
 
 type Packet:
     unused: U64
@@ -12,21 +14,38 @@ fn consume(packet: Packet) suspends:
     pause(packet.start)
     pause(packet.stop)
 
-fn fill(allocator: &Allocator, depth: U64) -> U64:
-    if depth > 4096:
-        return 0
-    let Ok(first): Task = Task.spawn(allocator, 4096, consume, Packet(11, 12, 13, 14)) else Err(given):
-        return given.unused * 100 + given.gap
-    let result = fill(allocator, depth + 1)
-    let mut task = first
+fn finish(task: Task):
+    let mut active = task
+    let Err(first) = active.step() else Ok:
+        unreachable
+    let Err(second) = active.step() else Ok:
+        unreachable
+    if first != 12 || second != 14:
+        unreachable
+    if let Err(_) = active.step():
+        unreachable
+    active.close()
+
+fn fill(allocator: &Allocator) -> U64:
+    let Ok(empty): Vec<Task> = Vec.with_capacity(allocator, 256) else Err(code):
+        unreachable
+    let mut tasks = empty
+    let mut result: U64 = 0
     while true:
-        match task.step():
-            Ok:
-                break
-            Err(token):
-                continue
-    task.close()
+        let Ok(task): Task = Task.spawn(allocator, 4096, consume, Packet(11, 12, 13, 14)) else Err(given):
+            if tasks.len() == 0:
+                unreachable
+            result = given.unused * 100 + given.gap
+            break
+        if let Err(back) = tasks.push_mut(allocator, task):
+            finish(back)
+            unreachable
+    while tasks.len() > 0:
+        let Ok(task) = tasks.take_last_mut() else Err(code):
+            unreachable
+        finish(task)
+    tasks.release_empty()
     return result
 
 fn main(console: Console<Write>, allocator: Allocator):
-    console.print_int(fill(&allocator, 0))
+    console.print_int(fill(&allocator))
