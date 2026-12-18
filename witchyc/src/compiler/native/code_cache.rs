@@ -276,6 +276,44 @@ fn later(input: Bool) -> U64:
     }
 
     #[test]
+    fn alternating_helper_edits_keep_the_middle_and_suffix() {
+        let mut session = Session::default();
+        let compile = |text: &str, session: Option<&mut Session>| {
+            native::compile(text, &[0], None, &|_, _| Ok(()), None, session)
+        };
+        let mut input = String::new();
+        for (step, (x, y)) in [(1, 2), (3, 2), (3, 4), (5, 4), (5, 6)].into_iter().enumerate() {
+            input = format!(
+                "fn first(v: U64) -> U64:
+    return v + {x}
+fn between(v: U64) -> U64:
+    return first(v)
+fn last(v: U64) -> U64:
+    return between(v) + {y}
+fn main(out: Console<Write>):
+    out.print_int(last(1))
+"
+            );
+            let (actual, times) = compile(&input, Some(&mut session)).unwrap();
+            assert_eq!(actual.bytes, compile(&input, None).unwrap().0.bytes);
+            if step >= 3 {
+                assert!(times.reused_bodies >= 2, "lost the middle or suffix at edit {step}");
+            }
+        }
+        for bad in [
+            input.replace("first(v)", "first(z)"),
+            input.replace("first(v: U64)", "first(v: Bool)"),
+            input.replace("last(1)", "last(x)"),
+        ] {
+            let fresh = compile(&bad, None).err().expect("invalid edit");
+            assert_eq!(compile(&bad, Some(&mut session)).err(), Some(fresh));
+        }
+        let changed = input.replace("first(v)", "first(0)");
+        assert_eq!(compile(&changed, Some(&mut session)).unwrap().0.bytes,
+            compile(&changed, None).unwrap().0.bytes);
+    }
+
+    #[test]
     fn sparse_edits_reuse_checked_siblings_but_regenerate_inlined_callers() {
         let mut session = Session::default();
         let source = |x, y| {

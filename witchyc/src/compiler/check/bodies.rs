@@ -86,9 +86,12 @@ fn clean_runs(previous: &a::Program, now: &a::Program, slots: std::ops::Range<us
     -> Vec<std::ops::Range<usize>>
 {
     let mut runs = Vec::new();
-    let mut start = slots.start;
-    for index in slots {
-        if previous.declarations[index] != now.declarations[index] {
+    // Both endpoints are edit sites, even when only one changed since
+    // the last snapshot. Always check them and observe the gap between.
+    let mut start = slots.start + 1;
+    let last = slots.end - 1;
+    for index in start..slots.end {
+        if index == last || previous.declarations[index] != now.declarations[index] {
             if start < index {
                 runs.push(start..index);
                 if runs.len() == 16 { break; }
@@ -123,6 +126,21 @@ impl BodyCache {
         };
         let last = changes.next_back().map_or(first, |(i,_)| i);
         if first == main || !matches!(now[first], a::Declaration::Function(_)) { return None; }
+        // An edit to A followed by an edit to B would repeatedly discard
+        // the intervening checked helpers. Learn the two sites together.
+        // Restrict this prediction to local pairs before main. A third
+        // site starts over. The usual environment, declaration, layout and
+        // assertion checks still decide whether any part can be restored.
+        if first == last && first < main && let Some(tail) = &saved.tail {
+            let left = saved.entry.index;
+            let right = tail.entry.index - 1;
+            if right < main && (left == right || first == left || first == right)
+                && matches!(&now[left], a::Declaration::Function(f)
+                    if matches!(&now[first], a::Declaration::Function(g) if f.module == g.module))
+            {
+                return Some(first.min(left)..first.max(right) + 1);
+            }
+        }
         Some(first..last + 1)
     }
 }
