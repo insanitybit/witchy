@@ -251,6 +251,31 @@ fn unlink(at: U64, woken: Bool):
     set_next(prev, next)
     set_prev(next, prev)
 
+// Detach the entire wake list in one operation. Its nodes remain live
+// until the next task step. The drain below never pauses or runs user code.
+fn take_woken(head: U64) -> U64:
+    let mut sentinel: Box<Waiter> = memory.box_from_word(head)
+    let item = memory.box_mut(&mut sentinel)
+    let first = (*item).links.next
+    if first != head:
+        (*item).links.next = head
+        (*item).links.prev = head
+    let kept = memory.box_into_word(sentinel)
+    return first
+
+// Detaching the list made it unnecessary to relink each pair of neighbours.
+// Mark the waiter before the scheduler can forward or discard its ticket.
+fn consume_woken(at: U64) -> (U64, U64):
+    let mut node: Box<Waiter> = memory.box_from_word(at)
+    let inner = memory.box_mut(&mut node)
+    let next = (*inner).links.next
+    let task = (*inner).task
+    (*inner).home = WOKEN
+    (*inner).links.prev = 0
+    (*inner).links.next = 0
+    let kept = memory.box_into_word(node)
+    return (next, task)
+
 // Links the waiter at `at` for `owner`, last before the list's head `head`. One
 // already linked stays where it is, now the new owner's: a task reaches a waiter through
 // `&mut`, so one linked for another task was handed over (a box of one, moved) and is no
@@ -885,21 +910,23 @@ impl Scheduler:
         let generation = (*scheduler).runners[slot * 4 + 1]
         return generation - generation % WAIT_STEP + slot
 
-    fn wake_waiter(scheduler: &mut Scheduler, allocator: &Allocator, at: U64, owner: U64):
-        unlink(at, true)
+    fn queue_waiter(scheduler: &mut Scheduler, allocator: &Allocator, at: U64, owner: U64):
         let slot = owner % OLD_LINK
-        if owner == (*scheduler).wait_owner(slot):
-            (*scheduler).enqueue(allocator, slot, (WAITERS + at) * 256 + 5)
+        let generation = (*scheduler).runners[slot * 4 + 1]
+        if owner == generation - generation % WAIT_STEP + slot:
+            let ticket = Ready(slot, generation, (WAITERS + at) * 256 + 5)
+            if let Err(_) = (*scheduler).queue.push_mut(allocator, ticket):
+                unreachable
 
     // Queues every task whose waiter a wait list has woken, in the order they were.
     fn queue_woken(scheduler: &mut Scheduler, allocator: &Allocator):
         let head = (*scheduler).woken
-        let (none, first, nobody) = waiter_at(head)
-        let mut at = first
-        while at != head:
-            let (key, next, owner) = waiter_at(at)
-            (*scheduler).wake_waiter(allocator, at, owner)
+        let mut at = take_woken(head)
+        if at != head:
             (*scheduler).woke = true
+        while at != head:
+            let (next, owner) = consume_woken(at)
+            (*scheduler).queue_waiter(allocator, at, owner)
             at = next
 
     // Ends the registration of the task in `slot`, which has finished.
@@ -989,7 +1016,8 @@ impl Scheduler:
             while at != head:
                 let (waiting, next, owner) = waiter_at(at)
                 if waiting == key:
-                    (*scheduler).wake_waiter(allocator, at, owner)
+                    unlink(at, true)
+                    (*scheduler).queue_waiter(allocator, at, owner)
                 at = next
         if (*scheduler).was_raised(key):
             return

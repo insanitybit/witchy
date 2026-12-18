@@ -49,5 +49,10 @@ longest for a value, a receive the one that has waited longest for room, and nei
 do it. A woken task looks again: another may have taken the room first, and then it waits again,
 last. One told to stop after it was woken wakes the next in its place.
 
+A sender attempts to enqueue its value once per wake. A full queue hands
+the value back before the sender registers for room. These operations run
+on the same executor without a pause in between. On cancellation the sender
+still owns that value and passes any newly available room to the next waiter.
+
 A task that always finds room, or a value, does not pause, and `send` and `receive` do not make
 it: the capacity bounds how long that can last.

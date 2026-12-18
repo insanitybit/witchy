@@ -167,18 +167,28 @@ fn end<T: 'static + Any + Discard>(word: U64, queue: U64, like: *const T):
 impl<T: 'static + Any + Discard> Sender<T>:
     // Sends `value`, waiting while the channel is full.
     pub fn send(sender: &Sender<T>, value: T) -> Result<(), SendError<T>> suspends:
+        // No task on this executor can consume a slot between the failed
+        // push and linking the waiter. Keep ownership of the returned value.
+        let mut pending = value
         while true:
-            let (waiting, room) = held((*sender).queue, (*sender).values)
             let (senders, receiving) = ends((*sender).pipe)
-            if room > 0 || !receiving:
-                return (*sender).try_send(value)
+            if !receiving:
+                return Err(Closed(pending))
+            // Use the queue's two-way result directly. Only a full queue
+            // returns a value here, and it stays in this task's frame.
+            match push((*sender).queue, pending):
+                Ok:
+                    wake_one((*sender).pipe, false)
+                    return Ok(())
+                Err(back):
+                    pending = back
             if wait_for((*sender).pipe, true) == CANCELLED:
                 // It may have been woken for room, which is then the next task's.
                 let (count, free) = held((*sender).queue, (*sender).values)
                 if free > 0:
                     wake_one((*sender).pipe, true)
-                return Err(Cancelled(value))
-        return Err(Cancelled(value))
+                return Err(Cancelled(pending))
+        return Err(Cancelled(pending))
 
     // Sends `value` if there is room now.
     pub fn try_send(sender: &Sender<T>, value: T) -> Result<(), SendError<T>>:

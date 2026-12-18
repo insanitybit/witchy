@@ -84,6 +84,14 @@ address, so only the library uses them.
   scheduler queues its task when the wait comes.
 - No wake is lost between reading the state and parking, because no other task runs between.
 
+The scheduler drains the wake list in insertion order. It first detaches
+the whole list, leaving an empty sentinel. During this drain the executor
+cannot pause, enter application code or step a task. Each node stays alive
+while the scheduler saves its successor, marks the waiter woken and clears
+both links. Only a matching runner generation can enqueue a ticket. This
+avoids writing to both neighbouring nodes for every wake. A single key wake
+still unlinks its own waiter before enqueueing.
+
 ## What is unchecked, and why it holds
 
 - The scheduler reads a waiter's address as a box (`memory.box_from_word`), writes its links

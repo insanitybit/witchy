@@ -179,6 +179,47 @@ fn joined(own: &Allocator, gone: U64) -> Result<(), U64> suspends:
     let output: Receiver<Counted> = receiver
     return both(own, 8192, fn() -> (): consumer(output), fn() -> (): producer(input, gone))
 
+// Populate a single wake list with four parked senders. First free every
+// slot in one step, then repeat with the same group slots and close instead.
+// The queued tickets must preserve waiter order and belong to this generation.
+fn batches(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+    let previous = disposed(gone)
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 8192)?:
+        for round in 0..2:
+            let made: Channel<Counted> = Channel.new(own, 4)?
+            let Channel(sender, receiver) = made
+            let mut values: Receiver<Counted> = receiver
+            for i in 0..4:
+                if let Err(why) = sender.try_send(Counted(i, gone)):
+                    return Err(40)
+            let a = start(&mut group, &sender, 5, gone)?
+            let b = start(&mut group, &sender, 6, gone)?
+            let c = start(&mut group, &sender, 7, gone)?
+            let d = start(&mut group, &sender, 8, gone)?
+            pass()
+            if round == 0:
+                for i in 0..4:
+                    let Ok(taken) = values.try_receive() else Err(why):
+                        return Err(41)
+                    let Some(value) = taken else None:
+                        return Err(41)
+                    if value.number != i:
+                        return Err(42)
+                let mut order: U64 = 0
+                for i in 0..4:
+                    let Ok(value) = values.receive() else Err(why):
+                        return Err(43)
+                    order = order * 10 + value.number
+                console.print_int(order)
+            values.discard()
+            let mut codes = ended(&mut group, d)
+            codes = codes * 10 + ended(&mut group, c)
+            codes = codes * 10 + ended(&mut group, b)
+            codes = codes * 10 + ended(&mut group, a)
+            console.print_int(codes)
+    console.print_int(disposed(gone) - previous)
+    return Ok(())
+
 fn run(console: Console<Write>, own: Allocator) -> Result<(), U64> suspends:
     let none: Result<Channel<U64>, U64> = Channel.new(&own, 0)
     match none:
@@ -194,6 +235,7 @@ fn run(console: Console<Write>, own: Allocator) -> Result<(), U64> suspends:
     receiving(&console, &own, gone)?
     joined(&own, gone)?
     console.print_int(disposed(gone))
+    batches(&console, &own, gone)?
     let back: Box<U64> = memory.box_from_word(gone)
     let last = memory.unbox(back)
     return Ok(())
