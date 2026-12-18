@@ -43,8 +43,10 @@ Searches take bytes (`text.as_bytes()`). Bytes that are not UTF-8 are never an e
 
 ## Tests
 
-- `test.wy`: Rust's `replace`, `misc`, `regression` and `regression_fuzz` tests, and more.
-- `suite/`: Rust's TOML tests, which `tools/suite.py` turns into `cases.txt`. `suite/main.wy` runs each with the automaton, with the automaton given next to no room, and with the PikeVM.
-- `fuzz/`: random patterns from `tools/fuzz.py`, for the engines to disagree about.
+`grimoire test` runs them all.
+
+- `test.wy`: Rust's `replace`, `misc`, `regression` and `regression_fuzz` tests, and this package's own.
+- `suite/`: Rust's TOML tests, as `tools/suite.py` writes them. Each runs with the automaton, with the automaton given next to no room, and with the PikeVM alone.
+- `fuzz/`: a program that searches with random patterns from `tools/fuzz.py` in all three ways, and prints where they differ.
 
 The Unicode tables (`ucd_*.wy`) are written by `tools/ucd.py`.

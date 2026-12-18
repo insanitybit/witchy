@@ -2,3 +2,6 @@
 name = "regex"
 version = "0.1.0"
 source = "regex.wy"
+
+[tests]
+case-deadline-ms = 2000

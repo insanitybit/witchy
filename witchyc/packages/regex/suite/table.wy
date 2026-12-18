@@ -1,6 +1,5 @@
-// Runs the tests of Rust's regex crate, as tools/suite.py writes them, from standard input.
-// Prints each failure, then how many passed, failed and were skipped.
-import console
+// Runs the tests of Rust's regex crate, as tools/suite.py writes them into cases_*.wy: one
+// on a line, its fields parted by spaces, and patterns and texts in hexadecimal.
 import vec
 import string
 import "../regex.wy"
@@ -40,7 +39,7 @@ fn nibble(digit: U8) -> U64:
     let c = U8.to_u64(digit)
     return if c > '9': c - 'a' + 10 else: c - '0'
 
-type Tally:
+pub type Tally:
     passed: U64
     failed: U64
     skipped: U64
@@ -52,31 +51,25 @@ fn span(out: &mut String, allocator: &Allocator, m: Option<Match>) -> Result<(),
         None:
             return out.push_text(allocator, "-")
 
-fn check(console: &Console<Write>, tally: &mut Tally, name: &[U8], what: &str, want: &[U8], got: &[U8]):
+fn check(report: &mut String, allocator: &Allocator, tally: &mut Tally, name: &[U8], what: &str, want: &[U8], got: &[U8]) -> Result<(), U64>:
     if same(want, got):
         (*tally).passed = (*tally).passed + 1
-        return
+        return Ok(())
     (*tally).failed = (*tally).failed + 1
-    console.write_bytes(name)
-    console.write_format(" ${what}: want ")
-    console.write_bytes(want)
-    console.write(" got ")
-    console.write_bytes(got)
-    console.write("\n")
+    add(report, allocator, name)?
+    report.push_format(allocator, " ${what}: want ")?
+    add(report, allocator, want)?
+    report.push_text(allocator, " got ")?
+    add(report, allocator, got)?
+    return report.push_text(allocator, "\n")
 
-fn read_all(input: &Console<Read>, allocator: &Allocator) -> Result<Vec<U8>, U64>:
-    let mut block: Vec<U8> = Vec.filled(allocator, 65536, 0)?
-    let mut bytes: Vec<U8> = Vec.new()
-    while true:
-        let got = input.next_bytes(block.as_mut_slice())
-        if got == 0:
-            break
-        bytes.extend_from_slice_mut(allocator, block.as_slice().part(0, got))?
-    return Ok(bytes)
-
+fn add(report: &mut String, allocator: &Allocator, part: &[U8]) -> Result<(), U64>:
+    for c in part:
+        report.push(allocator, U8.to_u64(*c))?
+    return Ok(())
 
 // Run one line. `count` is how many patterns it has, read already with what is before them.
-fn run(console: &Console<Write>, allocator: &Allocator, tally: &mut Tally, reader: &mut Reader, cache_size: U64) -> Result<(), Error>:
+fn run(report: &mut String, allocator: &Allocator, tally: &mut Tally, reader: &mut Reader, cache_size: U64) -> Result<(), Error>:
     let name = reader.field()
     let flags = reader.number()
     let terminator = reader.number()
@@ -114,7 +107,7 @@ fn run(console: &Console<Write>, allocator: &Allocator, tally: &mut Tally, reade
                 return Ok(())
             using set: RegexSet = RegexSet.finish(allocator, &tree, options)?:
                 using mut cache: Cache = set.cache(allocator)?:
-                    check(console, tally, name, "set is_match", yes, said(set.is_match(&mut cache, hay.as_slice())))
+                    check(report, allocator, tally, name, "set is_match", yes, said(set.is_match(&mut cache, hay.as_slice())))?
                     let mut hits: Vec<Bool> = Vec.filled(allocator, count, false)?
                     let _ = set.matches(&mut cache, hay.as_slice(), hits.as_mut_slice())
                     let mut which = String.new(allocator)?
@@ -123,7 +116,7 @@ fn run(console: &Console<Write>, allocator: &Allocator, tally: &mut Tally, reade
                             got.push_format(allocator, "${i};")?
                         if mentions(want, i):
                             which.push_format(allocator, "${i};")?
-                    check(console, tally, name, "which", which.as_bytes(), got.as_bytes())
+                    check(report, allocator, tally, name, "which", which.as_bytes(), got.as_bytes())?
             return Ok(())
         if all || overlapping:
             (*tally).skipped = (*tally).skipped + 1
@@ -135,19 +128,19 @@ fn run(console: &Console<Write>, allocator: &Allocator, tally: &mut Tally, reade
                 Err(_):
                     true
             if refused:
-                check(console, tally, name, "compile", said(false), said(false))
+                check(report, allocator, tally, name, "compile", said(false), said(false))?
                 return Ok(())
             match Regex.finish(allocator, &tree, options):
                 Err(_):
-                    check(console, tally, name, "compile", said(false), said(false))
+                    check(report, allocator, tally, name, "compile", said(false), said(false))?
                 Ok(made):
                     made.discard()
-                    check(console, tally, name, "compile", said(false), said(true))
+                    check(report, allocator, tally, name, "compile", said(false), said(true))?
             return Ok(())
         using regex: Regex = Regex.finish(allocator, &tree, options)?:
             using mut cache: Cache = regex.cache(allocator)?:
                 let input = Input(hay.as_slice(), from, to, anchored)
-                check(console, tally, name, "is_match", yes, said(regex.is_match_in(&mut cache, input)))
+                check(report, allocator, tally, name, "is_match", yes, said(regex.is_match_in(&mut cache, input)))?
                 // Only the crate's own engines stop early, so only they can be asked where.
                 if earliest:
                     return Ok(())
@@ -168,11 +161,11 @@ fn run(console: &Console<Write>, allocator: &Allocator, tally: &mut Tally, reade
                                 got.push_text(allocator, ",")?
                                 span(&mut got, allocator, all_matches.group(g))?
                     if round == 1:
-                        check(console, tally, name, "captures", want, got.as_bytes())
+                        check(report, allocator, tally, name, "captures", want, got.as_bytes())?
                     else:
                         let mut plain = String.new(allocator)?
                         wholes(&mut plain, allocator, want)?
-                        check(console, tally, name, "find", plain.as_bytes(), got.as_bytes())
+                        check(report, allocator, tally, name, "find", plain.as_bytes(), got.as_bytes())?
     return Ok(())
 
 fn said(yes: Bool) -> &'static [U8]:
@@ -205,22 +198,19 @@ fn wholes(out: &mut String, allocator: &Allocator, want: &[U8]) -> Result<(), U6
             out.push(allocator, U8.to_u64(*c))?
     return Ok(())
 
-fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator) -> Result<(), U64>:
-    let text = read_all(&input, &allocator)?
-    // Every way to search: the automaton, the automaton with hardly any room, the PikeVM.
-    let sizes: [U64; 3] = [262144, 400, 0]
-    for size in sizes.slice():
-        let mut tally = Tally(0, 0, 0)
-        let mut reader = Reader(text.as_slice(), 0)
-        while reader.at < text.len():
-            let start = reader.at
-            if let Err(error) = run(&console, &allocator, &mut tally, &mut reader, *size):
-                tally.failed += 1
-                console.print("error ${error.code} at ${error.at}, line at byte ${start}")
-            // On to the next line.
-            reader.at = start
-            while reader.at < text.len() && text[reader.at] != 10:
-                reader.at += 1
+// Run every line with caches of a size, and add what fails to a report.
+pub fn run_all(allocator: &Allocator, cases: &str, cache_size: U64, report: &mut String) -> Result<Tally, U64>:
+    let text = cases.as_bytes()
+    let mut tally = Tally(0, 0, 0)
+    let mut reader = Reader(text, 0)
+    while reader.at < text.len():
+        let start = reader.at
+        if let Err(error) = run(report, allocator, &mut tally, &mut reader, cache_size):
+            tally.failed += 1
+            report.push_format(allocator, "error ${error.code} at ${error.at}, line at byte ${start}\n")?
+        // On to the next line.
+        reader.at = start
+        while reader.at < text.len() && text[reader.at] != 10:
             reader.at += 1
-        console.print("cache ${*size}: ${tally.passed} passed, ${tally.failed} failed, ${tally.skipped} tests skipped")
-    return Ok(())
+        reader.at += 1
+    return Ok(tally)

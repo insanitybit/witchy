@@ -1,12 +1,16 @@
 // The tests of Rust's regex crate that are programs rather than tables: tests/replace.rs,
 // misc.rs, regression.rs and regression_fuzz.rs of 1.13.2 (see suite/RUST-REGEX-LICENSE.txt),
-// and this package's own. The tables run as the project in suite/.
+// and this package's own. The tables are in suite/.
 import option
 import string
 import testing
 import vec
 import "regex.wy"
 import "syntax.wy"
+import "suite/cases_1.wy"
+import "suite/cases_2.wy"
+import "suite/cases_3.wy"
+import "suite/table.wy"
 
 fn eq(allocator: &Allocator, got: &String, want: &str) -> Result<(), Failure>:
     return testing.eq_bytes(got.as_bytes(), want.as_bytes())
@@ -256,3 +260,33 @@ test fn sets(allocator: &Allocator) -> Result<(), Failure>:
     let mut hits: [Bool; 3] = [false; 3]
     testing.ok(set.matches(&mut cache, "a foo".as_bytes(), hits.slice_mut()))?
     return testing.ok(hits[0] && !hits[1] && hits[2])
+
+// Nothing in a part of Rust's tables may fail. Adds what passed and was skipped.
+fn part(allocator: &Allocator, cases: &str, cache_size: U64, total: &mut Tally) -> Result<(), Failure>:
+    let Ok(mut report) = String.new(allocator) else Err(_):
+        return testing.ok(false)
+    let Ok(tally) = run_all(allocator, cases, cache_size, &mut report) else Err(_):
+        return testing.ok(false)
+    eq(allocator, &report, "")?
+    (*total).passed = (*total).passed + tally.passed
+    (*total).skipped = (*total).skipped + tally.skipped
+    return testing.eq_u64(tally.failed, 0)
+
+// All of Rust's tables with caches of one size. Skipped are the kinds of search that the regex
+// crate does not offer either (overlapping matches, and all of them), and sets within bounds.
+fn tables(allocator: &Allocator, cache_size: U64) -> Result<(), Failure>:
+    let mut total = Tally(0, 0, 0)
+    part(allocator, cases_1(), cache_size, &mut total)?
+    part(allocator, cases_2(), cache_size, &mut total)?
+    part(allocator, cases_3(), cache_size, &mut total)?
+    testing.eq_u64(total.passed, 3418)?
+    return testing.eq_u64(total.skipped, 25)
+
+test fn rust_tables_with_the_automaton(allocator: &Allocator) -> Result<(), Failure>:
+    return tables(allocator, 262144)
+
+test fn rust_tables_with_hardly_any_cache(allocator: &Allocator) -> Result<(), Failure>:
+    return tables(allocator, 400)
+
+test fn rust_tables_with_the_pikevm(allocator: &Allocator) -> Result<(), Failure>:
+    return tables(allocator, 0)
