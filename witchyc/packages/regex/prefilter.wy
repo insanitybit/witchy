@@ -6,6 +6,7 @@
 // (as in Hyperscan's Teddy, where whole sets stand in place of single bytes). What passes
 // is checked against the sequences, and only then is the automaton woken.
 import simd
+import utf
 import vec
 import "set.wy"
 import "syntax.wy"
@@ -49,6 +50,11 @@ pub type Prefilter derive(Discard):
     back_most: U64
     // The sequences are the whole pattern, the better first: what is found is the match.
     exact: Bool
+    // CARD bytes for each sequence, to check sixteen of its places at once: their masks, what
+    // is left under those, and whether that says all there is to say of them.
+    cards: Vec<U8>
+
+const CARD: U64 = 33
 
 // A place that starts a sequence, and how long that is. The text's length when there is none.
 pub type Found:
@@ -295,18 +301,21 @@ fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
     let mut all: U64 = 255
     let mut any: U64 = 0
     let mut count: U64 = 0
-    for b in 0..256:
-        if (sets[at * 4 + b / 64] >> (b % 64)) & 1 != 0:
+    for w in 0..4:
+        let mut bits = sets[at * 4 + w]
+        while bits != 0 && count < 3:
+            let b = w * 64 + U64.trailing_zeros(bits)
             all = all & b
             any = any | b
             count += 1
+            bits = bits & (bits - 1)
     let vary = all ^ any
     if count == 1 || (count == 2 && vary & (vary - 1) == 0):
         return (255 ^ vary, all)
     return (0, 0)
 
 fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0, false)
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
 fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
@@ -458,6 +467,18 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
                     push(&mut heads, allocator, found.sets[head + w])?
             else:
                 bucket = i % 8
+        let from = start_of(&found, i)
+        let size = end_of(&found, i) - from
+        let mut all = true
+        for word in 0..CARD:
+            if let Err(_) = made.cards.push_mut(allocator, 0):
+                return Err(MEMORY)
+        for j in 0..U64.min(size, 16):
+            let (mask, byte) = masked(&found.sets, from + j)
+            made.cards[i * CARD + j] = U8.truncate(mask)
+            made.cards[i * CARD + 16 + j] = U8.truncate(byte)
+            all = all && mask != 0
+        made.cards[i * CARD + 32] = U8.truncate(if all: 1 else: 0)
         if let Err(_) = made.bucket.push_mut(allocator, U8.truncate(bucket)):
             return Err(MEMORY)
         for t in 0..3:
@@ -483,8 +504,19 @@ fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> U64:
         let size = end_of(sequences, i) - from
         if at + size > text.len():
             continue
+        let mut done: U64 = 0
+        if at + 16 <= text.len():
+            let cards = (*p).cards.as_slice()
+            let masks = U8x16.load(cards, i * CARD)
+            let differ = U8x16.load(text, at).bit_and(masks).bit_xor(U8x16.load(cards, i * CARD + 16))
+            if differ.any():
+                continue
+            if cards[i * CARD + 32] == 1:
+                if size <= 16:
+                    return size
+                done = 16
         let mut good = true
-        for j in 0..size:
+        for j in done..size:
             let b = U8.to_u64(text[at + j])
             if ((*sequences).sets[(from + j) * 4 + b / 64] >> (b % 64)) & 1 == 0:
                 good = false
@@ -505,6 +537,13 @@ pub fn next_candidate(p: &Prefilter, text: &[U8], from: U64) -> U64:
         if ((*p).back[b / 64] >> (b % 64)) & 1 == 0:
             break
         at -= 1
+    // Going back by bytes may end inside a scalar, where what comes before would be misread.
+    if at < text.len() && text[at] >= 128 && text[at] < 192:
+        for k in 1..4:
+            if k > at - from:
+                break
+            if decode_utf8(text, at - k).size > k:
+                return at - k
     return at
 
 pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
@@ -512,11 +551,23 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     if text.len() >= reach:
         // The last block ends with the last place a sequence can start at.
         let last = text.len() - reach
+        let mut at = from
+        if at > last:
+            at = last
+        // Lines are short and mostly hold nothing, so find that out at little cost.
+        if last - at < 64:
+            let text0 = text.part(at + (*p).first, last + (*p).first + 16)
+            let text1 = text.part(at + (*p).second, last + (*p).second + 16)
+            let any = if (*p).pair: glance_pair(text0, text1, (*p).mask0, (*p).byte0, (*p).mask1, (*p).byte1) else: glance((*p).tables.as_slice(), text0, text1)
+            if !any:
+                return Found(text.len(), 0)
         let found = if (*p).pair: pairs(p, text, from, last) else: blocks(p, text, from, last, text.len())
         return if found.size == 0: Found(text.len(), 0) else: found
     // Less than a block: test it with zeros after it.
     let at = from
     if at >= text.len():
+        return Found(text.len(), 0)
+    if !peek((*p).tables.as_slice(), text, at, (*p).first, (*p).second):
         return Found(text.len(), 0)
     let rest = text.len() - at
     let mut tail: [U8; 64] = [0; 64]
@@ -601,6 +652,55 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
                 bits = bits & (bits - 1)
             at += 16
     return Found(at, 0)
+
+// As `glance`, a byte at a time.
+fn peek(tables: &[U8], text: &[U8], from: U64, first: U64, second: U64) -> Bool:
+    let far = U64.max(first, second)
+    let mut at = from
+    while at + far < text.len():
+        let x = U8.to_u64(text[at + first])
+        let y = U8.to_u64(text[at + second])
+        if U8.to_u64(tables[x & 15]) & U8.to_u64(tables[16 + (x >> 4)]) & U8.to_u64(tables[32 + (y & 15)]) & U8.to_u64(tables[48 + (y >> 4)]) != 0:
+            return true
+        at += 1
+    return false
+
+// Whether the first two places tested leave any candidate in a text of some blocks. It calls
+// nothing, so that it keeps its tables in registers.
+fn glance(tables: &[U8], text0: &[U8], text1: &[U8]) -> Bool:
+    let low0 = U8x16.load(tables, 0)
+    let high0 = U8x16.load(tables, 16)
+    let low1 = U8x16.load(tables, 32)
+    let high1 = U8x16.load(tables, 48)
+    let half = U8x16.splat(15)
+    let last = text0.len() - 16
+    let mut step: U64 = 0
+    while step < last + 16:
+        let at = U64.min(step, last)
+        let x = U8x16.load(text0, at)
+        let y = U8x16.load(text1, at)
+        let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
+        let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
+        if hit0.bit_and(hit1).any():
+            return true
+        step += 16
+    return false
+
+fn glance_pair(text0: &[U8], text1: &[U8], first_mask: U64, first_byte: U64, second_mask: U64, second_byte: U64) -> Bool:
+    let mask0 = U8x16.splat(U8.truncate(first_mask))
+    let byte0 = U8x16.splat(U8.truncate(first_byte))
+    let mask1 = U8x16.splat(U8.truncate(second_mask))
+    let byte1 = U8x16.splat(U8.truncate(second_byte))
+    let last = text0.len() - 16
+    let mut step: U64 = 0
+    while step < last + 16:
+        let at = U64.min(step, last)
+        let hit0 = U8x16.load(text0, at).bit_and(mask0).cmp_eq(byte0)
+        let hit1 = U8x16.load(text1, at).bit_and(mask1).cmp_eq(byte1)
+        if hit0.bit_and(hit1).any():
+            return true
+        step += 16
+    return false
 
 // How many blocks, two at a time, hold no candidate. The texts are views of one text from the
 // three places that are tested, so that a bound is tested once for two loads.

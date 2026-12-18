@@ -143,8 +143,21 @@ fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U6
             return Err(MEMORY)
     return Ok(Cache(pikes, dfas, makers, slots))
 
+// Where a search may as well begin, or NONE when nothing can match.
+fn sighted(regex: &Regex, dfa: &mut Dfa, text: &[U8], from: U64, to: U64) -> U64:
+    if to - from < (*regex).least:
+        return NONE
+    if !(*dfa).skips:
+        return from
+    let next = next_candidate((*regex).filter.cell(0), text.part(0, to), from)
+    if next == to:
+        return NONE
+    (*dfa).skipped = (*dfa).skipped + next - from
+    return next
+
 // Search with the automaton, or the PikeVM when that gives up.
-fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, soon: Bool, slots: &mut [U64]) -> U64:
+// `seen`: whether `sighted` has been asked already.
+fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, soon: Bool, slots: &mut [U64]) -> U64:
     if given.to - given.from < (*regex).least:
         return NONE
     let program = (*regex).program.cell(0)
@@ -163,6 +176,14 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, soon: Bool, 
             slots[1] = found.at + found.size
         return 0
     let dfa = (*cache).dfas.cell_mut(which)
+    if (*dfa).skips && !input.anchored:
+        if !seen:
+            let next = next_candidate(filter, input.text.part(0, input.to), input.from)
+            if next == input.to:
+                return NONE
+            (*dfa).skipped = (*dfa).skipped + next - input.from
+            input.from = next
+        (*dfa).awake = true
     let maker = (*cache).makers.cell_mut(which)
     let found = run(program, filter, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
     if found != GAVE_UP:
@@ -250,7 +271,7 @@ impl Regex:
         if input.from > input.to:
             return false
         let mut none: [U64; 1] = [0]
-        return seek(self, cache, 0, input, true, none.slice_mut().part(0, 0)) != NONE
+        return seek(self, cache, 0, input, false, true, none.slice_mut().part(0, 0)) != NONE
 
     pub fn find(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
         return self.find_in(cache, Input.of(text))
@@ -260,7 +281,7 @@ impl Regex:
         if input.from > input.to:
             return None
         let mut slots: [U64; 2] = [0; 2]
-        let found = seek(self, cache, 0, input, false, slots.slice_mut())
+        let found = seek(self, cache, 0, input, false, false, slots.slice_mut())
         if found == NONE:
             return None
         return Some(Match(slots[0], slots[1], found))
@@ -270,14 +291,22 @@ impl Regex:
         return self.captures_in(cache, Input.of(text))
 
     pub fn captures_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
-        let input = if (*self).utf8: given.whole() else: given
+        let mut input = if (*self).utf8: given.whole() else: given
         if input.from > input.to:
             return None
+        let which = (*cache).dfas.len() - 1
+        let mut seen = false
+        let filter = (*self).filter.cell(0)
+        if (*filter).useful && !input.anchored && !(*self).rooted:
+            let dfa = (*cache).dfas.cell_mut(which)
+            input.from = sighted(self, dfa, input.text, input.from, input.to)
+            if input.from == NONE:
+                return None
+            seen = (*dfa).skips
         // The slots leave the cache while it is searched with.
         let mut slots: Vec<U64> = Vec.new()
         memory.exchange(&mut slots, &mut (*cache).slots)
-        let which = (*cache).dfas.len() - 1
-        let found = seek(self, cache, which, input, false, slots.as_mut_slice())
+        let found = seek(self, cache, which, input, seen, false, slots.as_mut_slice())
         memory.exchange(&mut slots, &mut (*cache).slots)
         if found == NONE:
             return None

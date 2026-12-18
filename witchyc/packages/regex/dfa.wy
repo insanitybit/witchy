@@ -68,6 +68,8 @@ pub type Dfa derive(Discard):
     nearest: U64
     // Whether the prefilter is in use, how often it stopped, and how far it has gone.
     skips: Bool
+    // The next search begins where the prefilter has already found something.
+    awake: Bool
     stops: U64
     skipped: U64
     // Classes of scalars below 65536 in blocks of 64, filled when met. `block` says where the
@@ -146,7 +148,7 @@ impl Dfa:
         let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: 1088, 0)?
         let pages: Vec<U8> = Vec.with_capacity(allocator, if (*program).bytes: 0 else: 64 * 128)?
         let starts: Vec<U32> = Vec.filled(allocator, 256, 0)?
-        return Ok(Dfa(table, acts, ops, registers, starts, stride, tags, left_care((*program).looks), 0, 0, usable, NEAREST, skips, 0, 0, block, pages))
+        return Ok(Dfa(table, acts, ops, registers, starts, stride, tags, left_care((*program).looks), 0, 0, usable, NEAREST, skips, false, 0, 0, block, pages))
 
 impl Maker:
     pub fn new(program: &Program, allocator: &Allocator, tags: U64, room: U64) -> Result<Maker, U64>:
@@ -804,6 +806,8 @@ fn settle(dfa: &mut Dfa, found: U64, slots: &mut [U64]) -> U64:
 // As the PikeVM's search, with slots[0] and slots[1] the match and the rest its groups when
 // the automaton has tags for them. GAVE_UP when the PikeVM should do it.
 pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], from: U64, to: U64, anchored: Bool, soon: Bool, slots: &mut [U64]) -> U64:
+    let mut awake = (*dfa).awake
+    (*dfa).awake = false
     if !(*dfa).usable:
         return GAVE_UP
     let window = text.part(0, to)
@@ -816,7 +820,8 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
         if idle:
             idle = false
             if !anchored && (*dfa).skips:
-                let next = next_candidate(filter, window, at)
+                let next = if awake: at else: next_candidate(filter, window, at)
+                awake = false
                 if next == to:
                     // A pattern with a prefilter matches nothing empty.
                     return NONE

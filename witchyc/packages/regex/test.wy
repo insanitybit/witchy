@@ -304,3 +304,22 @@ test fn rust_fuzz_and_searcher(allocator: &Allocator) -> Result<(), Failure>:
 test fn blocks_of_scalars_stay_apart(allocator: &Allocator) -> Result<(), Failure>:
     return finds(allocator, "[ก-ะ]+", "กขḁḂกḁ", "0-6;12-15;")
 
+// The filter finds the `b` and goes back by as many bytes as the letter may have, which ends
+// inside the scalar before it. Neither engine may start there.
+test fn no_search_starts_inside_a_scalar(allocator: &Allocator) -> Result<(), Failure>:
+    let text = "日本ab ".as_bytes()
+    for size in 0..2:
+        let mut options = Options.new()
+        options.case_insensitive = true
+        options.cache_size = size * 262144
+        let Ok(regex) = Regex.with_options(allocator, "\\B\\p{Lu}b", options) else Err(_):
+            return testing.ok(false)
+        let Ok(mut cache) = regex.cache(allocator) else Err(_):
+            return testing.ok(false)
+        for from in 0..7:
+            let mut input = Input.of(text)
+            input.from = from
+            let Some(m) = regex.find_in(&mut cache, input) else None:
+                return testing.ok(false)
+            testing.eq_u64(m.start, 6)?
+    return testing.ok(true)
