@@ -143,8 +143,10 @@ impl Pack {
         from.encode(&mut record);
         // Many deltas are only a few KiB. Keep the smallest ones raw and
         // store a compressed section only when it shrinks the installed image.
+        // Spend a little more time once at packaging to reduce the bytes
+        // read on each proof check when hashing the compiler image.
         let compressed = (bytes.len() >= 4 * 1024)
-            .then(|| miniz_oxide::deflate::compress_to_vec(bytes, 1))
+            .then(|| miniz_oxide::deflate::compress_to_vec(bytes, 4))
             .filter(|encoded| encoded.len() < bytes.len());
         compressed.is_some().encode(&mut record);
         record.extend_from_slice(compressed.as_deref().unwrap_or(bytes));
