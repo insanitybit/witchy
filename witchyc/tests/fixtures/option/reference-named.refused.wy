@@ -1,0 +1,19 @@
+// An arm that names the value of a variant, in a match through a reference, is handed a
+// reference to it; a variant that holds a reference has none to hand, as nothing points at a
+// reference. Match the Option itself, by value, to take the reference out.
+import console
+import option
+
+fn pick(a: &U64, wanted: Bool) -> Option<&U64>:
+    if wanted:
+        return Some(a)
+    return None
+
+fn main(console: Console<Write>):
+    let n = 7
+    let found = pick(&n, true)
+    match &found:
+        Some(item):
+            console.print_int(1)
+        None:
+            console.print_int(0)

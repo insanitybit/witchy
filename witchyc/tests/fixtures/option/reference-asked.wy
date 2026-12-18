@@ -1,0 +1,26 @@
+// `is_some` and `is_none` only ask which variant is there, so they are asked of an Option
+// that holds a reference too; an arm that does not name the value (`Some(_)`) is the same.
+import console
+import option
+
+fn pick(a: &U64, wanted: Bool) -> Option<&U64>:
+    if wanted:
+        return Some(a)
+    return None
+
+fn main(console: Console<Write>):
+    let n = 7
+    if pick(&n, true).is_some():
+        console.print_int(1)
+    if pick(&n, false).is_none():
+        console.print_int(2)
+    let found = pick(&n, true)
+    if found.is_some() && !found.is_none():
+        console.print_int(3)
+    match &found:
+        Some(_):
+            console.print_int(4)
+        None:
+            console.print_int(0)
+    let back = *found.unwrap_or(&n)
+    console.print_int(back)

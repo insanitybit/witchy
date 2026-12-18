@@ -21,7 +21,7 @@ it was given (`option/map-other-item.refused.wy`).
 
 | Method | Gives |
 | --- | --- |
-| `is_some()`, `is_none()` | Whether a value is there |
+| `is_some()`, `is_none()` | Whether a value is there. Asked of any Option, one that holds a reference included (`option/reference-asked.wy`) |
 | `is_some_and(f)`, `is_none_or(f)` | The same, with `f(&value)` asked of a value that is there |
 | `unwrap_or(otherwise)` | The value, or `otherwise` (a copied value) |
 | `unwrap_or_else(f)` | The value, or `f()` |

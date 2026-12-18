@@ -101,6 +101,14 @@ The binders keep whatever the matched reference borrowed lent, by the ordinary r
 Wasmtime. A function with a memory or record proof cannot do this yet; one whose contract is
 about numbers can (`docs/wasm-scalar-proofs.md`).
 
+A binder is a reference to its variant's value, and nothing points at a reference: no type
+is `&&T`. So an arm that names the value of a variant that holds a reference is refused
+(`option/reference-named.refused.wy`); match the sum itself, by value, to take the reference
+out. An arm that leaves the value unnamed (`Some(_)`), or a `_` arm, only asks which variant
+is there and is handed nothing, so it is written of any sum. That is why `is_some` and
+`is_none`, which take `&Option<T>`, are asked of an `Option<&T>` too
+(`option/reference-asked.wy`), while `is_some_and`, whose closure is handed `&T`, is not.
+
 ## Patterns inside patterns
 
 ```witchy

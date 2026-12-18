@@ -112,9 +112,17 @@ impl Checker<'_> {
         if through.is_some() {
             if handed_back { return Err(error("`?` follows a Result value, not a reference to one")); }
             if self.modelled() { return Err(error("a function with a contract cannot match through a reference yet")); }
-            if self.layouts.lends(matched) { return Err(error("a match through a reference needs a sum that can be stored: this one holds a reference")); }
-            for payload in &mut payloads {
-                if *payload != Ty::Unit { *payload = Ty::Borrow { mutable: unique, pointee: Pointee::from_ty(*payload).ok_or_else(|| error("a match through a reference needs variants that can be stored"))? }; }
+            // An arm that names its variant's value is handed a reference to it. One that does
+            // not (`Some(_)`, a variant with no arm of its own under `_`) only asks which
+            // variant is there, and nothing of the value is read or pointed at: its value may
+            // then be one no reference points at, a reference itself (`is_some` of an
+            // `Option<&T>`).
+            let names = self.layouts.sum(matched).map(|sum| sum.names.clone()).unwrap_or_default();
+            let named = |variant: &str| arms.iter().any(|arm| arm.variant == variant && (arm.binding.as_deref().is_some_and(|binding| binding != "_") || arm.nested.is_some() || !arm.open.is_empty()));
+            if names.iter().any(|variant| named(variant)) && self.layouts.lends(matched) { return Err(error("a match through a reference hands each arm that names a variant's value a reference to it, and this sum holds a reference, which nothing points at: match the value itself (`match value:`), or leave the value unnamed (`Some(_)`) where only the variant is asked")); }
+            for (variant, payload) in names.iter().zip(&mut payloads) {
+                if *payload == Ty::Unit { continue; }
+                *payload = if named(variant) { Ty::Borrow { mutable: unique, pointee: Pointee::from_ty(*payload).ok_or_else(|| error("a match through a reference needs variants that can be stored"))? } } else { Ty::Unit };
             }
         }
         if handed_back && self.layouts.result_sum(matched).is_none() { return Err(error("`?` follows a Result value")); }
