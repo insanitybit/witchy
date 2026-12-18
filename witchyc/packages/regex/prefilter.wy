@@ -326,7 +326,7 @@ fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
 pub fn is_useful(p: &Prefilter) -> Bool:
     return (*p).places > 0
 
-fn none_useful() -> Prefilter:
+pub fn none_useful() -> Prefilter:
     return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 1.0, false, 0, 0, 0, 0, Vec.new(), 0, NONE, false, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.

@@ -56,6 +56,8 @@ Searches take bytes (`text.as_bytes()`). Bytes that are not UTF-8 are never an e
   A set returns the IDs of matching patterns across the whole text.
 - Compiled patterns and sets have no source accessor or static `regex!` equivalent. Options have no
   octal switch or configurable nesting limit. Both libraries reject lookaround and backreferences.
+- A group that can never take part still counts, as in `(b)(a){0}`, which has three groups with the
+  whole match. Rust keeps such a group in `(a){0}(b)` but drops it when it comes last.
 - Use `group_count` and `group` for captures. There is no `static_captures_len` or fixed-size
   `extract`. For computed replacements, loop over `captures_iter` since templates cannot call a closure.
 
@@ -84,7 +86,8 @@ up to three bytes long.
 The tests in `test.wy` and `tests/api.wy` exercise the public API. The tests in
 `tests/errors.wy` check error codes and byte offsets. The saved fuzz inputs and searcher
 cases run as individual tests in `tests/programs.wy`. To compare Witchy's engines on
-random patterns and texts, run the separate driver with a seed and case count.
+random patterns and texts, with options, bounds, sets and broken patterns among them, run the
+separate driver with a seed and case count.
 
 ```sh
 work=$(mktemp -d)

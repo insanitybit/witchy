@@ -267,16 +267,18 @@ impl Regex:
 
     pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<Regex, Error>:
         let names = names_of(tree, allocator)?
-        let filter = prefilter(tree, allocator)?
+        let mut rooted = true
+        for root in &(*tree).roots:
+            rooted = rooted && starts_rooted(tree, U32.to_u64(*root))
+        // A search from one place only has nowhere to skip to.
+        let filter = if rooted: none_useful() else: prefilter(tree, allocator)?
         let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit, filter.inner)?
         let exact = filter.exact
         let inner = filter.inner != NONE
         let filters = boxed(allocator, filter)?
-        let mut rooted = true
         let mut tailed = true
         let mut most: U64 = 0
         for root in &(*tree).roots:
-            rooted = rooted && starts_rooted(tree, U32.to_u64(*root))
             tailed = tailed && ends_tailed(tree, U32.to_u64(*root))
             if program.repeats:
                 most = U64.max(most, most_bytes(tree, U32.to_u64(*root)))
