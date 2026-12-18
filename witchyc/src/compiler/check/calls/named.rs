@@ -12,11 +12,10 @@ impl Checker<'_> {
         args: &[a::Expr],
         expected: Option<Ty>,
     ) -> Result<(Ty, Value)> {
-        let mut sig = self
+        let sig = self
             .signatures
             .get(&self.function_named(name))
-            .ok_or_else(|| self.unknown_function(name, name_span))?
-            .clone();
+            .ok_or_else(|| self.unknown_function(name, name_span))?;
         // In a derived method, by `may_reach`: the target's private methods are the recipe's to
         // call, as when its code was read in the type's file; the `For` type's are not, even
         // in the recipe's own file (review round 3: `For.mk(v)` minted its sealed type).
@@ -26,13 +25,12 @@ impl Checker<'_> {
         // could build or write it (review round 5: `set_v(&mut t, 999)`).
         // Only types this file seals or keeps an invariant on matter: an open type's fields are
         // anyone's to write (review round 6: private helpers over an open `Point` were refused).
-        let steers = |this: &Self, types: &[Ty]| !sig.public && sig.module == this.module && !this.for_reach.is_empty()
-            && types.iter().any(|t| reached_types(this.layouts, *t).into_iter().any(|r| this.layouts.nominal(r).is_some_and(|n| this.for_reach.contains(n))
+        let steers = |this: &Self, params: &[Ty], result: Ty| !sig.public && sig.module == this.module && !this.for_reach.is_empty()
+            && params.iter().copied().chain(std::iter::once(result)).any(|t| reached_types(this.layouts, t).into_iter().any(|r| this.layouts.nominal(r).is_some_and(|n| this.for_reach.contains(n))
                 && (this.layouts.sealed_in(r) == Some(this.module) || this.layouts.invariants(r).is_some_and(|(m, _)| m == this.module))));
-        let written: Vec<Ty> = sig.params.iter().copied().chain(std::iter::once(sig.result)).collect();
         let test_import = owner.is_none() && self.derived.is_none() && self.test_edges.contains(&(self.module, sig.module));
-        if let Some(refusal) = self.out_of_reach(name, &sig, name_span) { return Err(refusal); }
-        if steers(self, &written) || (!sig.public && !self.may_reach(sig.module, owner) && !test_import) {
+        if let Some(refusal) = self.out_of_reach(name, sig, name_span) { return Err(refusal); }
+        if steers(self, &sig.params, sig.result) || (!sig.public && !self.may_reach(sig.module, owner) && !test_import) {
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{name}` is private to the module that declares it; that module marks what it offers with `pub`")));
         }
         // `pub sealed fn`: the interface between the files of one package (the runtime's
@@ -46,15 +44,19 @@ impl Checker<'_> {
                 else { "give this constant a result type or declare it before this use" };
             return Err(Diagnostic::new("W0401", name_span.clone(), message));
         }
-        if !sig.opaque_bounds.is_empty() && sig.result == Ty::Unit {
+        let recursive;
+        let sig = if !sig.opaque_bounds.is_empty() && sig.result == Ty::Unit {
             if sig.definition == self.definition && let Some(hidden) = self.inferred_opaque_result {
                 // A recursive call inside a defining body can use the representation
                 // established by an earlier return in that body.
-                sig.result = hidden;
+                recursive = Signature { result: hidden, ..sig.clone() };
+                &recursive
             } else {
                 return Err(Diagnostic::new("W0401", name_span.clone(), OPAQUE_RETURN_PENDING));
             }
-        }
+        } else {
+            sig
+        };
         if args.len() != sig.params.len() {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));
         }
@@ -66,7 +68,7 @@ impl Checker<'_> {
         }
         let this=self.static_self(name,call_span);
         let given=self.written_types(name,call_span);
-        let substitutions=self.infer_call(&sig,args,expected,this,given,0,&mut 0)?;
+        let substitutions=self.infer_call(sig,args,expected,this,given,0,&mut 0)?;
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
             // A type parameter is a type whose values move unless it says `?Move` (§8, case 3).
             if self.layouts.any_immovable() && self.layouts.immovable_type(*given) && !wanted.iter().any(|b| b == "?Move") {
@@ -83,8 +85,7 @@ impl Checker<'_> {
         let result=self.layouts.substitute(sig.result,sig.definition,&substitutions)?;
         // The same with the types inferred: a generic helper given a chosen type (review
         // round 6: `poke_it<X: Poke>(&mut (*self).t)` wrote the sealed `Token`).
-        let inferred: Vec<Ty> = params.iter().copied().chain(std::iter::once(result)).collect();
-        if steers(self, &inferred) {
+        if steers(self, &params, result) {
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{name}` is private to the module that declares it, and here it would be given a type the deriving file chose")));
         }
         let edge=CallEdge{definition:sig.definition,substitutions:substitutions.clone()};
@@ -159,8 +160,8 @@ impl Checker<'_> {
         if !sig.keeps.is_empty() { self.keep_for_work(&args[0], &kept_loans)?; }
         self.keep(saved, mark, result);
         if !self.layouts.lends(result) && self.layouts.carries(result) {
-            let free = self.per_call_references(&sig, &substitutions, &params);
-            self.made_into(&sig, &args, &borrowed, &params, &free, result, name, call_span)?;
+            let free = self.per_call_references(sig, &substitutions, &params);
+            self.made_into(sig, &args, &borrowed, &params, &free, result, name, call_span)?;
         }
         // `'static`: an argument at a `'static` lifetime carries no loan (§4.2).
         for lifetime in &sig.reading.statics {
@@ -385,7 +386,7 @@ impl Checker<'_> {
             // result names the call's lifetime (`F: fn(&T) -> &U`): the result borrows only the
             // arguments, not the function value (a type given for `F` is held to it where it
             // is given, `per_call_given`).
-            if self.call_lifetime_result(&sig, &substitutions) {
+            if self.call_lifetime_result(sig, &substitutions) {
                 let others: Vec<u32> = borrowed.iter().skip(1).flatten().copied().collect();
                 for root in borrowed[0].clone() { if !others.contains(&root) { self.free_carried(mark, root); } }
             }

@@ -691,10 +691,10 @@ impl Checker<'_> {
             a::Expression::Call(..) if self.literal(e) && !expected.is_some_and(|t| self.layouts.nominal(t)==Some("Text")) => self.layouts.known_str_borrow(),
             a::Expression::Call(callee,args)=>match &callee.kind {
                 a::Expression::Name(n) if !self.scope.contains_key(n)=>{
-                    if let Some(sig)=self.signatures.get(&self.function_named(n)).cloned(){
+                    if let Some(sig)=self.signatures.get(&self.function_named(n)){
                         let this=self.static_self(n,&e.span);
                         let given=self.written_types(n,&e.span);
-                        match self.infer_call(&sig,args,expected,this,given,depth+1,visits){
+                        match self.infer_call(sig,args,expected,this,given,depth+1,visits){
                             Ok(subs)=>Some(self.layouts.substitute(sig.result,sig.definition,&subs)?),
                             Err(e) if expected.is_none()&&(e.message=="generic call has ambiguous type arguments"||e.message.contains("is already a reference: pass"))=>None,
                             Err(e)=>return Err(e),
