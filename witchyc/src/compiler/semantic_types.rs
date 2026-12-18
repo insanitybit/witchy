@@ -1,5 +1,5 @@
 //! Semantic template/type interning. No layout, byte offsets or carrier ranges.
-use super::{logical_body::{Ty, FunctionId, PointerKind}, properties::Properties, scalar::Scalar};
+use super::{logical_body::{Ty, FunctionId, Ghost, PointerKind}, properties::Properties, scalar::Scalar};
 use crate::{ast as a, diagnostic::Diagnostic};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -2327,42 +2327,53 @@ impl Types {
     pub fn record_name(&self,t:Ty)->Option<&str> { match &self.get(t)?.kind { Kind::Record(name)=>Some(name),_=>None } }
     /// Whether a value of this type holds a permission token: is one, points at one, or is a
     /// tuple or sum with one in it (OWNERSHIP-DESIGN §5).
-    pub fn holds_token(&self,t:Ty)->bool { self.holds_token_within(t,0) }
+    pub fn holds_token(&self, t: Ty) -> bool { self.holds(t, |t| matches!(t, Ty::Token(..))) }
     /// Whether a value of this type holds a `GhostPool<T>`, which `memory.claim` and
     /// `memory.pool_add` change through a shared reference (OWNERSHIP-DESIGN §5).
     /// An arena's chunks (`GhostChunks<H>`) change through `&` too, and count as a pool here.
-    pub fn holds_pool(&self,t:Ty)->bool { self.holds_pool_within(t,0) }
+    pub fn holds_pool(&self, t: Ty) -> bool {
+        self.holds(t, |t| matches!(t, Ty::Token(Ghost::Pool | Ghost::Chunks, _)))
+    }
     /// Whether a value of this type changes through a shared reference to it: it holds a pool,
     /// an arena's chunks or a `Cell`.
     pub fn changes_through_shared(&self,t:Ty)->bool { self.holds_pool(t) || self.holds_cell(t) }
     /// Whether a value of this type holds an arena's chunks (`GhostChunks<H>`).
-    pub fn holds_chunks(&self,t:Ty)->bool { self.holds_chunks_within(t,0) }
-    fn holds_chunks_within(&self,t:Ty,depth:usize)->bool {
-        if depth>32 { return false; }
-        match t { Ty::Token(super::logical_body::Ghost::Chunks,_)=>true, Ty::Borrow{pointee,..}=>self.holds_chunks_within(pointee.ty(),depth+1),
-            Ty::Aggregate(i)=>self.aggregates[i as usize].fields.iter().any(|f| self.holds_chunks_within(f.ty,depth+1)),
-            Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_chunks_within(*a,depth+1)), _=>false }
+    pub fn holds_chunks(&self, t: Ty) -> bool {
+        self.holds(t, |t| matches!(t, Ty::Token(Ghost::Chunks, _)))
     }
     /// Whether a value of this type holds a `Cell` (a sealed record of that name: the standard
     /// library's, `import interior`), whose value changes through `&`.
-    pub fn holds_cell(&self,t:Ty)->bool { self.holds_cell_within(t,0) }
-    fn holds_cell_within(&self,t:Ty,depth:usize)->bool {
-        if depth>32 { return false; }
-        match t { Ty::Borrow{pointee,..}=>self.holds_cell_within(pointee.ty(),depth+1),
-            Ty::Aggregate(i)=>(self.record_name(t)==Some("Cell") && self.sealed_in(t).is_some()) || self.aggregates[i as usize].fields.iter().any(|f| self.holds_cell_within(f.ty,depth+1)),
-            Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_cell_within(*a,depth+1)), _=>false }
+    pub fn holds_cell(&self, t: Ty) -> bool {
+        self.holds(t, |t| self.record_name(t) == Some("Cell") && self.sealed_in(t).is_some())
     }
-    fn holds_pool_within(&self,t:Ty,depth:usize)->bool {
-        if depth>32 { return false; }
-        match t { Ty::Token(super::logical_body::Ghost::Pool | super::logical_body::Ghost::Chunks,_)=>true, Ty::Borrow{pointee,..}=>self.holds_pool_within(pointee.ty(),depth+1),
-            Ty::Aggregate(i)=>self.aggregates[i as usize].fields.iter().any(|f| self.holds_pool_within(f.ty,depth+1)),
-            Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_pool_within(*a,depth+1)), _=>false }
-    }
-    fn holds_token_within(&self,t:Ty,depth:usize)->bool {
-        if depth>32 { return false; }
-        match t { Ty::Token(..)=>true, Ty::Borrow{pointee,..}=>self.holds_token_within(pointee.ty(),depth+1),
-            Ty::Aggregate(i)=>self.aggregates[i as usize].fields.iter().any(|f| self.holds_token_within(f.ty,depth+1)),
-            Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_token_within(*a,depth+1)), _=>false }
+
+    /// Follow references, fields and variants up to the existing depth limit. Two fields can
+    /// point back to the same record. Revisit it only when a shorter path lets us look deeper.
+    /// Keep this local to one query: a recursive record may still be acquiring fields.
+    fn holds(&self, t: Ty, test: impl Fn(Ty) -> bool) -> bool {
+        fn visit(types: &Types, t: Ty, depth: u8, seen: &mut Vec<u8>, test: &impl Fn(Ty) -> bool) -> bool {
+            if test(t) { return true; }
+            if depth == 32 { return false; }
+            let slot = match t {
+                Ty::Borrow { pointee, .. } => return visit(types, pointee.ty(), depth + 1, seen, test),
+                Ty::Aggregate(i) => i as usize,
+                Ty::Sum(i) => types.aggregates.len() + i as usize,
+                _ => return false,
+            };
+            // Flat records and sums need no scratch space.
+            if depth != 0 {
+                if seen.is_empty() { seen.resize(types.aggregates.len() + types.sums.len(), u8::MAX); }
+                if seen[slot] <= depth { return false; }
+                seen[slot] = depth;
+            }
+            let mut child = |ty| visit(types, ty, depth + 1, seen, test);
+            match t {
+                Ty::Aggregate(i) => types.aggregates[i as usize].fields.iter().any(|f| child(f.ty)),
+                Ty::Sum(i) => types.sums[i as usize].arms.iter().copied().any(child),
+                _ => unreachable!(),
+            }
+        }
+        visit(self, t, 0, &mut Vec::new(), &test)
     }
     pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..)=>true,
         // A file being written: it must be finished or abandoned, never dropped.
@@ -2761,4 +2772,42 @@ impl Types {
         self.walked_grow();
         true
     }
+}
+
+#[test]
+fn held_tokens_follow_shorter_paths_through_shared_types() {
+    let mut types = Types::default();
+    let either = |types: &mut Types, a, b| {
+        types.intern_sum(vec![a, b], vec!["Ok".into(), "Err".into()], None).unwrap()
+    };
+    let token = types.token(Ghost::Chunks, Ty::U64).unwrap();
+    let leaf = either(&mut types, token, Ty::Unit);
+    let shared = either(&mut types, leaf, Ty::Unit);
+    let mut deep = shared;
+    for _ in 0..30 { deep = either(&mut types, deep, Ty::Unit); }
+    // At depth 32 the token is reachable. One more edge puts it out of range.
+    assert!(types.holds_token(deep));
+    let beyond = either(&mut types, deep, Ty::Unit);
+    assert!(!types.holds_token(beyond));
+    let both = either(&mut types, deep, shared);
+    assert!(types.holds_token(both));
+    assert!(types.holds_pool(both));
+    assert!(types.holds_chunks(both));
+    assert!(!types.holds_cell(both));
+}
+
+#[test]
+fn held_values_bound_visits_to_a_recursive_record() {
+    use super::logical_body::Pointee;
+    let mut types = Types::default();
+    let node = types.anonymous(vec![("left".into(), Ty::U64), ("right".into(), Ty::U64)]).unwrap();
+    let link = Ty::Borrow { mutable: false, pointee: Pointee::from_ty(node).unwrap() };
+    let child = types.intern_sum(vec![Ty::Unit, link], vec!["None".into(), "Some".into()], None).unwrap();
+    for field in &mut types.aggregates[0].fields { field.ty = child; }
+    let visits = std::cell::Cell::new(0);
+    assert!(!types.holds(node, |_| {
+        visits.set(visits.get() + 1);
+        false
+    }));
+    assert!(visits.get() < 16);
 }
