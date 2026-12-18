@@ -10,6 +10,7 @@ import "syntax.wy"
 import "suite/cases_1.wy"
 import "suite/cases_2.wy"
 import "suite/cases_3.wy"
+import "suite/programs.wy"
 import "suite/table.wy"
 
 fn eq(allocator: &Allocator, got: &String, want: &str) -> Result<(), Failure>:
@@ -290,3 +291,11 @@ test fn rust_tables_with_hardly_any_cache(allocator: &Allocator) -> Result<(), F
 
 test fn rust_tables_with_the_pikevm(allocator: &Allocator) -> Result<(), Failure>:
     return tables(allocator, 0)
+
+test fn rust_fuzz_and_searcher(allocator: &Allocator) -> Result<(), Failure>:
+    let Ok(mut report) = String.new(allocator) else Err(_):
+        return testing.ok(false)
+    let Ok(count) = run_programs(allocator, programs(), &mut report) else Err(_):
+        return testing.ok(false)
+    eq(allocator, &report, "")?
+    return testing.eq_u64(count, 21)

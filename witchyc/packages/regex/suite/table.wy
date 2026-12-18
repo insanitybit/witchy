@@ -214,3 +214,53 @@ pub fn run_all(allocator: &Allocator, cases: &str, cache_size: U64, report: &mut
             reader.at += 1
         reader.at += 1
     return Ok(tally)
+
+// Run what tools/programs.py writes: name, pattern, text, and the steps of a search, where `M`
+// is a match and `R` the text between two. Those with `?` need only end, as in Rust, but here
+// all engines must agree on them too. Gives how many lines there were.
+pub fn run_programs(allocator: &Allocator, cases: &str, report: &mut String) -> Result<U64, U64>:
+    let text = cases.as_bytes()
+    let mut reader = Reader(text, 0)
+    let mut count: U64 = 0
+    let mut pattern: Vec<U8> = Vec.new()
+    let mut hay: Vec<U8> = Vec.new()
+    while reader.at < text.len():
+        let name = reader.field()
+        reader.bytes(&mut pattern, allocator)?
+        reader.bytes(&mut hay, allocator)?
+        let want = reader.field()
+        count += 1
+        let mut first = String.new(allocator)?
+        steps(allocator, pattern.as_slice(), hay.as_slice(), 0, &mut first)?
+        let mut tally = Tally(0, 0, 0)
+        if want[0] == '=':
+            check(report, allocator, &mut tally, name, "steps", want.part(1, want.len()), first.as_bytes())?
+        let sizes: [U64; 2] = [262144, 400]
+        for size in sizes.slice():
+            let mut other = String.new(allocator)?
+            steps(allocator, pattern.as_slice(), hay.as_slice(), *size, &mut other)?
+            check(report, allocator, &mut tally, name, "engines", first.as_bytes(), other.as_bytes())?
+    return Ok(count)
+
+// An error in a pattern is an answer too.
+fn steps(allocator: &Allocator, pattern: &[U8], hay: &[U8], cache_size: U64, out: &mut String) -> Result<(), U64>:
+    let mut options = Options.new()
+    options.cache_size = cache_size
+    if let Err(error) = search_steps(allocator, pattern, hay, options, out):
+        out.push_format(allocator, "error ${error.code} at ${error.at}")?
+    return Ok(())
+
+fn search_steps(allocator: &Allocator, pattern: &[U8], hay: &[U8], options: Options, out: &mut String) -> Result<(), Error>:
+    using mut tree: Tree = Tree.new(allocator)?:
+        Regex.add(allocator, &mut tree, pattern, options)?
+        using regex: Regex = Regex.finish(allocator, &tree, options)?:
+            using mut cache: Cache = regex.cache(allocator)?:
+                let mut at: U64 = 0
+                for m in regex.find_iter(&mut cache, hay):
+                    if m.start > at:
+                        out.push_format(allocator, "R${at}-${m.start};")?
+                    out.push_format(allocator, "M${m.start}-${m.end};")?
+                    at = m.end
+                if at < hay.len():
+                    out.push_format(allocator, "R${at}-${hay.len()};")?
+    return Ok(())
