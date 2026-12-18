@@ -12,8 +12,8 @@ mbx reserve --cpus "$(sysctl -n hw.logicalcpu)" -- \
 
 These are small development programs for finding regressions. The Go and
 Rust programs may use other algorithms and thread counts. To compare the
-languages, use the matched suite in the sibling `witchy-bench/matched`
-directory. It gives every program the same algorithm and thread budget.
+languages, use the matched suites in the sibling `witchy-bench` directory.
+They align algorithms and thread budgets. Its README names the current one.
 
 The default compares Witchy and Go. Add `--rust-backend cranelift` for
 [Rust with Cranelift](../benchmarks/rust/README.md). The runner warms
@@ -64,7 +64,8 @@ stream for the fairness or shutdown request. Never deduct a fixed sandbox cost.
 
 Add `--parallel` to select the seven [threaded native programs](../benchmarks/witchy/parallel/).
 Omit it for the sequential suite. Most of the Go programs use one thread,
-so a ratio from this mode mixes the language with the number of cores. To select a subset, use the workload names
+so a ratio from this mode mixes the language with the number of cores.
+To select a subset, use the workload names
 `fannkuch-redux`, `spectral-norm`, `mandelbrot`, `binary-trees`,
 `k-nucleotide`, `reverse-complement` and `regex-redux`.
 For example, from witchyc with the usual proof configuration, run
