@@ -141,13 +141,13 @@ impl Pack {
         symbols.encode(&mut record);
         data.len().encode(&mut record);
         from.encode(&mut record);
-        let compressed = bytes.len() >= 24 * 1024;
-        compressed.encode(&mut record);
-        if compressed {
-            record.extend(miniz_oxide::deflate::compress_to_vec(bytes, 1));
-        } else {
-            record.extend_from_slice(bytes);
-        }
+        // Many deltas are only a few KiB. Keep the smallest ones raw and
+        // store a compressed section only when it shrinks the installed image.
+        let compressed = (bytes.len() >= 4 * 1024)
+            .then(|| miniz_oxide::deflate::compress_to_vec(bytes, 1))
+            .filter(|encoded| encoded.len() < bytes.len());
+        compressed.is_some().encode(&mut record);
+        record.extend_from_slice(compressed.as_deref().unwrap_or(bytes));
         let start = self.data.len();
         self.data.extend(record.bytes());
         let range = start..self.data.len();
@@ -198,6 +198,22 @@ pub(super) fn unpack(data: &'static [u8], range: Range<usize>) -> Option<Section
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn medium_sections_shrink_and_round_trip() {
+        let mut pack = Pack::default();
+        let data = b"repeated name".repeat(512);
+        let range = pack
+            .add(Section {
+                data: data.clone(),
+                symbols: vec!["name"],
+            })
+            .unwrap();
+        assert!(range.len() < data.len() / 2);
+        let section = unpack(pack.data.leak(), range).unwrap();
+        assert_eq!(section.symbols, ["name"]);
+        assert_eq!(section.data, data);
+    }
 
     #[test]
     fn shared_sections_round_trip_and_reject_invalid_references() {
