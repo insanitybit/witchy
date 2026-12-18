@@ -1,4 +1,4 @@
-# Random patterns and texts for fuzz/main.wy, in the form of suite/cases.txt.
+# Random patterns and texts for fuzz/main.wy, in the form that tools/suite.py describes.
 # python3 tools/fuzz.py SEED COUNT > cases
 import random, sys
 rnd = random.Random(int(sys.argv[1]))

@@ -465,14 +465,7 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
     let second = (*p).second
     let mut at = from
     while at <= last:
-        while at + 48 <= last:
-            let a0 = U8x16.load(text, at + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + second).bit_and(mask1).cmp_eq(byte1))
-            let a1 = U8x16.load(text, at + 16 + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + 16 + second).bit_and(mask1).cmp_eq(byte1))
-            let a2 = U8x16.load(text, at + 32 + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + 32 + second).bit_and(mask1).cmp_eq(byte1))
-            let a3 = U8x16.load(text, at + 48 + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(text, at + 48 + second).bit_and(mask1).cmp_eq(byte1))
-            if a0.bit_or(a1).bit_or(a2.bit_or(a3)).any():
-                break
-            at += 64
+        at += pairs_apart(text.part(at + first, last + first + 16), text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
         // The block with the hit is among the next four.
         let end = U64.min(last, at + 63)
         while at <= end:
@@ -506,19 +499,72 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
     let third = (*p).third
     let mut at = from
     while at <= last:
-        let x = U8x16.load(text, at + first)
-        let y = U8x16.load(text, at + second)
-        let z = U8x16.load(text, at + third)
-        let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
-        let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
-        let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(high_half(z)))
-        let hits = hit0.bit_and(hit1).bit_and(hit2)
-        if hits.any():
+        at += blocks_apart(text.part(at + first, last + first + 16), text.part(at + second, last + second + 16), text.part(at + third, last + third + 16), low0, high0, low1, high1, low2, high2)
+        if at > last:
+            break
+        let end = U64.min(last, at + 31)
+        while at <= end:
+            let x = U8x16.load(text, at + first)
+            let y = U8x16.load(text, at + second)
+            let z = U8x16.load(text, at + third)
+            let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
+            let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
+            let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(high_half(z)))
+            let hits = hit0.bit_and(hit1).bit_and(hit2)
             let mut bits = 65535 ^ hits.cmp_eq(nothing).bitmask()
             while bits != 0:
                 let i = U64.trailing_zeros(bits)
                 if check(p, text, at + i, U8.to_u64(hits.lane(i))):
                     return at + i
                 bits = bits & (bits - 1)
-        at += 16
+            at += 16
+    return at
+
+// How many blocks, two at a time, hold no candidate. The texts are views of one text from the
+// three places that are tested, so that a bound is tested once for two loads.
+fn blocks_apart(text0: &[U8], text1: &[U8], text2: &[U8], low0: U8x16, high0: U8x16, low1: U8x16, high1: U8x16, low2: U8x16, high2: U8x16) -> U64:
+    ensures true
+    proof:
+        auto
+    let half = U8x16.splat(15)
+    let mut at: U64 = 0
+    while text0.len() - at >= 32 && text1.len() - at >= 32 && text2.len() - at >= 32:
+        invariant at <= text0.len() && at <= text1.len() && at <= text2.len()
+        let v0 = text0.part_proved(at, at + 32)
+        let x = U8x16.load_proved(v0, 0)
+        let u = U8x16.load_proved(v0, 16)
+        let v1 = text1.part_proved(at, at + 32)
+        let y = U8x16.load_proved(v1, 0)
+        let v = U8x16.load_proved(v1, 16)
+        let v2 = text2.part_proved(at, at + 32)
+        let z = U8x16.load_proved(v2, 0)
+        let w = U8x16.load_proved(v2, 16)
+        let a0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
+        let a1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
+        let a2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(high_half(z)))
+        let b0 = low0.swizzle(u.bit_and(half)).bit_and(high0.swizzle(high_half(u)))
+        let b1 = low1.swizzle(v.bit_and(half)).bit_and(high1.swizzle(high_half(v)))
+        let b2 = low2.swizzle(w.bit_and(half)).bit_and(high2.swizzle(high_half(w)))
+        if a0.bit_and(a1).bit_and(a2).bit_or(b0.bit_and(b1).bit_and(b2)).any():
+            return at
+        at += 32
+    return at
+
+// The same for pairs, four blocks at a time.
+fn pairs_apart(text0: &[U8], text1: &[U8], mask0: U8x16, mask1: U8x16, byte0: U8x16, byte1: U8x16) -> U64:
+    ensures true
+    proof:
+        auto
+    let mut at: U64 = 0
+    while text0.len() - at >= 64 && text1.len() - at >= 64:
+        invariant at <= text0.len() && at <= text1.len()
+        let v = text0.part_proved(at, at + 64)
+        let w = text1.part_proved(at, at + 64)
+        let a0 = U8x16.load_proved(v, 0).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load_proved(w, 0).bit_and(mask1).cmp_eq(byte1))
+        let a1 = U8x16.load_proved(v, 16).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load_proved(w, 16).bit_and(mask1).cmp_eq(byte1))
+        let a2 = U8x16.load_proved(v, 32).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load_proved(w, 32).bit_and(mask1).cmp_eq(byte1))
+        let a3 = U8x16.load_proved(v, 48).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load_proved(w, 48).bit_and(mask1).cmp_eq(byte1))
+        if a0.bit_or(a1).bit_or(a2.bit_or(a3)).any():
+            return at
+        at += 64
     return at
