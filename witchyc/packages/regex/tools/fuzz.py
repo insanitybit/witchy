@@ -41,9 +41,16 @@ def text():
     b = out.encode()
     return b
 for i in range(int(sys.argv[2])):
+    plain = rnd.random() < .15
     p = "".join(node(rnd.randint(1, 4)) for _ in range(rnd.randint(1, 3)))
     utf8 = rnd.random() < .6
     t = text()
+    if plain:
+        # Only literals, alike and some within others, in a text full of them.
+        some = [rnd.choice(["\0", "\0\0", "a", "ab", "abc", "b", "Sherlock Holmes", "Sherlock", "lock", "ш", "шa", "日本", "x1", "x", scalar()]) for _ in range(8)]
+        words_ = ["".join(rnd.choice(some) for _ in range(rnd.randint(1, 3))) for _ in range(rnd.randint(1, 5))]
+        p = "|".join(words_)
+        t = "".join(rnd.choice(words_ + some + [" ", "q", "."]) * rnd.choice([1, 1, 1, 5]) for _ in range(rnd.randint(0, 40))).encode()
     if not utf8 and rnd.random() < .5:
         t = bytearray(t)
         for _ in range(rnd.randint(1, 4)): t.insert(rnd.randint(0, len(t)), rnd.choice([0xff, 0x80, 0xc3, 0xe2, 0xf0]))

@@ -11,7 +11,10 @@ import "set.wy"
 import "syntax.wy"
 import "program.wy"
 
-const LONGEST: U64 = 12
+// How far into a match the places tested may be.
+const DEEPEST: U64 = 12
+// How long a sequence may be. Past DEEPEST one only grows while there is no choice.
+const LONGEST: U64 = 48
 const MOST_SEQUENCES: U64 = 256
 
 // Sequences end to end, four words for each set. `ends` holds where each ends, in sets, and
@@ -44,6 +47,13 @@ pub type Prefilter derive(Discard):
     // for. Such a part is at most `back_most` bytes, all of them in the set `back`.
     back: Vec<U64>
     back_most: U64
+    // The sequences are the whole pattern, the better first: what is found is the match.
+    exact: Bool
+
+// A place that starts a sequence, and how long that is. The text's length when there is none.
+pub type Found:
+    at: U64
+    size: U64
 
 fn push(list: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
     if let Err(_) = list.push_mut(allocator, item):
@@ -138,6 +148,54 @@ fn cut(s: &Sequences, allocator: &Allocator) -> Result<Sequences, U64>:
     copy_all(&mut made, s, allocator, false)?
     return Ok(made)
 
+// Whether some sequence is as long as needed to find it.
+fn deep(s: &Sequences) -> Bool:
+    for i in 0..(*s).ends.len():
+        if is_open(s, i) && end_of(s, i) - start_of(s, i) >= DEEPEST:
+            return true
+    return false
+
+fn all_open(s: &Sequences) -> Bool:
+    for end in &(*s).ends:
+        if U32.to_u64(*end) & OPEN == 0:
+            return false
+    return true
+
+// Whether the one sequence of a node stands for just what it matches.
+fn is_plain(tree: &Tree, at: U64) -> Bool:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    if kind == CHAR || kind == BYTE || kind == EMPTY || kind == BYTES:
+        return true
+    if kind == SET:
+        let set = tree.set(a)
+        return set.len() > 0 && high(set[set.len() - 1]) < 128
+    if kind == GROUP:
+        return is_plain(tree, a)
+    if kind == LIST:
+        let mut child = a
+        while child != NONE:
+            if !is_plain(tree, child):
+                return false
+            child = U32.to_u64(tree.node(child).next)
+        return true
+    return false
+
+// A choice inside a list would put the sequences in another order than that they are tried in.
+fn is_exact(tree: &Tree, root: U64) -> Bool:
+    let mut at = root
+    while tree.node(at).kind == U32.truncate(GROUP):
+        at = U32.to_u64(tree.node(at).a)
+    if tree.node(at).kind != U32.truncate(CHOICE):
+        return is_plain(tree, at)
+    let mut child = U32.to_u64(tree.node(at).a)
+    while child != NONE:
+        if !is_plain(tree, child):
+            return false
+        child = U32.to_u64(tree.node(child).next)
+    return true
+
 fn any_open(s: &Sequences) -> Bool:
     for end in &(*s).ends:
         if U32.to_u64(*end) & OPEN != 0:
@@ -155,6 +213,8 @@ fn extend(tree: &Tree, at: U64, before: &Sequences, allocator: &Allocator) -> Re
     if kind == CHAR || kind == BYTE:
         let one: [U64; 1] = [(a << 32) | a]
         return extend_set(before, one.slice(), kind == BYTE, allocator)
+    if deep(before) && !is_plain(tree, at):
+        return cut(before, allocator)
     if kind == SET || kind == BYTES:
         let longer = extend_set(before, tree.set(a), kind == BYTES, allocator)?
         return if crowded(&longer): cut(before, allocator) else: Ok(longer)
@@ -246,7 +306,7 @@ fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
     return (0, 0)
 
 fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0)
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0, false)
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
 fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
@@ -282,12 +342,15 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = new_sequences()
     let mut empty = new_sequences()
     close_one(&mut empty, allocator, true)?
+    let mut exact = (*tree).roots.len() == 1
     for root in &(*tree).roots:
         let part = extend(tree, U32.to_u64(*root), &empty, allocator)?
+        exact = exact && all_open(&part) && is_exact(tree, U32.to_u64(*root))
         copy_all(&mut found, &part, allocator, false)?
         if crowded(&found):
             return Ok(none_useful())
-    let made = choose(found, allocator)?
+    let mut made = choose(found, allocator)?
+    made.exact = made.useful && exact
     if made.useful || (*tree).roots.len() != 1:
         return Ok(made)
     // Perhaps something later in the pattern is worth looking for.
@@ -324,7 +387,7 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
 fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = given
     let count = found.ends.len()
-    let mut shortest = LONGEST
+    let mut shortest = DEEPEST
     for i in 0..count:
         shortest = U64.min(shortest, end_of(&found, i) - start_of(&found, i))
     if count == 0 || shortest == 0:
@@ -405,8 +468,8 @@ fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
     memory.exchange(&mut made.sequences, &mut found)
     return Ok(made)
 
-// Whether a sequence of one of the buckets is at a place.
-fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> Bool:
+// The size of the first sequence of some buckets that is at a place, or 0.
+fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> U64:
     let sequences = &(*p).sequences
     let count = (*sequences).ends.len()
     for i in 0..count:
@@ -414,7 +477,7 @@ fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> Bool:
             continue
         let from = start_of(sequences, i)
         let size = end_of(sequences, i) - from
-        if size > text.len() - at:
+        if at + size > text.len():
             continue
         let mut good = true
         for j in 0..size:
@@ -423,12 +486,12 @@ fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> Bool:
                 good = false
                 break
         if good:
-            return true
-    return false
+            return size
+    return 0
 
 // The first place at or after `from` where a match could start, or the text's length.
 pub fn next_candidate(p: &Prefilter, text: &[U8], from: U64) -> U64:
-    let found = next_sequence(p, text, from)
+    let found = next_sequence(p, text, from).at
     if (*p).back_most == 0 || found == text.len():
         return found
     let least = if found - from > (*p).back_most: found - (*p).back_most else: from
@@ -440,23 +503,25 @@ pub fn next_candidate(p: &Prefilter, text: &[U8], from: U64) -> U64:
         at -= 1
     return at
 
-fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> U64:
+pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     let reach = U64.max((*p).first, U64.max((*p).second, (*p).third)) + 16
     let mut at = from
     if text.len() >= reach && at <= text.len() - reach:
-        at = if (*p).pair: pairs(p, text, from, text.len() - reach) else: blocks(p, text, from, text.len() - reach)
-        if at <= text.len() - reach:
-            return at
-    // The rest is under a block and a reach long: test it with nothing after it.
+        let found = if (*p).pair: pairs(p, text, from, text.len() - reach) else: blocks(p, text, from, text.len() - reach, text.len())
+        if found.size > 0:
+            return found
+        at = found.at
+    // The rest is under a block and a reach long: test it with zeros after it.
     if at >= text.len():
-        return text.len()
+        return Found(text.len(), 0)
     let rest = text.len() - at
     let mut tail: [U8; 64] = [0; 64]
     tail.slice_mut().part(0, rest).copy_from(text.part(at, text.len()))
-    return U64.min(at + blocks(p, tail.slice(), 0, rest - 1), text.len())
+    let found = blocks(p, tail.slice(), 0, rest - 1, rest)
+    return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
 
 // Blocks that start at from ..= last. A place past `last` when there is no candidate.
-fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
+fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
     let mask0 = U8x16.splat(U8.truncate((*p).mask0))
     let mask1 = U8x16.splat(U8.truncate((*p).mask1))
     let byte0 = U8x16.splat(U8.truncate((*p).byte0))
@@ -473,18 +538,20 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
             let mut bits = hits.bitmask()
             while bits != 0:
                 let place = at + U64.trailing_zeros(bits)
-                if check(p, text, place, 255):
-                    return place
+                let size = check(p, text, place, 255)
+                if size > 0:
+                    return Found(place, size)
                 bits = bits & (bits - 1)
             at += 16
-    return at
+    return Found(at, 0)
 
 // Each byte's high four bits. U8x16.shift_right is a call, as it calls others, and a call
 // here would put every vector in memory.
 pub fn high_half(x: U8x16) -> U8x16:
     return U8x16((x.low >> 4) & 1085102592571150095, (x.high >> 4) & 1085102592571150095)
 
-fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
+// As `pairs`. A sequence has to end by `room`.
+fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
     let tables = (*p).tables.as_slice()
     let low0 = U8x16.load(tables, 0)
     let high0 = U8x16.load(tables, 16)
@@ -514,11 +581,12 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
             let mut bits = 65535 ^ hits.cmp_eq(nothing).bitmask()
             while bits != 0:
                 let i = U64.trailing_zeros(bits)
-                if check(p, text, at + i, U8.to_u64(hits.lane(i))):
-                    return at + i
+                let size = check(p, text.part(0, room), at + i, U8.to_u64(hits.lane(i)))
+                if size > 0:
+                    return Found(at + i, size)
                 bits = bits & (bits - 1)
             at += 16
-    return at
+    return Found(at, 0)
 
 // How many blocks, two at a time, hold no candidate. The texts are views of one text from the
 // three places that are tested, so that a bound is tested once for two loads.

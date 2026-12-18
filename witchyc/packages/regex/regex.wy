@@ -154,6 +154,14 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, soon: Bool, 
         if input.from > 0:
             return NONE
         input.anchored = true
+    if (*filter).exact && !input.anchored && slots.len() <= 2:
+        let found = next_sequence(filter, input.text.part(0, input.to), input.from)
+        if found.size == 0:
+            return NONE
+        if slots.len() == 2:
+            slots[0] = found.at
+            slots[1] = found.at + found.size
+        return 0
     let dfa = (*cache).dfas.cell_mut(which)
     let maker = (*cache).makers.cell_mut(which)
     let found = run(program, filter, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
