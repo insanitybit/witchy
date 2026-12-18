@@ -564,8 +564,8 @@ fn stay(loop: &[U8], text: &[U8], from: U64) -> U64:
     while at + 32 <= text.len():
         let x = U8x16.load(text, at)
         let y = U8x16.load(text, at + 16)
-        let a = lows.swizzle(x.bit_and(half)).bit_and(highs.swizzle(x.shift_right(4)))
-        let b = lows.swizzle(y.bit_and(half)).bit_and(highs.swizzle(y.shift_right(4)))
+        let a = lows.swizzle(x.bit_and(half)).bit_and(highs.swizzle(high_half(x)))
+        let b = lows.swizzle(y.bit_and(half)).bit_and(highs.swizzle(high_half(y)))
         if a.bit_or(b).any():
             let first = 65535 ^ a.cmp_eq(nothing).bitmask()
             if first != 0:

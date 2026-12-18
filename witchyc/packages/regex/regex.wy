@@ -13,6 +13,7 @@ import vec
 import option
 import string
 import utf
+import "set.wy"
 import "syntax.wy"
 import "program.wy"
 import "pike.wy"
@@ -99,6 +100,8 @@ pub type Regex derive(Discard):
     filter: Vec<Prefilter>
     // Only the start of the text can start a match.
     rooted: Bool
+    // No match has fewer bytes.
+    least: U64
     // Every group's name in order, each ended by a NUL.
     names: Vec<U8>
     utf8: Bool
@@ -142,6 +145,8 @@ fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U6
 
 // Search with the automaton, or the PikeVM when that gives up.
 fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, soon: Bool, slots: &mut [U64]) -> U64:
+    if given.to - given.from < (*regex).least:
+        return NONE
     let program = (*regex).program.cell(0)
     let filter = (*regex).filter.cell(0)
     let mut input = given
@@ -182,7 +187,10 @@ impl Regex:
         let mut rooted = true
         for root in &(*tree).roots:
             rooted = rooted && starts_rooted(tree, U32.to_u64(*root))
-        return Ok(Regex(held, filters, rooted, names, options.utf8, options.cache_size))
+        let mut least = NONE
+        for root in &(*tree).roots:
+            least = U64.min(least, least_bytes(tree, U32.to_u64(*root)))
+        return Ok(Regex(held, filters, rooted, least, names, options.utf8, options.cache_size))
 
     pub fn cache(self: &Regex, allocator: &Allocator) -> Result<Cache, U64>:
         let program = (*self).program.cell(0)
@@ -480,6 +488,36 @@ fn flags_of(options: Options) -> U64:
     if options.unicode:
         flags = flags | UNICODE
     return flags
+
+// The fewest bytes a node can match.
+fn least_bytes(tree: &Tree, at: U64) -> U64:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    if kind == EMPTY || kind == LOOK:
+        return 0
+    if kind == GROUP:
+        return least_bytes(tree, a)
+    if kind == GREEDY || kind == LAZY:
+        return U64.min(least_bytes(tree, a) * U32.to_u64(node.b), NONE)
+    if kind == LIST || kind == CHOICE:
+        let mut least: U64 = if kind == LIST: 0 else: NONE
+        let mut child = a
+        while child != NONE:
+            let part = least_bytes(tree, child)
+            least = if kind == LIST: U64.min(least + part, NONE) else: U64.min(least, part)
+            child = U32.to_u64(tree.node(child).next)
+        return least
+    let mut first = a
+    if kind == SET || kind == BYTES:
+        // An empty set matches nothing at all.
+        if tree.set(a).len() == 0:
+            return NONE
+        first = low(tree.set(a)[0])
+    if kind == BYTE || kind == BYTES:
+        return 1
+    let (_, size) = encoded(first)
+    return size
 
 // Whether every match begins with `^` or `\A`.
 fn starts_rooted(tree: &Tree, at: U64) -> Bool:

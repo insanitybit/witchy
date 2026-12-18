@@ -486,6 +486,11 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
             at += 16
     return at
 
+// Each byte's high four bits. U8x16.shift_right is a call, as it calls others, and a call
+// here would put every vector in memory.
+pub fn high_half(x: U8x16) -> U8x16:
+    return U8x16((x.low >> 4) & 1085102592571150095, (x.high >> 4) & 1085102592571150095)
+
 fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
     let tables = (*p).tables.as_slice()
     let low0 = U8x16.load(tables, 0)
@@ -504,9 +509,9 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64) -> U64:
         let x = U8x16.load(text, at + first)
         let y = U8x16.load(text, at + second)
         let z = U8x16.load(text, at + third)
-        let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(x.shift_right(4)))
-        let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(y.shift_right(4)))
-        let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(z.shift_right(4)))
+        let hit0 = low0.swizzle(x.bit_and(half)).bit_and(high0.swizzle(high_half(x)))
+        let hit1 = low1.swizzle(y.bit_and(half)).bit_and(high1.swizzle(high_half(y)))
+        let hit2 = low2.swizzle(z.bit_and(half)).bit_and(high2.swizzle(high_half(z)))
         let hits = hit0.bit_and(hit1).bit_and(hit2)
         if hits.any():
             let mut bits = 65535 ^ hits.cmp_eq(nothing).bitmask()
