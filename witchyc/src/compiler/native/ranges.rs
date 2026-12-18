@@ -723,7 +723,7 @@ pub(super) fn eliminate_with_tables(
             }
         }
         if choices.remaining > 0 && let Some(&parent) = joins.get(&b) {
-            choices.join(f, b, parent, &incoming, &mut facts);
+            choices.join(f, b, parent, &flow.domtree, &incoming, &mut facts);
         }
         if *descending_budget > 0 && joins.contains_key(&b) && facts.bounds.len() < 24
             && !matches!(mode, "no-induction" | "no-guards")
@@ -1081,6 +1081,68 @@ mod tests {
             }
             assert_eq!(f.layout.inst_block(check).is_none(),
                 matches!(case, "modulo" | "mask" | "reversed"), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_reduced_index_needs_the_same_bound_on_every_incoming_edge() {
+        for case in [
+            "direct", "forward", "reverse", "other-mask", "wrap", "other-divisor", "signed",
+            "shorter", "bypass", "loop", "disabled", "no-budget", "no-joins",
+        ] {
+            let mut f = Function::new();
+            let [entry, fork, left, right, join] = [(); 5].map(|_| f.dfg.make_block());
+            let via = (case == "forward").then(|| f.dfg.make_block());
+            for b in [entry, fork, left, right, join].into_iter().chain(via) {
+                f.layout.append_block(b);
+            }
+            let [key, n, other] = [(); 3].map(|_| f.dfg.append_block_param(entry, I64));
+            let index = f.dfg.append_block_param(join, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let one = pos.ins().iconst(I64, 1);
+            let (mask, overflow) = pos.ins().usub_overflow(n, one);
+            let guard = (case != "wrap").then(|| pos.ins().trapnz(overflow, TrapCode::unwrap_user(1)));
+            match case {
+                "bypass" => pos.ins().brif(other, fork, &[], join, &[key.into()]),
+                "loop" => pos.ins().jump(join, &[key.into()]),
+                _ => pos.ins().jump(fork, &[]),
+            };
+            pos.goto_bottom(fork);
+            let first = via.unwrap_or(right);
+            let (yes, no) = if case == "reverse" { (first, left) } else { (left, first) };
+            pos.ins().brif(key, yes, &[], no, &[]);
+            if let Some(via) = via {
+                pos.goto_bottom(via);
+                pos.ins().jump(right, &[]);
+            }
+            pos.goto_bottom(left);
+            let masked = pos.ins().band(key, if case == "other-mask" { other } else { mask });
+            pos.ins().jump(join, &[masked.into()]);
+            pos.goto_bottom(right);
+            let rest = match case {
+                "signed" => pos.ins().srem(key, n),
+                "other-divisor" => pos.ins().urem(key, other),
+                _ => pos.ins().urem(key, n),
+            };
+            pos.ins().jump(join, &[rest.into()]);
+            pos.goto_bottom(join);
+            let limit = if case == "shorter" { mask } else { n };
+            let bad = pos.ins().icmp(UnsignedGreaterThanOrEqual, index, limit);
+            let check = pos.ins().trapnz(bad, TrapCode::unwrap_user(2));
+            if case == "loop" {
+                pos.ins().jump(fork, &[]);
+            } else {
+                pos.ins().return_(&[]);
+            }
+            let flow = super::super::alias::Flow::new(&f);
+            let mut budget = if case == "no-budget" { 0 } else { 256 };
+            let mode = if case == "no-joins" { case } else { "" };
+            eliminate_with(&mut f, &flow, mode, &mut 0, &mut budget, &[], case != "disabled");
+            if let Some(guard) = guard {
+                assert!(f.layout.inst_block(guard).is_some(), "{case}");
+            }
+            assert_eq!(f.layout.inst_block(check).is_none(),
+                matches!(case, "direct" | "forward" | "reverse"), "{case}");
         }
     }
 

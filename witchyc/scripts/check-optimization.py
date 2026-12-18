@@ -7449,20 +7449,33 @@ fn part(data: &[U8], start: U64, want: U64) -> U64:
     let portion = data.part(start, start + n)
     return portion.len()
 
+fn lookup(values: &[U64], key: U64) -> U64:
+    let size = values.len()
+    if size == 0:
+        return 0
+    let mask = size - 1
+    let index = if (size & mask) == 0:
+        key & mask
+    else:
+        key % size
+    return values[index]
+
 fn main(out: Console<Write>):
+    let words: [U64; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9]
     let data: [U8; 8] = [13; 8]
     for i in 0..10:
         for n in 0..11:
+            out.print_int(lookup(words.slice().part(0, i), 18446744073709551615 - n))
             out.print_int(part(data.slice(), i, n))
             out.print_int(end(18446744073709551615, 18446744073709551615 - i, n))
 """
     source.write_text(text)
     top = (1 << 64) - 1
     source.with_suffix(".expected").write_text("".join(
-        f"{min(8-i, n) if i <= 8 else 91}\n{top-i+min(i, n)}\n"
+        f"{(top-n)%i + 1 if i else 0}\n{min(8-i, n) if i <= 8 else 91}\n{top-i+min(i, n)}\n"
         for i in range(10) for n in range(11)))
     opts = isolated | dict(WITCHY_NATIVE_ARGUMENTS="off")
-    for name in ("part", "end"):
+    for name in ("part", "end", "lookup"):
         normal = body(source, name, **opts)
         assert "trap" not in normal, normal
         assert "trap" in body(source, name, **opts, WITCHY_NATIVE_OPT_DISABLE="choicebounds")

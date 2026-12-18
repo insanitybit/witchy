@@ -1,6 +1,7 @@
 //! Order facts for unsigned choices, including diamonds which become
 //! selects only after the range pass. No additional CFG or snapshots.
 use super::{BTreeMap, Block, Data, Facts, Form, Function, I64, IntCC, Op, Value, ValueDef};
+use cranelift_codegen::dominator_tree::DominatorTree;
 use cranelift_codegen::ir::Inst;
 
 pub(super) struct Choices {
@@ -113,11 +114,53 @@ impl Choices {
         }
     }
 
+    // A successful unsigned remainder is strictly below its divisor.
+    // Prove the same strict bound on the other arm using only facts
+    // common to the fork. In particular a mask of length - 1 needs a
+    // proof that the subtraction cannot wrap there.
+    fn reduction(
+        &self, f: &Function, tree: &DominatorTree, parent: Block,
+        facts: &mut Facts, v: Value, [a, b]: [Value; 2],
+    ) {
+        let d = &f.dfg;
+        let divisor = |word| {
+            let ValueDef::Result(i, 0) = d.value_def(d.resolve_aliases(word)) else { return None };
+            let Data::Binary { opcode: Op::Urem, args: [_, limit] } = d.insts[i] else { return None };
+            Some(d.resolve_aliases(limit))
+        };
+        let Some((limit, other)) = divisor(a).map(|n| (n, b)).or_else(|| divisor(b).map(|n| (n, a))) else {
+            return;
+        };
+        // An expression available only on the remainder arm cannot
+        // supply the limit for a fact after the merge.
+        let owner = match d.value_def(limit) {
+            ValueDef::Param(block, _) => block,
+            ValueDef::Result(i, _) => match f.layout.inst_block(i) {
+                Some(block) => block,
+                None => return,
+            },
+            _ => return,
+        };
+        if !tree.block_dominates(owner, parent) {
+            return;
+        }
+        let lt = |word| facts.inequality(f, IntCC::UnsignedLessThan, word, limit, true);
+        if lt(other).is_some_and(|g| facts.proves_range(f, &g))
+            && let Some(bound) = lt(v)
+        {
+            if self.explain {
+                eprintln!("{} reduced index {v} < {limit} on both arms", f.name);
+            }
+            facts.bounds.push(bound);
+        }
+    }
+
     pub(super) fn join(
         &mut self,
         f: &Function,
         b: Block,
         parent: Block,
+        tree: &DominatorTree,
         incoming: &BTreeMap<Block, usize>,
         facts: &mut Facts,
     ) {
@@ -137,10 +180,13 @@ impl Choices {
         let Data::Brif { arg, blocks, .. } = d.insts[i] else {
             return;
         };
-        let Some(pair) = ordered(f, arg) else { return };
+        let pair = ordered(f, arg);
+        if pair.is_none() && !facts.directed {
+            return;
+        }
         // Both jumps must come from the corresponding arm alone. In
         // particular a loop latch cannot double as one of the arms.
-        let edge = |arm: Block| {
+        let jump = |arm: Block| {
             if arm == b
                 || arm == parent
                 || Some(arm) == f.layout.entry_block()
@@ -151,7 +197,19 @@ impl Choices {
             let Data::Jump { destination, .. } = d.insts[f.layout.last_inst(arm)?] else {
                 return None;
             };
-            (destination.block(&d.value_lists) == b).then_some(destination)
+            Some(destination)
+        };
+        let edge = |arm| {
+            let mut call = jump(arm)?;
+            // After inlining an else arm can start with an empty jump.
+            // Follow at most one, subject to the same predecessor check.
+            if call.block(&d.value_lists) != b {
+                if !d.block_params(arm).is_empty() || f.layout.first_inst(arm) != f.layout.last_inst(arm) {
+                    return None;
+                }
+                call = jump(call.block(&d.value_lists))?;
+            }
+            (call.block(&d.value_lists) == b).then_some(call)
         };
         let [Some(yes), Some(no)] = blocks.map(|call| edge(call.block(&d.value_lists))) else {
             return;
@@ -161,7 +219,12 @@ impl Choices {
             if d.value_type(v) == I64
                 && let (Some(a), Some(b)) = (a.as_value(), b.as_value())
             {
-                self.select(f, facts, v, pair, a, b);
+                if let Some(pair) = pair {
+                    self.select(f, facts, v, pair, a, b);
+                }
+                if facts.directed && facts.bounds.len() < 24 {
+                    self.reduction(f, tree, parent, facts, v, [a, b]);
+                }
             }
         }
     }
