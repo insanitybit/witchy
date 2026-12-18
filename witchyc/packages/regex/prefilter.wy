@@ -12,8 +12,9 @@ import "set.wy"
 import "syntax.wy"
 import "program.wy"
 
-// How far into a match the places tested may be.
+// How far into a match the places tested may be, and how far when there is but one sequence.
 const DEEPEST: U64 = 12
+const DEEPEST_ALONE: U64 = 32
 // How long a sequence may be. Past DEEPEST one only grows while there is no choice.
 const LONGEST: U64 = 48
 const MOST_SEQUENCES: U64 = 256
@@ -399,7 +400,7 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
 fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = given
     let count = found.ends.len()
-    let mut shortest = DEEPEST
+    let mut shortest = if count == 1: DEEPEST_ALONE else: DEEPEST
     for i in 0..count:
         shortest = U64.min(shortest, end_of(&found, i) - start_of(&found, i))
     if count == 0 || shortest == 0:
@@ -571,10 +572,14 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
         return Found(text.len(), 0)
     if !peek((*p).tables.as_slice(), text, at, (*p).first, (*p).second):
         return Found(text.len(), 0)
+    // It is shorter than `reach`, so no load goes past twice DEEPEST_ALONE.
     let rest = text.len() - at
+    let far = U64.max((*p).first, U64.max((*p).second, (*p).third))
+    if rest <= far:
+        return Found(text.len(), 0)
     let mut tail: [U8; 64] = [0; 64]
     tail.slice_mut().part(0, rest).copy_from(text.part(at, text.len()))
-    let found = blocks(p, tail.slice(), 0, rest - 1, rest)
+    let found = blocks(p, tail.slice(), 0, rest - 1 - far, rest)
     return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
 
 // Blocks that start at from ..= last, of which the last may have places in it already tested.
