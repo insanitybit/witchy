@@ -1,0 +1,12 @@
+// An operator on a program's type gives its impl's `Output`, which need not be the operands'
+// type: the result in parentheses is a receiver and an operand of that type.
+import console
+import time
+
+fn main(console: Console<Write>, clock: Clock):
+    let start = Instant.now(&clock)
+    let deadline = start + 5s
+    console.print_int((deadline - start).seconds())
+    if (deadline - start) == 5s && (start - deadline).is_zero():
+        console.print_int(1)
+    console.print_int((2s + 500ms).ms())

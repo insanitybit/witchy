@@ -1,0 +1,8 @@
+// A const parameter is a whole number.
+import console
+
+fn pick<const FLAG: Bool>(a: U64, b: U64) -> U64:
+    return a
+
+fn main(console: Console<Write>):
+    console.print_int(pick<1>(2, 3))

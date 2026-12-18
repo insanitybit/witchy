@@ -1,0 +1,16 @@
+// Refused: an impl of a trait for a type that does not implement its supertrait.
+trait Scored:
+    fn score(self: &Self) -> U64
+
+trait Ranked: Scored:
+    fn rank(self: &Self) -> U64
+
+type Player:
+    points: U64
+
+impl Ranked for Player:
+    fn rank(self: &Player) -> U64:
+        return 2
+
+fn main():
+    return

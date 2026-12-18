@@ -1,0 +1,9 @@
+// A `Datagram` is made by `net.datagram`: a connection is not turned into one.
+import console
+import net
+
+fn main(console: Console<Write>, net: Net):
+    let Ok(stream): Socket = net.connect("127.0.0.1:47689") else Err(error):
+        return
+    let socket = Datagram(socket: stream)
+    socket.close()

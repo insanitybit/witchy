@@ -1,0 +1,16 @@
+// Writing at a position and reading at it are two traits: this grid is written to, and
+// reading it is refused.
+import console
+import ops
+
+type Grid:
+    cells: [U64; 6]
+
+impl IndexSet<U64, U64> for Grid:
+    fn index_set(self: &mut Grid, at: U64, item: U64):
+        self.cells[at] = item
+
+fn main(console: Console<Write>):
+    let mut grid = Grid(cells: [1, 2, 3, 4, 5, 6])
+    grid[0] = 4
+    console.print_int(grid[0])

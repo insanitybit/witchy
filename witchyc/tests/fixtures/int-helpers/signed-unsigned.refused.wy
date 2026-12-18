@@ -1,0 +1,9 @@
+// The two numbers of `abs_diff` are of one type.
+import console
+import option
+import int
+
+fn main(console: Console<Write>):
+    let below: I64 = 0 - 5
+    let above: U64 = 7
+    console.print_int(below.abs_diff(above))

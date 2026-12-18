@@ -19,3 +19,99 @@ impl<T, E> Result<T, E>:
                 return item
             Err(error):
                 return otherwise
+
+// What follows takes functions (docs/library-option-result.md), each passed by value and
+// called at most once: a closure that holds numbers and shared references.
+impl<T: Any, E: Any> Result<T, E>:
+    // `Ok(f(item))`, or the error as it is.
+    pub fn map<U: Any, F: fn(T) -> U>(value: Result<T, E>, f: F) -> Result<U, E>:
+        match value:
+            Ok(item):
+                return Ok(f(item))
+            Err(error):
+                return Err(error)
+
+    // `Err(f(error))`, or the value as it is.
+    pub fn map_err<G: Any, F: fn(E) -> G>(value: Result<T, E>, f: F) -> Result<T, G>:
+        match value:
+            Ok(item):
+                return Ok(item)
+            Err(error):
+                return Err(f(error))
+
+    // `f(item)`, which may itself fail; or the error as it is.
+    pub fn and_then<U: Any, F: fn(T) -> Result<U, E>>(value: Result<T, E>, f: F) -> Result<U, E>:
+        match value:
+            Ok(item):
+                return f(item)
+            Err(error):
+                return Err(error)
+
+    // The value as it is, or `f(error)`, which may give one.
+    pub fn or_else<G: Any, F: fn(E) -> Result<T, G>>(value: Result<T, E>, f: F) -> Result<T, G>:
+        match value:
+            Ok(item):
+                return Ok(item)
+            Err(error):
+                return f(error)
+
+    // The value, or `f(error)`.
+    pub fn unwrap_or_else<F: fn(E) -> T>(value: Result<T, E>, f: F) -> T:
+        match value:
+            Ok(item):
+                return item
+            Err(error):
+                return f(error)
+
+    // `f(item)`, or `otherwise(error)`.
+    pub fn map_or_else<U: Any, D: fn(E) -> U, F: fn(T) -> U>(value: Result<T, E>, otherwise: D, f: F) -> U:
+        match value:
+            Ok(item):
+                return f(item)
+            Err(error):
+                return otherwise(error)
+
+    // Whether it is Ok and `f` says yes to the value.
+    pub fn is_ok_and<F: fn(&T) -> Bool>(value: &Result<T, E>, f: F) -> Bool:
+        match value:
+            Ok(item):
+                return f(item)
+            Err(_):
+                return false
+
+    // Whether it is Err and `f` says yes to the error.
+    pub fn is_err_and<F: fn(&E) -> Bool>(value: &Result<T, E>, f: F) -> Bool:
+        match value:
+            Ok(_):
+                return false
+            Err(error):
+                return f(error)
+
+impl<T: Any, E: Any + Discard> Result<T, E>:
+    // The value, with the error discarded.
+    pub fn ok(value: Result<T, E>) -> Option<T>:
+        match value:
+            Ok(item):
+                return Some(item)
+            Err(error):
+                error.discard()
+                return None
+
+    // The value. The run stops on an error: for a call the program knows succeeds.
+    pub fn expect(value: Result<T, E>) -> T:
+        match value:
+            Ok(item):
+                return item
+            Err(error):
+                error.discard()
+                unreachable
+
+impl<T: Any + Discard, E: Any> Result<T, E>:
+    // The error, with the value discarded.
+    pub fn err(value: Result<T, E>) -> Option<E>:
+        match value:
+            Ok(item):
+                item.discard()
+                return None
+            Err(error):
+                return Some(error)

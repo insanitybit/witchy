@@ -217,6 +217,53 @@ impl Net:
             return Err(net_error(status))
         return Ok(socket)
 
+// A datagram socket (UDP): what it sends goes to the one address it was made for, and it
+// is handed what that address sends back and nothing from anywhere else. Each `send` is one
+// datagram and each `receive` takes one; a datagram may be lost, repeated or arrive out of
+// turn, and nothing says the peer is there. Made by a `Net`, for an address it reaches.
+pub sealed type Datagram:
+    socket: Socket
+
+impl Net:
+    // A datagram socket for `address`, written `host:port` exactly as granted. Nothing is
+    // sent to make it. Err(NotGranted): this `Net` does not reach the address.
+    pub fn datagram(net: &Net, address: &str) -> Result<Datagram, NetError>:
+        net.send_address(address)
+        let socket = net.raw_datagram()
+        let code = socket.raw_status()
+        if code != 0:
+            let closed = socket.raw_close()
+            return Err(net_error(code))
+        return Ok(Datagram(socket: socket))
+
+impl Datagram:
+    // `bytes` as one datagram: all of it or none. Err(TooLarge): longer than a datagram
+    // holds (65507 bytes), or than the run may still send. Err(Refused): the peer answered
+    // an earlier datagram by saying nothing listens there.
+    pub fn send(self: &Datagram, bytes: &[U8]) -> Result<(), NetError>:
+        let packed = (*self).socket.raw_datagram_send(bytes)
+        let code = packed / 4294967296
+        if code != 0:
+            return Err(net_error(code))
+        return Ok(())
+
+    // The next datagram from the peer into `buffer`: how many bytes of it. What does not
+    // fit in `buffer` is lost, so give one as long as the longest datagram expected.
+    // Err(TimedOut): none came in the time the host waits.
+    pub fn receive(self: &Datagram, buffer: &mut [U8]) -> Result<U64, NetError>:
+        let packed = (*self).socket.raw_datagram_recv(buffer)
+        let code = packed / 4294967296
+        if code != 0:
+            return Err(net_error(code))
+        return Ok(packed % 4294967296)
+
+    pub fn close(self: Datagram):
+        let closed = self.socket.raw_close()
+
+impl Discard for Datagram:
+    fn discard(self: Datagram):
+        let closed = self.socket.raw_close()
+
 impl Group:
     // Moves the socket in; the slot it is in.
     pub fn add(group: &Group, socket: Socket) -> U64:

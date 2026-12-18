@@ -1,0 +1,10 @@
+// A file being written is written from its start to its end: it has no place to seek to.
+import fs
+import console
+
+fn main(console: Console<Write>, dir: Dir<Write>):
+    let Ok(file): File<Write> = dir.create("out.txt") else Err(error):
+        return
+    let at = file.seek(4)
+    file.abandon()
+    dir.close()

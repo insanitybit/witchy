@@ -1,0 +1,19 @@
+// The position's type picks the impl: this grid is indexed by a `Place`, not a number.
+import console
+import ops
+
+type Grid:
+    cells: [U64; 6]
+
+type Place:
+    row: U64
+    column: U64
+
+impl Index<Place> for Grid:
+    type Output = U64
+    fn index(self: &Grid, at: Place) -> U64:
+        return self.cells[at.row * 3 + at.column]
+
+fn main(console: Console<Write>):
+    let grid = Grid(cells: [1, 2, 3, 4, 5, 6])
+    console.print_int(grid[4])

@@ -59,3 +59,121 @@ impl<T> Option<T>:
                 return item
             None:
                 return otherwise
+
+// What follows takes functions (docs/library-option-result.md). A function is passed by
+// value and called at most once; it is a closure that holds numbers and shared references,
+// so nothing is owed for one that is not called.
+impl<T: Any> Option<T>:
+    // `Some(f(item))`, or `None`.
+    pub fn map<U: Any, F: fn(T) -> U>(value: Option<T>, f: F) -> Option<U>:
+        match value:
+            Some(item):
+                return Some(f(item))
+            None:
+                return None
+
+    // `f(item)`, or `otherwise`. `otherwise` is a copied value, since it is dropped when the
+    // value is there.
+    pub fn map_or<U, F: fn(T) -> U>(value: Option<T>, otherwise: U, f: F) -> U:
+        match value:
+            Some(item):
+                return f(item)
+            None:
+                return otherwise
+
+    // `f(item)`, or `otherwise()`.
+    pub fn map_or_else<U: Any, D: fn() -> U, F: fn(T) -> U>(value: Option<T>, otherwise: D, f: F) -> U:
+        match value:
+            Some(item):
+                return f(item)
+            None:
+                return otherwise()
+
+    // `f(item)`, which may itself be `None`; or `None`.
+    pub fn and_then<U: Any, F: fn(T) -> Option<U>>(value: Option<T>, f: F) -> Option<U>:
+        match value:
+            Some(item):
+                return f(item)
+            None:
+                return None
+
+    // The value as it is, or what `f()` gives.
+    pub fn or_else<F: fn() -> Option<T>>(value: Option<T>, f: F) -> Option<T>:
+        match value:
+            Some(item):
+                return Some(item)
+            None:
+                return f()
+
+    // The value, or `f()`.
+    pub fn unwrap_or_else<F: fn() -> T>(value: Option<T>, f: F) -> T:
+        match value:
+            Some(item):
+                return item
+            None:
+                return f()
+
+    // The value, or `Err(f())`.
+    pub fn ok_or_else<E: Any, F: fn() -> E>(value: Option<T>, f: F) -> Result<T, E>:
+        match value:
+            Some(item):
+                return Ok(item)
+            None:
+                return Err(f())
+
+    // Whether a value is there and `f` says yes to it.
+    pub fn is_some_and<F: fn(&T) -> Bool>(value: &Option<T>, f: F) -> Bool:
+        match value:
+            Some(item):
+                return f(item)
+            None:
+                return false
+
+    // Whether there is none, or `f` says yes to the one there.
+    pub fn is_none_or<F: fn(&T) -> Bool>(value: &Option<T>, f: F) -> Bool:
+        match value:
+            Some(item):
+                return f(item)
+            None:
+                return true
+
+    // The value. The run stops where there is none: for a place the program knows is filled.
+    pub fn expect(value: Option<T>) -> T:
+        match value:
+            Some(item):
+                return item
+            None:
+                unreachable
+
+impl<T: Any + Discard> Option<T>:
+    // The value where `keep` says yes to it. One it says no to is discarded here.
+    pub fn filter<F: fn(&T) -> Bool>(value: Option<T>, keep: F) -> Option<T>:
+        match value:
+            Some(item):
+                if keep(&item):
+                    return Some(item)
+                item.discard()
+                return None
+            None:
+                return None
+
+impl<T> Option<T>:
+    // The value as it is, or `other`. For values that are copied.
+    pub fn or(value: Option<T>, other: Option<T>) -> Option<T>:
+        match value:
+            Some(item):
+                return Some(item)
+            None:
+                return other
+
+    // The one that is there, where exactly one is.
+    pub fn xor(value: Option<T>, other: Option<T>) -> Option<T>:
+        match value:
+            Some(item):
+                match other:
+                    Some(_):
+                        return None
+                    None:
+                        return Some(item)
+            None:
+                return other

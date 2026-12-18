@@ -1,0 +1,12 @@
+// Refused: a supertrait's bound does not give the subtrait's methods.
+trait Scored:
+    fn score(self: &Self) -> U64
+
+trait Ranked: Scored:
+    fn rank(self: &Self) -> U64
+
+fn ranked<S: Scored>(value: &S) -> U64:
+    return value.rank()
+
+fn main():
+    return

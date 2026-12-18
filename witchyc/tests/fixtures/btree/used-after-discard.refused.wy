@@ -1,0 +1,14 @@
+// Discarding a map gives its nodes back: it is not read afterwards.
+import console
+import option
+import btree
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut map: BTreeMap<U64, U64> = BTreeMap.new()
+    match map.insert(&allocator, 1, 1):
+        Ok(before):
+            before.discard()
+        Err(back):
+            back.discard()
+    map.discard()
+    console.print_int(map.len())

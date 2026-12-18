@@ -1,0 +1,353 @@
+// Mathematics on F64 (`import math`): rounding, powers, exponentials, logarithms and the
+// circular and hyperbolic functions, written in Witchy on the language's `+ - * /`, `sqrt`,
+// `abs` and `floor`. Each result is within a few units in the last place of the true value
+// for arguments of ordinary size; none is promised to be the nearest F64. A NaN in gives a
+// NaN out. The same program computes the same digits on every machine.
+import "wasm-float.wy"
+
+// 0.0 / 0.0, without a compiler's warning about it.
+fn math_nan() -> F64:
+    return F64.from_bits(9221120237041090560)
+
+fn math_inf() -> F64:
+    return F64.from_bits(9218868437227405312)
+
+// `value` times two to the `power`, for powers from -2000 to 2000.
+fn math_scale(value: F64, power: I64) -> F64:
+    let mut left = power
+    let mut scaled = value
+    while left > 1000:
+        scaled = scaled * F64.from_bits(9110782046170513408)
+        left = left - 1000
+    while left < 0 - 1000:
+        scaled = scaled * F64.from_bits(103582791429521408)
+        left = left + 1000
+    // 2^left for left within -1000..1000: the exponent field alone.
+    let field = I64.bits(left + 1023)
+    return scaled * F64.from_bits(field << 52)
+
+impl F64:
+    // The circle's constant, and the base of the natural logarithm.
+    pub fn pi() -> F64:
+        return 3.141592653589793
+
+    pub fn e() -> F64:
+        return 2.718281828459045
+
+    pub fn infinity() -> F64:
+        return math_inf()
+
+    pub fn nan() -> F64:
+        return math_nan()
+
+    pub fn is_nan(self: F64) -> Bool:
+        return self != self
+
+    // Neither an infinity nor a NaN.
+    pub fn is_finite(self: F64) -> Bool:
+        return (F64.bits(self) >> 52) & 2047 != 2047
+
+    pub fn is_infinite(self: F64) -> Bool:
+        return self == math_inf() || self == 0.0 - math_inf()
+
+    // 1.0, -1.0 or the zero or NaN it was given.
+    pub fn signum(self: F64) -> F64:
+        if self > 0.0:
+            return 1.0
+        if self < 0.0:
+            return 0.0 - 1.0
+        return self
+
+    // The least whole number not below it.
+    pub fn ceil(self: F64) -> F64:
+        return 0.0 - F64.floor(0.0 - self)
+
+    // The whole number towards zero.
+    pub fn trunc(self: F64) -> F64:
+        if self < 0.0:
+            return self.ceil()
+        return F64.floor(self)
+
+    // What is left after the whole number towards zero, with the sign of the value.
+    pub fn fract(self: F64) -> F64:
+        if !self.is_finite():
+            return self - self
+        return self - self.trunc()
+
+    // The nearest whole number, a half going away from zero.
+    pub fn round(self: F64) -> F64:
+        let whole = self.trunc()
+        let rest = F64.abs(self - whole)
+        if rest >= 0.5:
+            if self < 0.0:
+                return whole - 1.0
+            return whole + 1.0
+        return whole
+
+    // `low` if below it and `high` if above it, for `low` not above `high`; a NaN stays one.
+    pub fn clamp(self: F64, low: F64, high: F64) -> F64:
+        if self < low:
+            return low
+        if self > high:
+            return high
+        return self
+
+    // The value to a whole power, by repeated squaring.
+    pub fn powi(self: F64, power: I64) -> F64:
+        let mut left = if power < 0: I64.bits(0 - power) else: I64.bits(power)
+        let mut square = self
+        let mut product: F64 = 1.0
+        while left > 0:
+            if left & 1 == 1:
+                product = product * square
+            square = square * square
+            left = left >> 1
+        if power < 0:
+            return 1.0 / product
+        return product
+
+    // e to the value.
+    pub fn exp(self: F64) -> F64:
+        if self != self:
+            return self
+        if self > 709.782712893384:
+            return math_inf()
+        if self < 0.0 - 745.2:
+            return 0.0
+        // self = k ln 2 + r with r within half of ln 2 of zero, and ln 2 in two parts so
+        // that k times the first is exact.
+        let turns = (self * 1.4426950408889634).round()
+        let k = F64.to_i64(turns)
+        let r = (self - turns * 0.6931471803691238) - turns * 1.9082149292705877e-10
+        let mut term: F64 = 1.0
+        let mut sum: F64 = 1.0
+        let mut n: F64 = 1.0
+        while n < 15.0:
+            term = term * r / n
+            sum = sum + term
+            n = n + 1.0
+        return math_scale(sum, k)
+
+    // The natural logarithm: a NaN below zero, minus infinity at zero.
+    pub fn ln(self: F64) -> F64:
+        if self != self || self < 0.0:
+            return math_nan()
+        if self == 0.0:
+            return 0.0 - math_inf()
+        if self == math_inf():
+            return self
+        // A value too small to have a full fraction is scaled up first.
+        let mut value = self
+        let mut shifted: I64 = 0
+        if value < 2.2250738585072014e-308:
+            value = value * 18014398509481984.0
+            shifted = 54
+        let bits = F64.bits(value)
+        let mut exponent = I64.from_bits((bits >> 52) & 2047) - 1023 - shifted
+        // The fraction, in 1.0 up to 2.0, and then within a factor of the root of two of 1.
+        let mut fraction = F64.from_bits((bits & 4503599627370495) | 4607182418800017408)
+        if fraction > 1.4142135623730951:
+            fraction = fraction * 0.5
+            exponent = exponent + 1
+        // ln((1 + s) / (1 - s)) = 2 (s + s^3/3 + s^5/5 + ...), with s under 0.172.
+        let s = (fraction - 1.0) / (fraction + 1.0)
+        let square = s * s
+        let mut power = s
+        let mut sum: F64 = 0.0
+        let mut odd: F64 = 1.0
+        while odd < 28.0:
+            sum = sum + power / odd
+            power = power * square
+            odd = odd + 2.0
+        let whole = F64.from_i64(exponent)
+        return whole * 0.6931471803691238 + (whole * 1.9082149292705877e-10 + 2.0 * sum)
+
+    pub fn log2(self: F64) -> F64:
+        return self.ln() * 1.4426950408889634
+
+    pub fn log10(self: F64) -> F64:
+        return self.ln() * 0.4342944819032518
+
+    // The value to any power. A value below zero has a power only where the power is a
+    // whole number; otherwise NaN.
+    pub fn pow(self: F64, power: F64) -> F64:
+        if power == 0.0:
+            return 1.0
+        if self != self || power != power:
+            return math_nan()
+        let whole = power == power.trunc() && F64.abs(power) < 9007199254740992.0
+        if whole && F64.abs(power) <= 1024.0:
+            return self.powi(F64.to_i64(power))
+        if self == 0.0:
+            if power > 0.0:
+                return 0.0
+            return math_inf()
+        if self < 0.0:
+            if !whole:
+                return math_nan()
+            let size = (power * (0.0 - self).ln()).exp()
+            let half = power * 0.5
+            if half != half.trunc():
+                return 0.0 - size
+            return size
+        return (power * self.ln()).exp()
+
+    // The cube root.
+    pub fn cbrt(self: F64) -> F64:
+        if self == 0.0 || !self.is_finite():
+            return self
+        let size = (F64.abs(self).ln() / 3.0).exp()
+        // One step of Newton's method takes the last digits in.
+        let near = size - (size * size * size - F64.abs(self)) / (3.0 * size * size)
+        if self < 0.0:
+            return 0.0 - near
+        return near
+
+    // The length of the side across a right angle from sides `self` and `other`, without
+    // overflow on the way.
+    pub fn hypot(self: F64, other: F64) -> F64:
+        let a = F64.abs(self)
+        let b = F64.abs(other)
+        let large = if a > b: a else: b
+        let small = if a > b: b else: a
+        if large == 0.0 || large != large || small != small:
+            return large + small
+        if large == math_inf():
+            return large
+        let ratio = small / large
+        return large * F64.sqrt(1.0 + ratio * ratio)
+
+    // The sine and cosine of an angle in radians. Angles past a million turns lose digits.
+    pub fn sin(self: F64) -> F64:
+        return math_circular(self, 0)
+
+    pub fn cos(self: F64) -> F64:
+        return math_circular(self, 1)
+
+    pub fn tan(self: F64) -> F64:
+        return math_circular(self, 0) / math_circular(self, 1)
+
+    // The angle whose tangent is the value, from minus a quarter turn to a quarter turn.
+    pub fn atan(self: F64) -> F64:
+        if self != self:
+            return self
+        let size = F64.abs(self)
+        let mut angle: F64 = 0.0
+        if size > 1.0:
+            // atan(x) = pi/2 - atan(1/x).
+            angle = 1.5707963267948966 - math_atan_small(1.0 / size)
+        else:
+            angle = math_atan_small(size)
+        if self < 0.0:
+            return 0.0 - angle
+        return angle
+
+    // The angle of the point (`other`, `self`) from the positive x axis: `y.atan2(x)`, from
+    // minus a half turn to a half turn.
+    pub fn atan2(self: F64, other: F64) -> F64:
+        if self != self || other != other:
+            return math_nan()
+        if other > 0.0:
+            return (self / other).atan()
+        if other < 0.0:
+            if self >= 0.0:
+                return (self / other).atan() + 3.141592653589793
+            return (self / other).atan() - 3.141592653589793
+        if self > 0.0:
+            return 1.5707963267948966
+        if self < 0.0:
+            return 0.0 - 1.5707963267948966
+        return 0.0
+
+    // The angle whose sine is the value, and whose cosine: NaN outside -1.0 to 1.0.
+    pub fn asin(self: F64) -> F64:
+        if F64.abs(self) > 1.0:
+            return math_nan()
+        return self.atan2(F64.sqrt((1.0 - self) * (1.0 + self)))
+
+    pub fn acos(self: F64) -> F64:
+        if F64.abs(self) > 1.0:
+            return math_nan()
+        return F64.sqrt((1.0 - self) * (1.0 + self)).atan2(self)
+
+    pub fn sinh(self: F64) -> F64:
+        // Near zero the two exponentials cancel: the series instead.
+        if F64.abs(self) < 0.5:
+            let square = self * self
+            return self * (1.0 + square / 6.0 * (1.0 + square / 20.0 * (1.0 + square / 42.0 * (1.0 + square / 72.0 * (1.0 + square / 110.0 * (1.0 + square / 156.0))))))
+        let up = self.exp()
+        return (up - 1.0 / up) * 0.5
+
+    pub fn cosh(self: F64) -> F64:
+        let up = F64.abs(self).exp()
+        return (up + 1.0 / up) * 0.5
+
+    pub fn tanh(self: F64) -> F64:
+        if F64.abs(self) > 20.0:
+            return self.signum()
+        return self.sinh() / self.cosh()
+
+    // Degrees for radians, and radians for degrees.
+    pub fn to_degrees(self: F64) -> F64:
+        return self * 57.29577951308232
+
+    pub fn to_radians(self: F64) -> F64:
+        return self * 0.017453292519943295
+
+// atan for 0.0 up to 1.0. Past tan(pi/12) the angle is pi/6 more than that of a smaller
+// value; the series is then summed for a value under 0.268.
+fn math_atan_small(value: F64) -> F64:
+    let mut x = value
+    let mut base: F64 = 0.0
+    if x > 0.2679491924311227:
+        x = (x * 1.7320508075688772 - 1.0) / (1.7320508075688772 + x)
+        base = 0.5235987755982989
+    let square = x * x
+    let mut power = x
+    let mut sum: F64 = 0.0
+    let mut odd: F64 = 1.0
+    let mut plus = true
+    while odd < 34.0:
+        if plus:
+            sum = sum + power / odd
+        else:
+            sum = sum - power / odd
+        plus = !plus
+        power = power * square
+        odd = odd + 2.0
+    return base + sum
+
+// The sine (`which` 0) or cosine (1) of an angle: the angle less a whole number of quarter
+// turns, pi/2 in three parts so the difference keeps its digits, and then the series of the
+// one the quarter calls for, on an angle within pi/4 of zero.
+fn math_circular(angle: F64, which: U64) -> F64:
+    if !angle.is_finite():
+        return math_nan()
+    let turns = (angle * 0.6366197723675814).round()
+    let r = ((angle - turns * 1.5707963267341256) - turns * 6.077100506303966e-11) - turns * 2.0222662487959506e-21
+    // The quarter, 0 to 3, of an angle that may be below zero.
+    let quarters = turns - 4.0 * F64.floor(turns * 0.25)
+    let quarter = (I64.bits(F64.to_i64(quarters)) + which) & 3
+    let square = r * r
+    let mut value: F64 = 0.0
+    if quarter & 1 == 0:
+        // sin r = r - r^3/3! + r^5/5! - ...
+        let mut term = r
+        let mut n: F64 = 1.0
+        value = r
+        while n < 20.0:
+            term = 0.0 - term * square / ((n + 1.0) * (n + 2.0))
+            value = value + term
+            n = n + 2.0
+    else:
+        // cos r = 1 - r^2/2! + r^4/4! - ...
+        let mut term: F64 = 1.0
+        let mut n: F64 = 0.0
+        value = 1.0
+        while n < 20.0:
+            term = 0.0 - term * square / ((n + 1.0) * (n + 2.0))
+            value = value + term
+            n = n + 2.0
+    if quarter >= 2:
+        return 0.0 - value
+    return value

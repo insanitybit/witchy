@@ -1,0 +1,8 @@
+// `checked_add` gives an `Option`: it is not a number until it is taken out.
+import console
+import option
+import int
+
+fn main(console: Console<Write>):
+    let n: U64 = 5
+    console.print_int(n.checked_add(1) + 1)

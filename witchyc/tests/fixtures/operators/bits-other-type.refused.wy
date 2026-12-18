@@ -1,0 +1,17 @@
+// The right operand's type picks the impl: `Flags & Flags` is given, `Flags & U8` is not.
+import console
+import ops
+
+type Flags:
+    bits: U8
+
+impl BitAnd<Flags> for Flags:
+    type Output = Flags
+    fn bitand(self: Flags, other: Flags) -> Flags:
+        return Flags(bits: self.bits & other.bits)
+
+fn main(console: Console<Write>):
+    let all = Flags(bits: 3)
+    let mask: U8 = 1
+    let low = all & mask
+    console.print_int(U8.to_u64(low.bits))

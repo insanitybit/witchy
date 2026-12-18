@@ -1,0 +1,12 @@
+// An `Ipv4Addr` is not an `Ipv6Addr`: one is made into the other by name.
+import console
+import option
+import result
+import hash
+import address
+
+fn main(console: Console<Write>):
+    let four = Ipv4Addr.new(127, 0, 0, 1)
+    let six = four.to_ipv6_mapped()
+    if four.eq(&six):
+        console.print_int(1)

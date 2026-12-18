@@ -1,0 +1,8 @@
+// An Instant is a place in time, not a count: it has no number, and none is added to it.
+import console
+import time
+
+fn main(console: Console<Write>, clock: Clock):
+    let start = Instant.now(&clock)
+    let later = start + 5
+    console.print_int((later - start).ms())

@@ -26,6 +26,7 @@ mod text_literal;
 mod derive;
 mod recipe;
 mod static_if;
+pub(crate) mod const_generics;
 pub(crate) use static_if::{Target, debug_build};
 
 /// Select the profile for a direct compiler CLI request on this thread.
@@ -51,6 +52,15 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     let lifetime_scope: Vec<String> = tokens.iter().filter_map(|t| match &t.kind { Kind::Lifetime(l) => Some(l.clone()), _ => None }).collect();
     Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope, self_fields: false, immovable: Vec::new(), unmoved: Vec::new(), unmoved_pending: Vec::new(), unmoved_allowed: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() })
 }
+
+/// What `Self` is in a trait's default method: a type parameter of the function that holds its
+/// body, under a name the compiler keeps for itself.
+pub(crate) const DEFAULT_SELF: &str = "__witchy_Self";
+/// Between the traits of a `where` clause on an associated type, as it is kept among its
+/// parameter's bounds (`.Item: Show` and one more): no bound's text holds it.
+pub(crate) const WHERE_BETWEEN: &str = "\u{1f}";
+/// The function that holds the body of a trait's default method: `Trait#method`.
+pub(crate) fn default_function(trait_name: &str, method: &str) -> String { format!("{trait_name}#{method}") }
 
 /// A bound written as text: its trait, the trait's arguments, and the associated types it binds
 /// (`Seq<Item = U64>`), by name.
@@ -121,6 +131,7 @@ fn prepare(source: &str, modules: &[usize], target: Target, recipes: std::collec
     } else {
         (separated, Default::default())
     };
+    let tokens = if source.contains("const ") { const_generics::expand(tokens, &constants)? } else { tokens };
     let mut parser = Parser {
         quiet: Vec::new(), token_reads: Default::default(),
         tokens,
@@ -383,7 +394,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 let (Declaration::Trait { name, .. } | Declaration::Record { name, .. } | Declaration::Sum { name, .. } | Declaration::Alias { name, .. }) = declaration else { continue };
                 let bare = name.split('@').next().unwrap_or(name);
                 let at = || parser.declared.get(name).map_or(0..0, |(_, at, _)| at.clone());
-                if matches!(bare, "Iterator" | "LendingIterator" | "Walk" | "WalkMut" | "StableDeref") {
+                if matches!(bare, "Iterator" | "LendingIterator" | "IntoIterator" | "Walk" | "WalkMut" | "StableDeref") {
                     return Err(Diagnostic::new("W0401", at(), format!("`{bare}` is the language's trait, which `for` walks by: give this declaration another name")));
                 }
                 if bare == OPTION {
@@ -393,7 +404,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                     return Err(Diagnostic::new("W0401", at.clone(), format!("a range written as a value is the language's `{bare}`, and this program declares a `{bare}` of its own: rename that type, or count with `for i in a..b`")));
                 }
             }
-            let iterator = !parser.generators.is_empty() || parser.ranges.is_some() || names("Iterator") || names("LendingIterator");
+            let iterator = !parser.generators.is_empty() || parser.ranges.is_some() || names("Iterator") || names("LendingIterator") || names("IntoIterator");
             // `Option` is what `Iterator.next` answers, so it is the language's too: the type
             // here, its methods in `library/wasm-option.wy`.
             if iterator || names(OPTION) {
@@ -411,6 +422,11 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 // an owner and yields references into it (docs/wasm-iteration.md).
                 text.push_str("pub trait LendingIterator:\n    type Item<'a>: Any where Self: 'a\n    fn next<'a>(self: &'a mut Self) -> Option<Self.Item<'a>>\n\n");
                 language.extend(["LendingIterator", "LendingIterator.next"].map(String::from));
+            }
+            // What a container is taken as by `for item in move c`: the sequence of its items.
+            if names("IntoIterator") {
+                text.push_str("pub trait IntoIterator:\n    type Iter: Any\n    fn into_iter(self: Self) -> Self.Iter\n\n");
+                language.extend(["IntoIterator", "IntoIterator.into_iter"].map(String::from));
             }
             // `StableDeref`: an owner whose heap contents stay where they are when it moves
             // (OWNERSHIP-DESIGN §8); the library implements it for `String` and `Vec`.
@@ -1008,46 +1024,7 @@ impl Parser {
             let name = parser.name()?;
             parser.generic_scope.push(name.clone());
             let (mut any, mut traits) = (false, Vec::new());
-            if parser.symbol(":") {
-                loop {
-                    // `T: 'a`, `T: 'static`: what a value of `T` borrows outlives that lifetime.
-                    if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
-                        let at = parser.take().span.clone();
-                        if lifetime == "'_" { return Err(Diagnostic::new("W0100", at, "`'_` names no lifetime a bound can speak of")); }
-                        // `T: 'static`: a value of `T` borrows nothing, so generic code may keep it
-                        // past the call (a task's input): read as a kind of the parameter too.
-                        if lifetime == "'static" && !traits.iter().any(|t: &String| t == "'static") { traits.push(lifetime.clone()); }
-                        lifetimes.types.push((name.clone(), lifetime));
-                        if !parser.symbol("+") { break; }
-                        continue;
-                    }
-                    // A call trait: `W: Any + once fn(&T) -> R` (a scope's `spawn`), `F: fn(&mut T)
-                    // -> R nosuspend` (`Shared.update`). Kept as the text of the trait it is.
-                    if let Some(call) = parser.call_spelling()? {
-                        let bound = call.render();
-                        if !traits.contains(&bound) { traits.push(bound); }
-                        if !parser.symbol("+") { break; }
-                        continue;
-                    }
-                    // `T: ?Move`: `T` may be a `!Move` type (OWNERSHIP-DESIGN §8, case 3), kept as
-                    // the bound `?Move`, which no trait is named.
-                    if parser.symbol("?") {
-                        let at = parser.token().span.clone();
-                        if parser.name()? != "Move" { return Err(Diagnostic::new("W0100", at, "`?` in a bound is written only as `?Move`: the parameter may be given a type that is `!Move`")); }
-                        if !traits.iter().any(|t: &String| t == "?Move") { traits.push("?Move".to_string()); }
-                        if !parser.symbol("+") { break; }
-                        continue;
-                    }
-                    let at = parser.token().span.clone();
-                    let bound = parser.name()?;
-                    parser.type_use(&bound, at);
-                    // `Equivalent<K>`: a trait with type arguments, kept as its text.
-                    // `Seq<Item = U64>`: after the trait's arguments, its associated types by name.
-                    let bound = if parser.symbol("<") { Type::Named(bound, parser.parameters(">", Self::bound_argument)?).render() } else { bound };
-                    if bound == "Any" { any = true; } else if !traits.contains(&bound) { traits.push(bound); }
-                    if !parser.symbol("+") { break; }
-                }
-            }
+            if parser.symbol(":") { parser.bound_list(&name, lifetimes, &mut any, &mut traits)?; }
             // `R: Read nosuspend`: no method of `R` called here may pause (docs/design-async.md).
             let quiet = parser.keyword("nosuspend");
             Ok(Some((name, any, traits, quiet)))
@@ -1061,6 +1038,105 @@ impl Parser {
         let mut out: (Vec<String>, Vec<bool>, Vec<Vec<String>>, Vec<bool>) = Default::default();
         for (name, any, traits, quiet) in parsed.into_iter().flatten() { self.generic_bounds.push((name.clone(), any, traits.clone())); out.0.push(name); out.1.push(any); out.2.push(traits); out.3.push(quiet); }
         Ok(out)
+    }
+    /// What follows a type parameter's `:`, in its list or in a `where` clause: `Any`, traits,
+    /// call traits, `?Move` and lifetimes, with `+` between.
+    fn bound_list(&mut self, name: &str, lifetimes: &mut Lifetimes, any: &mut bool, traits: &mut Vec<String>) -> Result<(), Diagnostic> {
+        loop {
+            // `T: 'a`, `T: 'static`: what a value of `T` borrows outlives that lifetime.
+            if let Kind::Lifetime(lifetime) = self.token().kind.clone() {
+                let at = self.take().span.clone();
+                if lifetime == "'_" { return Err(Diagnostic::new("W0100", at, "`'_` names no lifetime a bound can speak of")); }
+                // `T: 'static`: a value of `T` borrows nothing, so generic code may keep it
+                // past the call (a task's input): read as a kind of the parameter too.
+                if lifetime == "'static" && !traits.iter().any(|t: &String| t == "'static") { traits.push(lifetime.clone()); }
+                lifetimes.types.push((name.to_string(), lifetime));
+                if !self.symbol("+") { break; }
+                continue;
+            }
+            // A call trait: `W: Any + once fn(&T) -> R` (a scope's `spawn`), `F: fn(&mut T)
+            // -> R nosuspend` (`Shared.update`). Kept as the text of the trait it is.
+            if let Some(call) = self.call_spelling()? {
+                let bound = call.render();
+                if !traits.contains(&bound) { traits.push(bound); }
+                if !self.symbol("+") { break; }
+                continue;
+            }
+            // `T: ?Move`: `T` may be a `!Move` type (OWNERSHIP-DESIGN §8, case 3), kept as
+            // the bound `?Move`, which no trait is named.
+            if self.symbol("?") {
+                let at = self.token().span.clone();
+                if self.name()? != "Move" { return Err(Diagnostic::new("W0100", at, "`?` in a bound is written only as `?Move`: the parameter may be given a type that is `!Move`")); }
+                if !traits.iter().any(|t: &String| t == "?Move") { traits.push("?Move".to_string()); }
+                if !self.symbol("+") { break; }
+                continue;
+            }
+            let at = self.token().span.clone();
+            let bound = self.name()?;
+            self.type_use(&bound, at);
+            // `Equivalent<K>`: a trait with type arguments, kept as its text.
+            // `Seq<Item = U64>`: after the trait's arguments, its associated types by name.
+            let bound = if self.symbol("<") { Type::Named(bound, self.parameters(">", Self::bound_argument)?).render() } else { bound };
+            if bound == "Any" { *any = true; } else if !traits.contains(&bound) { traits.push(bound); }
+            if !self.symbol("+") { break; }
+        }
+        Ok(())
+    }
+    /// `where T: Eq + Show, I.Item: Show, 'a: 'b`, after a function's result or an impl's
+    /// type: more bounds for the type parameters declared there, each added to that
+    /// parameter's own, so a clause is the bound written in the list. `I.Item: Show` bounds
+    /// an associated type the parameter's bounds give, which the list cannot say: it is kept
+    /// among the parameter's bounds as `.Item: Show` until its type parameter is made
+    /// (methods.rs `project`).
+    fn where_clauses(&mut self, generics: &[String], any: &mut [bool], bounds: &mut [Vec<String>], lifetimes: &mut Lifetimes) -> Result<(), Diagnostic> {
+        loop {
+            let at = self.token().span.clone();
+            if let Kind::Lifetime(lifetime) = self.token().kind.clone() {
+                self.take();
+                if !lifetimes.names.contains(&lifetime) { return Err(Diagnostic::new("W0100", at, format!("a `where` clause bounds a lifetime declared here: `{lifetime}` is not one"))); }
+                self.expect(Kind::Symbol(":"))?;
+                loop {
+                    let at = self.token().span.clone();
+                    let Kind::Lifetime(shorter) = self.token().kind.clone() else { return Err(self.error(format!("a lifetime parameter is bounded by lifetimes: `{lifetime}: 'b`"))); };
+                    self.take();
+                    if shorter == "'_" { return Err(Diagnostic::new("W0100", at, "`'_` names no lifetime a bound can speak of")); }
+                    self.used_lifetime(&shorter, &at)?;
+                    lifetimes.outlives.push((lifetime.clone(), shorter));
+                    if !self.symbol("+") { break; }
+                }
+            } else {
+                let name = self.name()?;
+                let Some(index) = generics.iter().position(|g| *g == name) else {
+                    return Err(Diagnostic::new("W0100", at, format!("a `where` clause bounds a type parameter declared here, or an associated type of one (`T: Eq`, `I.Item: Show`): `{name}` is not one")));
+                };
+                let output = if self.symbol(".") { Some(self.name()?) } else { None };
+                self.expect(Kind::Symbol(":"))?;
+                let (mut more_any, mut more) = (false, Vec::new());
+                let outlived = lifetimes.types.len();
+                self.bound_list(&name, lifetimes, &mut more_any, &mut more)?;
+                for (_, shorter) in &lifetimes.types[outlived..] {
+                    if shorter != "'static" { self.used_lifetime(shorter, &at)?; }
+                }
+                match output {
+                    None => {
+                        any[index] |= more_any;
+                        for bound in more { if !bounds[index].contains(&bound) { bounds[index].push(bound); } }
+                        self.generic_bounds.push((name, any[index], bounds[index].clone()));
+                    }
+                    Some(output) => {
+                        if more_any || lifetimes.types.len() != outlived || more.iter().any(|bound| bound == "?Move") {
+                            return Err(Diagnostic::new("W0100", at, format!("a `where` clause gives an associated type traits (`{name}.{output}: Show`): its kind is its trait's (`type {output}: Any`), and what it borrows is the parameter's")));
+                        }
+                        if more.is_empty() { return Err(Diagnostic::new("W0100", at, "a `where` clause names at least one trait")); }
+                        bounds[index].push(format!(".{output}: {}", more.join(WHERE_BETWEEN)));
+                    }
+                }
+            }
+            if !self.symbol(",") { break; }
+            // `where T: Eq,` then the `:` of the block.
+            if matches!(self.token().kind, Kind::Symbol(":") | Kind::Newline) { break; }
+        }
+        Ok(())
     }
     /// One argument of a bound's trait: a type, or `Name = Type`, an associated type bound to
     /// one (kept as the argument `=Name<Type>`, which no source spells; methods.rs takes it out).
@@ -1430,13 +1506,31 @@ impl Parser {
             let at = self.token().span.clone();
             let (lifetimes, generics) = self.generics()?;
             if !lifetimes.is_empty() { return Err(Diagnostic::new("W0100", at, "a trait takes no lifetime parameters: its methods declare their own (`fn find<'m>(self: &'m Self) -> &'m Self.Item`)")); }
+            // `trait Ordered: Eq + Before:`: its supertraits, before the `:` that opens its block
+            // (or the end of the line, for one with no methods of its own).
+            let mut supers = Vec::new();
+            if matches!(self.token().kind, Kind::Symbol(":")) && !matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Newline)) {
+                self.take();
+                loop {
+                    let at = self.token().span.clone();
+                    if matches!(self.token().kind, Kind::Lifetime(_)) || self.call_spelling()?.is_some() { return Err(Diagnostic::new("W0100", at, "a supertrait is a trait, `trait Ordered: Eq + Before:`; a lifetime or a function type is a bound of a type parameter")); }
+                    let bound = self.name()?;
+                    if bound == "Any" { return Err(Diagnostic::new("W0100", at, "`Any` is a kind of type parameter, not a trait: a supertrait is a trait, `trait Ordered: Eq + Before:`")); }
+                    self.type_use(&bound, at.clone());
+                    let bound = if self.symbol("<") { Type::Named(bound, self.parameters(">", Self::bound_argument)?).render() } else { bound };
+                    if supers.contains(&bound) { return Err(Diagnostic::new("W0100", at, "a trait lists each supertrait once")); }
+                    supers.push(bound);
+                    if !self.symbol("+") { break; }
+                }
+            }
             // `trait StableDeref`: a marker, with no methods (Rust's `trait StableDeref {}`).
             if matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Trait { name, generics, outputs: Vec::new(), methods: Vec::new(), span });
+                return Ok(Declaration::Trait { name, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
             }
             self.open_block()?;
             let mut methods = Vec::new();
+            let mut defaults = Vec::new();
             let mut outputs = Vec::new();
             while !self.at(&Kind::Dedent) {
                 let method_span = self.token().span.clone();
@@ -1471,21 +1565,43 @@ impl Parser {
                 // may read it (`requires index < self.len()`).
                 let pure = self.keyword("pure");
                 if !self.keyword("fn") { return Err(self.error("a trait lists method signatures: `fn name(self: &Self) -> Type`")); }
+                // A method with a body is a default: an impl that leaves it out has it.
+                let provided = self.default_method_ahead();
+                // One with a `where` clause is not every implementation's: it is the trait's
+                // alone, as one with type parameters of its own is.
+                let narrowed = provided && {
+                    let mut at = self.cursor;
+                    loop {
+                        match &self.read_token(at).kind {
+                            Kind::Newline | Kind::End => break false,
+                            Kind::Name(word) if word == "where" => break true,
+                            _ => at += 1,
+                        }
+                    }
+                };
+                if provided { self.default_method_tokens(&name, &generics); }
                 let mut method = self.function()?;
                 method.pure = pure;
                 // A signature, or one with a contract its implementations prove and its callers
                 // rely on: clauses and no body.
                 if !method.required && method.body.is_empty() && !(method.requires.is_empty() && method.ensures.is_empty()) { method.required = true; }
+                if provided {
+                    if let Some(signature) = self.default_method(&name, &generics, method, &method_span, narrowed)? {
+                        defaults.push(signature.name.clone());
+                        methods.push((signature, method_span));
+                    }
+                    continue;
+                }
                 if !method.required { return Err(Diagnostic::new("W0100", method_span, "a trait method is a signature without a body")); }
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Trait { name, generics, outputs, methods, span });
+            return Ok(Declaration::Trait { name, generics, supers, outputs, methods, defaults, span });
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();
             let mut lifetimes = Lifetimes::default();
-            let (generics, any, bounds, nosuspend) = self.bounded_generics(&mut lifetimes)?;
+            let (generics, mut any, mut bounds, nosuspend) = self.bounded_generics(&mut lifetimes)?;
             // `impl !Move for Waiter`: a value of the record is made in its final place and never
             // moved (OWNERSHIP-DESIGN §8, case 3). Kept as the program's list, not an impl.
             if self.symbol("!") {
@@ -1529,6 +1645,7 @@ impl Parser {
                 head_end = self.cursor;
                 (Some(name), arguments, target)
             } else { (None, Vec::new(), first) };
+            if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes)?; }
             // `impl StableDeref for String`: a marker trait's impl, with nothing in it.
             if implements.is_some() && matches!(self.token().kind, Kind::Newline) {
                 self.take();
@@ -1972,6 +2089,120 @@ impl Parser {
         self.uses.append(&mut written.uses);
         Ok(())
     }
+    /// Whether the trait method at the cursor (its name) has a body: a block with a statement
+    /// after its `requires`, `ensures` and `keeps` clauses. A block of clauses alone is a
+    /// signature with a contract.
+    fn default_method_ahead(&self) -> bool {
+        let mut at = self.cursor;
+        while !matches!(self.read_token(at).kind, Kind::Newline | Kind::End) { at += 1; }
+        if at == self.cursor || !matches!(self.read_token(at - 1).kind, Kind::Symbol(":")) || !matches!(self.read_token(at + 1).kind, Kind::Indent) { return false; }
+        at += 2;
+        let (mut depth, mut line) = (0usize, true);
+        loop {
+            match &self.read_token(at).kind {
+                Kind::End => return false,
+                Kind::Indent => depth += 1,
+                Kind::Dedent => { if depth == 0 { return false; } depth -= 1; line = depth == 0; at += 1; continue; }
+                Kind::Newline => { line = depth == 0; at += 1; continue; }
+                Kind::Name(word) if line && depth == 0 => {
+                    let clause = match word.as_str() {
+                        "requires" | "ensures" => true,
+                        "keeps" => matches!(&self.read_token(at + 1).kind, Kind::Name(_)),
+                        _ => false,
+                    };
+                    if !clause { return true; }
+                }
+                _ if line && depth == 0 => return true,
+                _ => {}
+            }
+            line = false;
+            at += 1;
+        }
+    }
+    /// A trait's default method, from the cursor (its name) to the end of its block, rewritten
+    /// as the generic function it is: `Self` becomes a type parameter no source spells
+    /// ([`DEFAULT_SELF`]), bounded by the trait, and the trait's own type parameters follow it:
+    /// `fn name<Self: Any + Trait<K>, K: Any>(...)`. So its body is checked once, against the
+    /// trait alone, as any generic function's is (docs/wasm-traits.md, "Default methods").
+    fn default_method_tokens(&mut self, trait_name: &str, generics: &[String]) {
+        self.invalidate_checkpoint();
+        let span = self.tokens[self.cursor].span.clone();
+        let mut end = self.cursor;
+        let mut depth = 0usize;
+        loop {
+            match &self.tokens[end].kind {
+                Kind::End => break,
+                Kind::Indent => depth += 1,
+                Kind::Dedent => { depth -= 1; if depth == 0 { break; } }
+                Kind::Name(word) if word == "Self" => self.tokens[end].kind = Kind::Name(DEFAULT_SELF.to_string()),
+                _ => {}
+            }
+            end += 1;
+        }
+        let token = |kind: Kind| Token { kind, span: span.clone() };
+        let word = |name: &str| token(Kind::Name(name.to_string()));
+        let mut written = vec![word(DEFAULT_SELF), token(Kind::Symbol(":")), word("Any"), token(Kind::Symbol("+")), word(trait_name)];
+        if !generics.is_empty() {
+            written.push(token(Kind::Symbol("<")));
+            for (index, generic) in generics.iter().enumerate() {
+                if index > 0 { written.push(token(Kind::Symbol(","))); }
+                written.push(word(generic));
+            }
+            written.push(token(Kind::Symbol(">")));
+        }
+        for generic in generics {
+            written.extend([token(Kind::Symbol(",")), word(generic), token(Kind::Symbol(":")), word("Any")]);
+        }
+        // The method's own type parameters, where it has them, come after these.
+        let own = matches!(self.tokens[self.cursor + 1].kind, Kind::Symbol("<"));
+        if own { written.push(token(Kind::Symbol(","))); self.tokens.splice(self.cursor + 2..self.cursor + 2, written); }
+        else { written.insert(0, token(Kind::Symbol("<"))); written.push(token(Kind::Symbol(">"))); self.tokens.splice(self.cursor + 1..self.cursor + 1, written); }
+    }
+    /// What a default method parsed so (`default_method_tokens`) is: the function that holds
+    /// its body ([`default_function`]), among the program's functions, and the signature the
+    /// trait lists, with `Self` as its implementations write it.
+    fn default_method(&mut self, trait_name: &str, generics: &[String], mut function: Function, at: &std::ops::Range<usize>, narrowed: bool) -> Result<Option<Function>, Diagnostic> {
+        if function.required || function.body.is_empty() { return Err(Diagnostic::new("W0100", at.clone(), "a trait's default method has a body: statements after its clauses")); }
+        let inherited = 1 + generics.len();
+        // A method with type parameters of its own, or a `where` clause, is the trait's alone:
+        // the one function, which no impl writes again and a call reaches directly
+        // (check/methods.rs `provided`).
+        if narrowed || function.generics.len() != inherited {
+            function.name = default_function(trait_name, &function.name);
+            function.public = true;
+            self.extra.push(Declaration::Function(function));
+            return Ok(None);
+        }
+        fn written(ty: &Type) -> Type {
+            match ty {
+                Type::Named(name, arguments) => {
+                    let name = match name.strip_prefix(DEFAULT_SELF) { Some(rest) if rest.is_empty() || rest.starts_with('.') => format!("Self{rest}"), _ => name.clone() };
+                    Type::Named(name, arguments.iter().map(written).collect())
+                }
+                Type::Borrow { mutable, inner, lifetime } => Type::Borrow { mutable: *mutable, inner: Box::new(written(inner)), lifetime: lifetime.clone() },
+                Type::Array { element, length } => Type::Array { element: Box::new(written(element)), length: *length },
+                Type::Slice(inner) => Type::Slice(Box::new(written(inner))),
+                Type::Record(fields) => Type::Record(fields.iter().map(|(n, t)| (n.clone(), written(t))).collect()),
+                Type::Union(variants) => Type::Union(variants.iter().map(|(n, t)| (n.clone(), t.as_ref().map(written))).collect()),
+                Type::Unit | Type::Lifetime(_) => ty.clone(),
+            }
+        }
+        let mut signature = function.clone();
+        signature.body = Vec::new();
+        signature.quiet = Vec::new();
+        signature.required = true;
+        signature.public = true;
+        signature.generics.drain(..inherited);
+        signature.any.drain(..inherited);
+        signature.bounds.drain(..inherited);
+        signature.nosuspend.drain(..inherited.min(signature.nosuspend.len()));
+        for (_, ty) in &mut signature.parameters { *ty = written(ty); }
+        signature.result = written(&signature.result);
+        function.name = default_function(trait_name, &function.name);
+        function.public = true;
+        self.extra.push(Declaration::Function(function));
+        Ok(Some(signature))
+    }
     /// `Self` in an impl block is the implementing type as the header writes it, with its type
     /// arguments (`Pair<T>`); before `(` or `.` (a constructor, a static call) it is the type's
     /// name alone, as a constructor or call names a generic type (2026-11-19, the user's call).
@@ -2123,6 +2354,7 @@ impl Parser {
         let suspends = self.keyword("suspends");
         // A parameter made generic by the signature has `nosuspend` where its function type says so.
         nosuspend.resize(generics.len(), false);
+        if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes)?; }
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
             return Ok(Function { name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
@@ -2486,7 +2718,14 @@ impl Parser {
             let index = if pair { let name = self.name()?; self.take(); Some(name) } else { None };
             let binding = self.name()?;
             self.take();
+            // `for item in move c`: the container is taken, and its items given by value
+            // (`IntoIterator`, docs/wasm-iteration.md). `move` before a name or a call's name
+            // is the word; alone it is a variable of that name.
+            let taken = matches!(&self.token().kind, Kind::Name(n) if n == "move") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_)));
+            let moved_at = self.token().span.clone();
+            if taken { self.take(); }
             let start = self.expression(0)?;
+            let start = if taken { Expr { span: moved_at.start..start.span.end, kind: Expression::Unary("move", Box::new(start)) } } else { start };
             // `a..=b` includes `b`: its end is marked `..=` for the rewrite (iteration.rs).
             let end = if self.symbol("..") {
                 let inclusive = self.symbol("=");

@@ -1,0 +1,40 @@
+// `for item in move c` takes the container and steps what `IntoIterator.into_iter` makes
+// of it; a type that is neither stepped nor walked is taken the same way with no `move`.
+import console
+
+type Countdown:
+    from: U64
+
+type Falling:
+    left: U64
+
+impl Iterator for Falling:
+    type Item = U64
+    fn next(self: &mut Falling) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(self.left + 1)
+
+impl Discard for Falling:
+    fn discard(self: Falling):
+        return
+
+impl IntoIterator for Countdown:
+    type Iter = Falling
+    fn into_iter(self: Countdown) -> Falling:
+        return Falling(left: self.from)
+
+fn total<C: Any + IntoIterator>(items: C) -> U64 where C.Iter: Iterator<Item = U64> + Discard:
+    let mut sum: U64 = 0
+    for item in move items:
+        sum += item
+    return sum
+
+fn main(console: Console<Write>):
+    for n in move Countdown(from: 3):
+        console.print_int(n)
+    let down = Countdown(from: 2)
+    for n in down:
+        console.print_int(n + 10)
+    console.print_int(total<Countdown>(Countdown(from: 4)))

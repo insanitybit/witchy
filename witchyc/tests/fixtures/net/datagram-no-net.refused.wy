@@ -1,0 +1,8 @@
+// A datagram socket is made by a `Net`: a listener reaches no address.
+import console
+import net
+
+fn main(console: Console<Write>, listener: Listener):
+    let Ok(socket): Datagram = listener.datagram("127.0.0.1:47689") else Err(error):
+        return
+    socket.close()

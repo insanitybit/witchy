@@ -666,7 +666,22 @@ impl Checker<'_> {
             a::Expression::Binary(op,a,b)=>if matches!(*op,"+"|"-"|"*"|"/"|"%"|"&"|"|"|"^"){
                 // With nothing expected these are the two types `method_call` read just now.
                 if let (None,Some((_,left,right)))=(expected,operands) { left.or(right) }
-                else { let a=self.infer_hint(a,expected,depth+1,visits)?;let b=self.infer_hint(b,expected,depth+1,visits)?;a.or(b) }
+                else {
+                    let left=self.infer_hint(a,expected,depth+1,visits)?;
+                    // A program's type computes through its operator trait, and the result is
+                    // that impl's `Output`, which need not be the operand's type (`later -
+                    // earlier` of two instants is a duration): read from the call it stands for.
+                    let through=match *op { "+"=>Some(("Add","add")), "-"=>Some(("Sub","sub")), "*"=>Some(("Mul","mul")), "/"=>Some(("Div","div")), "%"=>Some(("Rem","rem")), "&"=>Some(("BitAnd","bitand")), "|"=>Some(("BitOr","bitor")), "^"=>Some(("BitXor","bitxor")), _=>None };
+                    let output=match (left,through) {
+                        (Some(Ty::Aggregate(_)|Ty::Sum(_)),Some((operator_trait,method))) if self.signatures.contains_key(&format!("{operator_trait}.{method}")) => {
+                            let at=|kind| a::Expr{kind,span:e.span.clone()};
+                            let callee=at(a::Expression::Field(Box::new(at(a::Expression::Name(operator_trait.into()))),method.into()));
+                            self.infer_hint(&at(a::Expression::Call(Box::new(callee),vec![(**a).clone(),(**b).clone()])),None,depth+1,visits).ok().flatten()
+                        }
+                        _ => None,
+                    };
+                    match output { Some(output)=>Some(output), None=>{ let right=self.infer_hint(b,expected,depth+1,visits)?; left.or(right) } }
+                }
             }else if matches!(*op,"<<"|">>"){
                 // The amount is a U64; the result has the shifted value's type.
                 self.infer_hint(a,expected,depth+1,visits)?

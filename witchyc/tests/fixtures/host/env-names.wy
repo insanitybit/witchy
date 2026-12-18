@@ -1,0 +1,23 @@
+// The variables a run granted are named in turn, in the order of their names, and no
+// others: `HOME` is set in the caller's environment but not granted here.
+import console
+import env
+import vec
+import string
+
+fn main(console: Console<Write>, env: Env, allocator: Allocator):
+    console.print_int(env.count())
+    let Ok(names): Vec<String> = env.names(&allocator) else Err(error):
+        return
+    for index in 0..names.len():
+        let name = &names[index]
+        console.write_string(name)
+        console.write("=")
+        match env.get(&allocator, name.as_str()):
+            Ok(value):
+                console.write_string(&value)
+                value.close()
+            Err(error):
+                console.write("?")
+        console.line("")
+    names.discard()

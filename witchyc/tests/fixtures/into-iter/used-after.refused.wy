@@ -1,0 +1,11 @@
+// The container was taken by the loop: it is not there afterwards.
+import console
+import vec
+import iter
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut seats: Vec<U64> = Vec.new()
+    let _ = seats.push_mut(&allocator, 4)
+    for seat in move seats:
+        console.print_int(seat)
+    console.print_int(seats.len())

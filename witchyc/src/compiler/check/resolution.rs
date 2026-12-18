@@ -48,7 +48,8 @@ impl Checker<'_> {
     pub(super) fn written_types(&mut self, name: &str, at: &std::ops::Range<usize>) -> Option<Vec<Ty>> {
         let (called, types, taken) = self.type_arguments.get_mut(&(at.start, at.end))?;
         let last = name.rsplit('.').next().unwrap_or(name);
-        if last.split(['#', '@']).next() != Some(called.as_str()) { return None; }
+        // A default method's function is called by its whole name (`Trait#method`, methods.rs).
+        if name != called && last.split(['#', '@']).next() != Some(called.as_str()) { return None; }
         *taken = true;
         Some(types.clone())
     }

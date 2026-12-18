@@ -1,0 +1,11 @@
+// A use names a declaration with const parameters by its name alone.
+import console
+
+fn make<const N: U64>() -> [U64; N]:
+    return [0; N]
+
+fn make<const N: U64>(value: U64) -> [U64; N]:
+    return [value; N]
+
+fn main(console: Console<Write>):
+    console.print_int(1)

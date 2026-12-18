@@ -151,7 +151,9 @@ impl Checker<'_> {
                 if crate::compiler::methods::bound_name(&bound) != name { continue; }
                 if self.bound_arguments(&bound, definition, &generics, None)? == arguments { return Ok(()); }
             }
-            return Err(refuse(self));
+            // Or by an impl for every type, whose own bounds this parameter's then meet (below):
+            // `T: Coded` has `Doubled` from `impl<T: Coded> Doubled for T`.
+            if self.impls.blankets(name).is_empty() { return Err(refuse(self)); }
         }
         // The impl for this type and these arguments: found by them, never chosen among others.
         let Some((found, given)) = self.select(name, ty, arguments)? else { return Err(refuse(self)); };

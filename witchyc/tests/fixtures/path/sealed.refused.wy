@@ -1,0 +1,8 @@
+// A `Path` is made by `Path.of`, `Path.from_span` or `text.path()`, not from its field.
+import console
+import span
+import path
+
+fn main(console: Console<Write>):
+    let made = Path(text: Span.of("a".as_bytes()))
+    console.print_int(made.span().len())

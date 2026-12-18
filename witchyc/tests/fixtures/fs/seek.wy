@@ -1,0 +1,62 @@
+// A file being read is put where the next read starts, from its start or from its end,
+// and gives its length; and a path's metadata says what is there without reading it here.
+import fs
+import console
+import option
+import result
+
+fn digit(file: &File<Read>) -> U64:
+    match file.next_byte():
+        Ok(byte):
+            return U8.to_u64(byte) - 48
+        Err(end):
+            return 99
+
+fn main(console: Console<Write>, dir: Dir):
+    let Ok(file): File<Write> = dir.create("digits.txt") else Err(error):
+        return
+    match file.write("0123456789"):
+        Ok:
+            let done = file.finish()
+        Err(error):
+            file.abandon()
+            return
+    let made = dir.make_dir("inner")
+    let Ok(back): File<Read> = dir.open("digits.txt") else Err(error):
+        return
+    console.print_int(digit(&back))
+    // To the seventh byte: the length comes back, and the next read is from there.
+    console.print_int(back.seek(7).unwrap_or(0))
+    console.print_int(digit(&back) * 10 + digit(&back))
+    // Three from the end, and far more than the file holds from the end.
+    console.print_int(back.seek_from_end(3).unwrap_or(99))
+    console.print_int(digit(&back))
+    console.print_int(back.seek_from_end(500).unwrap_or(99))
+    console.print_int(digit(&back))
+    // Past the end is the end: nothing is read there, and the start is still there.
+    console.print_int(back.seek(4000).unwrap_or(0))
+    console.print_int(digit(&back))
+    console.print_int(back.rewind().unwrap_or(0))
+    console.print_int(digit(&back) + digit(&back))
+    back.close()
+    match dir.metadata("digits.txt"):
+        Ok(found):
+            if found.is_file() && !found.is_dir():
+                console.print_int(found.len())
+        Err(error):
+            console.print_int(0)
+    match dir.metadata("inner"):
+        Ok(found):
+            if found.is_dir() && !found.is_file():
+                console.print_int(found.len() + 1)
+        Err(error):
+            console.print_int(0)
+    match dir.metadata("absent.txt"):
+        Ok(found):
+            console.print_int(0)
+        Err(error):
+            match error:
+                NotFound:
+                    console.print_int(1)
+                _:
+                    console.print_int(2)

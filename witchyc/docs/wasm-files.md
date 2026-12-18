@@ -33,6 +33,10 @@ are exact child names and require `--no-links`. They grant read access
 and are unavailable in connection workers, test runs, and runs holding
 secrets or `Exec`.
 
+A file being read is positioned with `seek`, `rewind` and `seek_from_end`, and
+`dir.metadata(path)` says whether a path is a file or a directory and how long a file is:
+[positions and metadata](library-time-host.md#positions-in-a-file-and-metadata-import-fs).
+
 ## What the types promise
 
 - **A right is in the type.** `Dir<Read>` opens files for reading and nothing else:

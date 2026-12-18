@@ -1,0 +1,274 @@
+// Paths as text (`import path`): the names between `/`, taken apart and put together. A
+// `Path` is a view of a String's or a literal's bytes and reads no file system: what a
+// path names is decided by the `Dir` it is opened in (docs/wasm-fs.md), which also refuses
+// one that climbs out of it.
+import "wasm-span.wy"
+import "wasm-string.wy"
+import "wasm-option.wy"
+import "wasm-vec.wy"
+
+pub sealed type Path<'a>:
+    text: Span<'a>
+
+// The names of a path, each in turn: `for name in path.components():`. Empty names (`a//b`,
+// a trailing `/`) and `.` are passed over; `..` is given as it is written.
+pub sealed type Components<'a>:
+    rest: Span<'a>
+    at: U64
+
+impl<'t> Iterator for Components<'t>:
+    type Item = Span<'t>
+    pub fn next(self: &mut Components<'t>) -> Option<Span<'t>>:
+        let rest = (*self).rest
+        let length = rest.len()
+        while (*self).at < length:
+            let from = (*self).at
+            let mut to = from
+            while to < length && rest.byte_or_end(to) != 47:
+                to += 1
+            (*self).at = to + 1
+            let name = rest.part(from, to)
+            if !name.is_empty() && !name.equals_text("."):
+                return Some(name)
+        return None
+
+impl String:
+    // The text as a path.
+    pub fn path(self: &String) -> Path:
+        return Path(self.span())
+
+impl Path:
+    // A path of a literal or of bytes: `Path.of("logs/today.txt".as_bytes())`.
+    pub fn of(bytes: &[U8]) -> Path:
+        return Path(Span.of(bytes))
+
+    pub fn from_span(text: Span) -> Path:
+        return Path(text)
+
+    // The path's text.
+    pub fn span(self: Path) -> Span:
+        return self.text
+
+    pub fn is_empty(self: Path) -> Bool:
+        return self.text.is_empty()
+
+    // Whether it starts at the root, `/`.
+    pub fn is_absolute(self: Path) -> Bool:
+        return self.text.byte_or_end(0) == 47
+
+    pub fn is_relative(self: Path) -> Bool:
+        return !self.is_absolute()
+
+    // The path without the `/`s at its end; the root stays `/`.
+    fn trimmed(self: Path) -> Span:
+        let text = self.text
+        let mut to = text.len()
+        while to > 1 && text.byte_or_end(to - 1) == 47:
+            to -= 1
+        return text.part(0, to)
+
+    // The last name: `today.txt` of `logs/today.txt`. None for the root, an empty path and a
+    // path that ends in `..`.
+    pub fn file_name(self: Path) -> Option<Span>:
+        let text = self.trimmed()
+        let name = match text.find_last_byte(47):
+            Ok(at):
+                text.part(at + 1, text.len())
+            Err(code):
+                text
+        if name.is_empty() || name.equals_text("..") || name.equals_text("."):
+            return None
+        return Some(name)
+
+    // The path without its last name: `logs` of `logs/today.txt`, `/` of `/etc`, and an empty
+    // path of `today.txt`. None for the root and for an empty path, which have none.
+    pub fn parent(self: Path) -> Option<Path>:
+        let text = self.trimmed()
+        if text.is_empty() || text.equals_text("/"):
+            return None
+        match text.find_last_byte(47):
+            Ok(at):
+                if at == 0:
+                    return Some(Path(text.part(0, 1)))
+                return Some(Path(Path(text.part(0, at)).trimmed()))
+            Err(code):
+                return Some(Path(text.part(0, 0)))
+
+    // Where the last name's extension starts: after its last `.`, unless that is its first byte.
+    fn dot(name: Span) -> Option<U64>:
+        match name.find_last_byte(46):
+            Ok(at):
+                if at == 0:
+                    return None
+                return Some(at)
+            Err(code):
+                return None
+
+    // What follows the last `.` of the last name: `txt` of `today.txt`, `gz` of `a.tar.gz`.
+    // None where there is no `.`, or only one that starts the name (`.profile`).
+    pub fn extension(self: Path) -> Option<Span>:
+        match self.file_name():
+            Some(name):
+                match Path.dot(name):
+                    Some(at):
+                        return Some(name.part(at + 1, name.len()))
+                    None:
+                        return None
+            None:
+                return None
+
+    // The last name without its extension: `today` of `today.txt`, `.profile` of `.profile`.
+    pub fn file_stem(self: Path) -> Option<Span>:
+        match self.file_name():
+            Some(name):
+                match Path.dot(name):
+                    Some(at):
+                        return Some(name.part(0, at))
+                    None:
+                        return Some(name)
+            None:
+                return None
+
+    // Each name in turn, without the empty ones and `.`.
+    pub fn components(self: Path) -> Components:
+        return Components(self.text, 0)
+
+    // Whether the path's first names are `base`'s names, all of them: `logs/a` starts with
+    // `logs` and not with `log`.
+    pub fn starts_with(self: Path, base: Path) -> Bool:
+        if self.is_absolute() != base.is_absolute():
+            return false
+        let mut mine = self.components()
+        let mut theirs = base.components()
+        while true:
+            match theirs.next():
+                Some(wanted):
+                    match mine.next():
+                        Some(name):
+                            if !name.same(wanted):
+                                return false
+                        None:
+                            return false
+                None:
+                    return true
+        return true
+
+    // This path and then `more`, with one `/` between: a new String. `more` alone where it is
+    // absolute, as a shell reads it.
+    pub fn join(self: Path, allocator: &Allocator, more: Path) -> Result<String, U64>:
+        let mut out = String.new(allocator)?
+        if more.is_absolute() || self.is_empty():
+            match out.push_utf8_slice(allocator, more.text.as_bytes()):
+                Ok:
+                    return Ok(out)
+                Err(code):
+                    out.discard()
+                    return Err(code)
+        let base = self.trimmed()
+        let pushed = path_push3(&mut out, allocator, base, if base.equals_text("/") || more.is_empty(): 0 else: 47, more.text)
+        match pushed:
+            Ok:
+                return Ok(out)
+            Err(code):
+                out.discard()
+                return Err(code)
+
+    // The path with its last name's extension changed to `extension`, or given one: a new
+    // String. An empty `extension` takes it away. Err(1): the path has no last name.
+    pub fn with_extension(self: Path, allocator: &Allocator, extension: &str) -> Result<String, U64>:
+        let name = match self.file_name():
+            Some(found):
+                found
+            None:
+                return Err(1)
+        let text = self.trimmed()
+        let keep = match Path.dot(name):
+            Some(at):
+                text.len() - (name.len() - at)
+            None:
+                text.len()
+        let mut out = String.new(allocator)?
+        let pushed = path_push3(&mut out, allocator, text.part(0, keep), if extension.byte_len() > 0: 46 else: 0, Span.of(extension.as_bytes()))
+        match pushed:
+            Ok:
+                return Ok(out)
+            Err(code):
+                out.discard()
+                return Err(code)
+
+    // The path with `.` and empty names dropped and each `name/..` taken out: a new String.
+    // Nothing is read, so a `..` through a link is resolved as it is written. A relative
+    // path keeps the `..`s it starts with, and an absolute one drops them, as the root's
+    // parent is the root. The empty path is `.`.
+    pub fn normalize(self: Path, allocator: &Allocator) -> Result<String, U64>:
+        // Where each kept name starts and ends in the path, two numbers a name.
+        let mut kept: Vec<U64> = Vec.new()
+        let mut out = match String.new(allocator):
+            Ok(made):
+                made
+            Err(code):
+                return Err(code)
+        let done = path_normal(&mut out, &mut kept, allocator, self)
+        kept.close()
+        match done:
+            Ok:
+                return Ok(out)
+            Err(code):
+                out.discard()
+                return Err(code)
+
+// `first`, the byte `between` unless it is 0, and `last`.
+fn path_push3(out: &mut String, allocator: &Allocator, first: Span, between: U64, last: Span) -> Result<(), U64>:
+    out.push_utf8_slice(allocator, first.as_bytes())?
+    if between > 0:
+        out.push_ascii(allocator, between, 1)?
+    out.push_utf8_slice(allocator, last.as_bytes())?
+    return Ok(())
+
+fn path_keep(kept: &mut Vec<U64>, allocator: &Allocator, from: U64, to: U64) -> Result<(), U64>:
+    kept.reserve_mut(allocator, kept.len() + 2)?
+    match kept.push_spare_mut(from):
+        Ok:
+            match kept.push_spare_mut(to):
+                Ok:
+                    return Ok(())
+                Err(back):
+                    return Err(1)
+        Err(back):
+            return Err(1)
+
+fn path_normal(out: &mut String, kept: &mut Vec<U64>, allocator: &Allocator, path: Path) -> Result<(), U64>:
+    let text = path.text
+    let absolute = path.is_absolute()
+    let length = text.len()
+    // How many `..` a relative path has kept at its start: none of them is taken back out.
+    let mut climbs: U64 = 0
+    let mut at: U64 = 0
+    while at < length:
+        let from = at
+        let mut to = from
+        while to < length && text.byte_or_end(to) != 47:
+            to += 1
+        at = to + 1
+        let name = text.part(from, to)
+        if name.is_empty() || name.equals_text("."):
+            continue
+        if name.equals_text(".."):
+            if kept.len() > climbs * 2:
+                kept.truncate_mut(kept.len() - 2)
+                continue
+            if absolute:
+                continue
+            climbs += 1
+        path_keep(kept, allocator, from, to)?
+    if absolute:
+        out.push_ascii(allocator, 47, 1)?
+    let mut index: U64 = 0
+    while index < kept.len():
+        if index > 0:
+            out.push_ascii(allocator, 47, 1)?
+        out.push_utf8_slice(allocator, text.part(kept[index], kept[index + 1]).as_bytes())?
+        index += 2
+    if out.byte_len() == 0:
+        out.push_ascii(allocator, 46, 1)?
+    return Ok(())

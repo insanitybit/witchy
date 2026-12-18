@@ -1,0 +1,16 @@
+// `Ord` has `Eq` above it: an order says which values are equal, so the type has `==`.
+import console
+import order
+import hash
+
+type Version:
+    major: U64
+
+impl Ord for Version:
+    fn cmp(self: &Version, other: &Version) -> Ordering:
+        return self.major.cmp(&other.major)
+
+fn main(console: Console<Write>):
+    let old = Version(major: 1)
+    if old < Version(major: 2):
+        console.print_int(1)

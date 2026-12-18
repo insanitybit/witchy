@@ -1,0 +1,21 @@
+// A part is a view of the String: it does not outlive it.
+import console
+import option
+import string
+import span
+
+fn first(allocator: &Allocator) -> Span:
+    let text = match String.from_str(allocator, "a,b"):
+        Ok(made):
+            made
+        Err(code):
+            unreachable
+    let mut fields = text.fields(44)
+    match fields.next():
+        Some(field):
+            return field
+        None:
+            unreachable
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(first(&allocator).len())

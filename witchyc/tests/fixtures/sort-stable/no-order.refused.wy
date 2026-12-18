@@ -1,0 +1,14 @@
+// `sort_stable` orders by `Before`; a type without it is sorted by a function, `sort_by`.
+import console
+import vec
+import sort
+
+type Person:
+    name: U64
+    age: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut people: Vec<Person> = Vec.new()
+    let _ = people.push_mut(&allocator, Person(name: 1, age: 30))
+    let _ = sort_stable(&mut people, &allocator)
+    people.close()

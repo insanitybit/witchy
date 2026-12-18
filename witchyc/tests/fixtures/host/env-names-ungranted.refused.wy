@@ -1,0 +1,12 @@
+// The environment's names are read through the `Env` capability: a program given none
+// cannot ask what is set.
+import console
+import env
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(names): Vec<String> = Env.names(&allocator) else Err(error):
+        return
+    console.print_int(names.len())
+    names.discard()

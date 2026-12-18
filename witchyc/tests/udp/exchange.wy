@@ -1,0 +1,32 @@
+// Sends three datagrams to the peer and prints what comes back for each, then a long one
+// into a short buffer, of which the buffer's length is kept.
+import console
+import net
+
+fn main(console: Console<Write>, net: Net):
+    let Ok(socket): Datagram = net.datagram("TEST_ADDRESS") else Err(error):
+        console.line("no socket")
+        return
+    let mut buffer: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for round in 0..3:
+        let message: [U8; 3] = [97 + U8.truncate(round), 98, 99]
+        match socket.send(message.slice()):
+            Ok:
+                match socket.receive(buffer.slice_mut()):
+                    Ok(count):
+                        console.print_int(count * 1000 + U8.to_u64(buffer[0]))
+                    Err(error):
+                        console.line("nothing back")
+            Err(error):
+                console.line("not sent")
+    let long: [U8; 12] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59]
+    match socket.send(long.slice()):
+        Ok:
+            match socket.receive(buffer.slice_mut()):
+                Ok(count):
+                    console.print_int(count * 1000 + U8.to_u64(buffer[7]))
+                Err(error):
+                    console.line("nothing back")
+        Err(error):
+            console.line("not sent")
+    socket.close()

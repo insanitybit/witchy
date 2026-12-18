@@ -54,6 +54,7 @@ pub(super) fn pin(planned: &CStr) -> bool {
     };
     let Some(start) = start else { return false };
     PINNED_NOW.store(start, Relaxed);
+    SET_BACK.store(0, Relaxed);
     PINNED.store(true, Relaxed);
     true
 }
@@ -112,6 +113,33 @@ extern "C" fn witchy_clock_now_ms(grant: u64) -> u64 {
     seconds as u64 * 1000 + nanos as u64 / 1_000_000
 }
 
+/// How far a pinned run's wall clock has been set back, in all: its monotonic clock reads
+/// the wall clock and this, so setting the wall clock back does not take it back.
+static SET_BACK: AtomicU64 = AtomicU64::new(0);
+
+/// Nanoseconds on the monotonic clock. A pinned run reads its pinned instant, which moves
+/// only as the test moves it, so a test's elapsed times are the same on every run.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_clock_monotonic_ns(grant: u64) -> u64 {
+    const CLOCK: u64 = 16;
+    #[cfg(target_os = "macos")]
+    const MONOTONIC: c_int = 6;
+    #[cfg(not(target_os = "macos"))]
+    const MONOTONIC: c_int = 1;
+    if grant == CLOCK && pinned() {
+        return PINNED_NOW.load(Relaxed).saturating_add(SET_BACK.load(Relaxed)).saturating_mul(1_000_000);
+    }
+    let mut current = MaybeUninit::<Timespec>::uninit();
+    if grant != CLOCK || unsafe { clock_gettime(MONOTONIC, current.as_mut_ptr()) } != 0 {
+        trap();
+    }
+    let Timespec { seconds, nanos } = unsafe { current.assume_init() };
+    if seconds < 0 {
+        trap();
+    }
+    (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64)
+}
+
 /// Set a pinned clock, forward or back as a wall clock may be. The compiler
 /// refuses the operation in anything but a test image.
 #[unsafe(no_mangle)]
@@ -119,7 +147,8 @@ extern "C" fn witchy_clock_set(grant: u64, now: u64) {
     if grant != 16 || !pinned() || now > i64::MAX as u64 {
         trap();
     }
-    PINNED_NOW.store(now, Relaxed);
+    let before = PINNED_NOW.swap(now, Relaxed);
+    SET_BACK.fetch_add(before.saturating_sub(now), Relaxed);
 }
 
 #[unsafe(no_mangle)]
@@ -164,6 +193,8 @@ extern "C" fn witchy_rand_next(grant: u64) -> u64 {
 #[test]
 fn clock_and_random_call_platform_adapters() {
     assert!(witchy_clock_now_ms(16) > 0);
+    let first = witchy_clock_monotonic_ns(16);
+    assert!(first > 0 && witchy_clock_monotonic_ns(16) >= first);
     let _ = witchy_rand_next(32);
 }
 

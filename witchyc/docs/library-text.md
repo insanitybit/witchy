@@ -117,6 +117,23 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Lines<'t>.next` | `(self: &mut Lines<'t>) -> Option<Span<'t>>` | The next line, without its `\n` (or `\r\n`), and past the newline. |
 | `Span.parse_i64` | `(self: Span) -> Result<I64, U64>` | As `String.parse_i64` (library/wasm-int.wy), over a view. |
 | `Span<'a>.at` | `(self: &Span<'a>, index: U64) -> Result<&'a U8, U64>` | The byte at `index`. |
+| `Fields<'t>.next` | `(self: &mut Fields<'t>) -> Option<Span<'t>>` | The next part, and past its separator. |
+| `Span.fields` | `(self: Span, byte: U8) -> Fields` | Each part between one `byte` and the next, the empty ones too. |
+| `Span.trim_start` | `(self: Span) -> Span` | Without the spaces at the start, and without those at the end. |
+| `Span.trim_end` | `(self: Span) -> Span` |  |
+| `Span.trim_blank` | `(self: Span) -> Span` | Without the spaces, tabs and newlines at either end. |
+| `Span.strip_prefix` | `<'a>(self: Span<'a>, text: &str) -> Option<Span<'a>>` | What follows this literal at the start, and what comes before it at the end; `None` where the Span does not start, or end, with it. |
+| `Span.strip_suffix` | `<'a>(self: Span<'a>, text: &str) -> Option<Span<'a>>` |  |
+| `Span.find_last_byte` | `(self: Span, byte: U8) -> Result<U64, U64>` | Where `byte` last appears. |
+| `Span.split_last` | `(self: Span, byte: U8) -> Result<Halves, Span>` | The parts before and after the last `byte`. |
+| `Span.count_text` | `(self: Span, needle: &str) -> U64` | How many times `needle` appears, each appearance starting after the one before ends. |
+| `String.is_empty` | `(self: &String) -> Bool` | Whether the text holds no bytes. |
+| `String.ends_with_text` | `(self: &String, text: &str) -> Bool` | Whether the last bytes are this literal's, and whether it appears anywhere. |
+| `String.contains_text` | `(self: &String, text: &str) -> Bool` |  |
+| `String.trimmed` | `(self: &String) -> Span` | The text without the spaces, tabs and newlines at either end, as a Span of it. |
+| `String.lines` | `(self: &String) -> Lines` | The lines, the words, and the parts between each `byte` and the next, as Spans of the text: `for line in text.lines():`. |
+| `String.words` | `(self: &String) -> Words` |  |
+| `String.fields` | `(self: &String, byte: U8) -> Fields` |  |
 
 ## `import console` (library/wasm-console.wy)
 
@@ -175,6 +192,39 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `I64.min` | `(self: I64, other: I64) -> I64` | The lesser of the two. |
 | `I64.max` | `(self: I64, other: I64) -> I64` | The greater of the two. |
 | `I64.clamp` | `(self: I64, low: I64, high: I64) -> I64` | As `U64.clamp`. |
+| `U64.checked_add` | `(self: U64, other: U64) -> Option<U64>` |  |
+| `U64.checked_sub` | `(self: U64, other: U64) -> Option<U64>` |  |
+| `U64.checked_mul` | `(self: U64, other: U64) -> Option<U64>` |  |
+| `U64.checked_div` | `(self: U64, other: U64) -> Option<U64>` | `None` for a divisor of zero. |
+| `U64.checked_rem` | `(self: U64, other: U64) -> Option<U64>` |  |
+| `U64.saturating_add` | `(self: U64, other: U64) -> U64` |  |
+| `U64.saturating_sub` | `(self: U64, other: U64) -> U64` |  |
+| `U64.saturating_mul` | `(self: U64, other: U64) -> U64` |  |
+| `U64.abs_diff` | `(self: U64, other: U64) -> U64` | The distance between the two. |
+| `U64.checked_pow` | `(self: U64, power: U64) -> Option<U64>` | The number to a power; `None` where it does not fit. |
+| `U64.div_ceil` | `(self: U64, other: U64) -> U64` | The quotient rounded up. |
+| `U64.next_multiple_of` | `(self: U64, of: U64) -> Option<U64>` | The next multiple of `of` at or above the number; `None` where it does not fit. |
+| `U64.count_zeros` | `(self: U64) -> U64` |  |
+| `U64.leading_zeros` | `(self: U64) -> U64` | The unset bits above the highest set one: 64 for zero. |
+| `U64.rotate_left` | `(self: U64, by: U64) -> U64` | The bits turned `by` places up, those pushed off the top coming in at the bottom; and the other way. |
+| `U64.rotate_right` | `(self: U64, by: U64) -> U64` |  |
+| `U64.swap_bytes` | `(self: U64) -> U64` | The eight bytes in the opposite order. |
+| `U64.is_power_of_two` | `(self: U64) -> Bool` |  |
+| `U64.next_power_of_two` | `(self: U64) -> Option<U64>` | The least power of two at or above the number; `None` past 2^63. |
+| `U64.ilog2` | `(self: U64) -> Option<U64>` | The whole part of the logarithm to base two, and to base ten; `None` for zero. |
+| `U64.ilog10` | `(self: U64) -> Option<U64>` |  |
+| `U64.isqrt` | `(self: U64) -> U64` | The whole part of the square root. |
+| `U64.gcd` | `(self: U64, other: U64) -> U64` | The greatest number that divides both, and the least that both divide; `gcd` of two zeros is zero, and `lcm` is `None` where it does not fit. |
+| `U64.lcm` | `(self: U64, other: U64) -> Option<U64>` |  |
+| `I64.unsigned_abs` | `(self: I64) -> U64` | The size of the number as a U64: every I64 has one. |
+| `I64.checked_abs` | `(self: I64) -> Option<I64>` | The number without its sign; `None` for the least I64, which has none. |
+| `I64.signum` | `(self: I64) -> I64` | -1, 0 or 1. |
+| `I64.is_negative` | `(self: I64) -> Bool` |  |
+| `I64.is_positive` | `(self: I64) -> Bool` |  |
+| `I64.abs_diff` | `(self: I64, other: I64) -> U64` | The distance between the two, which fits a U64 for every pair. |
+| `I64.checked_pow` | `(self: I64, power: U64) -> Option<I64>` | The number to a power; `None` where it does not fit. |
+| `I64.rem_euclid` | `(self: I64, other: I64) -> I64` | The remainder that is never below zero, and the quotient that goes with it. |
+| `I64.div_euclid` | `(self: I64, other: I64) -> I64` |  |
 
 ## `import float` (library/wasm-float.wy)
 

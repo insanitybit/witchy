@@ -1,0 +1,10 @@
+// Reading may fail: the address is taken out of the `Result` before it is used.
+import console
+import option
+import result
+import address
+
+fn main(console: Console<Write>):
+    let address = Ipv4Addr.parse("127.0.0.1")
+    if address.is_loopback():
+        console.print_int(1)

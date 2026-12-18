@@ -1,0 +1,9 @@
+// A type parameter divides only where a bound says it does.
+import console
+import ops
+
+fn halved<T>(value: T, by: T) -> T:
+    return value / by
+
+fn main(console: Console<Write>):
+    console.print_int(halved<U64>(8, 2))

@@ -1,0 +1,14 @@
+// `Self` in a default is known to implement its trait, and nothing more.
+trait Other:
+    fn other(self: &Self) -> U64
+
+trait Area:
+    fn area(self: &Self) -> U64
+    fn both(self: &Self) -> U64:
+        return through(self) + self.area()
+
+fn through<T: Any + Other>(value: &T) -> U64:
+    return value.other()
+
+fn main():
+    return

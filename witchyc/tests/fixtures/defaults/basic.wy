@@ -1,0 +1,41 @@
+// A trait method with a body is a default: an impl that leaves it out has it, and one that
+// writes it has its own.
+import console
+
+trait Area:
+    fn area(self: &Self) -> U64
+    fn doubled(self: &Self) -> U64:
+        return self.area() * 2
+    fn larger(self: &Self, other: &Self) -> Bool:
+        return self.area() > other.area()
+
+type Square:
+    side: U64
+
+type Strip:
+    length: U64
+
+impl Area for Square:
+    fn area(self: &Square) -> U64:
+        return self.side * self.side
+
+impl Area for Strip:
+    fn area(self: &Strip) -> U64:
+        return self.length
+    fn doubled(self: &Strip) -> U64:
+        return self.length + 1000
+
+fn twice<T: Area>(shape: &T) -> U64:
+    return shape.doubled()
+
+fn main(console: Console<Write>):
+    let square = Square(3)
+    let strip = Strip(7)
+    console.print_int(square.doubled())
+    console.print_int(strip.doubled())
+    console.print_int(twice(&square))
+    console.print_int(twice(&strip))
+    if square.larger(&Square(2)):
+        console.print_int(1)
+    if strip.larger(&Strip(9)):
+        console.print_int(2)

@@ -1,0 +1,23 @@
+// A default is given a capability as any function is, and may pause where its trait's
+// method says it may.
+import console
+
+trait Named:
+    fn id(self: &Self) -> U64
+    fn announce(self: &Self, console: &Console<Write>):
+        console.print_int(self.id())
+        console.print_int(self.id() + 1)
+
+type Tag:
+    id: U64
+
+impl Named for Tag:
+    fn id(self: &Tag) -> U64:
+        return self.id
+
+fn each<N: Named>(named: &N, console: &Console<Write>):
+    named.announce(console)
+
+fn main(console: Console<Write>):
+    Tag(7).announce(&console)
+    each(&Tag(20), &console)

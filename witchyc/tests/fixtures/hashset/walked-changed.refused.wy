@@ -1,0 +1,19 @@
+// The set is lent while it is walked: nothing comes out.
+import console
+import option
+import hashset
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut set: HashSet<U64> = match HashSet.new(&allocator, 4):
+        Ok(made):
+            made
+        Err(code):
+            return
+    match set.insert(&allocator, 1):
+        Ok(before):
+            before.discard()
+        Err(back):
+            back.discard()
+    for item in set.items():
+        let gone = set.remove(item)
+    set.discard()

@@ -1,0 +1,8 @@
+// Const parameters come after the type parameters, as a use writes its arguments.
+import console
+
+type Pair<const N: U64, T>:
+    left: [T; N]
+
+fn main(console: Console<Write>):
+    console.print_int(1)

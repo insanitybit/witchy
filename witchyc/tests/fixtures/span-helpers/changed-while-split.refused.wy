@@ -1,0 +1,15 @@
+// The String is lent while its parts are walked.
+import console
+import option
+import string
+import span
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut text = match String.from_str(&allocator, "a,b"):
+        Ok(made):
+            made
+        Err(code):
+            return
+    for field in text.fields(44):
+        let _ = text.push_text(&allocator, ",c")
+    text.discard()

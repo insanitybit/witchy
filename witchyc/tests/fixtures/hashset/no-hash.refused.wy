@@ -1,0 +1,11 @@
+// An item is hashed and compared: `Hash` and `Eq`.
+import console
+import hashset
+
+type Point:
+    x: U64
+    y: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let set: Result<HashSet<Point>, U64> = HashSet.new(&allocator, 4)
+    console.print_int(1)

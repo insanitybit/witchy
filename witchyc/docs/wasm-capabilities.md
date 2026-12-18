@@ -204,7 +204,7 @@ Directories and files: `Dir<Read>`, `Dir<Write>`, `File<Read>`, `File<Write>`
 
 `Clock` and `Rand`: `clock.now_ms()` is milliseconds since the Unix epoch by the
 host's clock (a duration literal, `250ms`, `30s`, `1m30s`, `2h`, `1d`, `1w`, is a `Duration`
-from `import time`, whose `.ms()` is that count: `arithmetic/durations.wy`; `clock.since(start)`
+from `import time`, whose `.ms()` is that count, and `Instant.now(&clock)` is a reading that only goes forward ([elapsed time](library-time-host.md)): `arithmetic/durations.wy`; `clock.since(start)`
 is the Duration since a reading and `clock.sleep_for(40ms)` sleeps for one:
 `host/clock-duration.wy`, `net/timeout-duration.wy`); `rand.next_u64()` is 64 bits from the operating system's secure
 source, and `import rand` adds an unbiased `rand.below(n)`. Each is its own

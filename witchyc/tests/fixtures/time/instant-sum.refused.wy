@@ -1,0 +1,9 @@
+// Two Instants give the time between them; they have no sum.
+import console
+import time
+
+fn main(console: Console<Write>, clock: Clock):
+    let start = Instant.now(&clock)
+    let later = Instant.now(&clock)
+    let both = start + later
+    console.print_int((both - start).ms())

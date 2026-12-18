@@ -1,0 +1,11 @@
+// `-value` on a program's type is its `Neg` impl, and this type has none.
+import console
+import ops
+
+type Offset:
+    by: I64
+
+fn main(console: Console<Write>):
+    let step = Offset(by: 7)
+    let other = -step
+    console.print_int(I64.bits(other.by))

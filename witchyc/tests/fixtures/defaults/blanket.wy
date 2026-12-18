@@ -1,0 +1,24 @@
+// An impl for every type that meets a bound leaves a default out as any impl does.
+import console
+
+trait Coded:
+    fn code(self: &Self) -> U64
+
+trait Doubled:
+    fn doubled(self: &Self) -> U64
+    fn quadrupled(self: &Self) -> U64:
+        return self.doubled() * 2
+
+impl<T: Coded> Doubled for T:
+    fn doubled(self: &T) -> U64:
+        return self.code() * 2
+
+type Tag:
+    id: U64
+
+impl Coded for Tag:
+    fn code(self: &Tag) -> U64:
+        return self.id
+
+fn main(console: Console<Write>):
+    console.print_int(Tag(5).quadrupled())

@@ -1,0 +1,30 @@
+// `import result`: the methods that take a function, and `ok`, `err` and `expect`.
+import console
+import option
+import result
+
+fn half(n: U64) -> Result<U64, U64>:
+    if n % 2 == 0:
+        return Ok(n / 2)
+    return Err(n)
+
+fn main(console: Console<Write>):
+    let by: U64 = 3
+    console.print_int(half(8).map(fn(n: U64) -> U64: n + by).unwrap_or(0))
+    console.print_int(half(8).and_then(fn(n: U64) -> Result<U64, U64>: half(n)).unwrap_or(0))
+    console.print_int(half(9).map_err(fn(e: U64) -> U64: e * 2).unwrap_or_else(fn(e: U64) -> U64: e))
+    console.print_int(half(9).or_else(fn(e: U64) -> Result<U64, U64>: half(e + 1)).unwrap_or(0))
+    console.print_int(half(9).map_or_else(fn(e: U64) -> U64: e + 100, fn(n: U64) -> U64: n))
+    if half(8).is_ok_and(fn(n: &U64) -> Bool: *n == 4) && half(9).is_err_and(fn(e: &U64) -> Bool: *e == 9):
+        console.print_int(1)
+    console.print_int(half(10).ok().unwrap_or(0))
+    console.print_int(half(11).ok().unwrap_or(0))
+    console.print_int(half(11).err().unwrap_or(0))
+    console.print_int(half(12).expect())
+    // A map's function may change the type.
+    let flagged: Result<Bool, U64> = half(6).map(fn(n: U64) -> Bool: n > 2)
+    match flagged:
+        Ok(flag):
+            console.print(if flag: "yes" else: "no")
+        Err(_):
+            console.print("odd")

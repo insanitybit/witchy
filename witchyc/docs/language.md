@@ -54,7 +54,7 @@ imports. Mark functions and types with `pub` to expose them to other modules.
 |---|---|
 | `42`, `0xFF`, `1_000` | `U64` by default; `U8`, `U16`, `U32`, `I64` where the type says |
 | `1.5`, `2.0e-3` | `F64` ([wasm-f64.md](wasm-f64.md)) |
-| `250ms`, `30s`, `1m30s`, `2h` | `Duration` (`import time`; `d.ms()` is the count, `"${d}"` shows `1m30s`: `arithmetic/durations*.wy`) |
+| `250ms`, `30s`, `1m30s`, `2h`, `500us`, `40ns` | `Duration`, whole nanoseconds (`import time`; `d.ms()` and `d.nanos()` are counts, `"${d}"` shows `1m30s`: `arithmetic/durations*.wy`) |
 | `'a'` | the character's Unicode scalar value |
 | `"hello"`, `"\$"`, `"\0"` | `&str`, borrowed UTF-8; a `Text` where the value is stored ([text literals](wasm-text-format.md)) |
 | `"total ${n}"` | an interpolated format ([interpolation](design-format.md), [Text and formatting](wasm-text-format.md)) |
@@ -72,9 +72,12 @@ the number).
 Arithmetic traps on overflow; `& | ^ ~ << >>` work on unsigned numbers
 ([wasm-bits.md](wasm-bits.md)). On a program's own types `+ - *` call `add`, `sub`, `mul`
 of `Add<Rhs>`, `Sub<Rhs>`, `Mul<Rhs>`, the impl found by both operands' types and the result
-its `Output` (`impl Mul<U64> for Duration` is `250ms * 4`), and `< > <= >=` call `before`
-([operators](wasm-traits.md#operators); `traits/operators.wy`; a chain of up to 40 of them
-in one expression, `traits/operator-chain.wy`).
+its `Output` (`impl Mul<U64> for Duration` is `250ms * 4`); `/ %`, `& | ^ << >>`, `-value`
+and `~value` have traits of the same kind (`Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Shl`,
+`Shr`, `Neg`, `Not`), and `value[at]` has `Index`. `< > <= >=` call `lt`, `gt`, `le`, `ge` of
+`Ord` where the type implements it, and otherwise `before`
+([operators](wasm-traits.md#operators); `traits/operators.wy`, `operators/`; a chain of up to
+40 of them in one expression, `traits/operator-chain.wy`).
 
 ## Functions
 
@@ -608,7 +611,8 @@ sealed type Ring<T: Any + Discard>:
   | `replace(&mut place, next)` | `replace` |
   | `value.discard()` on numbers, `Vec<T>`, `HashMap`, and `using` | `discard` |
   | `sort`, `before`, `Order` | `sort` |
-  | `+ - *` on your own types (`Add<Rhs>`, `Sub<Rhs>`, `Mul<Rhs>`) | `ops` |
+  | Operators on your own types (`Add<Rhs>`, `Div<Rhs>`, `Neg`, `BitAnd<Rhs>`, `Index<I>` and the rest) | `ops` |
+  | `Ord`, `Ordering`, `cmp` | `order` |
   | `Some`/`None` helpers (`take`, `is_some`) | `option` |
   | `min`, `max` and other number helpers | `int` |
 
@@ -641,6 +645,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Constants, literal defaults, argument labels, and caller-site defaults | [Constants](wasm-constants.md), [functions](wasm-functions.md), [package tests](#package-tests) |
 | Type arguments written at a call (`zero<U64>()`, `value.method<Bool>(x)`) | [Generic functions](wasm-generic-functions.md#type-arguments-written-at-a-call) |
 | Generic functions and records, the kind `Any`, `T: 'static`, type arguments that borrow (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, associated types with lifetimes (`type Item<'a>`), `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [type arguments that borrow](wasm-views.md#a-view-as-a-type-argument) |
+| Const parameters: a function, a type, a trait or an impl generic over a whole number, written out for each use | [Const parameters](wasm-const-generics.md) |
 | Traits with type parameters and associated types, several impls of one trait for a type chosen by the trait's arguments, and lifetimes on a trait's method | [Traits](wasm-traits.md) |
 | Methods, equality, ordering, and operators through traits with an `Output` | [Methods](wasm-methods.md), [traits and operators](wasm-traits.md#operators) |
 | Nominal records, aliases, tuples, structural records, sums, and anonymous unions | [Data types](#records-sums-and-tuples), [sums](wasm-sums.md), [anonymous unions](wasm-unions.md) |

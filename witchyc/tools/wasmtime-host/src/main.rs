@@ -1234,7 +1234,10 @@ struct Network { allowed: Vec<String>, budget: u64, used: u64, entries: Vec<NetE
     authority: Option<String>,
     /// A package test's clock: it stands still until every wait is on a timer, as the native
     /// runtime's does (runtime/native/clock_random.rs). None is the real clock.
-    pinned: Option<u64> }
+    pinned: Option<u64>,
+    /// How far a pinned clock has been set back, in all: the monotonic clock reads the wall
+    /// clock and this, so it never goes back.
+    set_back: u64 }
 enum NetEntry {
     /// A set of connections the program waits on together (`Group`): the sockets moved into it,
     /// each kept with the handle it had, and the listener it was made from, if any.
@@ -1248,6 +1251,9 @@ enum NetEntry {
     Socket { stream: std::net::TcpStream, out: Vec<u8>, input: Vec<u8>, at: usize, ended: bool, drained: bool, accepted: bool },
     /// Accepts connections on the granted address; dials nothing.
     Listener(std::net::TcpListener),
+    /// A datagram socket whose one peer is an address the `Net` reaches: what it sends goes
+    /// there, and it is handed nothing from anywhere else.
+    Datagram(std::net::UdpSocket),
     /// A timer the program made with its `Clock`, due at a wall-clock millisecond: a poll finds
     /// it readable once due, and waits no longer than that.
     Timer(u64),
@@ -1549,6 +1555,70 @@ impl Network {
             }
         };
         self.issue(entry)
+    }
+    /// A datagram socket bound to a port of the host's choosing and connected to the address
+    /// built, if the `Net` reaches it: the kernel then takes nothing for it from another peer.
+    fn datagram(&mut self, handle: i64) -> wasmtime::Result<i64> {
+        use std::net::ToSocketAddrs;
+        let entry = match self.address(handle)? {
+            Err(code) => NetEntry::Failed(code),
+            Ok(address) => {
+                let timeout = std::time::Duration::from_secs(2);
+                let mut made = Err(INVALID_ADDRESS);
+                if let Ok(candidates) = address.to_socket_addrs() {
+                    made = Err(NET_IO);
+                    for candidate in candidates {
+                        let local: std::net::SocketAddr = if candidate.is_ipv4() { (std::net::Ipv4Addr::UNSPECIFIED, 0).into() } else { (std::net::Ipv6Addr::UNSPECIFIED, 0).into() };
+                        let Ok(socket) = std::net::UdpSocket::bind(local) else { continue };
+                        if socket.connect(candidate).is_ok() && socket.set_read_timeout(Some(timeout)).is_ok() && socket.set_write_timeout(Some(timeout)).is_ok() { made = Ok(socket); break; }
+                    }
+                }
+                match made { Ok(socket) => NetEntry::Datagram(socket), Err(code) => NetEntry::Failed(code) }
+            }
+        };
+        self.issue(entry)
+    }
+    /// `bytes` as one datagram: all of it or none, `count | error << 32`. One that is longer
+    /// than a datagram holds, or than the run has left to send, is not sent in part.
+    fn datagram_send(&mut self, handle: i64, bytes: &[u8]) -> wasmtime::Result<i64> {
+        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget);
+        let NetEntry::Datagram(socket) = self.entry(handle)? else { return Err(reject("invalid network capability")) };
+        if bytes.len() > 65_507 { return Ok(NET_TOO_LARGE << 32); }
+        if bytes.len() as u64 > room { return Ok(Self::full(budget) << 32); }
+        let code = loop {
+            match socket.send(bytes) {
+                Ok(count) if count == bytes.len() => break 0,
+                Ok(_) => break NET_IO,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break TIMED_OUT,
+                // The peer said nothing listens there, in answer to an earlier datagram.
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break REFUSED,
+                Err(_) => break NET_IO,
+            }
+        };
+        if code != 0 { return Ok(code << 32); }
+        self.used += bytes.len() as u64;
+        Ok(bytes.len() as i64)
+    }
+    /// The next datagram from the peer, cut off at `limit` bytes: `count | error << 32`.
+    fn datagram_receive(&mut self, handle: i64, limit: usize) -> wasmtime::Result<(Vec<u8>, i64)> {
+        let (room, budget) = (self.budget.saturating_sub(self.used), self.budget);
+        let NetEntry::Datagram(socket) = self.entry(handle)? else { return Err(reject("invalid network capability")) };
+        if room == 0 { return Ok((Vec::new(), Self::full(budget) << 32)); }
+        let limit = limit.min(usize::try_from(room).unwrap_or(usize::MAX)).min(65_536);
+        let mut buffer = vec![0u8; limit];
+        let count = loop {
+            match socket.recv(&mut buffer) {
+                Ok(count) => break count.min(limit),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok((Vec::new(), TIMED_OUT << 32)),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Ok((Vec::new(), REFUSED << 32)),
+                Err(_) => return Ok((Vec::new(), NET_IO << 32)),
+            }
+        };
+        buffer.truncate(count);
+        self.used += count as u64;
+        Ok((buffer, count as i64))
     }
     /// Sleeps until `listener` has a connection waiting or `until` has passed: whether there is
     /// time left to try again. Never longer than `until`, rounded up to a millisecond.
@@ -3304,6 +3374,15 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 let Entry::Reading { data, at } = caller.data_mut().files.entry(handle)? else { return Err(reject("invalid file capability")) };
                 Ok((data.len() - *at) as i64)
             })?;
+            // Puts a file being read at `offset` bytes from its start, or at its end where that
+            // is past it: the file's length and one, as the native runtime gives it.
+            linker.func_wrap(namespace, "fs_seek", |mut caller: Caller<'_, State>, handle: i64, offset: i64| -> wasmtime::Result<i64> {
+                if !caller.data().active { return Err(reject("invalid file capability")); }
+                let Entry::Reading { data, at } = caller.data_mut().files.entry(handle)? else { return Err(reject("invalid file capability")) };
+                let Ok(offset) = usize::try_from(offset) else { return Ok(0) };
+                *at = offset.min(data.len());
+                Ok(data.len() as i64 + 1)
+            })?;
             linker.func_wrap(namespace, "fs_write_u8", |mut caller: Caller<'_, State>, handle: i64, byte: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active || !(0..256).contains(&byte) { return Err(reject("invalid file capability")); }
                 let files = &mut caller.data_mut().files;
@@ -3452,13 +3531,25 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| reject("clock before the epoch"))?;
                 Ok(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
             })?;
+            // Nanoseconds since the host started, by a clock that only goes forward. A pinned
+            // run reads its pinned instant, and never less than it has read.
+            linker.func_wrap(namespace, "clock_monotonic_ns", |caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
+                if !caller.data().active || handle != 4 { return Err(reject("invalid clock capability")); }
+                let network = &caller.data().network;
+                if let Some(now) = network.pinned { return Ok(i64::try_from(now.saturating_add(network.set_back).saturating_mul(1_000_000)).unwrap_or(i64::MAX)); }
+                static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+                // One past the start, so that no reading is the zero a default value has.
+                Ok(i64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(i64::MAX - 1) + 1)
+            })?;
         }
         if test.is_some() {
             linker.func_wrap(namespace, "clock_set", |mut caller: Caller<'_, State>, handle: i64, now: i64| -> wasmtime::Result<i64> {
                 let state = caller.data_mut();
                 if !state.active || handle != 4 || state.network.pinned.is_none() { return Err(reject("invalid clock capability")); }
                 // Past the last instant a clock can read: a trap, as it is natively.
-                state.network.pinned = Some(u64::try_from(now).map_err(|_| wasmtime::Trap::UnreachableCodeReached)?);
+                let now = u64::try_from(now).map_err(|_| wasmtime::Trap::UnreachableCodeReached)?;
+                state.network.set_back += state.network.pinned.unwrap_or(now).saturating_sub(now);
+                state.network.pinned = Some(now);
                 Ok(0)
             })?;
         }
@@ -3486,6 +3577,14 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 if !caller.data().active || handle != 6 { return Err(reject("invalid environment capability")); }
                 let value = caller.data().env_value.as_deref().unwrap_or_default();
                 Ok(usize::try_from(index).ok().and_then(|i| value.get(i)).map_or(256, |b| i64::from(*b)))
+            })?;
+            // The name of the granted variable at an index, in the order of the names' bytes,
+            // for `env_value_byte` to read: its length, or -1 past the last.
+            linker.func_wrap(namespace, "env_name_at", |mut caller: Caller<'_, State>, handle: i64, index: i64| -> wasmtime::Result<i64> {
+                if !caller.data().active || handle != 6 { return Err(reject("invalid environment capability")); }
+                let state = caller.data_mut();
+                state.env_value = usize::try_from(index).ok().and_then(|i| state.env_variables.keys().nth(i)).cloned();
+                Ok(state.env_value.as_ref().map_or(-1, |v| v.len() as i64))
             })?;
         }
         if args_grant.is_some() {
@@ -3841,6 +3940,22 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                 if !caller.data().active { return Err(reject("invalid network capability")); }
                 let bytes = read_guest(&mut caller, packed)?;
                 caller.data_mut().network.send_bulk(handle, &bytes)
+            })?;
+            linker.func_wrap(namespace, "net_datagram", |mut caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
+                if !caller.data().active { return Err(reject("invalid network capability")); }
+                caller.data_mut().network.datagram(handle)
+            })?;
+            linker.func_wrap(namespace, "net_datagram_send", |mut caller: Caller<'_, State>, handle: i64, packed: i64| -> wasmtime::Result<i64> {
+                if !caller.data().active { return Err(reject("invalid network capability")); }
+                let bytes = read_guest(&mut caller, packed)?;
+                caller.data_mut().network.datagram_send(handle, &bytes)
+            })?;
+            linker.func_wrap(namespace, "net_datagram_recv", |mut caller: Caller<'_, State>, handle: i64, packed: i64| -> wasmtime::Result<i64> {
+                if !caller.data().active { return Err(reject("invalid network capability")); }
+                let (_, _, length) = guest_range(&mut caller, packed)?;
+                let (bytes, result) = caller.data_mut().network.datagram_receive(handle, length)?;
+                write_guest(&mut caller, packed, &bytes)?;
+                Ok(result)
             })?;
             linker.func_wrap(namespace, "net_recv", |mut caller: Caller<'_, State>, handle: i64, packed: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active { return Err(reject("invalid network capability")); }

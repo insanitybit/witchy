@@ -1,0 +1,277 @@
+// Making a value: a type's default, a copy of one, one made from another type where that
+// may fail, and one read from text (`import convert`). The traits are for generic code and
+// for a program's own types; the impls here are the numbers', `Bool`'s, and those of
+// `String`, `Vec` and `Option`.
+import "wasm-string.wy"
+import "wasm-vec.wy"
+
+// The value a type has when nothing says otherwise. It allocates nothing, so a type that
+// needs an allocator to exist (`String`) has none.
+pub trait Default:
+    fn default() -> Self
+
+// A second value equal to this one. A copy of an owner is a new owner, made with the
+// allocator given, and making it may fail: `Err` is the allocator's code. A number's copy
+// cannot fail.
+pub trait Clone:
+    fn clone(self: &Self, allocator: &Allocator) -> Result<Self, U64>
+
+// A value made from a `T`, where not every `T` gives one: `U8.try_from(300)` is an `Err`.
+// `From<T>` (the language's, which `?` uses) is for a making that cannot fail.
+pub trait TryFrom<T>:
+    type Error: Any
+    fn try_from(value: T) -> Result<Self, Self.Error>
+
+// A value read from text.
+pub trait FromStr:
+    type Error: Any
+    fn from_str(text: &str) -> Result<Self, Self.Error>
+
+// Why a number was not read from text.
+pub type ParseError:
+    Empty
+    NotDigit
+    OutOfRange
+
+impl Default for U8:
+    fn default() -> U8:
+        return 0
+
+impl Default for U16:
+    fn default() -> U16:
+        return 0
+
+impl Default for U32:
+    fn default() -> U32:
+        return 0
+
+impl Default for U64:
+    fn default() -> U64:
+        return 0
+
+impl Default for I64:
+    fn default() -> I64:
+        return 0
+
+impl Default for F64:
+    fn default() -> F64:
+        return 0.0
+
+impl Default for Bool:
+    fn default() -> Bool:
+        return false
+
+// An empty Vec holds no memory.
+impl<T: Any> Default for Vec<T>:
+    fn default() -> Vec<T>:
+        return Vec.new()
+
+impl<T: Any> Default for Option<T>:
+    fn default() -> Option<T>:
+        return None
+
+impl Clone for U8:
+    fn clone(self: &U8, allocator: &Allocator) -> Result<U8, U64>:
+        return Ok(*self)
+
+impl Clone for U16:
+    fn clone(self: &U16, allocator: &Allocator) -> Result<U16, U64>:
+        return Ok(*self)
+
+impl Clone for U32:
+    fn clone(self: &U32, allocator: &Allocator) -> Result<U32, U64>:
+        return Ok(*self)
+
+impl Clone for U64:
+    fn clone(self: &U64, allocator: &Allocator) -> Result<U64, U64>:
+        return Ok(*self)
+
+impl Clone for I64:
+    fn clone(self: &I64, allocator: &Allocator) -> Result<I64, U64>:
+        return Ok(*self)
+
+impl Clone for F64:
+    fn clone(self: &F64, allocator: &Allocator) -> Result<F64, U64>:
+        return Ok(*self)
+
+impl Clone for Bool:
+    fn clone(self: &Bool, allocator: &Allocator) -> Result<Bool, U64>:
+        return Ok(*self)
+
+impl Clone for String:
+    fn clone(self: &String, allocator: &Allocator) -> Result<String, U64>:
+        return String.from_str(allocator, self.as_str())
+
+// Each element's copy, in order. Where one fails, those made so far are discarded.
+impl<T: Any + Clone + Discard> Clone for Vec<T>:
+    fn clone(self: &Vec<T>, allocator: &Allocator) -> Result<Vec<T>, U64>:
+        let mut copy: Vec<T> = Vec.new()
+        match copy.reserve_mut(allocator, self.len()):
+            Ok:
+                for item in self:
+                    match item.clone(allocator):
+                        Ok(made):
+                            match copy.push_spare_mut(made):
+                                Ok:
+                                    continue
+                                Err(back):
+                                    back.discard()
+                                    copy.discard()
+                                    return Err(1)
+                        Err(code):
+                            copy.discard()
+                            return Err(code)
+                return Ok(copy)
+            Err(code):
+                copy.discard()
+                return Err(code)
+
+impl<T: Any + Clone> Clone for Option<T>:
+    fn clone(self: &Option<T>, allocator: &Allocator) -> Result<Option<T>, U64>:
+        match self:
+            Some(item):
+                match item.clone(allocator):
+                    Ok(made):
+                        return Ok(Some(made))
+                    Err(code):
+                        return Err(code)
+            None:
+                return Ok(None)
+
+// A narrower number from a wider one: `Err` hands the value back where it does not fit.
+impl TryFrom<U64> for U8:
+    type Error = U64
+    fn try_from(value: U64) -> Result<U8, U64>:
+        if value > 255:
+            return Err(value)
+        return Ok(U8.truncate(value))
+
+impl TryFrom<U64> for U16:
+    type Error = U64
+    fn try_from(value: U64) -> Result<U16, U64>:
+        if value > 65535:
+            return Err(value)
+        return Ok(U16.truncate(value))
+
+impl TryFrom<U64> for U32:
+    type Error = U64
+    fn try_from(value: U64) -> Result<U32, U64>:
+        if value > 4294967295:
+            return Err(value)
+        return Ok(U32.truncate(value))
+
+impl TryFrom<U32> for U8:
+    type Error = U32
+    fn try_from(value: U32) -> Result<U8, U32>:
+        if value > 255:
+            return Err(value)
+        return Ok(U8.truncate(U32.to_u64(value)))
+
+impl TryFrom<U32> for U16:
+    type Error = U32
+    fn try_from(value: U32) -> Result<U16, U32>:
+        if value > 65535:
+            return Err(value)
+        return Ok(U16.truncate(U32.to_u64(value)))
+
+impl TryFrom<U16> for U8:
+    type Error = U16
+    fn try_from(value: U16) -> Result<U8, U16>:
+        if value > 255:
+            return Err(value)
+        return Ok(U8.truncate(U16.to_u64(value)))
+
+// A signed number from an unsigned one, and back.
+impl TryFrom<U64> for I64:
+    type Error = U64
+    fn try_from(value: U64) -> Result<I64, U64>:
+        if value > 9223372036854775807:
+            return Err(value)
+        return Ok(I64.from_bits(value))
+
+impl TryFrom<I64> for U64:
+    type Error = I64
+    fn try_from(value: I64) -> Result<U64, I64>:
+        if value < 0:
+            return Err(value)
+        return Ok(I64.bits(value))
+
+// Decimal digits, with nothing before or after them.
+fn digits(text: &str, from: U64) -> Result<U64, ParseError>:
+    if text.byte_len() <= from:
+        return Err(Empty)
+    let mut total: U64 = 0
+    for i in from..text.byte_len():
+        match text.byte_at(i):
+            Ok(byte):
+                if byte < 48 || byte > 57:
+                    return Err(NotDigit)
+                let digit = U8.to_u64(byte) - 48
+                if total > (18446744073709551615 - digit) / 10:
+                    return Err(OutOfRange)
+                total = total * 10 + digit
+            Err(_):
+                return Err(NotDigit)
+    return Ok(total)
+
+impl FromStr for U64:
+    type Error = ParseError
+    fn from_str(text: &str) -> Result<U64, ParseError>:
+        return digits(text, 0)
+
+impl FromStr for U32:
+    type Error = ParseError
+    fn from_str(text: &str) -> Result<U32, ParseError>:
+        let value = digits(text, 0)?
+        if value > 4294967295:
+            return Err(OutOfRange)
+        return Ok(U32.truncate(value))
+
+impl FromStr for U16:
+    type Error = ParseError
+    fn from_str(text: &str) -> Result<U16, ParseError>:
+        let value = digits(text, 0)?
+        if value > 65535:
+            return Err(OutOfRange)
+        return Ok(U16.truncate(value))
+
+impl FromStr for U8:
+    type Error = ParseError
+    fn from_str(text: &str) -> Result<U8, ParseError>:
+        let value = digits(text, 0)?
+        if value > 255:
+            return Err(OutOfRange)
+        return Ok(U8.truncate(value))
+
+// Digits, with `-` before them for a number below zero.
+impl FromStr for I64:
+    type Error = ParseError
+    fn from_str(text: &str) -> Result<I64, ParseError>:
+        let below = match text.byte_at(0):
+            Ok(byte):
+                byte == 45
+            Err(_):
+                return Err(Empty)
+        if !below:
+            let value = digits(text, 0)?
+            if value > 9223372036854775807:
+                return Err(OutOfRange)
+            return Ok(I64.from_bits(value))
+        let magnitude = digits(text, 1)?
+        if magnitude > 9223372036854775808:
+            return Err(OutOfRange)
+        if magnitude == 9223372036854775808:
+            return Ok(I64.from_bits(magnitude))
+        return Ok(0 - I64.from_bits(magnitude))
+
+// `true` or `false`.
+impl FromStr for Bool:
+    type Error = ParseError
+    fn from_str(text: &str) -> Result<Bool, ParseError>:
+        if text == "true":
+            return Ok(true)
+        if text == "false":
+            return Ok(false)
+        if text.byte_len() == 0:
+            return Err(Empty)
+        return Err(NotDigit)

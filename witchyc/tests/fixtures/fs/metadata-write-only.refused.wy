@@ -1,0 +1,11 @@
+// What is at a path is read from the directory: one that may only be written says nothing.
+import fs
+import console
+
+fn main(console: Console<Write>, dir: Dir<Write>):
+    match dir.metadata("out.txt"):
+        Ok(found):
+            console.print_int(found.len())
+        Err(error):
+            console.print_int(0)
+    dir.close()

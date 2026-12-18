@@ -1,0 +1,52 @@
+// A type with a three-way order writes `cmp`, and `<`, `<=`, `>` and `>=` on it are that
+// order's; generic code compares through the `Ord` bound.
+import console
+import order
+import hash
+
+type Version:
+    major: U64
+    minor: U64
+
+impl Eq for Version:
+    fn eq(self: &Version, other: &Version) -> Bool:
+        return self.major == other.major && self.minor == other.minor
+
+impl Ord for Version:
+    fn cmp(self: &Version, other: &Version) -> Ordering:
+        return self.major.cmp(&other.major).then(self.minor.cmp(&other.minor))
+
+fn largest<T: Ord>(a: T, b: T) -> T:
+    if a >= b:
+        return a
+    return b
+
+fn rank(order: Ordering) -> U64:
+    match order:
+        Less:
+            return 0
+        Equal:
+            return 1
+        Greater:
+            return 2
+
+fn flag(console: &Console<Write>, value: Bool):
+    if value:
+        console.print_int(1)
+    else:
+        console.print_int(0)
+
+fn main(console: Console<Write>):
+    let old = Version(major: 1, minor: 9)
+    let new = Version(major: 2, minor: 0)
+    flag(&console, old < new)
+    flag(&console, old <= old)
+    flag(&console, old > new)
+    flag(&console, new >= old)
+    console.print_int(rank(old.cmp(&new)))
+    console.print_int(rank(new.cmp(&old)))
+    console.print_int(rank(old.cmp(&old).reverse()))
+    console.print_int(largest<Version>(old, new).major)
+    console.print_int(largest<U64>(3, 8))
+    let seven: U64 = 7
+    console.print_int(rank(seven.cmp(&4)))

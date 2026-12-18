@@ -1,0 +1,63 @@
+// A supertrait with type arguments, written over the trait's own parameters, and one with an
+// associated type, which the subtrait's bound gives too.
+import console
+
+trait Scale<By>:
+    fn scale(self: &Self, by: By) -> U64
+
+trait Grow<By>: Scale<By>:
+    fn grow(self: &Self, by: By, again: By) -> U64:
+        return self.scale(by) + self.scale(again)
+
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+
+trait Counted: Seq:
+    fn count(self: &Self) -> U64
+
+type Stretch:
+    from: U64
+
+impl Scale<U64> for Stretch:
+    fn scale(self: &Stretch, by: U64) -> U64:
+        return self.from * by
+
+impl Grow<U64> for Stretch
+
+impl Seq for Stretch:
+    type Item = U64
+    fn first(self: &Stretch) -> U64:
+        return self.from
+
+impl Counted for Stretch:
+    fn count(self: &Stretch) -> U64:
+        return 4
+
+type Pair<T>:
+    left: T
+    right: T
+
+impl<T: Seq> Seq for Pair<T>:
+    type Item = T.Item
+    fn first(self: &Pair<T>) -> T.Item:
+        return self.left.first()
+
+impl<T: Counted> Counted for Pair<T>:
+    fn count(self: &Pair<T>) -> U64:
+        return self.left.count() + self.right.count()
+
+fn grown<G: Grow<U64>>(value: &G) -> U64:
+    return value.grow(2, 3) + value.scale(10)
+
+fn head<C: Counted>(value: &C) -> C.Item:
+    return value.first()
+
+fn sum<C: Counted<Item = U64>>(value: &C) -> U64:
+    return value.first() + value.count()
+
+fn main(console: Console<Write>):
+    let run = Stretch(5)
+    console.print_int(grown(&run))
+    console.print_int(head(&run))
+    console.print_int(sum(&Pair(Stretch(1), Stretch(2))))

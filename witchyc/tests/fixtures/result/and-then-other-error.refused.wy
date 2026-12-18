@@ -1,0 +1,12 @@
+// `and_then` keeps the error type: its function fails the same way.
+import console
+import result
+
+fn half(n: U64) -> Result<U64, U64>:
+    if n % 2 == 0:
+        return Ok(n / 2)
+    return Err(n)
+
+fn main(console: Console<Write>):
+    let chained = half(8).and_then(fn(n: U64) -> Result<U64, Bool>: Err(true))
+    console.print_int(chained.unwrap_or(0))

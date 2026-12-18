@@ -322,6 +322,9 @@ struct Checker<'a> {
     /// For each name, the keys of the functions of that name declared in a file each
     /// (`name@file`), in key order: what `others` gives, without a scan of every signature.
     others: &'a BTreeMap<String, Vec<String>>,
+    /// Per method name, the traits that write that method themselves (`Trait#method`), in key
+    /// order: what `provided` reads, without a scan of every signature at each method call.
+    defaults: &'a BTreeMap<String, Vec<String>>,
     /// `gen fn`s as written that a `for` may run in place (inline_generator.rs).
     inline_generators: &'a BTreeMap<String, Vec<a::Function>>,
     /// The generators being run in place around the code being checked: never again inside.

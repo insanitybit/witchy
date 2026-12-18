@@ -69,3 +69,6 @@ The engine's admission profile allows the `f64` value type and exactly the instr
 compiler emits for these operations; everything else stays outside the profile. NaN
 determinism is the compiler's: the host admits `i64.reinterpret_f64`, so a module written by
 hand could see a NaN's payload, which may differ between machines.
+
+`import math` adds the elementary functions as methods (`x.sin()`, `x.ln()`, `x.pow(y)`,
+`x.round()`): [float mathematics](library-numbers.md#floats-import-math).

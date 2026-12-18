@@ -4,6 +4,7 @@ import "wasm-int.wy"
 import "wasm-string.wy"
 import "wasm-vec.wy"
 import "wasm-hash.wy"
+import "wasm-option.wy"
 
 // A strict order: `before` is false for a value and itself, and for two values
 // that are equal. Nothing checks that an implementation is an order; a sort with
@@ -261,3 +262,236 @@ pub fn index_of<T: Any + Eq>(items: &Vec<T>, key: &T) -> Result<U64, U64>:
             Err(code):
                 return Err(1)
     return Err(1)
+
+// A stable sort of `order`, the places of `items`' elements, by merging: runs of 1, then 2,
+// then 4, each pair of neighbouring runs merged into `spare` and the two swapped. Of two
+// elements neither of which is before the other, the one at the lower place stays first.
+fn sort_merge_places<T: Any, F: fn(&T, &T) -> Bool>(items: &Vec<T>, order: &mut Vec<U64>, spare: &mut Vec<U64>, before: F):
+    let count = order.len()
+    let mut width: U64 = 1
+    let mut into_spare = true
+    while width < count:
+        let mut low: U64 = 0
+        while low < count:
+            let middle = if low + width < count: low + width else: count
+            let high = if low + 2 * width < count: low + 2 * width else: count
+            let mut left = low
+            let mut right = middle
+            let mut out = low
+            while out < high:
+                let mut take_right = false
+                if left >= middle:
+                    take_right = true
+                else if right < high:
+                    let first = if into_spare: order[left] else: spare[left]
+                    let second = if into_spare: order[right] else: spare[right]
+                    // The right one goes first only where it is before the left one.
+                    take_right = before(items.cell(second), items.cell(first))
+                let from = if take_right: right else: left
+                let place = if into_spare: order[from] else: spare[from]
+                if into_spare:
+                    spare[out] = place
+                else:
+                    order[out] = place
+                if take_right:
+                    right += 1
+                else:
+                    left += 1
+                out += 1
+            low = high
+        into_spare = !into_spare
+        width = width * 2
+    // An odd number of passes left the result in `spare`.
+    if !into_spare:
+        for at in 0..count:
+            order[at] = spare[at]
+
+// Move each element to its place: `order[at]` is where the element that belongs at `at` is
+// now. Each cycle is walked once, by exchanges, so nothing is copied.
+fn sort_apply_places<T: Any>(items: &mut Vec<T>, order: &mut Vec<U64>):
+    let count = items.len()
+    for start in 0..count:
+        let mut at = start
+        while order[at] != start:
+            let next = order[at]
+            if next == at:
+                break
+            match items.exchange(at, next):
+                Ok:
+                    order[at] = at
+                    at = next
+                Err(code):
+                    return
+        order[at] = at
+
+// Sort in place by a function that says whether its first argument comes before its second,
+// keeping the order of those that neither comes before: a stable sort. A merge sort of the
+// elements' places, n log n comparisons whatever the input; it allocates two U64 per
+// element and moves each element once. Err: the allocator's code, and `items` is unchanged.
+pub fn sort_by<T: Any, F: fn(&T, &T) -> Bool>(items: &mut Vec<T>, allocator: &Allocator, before: F) -> Result<(), U64>:
+    let count = items.len()
+    if count < 2:
+        return Ok(())
+    let mut order: Vec<U64> = Vec.filled(allocator, count, 0)?
+    let mut spare: Vec<U64> = match Vec.filled(allocator, count, 0):
+        Ok(made):
+            made
+        Err(code):
+            order.close()
+            return Err(code)
+    for at in 0..count:
+        order[at] = at
+    sort_merge_places(items, &mut order, &mut spare, before)
+    sort_apply_places(items, &mut order)
+    order.close()
+    spare.close()
+    return Ok(())
+
+// A stable sort, least first: elements that are equal keep the order they had.
+pub fn sort_stable<T: Any + Before>(items: &mut Vec<T>, allocator: &Allocator) -> Result<(), U64>:
+    return sort_by(items, allocator, fn(a: &T, b: &T) -> Bool: a.before(b))
+
+// A stable sort by a key made from each element, least key first: `sort_by_key(&mut people,
+// &allocator, fn(p: &Person) -> U64: p.age)`. The key is made anew for each comparison.
+pub fn sort_by_key<T: Any, K: Before, F: fn(&T) -> K>(items: &mut Vec<T>, allocator: &Allocator, key: F) -> Result<(), U64>:
+    let by: &F = &key
+    return sort_by(items, allocator, fn(a: &T, b: &T) -> Bool: by(a).before(&by(b)))
+
+// Whether each element is not before the one ahead of it, by `before`.
+pub fn is_sorted_by<T: Any, F: fn(&T, &T) -> Bool>(items: &Vec<T>, before: F) -> Bool:
+    for index in 1..items.len():
+        if before(items.cell(index), items.cell(index - 1)):
+            return false
+    return true
+
+// The number of elements at the front for which `front` holds, in a Vec where they all come
+// before those for which it does not. Binary search.
+pub fn partition_point<T: Any, F: fn(&T) -> Bool>(items: &Vec<T>, front: F) -> U64:
+    let mut low: U64 = 0
+    let mut high = items.len()
+    while low < high:
+        let middle = low + (high - low) / 2
+        if front(items.cell(middle)):
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+// Whether an element equals `key`.
+pub fn contains<T: Any + Eq>(items: &Vec<T>, key: &T) -> Bool:
+    for index in 0..items.len():
+        if items.cell(index).eq(key):
+            return true
+    return false
+
+// Whether `items` begins with the elements of `start`, and whether it ends with those of `end`.
+pub fn starts_with<T: Any + Eq>(items: &Vec<T>, start: &Vec<T>) -> Bool:
+    if start.len() > items.len():
+        return false
+    for index in 0..start.len():
+        if !items.cell(index).eq(start.cell(index)):
+            return false
+    return true
+
+pub fn ends_with<T: Any + Eq>(items: &Vec<T>, end: &Vec<T>) -> Bool:
+    if end.len() > items.len():
+        return false
+    let from = items.len() - end.len()
+    for index in 0..end.len():
+        if !items.cell(from + index).eq(end.cell(index)):
+            return false
+    return true
+
+// The place of the least element, and of the greatest; of equal ones, the first. None in an
+// empty Vec.
+pub fn min_index<T: Any + Before>(items: &Vec<T>) -> Option<U64>:
+    if items.len() == 0:
+        return None
+    let mut best: U64 = 0
+    for index in 1..items.len():
+        if precedes(items, index, best):
+            best = index
+    return Some(best)
+
+pub fn max_index<T: Any + Before>(items: &Vec<T>) -> Option<U64>:
+    if items.len() == 0:
+        return None
+    let mut best: U64 = 0
+    for index in 1..items.len():
+        if precedes(items, best, index):
+            best = index
+    return Some(best)
+
+// Turn the elements `by` places towards the front: the one at `by` comes first, and those
+// before it follow the rest. Three reversals in place.
+pub fn rotate_left<T: Any>(items: &mut Vec<T>, by: U64):
+    let count = items.len()
+    if count == 0:
+        return
+    let turn = by % count
+    sort_reverse_range(items, 0, turn)
+    sort_reverse_range(items, turn, count)
+    sort_reverse_range(items, 0, count)
+
+// Turn the elements `by` places towards the back: the last `by` come first.
+pub fn rotate_right<T: Any>(items: &mut Vec<T>, by: U64):
+    let count = items.len()
+    if count == 0:
+        return
+    rotate_left(items, count - by % count)
+
+fn sort_reverse_range<T: Any>(items: &mut Vec<T>, from: U64, to: U64):
+    let mut low = from
+    let mut high = to
+    while low + 1 < high:
+        high -= 1
+        match items.exchange(low, high):
+            Ok:
+                low += 1
+            Err(code):
+                return
+
+// Keep the elements for which `keep` holds, in their order; the others are discarded.
+pub fn retain<T: Any + Discard, F: fn(&T) -> Bool>(items: &mut Vec<T>, keep: F):
+    let count = items.len()
+    let mut kept: U64 = 0
+    for index in 0..count:
+        if keep(items.cell(index)):
+            if kept != index:
+                match items.exchange(kept, index):
+                    Ok:
+                        kept += 1
+                    Err(code):
+                        return
+            else:
+                kept += 1
+    while items.len() > kept:
+        match items.take_last_mut():
+            Ok(item):
+                item.discard()
+            Err(code):
+                return
+
+// Of each run of neighbouring elements that are equal, keep the first; the others are
+// discarded. A sorted Vec is left with each element once.
+pub fn dedup<T: Any + Eq + Discard>(items: &mut Vec<T>):
+    let count = items.len()
+    if count < 2:
+        return
+    let mut kept: U64 = 1
+    for index in 1..count:
+        if !items.cell(index).eq(items.cell(kept - 1)):
+            if kept != index:
+                match items.exchange(kept, index):
+                    Ok:
+                        kept += 1
+                    Err(code):
+                        return
+            else:
+                kept += 1
+    while items.len() > kept:
+        match items.take_last_mut():
+            Ok(item):
+                item.discard()
+            Err(code):
+                return

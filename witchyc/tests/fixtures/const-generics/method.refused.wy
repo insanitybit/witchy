@@ -1,0 +1,12 @@
+// A method has the const parameters of its impl, and none of its own.
+import console
+
+type Meter:
+    reading: U64
+
+impl Meter:
+    fn scaled<const BY: U64>(self: &Meter) -> U64:
+        return self.reading * BY
+
+fn main(console: Console<Write>):
+    console.print_int(Meter(reading: 2).scaled<3>())

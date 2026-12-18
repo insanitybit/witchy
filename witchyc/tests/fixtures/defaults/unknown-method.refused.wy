@@ -1,0 +1,8 @@
+// A default calls the trait's own methods on `self`, and no others.
+trait Area:
+    fn area(self: &Self) -> U64
+    fn doubled(self: &Self) -> U64:
+        return self.width() * 2
+
+fn main():
+    return

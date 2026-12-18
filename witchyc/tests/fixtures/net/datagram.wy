@@ -1,0 +1,55 @@
+// A datagram socket is made by a `Net` for an address it reaches, and for no other. Nothing
+// listens at this one: a datagram is sent all the same, as nothing says a peer is there,
+// and none comes back. tests/udp/run.py exchanges datagrams with a peer.
+import console
+import net
+import vec
+
+fn main(console: Console<Write>, net: Net, allocator: Allocator):
+    match net.datagram("127.0.0.1:47690"):
+        Ok(other):
+            console.line("reached an address that was not granted")
+            other.close()
+        Err(error):
+            match error:
+                NotGranted:
+                    console.line("not granted")
+                _:
+                    console.line("another error")
+    let Ok(socket): Datagram = net.datagram("127.0.0.1:47689") else Err(error):
+        console.line("no socket")
+        return
+    let ping: [U8; 4] = [112, 105, 110, 103]
+    match socket.send(ping.slice()):
+        Ok:
+            console.line("sent")
+        Err(error):
+            console.line("not sent")
+    let mut buffer: [U8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    match socket.receive(buffer.slice_mut()):
+        Ok(count):
+            console.line("a datagram from nowhere")
+        Err(error):
+            match error:
+                Refused:
+                    console.line("nothing came")
+                TimedOut:
+                    console.line("nothing came")
+                _:
+                    console.line("another error")
+    // Longer than a datagram holds: none of it is sent.
+    match Vec.filled(&allocator, 65508, ping[0]):
+        Ok(long):
+            match socket.send(long.as_slice()):
+                Ok:
+                    console.line("sent too much")
+                Err(error):
+                    match error:
+                        TooLarge:
+                            console.line("too large")
+                        _:
+                            console.line("another error")
+            long.close()
+        Err(code):
+            console.line("no room")
+    socket.close()

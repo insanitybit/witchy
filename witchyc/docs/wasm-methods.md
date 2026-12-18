@@ -71,7 +71,7 @@ An impl block with no parameters of its own, naming one instance of a generic
 type, gives that instance methods. Each is an ordinary function whose
 parameters are of that instance, so calling it on another instance is refused
 as a type mismatch (`tests/fixtures/methods/instance-other.refused.wy`). A
-type's methods are still one namespace across its instances: two instances
+type's own methods are still one namespace across its instances: two instances
 cannot each have a method of one name (`instance-twice.refused.wy`), and a
 trait is implemented for every instance or none (`instance-trait.refused.wy`).
 Sealing is unchanged: such a block outside the type's file cannot reach its

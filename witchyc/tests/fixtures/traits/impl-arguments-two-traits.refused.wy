@@ -1,4 +1,5 @@
-// Refused: two traits give one type a method of one name, type parameters or not.
+// Refused: two traits give one type a method of one name, and a call on the value does not
+// say which is meant.
 import console
 trait Holds<T>:
     fn hold(self: &Self, value: T) -> U64

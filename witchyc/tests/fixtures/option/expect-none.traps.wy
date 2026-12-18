@@ -1,0 +1,7 @@
+// `expect` on `None` stops the run.
+import console
+import option
+
+fn main(console: Console<Write>):
+    let none: Option<U64> = None
+    console.print_int(none.expect())

@@ -1,0 +1,11 @@
+// A clause bounds a type parameter, not a type written out.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+fn doubled<T: Any + Scored>(a: &T) -> U64 where U64: Scored:
+    return a.score() * 2
+
+fn main(console: Console<Write>):
+    console.print_int(1)

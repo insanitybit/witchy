@@ -1,0 +1,144 @@
+// A total order in three ways (`import order`): `a.cmp(&b)` says whether `a` is less than,
+// equal to or greater than `b`, and `<`, `<=`, `>` and `>=` on a type that implements `Ord`
+// are its `lt`, `le`, `gt` and `ge`. A type writes `cmp` and has the rest.
+import "wasm-hash.wy"
+import "wasm-string.wy"
+
+pub type Ordering:
+    Less
+    Equal
+    Greater
+
+impl Ordering:
+    pub fn is_lt(order: Ordering) -> Bool:
+        match order:
+            Less:
+                return true
+            _:
+                return false
+
+    pub fn is_le(order: Ordering) -> Bool:
+        match order:
+            Greater:
+                return false
+            _:
+                return true
+
+    pub fn is_gt(order: Ordering) -> Bool:
+        match order:
+            Greater:
+                return true
+            _:
+                return false
+
+    pub fn is_ge(order: Ordering) -> Bool:
+        match order:
+            Less:
+                return false
+            _:
+                return true
+
+    pub fn is_eq(order: Ordering) -> Bool:
+        match order:
+            Equal:
+                return true
+            _:
+                return false
+
+    // The order the other way round: `Less` for `Greater`.
+    pub fn reverse(order: Ordering) -> Ordering:
+        match order:
+            Less:
+                return Greater
+            Equal:
+                return Equal
+            Greater:
+                return Less
+
+    // This order, or `next` where this one says the two are equal: orders by a first key,
+    // then a second.
+    pub fn then(order: Ordering, next: Ordering) -> Ordering:
+        match order:
+            Equal:
+                return next
+            _:
+                return order
+
+// Nothing checks that an implementation is an order: `a.cmp(&b)` is `Equal` exactly where
+// `a == b`, the reverse of `b.cmp(&a)`, and carries from `a` to `c` through `b`.
+pub trait Ord: Eq:
+    fn cmp(self: &Self, other: &Self) -> Ordering
+
+    fn lt(self: &Self, other: &Self) -> Bool:
+        return self.cmp(other).is_lt()
+
+    fn le(self: &Self, other: &Self) -> Bool:
+        return self.cmp(other).is_le()
+
+    fn gt(self: &Self, other: &Self) -> Bool:
+        return self.cmp(other).is_gt()
+
+    fn ge(self: &Self, other: &Self) -> Bool:
+        return self.cmp(other).is_ge()
+
+impl Ord for U64:
+    fn cmp(self: &U64, other: &U64) -> Ordering:
+        if *self < *other:
+            return Less
+        if *self > *other:
+            return Greater
+        return Equal
+
+impl Ord for U32:
+    fn cmp(self: &U32, other: &U32) -> Ordering:
+        if *self < *other:
+            return Less
+        if *self > *other:
+            return Greater
+        return Equal
+
+impl Ord for U16:
+    fn cmp(self: &U16, other: &U16) -> Ordering:
+        if *self < *other:
+            return Less
+        if *self > *other:
+            return Greater
+        return Equal
+
+impl Ord for U8:
+    fn cmp(self: &U8, other: &U8) -> Ordering:
+        if *self < *other:
+            return Less
+        if *self > *other:
+            return Greater
+        return Equal
+
+// `false` before `true`.
+impl Ord for Bool:
+    fn cmp(self: &Bool, other: &Bool) -> Ordering:
+        if *self == *other:
+            return Equal
+        if *other:
+            return Less
+        return Greater
+
+// The order of two values of which one is known to come first, or neither: for a type
+// that already has a `before` of its own.
+pub fn ordering_from(before: Bool, after: Bool) -> Ordering:
+    if before:
+        return Less
+    if after:
+        return Greater
+    return Equal
+
+// A String's order, by its bytes, which for UTF-8 is the order of the scalars: a String is
+// a key of an ordered map (`import btree`).
+impl Ord for String:
+    fn cmp(self: &String, other: &String) -> Ordering:
+        let mine = self.as_bytes()
+        let theirs = other.as_bytes()
+        let shared = if mine.len() < theirs.len(): mine.len() else: theirs.len()
+        for index in 0..shared:
+            if mine[index] != theirs[index]:
+                return ordering_from(mine[index] < theirs[index], true)
+        return ordering_from(mine.len() < theirs.len(), mine.len() > theirs.len())

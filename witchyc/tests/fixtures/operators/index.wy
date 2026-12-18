@@ -1,0 +1,38 @@
+// `value[at]` is `value.index(at)` and `value[at] = item` is `value.index_set(at, item)`: a
+// type has them from `Index` and `IndexSet`, one impl for each type it is indexed by, and
+// generic code reads through the bound.
+import console
+import ops
+
+type Grid:
+    cells: [U64; 6]
+
+type Place:
+    row: U64
+    column: U64
+
+impl Index<Place> for Grid:
+    type Output = U64
+    fn index(self: &Grid, at: Place) -> U64:
+        return self.cells[at.row * 3 + at.column]
+
+impl IndexSet<Place, U64> for Grid:
+    fn index_set(self: &mut Grid, at: Place, item: U64):
+        self.cells[at.row * 3 + at.column] = item
+
+// A whole row's sum, by its number.
+impl Index<U64> for Grid:
+    type Output = U64
+    fn index(self: &Grid, at: U64) -> U64:
+        return self.cells[at * 3] + self.cells[at * 3 + 1] + self.cells[at * 3 + 2]
+
+fn first<C: Any + Index<U64, Output = U64>>(of: &C) -> U64:
+    return of[0]
+
+fn main(console: Console<Write>):
+    let mut grid = Grid(cells: [1, 2, 3, 4, 5, 6])
+    console.print_int(grid[Place(row: 1, column: 2)])
+    grid[Place(row: 0, column: 0)] = 10
+    console.print_int(grid[Place(row: 0, column: 0)])
+    console.print_int(grid[1])
+    console.print_int(first<Grid>(&grid))

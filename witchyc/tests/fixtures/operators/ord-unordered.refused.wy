@@ -1,0 +1,11 @@
+// A type with neither `Ord` nor `Before` has no `<`.
+import console
+import order
+
+type Version:
+    major: U64
+
+fn main(console: Console<Write>):
+    let old = Version(major: 1)
+    if old < Version(major: 2):
+        console.print_int(1)

@@ -3,7 +3,7 @@
 as written, with the first sentence of the comment above it. Run from the repository root; the
 pages are not edited by hand:
 
-  python3 scripts/library-reference.py --write    write docs/library-text.md and library-collections.md
+  python3 scripts/library-reference.py --write    write docs/library-text.md, library-collections.md and library-values.md
   python3 scripts/library-reference.py --check    exit 1, naming any page the library has moved past
   python3 scripts/library-reference.py '--title=T' MODULE...   print a page for other modules
 
@@ -14,7 +14,8 @@ import io, re, sys
 PAGES = {
     'docs/library-text.md': ('Text, numbers as text, console output and encodings',
                              ['string', 'text', 'span', 'console', 'int', 'float', 'encoding']),
-    'docs/library-collections.md': ('Collections and sequences', ['vec', 'hashmap', 'keymap', 'sort', 'deque', 'heap', 'iter']),
+    'docs/library-collections.md': ('Collections and sequences', ['vec', 'hashmap', 'hashset', 'btree', 'keymap', 'sort', 'deque', 'heap', 'iter']),
+    'docs/library-values.md': ('Float mathematics, paths, addresses and time', ['math', 'path', 'address', 'time']),
 }
 
 def entries(path):

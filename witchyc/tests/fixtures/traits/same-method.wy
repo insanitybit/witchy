@@ -1,0 +1,40 @@
+// Two traits give one type a method of one name: each impl's is a function of its own. A
+// bound says which is meant, and on a value the trait is named, `Trait.method(value)`.
+import console
+
+trait Named:
+    fn size(self: &Self) -> U64
+    fn twice(self: &Self) -> U64:
+        return self.size() * 2
+
+trait Sized:
+    fn size(self: &Self) -> U64
+
+type Box:
+    side: U64
+
+impl Named for Box:
+    fn size(self: &Box) -> U64:
+        return 1
+
+impl Sized for Box:
+    fn size(self: &Box) -> U64:
+        return self.side
+
+fn named<T: Named>(value: &T) -> U64:
+    return value.size()
+
+fn sized<T: Sized>(value: &T) -> U64:
+    return value.size()
+
+fn both<T: Named + Sized>(value: &T) -> U64:
+    return Named.size(value) * 100 + Sized.size(value)
+
+fn main(console: Console<Write>):
+    let box = Box(7)
+    console.print_int(named(&box))
+    console.print_int(sized(&box))
+    console.print_int(Named.size(&box))
+    console.print_int(Sized.size(&box))
+    console.print_int(both(&box))
+    console.print_int(box.twice())

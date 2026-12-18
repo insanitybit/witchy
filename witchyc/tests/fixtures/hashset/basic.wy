@@ -1,0 +1,77 @@
+// `import hashset`: each item once, in no order; an item put in again comes back.
+import console
+import option
+import string
+import vec
+import hashset
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut set: HashSet<U64> = match HashSet.new(&allocator, 4):
+        Ok(made):
+            made
+        Err(code):
+            return
+    let mut again: U64 = 0
+    for n in 0..300:
+        match set.insert(&allocator, (n * 7) % 200):
+            Ok(before):
+                if before.is_some():
+                    again += 1
+            Err(back):
+                console.print_int(9999)
+    console.print_int(set.len())
+    console.print_int(again)
+    let mut sum: U64 = 0
+    for item in set.items():
+        sum += *item
+    console.print_int(sum)
+    let seven: U64 = 7
+    let past: U64 = 200
+    if set.contains(&seven) && !set.contains(&past):
+        console.print_int(1)
+    console.print_int(set.remove(&seven).unwrap_or(99))
+    console.print_int(set.remove(&seven).unwrap_or(99))
+    console.print_int(set.len())
+    let mut few: HashSet<U64> = match HashSet.new(&allocator, 4):
+        Ok(made):
+            made
+        Err(code):
+            set.discard()
+            return
+    for n in [3, 4, 5]:
+        match few.insert(&allocator, *n):
+            Ok(before):
+                before.discard()
+            Err(back):
+                back.discard()
+    if few.is_subset(&set) && !set.is_subset(&few) && !few.is_disjoint(&set):
+        console.print_int(1)
+    // Emptied by hand, a set is released without `Discard`.
+    while few.take_any().is_some():
+        again += 0
+    match few.try_release():
+        Ok:
+            console.print_int(2)
+        Err(back):
+            back.discard()
+    set.discard()
+    // Owned items, asked for by a borrowed form.
+    let mut names: HashSet<String> = match HashSet.new(&allocator, 4):
+        Ok(made):
+            made
+        Err(code):
+            return
+    for word in ["ash", "oak", "ash", "elm"]:
+        match String.from_str(&allocator, word):
+            Ok(name):
+                match names.insert(&allocator, name):
+                    Ok(before):
+                        before.discard()
+                    Err(back):
+                        back.discard()
+            Err(code):
+                console.print_int(code)
+    console.print_int(names.len())
+    if names.contains("oak") && !names.contains("yew"):
+        console.print_int(1)
+    names.discard()

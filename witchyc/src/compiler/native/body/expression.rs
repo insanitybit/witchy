@@ -744,7 +744,7 @@ impl Body<'_, '_> {
                 }
                 self.runtime_value(Runtime::GrantLookup, &[grant])?
             }
-            Logical::Host(op @ (crate::compiler::host::HostOp::EnvNameByte | crate::compiler::host::HostOp::EnvLookup | crate::compiler::host::HostOp::EnvValueByte), Some(receiver), operands) if super::super::BROKERED => {
+            Logical::Host(op @ (crate::compiler::host::HostOp::EnvNameByte | crate::compiler::host::HostOp::EnvLookup | crate::compiler::host::HostOp::EnvValueByte | crate::compiler::host::HostOp::EnvNameAt), Some(receiver), operands) if super::super::BROKERED => {
                 use crate::compiler::host::HostOp;
                 use super::storage::Runtime;
                 let location = self.locate(receiver)?;
@@ -757,7 +757,7 @@ impl Body<'_, '_> {
                         self.runtime(Runtime::EnvNameByte, &[grant, operand])?;
                         return Ok(vec![]);
                     }
-                    self.runtime_value(Runtime::EnvValueByte, &[grant, operand])?
+                    self.runtime_value(if *op == HostOp::EnvNameAt { Runtime::EnvNameAt } else { Runtime::EnvValueByte }, &[grant, operand])?
                 }
             }
             Logical::Host(op @ (crate::compiler::host::HostOp::ArgsCount | crate::compiler::host::HostOp::ArgsSelect | crate::compiler::host::HostOp::ArgsByte), Some(receiver), operands) if super::super::BROKERED => {
@@ -795,10 +795,11 @@ impl Body<'_, '_> {
                 let grant = self.read_location(location)?[0];
                 self.runtime_value(super::storage::Runtime::RandNext, &[grant])?
             }
-            Logical::Host(crate::compiler::host::HostOp::ClockNow, Some(receiver), _) if super::super::BROKERED => {
+            Logical::Host(op @ (crate::compiler::host::HostOp::ClockNow | crate::compiler::host::HostOp::ClockMonotonic), Some(receiver), _) if super::super::BROKERED => {
                 let location = self.locate(receiver)?;
                 let grant = self.read_location(location)?[0];
-                self.runtime_value(super::storage::Runtime::ClockNow, &[grant])?
+                let read = if *op == crate::compiler::host::HostOp::ClockNow { super::storage::Runtime::ClockNow } else { super::storage::Runtime::ClockMonotonic };
+                self.runtime_value(read, &[grant])?
             }
             Logical::Host(op @ (crate::compiler::host::HostOp::ClockTimer | crate::compiler::host::HostOp::ClockTimerEnd | crate::compiler::host::HostOp::ClockSet), Some(receiver), operands)
                 if super::super::BROKERED =>
@@ -855,6 +856,7 @@ impl Body<'_, '_> {
                     HostOp::Poll => 19,
                     HostOp::NetOnlyBytes => 20,
                     HostOp::NetConnectBytes => 21,
+                    HostOp::NetDatagram | HostOp::NetDatagramSend | HostOp::NetDatagramRecv => return Err(error("a datagram socket requires the Wasm target")),
                     _ => return Err(error(format_args!("host operation {op:?} has no native lowering"))),
                 };
                 let mut args = vec![self.constant(opcode)];

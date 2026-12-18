@@ -1,0 +1,7 @@
+// An adapter's function takes the sequence's items.
+import console
+import iter
+
+fn main(console: Console<Write>):
+    for n in (0..4).map(fn(flag: Bool) -> U64: 1):
+        console.print_int(n)

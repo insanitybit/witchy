@@ -5,6 +5,7 @@ import "wasm-console.wy"
 import "wasm-text.wy"
 import "wasm-hash.wy"
 import "wasm-string.wy"
+import "wasm-option.wy"
 
 impl I64:
     // The I64 equal to `value`. Err: it is above the greatest I64, and comes back.
@@ -240,3 +241,270 @@ impl I64:
         if self > high:
             return high
         return self
+
+// Arithmetic that says what happens at the edge of U64, where `+`, `-` and `*` stop the
+// program: `checked_*` gives `None`, `saturating_*` the nearest number there is, and
+// `wrapping_*` the low 64 bits. And the bit and number-theory helpers.
+impl U64:
+    pub fn checked_add(self: U64, other: U64) -> Option<U64>:
+        if other > 18446744073709551615 - self:
+            return None
+        return Some(self + other)
+
+    pub fn checked_sub(self: U64, other: U64) -> Option<U64>:
+        if other > self:
+            return None
+        return Some(self - other)
+
+    pub fn checked_mul(self: U64, other: U64) -> Option<U64>:
+        if self != 0 && other > 18446744073709551615 / self:
+            return None
+        return Some(self * other)
+
+    // `None` for a divisor of zero.
+    pub fn checked_div(self: U64, other: U64) -> Option<U64>:
+        if other == 0:
+            return None
+        return Some(self / other)
+
+    pub fn checked_rem(self: U64, other: U64) -> Option<U64>:
+        if other == 0:
+            return None
+        return Some(self % other)
+
+    pub fn saturating_add(self: U64, other: U64) -> U64:
+        if other > 18446744073709551615 - self:
+            return 18446744073709551615
+        return self + other
+
+    pub fn saturating_sub(self: U64, other: U64) -> U64:
+        if other > self:
+            return 0
+        return self - other
+
+    pub fn saturating_mul(self: U64, other: U64) -> U64:
+        if self != 0 && other > 18446744073709551615 / self:
+            return 18446744073709551615
+        return self * other
+
+    // The distance between the two.
+    pub fn abs_diff(self: U64, other: U64) -> U64:
+        if self > other:
+            return self - other
+        return other - self
+
+    // The number to a power; `None` where it does not fit.
+    pub fn checked_pow(self: U64, power: U64) -> Option<U64>:
+        let mut left = power
+        let mut square = self
+        let mut product: U64 = 1
+        while left > 0:
+            if left & 1 == 1:
+                match product.checked_mul(square):
+                    Some(more):
+                        product = more
+                    None:
+                        return None
+            left = left >> 1
+            if left > 0:
+                match square.checked_mul(square):
+                    Some(more):
+                        square = more
+                    None:
+                        return None
+        return Some(product)
+
+    // The quotient rounded up. The divisor is not zero.
+    pub fn div_ceil(self: U64, other: U64) -> U64:
+        let whole = self / other
+        if self % other != 0:
+            return whole + 1
+        return whole
+
+    // The next multiple of `of` at or above the number; `None` where it does not fit.
+    pub fn next_multiple_of(self: U64, of: U64) -> Option<U64>:
+        if of == 0:
+            return None
+        let over = self % of
+        if over == 0:
+            return Some(self)
+        return self.checked_add(of - over)
+
+    pub fn count_zeros(self: U64) -> U64:
+        return 64 - U64.count_ones(self)
+
+    // The unset bits above the highest set one: 64 for zero. (`U64.trailing_zeros(n)` and
+    // `U64.count_ones(n)` are the language's, as `U64.wrapping_add(a, b)`, `wrapping_sub`
+    // and `wrapping_mul` are.)
+    pub fn leading_zeros(self: U64) -> U64:
+        if self == 0:
+            return 64
+        let mut count: U64 = 0
+        let mut left = self
+        if left >> 32 == 0:
+            count += 32
+            left = left << 32
+        if left >> 48 == 0:
+            count += 16
+            left = left << 16
+        if left >> 56 == 0:
+            count += 8
+            left = left << 8
+        if left >> 60 == 0:
+            count += 4
+            left = left << 4
+        if left >> 62 == 0:
+            count += 2
+            left = left << 2
+        if left >> 63 == 0:
+            count += 1
+        return count
+
+    // The bits turned `by` places up, those pushed off the top coming in at the bottom; and
+    // the other way.
+    pub fn rotate_left(self: U64, by: U64) -> U64:
+        let turn = by % 64
+        if turn == 0:
+            return self
+        return (self << turn) | (self >> (64 - turn))
+
+    pub fn rotate_right(self: U64, by: U64) -> U64:
+        let turn = by % 64
+        if turn == 0:
+            return self
+        return (self >> turn) | (self << (64 - turn))
+
+    // The eight bytes in the opposite order.
+    pub fn swap_bytes(self: U64) -> U64:
+        let mut out: U64 = 0
+        let mut left = self
+        for n in 0..8:
+            out = (out << 8) | (left & 255)
+            left = left >> 8
+        return out
+
+    pub fn is_power_of_two(self: U64) -> Bool:
+        return self != 0 && self & (self - 1) == 0
+
+    // The least power of two at or above the number; `None` past 2^63.
+    pub fn next_power_of_two(self: U64) -> Option<U64>:
+        if self <= 1:
+            return Some(1)
+        let above = 64 - (self - 1).leading_zeros()
+        if above == 64:
+            return None
+        return Some(1 << above)
+
+    // The whole part of the logarithm to base two, and to base ten; `None` for zero.
+    pub fn ilog2(self: U64) -> Option<U64>:
+        if self == 0:
+            return None
+        return Some(63 - self.leading_zeros())
+
+    pub fn ilog10(self: U64) -> Option<U64>:
+        if self == 0:
+            return None
+        return Some(self.digit_count() - 1)
+
+    // The whole part of the square root.
+    pub fn isqrt(self: U64) -> U64:
+        if self < 2:
+            return self
+        // One bit of the root at a time, from the top.
+        let mut root: U64 = 0
+        let mut bit: U64 = 4294967296 / 2
+        while bit > 0:
+            let trial = root | bit
+            if trial * trial <= self:
+                root = trial
+            bit = bit >> 1
+        return root
+
+    // The greatest number that divides both, and the least that both divide; `gcd` of two
+    // zeros is zero, and `lcm` is `None` where it does not fit.
+    pub fn gcd(self: U64, other: U64) -> U64:
+        let mut a = self
+        let mut b = other
+        while b != 0:
+            let rest = a % b
+            a = b
+            b = rest
+        return a
+
+    pub fn lcm(self: U64, other: U64) -> Option<U64>:
+        if self == 0 || other == 0:
+            return Some(0)
+        return (self / self.gcd(other)).checked_mul(other)
+
+impl I64:
+    // The size of the number as a U64: every I64 has one.
+    pub fn unsigned_abs(self: I64) -> U64:
+        if self < 0:
+            return 18446744073709551615 - I64.bits(self) + 1
+        return I64.bits(self)
+
+    // The number without its sign; `None` for the least I64, which has none.
+    pub fn checked_abs(self: I64) -> Option<I64>:
+        if self < 0:
+            if I64.bits(self) == 9223372036854775808:
+                return None
+            return Some(0 - self)
+        return Some(self)
+
+    // -1, 0 or 1.
+    pub fn signum(self: I64) -> I64:
+        if self < 0:
+            return 0 - 1
+        if self > 0:
+            return 1
+        return 0
+
+    pub fn is_negative(self: I64) -> Bool:
+        return self < 0
+
+    pub fn is_positive(self: I64) -> Bool:
+        return self > 0
+
+    // The distance between the two, which fits a U64 for every pair.
+    pub fn abs_diff(self: I64, other: I64) -> U64:
+        let a = I64.bits(self) ^ 9223372036854775808
+        let b = I64.bits(other) ^ 9223372036854775808
+        if a > b:
+            return a - b
+        return b - a
+
+    // The number to a power; `None` where it does not fit.
+    pub fn checked_pow(self: I64, power: U64) -> Option<I64>:
+        let size = match self.unsigned_abs().checked_pow(power):
+            Some(found):
+                found
+            None:
+                return None
+        let below = self < 0 && power & 1 == 1
+        if below:
+            if size > 9223372036854775808:
+                return None
+            if size == 9223372036854775808:
+                return Some(I64.from_bits(size))
+            return Some(0 - I64.from_bits(size))
+        if size > 9223372036854775807:
+            return None
+        return Some(I64.from_bits(size))
+
+    // The remainder that is never below zero, and the quotient that goes with it. The
+    // divisor is not zero.
+    pub fn rem_euclid(self: I64, other: I64) -> I64:
+        let rest = self % other
+        if rest < 0:
+            if other < 0:
+                return rest - other
+            return rest + other
+        return rest
+
+    pub fn div_euclid(self: I64, other: I64) -> I64:
+        let whole = self / other
+        if self % other < 0:
+            if other > 0:
+                return whole - 1
+            return whole + 1
+        return whole

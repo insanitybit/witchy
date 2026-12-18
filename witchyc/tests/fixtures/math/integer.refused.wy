@@ -1,0 +1,8 @@
+// The functions are F64's: a whole number is converted first, `F64.from_u64(n)`.
+import console
+import float
+import math
+
+fn main(console: Console<Write>):
+    let n: U64 = 2
+    console.print_f64(n.sin(), 3)

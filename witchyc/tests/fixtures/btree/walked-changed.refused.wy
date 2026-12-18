@@ -1,0 +1,19 @@
+// The map is lent while it is walked: nothing goes in.
+import console
+import option
+import btree
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut map: BTreeMap<U64, U64> = BTreeMap.new()
+    match map.insert(&allocator, 1, 1):
+        Ok(before):
+            before.discard()
+        Err(back):
+            back.discard()
+    for entry in map.entries():
+        match map.insert(&allocator, entry.key + 1, 0):
+            Ok(before):
+                before.discard()
+            Err(back):
+                back.discard()
+    map.discard()

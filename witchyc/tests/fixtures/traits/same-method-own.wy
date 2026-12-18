@@ -1,0 +1,34 @@
+// A type's own method beside a trait's of the same name: a call on the value is the type's
+// own, and the trait's is reached through a bound or by naming the trait.
+import console
+
+trait Sized:
+    fn size(self: &Self) -> U64
+
+trait Scaled<By>:
+    fn size(self: &Self, by: By) -> U64
+
+type Box:
+    side: U64
+
+impl Box:
+    fn size(self: &Box) -> U64:
+        return self.side
+
+impl Sized for Box:
+    fn size(self: &Box) -> U64:
+        return self.side + 100
+
+impl Scaled<U64> for Box:
+    fn size(self: &Box, by: U64) -> U64:
+        return self.side * by
+
+fn sized<T: Sized>(value: &T) -> U64:
+    return value.size()
+
+fn main(console: Console<Write>):
+    let box = Box(7)
+    console.print_int(box.size())
+    console.print_int(sized(&box))
+    console.print_int(Sized.size(&box))
+    console.print_int(Scaled.size(&box, 3))

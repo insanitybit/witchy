@@ -1,0 +1,12 @@
+// `TryFrom<T>` is implemented for each type a value is made from, and for no other.
+import console
+import convert
+import option
+import result
+import string
+import vec
+
+fn main(console: Console<Write>):
+    let wide: I64 = 5
+    let small: Result<U8, I64> = U8.try_from(wide)
+    console.print_int(1)

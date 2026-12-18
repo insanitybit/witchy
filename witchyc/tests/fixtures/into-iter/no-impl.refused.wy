@@ -1,0 +1,19 @@
+// `move` asks for the items by value, which a type gives by implementing `IntoIterator`.
+import console
+import vec
+
+type Shelf:
+    items: [U64; 4]
+    used: U64
+
+impl Walk for Shelf:
+    type Item = U64
+    fn at(self: &Shelf, index: U64) -> Result<&U64, U64>:
+        if index < self.used && index < 4:
+            return Ok(&self.items[index])
+        return Err(index)
+
+fn main(console: Console<Write>):
+    let shelf = Shelf(items: [1, 2, 3, 4], used: 2)
+    for item in move shelf:
+        console.print_int(*item)

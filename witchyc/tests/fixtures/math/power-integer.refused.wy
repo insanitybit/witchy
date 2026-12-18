@@ -1,0 +1,8 @@
+// `pow` takes an F64 power; a whole power is `powi`'s, an I64.
+import console
+import float
+import math
+
+fn main(console: Console<Write>):
+    let n: U64 = 2
+    console.print_f64((2.0).pow(n), 3)

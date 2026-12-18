@@ -1,0 +1,9 @@
+// Refused: a trait above itself.
+trait First: Second:
+    fn first(self: &Self) -> U64
+
+trait Second: First:
+    fn second(self: &Self) -> U64
+
+fn main():
+    return

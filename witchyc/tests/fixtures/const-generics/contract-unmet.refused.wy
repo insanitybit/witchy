@@ -1,0 +1,14 @@
+// A contract over a const parameter is one over that use's number.
+import console
+
+type Grid<const W: U64, const H: U64>:
+    cells: [[U64; W]; H]
+
+fn cell<const W: U64, const H: U64>(grid: &Grid<W, H>, row: U64, column: U64) -> U64:
+    requires row < H
+    requires column < W
+    return grid.cells[row][column]
+
+fn main(console: Console<Write>):
+    let grid = Grid<3, 2>(cells: [[1, 2, 3], [4, 5, 6]])
+    console.print_int(cell<3, 2>(&grid, 2, 0))

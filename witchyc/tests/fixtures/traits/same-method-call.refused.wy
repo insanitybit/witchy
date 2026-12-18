@@ -1,0 +1,22 @@
+// Refused: a call on the value does not say which of two traits' methods is meant.
+import console
+
+trait Named:
+    fn size(self: &Self) -> U64
+
+trait Sized:
+    fn size(self: &Self) -> U64
+
+type Box:
+    side: U64
+
+impl Named for Box:
+    fn size(self: &Box) -> U64:
+        return 1
+
+impl Sized for Box:
+    fn size(self: &Box) -> U64:
+        return self.side
+
+fn main(console: Console<Write>):
+    console.print_int(Box(7).size())

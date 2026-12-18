@@ -1,0 +1,23 @@
+// A trait with defaults, for the files that import it.
+pub trait Area:
+    fn area(self: &Self) -> U64
+    fn doubled(self: &Self) -> U64:
+        return helper(self.area())
+
+trait Hidden:
+    fn code(self: &Self) -> U64
+    fn twice(self: &Self) -> U64:
+        return self.code() * 2
+
+fn helper(n: U64) -> U64:
+    return n * 2
+
+pub type Dot:
+    at: U64
+
+impl Hidden for Dot:
+    fn code(self: &Dot) -> U64:
+        return self.at
+
+pub fn hidden_twice(dot: &Dot) -> U64:
+    return dot.twice()

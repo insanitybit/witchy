@@ -27,6 +27,7 @@ pub(super) enum Runtime {
     ReadSmall,
     DirectoryPath,
     ClockNow,
+    ClockMonotonic,
     ClockTimer,
     ClockTimerEnd,
     ClockSet,
@@ -50,6 +51,7 @@ pub(super) enum Runtime {
     GrantLookup,
     EnvLookup,
     EnvValueByte,
+    EnvNameAt,
     FileStatus,
     PublicDigest,
     #[cfg(witchy_native_aws_lc)]
@@ -137,7 +139,7 @@ impl Runtime {
                 | Self::WorkerToken | Self::WorkerReady
                 | Self::RuntimeEnter | Self::RuntimeLeave | Self::AllocateArray | Self::GrowArray
                 | Self::AllocateBytes | Self::ReleaseBytes | Self::FillArray
-                | Self::FreshPosition | Self::CopySlice | Self::ClockNow
+                | Self::FreshPosition | Self::CopySlice | Self::ClockNow | Self::ClockMonotonic
                 | Self::Net | Self::ClockTimer | Self::ClockTimerEnd
         )
     }
@@ -231,6 +233,7 @@ impl Runtime {
             Self::EnvNameByte => base("witchy_env_name_byte", 2, false),
             Self::EnvLookup => base("witchy_env_lookup", 1, true),
             Self::EnvValueByte => base("witchy_env_value_byte", 2, true),
+            Self::EnvNameAt => base("witchy_env_name_at", 2, true),
             Self::SeekFile => base("witchy_file_seek", 2, true),
             Self::ArgsCount => base("witchy_args_count", 1, true),
             Self::ArgsSelect => base("witchy_args_select", 2, true),
@@ -247,6 +250,7 @@ impl Runtime {
             #[cfg(witchy_native_aws_lc)]
             Self::P384Agree => aws_lc("witchy_p384_agree", 7, true),
             Self::ClockNow => base("witchy_clock_now_ms", 1, true),
+            Self::ClockMonotonic => base("witchy_clock_monotonic_ns", 1, true),
             Self::ClockTimer => base("witchy_clock_timer", 2, true),
             Self::ClockTimerEnd => base("witchy_clock_timer_end", 2, false),
             Self::ClockSet => base("witchy_clock_set", 2, false),

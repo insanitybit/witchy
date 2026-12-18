@@ -192,6 +192,9 @@ pub(super) enum HostOp {
     ClockTimer,
     /// Gives a timer's number back.
     ClockTimerEnd,
+    /// Nanoseconds on the host's monotonic clock, from a start the host chooses: a reading is
+    /// never below an earlier one, whatever is done to the wall clock.
+    ClockMonotonic,
     /// Moves a package test's pinned clock. Refused in every other build.
     ClockSet,
     /// Add one byte to the `Type.field` name of a grant being looked up. 0.
@@ -213,6 +216,10 @@ pub(super) enum HostOp {
     EnvLookup,
     /// The byte at an index of the value last looked up, or 256 past its end.
     EnvValueByte,
+    /// Choose the name of the granted variable at an index, among those that are set and in
+    /// the order of their bytes: its length, or 2^64 - 1 past the last. `EnvValueByte` then
+    /// reads the name. It tells the program no more than the launch already granted it.
+    EnvNameAt,
     /// How many words the launch gave.
     ArgsCount,
     SeekFile,
@@ -274,6 +281,14 @@ pub(super) enum HostOp {
     /// `host:port` (an IPv6 literal in brackets): its length, or 0 for a socket the program
     /// dialled or a slice too short. From the run's grant, never from what the peer sent.
     NetAcceptedOn,
+    /// A datagram socket whose one peer is the address built, if the `Net` reaches it. Always
+    /// a new handle; `NetStatus` says whether it failed. The Wasm host's alone.
+    NetDatagram,
+    /// The slice as one datagram to the peer: `count | error << 32`.
+    NetDatagramSend,
+    /// The next datagram from the peer into the slice, cut off at its length:
+    /// `count | error << 32`.
+    NetDatagramRecv,
     /// Add one byte to the name of the program being chosen. 0.
     ExecNameByte,
     /// An `Exec` with nothing configured yet, for a command of its own. Always a new handle.
@@ -437,6 +452,7 @@ impl HostOp {
             ("now_ms", Host::Clock) => (Self::ClockNow, Operand::None, Out::Number),
             ("raw_timer", Host::Clock) => (Self::ClockTimer, Operand::Given(Scalar::U64), Out::Number),
             ("raw_timer_end", Host::Clock) => (Self::ClockTimerEnd, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_monotonic_ns", Host::Clock) => (Self::ClockMonotonic, Operand::None, Out::Number),
             ("raw_set_test_time", Host::Clock) => (Self::ClockSet, Operand::Given(Scalar::U64), Out::Nothing),
             ("raw_name_byte", Host::Grants) => (Self::GrantNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_lookup", Host::Grants) => (Self::GrantLookup, Operand::None, Out::Number),
@@ -449,6 +465,7 @@ impl HostOp {
             ("raw_name_byte", Host::Env) => (Self::EnvNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_lookup", Host::Env) => (Self::EnvLookup, Operand::None, Out::Number),
             ("raw_value_byte", Host::Env) => (Self::EnvValueByte, Operand::Given(Scalar::U64), Out::Number),
+            ("raw_name_at", Host::Env) => (Self::EnvNameAt, Operand::Given(Scalar::U64), Out::Number),
             ("raw_seek", Host::File(Right::Read)) => (Self::SeekFile, Operand::Given(Scalar::U64), Out::Number),
             ("raw_count", Host::Args) => (Self::ArgsCount, Operand::None, Out::Number),
             ("raw_select", Host::Args) => (Self::ArgsSelect, Operand::Given(Scalar::U64), Out::Number),
@@ -515,6 +532,9 @@ impl HostOp {
             ("raw_handle", Host::Socket | Host::Listener) => (Self::NetHandle, Operand::None, Out::Number),
             ("raw_recv", Host::Socket) => (Self::NetRecv, Operand::Bytes(true), Out::Number),
             ("raw_accepted_on", Host::Socket) => (Self::NetAcceptedOn, Operand::Bytes(true), Out::Number),
+            ("raw_datagram", Host::Net) => (Self::NetDatagram, Operand::None, Out::Handle(Host::Socket)),
+            ("raw_datagram_send", Host::Socket) => (Self::NetDatagramSend, Operand::Bytes(false), Out::Number),
+            ("raw_datagram_recv", Host::Socket) => (Self::NetDatagramRecv, Operand::Bytes(true), Out::Number),
             ("raw_close", Host::Net | Host::Socket | Host::Group) => (Self::NetClose, Operand::None, Out::Number),
             _ => return None,
         })

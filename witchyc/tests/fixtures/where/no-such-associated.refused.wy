@@ -1,0 +1,11 @@
+// `T.Item` is an associated type one of `T`'s bounds gives.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+fn doubled<T>(a: &T) -> U64 where T: Any + Scored, T.Item: Scored:
+    return a.score() * 2
+
+fn main(console: Console<Write>):
+    console.print_int(1)

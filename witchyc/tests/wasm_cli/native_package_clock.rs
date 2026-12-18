@@ -32,7 +32,7 @@ fn a_package_test_clock_is_pinned_and_sleeps_take_no_time() {
         "--clock", &format!("{CASE}:clock=1893456000000"),
     ]) else { return };
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(String::from_utf8(result.stdout).unwrap().lines().count(), 7);
+    assert_eq!(String::from_utf8(result.stdout).unwrap().lines().count(), 8);
 
     let invalid = run("pinned", &["--clock", "test.wy::starts_at_a_fixed_instant:clock=01",
         "--case", "test.wy::starts_at_a_fixed_instant"]).unwrap();

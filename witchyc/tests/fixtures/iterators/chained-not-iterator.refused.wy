@@ -1,0 +1,11 @@
+// The methods are every `Iterator`'s: a type that is not one has none of them.
+import console
+import iter
+
+type Shelf:
+    used: U64
+
+fn main(console: Console<Write>):
+    let shelf = Shelf(used: 2)
+    for n in shelf.take(1):
+        console.print_int(n)

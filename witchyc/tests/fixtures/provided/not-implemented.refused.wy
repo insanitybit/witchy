@@ -1,0 +1,23 @@
+// A type that does not implement the trait has none of its methods.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+    fn beats<T: Any + Scored>(self: &Self, other: &T) -> Bool:
+        return self.score() > other.score()
+
+type Card:
+    rank: U64
+
+type Die:
+    face: U64
+
+impl Scored for Card:
+    fn score(self: &Card) -> U64:
+        return self.rank
+
+fn main(console: Console<Write>):
+    let card = Card(rank: 9)
+    let die = Die(face: 5)
+    console.print(if die.beats(&card): "die" else: "card")

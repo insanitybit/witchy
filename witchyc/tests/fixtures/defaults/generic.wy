@@ -1,0 +1,72 @@
+// Defaults with a generic impl, a trait with a type parameter, an associated type, a method
+// without a receiver, and a default that calls another default.
+import console
+
+trait Start:
+    fn zero() -> Self
+    fn value(self: Self) -> U64
+    fn one_more() -> U64:
+        let zero = Self.zero()
+        return zero.value() + 1
+
+trait Scale<By>:
+    fn scale(self: &Self, by: By) -> U64
+    fn scale_twice(self: &Self, by: By, again: By) -> U64:
+        return self.scale(by) + self.scale(again)
+
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+    fn pair(self: &Self) -> Pair<Self.Item>:
+        let item: Self.Item = self.first()
+        return Pair(item, self.first())
+    fn both(self: &Self) -> Pair<Self.Item>:
+        return self.pair()
+
+type Pair<T>:
+    first: T
+    second: T
+
+type Count:
+    from: U64
+
+impl Start for Count:
+    fn zero() -> Count:
+        return Count(40)
+    fn value(self: Count) -> U64:
+        return self.from
+
+impl Scale<U64> for Count:
+    fn scale(self: &Count, by: U64) -> U64:
+        return self.from * by
+
+impl Scale<Bool> for Count:
+    fn scale(self: &Count, by: Bool) -> U64:
+        if by:
+            return self.from
+        return 0
+
+impl Seq for Count:
+    type Item = U64
+    fn first(self: &Count) -> U64:
+        return self.from
+
+impl<T: Any + Start> Start for Pair<T>:
+    fn zero() -> Pair<T>:
+        return Pair(T.zero(), T.zero())
+    fn value(self: Pair<T>) -> U64:
+        let Pair(first, second) = self
+        return first.value() + second.value()
+
+fn next<T: Any + Start>(like: &T) -> U64:
+    return T.one_more()
+
+fn main(console: Console<Write>):
+    let count = Count(3)
+    console.print_int(Count.one_more())
+    console.print_int(next(&count))
+    console.print_int(Pair.one_more<Count>())
+    console.print_int(count.scale_twice(2, 5))
+    console.print_int(count.scale_twice(true, false))
+    let both = count.both()
+    console.print_int(both.first + both.second)

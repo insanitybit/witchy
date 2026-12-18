@@ -366,6 +366,10 @@ fn check_bodies(
     };
     let CheckpointEnvironment { mut layouts, mut signatures, reach, impls, main, secret_slots, .. } = initial;
     let mut first: Option<Diagnostic> = None;
+    let mut defaults: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for key in signatures.keys() {
+        if let Some((of, method)) = key.rsplit_once('#') && !of.contains(['.', '#']) { defaults.entry(method.to_string()).or_default().push(of.to_string()); }
+    }
     let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for key in signatures.keys() {
         if let Some((name, file)) = key.rsplit_once('@') && file.parse::<u32>().is_ok() { others.entry(name.to_string()).or_default().push(key.clone()); }
@@ -566,6 +570,7 @@ fn check_bodies(
                 signatures: library::Signatures { items: &signatures,
                     reads: cache.as_ref().and_then(|c| c.library_reads.as_ref()).filter(|_| checkpoint.is_some_and(|index| slot < index)) },
                 others: &others,
+                defaults: &defaults,
                 inline_generators: &program.inline_generators,
                 inlining: Vec::new(),
                 adapting: false,

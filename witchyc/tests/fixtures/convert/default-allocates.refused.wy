@@ -1,0 +1,14 @@
+// A default allocates nothing, so a type that needs an allocator to exist has none.
+import console
+import convert
+import option
+import result
+import string
+import vec
+
+fn fresh<T: Any + Default>() -> T:
+    return T.default()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let text: String = fresh<String>()
+    text.discard()

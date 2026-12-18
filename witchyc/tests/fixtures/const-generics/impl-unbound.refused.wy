@@ -1,0 +1,13 @@
+// An impl is written out for the numbers its type is used with, so each of its const
+// parameters is one of the type's const arguments.
+import console
+
+trait Sized:
+    fn size(self: &Self) -> U64
+
+impl<const N: U64> Sized for U64:
+    fn size(self: &U64) -> U64:
+        return N
+
+fn main(console: Console<Write>):
+    console.print_int(1)

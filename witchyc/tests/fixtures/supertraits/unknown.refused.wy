@@ -1,0 +1,6 @@
+// Refused: a supertrait that is no trait.
+trait First: Missing:
+    fn first(self: &Self) -> U64
+
+fn main():
+    return

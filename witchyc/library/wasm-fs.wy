@@ -29,6 +29,22 @@ pub type FsError:
     // No memory for the contents.
     OutOfMemory
 
+// What is at a path: a file and its length in bytes, or a directory.
+pub type FileMetadata:
+    directory: Bool
+    length: U64
+
+impl FileMetadata:
+    pub fn is_file(self: FileMetadata) -> Bool:
+        return !self.directory
+
+    pub fn is_dir(self: FileMetadata) -> Bool:
+        return self.directory
+
+    // A file's length in bytes; 0 for a directory.
+    pub fn len(self: FileMetadata) -> U64:
+        return self.length
+
 impl From<U64> for FsError:
     // An allocator's error code as an FsError, for `?` (docs/decisions.md).
     fn from(code: U64) -> FsError:
@@ -215,6 +231,22 @@ impl Dir<Read>:
         dir.send(path)
         return dir.raw_probe() == 2
 
+    // What is at `path`: a directory, or a file and its length. Err(NotFound): nothing is
+    // there. A file is opened to learn its length and closed again, so a file the run may
+    // not open has no metadata; under the Wasm host opening one reads it, and its bytes
+    // count against what the run may read.
+    pub fn metadata(dir: &Dir<Read>, path: &str) -> Result<FileMetadata, FsError>:
+        dir.send(path)
+        let kind = dir.raw_probe()
+        if kind == 2:
+            return Ok(FileMetadata(directory: true, length: 0))
+        if kind != 1:
+            return Err(NotFound)
+        let file = dir.open(path)?
+        let length = file.rewind()
+        file.close()
+        return Ok(FileMetadata(directory: false, length: length?))
+
     // `exists` and `is_dir` for a path held in a String.
     pub fn exists_path(dir: &Dir<Read>, path: &String) -> Bool:
         dir.send_string(path)
@@ -247,6 +279,27 @@ impl File<Read>:
     // Bytes read into `buffer`, up to its length: the count, 0 at the end.
     pub fn read_some(file: &File<Read>, buffer: &mut [U8]) -> U64:
         return file.raw_read(buffer)
+
+    // Puts the reader `offset` bytes from the file's start, so that the next read is from
+    // there: the file's length. Past the end is the end, where a read gives nothing.
+    // Err(WrongKind): not a file that is positioned (on a native target, a snapshot).
+    pub fn seek(file: &File<Read>, offset: U64) -> Result<U64, FsError>:
+        let size = file.raw_seek(offset)
+        if size == 0:
+            return Err(WrongKind)
+        return Ok(size - 1)
+
+    // Back to the start: the file's length.
+    pub fn rewind(file: &File<Read>) -> Result<U64, FsError>:
+        return file.seek(0)
+
+    // Puts the reader `back` bytes before the file's end, or at its start where the file
+    // is shorter: where it was put, from the start.
+    pub fn seek_from_end(file: &File<Read>, back: U64) -> Result<U64, FsError>:
+        let length = file.seek(0)?
+        let at = if back > length: 0 else: length - back
+        file.seek(at)?
+        return Ok(at)
 
     // Unread bytes in a snapshot-backed file. Does not advance the reader.
     pub fn snapshot_remaining(file: &File<Read>) -> U64:

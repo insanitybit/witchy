@@ -1,0 +1,11 @@
+// `/` on a program's type is its `Div` impl, and this type has none.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+fn main(console: Console<Write>):
+    let total = Money(cents: 10)
+    let half = total / Money(cents: 2)
+    console.print_int(half.cents)

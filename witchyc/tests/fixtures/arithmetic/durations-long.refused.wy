@@ -1,0 +1,6 @@
+// A duration is whole nanoseconds in a U64: some 584 years is the longest.
+import time
+import console
+
+fn main(console: Console<Write>):
+    console.print_int(300000w.ms())

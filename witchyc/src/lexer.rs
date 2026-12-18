@@ -193,8 +193,8 @@ fn scan_line(
                     i += 1;
                 }
                 let written = &line[digits..i];
-                // `250ms`, `30s`, `5m`, `2h`, `1d`, `1w`, `1m30s`: a duration, as U64 milliseconds
-                // (what the clock's methods take and give).
+                // `250ms`, `30s`, `5m`, `2h`, `1d`, `1w`, `1m30s`, `500us`, `40ns`: a duration, as
+                // U64 nanoseconds (library/wasm-time.wy).
                 if !hex && !written.is_empty() && i < bytes.len() && bytes[i].is_ascii_alphabetic() {
                     let mut total: u64 = 0;
                     let mut at = digits;
@@ -205,8 +205,7 @@ fn scan_line(
                         let unit_end = { let mut j = number_end; while j < bytes.len() && bytes[j].is_ascii_alphabetic() { j += 1; } j };
                         let digits_text: String = line[at..number_end].chars().filter(|c| *c != '_').collect();
                         let factor: u64 = match &line[number_end..unit_end] {
-                            "ms" => 1, "s" => 1000, "m" => 60_000, "h" | "hr" => 3_600_000, "d" => 86_400_000, "w" => 604_800_000,
-                            "us" | "ns" => return Err(Diagnostic::new("W0003", base + start..base + unit_end, "a duration is whole milliseconds: `us` and `ns` are finer than it holds")),
+                            "ns" => 1, "us" => 1000, "ms" => 1_000_000, "s" => 1_000_000_000, "m" => 60_000_000_000, "h" | "hr" => 3_600_000_000_000, "d" => 86_400_000_000_000, "w" => 604_800_000_000_000,
                             // `1e300`: an exponent on a number with no point.
                             "e" | "E" if bytes.get(unit_end).is_some_and(|b| b.is_ascii_digit() || *b == b'+' || *b == b'-') => {
                                 let mantissa = &line[at..number_end];
@@ -219,7 +218,7 @@ fn scan_line(
                         }
                         last_factor = factor;
                         let part = digits_text.parse::<u64>().ok().and_then(|n| n.checked_mul(factor)).and_then(|n| total.checked_add(n))
-                            .ok_or_else(|| Diagnostic::new("W0003", base + start..base + unit_end, "a duration beyond U64 milliseconds"))?;
+                            .ok_or_else(|| Diagnostic::new("W0003", base + start..base + unit_end, "a duration is at most U64 nanoseconds, some 584 years"))?;
                         total = part;
                         at = unit_end;
                         // `1m30s`: another number and unit straight after.

@@ -1,0 +1,82 @@
+// `import path`: a path taken apart into its names, parent, stem and extension, and put
+// together by joining, changing the extension and normalising. Nothing is read.
+import console
+import span
+import string
+import option
+import result
+import path
+
+fn show(console: &Console<Write>, part: Option<Span>):
+    match part:
+        Some(text):
+            console.print(text.as_str().unwrap_or("?"))
+        None:
+            console.print("-")
+
+fn shown(console: &Console<Write>, made: Result<String, U64>):
+    match made:
+        Ok(text):
+            console.print(text.as_str())
+            text.discard()
+        Err(code):
+            console.print_int(code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let log = Path.of("/var/logs/today.tar.gz".as_bytes())
+    show(&console, log.file_name())
+    show(&console, log.extension())
+    show(&console, log.file_stem())
+    match log.parent():
+        Some(up):
+            show(&console, Some(up.span()))
+            show(&console, up.file_name())
+        None:
+            console.print("-")
+    let hidden = Path.of("home/.profile".as_bytes())
+    show(&console, hidden.extension())
+    show(&console, hidden.file_stem())
+    let root = Path.of("/".as_bytes())
+    show(&console, root.file_name())
+    if root.parent().is_none() && root.is_absolute() && hidden.is_relative() && Path.of("".as_bytes()).parent().is_none():
+        console.print_int(1)
+    match Path.of("/etc".as_bytes()).parent():
+        Some(up):
+            show(&console, Some(up.span()))
+        None:
+            console.print("-")
+    match Path.of("plain".as_bytes()).parent():
+        Some(up):
+            console.print_int(up.span().len())
+        None:
+            console.print("-")
+    show(&console, Path.of("a/b/".as_bytes()).file_name())
+    show(&console, Path.of("a/..".as_bytes()).file_name())
+    let mut names: U64 = 0
+    for name in Path.of("//a/./b//c/../d/".as_bytes()).components():
+        names = names * 10 + name.len()
+    console.print_int(names)
+    let base = Path.of("logs/2026".as_bytes())
+    if log.starts_with(Path.of("/var/logs".as_bytes())) && !log.starts_with(Path.of("/var/log".as_bytes())) && !log.starts_with(Path.of("var".as_bytes())) && base.starts_with(base):
+        console.print_int(1)
+    shown(&console, base.join(&allocator, Path.of("12/a.txt".as_bytes())))
+    shown(&console, Path.of("logs/".as_bytes()).join(&allocator, Path.of("a.txt".as_bytes())))
+    shown(&console, base.join(&allocator, Path.of("/abs".as_bytes())))
+    shown(&console, root.join(&allocator, Path.of("etc".as_bytes())))
+    shown(&console, Path.of("".as_bytes()).join(&allocator, Path.of("etc".as_bytes())))
+    shown(&console, log.with_extension(&allocator, "zip"))
+    shown(&console, log.with_extension(&allocator, ""))
+    shown(&console, Path.of("notes".as_bytes()).with_extension(&allocator, "md"))
+    shown(&console, root.with_extension(&allocator, "md"))
+    shown(&console, Path.of("//a/./b//c/../d/".as_bytes()).normalize(&allocator))
+    shown(&console, Path.of("a/../../b/../../c".as_bytes()).normalize(&allocator))
+    shown(&console, Path.of("/../a/../..".as_bytes()).normalize(&allocator))
+    shown(&console, Path.of("a/..".as_bytes()).normalize(&allocator))
+    shown(&console, Path.of("".as_bytes()).normalize(&allocator))
+    let owned = match String.from_str(&allocator, "x/y.z"):
+        Ok(made):
+            made
+        Err(code):
+            return
+    show(&console, owned.path().extension())
+    owned.discard()

@@ -41,7 +41,7 @@ fn an_impl_matches_its_trait(){
 }
 #[test]
 fn signatures_and_bodies_are_where_they_belong(){
-    assert!(checked("trait Bad:\n    fn area(self: &Self) -> U64:\n        return 1\n").is_err());
+    // A trait method with a body is a default (`an_impl_has_the_default_methods_it_leaves_out`).
     assert!(checked("fn bare(value: U64) -> U64\n").is_err());
     assert!(checked("impl Area for Plain:\n    fn area(self: &Plain) -> U64\n").is_err());
 }
@@ -480,4 +480,79 @@ fn main():
     let wrong_origin = source.replace("return Present(input)", "return Present(other)");
     let diagnostic = super::check::program(&super::parse(&wrong_origin).unwrap()).err().unwrap();
     assert!(diagnostic.message.contains("borrowed from `other`"), "{}", diagnostic.message);
+}
+const DEFAULTS:&str="trait Sized:\n    fn size(self: &Self) -> U64\n    fn doubled(self: &Self) -> U64:\n        return self.size() * 2\n    fn larger(self: &Self, other: &Self) -> Bool:\n        return self.doubled() > other.doubled()\n\nimpl Sized for Plain:\n    fn size(self: &Plain) -> U64:\n        return self.value\n\n";
+#[test]
+fn an_impl_has_the_default_methods_it_leaves_out(){
+    // On the type, through a bound, and one default through another.
+    checked(&format!("{DEFAULTS}fn run(plain: Plain) -> U64:\n    return plain.doubled()\n")).unwrap();
+    checked(&format!("{DEFAULTS}fn through<T: Sized>(value: &T) -> Bool:\n    return value.larger(value)\n\nfn run(plain: Plain) -> Bool:\n    return through(&plain)\n")).unwrap();
+    // An impl that writes the method has its own, and a generic impl has the default too.
+    checked(&format!("{DEFAULTS}impl Sized for Square:\n    fn size(self: &Square) -> U64:\n        return self.side\n    fn doubled(self: &Square) -> U64:\n        return 7\n\nimpl<T: Sized> Sized for Pair<T>:\n    fn size(self: &Pair<T>) -> U64:\n        return self.first.size()\n\nfn run(pair: Pair<Square>) -> U64:\n    return pair.doubled()\n")).unwrap();
+    // A method with no default is still the impl's to write.
+    assert!(refused(&format!("{DEFAULTS}impl Sized for Square:\n    fn doubled(self: &Square) -> U64:\n        return 7\n")).contains("provides every method of the trait that has no default"));
+}
+#[test]
+fn a_default_method_is_checked_against_its_trait_alone(){
+    // `Self` is a type parameter bound by the trait: no field, and no other trait's method.
+    assert!(refused("trait Sized:\n    fn size(self: &Self) -> U64\n    fn side_of(self: &Self) -> U64:\n        return self.side\n").contains("field place requires a record"));
+    assert!(refused("trait Sized:\n    fn size(self: &Self) -> U64\n    fn other(self: &Self) -> U64:\n        return self.area()\n").contains("no trait this type parameter is bound by"));
+    // A message names `Self` as the source does.
+    let message=refused("trait Sized:\n    fn size(self: &Self) -> U64\n    fn other(self: &Self) -> U64:\n        return held(self)\n\nfn held<T: Any + Area>(shape: &T) -> U64:\n    return shape.area()\n");
+    assert!(crate::diagnostic::source_spelling(&message).contains("`Self` does not implement `Area`"),"{message}");
+    // A signature alone has no type parameters of its own: each impl would write another.
+    assert!(refused("trait Sized:\n    fn size(self: &Self) -> U64\n    fn plus<T>(self: &Self, other: T) -> U64\n").contains("no type parameters of its own"));
+}
+#[test]
+fn a_type_parameter_has_a_trait_from_an_impl_for_every_type(){
+    // `T: Area` has `Twice` from the impl for every `Area`, where a bound asks for it.
+    checked("trait Twice:\n    fn twice_area(self: &Self) -> U64\n\nimpl<T: Area> Twice for T:\n    fn twice_area(self: &T) -> U64:\n        return self.area() * 2\n\nfn wants<T: Twice>(value: &T) -> U64:\n    return value.twice_area()\n\nfn outer<T: Area>(value: &T) -> U64:\n    return wants(value)\n").unwrap();
+    assert!(refused("trait Twice:\n    fn twice_area(self: &Self) -> U64\n\nimpl<T: Area> Twice for T:\n    fn twice_area(self: &T) -> U64:\n        return self.area() * 2\n\nfn wants<T: Twice>(value: &T) -> U64:\n    return value.twice_area()\n\nfn outer<T: Same>(value: &T) -> U64:\n    return wants(value)\n").contains("does not implement `Area`"));
+}
+const SHARED:&str="trait Sized:\n    fn size(self: &Self) -> U64\n\ntrait Weighed:\n    fn size(self: &Self) -> U64\n\ntype Crate:\n    side: U64\n\nimpl Sized for Crate:\n    fn size(self: &Crate) -> U64:\n        return self.side\n\nimpl Weighed for Crate:\n    fn size(self: &Crate) -> U64:\n        return self.side * 9\n\n";
+#[test]
+fn two_traits_give_one_type_a_method_of_one_name(){
+    // Each is called through its trait, or through a bound, which names one of them.
+    checked(&format!("{SHARED}fn run(c: Crate) -> U64:\n    return Sized.size(&c) + Weighed.size(&c)\n")).unwrap();
+    checked(&format!("{SHARED}fn held<T: Weighed>(value: &T) -> U64:\n    return value.size()\n\nfn run(c: Crate) -> U64:\n    return held(&c)\n")).unwrap();
+    // The plain call names neither.
+    assert!(refused(&format!("{SHARED}fn run(c: Crate) -> U64:\n    return c.size()\n")).contains("two traits give this type a method `size`"));
+    // The type's own method of the name is what the plain call means.
+    checked(&format!("{SHARED}impl Crate:\n    fn size(self: &Crate) -> U64:\n        return 1\n\nfn run(c: Crate) -> U64:\n    return c.size() + Sized.size(&c)\n")).unwrap();
+    // One trait twice is still an overlap, and a type has one method of a name of its own.
+    assert!(checked(&format!("{SHARED}impl Sized for Crate:\n    fn size(self: &Crate) -> U64:\n        return 2\n")).is_err());
+    assert!(refused(&format!("{SHARED}impl Crate:\n    fn size(self: &Crate) -> U64:\n        return 1\n\nimpl Crate:\n    fn size(self: &Crate) -> U64:\n        return 2\n")).contains("a type has one method of each name of its own"));
+}
+const SUPERS:&str="trait Ranked: Area:\n    fn rank(self: &Self) -> U64\n\ntype Tile:\n    side: U64\n\nimpl Area for Tile:\n    fn area(self: &Tile) -> U64:\n        return self.side * self.side\n\nimpl Ranked for Tile:\n    fn rank(self: &Tile) -> U64:\n        return self.side\n\n";
+#[test]
+fn a_supertrait_is_a_bound_wherever_its_trait_is_one(){
+    // A `T: Ranked` has `Area`'s methods, and is given where an `Area` is asked for.
+    checked(&format!("{SUPERS}fn both<T: Ranked>(value: &T) -> U64:\n    return value.rank() + value.area()\n\nfn wants<T: Area>(value: &T) -> U64:\n    return value.area()\n\nfn hands<T: Ranked>(value: &T) -> U64:\n    return wants(value)\n\nfn run(tile: Tile) -> U64:\n    return both(&tile) + hands(&tile)\n")).unwrap();
+    // A default method of the trait calls them too.
+    checked(&format!("{SUPERS}trait Scored: Area:\n    fn bonus(self: &Self) -> U64\n    fn score(self: &Self) -> U64:\n        return self.area() + self.bonus()\n")).unwrap();
+    // The other way there is nothing: an `Area` is not `Ranked`.
+    assert!(refused(&format!("{SUPERS}fn down<T: Area>(value: &T) -> U64:\n    return value.rank()\n")).contains("no trait this type parameter is bound by"));
+}
+#[test]
+fn an_impl_is_refused_where_its_type_lacks_a_supertrait(){
+    assert!(refused("trait Ranked: Area:\n    fn rank(self: &Self) -> U64\n\ntype Tile:\n    side: U64\n\nimpl Ranked for Tile:\n    fn rank(self: &Tile) -> U64:\n        return self.side\n").contains("`Tile` does not implement `Area`"));
+    assert!(refused("trait Ranked: Missing:\n    fn rank(self: &Self) -> U64\n").contains("a supertrait names a declared trait"));
+    assert!(refused("trait Up: Down:\n    fn up(self: &Self) -> U64\n\ntrait Down: Up:\n    fn down(self: &Self) -> U64\n").contains("is its own supertrait"));
+}
+#[test]
+fn a_where_clause_is_a_bound_of_its_parameter(){
+    checked("fn held<T>(value: &T) -> U64 where T: Area:\n    return value.area()\n\nfn run(square: Square) -> U64:\n    return held(&square)\n").unwrap();
+    checked("type Both<A, B>:\n    left: A\n    right: B\n\nimpl<A, B> Area for Both<A, B> where A: Area, B: Area:\n    fn area(self: &Both<A, B>) -> U64:\n        return self.left.area() + self.right.area()\n").unwrap();
+    assert!(refused("fn held<T>(value: &T) -> U64 where U: Area:\n    return 1\n").contains("a `where` clause bounds a type parameter declared here"));
+    assert!(refused("fn held<T>(value: &T) -> U64 where T: Area, T.Item: Area:\n    return 1\n").contains("`T.Item` is not one"));
+}
+#[test]
+fn a_trait_gives_a_method_with_type_parameters_of_its_own(){
+    let given="trait Sized:\n    fn size(self: &Self) -> U64\n    fn plus<T: Sized>(self: &Self, other: &T) -> U64:\n        return self.size() + other.size()\n\nimpl Sized for Square:\n    fn size(self: &Square) -> U64:\n        return self.side\n\nimpl Sized for Plain:\n    fn size(self: &Plain) -> U64:\n        return self.value\n\n";
+    // On a type that implements the trait, and through a bound.
+    checked(&format!("{given}fn run(square: Square, plain: Plain) -> U64:\n    return square.plus(&plain)\n")).unwrap();
+    checked(&format!("{given}fn held<A: Sized, B: Sized>(a: &A, b: &B) -> U64:\n    return a.plus(b)\n\nfn run(square: Square, plain: Plain) -> U64:\n    return held(&square, &plain)\n")).unwrap();
+    // No impl writes it again, and a type without the trait has none.
+    assert!(refused(&format!("{given}type Other:\n    n: U64\n\nimpl Sized for Other:\n    fn size(self: &Other) -> U64:\n        return 1\n    fn plus<T: Sized>(self: &Other, other: &T) -> U64:\n        return 2\n")).contains("this method is not one of the trait's"));
+    assert!(refused(&format!("{given}fn run(holder: Holder, plain: Plain) -> U64:\n    return holder.plus(&plain)\n")).contains("no method of this name"));
 }

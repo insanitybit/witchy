@@ -1,0 +1,32 @@
+// `I.Item: Scored` bounds an associated type, which the parameter list cannot say.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+trait Source:
+    type Item
+    fn first(self: &Self) -> Self.Item
+
+type Card:
+    rank: U64
+
+type Deck:
+    top: U64
+
+impl Scored for Card:
+    fn score(self: &Card) -> U64:
+        return self.rank
+
+impl Source for Deck:
+    type Item = Card
+    fn first(self: &Deck) -> Card:
+        return Card(rank: self.top)
+
+fn first_score<S>(source: &S) -> U64 where S: Any + Source, S.Item: Scored:
+    let item = source.first()
+    return item.score()
+
+fn main(console: Console<Write>):
+    let deck = Deck(top: 11)
+    console.print_int(first_score<Deck>(&deck))

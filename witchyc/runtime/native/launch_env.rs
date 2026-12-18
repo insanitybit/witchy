@@ -22,6 +22,8 @@ struct Binding {
     name: [u8; 1025],
     len: usize,
     value: Option<&'static [u8]>,
+    /// The name again, where the guest can be handed it as it is handed a value.
+    spelled: &'static [u8],
 }
 
 const BINDINGS: usize = 256;
@@ -31,6 +33,7 @@ static ENTRIES: Table<Binding, BINDINGS> = Table::new(Binding {
     name: [0; 1025],
     len: 0,
     value: None,
+    spelled: &[],
 });
 /// The name the guest is spelling, a byte at a time.
 static QUERY: Table<u8, 1025> = Table::new(0);
@@ -100,10 +103,14 @@ pub(super) fn witchy_bind_env(option: &CStr) -> bool {
     for (out, byte) in stored.iter_mut().zip(name) {
         *out = *byte;
     }
+    let Some(spelled) = snapshot(name) else {
+        return false;
+    };
     ENTRIES.push(Binding {
         name: stored,
         len: name.len(),
         value,
+        spelled,
     })
 }
 
@@ -147,6 +154,25 @@ extern "C" fn witchy_env_value_byte(grant: u64, index: usize) -> u64 {
         .get()
         .and_then(|value| value.get(index))
         .map_or(256, |&byte| u64::from(byte))
+}
+
+/// `Env.raw_name_at(index)`: choose the name of the set variable at `index`, in the order of
+/// the names' bytes, for `witchy_env_value_byte` to read: its length, or 2^64 - 1 past the last.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_env_name_at(grant: u64, index: u64) -> u64 {
+    check(grant == ENV);
+    // The set names, gathered once, and the one with exactly `index` of them before it.
+    // Names are distinct.
+    let mut names: [&'static [u8]; BINDINGS] = [&[]; BINDINGS];
+    let mut count = 0;
+    for entry in ENTRIES.iter().filter(|entry| entry.value.is_some()) {
+        names[count] = entry.spelled;
+        count += 1;
+    }
+    let names = &names[..count];
+    let name = names.iter().copied().find(|name| names.iter().filter(|other| **other < *name).count() as u64 == index);
+    SELECTED.set(name);
+    name.map_or(u64::MAX, |name| name.len() as u64)
 }
 
 /// The callback consumes the name synchronously and does not mutate bindings.

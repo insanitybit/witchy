@@ -1,0 +1,11 @@
+// `expect` on an error stops the run.
+import console
+import result
+
+fn half(n: U64) -> Result<U64, U64>:
+    if n % 2 == 0:
+        return Ok(n / 2)
+    return Err(n)
+
+fn main(console: Console<Write>):
+    console.print_int(half(3).expect())

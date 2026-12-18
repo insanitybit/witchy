@@ -1,0 +1,188 @@
+// `import btree`: an ordered map. Keys go in scattered and come out in order; a key put in
+// again hands back the entry it had; taking keys out keeps the rest in order, down to none.
+import console
+import option
+import string
+import vec
+import btree
+
+// Whether a lookup found nothing. What is found is a reference, so it is taken apart here
+// and not asked through a method that would borrow it.
+fn none(found: Option<&BTreeEntry<U64, U64>>) -> Bool:
+    match found:
+        Some(entry):
+            return false
+        None:
+            return true
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut map: BTreeMap<U64, U64> = BTreeMap.new()
+    console.print_int(map.len())
+    if none(map.first()) && map.pop_last().is_none():
+        console.print_int(1)
+    // 600 keys, each once, in a scattered order: enough for three levels of nodes.
+    for n in 0..600:
+        let key = (n * 7919) % 10007
+        match map.insert(&allocator, key, n):
+            Ok(before):
+                if before.is_some():
+                    console.print_int(9999)
+            Err(back):
+                console.print_int(9998)
+    console.print_int(map.len())
+    // In order, each greater than the one before.
+    let mut ordered = true
+    let mut seen: U64 = 0
+    let mut last: U64 = 0
+    for entry in map.entries():
+        if seen > 0 && entry.key <= last:
+            ordered = false
+        last = entry.key
+        seen += 1
+    console.print_int(seen)
+    if ordered:
+        console.print_int(1)
+    // Each key finds the value it was put in with.
+    let mut found: U64 = 0
+    for n in 0..600:
+        let key = (n * 7919) % 10007
+        match map.get(&key):
+            Some(value):
+                if *value == n:
+                    found += 1
+            None:
+                found += 0
+    console.print_int(found)
+    let absent: U64 = 10007
+    if !map.contains_key(&absent):
+        console.print_int(1)
+    // A key put in again: the entry it had comes out, and the count stays.
+    match map.insert(&allocator, 7919, 5000):
+        Ok(before):
+            match before:
+                Some(entry):
+                    console.print_int(entry.value)
+                None:
+                    console.print_int(9997)
+        Err(back):
+            console.print_int(9996)
+    console.print_int(map.len())
+    let key: U64 = 7919
+    match map.get_mut(&key):
+        Some(value):
+            *value += 1
+        None:
+            console.print_int(9995)
+    let bumped: U64 = *map.get(&key).unwrap_or(&absent)
+    console.print_int(bumped)
+    // The neighbours of a key, whether or not it is in the map.
+    let least = match map.first():
+        Some(entry):
+            entry.key
+        None:
+            9994
+    let greatest = match map.last():
+        Some(entry):
+            entry.key
+        None:
+            9993
+    console.print_int(least)
+    console.print_int(greatest)
+    let middle: U64 = 5000
+    match map.next_after(&middle):
+        Some(entry):
+            console.print_int(entry.key)
+        None:
+            console.print_int(9992)
+    match map.next_before(&middle):
+        Some(entry):
+            console.print_int(entry.key)
+        None:
+            console.print_int(9991)
+    if none(map.next_after(&greatest)) && none(map.next_before(&least)):
+        console.print_int(1)
+    let mut from: U64 = 0
+    for entry in map.entries_from(&middle):
+        from += 1
+    console.print_int(from)
+    // Every other key out: those left are still in order and still found.
+    let mut gone: U64 = 0
+    for n in 0..600:
+        if n % 2 == 0:
+            let even = (n * 7919) % 10007
+            if map.remove(&even).is_some():
+                gone += 1
+    console.print_int(gone)
+    console.print_int(map.len())
+    if map.remove(&absent).is_none():
+        console.print_int(1)
+    ordered = true
+    seen = 0
+    found = 0
+    for entry in map.entries():
+        if seen > 0 && entry.key <= last:
+            ordered = false
+        last = entry.key
+        seen += 1
+    for n in 0..600:
+        let odd = (n * 7919) % 10007
+        if map.contains_key(&odd) == (n % 2 == 1):
+            found += 1
+    console.print_int(seen)
+    console.print_int(found)
+    if ordered:
+        console.print_int(1)
+    // From both ends until none is left.
+    let mut low: U64 = 0
+    let mut high: U64 = 10008
+    let mut closing = true
+    while map.len() > 0:
+        match map.pop_first():
+            Some(entry):
+                if entry.key < low:
+                    closing = false
+                low = entry.key
+            None:
+                closing = false
+        match map.pop_last():
+            Some(entry):
+                if entry.key > high:
+                    closing = false
+                high = entry.key
+            None:
+                closing = false
+    if closing && low < high:
+        console.print_int(1)
+    console.print_int(map.len())
+    // The nodes are kept for the next keys.
+    for n in 0..40:
+        match map.insert(&allocator, 40 - n, n):
+            Ok(before):
+                before.discard()
+            Err(back):
+                back.discard()
+    console.print_int(map.len())
+    map.discard()
+    // Owners for keys and values: a `String` is ordered by its bytes.
+    let mut names: BTreeMap<String, String> = BTreeMap.new()
+    for word in ["pear", "apple", "quince", "fig", "apple"]:
+        let name = match String.from_str(&allocator, word):
+            Ok(made):
+                made
+            Err(code):
+                return
+        let value = match String.from_str(&allocator, word):
+            Ok(made):
+                made
+            Err(code):
+                name.discard()
+                return
+        match names.insert(&allocator, name, value):
+            Ok(before):
+                before.discard()
+            Err(back):
+                back.discard()
+    console.print_int(names.len())
+    for entry in names.entries():
+        console.print(entry.key.as_str())
+    names.discard()

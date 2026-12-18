@@ -99,6 +99,62 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `HashMap<K, V>.release` | `(input: HashMap<K, V>) -> ()` | Release a map that holds no entries; one that still holds some stops the run (a trap). |
 | `HashMap<K, V>.get_or_insert` | `<'m, Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &'m mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&'m mut V, Missed<K, V>>` | The value stored under `query`, to change in place, or `value` stored under the key `query` makes, after one search either way (`counts.get_or_insert(&allocator, &word, 0)` then `*found += 1`; a get_mut then a put searched twice for each new key). |
 
+## `import hashset` (library/wasm-hashset.wy)
+
+| Function | Signature | What it does |
+| --- | --- | --- |
+| `HashSetItems<'a, K>.next` | `(self: &mut HashSetItems<'a, K>) -> Option<&'a K>` |  |
+| `HashSet<K>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashSet<K>, U64>` | A set with room for `capacity` items before it grows. |
+| `HashSet<K>.len` | `(self: &HashSet<K>) -> U64` |  |
+| `HashSet<K>.is_empty` | `(self: &HashSet<K>) -> Bool` |  |
+| `HashSet<K>.contains` | `<Q: Any + Hash + Equivalent<K>>(self: &HashSet<K>, item: &Q) -> Bool` | Whether an item equal to `item` is in the set. |
+| `HashSet<K>.insert` | `(self: &mut HashSet<K>, allocator: &Allocator, item: K) -> Result<Option<K>, K>` | Put an item in. |
+| `HashSet<K>.remove` | `<Q: Any + Hash + Equivalent<K>>(self: &mut HashSet<K>, item: &Q) -> Option<K>` | Take an item out. |
+| `HashSet<K>.items` | `(self: &HashSet<K>) -> HashSetItems<K>` | Each item: `for item in set.items():`. |
+| `HashSet<K>.take_any` | `(self: &mut HashSet<K>) -> Option<K>` | Take any one item out, for emptying a set whose items have no `Discard`. |
+| `HashSet<K>.try_release` | `(self: HashSet<K>) -> Result<(), HashSet<K>>` | Release a set that holds no items; one that holds some comes back. |
+| `HashSet<K>.is_subset` | `(self: &HashSet<K>, other: &HashSet<K>) -> Bool` | Whether every item of this set is in `other`, and whether none is. |
+| `HashSet<K>.is_disjoint` | `(self: &HashSet<K>, other: &HashSet<K>) -> Bool` |  |
+
+## `import btree` (library/wasm-btree.wy)
+
+| Function | Signature | What it does |
+| --- | --- | --- |
+| `BTreeMap<K, V>.new` | `() -> BTreeMap<K, V>` | An empty map, which holds no memory. |
+| `BTreeMap<K, V>.len` | `(self: &BTreeMap<K, V>) -> U64` |  |
+| `BTreeMap<K, V>.is_empty` | `(self: &BTreeMap<K, V>) -> Bool` |  |
+| `BTreeMap<K, V>.contains_key` | `(self: &BTreeMap<K, V>, key: &K) -> Bool` |  |
+| `BTreeMap<K, V>.get` | `<'m>(self: &'m BTreeMap<K, V>, key: &K) -> Option<&'m V>` | The value of a key. |
+| `BTreeMap<K, V>.get_mut` | `<'m>(self: &'m mut BTreeMap<K, V>, key: &K) -> Option<&'m mut V>` | The value of a key, to change. |
+| `BTreeMap<K, V>.first` | `<'m>(self: &'m BTreeMap<K, V>) -> Option<&'m BTreeEntry<K, V>>` | The entry with the least key, and with the greatest. |
+| `BTreeMap<K, V>.last` | `<'m>(self: &'m BTreeMap<K, V>) -> Option<&'m BTreeEntry<K, V>>` |  |
+| `BTreeMap<K, V>.next_after` | `<'m, 'k>(self: &'m BTreeMap<K, V>, key: &'k K) -> Option<&'m BTreeEntry<K, V>>` | The entry with the least key greater than `key`, and with the greatest key less. |
+| `BTreeMap<K, V>.next_before` | `<'m, 'k>(self: &'m BTreeMap<K, V>, key: &'k K) -> Option<&'m BTreeEntry<K, V>>` |  |
+| `BTreeMap<K, V>.entries` | `(self: &BTreeMap<K, V>) -> BTreeEntries<K, V>` | Each entry from the least key to the greatest: `for entry in map.entries():`. |
+| `BTreeMap<K, V>.entries_from` | `<'m>(self: &'m BTreeMap<K, V>, from: &'m K) -> BTreeEntries<'m, K, V>` | The entries whose keys are `from` or greater, in order. |
+| `BTreeMap<K, V>.insert` | `(self: &mut BTreeMap<K, V>, allocator: &Allocator, key: K, value: V) -> Result<Option<BTreeEntry<K, V>>, BTreeEntry<K, V>>` | Put an entry in. |
+| `BTreeMap<K, V>.place` | `(self: &mut BTreeMap<K, V>, allocator: &Allocator, entry: BTreeEntry<K, V>) -> Result<Option<BTreeEntry<K, V>>, BTreeEntry<K, V>>` | `insert`, of an entry. |
+| `BTreeMap<K, V>.remove` | `(self: &mut BTreeMap<K, V>, key: &K) -> Option<BTreeEntry<K, V>>` | Take a key's entry out. |
+| `BTreeMap<K, V>.pop_first` | `(self: &mut BTreeMap<K, V>) -> Option<BTreeEntry<K, V>>` | Take out the entry with the least key, and with the greatest. |
+| `BTreeMap<K, V>.pop_last` | `(self: &mut BTreeMap<K, V>) -> Option<BTreeEntry<K, V>>` |  |
+| `BTreeEntries<'a, K, V>.next` | `(self: &mut BTreeEntries<'a, K, V>) -> Option<&'a BTreeEntry<K, V>>` |  |
+| `BTreeMap<K, V>.get_entry` | `<'m>(self: &'m BTreeMap<K, V>, key: &K) -> Option<&'m BTreeEntry<K, V>>` | A key's entry. |
+| `BTreeSet<K>.new` | `() -> BTreeSet<K>` | An empty set, which holds no memory. |
+| `BTreeSet<K>.len` | `(self: &BTreeSet<K>) -> U64` |  |
+| `BTreeSet<K>.is_empty` | `(self: &BTreeSet<K>) -> Bool` |  |
+| `BTreeSet<K>.contains` | `(self: &BTreeSet<K>, item: &K) -> Bool` |  |
+| `BTreeSet<K>.insert` | `(self: &mut BTreeSet<K>, allocator: &Allocator, item: K) -> Result<Option<K>, K>` | Put an item in. |
+| `BTreeSet<K>.remove` | `(self: &mut BTreeSet<K>, item: &K) -> Option<K>` | Take an item out. |
+| `BTreeSet<K>.first` | `<'s>(self: &'s BTreeSet<K>) -> Option<&'s K>` | The least item, and the greatest. |
+| `BTreeSet<K>.last` | `<'s>(self: &'s BTreeSet<K>) -> Option<&'s K>` |  |
+| `BTreeSet<K>.pop_first` | `(self: &mut BTreeSet<K>) -> Option<K>` | Take out the least item, and the greatest. |
+| `BTreeSet<K>.pop_last` | `(self: &mut BTreeSet<K>) -> Option<K>` |  |
+| `BTreeSet<K>.items` | `(self: &BTreeSet<K>) -> BTreeItems<K>` | Each item from the least to the greatest: `for item in set.items():`. |
+| `BTreeSet<K>.items_from` | `<'s>(self: &'s BTreeSet<K>, from: &'s K) -> BTreeItems<'s, K>` | The items that are `from` or greater, in order. |
+| `BTreeSet<K>.is_subset` | `(self: &BTreeSet<K>, other: &BTreeSet<K>) -> Bool` | Whether every item of this set is in `other`, and whether none is. |
+| `BTreeSet<K>.is_disjoint` | `(self: &BTreeSet<K>, other: &BTreeSet<K>) -> Bool` |  |
+| `BTreeItems<'a, K>.next` | `(self: &mut BTreeItems<'a, K>) -> Option<&'a K>` |  |
+
 ## `import keymap` (library/wasm-keymap.wy)
 
 | Function | Signature | What it does |
@@ -136,6 +192,20 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `is_sorted` | `<T: Any + Before>(items: &Vec<T>) -> Bool` | Whether each element is not before the one ahead of it. |
 | `search` | `<T: Any + Before>(items: &Vec<T>, key: &T) -> Result<U64, U64>` | Where `key` is in `items`, which are sorted least first: Ok(an index holding an element neither before nor after it), or Err(where it would go to keep them sorted). |
 | `index_of` | `<T: Any + Eq>(items: &Vec<T>, key: &T) -> Result<U64, U64>` | The first index whose element equals `key`. |
+| `sort_by` | `<T: Any, F: fn(&T, &T) -> Bool>(items: &mut Vec<T>, allocator: &Allocator, before: F) -> Result<(), U64>` | Sort in place by a function that says whether its first argument comes before its second, keeping the order of those that neither comes before: a stable sort. |
+| `sort_stable` | `<T: Any + Before>(items: &mut Vec<T>, allocator: &Allocator) -> Result<(), U64>` | A stable sort, least first: elements that are equal keep the order they had. |
+| `sort_by_key` | `<T: Any, K: Before, F: fn(&T) -> K>(items: &mut Vec<T>, allocator: &Allocator, key: F) -> Result<(), U64>` | A stable sort by a key made from each element, least key first: `sort_by_key(&mut people, &allocator, fn(p: &Person) -> U64: p.age)`. |
+| `is_sorted_by` | `<T: Any, F: fn(&T, &T) -> Bool>(items: &Vec<T>, before: F) -> Bool` | Whether each element is not before the one ahead of it, by `before`. |
+| `partition_point` | `<T: Any, F: fn(&T) -> Bool>(items: &Vec<T>, front: F) -> U64` | The number of elements at the front for which `front` holds, in a Vec where they all come before those for which it does not. |
+| `contains` | `<T: Any + Eq>(items: &Vec<T>, key: &T) -> Bool` | Whether an element equals `key`. |
+| `starts_with` | `<T: Any + Eq>(items: &Vec<T>, start: &Vec<T>) -> Bool` | Whether `items` begins with the elements of `start`, and whether it ends with those of `end`. |
+| `ends_with` | `<T: Any + Eq>(items: &Vec<T>, end: &Vec<T>) -> Bool` |  |
+| `min_index` | `<T: Any + Before>(items: &Vec<T>) -> Option<U64>` | The place of the least element, and of the greatest; of equal ones, the first. |
+| `max_index` | `<T: Any + Before>(items: &Vec<T>) -> Option<U64>` |  |
+| `rotate_left` | `<T: Any>(items: &mut Vec<T>, by: U64) -> ()` | Turn the elements `by` places towards the front: the one at `by` comes first, and those before it follow the rest. |
+| `rotate_right` | `<T: Any>(items: &mut Vec<T>, by: U64) -> ()` | Turn the elements `by` places towards the back: the last `by` come first. |
+| `retain` | `<T: Any + Discard, F: fn(&T) -> Bool>(items: &mut Vec<T>, keep: F) -> ()` | Keep the elements for which `keep` holds, in their order; the others are discarded. |
+| `dedup` | `<T: Any + Eq + Discard>(items: &mut Vec<T>) -> ()` | Of each run of neighbouring elements that are equal, keep the first; the others are discarded. |
 
 ## `import deque` (library/wasm-deque.wy)
 
@@ -180,4 +250,13 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `filter` | `<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The items `keep` says yes to. |
 | `filter_owned` | `<T: Any + Discard, I: Any + Iterator<Item = T>, F: Any + fn(&T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The owners `keep` says yes to. |
 | `flatten` | `<'a, T: Any, C: Any + Walk<Item = T>, I: Any + Iterator<Item = &'a C>>(rows: I) -> Iter<&'a T>` | Each item of each container the source gives, in order (a `Vec`, a `Deque`, anything that implements `Walk`): a reference into the container, which the source lends for as long as the generator is in use. |
+| `enumerate` | `<I: Any + Iterator>(source: I) -> (U64, I.Item) -> Iter<()>` | Each item with its position, counted from 0: `(index, item)`. |
+| `take` | `<I: Any + Iterator>(source: I, count: U64) -> Iter<I.Item>` | The first `count` items. |
+| `skip` | `<T, I: Any + Iterator<Item = T>>(source: I, count: U64) -> Iter<T>` | The items after the first `count`, which are copied values. |
+| `chain` | `<T: Any, I: Any + Iterator<Item = T>, J: Any + Iterator<Item = T>>(first: I, second: J) -> Iter<T>` | The items of `first`, then those of `second`. |
+| `step_by` | `<T, I: Any + Iterator<Item = T>>(source: I, step: U64) -> Iter<T>` | The first item and every `step`th after it. |
+| `take_while` | `<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The items up to the first that `keep` says no to. |
+| `skip_while` | `<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, drop: F) -> Iter<T>` | The items from the first that `drop` says no to. |
+| `inspect` | `<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> () nosuspend>(source: I, look: F) -> Iter<T>` | Each item, after `look` has seen it. |
+| `zip` | `<I: Any + Iterator, J: Any + Iterator>(first: I, second: J) -> Zip<I, J> where I.Item: Discard` |  |
 

@@ -1,0 +1,18 @@
+// A path is a view of its text: a name of it does not outlive the String.
+import console
+import span
+import string
+import option
+import path
+
+fn name(allocator: &Allocator) -> Option<Span>:
+    let text = match String.from_str(allocator, "a/b.txt"):
+        Ok(made):
+            made
+        Err(code):
+            unreachable
+    return text.path().file_name()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    if name(&allocator).is_some():
+        console.print_int(1)

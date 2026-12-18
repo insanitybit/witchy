@@ -1,0 +1,1 @@
+two traits give this type a method `size`, `Named` and `Sized`: call the one meant as `Trait.size(value, ...)`

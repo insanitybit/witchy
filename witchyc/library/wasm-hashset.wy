@@ -1,0 +1,105 @@
+// A set of keys (`import hashset`): a `HashMap`'s keys, each once, in no order. (A map's
+// value is stored, so each key carries a `Bool`: the language has no type argument that
+// takes no room.)
+import "wasm-hashmap.wy"
+import "wasm-hash.wy"
+import "wasm-option.wy"
+
+pub sealed type HashSet<K>:
+    map: HashMap<K, Bool>
+
+// A walk over a set's items (`HashSet.items`).
+pub sealed type HashSetItems<'a, K>:
+    entries: HashMapEntries<'a, K, Bool>
+
+impl<'a, K: Any + Hash + Eq> Iterator for HashSetItems<'a, K>:
+    type Item = &'a K
+    pub fn next(self: &mut HashSetItems<'a, K>) -> Option<&'a K>:
+        match self.entries.next():
+            Some(entry):
+                return Some(&entry.key)
+            None:
+                return None
+
+impl<K: Any + Hash + Eq> HashSet<K>:
+    // A set with room for `capacity` items before it grows.
+    pub fn new(allocator: &Allocator, capacity: U64) -> Result<HashSet<K>, U64>:
+        let map: HashMap<K, Bool> = HashMap.for_entries(allocator, capacity)?
+        return Ok(HashSet(map: map))
+
+    pub fn len(self: &HashSet<K>) -> U64:
+        return self.map.len()
+
+    pub fn is_empty(self: &HashSet<K>) -> Bool:
+        return self.map.len() == 0
+
+    // Whether an item equal to `item` is in the set. The item asked with may be a borrowed
+    // form of the one kept, as a `&str` is of a `String`.
+    pub fn contains<Q: Any + Hash + Equivalent<K>>(self: &HashSet<K>, item: &Q) -> Bool:
+        return self.map.contains(item)
+
+    // Put an item in. `Ok(None)`: it is new. `Ok(Some(item))`: an equal one is there
+    // already, the set is as it was and the item comes back. `Err(item)`: there was no
+    // memory for it, and it comes back.
+    pub fn insert(self: &mut HashSet<K>, allocator: &Allocator, item: K) -> Result<Option<K>, K>:
+        match self.map.find(&item):
+            Ok(slot):
+                return Ok(Some(item))
+            Err(code):
+                match self.map.put(allocator, item, true):
+                    Ok:
+                        return Ok(None)
+                    Err(back):
+                        let Entry(key, value) = back
+                        return Err(key)
+
+    // Take an item out.
+    pub fn remove<Q: Any + Hash + Equivalent<K>>(self: &mut HashSet<K>, item: &Q) -> Option<K>:
+        match self.map.remove(item):
+            Ok(entry):
+                let Entry(key, value) = entry
+                return Some(key)
+            Err(code):
+                return None
+
+    // Each item: `for item in set.items():`. The order is the order of the set's cells,
+    // which is not the order the items were put in.
+    pub fn items(self: &HashSet<K>) -> HashSetItems<K>:
+        return HashSetItems(entries: self.map.entries())
+
+    // Take any one item out, for emptying a set whose items have no `Discard`.
+    pub fn take_any(self: &mut HashSet<K>) -> Option<K>:
+        match self.map.take_any():
+            Ok(entry):
+                let Entry(key, value) = entry
+                return Some(key)
+            Err(code):
+                return None
+
+    // Release a set that holds no items; one that holds some comes back.
+    pub fn try_release(self: HashSet<K>) -> Result<(), HashSet<K>>:
+        let HashSet(map) = self
+        match map.try_release():
+            Ok:
+                return Ok(())
+            Err(back):
+                return Err(HashSet(map: back))
+
+impl<K: Any + Hash + Eq + Equivalent<K>> HashSet<K>:
+    // Whether every item of this set is in `other`, and whether none is.
+    pub fn is_subset(self: &HashSet<K>, other: &HashSet<K>) -> Bool:
+        for item in self.items():
+            if !other.contains(item):
+                return false
+        return true
+
+    pub fn is_disjoint(self: &HashSet<K>, other: &HashSet<K>) -> Bool:
+        for item in self.items():
+            if other.contains(item):
+                return false
+        return true
+
+impl<K: Any + Hash + Eq + Discard> Discard for HashSet<K>:
+    fn discard(self: HashSet<K>):
+        let HashSet(map) = self
+        map.discard()

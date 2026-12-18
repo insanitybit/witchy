@@ -1,0 +1,38 @@
+// A Vec by value, first to last: each item is the loop's to keep, and the Vec is gone.
+import console
+import vec
+import iter
+
+type Ticket:
+    seat: U64
+
+impl Discard for Ticket:
+    fn discard(self: Ticket):
+        return
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut seats: Vec<Ticket> = Vec.new()
+    for seat in 1..4:
+        match seats.push_mut(&allocator, Ticket(seat: seat * 5)):
+            Ok:
+                continue
+            Err(ticket):
+                ticket.discard()
+    let mut kept: U64 = 0
+    for ticket in move seats:
+        console.print_int(ticket.seat)
+        kept += ticket.seat
+        ticket.discard()
+    console.print_int(kept)
+    // Leaving early discards the items not yet given.
+    let mut more: Vec<Ticket> = Vec.new()
+    for seat in 1..4:
+        match more.push_mut(&allocator, Ticket(seat: seat)):
+            Ok:
+                continue
+            Err(ticket):
+                ticket.discard()
+    for ticket in move more:
+        console.print_int(ticket.seat)
+        ticket.discard()
+        break

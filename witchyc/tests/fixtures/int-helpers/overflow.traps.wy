@@ -1,0 +1,10 @@
+// `+` past the end of U64 still stops the program: the helpers are for when that is not
+// what is wanted.
+import console
+import option
+import int
+
+fn main(console: Console<Write>):
+    let most: U64 = 18446744073709551615
+    console.print_int(most.saturating_add(1))
+    console.print_int(most + 1)

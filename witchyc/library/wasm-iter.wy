@@ -1,8 +1,14 @@
-// Sequences made from sequences (`import iter`): `map` and `filter` take any `Iterator` (a
-// range, a generator, a type with a `next` of its own) and a function, and are sequences
-// themselves, stepped by a `for` or handed on. Each holds its source and its function and
-// asks for the next item only when it is asked for one. What it holds is disposed of with
-// it where its loop ends (docs/wasm-iteration.md).
+// Sequences made from sequences, and what a sequence is asked at its end (`import iter`).
+// Every `Iterator` (a range, a generator, a type with a `next` of its own) has the methods
+// of `Iter` below: adapters such as `map`, `filter`, `take` and `zip`, each a sequence
+// itself, stepped by a `for` or handed on, and consumers such as `fold`, `find` and
+// `collect`, which step the sequence to its end or to an answer. So a chain reads in order:
+// `numbers.filter(even).map(square).take(3).fold(0, add)`. An adapter holds its source and
+// its function and asks for the next item only when it is asked for one. What it holds is
+// disposed of with it where its loop ends (docs/wasm-iteration.md). Each adapter is also a
+// function of the same name: `map(source, f)`.
+
+import "wasm-vec.wy"
 
 // `f(item)` for each item. The function takes the item as the source gives it, a reference
 // or a view too, and may give one back: what an item borrows, or what the function holds
@@ -36,3 +42,260 @@ pub gen fn flatten<'a, T: Any, C: Any + Walk<Item = T>, I: Any + Iterator<Item =
         let walked: &'a C = row
         for item in walked:
             yield item
+
+// A Vec's items by value, first to last: what `for item in move items` steps
+// (`IntoIterator`, docs/wasm-iteration.md). It owns the items not yet given, and discarding
+// it discards them. They are held in reverse, so each step takes the last.
+pub sealed type VecItems<T>:
+    rest: Vec<T>
+
+impl<T: Any> IntoIterator for Vec<T>:
+    type Iter = VecItems<T>
+    fn into_iter(self: Vec<T>) -> VecItems<T>:
+        let mut rest = self
+        rest.reverse()
+        return VecItems(rest: rest)
+
+impl<T: Any> Iterator for VecItems<T>:
+    type Item = T
+    fn next(self: &mut VecItems<T>) -> Option<T>:
+        match self.rest.take_last_mut():
+            Ok(item):
+                return Some(item)
+            Err(_):
+                return None
+
+impl<T: Any + Discard> Discard for VecItems<T>:
+    fn discard(self: VecItems<T>):
+        self.rest.discard()
+
+// Each item with its position, counted from 0: `(index, item)`.
+pub gen fn enumerate<I: Any + Iterator>(source: I) -> (U64, I.Item):
+    let mut index: U64 = 0
+    for item in source:
+        yield (index, item)
+        index += 1
+
+// The first `count` items. The source is not asked for more.
+pub gen fn take<I: Any + Iterator>(source: I, count: U64) -> I.Item:
+    let mut left: U64 = count
+    if left == 0:
+        return
+    for item in source:
+        yield item
+        left -= 1
+        if left == 0:
+            return
+
+// The items after the first `count`, which are copied values.
+pub gen fn skip<T, I: Any + Iterator<Item = T>>(source: I, count: U64) -> T:
+    let mut left: U64 = count
+    for item in source:
+        if left > 0:
+            left -= 1
+            continue
+        yield item
+
+// The items of `first`, then those of `second`.
+pub gen fn chain<T: Any, I: Any + Iterator<Item = T>, J: Any + Iterator<Item = T>>(first: I, second: J) -> T:
+    for item in first:
+        yield item
+    for item in second:
+        yield item
+
+// The first item and every `step`th after it. A step of 0 or 1 gives every item.
+pub gen fn step_by<T, I: Any + Iterator<Item = T>>(source: I, step: U64) -> T:
+    let mut wait: U64 = 0
+    for item in source:
+        if wait == 0:
+            yield item
+            wait = step
+        if wait > 0:
+            wait -= 1
+
+// The items up to the first that `keep` says no to.
+pub gen fn take_while<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T:
+    for item in source:
+        if !keep(item):
+            return
+        yield item
+
+// The items from the first that `drop` says no to.
+pub gen fn skip_while<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, drop: F) -> T:
+    let mut started = false
+    for item in source:
+        if !started && drop(item):
+            continue
+        started = true
+        yield item
+
+// Each item, after `look` has seen it.
+pub gen fn inspect<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> () nosuspend>(source: I, look: F) -> T:
+    for item in source:
+        look(item)
+        yield item
+
+// The items of two sequences in step, `(left, right)`, until either ends. An item of the
+// first with no partner is discarded.
+pub type Zip<I, J>:
+    first: I
+    second: J
+
+impl<I: Any + Iterator, J: Any + Iterator> Iterator for Zip<I, J> where I.Item: Discard:
+    type Item = (I.Item, J.Item)
+    fn next(self: &mut Zip<I, J>) -> Option<(I.Item, J.Item)>:
+        match self.first.next():
+            Some(left):
+                match self.second.next():
+                    Some(right):
+                        return Some((left, right))
+                    None:
+                        left.discard()
+                        return None
+            None:
+                return None
+
+impl<I: Any + Discard, J: Any + Discard> Discard for Zip<I, J>:
+    fn discard(self: Zip<I, J>):
+        let Zip(first, second) = self
+        first.discard()
+        second.discard()
+
+pub fn zip<I: Any + Iterator, J: Any + Iterator>(first: I, second: J) -> Zip<I, J> where I.Item: Discard:
+    return Zip(first: first, second: second)
+
+// The methods of every `Iterator`. Each has type parameters of its own or a `where` clause, so it
+// is the trait's one function and no type writes it again (docs/wasm-traits.md). A consumer steps
+// the sequence in a `for`, which disposes of it, so it asks that the sequence has `Discard`;
+// a function it takes is a closure that holds numbers and shared references.
+pub trait Iter: Iterator:
+    fn map<R: Any, F: Any + fn(Self.Item) -> R nosuspend>(self: Self, f: F) -> Map<R, Self, F>:
+        return map(self, f)
+
+    // An adapter over copied items names their type: `T`, which the sequence's `Item` is.
+    fn filter<T, F: Any + fn(T) -> Bool nosuspend>(self: Self, keep: F) -> Filter<T, Self, F> where Self: Iterator<Item = T>:
+        return filter(self, keep)
+
+    fn enumerate(self: Self) -> Enumerate<Self> where Self: Any:
+        return enumerate(self)
+
+    fn take(self: Self, count: U64) -> Take<Self> where Self: Any:
+        return take(self, count)
+
+    fn skip<T>(self: Self, count: U64) -> Skip<T, Self> where Self: Iterator<Item = T>:
+        return skip(self, count)
+
+    fn chain<T: Any, J: Any + Iterator<Item = T>>(self: Self, second: J) -> Chain<T, Self, J> where Self: Iterator<Item = T>:
+        return chain(self, second)
+
+    fn step_by<T>(self: Self, step: U64) -> StepBy<T, Self> where Self: Iterator<Item = T>:
+        return step_by(self, step)
+
+    fn take_while<T, F: Any + fn(T) -> Bool nosuspend>(self: Self, keep: F) -> TakeWhile<T, Self, F> where Self: Iterator<Item = T>:
+        return take_while(self, keep)
+
+    fn skip_while<T, F: Any + fn(T) -> Bool nosuspend>(self: Self, drop: F) -> SkipWhile<T, Self, F> where Self: Iterator<Item = T>:
+        return skip_while(self, drop)
+
+    fn inspect<T, F: Any + fn(T) -> () nosuspend>(self: Self, look: F) -> Inspect<T, Self, F> where Self: Iterator<Item = T>:
+        return inspect(self, look)
+
+    fn zip<J: Any + Iterator>(self: Self, second: J) -> Zip<Self, J> where Self.Item: Discard:
+        return zip(self, second)
+
+    // `f(f(f(start, first), second), third)` and so on: one value from them all.
+    fn fold<A: Any, F: fn(A, Self.Item) -> A>(self: Self, start: A, f: F) -> A where Self: Discard:
+        let mut total = start
+        for item in self:
+            total = f(total, item)
+        return total
+
+    // `f(item)` for each item.
+    fn for_each<F: fn(Self.Item) -> ()>(self: Self, f: F) where Self: Discard:
+        for item in self:
+            f(item)
+
+    // How many items there are. Each is discarded.
+    fn count(self: Self) -> U64 where Self: Discard, Self.Item: Discard:
+        let mut seen: U64 = 0
+        for item in self:
+            item.discard()
+            seen += 1
+        return seen
+
+    // Whether `f` says yes to some item. The sequence is asked no further than that one.
+    fn any<F: fn(Self.Item) -> Bool>(self: Self, f: F) -> Bool where Self: Discard:
+        for item in self:
+            if f(item):
+                return true
+        return false
+
+    // Whether `f` says yes to every item.
+    fn all<F: fn(Self.Item) -> Bool>(self: Self, f: F) -> Bool where Self: Discard:
+        for item in self:
+            if !f(item):
+                return false
+        return true
+
+    // The first item `f` says yes to. `f` is asked by reference; an item it says no to is
+    // discarded.
+    fn find<F: fn(&Self.Item) -> Bool>(self: Self, f: F) -> Option<Self.Item> where Self: Discard, Self.Item: Discard:
+        for item in self:
+            if f(&item):
+                return Some(item)
+            item.discard()
+        return None
+
+    // Where the first item `f` says yes to is, counted from 0.
+    fn position<F: fn(Self.Item) -> Bool>(self: Self, f: F) -> Option<U64> where Self: Discard:
+        let mut index: U64 = 0
+        for item in self:
+            if f(item):
+                return Some(index)
+            index += 1
+        return None
+
+    // The last item. Those before it are discarded.
+    fn last(self: Self) -> Option<Self.Item> where Self: Discard, Self.Item: Discard:
+        let mut held: Option<Self.Item> = None
+        for item in self:
+            let before = held
+            held = Some(item)
+            match before:
+                Some(earlier):
+                    earlier.discard()
+                None:
+                    continue
+        return held
+
+    // The item at `index`, counted from 0. Those before it are discarded.
+    fn nth(self: Self, index: U64) -> Option<Self.Item> where Self: Discard, Self.Item: Discard:
+        let mut left = index
+        for item in self:
+            if left == 0:
+                return Some(item)
+            item.discard()
+            left -= 1
+        return None
+
+    // The items in a new `Vec`, in order. `Err(1)`: the allocator refused, and the items
+    // are discarded.
+    fn collect(self: Self, allocator: &Allocator) -> Result<Vec<Self.Item>, U64> where Self: Discard, Self.Item: Discard:
+        let mut items: Vec<Self.Item> = Vec.new()
+        let mut failed = false
+        for item in self:
+            if failed:
+                item.discard()
+                continue
+            match items.push_mut(allocator, item):
+                Ok:
+                    continue
+                Err(back):
+                    back.discard()
+                    failed = true
+        if failed:
+            items.discard()
+            return Err(1)
+        return Ok(items)
+
+impl<I: Any + Iterator> Iter for I

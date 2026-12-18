@@ -1,0 +1,15 @@
+// A prefix is text: a byte is found with `find_byte`.
+import console
+import option
+import string
+import span
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let text = match String.from_str(&allocator, "a,b"):
+        Ok(made):
+            made
+        Err(code):
+            return
+    if text.span().strip_prefix(97).is_some():
+        console.print_int(1)
+    text.discard()

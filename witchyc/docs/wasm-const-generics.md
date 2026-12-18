@@ -1,0 +1,109 @@
+# Const parameters
+
+A function, a type, a trait or an impl may be generic over a whole number: a const
+parameter, `const N: U64`, written after its type parameters.
+
+```
+fn total<const N: U64>(items: &[U64; N]) -> U64:
+    let mut sum: U64 = 0
+    for i in 0..N:
+        sum += items[i]
+    return sum
+
+type Ring<const N: U64>:
+    slots: [U64; N]
+    next: U64
+
+impl<const N: U64> Ring<N>:
+    fn new() -> Ring<N>:
+        return Ring<N>(slots: [0; N], next: 0)
+
+    fn push(self: &mut Ring<N>, value: U64):
+        self.slots[self.next % N] = value
+        self.next += 1
+```
+
+In the declaration the parameter is a number: a value (`0..N`, `self.next % N`), an array's
+length (`[U64; N]`) and a const argument of another declaration (`Ring<N>`,
+`total<N>(&self.slots)`).
+
+## A use writes the numbers
+
+```
+let three: [U64; 3] = [4, 5, 6]
+console.print_int(total<3>(&three))
+let mut ring = Ring<3>.new()
+let wide = Ring<WIDE>.new()
+```
+
+A const argument is a whole number, a module constant (`let WIDE = 6`) or a const
+parameter of the declaration the use is in. It is not found from an argument's type:
+`total(&three)` is refused, with what to write (`const-generics/unwritten.refused.wy`), as
+is a type named without its numbers or with something else for one
+(`missing-arguments.refused.wy`, `not-number.refused.wy`). Arithmetic on a const parameter
+is a value (`N * 8`), not a const argument: `Ring<N + 1>` is refused.
+
+With type parameters the type arguments come first, `Grid<U64, 3, 2>`. A function's type
+arguments are inferred as they are elsewhere, so a call may write the numbers alone, and
+a record is made so: `Pair<2>(left: [true, false], right: [false, false])` for a
+`Pair<Bool, 2>`.
+
+## Each use is a declaration of its own
+
+A declaration with const parameters is a pattern. The compiler writes it out once for
+each list of numbers the program uses it with, before it parses anything
+(`src/parser/const_generics.rs`), and what it writes is an ordinary declaration:
+`Ring<3>` is a record with an array of 3, and `Ring<6>` another. So:
+
+- Dispatch is static and nothing is counted while the program runs. `N` is a literal.
+- Each use is checked with its numbers. `total<4>(&three)` is refused because a
+  `[U64; 3]` is not a `[U64; 4]` (`other-length.refused.wy`). An index the checker can see
+  is past the end is refused where it sees it, and otherwise stops the run as any index
+  does (`index-past.traps.wy`).
+- A contract over a const parameter is one over that use's number, and the proof of each
+  use has the number in hand: `requires row < H` is `row < 2` for a `Grid<3, 2>`
+  (`mixed.wy`, `contract-unmet.refused.wy`).
+- A message names a use as it is written, `Ring<3>`.
+- A pattern nothing uses is not checked past its header: there is no number to check it
+  with.
+
+A use inside a pattern is written out with it, so patterns may use one another and
+themselves (`square<N>` returns a `Grid<U64, N, N>`). A program writes patterns out at most
+4096 times.
+
+## Impls
+
+```
+impl<const N: U64> Sized for Ring<N>:
+    fn size(self: &Ring<N>) -> U64:
+        return N * 8 + 8
+
+impl Tiny for Ring<2>:
+    fn tiny(self: &Ring<2>) -> Bool:
+        return true
+```
+
+An impl with const parameters is written out beside each use of its type: `Ring<3>` has
+`Sized` because the program names `Ring<3>`. So each of the impl's const parameters is a
+const argument of its type, or of its trait where the trait has const parameters; an impl
+whose parameter is neither says no numbers to be written out for and is refused
+(`impl-unbound.refused.wy`). An impl may fix some of the numbers and leave others
+(`impl<const W: U64> Square for Grid<W, 1>`), and one that fixes them all is an ordinary
+impl of that one type: `Ring<3>` has no `tiny` (`impl-other-number.refused.wy`).
+
+Generic code takes the uses as the types they are: `fn measure<S: Sized>(value: &S)` takes
+a `&Ring<3>` and a `&Ring<6>`.
+
+## Limits
+
+- A const parameter is a `U64` (`not-u64.refused.wy`), and comes after the type
+  parameters (`before-type.refused.wy`).
+- A method has the const parameters of its impl and declares none
+  (`method.refused.wy`); write a function.
+- An impl cannot be for every length of an array, `impl<const N: U64> Show for [U64; N]`:
+  an array's length is not a use the compiler can list. Wrap the array in a type with
+  the parameter.
+- Two declarations with const parameters cannot share a name, in one file or in two
+  (`two-named.refused.wy`): a use names the pattern by its name alone.
+
+`const-generics/basic.wy` and `mixed.wy` run each form.

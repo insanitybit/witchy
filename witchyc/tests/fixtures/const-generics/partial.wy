@@ -1,0 +1,29 @@
+// An impl that fixes one number and leaves another, a trait with a const parameter, and a
+// pattern private to its use inside another.
+import console
+
+type Grid<const W: U64, const H: U64>:
+    cells: [[U64; W]; H]
+
+trait Row:
+    fn first(self: &Self) -> U64
+
+impl<const W: U64> Row for Grid<W, 1>:
+    fn first(self: &Grid<W, 1>) -> U64:
+        return self.cells[0][0] + W
+
+trait Holds<const N: U64>:
+    fn room(self: &Self) -> U64
+
+impl<const W: U64, const H: U64> Holds<W> for Grid<W, H>:
+    fn room(self: &Grid<W, H>) -> U64:
+        return W * H
+
+fn room_of<G: Holds<3>>(grid: &G) -> U64:
+    return grid.room()
+
+fn main(console: Console<Write>):
+    let row = Grid<4, 1>(cells: [[7, 0, 0, 0]])
+    console.print_int(row.first())
+    let grid = Grid<3, 2>(cells: [[0; 3]; 2])
+    console.print_int(room_of(&grid))

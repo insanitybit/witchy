@@ -1,0 +1,22 @@
+// A consumer steps the sequence to its end and disposes of it, so the sequence has `Discard`.
+import console
+import vec
+import iter
+
+type Held:
+    items: Vec<U64>
+    at: U64
+
+impl Iterator for Held:
+    type Item = U64
+    fn next(self: &mut Held) -> Option<U64>:
+        if self.at >= self.items.len():
+            return None
+        self.at += 1
+        return Some(self.items[self.at - 1])
+
+fn sum(held: Held) -> U64:
+    return held.fold(0, fn(total: U64, n: U64) -> U64: total + n)
+
+fn main(console: Console<Write>):
+    console.print_int(1)

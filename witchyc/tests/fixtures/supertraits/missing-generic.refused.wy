@@ -1,0 +1,21 @@
+// Refused: a generic impl whose own bounds do not give its type the supertrait.
+trait Scored:
+    fn score(self: &Self) -> U64
+
+trait Ranked: Scored:
+    fn rank(self: &Self) -> U64
+
+type Pair<T>:
+    left: T
+    right: T
+
+impl<T: Scored> Scored for Pair<T>:
+    fn score(self: &Pair<T>) -> U64:
+        return self.left.score()
+
+impl<T> Ranked for Pair<T>:
+    fn rank(self: &Pair<T>) -> U64:
+        return 2
+
+fn main():
+    return

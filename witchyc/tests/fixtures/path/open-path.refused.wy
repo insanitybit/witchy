@@ -1,0 +1,16 @@
+// A path names nothing by itself: a file is opened in a `Dir`, by text.
+import console
+import span
+import string
+import option
+import path
+import fs
+
+fn main(console: Console<Write>, dir: Dir<Read>):
+    let wanted = Path.of("notes.txt".as_bytes())
+    match dir.open(wanted):
+        Ok(file):
+            file.close()
+        Err(error):
+            console.print_int(1)
+    dir.close()

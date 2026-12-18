@@ -1,0 +1,11 @@
+// A clause names a type parameter declared in the same header.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+fn doubled<T: Any + Scored>(a: &T) -> U64 where U: Scored:
+    return a.score() * 2
+
+fn main(console: Console<Write>):
+    console.print_int(1)

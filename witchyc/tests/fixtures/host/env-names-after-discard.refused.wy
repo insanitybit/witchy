@@ -1,0 +1,11 @@
+// The names are owned Strings in an owned Vec: once discarded they are not read.
+import console
+import env
+import vec
+import string
+
+fn main(console: Console<Write>, env: Env, allocator: Allocator):
+    let Ok(names): Vec<String> = env.names(&allocator) else Err(error):
+        return
+    names.discard()
+    console.print_int(names.len())

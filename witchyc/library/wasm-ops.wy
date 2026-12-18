@@ -3,8 +3,13 @@
 // traits: `Rhs` is the right operand's type, so a type may have one impl for each type it is
 // used with (`impl Mul<U64> for Duration`), and the expression's type is that impl's `Output`.
 // Both operands are passed by value: copied in, or moved where they are not copied.
-// `<`, `<=`, `>` and `>=` are from `Before` (library/wasm-sort.wy, which `derive(Before)`
-// makes), and `==` from `Eq`.
+// `/` and `%` are `Div.div` and `Rem.rem`; `&`, `|`, `^`, `<<` and `>>` are `BitAnd.bitand`,
+// `BitOr.bitor`, `BitXor.bitxor`, `Shl.shl` and `Shr.shr`; `-value` is `Neg.neg(value)`, and
+// `~value` and `!value` are `Not.not(value)`. `value[at]` is `value.index(at)`, which `Index`
+// names for generic code, and `value[at] = item` is `value.index_set(at, item)`, `IndexSet`'s.
+// `<`, `<=`, `>` and `>=` are from `Ord` where the type implements it (library/wasm-order.wy)
+// and otherwise from `Before` (library/wasm-sort.wy, which `derive(Before)` makes), and `==`
+// from `Eq`.
 
 pub trait Add<Rhs>:
     type Output: Any
@@ -17,3 +22,50 @@ pub trait Sub<Rhs>:
 pub trait Mul<Rhs>:
     type Output: Any
     fn mul(self: Self, other: Rhs) -> Self.Output
+
+pub trait Div<Rhs>:
+    type Output: Any
+    fn div(self: Self, other: Rhs) -> Self.Output
+
+pub trait Rem<Rhs>:
+    type Output: Any
+    fn rem(self: Self, other: Rhs) -> Self.Output
+
+pub trait Neg:
+    type Output: Any
+    fn neg(self: Self) -> Self.Output
+
+pub trait Not:
+    type Output: Any
+    fn not(self: Self) -> Self.Output
+
+pub trait BitAnd<Rhs>:
+    type Output: Any
+    fn bitand(self: Self, other: Rhs) -> Self.Output
+
+pub trait BitOr<Rhs>:
+    type Output: Any
+    fn bitor(self: Self, other: Rhs) -> Self.Output
+
+pub trait BitXor<Rhs>:
+    type Output: Any
+    fn bitxor(self: Self, other: Rhs) -> Self.Output
+
+pub trait Shl<Rhs>:
+    type Output: Any
+    fn shl(self: Self, other: Rhs) -> Self.Output
+
+pub trait Shr<Rhs>:
+    type Output: Any
+    fn shr(self: Self, other: Rhs) -> Self.Output
+
+// `value[at]`: what reading at a position gives, a copied value. A type says what happens
+// past its end (`Vec` stops the run; `get` asks and answers with a `Result`).
+pub trait Index<I>:
+    type Output: Any
+    fn index(self: &Self, at: I) -> Self.Output
+
+// `value[at] = item`. The item's type is the trait's second parameter, so a type says what
+// it takes at each kind of position.
+pub trait IndexSet<I, V>:
+    fn index_set(self: &mut Self, at: I, item: V)

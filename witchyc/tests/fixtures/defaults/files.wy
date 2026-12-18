@@ -1,0 +1,27 @@
+// A default written in another file: its body is that file's code (it calls a private
+// function there), and this file's impl has the method. A trait of the same name here is
+// this file's own.
+import console
+import "parts/shape.wy"
+
+trait Hidden:
+    fn code(self: &Self) -> U64
+    fn twice(self: &Self) -> U64:
+        return self.code() + 1
+
+type Square:
+    side: U64
+
+impl shape.Area for Square:
+    fn area(self: &Square) -> U64:
+        return self.side * self.side
+
+impl Hidden for Square:
+    fn code(self: &Square) -> U64:
+        return self.side
+
+fn main(console: Console<Write>):
+    let square = Square(3)
+    console.print_int(square.doubled())
+    console.print_int(square.twice())
+    console.print_int(shape.hidden_twice(&shape.Dot(5)))

@@ -1,0 +1,9 @@
+// A use writes the numbers: there is no `Ring` without them.
+import console
+
+type Ring<const N: U64>:
+    slots: [U64; N]
+
+fn main(console: Console<Write>):
+    let ring: Ring = Ring<3>(slots: [0; 3])
+    console.print_int(ring.slots[0])

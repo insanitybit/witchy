@@ -952,7 +952,9 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         MatchArm { variant: "Some".into(), binding: Some(n.split('#').next().unwrap_or(n).to_string()), body: Vec::new(), nested: None, open: Vec::new() },
         MatchArm { variant: "None".into(), binding: None, body: Vec::new(), nested: None, open: Vec::new() },
     ] }).collect();
-    if !owned.is_empty() && owned.iter().all(|(_, ty)| held(ty)) {
+    // One that was given no owner has nothing to hand back, and is discarded so too: a
+    // consumer that ends a sequence (`evens(9).count()`) asks for `Discard`.
+    if owned.iter().all(|(_, ty)| held(ty)) {
         let names: Vec<String> = field_names.iter().map(|n| if owned.iter().any(|(o, _)| o == n) { n.clone() } else { format!("gen#{n}") }).collect();
         let bounds: Vec<Vec<String>> = bounds.iter().zip(&any).map(|(bounds, any)| if *any && !bounds.iter().any(|b| b == "Discard") { bounds.iter().cloned().chain(["Discard".to_string()]).collect() } else { bounds.clone() }).collect();
         let discard = Function {

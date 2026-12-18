@@ -1,0 +1,534 @@
+// `import address`: IPv4 and IPv6 addresses and addresses with ports, read from text and
+// written back as RFC 5952 has them; text that is no address; and what kind each is.
+import console
+import string
+import text
+import option
+import result
+import hash
+import convert
+import address
+fn text_of(address: IpAddr, allocator: &Allocator) -> String:
+    let mut out = match String.new(allocator):
+        Ok(made):
+            made
+        Err(code):
+            unreachable
+    let _ = address.push_to(&mut out, allocator)
+    return out
+
+fn code(error: AddressError) -> U64:
+    match error:
+        Empty:
+            return 1
+        BadDigit:
+            return 2
+        OutOfRange:
+            return 3
+        BadShape:
+            return 4
+        MissingPort:
+            return 5
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut wrong: U64 = 0
+    match IpAddr.parse("127.0.0.1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("127.0.0.1"):
+                wrong += 1
+                console.print("127.0.0.1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("127.0.0.1")
+    match IpAddr.parse("0.0.0.0"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("0.0.0.0"):
+                wrong += 1
+                console.print("0.0.0.0")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("0.0.0.0")
+    match IpAddr.parse("255.255.255.255"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("255.255.255.255"):
+                wrong += 1
+                console.print("255.255.255.255")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("255.255.255.255")
+    match IpAddr.parse("192.168.1.20"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("192.168.1.20"):
+                wrong += 1
+                console.print("192.168.1.20")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("192.168.1.20")
+    match IpAddr.parse("10.1.2.3"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("10.1.2.3"):
+                wrong += 1
+                console.print("10.1.2.3")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("10.1.2.3")
+    match IpAddr.parse("172.31.255.1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("172.31.255.1"):
+                wrong += 1
+                console.print("172.31.255.1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("172.31.255.1")
+    match IpAddr.parse("172.32.0.1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("172.32.0.1"):
+                wrong += 1
+                console.print("172.32.0.1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("172.32.0.1")
+    match IpAddr.parse("169.254.9.9"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("169.254.9.9"):
+                wrong += 1
+                console.print("169.254.9.9")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("169.254.9.9")
+    match IpAddr.parse("224.0.0.251"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("224.0.0.251"):
+                wrong += 1
+                console.print("224.0.0.251")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("224.0.0.251")
+    match IpAddr.parse("8.8.8.8"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("8.8.8.8"):
+                wrong += 1
+                console.print("8.8.8.8")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("8.8.8.8")
+    match IpAddr.parse("::"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("::"):
+                wrong += 1
+                console.print("::")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("::")
+    match IpAddr.parse("::1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("::1"):
+                wrong += 1
+                console.print("::1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("::1")
+    match IpAddr.parse("2001:db8::1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("2001:db8::1"):
+                wrong += 1
+                console.print("2001:db8::1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("2001:db8::1")
+    match IpAddr.parse("2001:0db8:0000:0000:0000:ff00:0042:8329"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("2001:db8::ff00:42:8329"):
+                wrong += 1
+                console.print("2001:0db8:0000:0000:0000:ff00:0042:8329")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("2001:0db8:0000:0000:0000:ff00:0042:8329")
+    match IpAddr.parse("fe80::1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("fe80::1"):
+                wrong += 1
+                console.print("fe80::1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("fe80::1")
+    match IpAddr.parse("ff02::fb"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("ff02::fb"):
+                wrong += 1
+                console.print("ff02::fb")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("ff02::fb")
+    match IpAddr.parse("::ffff:192.0.2.1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("::ffff:c000:201"):
+                wrong += 1
+                console.print("::ffff:192.0.2.1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("::ffff:192.0.2.1")
+    match IpAddr.parse("1:2:3:4:5:6:7:8"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("1:2:3:4:5:6:7:8"):
+                wrong += 1
+                console.print("1:2:3:4:5:6:7:8")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("1:2:3:4:5:6:7:8")
+    match IpAddr.parse("1::8"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("1::8"):
+                wrong += 1
+                console.print("1::8")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("1::8")
+    match IpAddr.parse("1:2:3:4:5:6:7::"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("1:2:3:4:5:6:7:0"):
+                wrong += 1
+                console.print("1:2:3:4:5:6:7::")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("1:2:3:4:5:6:7::")
+    match IpAddr.parse("::2:3:4:5:6:7:8"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("0:2:3:4:5:6:7:8"):
+                wrong += 1
+                console.print("::2:3:4:5:6:7:8")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("::2:3:4:5:6:7:8")
+    match IpAddr.parse("2001:db8:0:0:1:0:0:1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("2001:db8::1:0:0:1"):
+                wrong += 1
+                console.print("2001:db8:0:0:1:0:0:1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("2001:db8:0:0:1:0:0:1")
+    match IpAddr.parse("2001:DB8::A"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("2001:db8::a"):
+                wrong += 1
+                console.print("2001:DB8::A")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("2001:DB8::A")
+    match IpAddr.parse("64:ff9b::192.0.2.33"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("64:ff9b::c000:221"):
+                wrong += 1
+                console.print("64:ff9b::192.0.2.33")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("64:ff9b::192.0.2.33")
+    match IpAddr.parse("fc00::1"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("fc00::1"):
+                wrong += 1
+                console.print("fc00::1")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("fc00::1")
+    match IpAddr.parse("1:0:0:2:0:0:0:3"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("1:0:0:2::3"):
+                wrong += 1
+                console.print("1:0:0:2:0:0:0:3")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("1:0:0:2:0:0:0:3")
+    match IpAddr.parse("0:0:1::"):
+        Ok(address):
+            let shown = text_of(address, &allocator)
+            if !shown.equals_text("0:0:1::"):
+                wrong += 1
+                console.print("0:0:1::")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("0:0:1::")
+    if Ipv4Addr.parse("").is_ok():
+        wrong += 1
+        console.print("")
+    if Ipv4Addr.parse("1.2.3").is_ok():
+        wrong += 1
+        console.print("1.2.3")
+    if Ipv4Addr.parse("1.2.3.4.5").is_ok():
+        wrong += 1
+        console.print("1.2.3.4.5")
+    if Ipv4Addr.parse("256.1.1.1").is_ok():
+        wrong += 1
+        console.print("256.1.1.1")
+    if Ipv4Addr.parse("1.2.3.04").is_ok():
+        wrong += 1
+        console.print("1.2.3.04")
+    if Ipv4Addr.parse("1..2.3").is_ok():
+        wrong += 1
+        console.print("1..2.3")
+    if Ipv4Addr.parse("a.b.c.d").is_ok():
+        wrong += 1
+        console.print("a.b.c.d")
+    if Ipv4Addr.parse("1.2.3.4 ").is_ok():
+        wrong += 1
+        console.print("1.2.3.4 ")
+    if Ipv4Addr.parse("1.2.3.").is_ok():
+        wrong += 1
+        console.print("1.2.3.")
+    if Ipv4Addr.parse("1234.1.1.1").is_ok():
+        wrong += 1
+        console.print("1234.1.1.1")
+    if Ipv4Addr.parse(".1.2.3").is_ok():
+        wrong += 1
+        console.print(".1.2.3")
+    if Ipv6Addr.parse("").is_ok():
+        wrong += 1
+        console.print("")
+    if Ipv6Addr.parse(":").is_ok():
+        wrong += 1
+        console.print(":")
+    if Ipv6Addr.parse("1:2:3:4:5:6:7").is_ok():
+        wrong += 1
+        console.print("1:2:3:4:5:6:7")
+    if Ipv6Addr.parse("1:2:3:4:5:6:7:8:9").is_ok():
+        wrong += 1
+        console.print("1:2:3:4:5:6:7:8:9")
+    if Ipv6Addr.parse("1::2::3").is_ok():
+        wrong += 1
+        console.print("1::2::3")
+    if Ipv6Addr.parse("12345::").is_ok():
+        wrong += 1
+        console.print("12345::")
+    if Ipv6Addr.parse("g::1").is_ok():
+        wrong += 1
+        console.print("g::1")
+    if Ipv6Addr.parse("1:2:3:4:5:6:7:8::").is_ok():
+        wrong += 1
+        console.print("1:2:3:4:5:6:7:8::")
+    if Ipv6Addr.parse(":1::").is_ok():
+        wrong += 1
+        console.print(":1::")
+    if Ipv6Addr.parse("::1:").is_ok():
+        wrong += 1
+        console.print("::1:")
+    if Ipv6Addr.parse("1.2.3.4::").is_ok():
+        wrong += 1
+        console.print("1.2.3.4::")
+    if Ipv6Addr.parse("::1.2.3").is_ok():
+        wrong += 1
+        console.print("::1.2.3")
+    if Ipv6Addr.parse("::1.2.3.4:5").is_ok():
+        wrong += 1
+        console.print("::1.2.3.4:5")
+    if Ipv6Addr.parse("1:::2").is_ok():
+        wrong += 1
+        console.print("1:::2")
+    match SocketAddr.parse("127.0.0.1:80"):
+        Ok(address):
+            let mut shown = match String.new(&allocator):
+                Ok(made):
+                    made
+                Err(code):
+                    return
+            let _ = address.push_to(&mut shown, &allocator)
+            if !shown.equals_text("127.0.0.1:80"):
+                wrong += 1
+                console.print("127.0.0.1:80")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("127.0.0.1:80")
+    match SocketAddr.parse("[::1]:443"):
+        Ok(address):
+            let mut shown = match String.new(&allocator):
+                Ok(made):
+                    made
+                Err(code):
+                    return
+            let _ = address.push_to(&mut shown, &allocator)
+            if !shown.equals_text("[::1]:443"):
+                wrong += 1
+                console.print("[::1]:443")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("[::1]:443")
+    match SocketAddr.parse("10.0.0.1:0"):
+        Ok(address):
+            let mut shown = match String.new(&allocator):
+                Ok(made):
+                    made
+                Err(code):
+                    return
+            let _ = address.push_to(&mut shown, &allocator)
+            if !shown.equals_text("10.0.0.1:0"):
+                wrong += 1
+                console.print("10.0.0.1:0")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("10.0.0.1:0")
+    match SocketAddr.parse("[2001:db8::1]:65535"):
+        Ok(address):
+            let mut shown = match String.new(&allocator):
+                Ok(made):
+                    made
+                Err(code):
+                    return
+            let _ = address.push_to(&mut shown, &allocator)
+            if !shown.equals_text("[2001:db8::1]:65535"):
+                wrong += 1
+                console.print("[2001:db8::1]:65535")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("[2001:db8::1]:65535")
+    match SocketAddr.parse("192.168.0.1:8080"):
+        Ok(address):
+            let mut shown = match String.new(&allocator):
+                Ok(made):
+                    made
+                Err(code):
+                    return
+            let _ = address.push_to(&mut shown, &allocator)
+            if !shown.equals_text("192.168.0.1:8080"):
+                wrong += 1
+                console.print("192.168.0.1:8080")
+            shown.discard()
+        Err(error):
+            wrong += 1
+            console.print("192.168.0.1:8080")
+    if SocketAddr.parse("").is_ok():
+        wrong += 1
+        console.print("")
+    if SocketAddr.parse("127.0.0.1").is_ok():
+        wrong += 1
+        console.print("127.0.0.1")
+    if SocketAddr.parse("127.0.0.1:").is_ok():
+        wrong += 1
+        console.print("127.0.0.1:")
+    if SocketAddr.parse("127.0.0.1:65536").is_ok():
+        wrong += 1
+        console.print("127.0.0.1:65536")
+    if SocketAddr.parse("::1:80").is_ok():
+        wrong += 1
+        console.print("::1:80")
+    if SocketAddr.parse("[::1]").is_ok():
+        wrong += 1
+        console.print("[::1]")
+    if SocketAddr.parse("[::1]80").is_ok():
+        wrong += 1
+        console.print("[::1]80")
+    if SocketAddr.parse("[::1:80").is_ok():
+        wrong += 1
+        console.print("[::1:80")
+    if SocketAddr.parse("1.2.3.4:080").is_ok():
+        wrong += 1
+        console.print("1.2.3.4:080")
+    if SocketAddr.parse("1.2.3.4:8a").is_ok():
+        wrong += 1
+        console.print("1.2.3.4:8a")
+    if SocketAddr.parse("[1.2.3.4]:80").is_ok():
+        wrong += 1
+        console.print("[1.2.3.4]:80")
+    console.print_int(68)
+    console.print_int(wrong)
+    let home = Ipv4Addr.new(127, 0, 0, 1)
+    let lan = Ipv4Addr.parse("192.168.1.20").unwrap_or(home)
+    if home.is_loopback() && !home.is_private() && lan.is_private() && !lan.is_loopback() && Ipv4Addr.parse("172.31.255.1").unwrap_or(home).is_private() && !Ipv4Addr.parse("172.32.0.1").unwrap_or(home).is_private():
+        console.print_int(1)
+    if Ipv4Addr.parse("169.254.9.9").unwrap_or(home).is_link_local() && Ipv4Addr.parse("224.0.0.251").unwrap_or(home).is_multicast() && Ipv4Addr.parse("255.255.255.255").unwrap_or(home).is_broadcast() && Ipv4Addr.parse("0.0.0.0").unwrap_or(home).is_unspecified():
+        console.print_int(1)
+    let parts = lan.octets()
+    console.print_int(U8.to_u64(parts[0]) * 1000 + U8.to_u64(parts[3]))
+    let six = Ipv6Addr.parse("fe80::1").unwrap_or(home.to_ipv6_mapped())
+    let one = Ipv6Addr.parse("::1").unwrap_or(six)
+    if six.is_link_local() && !six.is_loopback() && one.is_loopback() && Ipv6Addr.parse("ff02::fb").unwrap_or(six).is_multicast() && Ipv6Addr.parse("fc00::1").unwrap_or(six).is_unique_local() && Ipv6Addr.parse("::").unwrap_or(six).is_unspecified():
+        console.print_int(1)
+    match home.to_ipv6_mapped().to_ipv4_mapped():
+        Some(back):
+            if back.eq(&home) && six.to_ipv4_mapped().is_none():
+                console.print_int(1)
+        None:
+            console.print_int(0)
+    let groups = Ipv6Addr.new([8193, 3512, 0, 0, 0, 0, 0, 1]).segments()
+    console.print_int(U16.to_u64(groups[0]) + U16.to_u64(groups[7]))
+    match SocketAddr.parse("[::1]:443"):
+        Ok(address):
+            if address.ip.is_loopback() && address.ip.is_ipv6() && address.eq(&SocketAddr.new(V6(one), 443)):
+                console.print_int(U16.to_u64(address.port))
+        Err(error):
+            console.print_int(code(error))
+    for bad in ["", "1.2.3.x:80", "1.2.3.999:80", "1.2.3:80", "::1", "1.2.3.4:99999"]:
+        match SocketAddr.parse(*bad):
+            Ok(address):
+                console.print_int(0)
+            Err(error):
+                console.print_int(code(error))
+
+    // Through `FromStr`, as generic code reads one.
+    match Ipv4Addr.from_str("10.1.2.3"):
+        Ok(address):
+            if address.is_private():
+                console.print_int(1)
+        Err(error):
+            console.print_int(code(error))
+    match SocketAddr.from_str("10.1.2.3"):
+        Ok(address):
+            console.print_int(0)
+        Err(error):
+            console.print_int(code(error))

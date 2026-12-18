@@ -1,0 +1,47 @@
+// A `where` clause adds bounds to type parameters already declared: the same bounds as
+// written in the list, on a function and on an impl.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+trait Named:
+    fn letters(self: &Self) -> U64
+
+type Card:
+    rank: U64
+
+type Pair<A, B>:
+    left: A
+    right: B
+
+impl Scored for Card:
+    fn score(self: &Card) -> U64:
+        return self.rank
+
+impl Named for Card:
+    fn letters(self: &Card) -> U64:
+        return 4
+
+impl Scored for U64:
+    fn score(self: &U64) -> U64:
+        return *self
+
+impl<A, B> Scored for Pair<A, B> where A: Any + Scored, B: Any + Scored:
+    fn score(self: &Pair<A, B>) -> U64:
+        return self.left.score() + self.right.score()
+
+fn total<T, U>(a: &T, b: &U) -> U64 where T: Any + Scored + Named, U: Any + Scored:
+    return a.score() + a.letters() + b.score()
+
+// Part in the list, part in the clause.
+fn doubled<T: Any>(a: &T) -> U64 where T: Scored:
+    return a.score() * 2
+
+fn main(console: Console<Write>):
+    let card = Card(rank: 9)
+    let seven: U64 = 7
+    console.print_int(total<Card, U64>(&card, &seven))
+    console.print_int(doubled<Card>(&card))
+    let pair: Pair<Card, U64> = Pair(left: card, right: 30)
+    console.print_int(pair.score())

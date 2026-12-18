@@ -369,3 +369,132 @@ impl<'a> Walk for Span<'a>:
     pub fn at(self: &Span<'a>, index: U64) -> Result<&'a U8, U64>:
         let bytes = (*self).bytes
         return bytes.at(index)
+
+// The parts of a Span between each `by` and the next: `for field in line.fields(44):`. An
+// empty part is one (`a,,b` has three, and so has `a,b,`); a Span with no separator is one
+// part, and so is an empty Span.
+pub sealed type Fields<'a>:
+    rest: Span<'a>
+    at: U64
+    by: U8
+    done: Bool
+
+impl<'t> Iterator for Fields<'t>:
+    type Item = Span<'t>
+    // The next part, and past its separator. As a word, the part may be kept or returned.
+    pub fn next(self: &mut Fields<'t>) -> Option<Span<'t>>:
+        if (*self).done:
+            return None
+        let bytes = (*self).rest.bytes
+        let from = (*self).at
+        let to = find_byte_from(bytes, (*self).by, from)
+        if to >= bytes.len():
+            (*self).done = true
+        (*self).at = to + 1
+        return Some(Span(bytes.part(from, to)))
+
+impl Span:
+    // Each part between one `byte` and the next, the empty ones too.
+    pub fn fields(self: Span, byte: U8) -> Fields:
+        return Fields(self, 0, byte, false)
+
+    // Without the spaces at the start, and without those at the end.
+    pub fn trim_start(self: Span) -> Span:
+        let bytes = self.bytes
+        let mut from: U64 = 0
+        while from < bytes.len() && bytes[from] == 32:
+            from += 1
+        return Span(bytes.part(from, bytes.len()))
+
+    pub fn trim_end(self: Span) -> Span:
+        let bytes = self.bytes
+        let mut to = bytes.len()
+        while to > 0 && bytes[to - 1] == 32:
+            to -= 1
+        return Span(bytes.part(0, to))
+
+    // Without the spaces, tabs and newlines at either end.
+    pub fn trim_blank(self: Span) -> Span:
+        let bytes = self.bytes
+        let mut from: U64 = 0
+        let mut to = bytes.len()
+        while from < to && blank(bytes[from]):
+            from += 1
+        while from < to && blank(bytes[to - 1]):
+            to -= 1
+        return Span(bytes.part(from, to))
+
+    // What follows this literal at the start, and what comes before it at the end; `None`
+    // where the Span does not start, or end, with it.
+    pub fn strip_prefix<'a>(self: Span<'a>, text: &str) -> Option<Span<'a>>:
+        if !self.starts_with_text(text):
+            return None
+        let bytes = self.bytes
+        return Some(Span(bytes.part(text.byte_len(), bytes.len())))
+
+    pub fn strip_suffix<'a>(self: Span<'a>, text: &str) -> Option<Span<'a>>:
+        if !self.ends_with_text(text):
+            return None
+        let bytes = self.bytes
+        return Some(Span(bytes.part(0, bytes.len() - text.byte_len())))
+
+    // Where `byte` last appears. Err(1): it does not.
+    pub fn find_last_byte(self: Span, byte: U8) -> Result<U64, U64>:
+        let bytes = self.bytes
+        let index = find_last_byte(bytes, byte)
+        if index >= bytes.len():
+            return Err(1)
+        return Ok(index)
+
+    // The parts before and after the last `byte`. Err: there is none, and the Span comes back.
+    pub fn split_last(self: Span, byte: U8) -> Result<Halves, Span>:
+        let bytes = self.bytes
+        match self.find_last_byte(byte):
+            Ok(at):
+                return Ok(.{head: Span(bytes.part(0, at)), tail: Span(bytes.part(at + 1, bytes.len()))})
+            Err(code):
+                return Err(self)
+
+    // How many times `needle` appears, each appearance starting after the one before ends.
+    // An empty needle appears no times.
+    pub fn count_text(self: Span, needle: &str) -> U64:
+        let step = needle.byte_len()
+        if step == 0:
+            return 0
+        let mut count: U64 = 0
+        let mut from: U64 = 0
+        while true:
+            match self.find_text(needle, from):
+                Ok(at):
+                    count += 1
+                    from = at + step
+                Err(code):
+                    return count
+        return count
+
+impl String:
+    // Whether the text holds no bytes.
+    pub fn is_empty(self: &String) -> Bool:
+        return self.byte_len() == 0
+
+    // Whether the last bytes are this literal's, and whether it appears anywhere.
+    pub fn ends_with_text(self: &String, text: &str) -> Bool:
+        return self.span().ends_with_text(text)
+
+    pub fn contains_text(self: &String, text: &str) -> Bool:
+        return self.span().contains_text(text)
+
+    // The text without the spaces, tabs and newlines at either end, as a Span of it.
+    pub fn trimmed(self: &String) -> Span:
+        return self.span().trim_blank()
+
+    // The lines, the words, and the parts between each `byte` and the next, as Spans of the
+    // text: `for line in text.lines():`.
+    pub fn lines(self: &String) -> Lines:
+        return self.span().lines()
+
+    pub fn words(self: &String) -> Words:
+        return self.span().words()
+
+    pub fn fields(self: &String, byte: U8) -> Fields:
+        return self.span().fields(byte)

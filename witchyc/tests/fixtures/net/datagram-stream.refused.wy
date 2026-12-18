@@ -1,0 +1,10 @@
+// A datagram socket is not a connection: it has no stream to read from.
+import console
+import net
+
+fn main(console: Console<Write>, net: Net):
+    let Ok(socket): Datagram = net.datagram("127.0.0.1:47689") else Err(error):
+        return
+    let mut buffer: [U8; 4] = [0, 0, 0, 0]
+    let read = socket.read_some(buffer.slice_mut())
+    socket.close()

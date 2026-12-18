@@ -1,0 +1,7 @@
+// The time is read from a `Clock`: a program that was given none has no `Instant.now`.
+import console
+import time
+
+fn main(console: Console<Write>):
+    let start = Instant.now()
+    console.print_int(start.elapsed().ms())

@@ -1,0 +1,10 @@
+// Closing a datagram socket gives it back to the host: nothing is sent on it afterwards.
+import console
+import net
+
+fn main(console: Console<Write>, net: Net):
+    let Ok(socket): Datagram = net.datagram("127.0.0.1:47689") else Err(error):
+        return
+    socket.close()
+    let ping: [U8; 1] = [1]
+    let sent = socket.send(ping.slice())

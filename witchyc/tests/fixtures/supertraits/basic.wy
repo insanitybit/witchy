@@ -1,0 +1,52 @@
+// A supertrait: a type that implements `Ranked` implements `Scored`, so code bound by
+// `Ranked` calls `Scored`'s methods, gives its values where `Scored` is asked for, and a
+// default of `Ranked` uses them.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+trait Named:
+    fn id(self: &Self) -> U64
+
+trait Ranked: Scored + Named:
+    fn rank(self: &Self) -> U64
+    fn total(self: &Self) -> U64:
+        return self.rank() * 100 + self.score() * 10 + self.id()
+
+// Two levels up: `Scored` and `Named` come with `Ranked`.
+trait Listed: Ranked:
+    fn place(self: &Self) -> U64:
+        return self.total() + 1000
+
+type Player:
+    points: U64
+
+impl Scored for Player:
+    fn score(self: &Player) -> U64:
+        return self.points
+
+impl Named for Player:
+    fn id(self: &Player) -> U64:
+        return 7
+
+impl Ranked for Player:
+    fn rank(self: &Player) -> U64:
+        return 2
+
+impl Listed for Player
+
+fn scored<S: Scored>(value: &S) -> U64:
+    return value.score()
+
+fn ranked<R: Ranked>(value: &R) -> U64:
+    return scored(value) + value.id() + value.rank()
+
+fn listed<L: Listed>(value: &L) -> U64:
+    return ranked(value) + value.place()
+
+fn main(console: Console<Write>):
+    let player = Player(3)
+    console.print_int(player.total())
+    console.print_int(ranked(&player))
+    console.print_int(listed(&player))

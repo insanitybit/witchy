@@ -1,127 +1,260 @@
-// A length of time in whole milliseconds: what `250ms`, `30s` and `1m30s` are. A Duration is
-// its own type, so it is never added to a count or passed where a number of seconds was meant;
-// `d.ms()` is the number when one is wanted (the clock's methods take and give milliseconds).
+// A length of time in whole nanoseconds: what `250ms`, `30s`, `1m30s`, `500us` and `40ns`
+// are, up to some 584 years. A Duration is its own type, so it is never added to a count or
+// passed where a number of seconds was meant; `d.ms()` is the number when one is wanted (the
+// clock's wall time takes and gives milliseconds), and `d.nanos()` all of it. An `Instant`
+// is a reading of the clock that only goes forward, and two of them give a Duration.
 import "wasm-ops.wy"
+import "wasm-option.wy"
 import "wasm-sort.wy"
 import "wasm-hash.wy"
 import "wasm-console.wy"
 import "wasm-string.wy"
 
 pub type Duration:
-    millis: U64
+    nanos: U64
 
 impl Duration:
+    pub fn from_nanos(nanos: U64) -> Duration:
+        Duration(nanos: nanos)
+
+    // From a count of a larger unit; one past what a Duration holds is the longest there is.
+    pub fn from_micros(micros: U64) -> Duration:
+        Duration(nanos: time_scaled(micros, 1000))
+
     pub fn from_ms(ms: U64) -> Duration:
-        Duration(millis: ms)
+        Duration(nanos: time_scaled(ms, 1000000))
+
+    pub fn from_secs(seconds: U64) -> Duration:
+        Duration(nanos: time_scaled(seconds, 1000000000))
+
+    pub fn zero() -> Duration:
+        Duration(nanos: 0)
+
+    pub fn is_zero(self: Duration) -> Bool:
+        self.nanos == 0
+
+    // The whole of it in nanoseconds, and in each larger unit rounded down.
+    pub fn nanos(self: Duration) -> U64:
+        self.nanos
+
+    pub fn micros(self: Duration) -> U64:
+        self.nanos / 1000
 
     pub fn ms(self: Duration) -> U64:
-        self.millis
+        self.nanos / 1000000
 
     // Whole seconds, rounded down.
     pub fn seconds(self: Duration) -> U64:
-        self.millis / 1000
+        self.nanos / 1000000000
+
+    // What is left after the whole seconds, in nanoseconds: under a thousand million.
+    pub fn subsec_nanos(self: Duration) -> U64:
+        self.nanos % 1000000000
 
     pub fn times(self: Duration, count: U64) -> Duration:
-        Duration(millis: self.millis * count)
+        Duration(nanos: self.nanos * count)
+
+    // The sum, and the difference; `None` where it is past what a Duration holds, or below
+    // zero.
+    pub fn checked_add(self: Duration, other: Duration) -> Option<Duration>:
+        if other.nanos > 18446744073709551615 - self.nanos:
+            return None
+        return Some(Duration(nanos: self.nanos + other.nanos))
+
+    pub fn checked_sub(self: Duration, other: Duration) -> Option<Duration>:
+        if other.nanos > self.nanos:
+            return None
+        return Some(Duration(nanos: self.nanos - other.nanos))
+
+    // The difference, or no time where `other` is the longer.
+    pub fn saturating_sub(self: Duration, other: Duration) -> Duration:
+        if other.nanos > self.nanos:
+            return Duration(nanos: 0)
+        return Duration(nanos: self.nanos - other.nanos)
+
+// `count` of a unit `unit` nanoseconds long, or the most a U64 holds.
+fn time_scaled(count: U64, unit: U64) -> U64:
+    if count > 18446744073709551615 / unit:
+        return 18446744073709551615
+    return count * unit
 
 impl Add<Duration> for Duration:
     type Output = Duration
     fn add(self: Duration, other: Duration) -> Duration:
-        Duration(millis: self.millis + other.millis)
+        Duration(nanos: self.nanos + other.nanos)
 
 // `250ms * 4`.
 impl Mul<U64> for Duration:
     type Output = Duration
     fn mul(self: Duration, other: U64) -> Duration:
-        Duration(millis: self.millis * other)
+        Duration(nanos: self.nanos * other)
 
 // Below zero traps, as for U64.
 impl Sub<Duration> for Duration:
     type Output = Duration
     fn sub(self: Duration, other: Duration) -> Duration:
-        Duration(millis: self.millis - other.millis)
+        Duration(nanos: self.nanos - other.nanos)
 
 impl Before for Duration:
     fn before(self: &Duration, other: &Duration) -> Bool:
-        (*self).millis < (*other).millis
+        (*self).nanos < (*other).nanos
 
 impl Eq for Duration:
     fn eq(self: &Duration, other: &Duration) -> Bool:
-        (*self).millis == (*other).millis
+        (*self).nanos == (*other).nanos
 
 impl Hash for Duration:
     fn hash(self: &Duration) -> U64:
-        let millis = (*self).millis
-        millis.hash()
+        let nanos = (*self).nanos
+        nanos.hash()
 
 impl Clock:
     // The time since `start`, an earlier `clock.now_ms()`; none if the clock went back.
     pub fn since(clock: &Clock, start: U64) -> Duration:
         let now = clock.now_ms()
         if now < start:
-            return Duration(millis: 0)
-        Duration(millis: now - start)
+            return Duration(nanos: 0)
+        Duration.from_ms(now - start)
 
-// How much of `left` milliseconds is whole `unit`s, and what is left after them.
+// A reading of the clock that only goes forward: where a wall time may be set back, a later
+// Instant is never before an earlier one. It is a place in time and not a time of day, so
+// it has no number of its own: two of them give the Duration between.
+pub sealed type Instant:
+    nanos: U64
+
+impl Instant:
+    // The clock's reading now. A package test's clock stands where the test puts it.
+    pub fn now(clock: &Clock) -> Instant:
+        Instant(nanos: clock.raw_monotonic_ns())
+
+    // The time from this reading to now.
+    pub fn elapsed(self: Instant, clock: &Clock) -> Duration:
+        Instant.now(clock).since(self)
+
+    // The time from `earlier` to this reading; none where `earlier` is the later.
+    pub fn since(self: Instant, earlier: Instant) -> Duration:
+        if earlier.nanos > self.nanos:
+            return Duration(nanos: 0)
+        Duration(nanos: self.nanos - earlier.nanos)
+
+    // The same, or `None` where `earlier` is the later.
+    pub fn checked_since(self: Instant, earlier: Instant) -> Option<Duration>:
+        if earlier.nanos > self.nanos:
+            return None
+        return Some(Duration(nanos: self.nanos - earlier.nanos))
+
+    // This reading moved on by `length`, and back by it; `None` past either end of the clock.
+    pub fn checked_add(self: Instant, length: Duration) -> Option<Instant>:
+        if length.nanos > 18446744073709551615 - self.nanos:
+            return None
+        return Some(Instant(nanos: self.nanos + length.nanos))
+
+    pub fn checked_sub(self: Instant, length: Duration) -> Option<Instant>:
+        if length.nanos > self.nanos:
+            return None
+        return Some(Instant(nanos: self.nanos - length.nanos))
+
+// `start + 5s`: a deadline. Past the end of the clock traps, as for U64.
+impl Add<Duration> for Instant:
+    type Output = Instant
+    fn add(self: Instant, other: Duration) -> Instant:
+        Instant(nanos: self.nanos + other.nanos)
+
+// `later - earlier`: the time between, and none where `earlier` is the later.
+impl Sub<Instant> for Instant:
+    type Output = Duration
+    fn sub(self: Instant, other: Instant) -> Duration:
+        self.since(other)
+
+impl Before for Instant:
+    fn before(self: &Instant, other: &Instant) -> Bool:
+        (*self).nanos < (*other).nanos
+
+impl Eq for Instant:
+    fn eq(self: &Instant, other: &Instant) -> Bool:
+        (*self).nanos == (*other).nanos
+
+impl Discard for Instant:
+    fn discard(self: Instant):
+        return
+
+// How much of `left` nanoseconds is whole `unit`s, and what is left after them.
 fn time_part(left: U64, unit: U64) -> (U64, U64):
     (left / unit, left % unit)
 
-// `"${d}"`: each unit that is not zero, largest first: `1m30s`, `2h5m`, `250ms`; `0ms` for none.
+// `"${d}"`: each unit that is not zero, largest first: `1m30s`, `2h5m`, `250ms`, `1ms500us`;
+// `0ms` for none.
 impl Show for Duration:
     fn show_on(self: Duration, console: &Console<Write>):
-        if self.millis == 0:
+        if self.nanos == 0:
             console.write("0ms")
             return
-        let mut left = self.millis
-        let (days, after_days) = time_part(left, 86400000)
+        let mut left = self.nanos
+        let (days, after_days) = time_part(left, 86400000000000)
         left = after_days
         if days > 0:
             console.write_u64(days)
             console.write("d")
-        let (hours, after_hours) = time_part(left, 3600000)
+        let (hours, after_hours) = time_part(left, 3600000000000)
         left = after_hours
         if hours > 0:
             console.write_u64(hours)
             console.write("h")
-        let (minutes, after_minutes) = time_part(left, 60000)
+        let (minutes, after_minutes) = time_part(left, 60000000000)
         left = after_minutes
         if minutes > 0:
             console.write_u64(minutes)
             console.write("m")
-        let (seconds, millis) = time_part(left, 1000)
+        let (seconds, after_seconds) = time_part(left, 1000000000)
         if seconds > 0:
             console.write_u64(seconds)
             console.write("s")
+        let (millis, after_millis) = time_part(after_seconds, 1000000)
         if millis > 0:
             console.write_u64(millis)
             console.write("ms")
+        let (micros, nanos) = time_part(after_millis, 1000)
+        if micros > 0:
+            console.write_u64(micros)
+            console.write("us")
+        if nanos > 0:
+            console.write_u64(nanos)
+            console.write("ns")
 
     fn push_on(self: Duration, text: &mut String, allocator: &Allocator) -> Result<(), U64>:
-        if self.millis == 0:
+        if self.nanos == 0:
             return text.push_text(allocator, "0ms")
-        let mut left = self.millis
-        let (days, after_days) = time_part(left, 86400000)
+        let mut left = self.nanos
+        let (days, after_days) = time_part(left, 86400000000000)
         left = after_days
         if days > 0:
             push_u64(text, allocator, days)?
             text.push_text(allocator, "d")?
-        let (hours, after_hours) = time_part(left, 3600000)
+        let (hours, after_hours) = time_part(left, 3600000000000)
         left = after_hours
         if hours > 0:
             push_u64(text, allocator, hours)?
             text.push_text(allocator, "h")?
-        let (minutes, after_minutes) = time_part(left, 60000)
+        let (minutes, after_minutes) = time_part(left, 60000000000)
         left = after_minutes
         if minutes > 0:
             push_u64(text, allocator, minutes)?
             text.push_text(allocator, "m")?
-        let (seconds, millis) = time_part(left, 1000)
+        let (seconds, after_seconds) = time_part(left, 1000000000)
         if seconds > 0:
             push_u64(text, allocator, seconds)?
             text.push_text(allocator, "s")?
+        let (millis, after_millis) = time_part(after_seconds, 1000000)
         if millis > 0:
             push_u64(text, allocator, millis)?
             text.push_text(allocator, "ms")?
+        let (micros, nanos) = time_part(after_millis, 1000)
+        if micros > 0:
+            push_u64(text, allocator, micros)?
+            text.push_text(allocator, "us")?
+        if nanos > 0:
+            push_u64(text, allocator, nanos)?
+            text.push_text(allocator, "ns")?
         return Ok(())
 
 // Holds no owner: a record of Durations can derive Discard and go in a map that is discarded.

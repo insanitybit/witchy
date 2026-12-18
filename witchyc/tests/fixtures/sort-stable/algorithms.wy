@@ -1,0 +1,59 @@
+// The stable sorts and the algorithms on a Vec in `import sort`: equal keys keep their order,
+// and each algorithm works in place.
+import console
+import option
+import vec
+import string
+import sort
+import hash
+
+type Person:
+    name: U64
+    age: U64
+
+fn show(console: &Console<Write>, items: &Vec<U64>):
+    let mut line: U64 = 0
+    for item in items:
+        line = line * 10 + *item
+    console.print_int(line)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut people: Vec<Person> = Vec.new()
+    for n in 0..12:
+        let _ = people.push_mut(&allocator, Person(name: n, age: (n * 5) % 4))
+    match sort_by_key(&mut people, &allocator, fn(p: &Person) -> U64: p.age):
+        Ok:
+            for person in &people:
+                console.print_int(person.age * 100 + person.name)
+        Err(code):
+            console.print_int(code)
+    let mut numbers: Vec<U64> = Vec.new()
+    for n in [5, 3, 8, 3, 1, 9, 5, 5, 2]:
+        let _ = numbers.push_mut(&allocator, *n)
+    let _ = sort_stable(&mut numbers, &allocator)
+    show(&console, &numbers)
+    let _ = sort_by(&mut numbers, &allocator, fn(a: &U64, b: &U64) -> Bool: *a > *b)
+    show(&console, &numbers)
+    if is_sorted_by(&numbers, fn(a: &U64, b: &U64) -> Bool: *a > *b) && !is_sorted(&numbers):
+        console.print_int(1)
+    console.print_int(partition_point(&numbers, fn(n: &U64) -> Bool: *n > 4))
+    dedup(&mut numbers)
+    show(&console, &numbers)
+    rotate_left(&mut numbers, 2)
+    show(&console, &numbers)
+    rotate_right(&mut numbers, 3)
+    show(&console, &numbers)
+    retain(&mut numbers, fn(n: &U64) -> Bool: *n % 2 == 1)
+    show(&console, &numbers)
+    console.print_int(min_index(&numbers).unwrap_or(99) * 10 + max_index(&numbers).unwrap_or(99))
+    let nine: U64 = 9
+    let four: U64 = 4
+    if contains(&numbers, &nine) && !contains(&numbers, &four):
+        console.print_int(1)
+    let mut head: Vec<U64> = Vec.new()
+    let _ = head.push_mut(&allocator, numbers[0])
+    if starts_with(&numbers, &head) && !ends_with(&numbers, &head):
+        console.print_int(1)
+    head.discard()
+    numbers.discard()
+    people.close()

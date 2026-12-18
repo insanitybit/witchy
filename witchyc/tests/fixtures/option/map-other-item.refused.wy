@@ -1,0 +1,8 @@
+// The function takes what the option holds.
+import console
+import option
+
+fn main(console: Console<Write>):
+    let seven: Option<U64> = Some(7)
+    let more = seven.map(fn(flag: Bool) -> U64: 1)
+    console.print_int(more.unwrap_or(0))

@@ -1,0 +1,73 @@
+// Const parameters: a function, a type, its impls and a trait, each written out for the
+// numbers it is used with. `N` is a number in the body and a length in its types.
+import console
+
+let WIDE = 6
+
+fn total<const N: U64>(items: &[U64; N]) -> U64:
+    let mut sum: U64 = 0
+    for i in 0..N:
+        sum += items[i]
+    return sum
+
+fn filled<const N: U64>(value: U64) -> [U64; N]:
+    return [value; N]
+
+type Ring<const N: U64>:
+    slots: [U64; N]
+    next: U64
+
+impl<const N: U64> Ring<N>:
+    fn new() -> Ring<N>:
+        return Ring<N>(slots: [0; N], next: 0)
+
+    fn push(self: &mut Ring<N>, value: U64):
+        self.slots[self.next % N] = value
+        self.next += 1
+
+    fn capacity(self: &Ring<N>) -> U64:
+        return N
+
+    fn sum(self: &Ring<N>) -> U64:
+        return total<N>(&self.slots)
+
+trait Sized:
+    fn size(self: &Self) -> U64
+
+impl<const N: U64> Sized for Ring<N>:
+    fn size(self: &Ring<N>) -> U64:
+        return N * 8 + 8
+
+// One impl for one number, beside the impl for every number.
+trait Tiny:
+    fn tiny(self: &Self) -> Bool
+
+impl Tiny for Ring<2>:
+    fn tiny(self: &Ring<2>) -> Bool:
+        return true
+
+type Pair<T, const N: U64>:
+    left: [T; N]
+    right: [T; N]
+
+fn measure<S: Sized>(value: &S) -> U64:
+    return value.size()
+
+fn main(console: Console<Write>):
+    let three: [U64; 3] = [4, 5, 6]
+    console.print_int(total<3>(&three))
+    console.print_int(total<4>(&filled<4>(10)))
+    let mut ring = Ring<3>.new()
+    for n in 0..5:
+        ring.push(n + 1)
+    console.print_int(ring.sum())
+    console.print_int(ring.capacity())
+    let wide = Ring<WIDE>.new()
+    console.print_int(measure(&wide))
+    console.print_int(measure(&ring))
+    let small = Ring<2>.new()
+    if small.tiny():
+        console.print_int(small.capacity())
+    let pair: Pair<Bool, 2> = Pair<2>(left: [true, false], right: [false, false])
+    if pair.left[0] && !pair.right[1]:
+        console.print_int(1)

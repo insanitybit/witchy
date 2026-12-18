@@ -422,7 +422,7 @@ impl Checker<'_> {
             // is another type than the target's (`x *= y` is written out by the parser, its
             // target one expression used twice).
             if let a::Statement::Assign { target, operation: "=", value } = stmt
-                && let a::Expression::Binary(op @ ("+" | "-" | "*"), left, _) = &value.kind && **left == *target
+                && let a::Expression::Binary(op @ ("+" | "-" | "*" | "/" | "%"), left, _) = &value.kind && **left == *target
                 && let Some(held) = self.hint(target).filter(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_) | Ty::Param { .. }))
                 && let Ok(Some(given)) = self.infer_hint(value, None, 0, &mut 0) && given != held {
                 let shown = |this: &Self, ty: Ty| match ty { Ty::Param { index, .. } => this.generics.get(index as usize).cloned().unwrap_or_default(), _ => this.layouts.type_name(ty).unwrap_or_else(|_| "another type".into()) };
@@ -1148,6 +1148,27 @@ impl Checker<'_> {
                     let plain = written.is_none() && array.is_none() && !slice;
                     let mut implements = |name: &str| plain && ty.is_some_and(|ty| self.satisfies(ty, name, &[]).is_ok());
                     let (walk, walk_mut, iterator) = (implements("Walk"), implements("WalkMut"), implements("Iterator") || implements("LendingIterator"));
+                    // By value (docs/wasm-iteration.md): `for item in move c`, and `for item in c`
+                    // of a type that is neither stepped nor walked, take the container and step
+                    // what its `IntoIterator.into_iter` makes of it.
+                    let moved = matches!(start.kind, a::Expression::Unary("move", _));
+                    let lent = unique || matches!(start.kind, a::Expression::Unary("&", _));
+                    let taken = !lent && !iterator && (moved || !walk) && implements("IntoIterator");
+                    if taken {
+                        if index.is_some() { return Err(error("`for index, item in` walks a container by position; `IntoIterator` gives items only: count them in a `let mut` of the loop's own")); }
+                        let given = match &start.kind { a::Expression::Unary("move", inner) => (**inner).clone(), _ => start.clone() };
+                        let at = start.span.clone();
+                        let callee = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name("IntoIterator".into()), span: at.clone() }), "into_iter".into()), span: at.clone() };
+                        let over = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![given]), span: at };
+                        let statements = [a::Statement::For { index: None, binding: binding.clone(), start: over, end: None, invariants: invariants.clone(), body: body.clone() }];
+                        let (inner, _) = self.block(&statements)?;
+                        out.extend(inner);
+                        break 'walk;
+                    }
+                    if moved && plain && !iterator {
+                        let shown = ty.and_then(|ty| self.layouts.type_name(ty).ok()).unwrap_or_else(|| "this type".to_string());
+                        return Err(error(format!("`for item in move c` takes the container and gives its items by value, which `{shown}` does by implementing `IntoIterator`: write `impl IntoIterator for {shown}:` with `type Iter` and `into_iter(self: Self) -> Self.Iter`, or walk it with `for item in &c`")));
+                    }
                     // Taken as a sequence: written with no `&`, by a type that is one.
                     let stepped = iterator && !unique && !matches!(start.kind, a::Expression::Unary("&", _));
                     if plain && !stepped && !(if unique { walk_mut } else { walk }) { return Err(self.not_walked(start, ty, iterator)); }

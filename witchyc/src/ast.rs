@@ -465,7 +465,10 @@ pub enum Declaration {
         span: Range<usize>,
     },
     /// `trait Name:` followed by method signatures. `Self` is the implementing type.
-    Trait { name: String, generics: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, span: Range<usize> },
+    /// `defaults` names the methods written with a body: an impl that leaves one out has it.
+    /// `supers` are the traits written after its name (`trait Ordered: Eq + Before:`), each as
+    /// a bound's text: a type that implements this one implements those.
+    Trait { name: String, generics: Vec<String>, supers: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, defaults: Vec<String>, span: Range<usize> },
     /// `type Name<T> = Type`: another spelling of a type, not a new one.
     Alias { name: String, lifetimes: Vec<String>, generics: Vec<String>, ty: Type },
     /// `type Name<T>:` followed by variants: a value is exactly one of them.

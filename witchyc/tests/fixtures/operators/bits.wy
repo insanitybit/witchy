@@ -1,0 +1,58 @@
+// `& | ^ << >>` and `~value` on a program's type are its `BitAnd`, `BitOr`, `BitXor`, `Shl`,
+// `Shr` and `Not` impls; `!value` on a type that is no Bool is `Not` too.
+import console
+import ops
+
+type Flags:
+    bits: U8
+
+impl BitAnd<Flags> for Flags:
+    type Output = Flags
+    fn bitand(self: Flags, other: Flags) -> Flags:
+        return Flags(bits: self.bits & other.bits)
+
+impl BitOr<Flags> for Flags:
+    type Output = Flags
+    fn bitor(self: Flags, other: Flags) -> Flags:
+        return Flags(bits: self.bits | other.bits)
+
+impl BitXor<Flags> for Flags:
+    type Output = Flags
+    fn bitxor(self: Flags, other: Flags) -> Flags:
+        return Flags(bits: self.bits ^ other.bits)
+
+impl Shl<U64> for Flags:
+    type Output = Flags
+    fn shl(self: Flags, other: U64) -> Flags:
+        return Flags(bits: self.bits << other)
+
+impl Shr<U64> for Flags:
+    type Output = Flags
+    fn shr(self: Flags, other: U64) -> Flags:
+        return Flags(bits: self.bits >> other)
+
+impl Not for Flags:
+    type Output = Flags
+    fn not(self: Flags) -> Flags:
+        return Flags(bits: ~self.bits)
+
+fn both<T: Any + BitAnd<T, Output = T>>(a: T, b: T) -> T:
+    return a & b
+
+fn show(console: &Console<Write>, flags: Flags):
+    console.print_int(U8.to_u64(flags.bits))
+
+fn main(console: Console<Write>):
+    let read = Flags(bits: 1)
+    let write = Flags(bits: 2)
+    let all = read | write
+    show(&console, all)
+    show(&console, all & write)
+    show(&console, all ^ read)
+    show(&console, read << 3)
+    show(&console, Flags(bits: 128) >> 7)
+    show(&console, ~all)
+    show(&console, !all)
+    show(&console, both<Flags>(all, read))
+    // Precedence is the numbers': `|` loosest, then `^`, then `&`, then the shifts.
+    show(&console, read | write & write << 1 ^ read)

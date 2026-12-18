@@ -50,7 +50,7 @@ still freshly recompiles packaged source with the operator-selected trusted
 compiler and optional Lean root, compares exact module/receipt identities, and
 validates the independently supplied host grant. Existing proof audit, complete
 installation hashes, process-group cleanup and no-overwrite publication remain
-in force. Metadata cannot select a profile or confer authority.
+in force. FileMetadata cannot select a profile or confer authority.
 
 `scripts/test-wasm-frame.mjs` (a Node suite, removed 2026-11-16 with Node; docs/decisions.md) contains the focused controls. Its explicitly
 UNADMITTED raw-engine diagnostic first validates original bytes, adds a memory

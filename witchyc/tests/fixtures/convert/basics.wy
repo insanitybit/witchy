@@ -1,0 +1,110 @@
+// `import convert`: `Default`, `Clone`, `TryFrom` and `FromStr`, on the numbers, on `String`,
+// `Vec` and `Option`, on a program's own type, and through bounds in generic code.
+import console
+import convert
+import option
+import result
+import string
+import vec
+
+type Settings:
+    retries: U64
+    verbose: Bool
+
+impl Default for Settings:
+    fn default() -> Settings:
+        return Settings(retries: U64.default() + 3, verbose: Bool.default())
+
+fn fresh<T: Any + Default>() -> T:
+    return T.default()
+
+fn read<T: Any + Default + FromStr>(text: &str) -> T where T.Error: Discard:
+    match T.from_str(text):
+        Ok(value):
+            return value
+        Err(error):
+            error.discard()
+            return T.default()
+
+impl Discard for ParseError:
+    fn discard(self: ParseError):
+        return
+
+fn code(error: ParseError) -> U64:
+    match error:
+        Empty:
+            return 1
+        NotDigit:
+            return 2
+        OutOfRange:
+            return 3
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(Settings.default().retries)
+    console.print_int(fresh<U64>() + U8.to_u64(fresh<U8>()))
+    let small: Result<U8, U64> = U8.try_from(200)
+    console.print_int(U8.to_u64(small.unwrap_or(0)))
+    let big: Result<U8, U64> = U8.try_from(300)
+    console.print_int(U8.to_u64(big.unwrap_or(1)))
+    let signed: Result<I64, U64> = I64.try_from(41)
+    console.print_int(I64.bits(signed.unwrap_or(0) + 1))
+    let back: Result<U64, I64> = U64.try_from(0 - 5)
+    console.print_int(back.unwrap_or(7))
+    console.print_int(read<U64>("1234"))
+    console.print_int(read<U64>("12x4"))
+    console.print_int(U8.to_u64(read<U8>("255")) + U8.to_u64(read<U8>("256")))
+    match U64.from_str("18446744073709551616"):
+        Ok(n):
+            console.print_int(n)
+        Err(error):
+            console.print_int(code(error))
+    match U64.from_str("18446744073709551615"):
+        Ok(n):
+            console.print_int(n % 1000)
+        Err(error):
+            console.print_int(code(error))
+    match I64.from_str("-9223372036854775808"):
+        Ok(n):
+            console.print_int(I64.bits(n + 9223372036854775807 + 2))
+        Err(error):
+            console.print_int(code(error))
+    match I64.from_str("-17"):
+        Ok(n):
+            console.print_int(I64.bits(n + 20))
+        Err(error):
+            console.print_int(code(error))
+    match I64.from_str(""):
+        Ok(n):
+            console.print_int(0)
+        Err(error):
+            console.print_int(code(error))
+    if read<Bool>("true") && !read<Bool>("false"):
+        console.print_int(1)
+    let name = match String.from_str(&allocator, "witchy"):
+        Ok(made):
+            made
+        Err(code):
+            return
+    match name.clone(&allocator):
+        Ok(copy):
+            console.print_int(copy.byte_len())
+            copy.discard()
+        Err(code):
+            console.print_int(code)
+    name.discard()
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 4)
+    let _ = numbers.push_mut(&allocator, 5)
+    match numbers.clone(&allocator):
+        Ok(copy):
+            console.print_int(copy.len() * 10 + copy[1])
+            copy.discard()
+        Err(code):
+            console.print_int(code)
+    numbers.discard()
+    let held: Option<U64> = Some(9)
+    match held.clone(&allocator):
+        Ok(copy):
+            console.print_int(copy.unwrap_or(0))
+        Err(code):
+            console.print_int(code)

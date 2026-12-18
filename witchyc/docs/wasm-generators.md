@@ -72,7 +72,9 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   generator's record is disposed of field by field wherever it ends, in another file than
   its `gen fn`'s too. A generator whose owners are all of its own type parameters' types
   (`source: I`) implements `Discard` when those types do (`I: Discard`), so generic code
-  that takes `I: Any + Discard + Iterator` takes it (`iterators/adapter-owning.wy`). One
+  that takes `I: Any + Discard + Iterator` takes it (`iterators/adapter-owning.wy`); one
+  given no owner at all implements it too, so a consumer may end it (`evens(9).count()`,
+  `iterators/chained.wy`). One
   that holds an owner of a written type (`items: Vec<U64>`) does not: in generic code step
   it by `next()` and end it with `finish()`. Owner *locals* kept across a `yield` are below.
 - A local's type is written (`let mut n: U64 = 1`) unless its value shows it: a whole number is a

@@ -1,0 +1,11 @@
+// Each use is checked with its numbers: the index is in range for 3, and for 2 the run stops there.
+import console
+
+fn third<const N: U64>(items: &[U64; N]) -> U64:
+    return items[2]
+
+fn main(console: Console<Write>):
+    let three: [U64; 3] = [4, 5, 6]
+    let two: [U64; 2] = [4, 5]
+    console.print_int(third<3>(&three))
+    console.print_int(third<2>(&two))

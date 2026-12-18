@@ -1,0 +1,259 @@
+//! Const parameters (`fn sum<const N: U64>`, `type Grid<const W: U64, const H: U64>`,
+//! docs/wasm-const-generics.md): a declaration with one is a pattern, written out once for
+//! each list of numbers it is used with, before anything is parsed. So `Grid<3, 2>` is a type
+//! of its own, with arrays of lengths the checker knows and proofs over those numbers, and
+//! nothing after this file knows of const parameters.
+use super::{Diagnostic, Kind, Token};
+use crate::ast::Expression;
+use std::collections::BTreeMap;
+
+/// Between a declaration's name and the numbers of one of its uses, in that use's own name.
+pub(crate) const MARK: &str = "__witchy_n";
+
+fn refuse(at: &Token, message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Diagnostic::new("W0100", at.span.clone(), message) }
+fn word<'a>(token: Option<&'a Token>) -> Option<&'a str> { match token.map(|t| &t.kind) { Some(Kind::Name(name)) => Some(name), _ => None } }
+fn symbol(token: Option<&Token>, wanted: &str) -> bool { matches!(token.map(|t| &t.kind), Some(Kind::Symbol(s)) if *s == wanted) }
+/// `const` where a parameter list declares one: after `<` or `,`, before `N:`.
+fn declares(tokens: &[Token], at: usize) -> bool {
+    word(tokens.get(at)) == Some("const") && at > 0 && (symbol(tokens.get(at - 1), "<") || symbol(tokens.get(at - 1), ","))
+        && word(tokens.get(at + 1)).is_some() && symbol(tokens.get(at + 2), ":")
+}
+/// The index of the `>` that closes the list opened at `open`, and where its top-level commas are.
+fn list(tokens: &[Token], open: usize) -> Option<(usize, Vec<usize>)> {
+    let (mut angle, mut other, mut commas) = (0usize, 0usize, Vec::new());
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        match &token.kind {
+            Kind::Symbol("<") => angle += 1,
+            Kind::Symbol(">") => { angle -= 1; if angle == 0 { return (other == 0).then_some((at, commas)); } }
+            Kind::Symbol("(" | "[") => other += 1,
+            Kind::Symbol(")" | "]") => { if other == 0 { return None; } other -= 1; }
+            Kind::Symbol(",") if angle == 1 && other == 0 => commas.push(at),
+            Kind::Newline | Kind::Indent | Kind::Dedent | Kind::End => return None,
+            _ => {}
+        }
+    }
+    None
+}
+/// The name of one use: `Grid` with 3 and 2 is `Grid__witchy_n3_2`, before the `@file` of a
+/// name private to its file.
+fn named(base: &str, values: &[u64]) -> String {
+    let (head, file) = match base.find('@') { Some(at) => base.split_at(at), None => (base, "") };
+    format!("{head}{MARK}{}{file}", values.iter().map(u64::to_string).collect::<Vec<_>>().join("_"))
+}
+
+struct Pattern {
+    /// Its tokens, without its const parameters.
+    tokens: Vec<Token>,
+    consts: Vec<String>,
+    /// Where its name is among `tokens`; an impl has none.
+    name: Option<usize>,
+    /// An impl's: the declaration whose uses it is written out with, and for each of that
+    /// one's const arguments the impl's parameter there, or the number it is for.
+    of: Option<(String, Vec<Result<String, u64>>)>,
+}
+
+struct Expansion<'a> {
+    constants: &'a BTreeMap<String, Expression>,
+    named: BTreeMap<String, Pattern>,
+    impls: Vec<Pattern>,
+    made: std::collections::BTreeSet<String>,
+    /// The functions declared without const parameters.
+    plain: std::collections::BTreeSet<String>,
+    waiting: Vec<(String, Vec<u64>)>,
+}
+
+impl Expansion<'_> {
+    fn value(&self, tokens: &[Token]) -> Option<u64> {
+        match tokens { [Token { kind: Kind::Integer(n), .. }] => Some(*n), [Token { kind: Kind::Name(name), .. }] => match self.constants.get(name) { Some(Expression::Integer(n)) => Some(*n), _ => None }, _ => None }
+    }
+    /// `tokens` with each use of a pattern (`Grid<3, 2>`, `sum<4>(...)`) as the name of what
+    /// is written out for it.
+    fn uses(&mut self, tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
+        if !tokens.iter().any(|t| matches!(&t.kind, Kind::Name(name) if self.named.contains_key(name))) { return Ok(tokens); }
+        let mut out = Vec::with_capacity(tokens.len());
+        let mut at = 0;
+        while at < tokens.len() {
+            let token = &tokens[at];
+            let Some(pattern) = word(Some(token)).and_then(|name| self.named.get(name)) else { out.push(token.clone()); at += 1; continue };
+            let Kind::Name(name) = &token.kind else { unreachable!() };
+            let count = pattern.consts.len();
+            let typed = name.starts_with(|c: char| c.is_ascii_uppercase());
+            let wanted = || format!("`{}` has const parameters, and a use gives each a whole number, a constant or a const parameter of its own: `{}<{}>`", name.split('@').next().unwrap_or(name), name.split('@').next().unwrap_or(name), vec!["4"; count].join(", "));
+            let found = if symbol(tokens.get(at + 1), "<") { list(&tokens, at + 1) } else { None };
+            let Some((close, commas)) = found else {
+                // A function's name may be a local's or a field's too; a type's is its own. A
+                // call of the name is the function's where no other function has the name.
+                let called = symbol(tokens.get(at + 1), "(") && !self.plain.contains(name) && !(at > 0 && word(tokens.get(at - 1)) == Some("fn"));
+                if (typed || called) && !(at > 0 && symbol(tokens.get(at - 1), ".")) { return Err(refuse(token, wanted())); }
+                out.push(token.clone()); at += 1; continue
+            };
+            let mut edges = vec![at + 1];
+            edges.extend(commas);
+            edges.push(close);
+            let arguments: Vec<&[Token]> = edges.windows(2).map(|pair| &tokens[pair[0] + 1..pair[1]]).collect();
+            let values: Option<Vec<u64>> = if arguments.len() < count { None } else { arguments[arguments.len() - count..].iter().map(|a| self.value(a)).collect() };
+            let Some(values) = values else {
+                if typed { return Err(refuse(token, wanted())); }
+                out.push(token.clone()); at += 1; continue
+            };
+            let instance = named(name, &values);
+            out.push(Token { kind: Kind::Name(instance.clone()), span: token.span.start..tokens[close].span.end });
+            // The type arguments written before the numbers stay, as a list of their own.
+            if arguments.len() > count {
+                let last = edges[arguments.len() - count];
+                out.push(tokens[at + 1].clone());
+                out.extend(self.uses(tokens[at + 2..last].to_vec())?);
+                out.push(tokens[close].clone());
+            }
+            if self.made.insert(instance) { self.waiting.push((name.clone(), values)); }
+            at = close + 1;
+        }
+        Ok(out)
+    }
+    /// What a pattern is with these numbers for its const parameters.
+    fn written(&self, pattern: &Pattern, values: &BTreeMap<&str, u64>, name: Option<String>) -> Vec<Token> {
+        let mut tokens = pattern.tokens.clone();
+        for at in 0..tokens.len() {
+            let Kind::Name(word) = &tokens[at].kind else { continue };
+            let Some(value) = values.get(word.as_str()) else { continue };
+            if at > 0 && symbol(tokens.get(at - 1), ".") { continue; }
+            tokens[at].kind = Kind::Integer(*value);
+        }
+        if let (Some(at), Some(name)) = (pattern.name, name) { tokens[at].kind = Kind::Name(name); }
+        tokens
+    }
+    fn expand(&mut self, out: &mut Vec<Token>) -> Result<(), Diagnostic> {
+        let mut rounds = 0usize;
+        while let Some((name, values)) = self.waiting.pop() {
+            rounds += 1;
+            if rounds > 4096 { return Err(Diagnostic::new("W0100", 0..0, "a program writes a declaration with const parameters out at most 4096 times")); }
+            let pattern = &self.named[&name];
+            let bound: BTreeMap<&str, u64> = pattern.consts.iter().map(String::as_str).zip(values.iter().copied()).collect();
+            let mut written = vec![self.written(pattern, &bound, Some(named(&name, &values)))];
+            for pattern in &self.impls {
+                let Some((of, places)) = &pattern.of else { continue };
+                if *of != name { continue; }
+                let mut bound: BTreeMap<&str, u64> = BTreeMap::new();
+                let fits = places.iter().zip(&values).all(|(place, value)| match place {
+                    Ok(parameter) => *bound.entry(parameter.as_str()).or_insert(*value) == *value,
+                    Err(number) => number == value,
+                });
+                if fits { written.push(self.written(pattern, &bound, None)); }
+            }
+            for tokens in written { let tokens = self.uses(tokens)?; out.extend(tokens); }
+        }
+        Ok(())
+    }
+}
+
+/// The program's tokens with each declaration that has const parameters written out for the
+/// numbers it is used with, after the rest.
+pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression>) -> Result<Vec<Token>, Diagnostic> {
+    if !(0..tokens.len()).any(|at| declares(&tokens, at)) { return Ok(tokens); }
+    let mut expansion = Expansion { constants, named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
+    let mut kept: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut end_token = None;
+    let mut at = 0;
+    while at < tokens.len() {
+        if matches!(tokens[at].kind, Kind::End) { end_token = Some(tokens[at].clone()); break; }
+        // One declaration: its line, and the block under it.
+        let mut end = at;
+        while !matches!(tokens[end].kind, Kind::Newline | Kind::End) { end += 1; }
+        if matches!(tokens[end].kind, Kind::Newline) {
+            end += 1;
+            if matches!(tokens.get(end).map(|t| &t.kind), Some(Kind::Indent)) {
+                let mut depth = 0usize;
+                loop {
+                    match tokens[end].kind { Kind::Indent => depth += 1, Kind::Dedent => depth -= 1, Kind::End => break, _ => {} }
+                    end += 1;
+                    if depth == 0 { break; }
+                }
+            }
+        }
+        let declaration = &tokens[at..end];
+        at = end;
+        let mut head = 0;
+        while head < 4 && word(declaration.get(head)).is_some_and(|w| !matches!(w, "fn" | "type" | "trait" | "impl")) { head += 1; }
+        let keyword = word(declaration.get(head)).filter(|w| matches!(*w, "fn" | "type" | "trait" | "impl"));
+        let open = match keyword { Some("impl") => head + 1, Some(_) => head + 2, None => 0 };
+        let listed = keyword.is_some() && symbol(declaration.get(open), "<") && (open + 1..declaration.len()).take_while(|i| !matches!(declaration[*i].kind, Kind::Newline)).any(|i| declares(declaration, i))
+            && list(declaration, open).is_some_and(|(close, _)| (open + 1..close).any(|i| declares(declaration, i)));
+        // A method's list is not one: a method has the const parameters of its impl.
+        let elsewhere = |from: usize| (from..declaration.len()).find(|i| declares(declaration, *i));
+        if !listed {
+            if let Some(stray) = elsewhere(0) {
+                return Err(refuse(&declaration[stray], "a const parameter is declared by a function, a type, a trait or an impl, not by a method or a function type: a method has the const parameters of its impl"));
+            }
+            kept.extend_from_slice(declaration);
+            continue;
+        }
+        let (close, commas) = list(declaration, open).expect("found above");
+        if let Some(stray) = elsewhere(close) {
+            return Err(refuse(&declaration[stray], "a const parameter is declared by a function, a type, a trait or an impl, not by a method or a function type: a method has the const parameters of its impl"));
+        }
+        let mut edges = vec![open];
+        edges.extend(commas);
+        edges.push(close);
+        let mut consts = Vec::new();
+        let mut first = None;
+        for (index, pair) in edges.windows(2).enumerate() {
+            let parameter = &declaration[pair[0] + 1..pair[1]];
+            if word(parameter.first()) != Some("const") {
+                if first.is_some() { return Err(refuse(&parameter[0], "const parameters are written after the type parameters: `<T, const N: U64>`")); }
+                continue;
+            }
+            let name = word(parameter.get(1)).expect("`declares` found a name");
+            if parameter.len() != 4 || word(parameter.get(3)) != Some("U64") { return Err(refuse(&parameter[0], format!("a const parameter is a `U64`: `const {name}: U64`"))); }
+            if consts.iter().any(|c| c == name) { return Err(refuse(&parameter[1], format!("the const parameter `{name}` is declared twice"))); }
+            consts.push(name.to_string());
+            first.get_or_insert(index);
+        }
+        let first = first.expect("a const parameter was found");
+        // Without them: the type parameters before, or no list at all.
+        let cut = if first == 0 { open..close + 1 } else { edges[first]..close };
+        let mut body: Vec<Token> = declaration[..cut.start].to_vec();
+        body.extend_from_slice(&declaration[cut.end..]);
+        if keyword == Some("impl") {
+            expansion.impls.push(Pattern { tokens: body, consts, name: None, of: None });
+            continue;
+        }
+        let Some(name) = word(declaration.get(head + 1)) else { return Err(refuse(&declaration[head], "a declaration with const parameters has a name")); };
+        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, name: Some(head + 1), of: None }).is_some() {
+            return Err(refuse(&declaration[head + 1], format!("two declarations with const parameters are named `{}`: a use names one by its name alone", name.split('@').next().unwrap_or(name))));
+        }
+    }
+    // An impl is written out with the type or the trait whose const arguments are its parameters.
+    for index in 0..expansion.impls.len() {
+        let pattern = &expansion.impls[index];
+        let header = pattern.tokens.iter().position(|t| matches!(t.kind, Kind::Newline)).unwrap_or(pattern.tokens.len());
+        let mut references: Vec<(String, Vec<Result<String, u64>>)> = Vec::new();
+        for at in 0..header {
+            let Some(other) = word(pattern.tokens.get(at)).and_then(|name| expansion.named.get_key_value(name)) else { continue };
+            if !symbol(pattern.tokens.get(at + 1), "<") { continue; }
+            let Some((close, commas)) = list(&pattern.tokens[..header], at + 1) else { continue };
+            let mut edges = vec![at + 1];
+            edges.extend(commas);
+            edges.push(close);
+            let arguments: Vec<&[Token]> = edges.windows(2).map(|pair| &pattern.tokens[pair[0] + 1..pair[1]]).collect();
+            let count = other.1.consts.len();
+            if arguments.len() < count { continue; }
+            let places: Option<Vec<Result<String, u64>>> = arguments[arguments.len() - count..].iter().map(|argument| match argument {
+                [Token { kind: Kind::Name(name), .. }] if pattern.consts.contains(name) => Some(Ok(name.clone())),
+                other => expansion.value(other).map(Err),
+            }).collect();
+            if let Some(places) = places { references.push((other.0.clone(), places)); }
+        }
+        // The type an impl is for comes last in its header; the trait before it.
+        let binds = |places: &[Result<String, u64>]| pattern.consts.iter().all(|c| places.iter().any(|p| p.as_ref().ok() == Some(c)));
+        let Some(of) = references.iter().rev().find(|(_, places)| binds(places)).cloned() else {
+            let at = pattern.tokens.first().expect("an impl has tokens");
+            return Err(refuse(at, format!("an impl's const parameter is a const argument of its type or of its trait, which says the numbers the impl is for: `impl<const N: U64> Trait for Type<N>`; `{}` is not one", pattern.consts.iter().find(|c| !references.iter().any(|(_, places)| places.iter().any(|p| p.as_ref().ok() == Some(*c)))).unwrap_or(&pattern.consts[0]))));
+        };
+        expansion.impls[index].of = Some(of);
+    }
+    expansion.plain = kept.windows(2).filter(|pair| word(pair.first()) == Some("fn")).filter_map(|pair| word(pair.get(1)).map(str::to_string)).collect();
+    let mut out = expansion.uses(kept)?;
+    expansion.expand(&mut out)?;
+    out.extend(end_token);
+    Ok(out)
+}

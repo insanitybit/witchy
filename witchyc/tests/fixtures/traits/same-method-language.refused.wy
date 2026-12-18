@@ -1,0 +1,18 @@
+// Refused: `Iterator`'s `next` is called by the language by name, so a type that implements
+// it has no other `next`.
+import console
+
+type Count:
+    from: U64
+
+impl Iterator for Count:
+    type Item = U64
+    fn next(self: &mut Count) -> Option<U64>:
+        return None
+
+impl Count:
+    fn next(self: &Count) -> U64:
+        return self.from + 1
+
+fn main(console: Console<Write>):
+    console.print_int(1)

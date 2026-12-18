@@ -1,0 +1,41 @@
+// Type parameters beside const parameters, one pattern used inside another, a constant
+// for a number, a generator and a contract over the number.
+import console
+import option
+
+let ROWS = 2
+
+type Grid<T, const W: U64, const H: U64>:
+    cells: [[T; W]; H]
+
+impl<T, const W: U64, const H: U64> Grid<T, W, H>:
+    fn width(self: &Grid<T, W, H>) -> U64:
+        return W
+
+    fn area(self: &Grid<T, W, H>) -> U64:
+        return W * H
+
+// The cell is in range for every use: `row < H` and `column < W` are the caller's to show,
+// and with them the proof of each use finds both indexes inside its arrays.
+fn cell<const W: U64, const H: U64>(grid: &Grid<U64, W, H>, row: U64, column: U64) -> U64:
+    requires row < H
+    requires column < W
+    return grid.cells[row][column]
+
+gen fn countdown<const FROM: U64>() -> U64:
+    let mut left: U64 = FROM
+    while left > 0:
+        left -= 1
+        yield left
+
+fn square<const N: U64>() -> Grid<U64, N, N>:
+    return Grid<N, N>(cells: [[1; N]; N])
+
+fn main(console: Console<Write>):
+    let grid: Grid<U64, 3, ROWS> = Grid<3, ROWS>(cells: [[1, 2, 3], [4, 5, 6]])
+    console.print_int(grid.width() * 10 + grid.area())
+    console.print_int(cell<3, ROWS>(&grid, 1, 2))
+    for n in countdown<3>():
+        console.print_int(n)
+    let big = square<4>()
+    console.print_int(cell<4, 4>(&big, 3, 3))

@@ -1,0 +1,32 @@
+// A default with a contract: its body proves it once, and each impl that leaves the method
+// out has it with the same contract, which callers rely on.
+import console
+
+trait Level:
+    pure fn level(self: &Self) -> U64
+    fn capped(self: &Self, limit: U64) -> U64:
+        ensures result <= limit
+        let level = self.level()
+        if level > limit:
+            return limit
+        return level
+
+type Tank:
+    held: U64
+
+impl Level for Tank:
+    pure fn level(self: &Tank) -> U64:
+        return self.held
+
+fn room(tank: &Tank) -> U64:
+    ensures result <= 10
+    return 10 - tank.capped(10)
+
+fn generic_room<L: Level>(level: &L) -> U64:
+    ensures result <= 10
+    return 10 - level.capped(10)
+
+fn main(console: Console<Write>):
+    let tank = Tank(4)
+    console.print_int(room(&tank))
+    console.print_int(generic_room(&Tank(40)))

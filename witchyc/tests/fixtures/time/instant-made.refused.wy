@@ -1,0 +1,7 @@
+// An Instant comes from the clock: one is not made from a number.
+import console
+import time
+
+fn main(console: Console<Write>, clock: Clock):
+    let made = Instant(nanos: 7)
+    console.print_int(made.elapsed(&clock).ms())

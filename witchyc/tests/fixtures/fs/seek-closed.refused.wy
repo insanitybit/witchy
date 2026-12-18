@@ -1,0 +1,12 @@
+// Closing a file gives it back: it is not positioned afterwards.
+import fs
+import console
+import result
+
+fn main(console: Console<Write>, dir: Dir<Read>):
+    let Ok(file): File<Read> = dir.open("notes.txt") else Err(error):
+        dir.close()
+        return
+    file.close()
+    console.print_int(file.rewind().unwrap_or(0))
+    dir.close()

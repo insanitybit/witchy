@@ -1,0 +1,63 @@
+// The text helpers of `import span`: parts between separators, trimming, prefixes and
+// suffixes, the last of a byte, and counting; on a Span and on the String it views.
+import console
+import option
+import result
+import string
+import span
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let text = match String.from_str(&allocator, "  name=ada,,born=1815,\tend \n"):
+        Ok(made):
+            made
+        Err(code):
+            return
+    let whole = text.span()
+    console.print_int(whole.trim_start().len())
+    console.print_int(whole.trim_end().len())
+    console.print_int(text.trimmed().len())
+    let mut count: U64 = 0
+    let mut empty: U64 = 0
+    for field in text.trimmed().fields(44):
+        count += 1
+        if field.is_empty():
+            empty += 1
+    console.print_int(count * 10 + empty)
+    for field in text.fields(44):
+        match field.trim_blank().strip_prefix("born="):
+            Some(year):
+                console.print_int(year.parse_u64().unwrap_or(0))
+            None:
+                count += 0
+    match whole.strip_suffix(" \n"):
+        Some(rest):
+            console.print_int(rest.len())
+        None:
+            console.print_int(9999)
+    if whole.strip_prefix("name").is_none() && whole.strip_suffix("end").is_none():
+        console.print_int(1)
+    console.print_int(whole.find_last_byte(61).unwrap_or(99))
+    console.print_int(whole.find_last_byte(63).unwrap_or(99))
+    match whole.split_last(44):
+        Ok(halves):
+            console.print_int(halves.head.len() * 100 + halves.tail.len())
+        Err(back):
+            console.print_int(9998)
+    console.print_int(whole.count_text("=") * 10 + whole.count_text(",,") + whole.count_text(""))
+    if !text.is_empty() && text.ends_with_text("end \n") && text.contains_text("ada") && !text.contains_text("eve"):
+        console.print_int(1)
+    let mut words: U64 = 0
+    for word in text.words():
+        words += 1
+    let mut lines: U64 = 0
+    for line in text.lines():
+        lines += 1
+    console.print_int(words * 10 + lines)
+    // One part where there is no separator, and one for an empty Span.
+    let mut single: U64 = 0
+    for field in whole.part(2, 6).fields(44):
+        single += field.len()
+    for field in whole.part(0, 0).fields(44):
+        single += 100
+    console.print_int(single)
+    text.discard()

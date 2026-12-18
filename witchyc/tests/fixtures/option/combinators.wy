@@ -1,0 +1,40 @@
+// `import option`: the methods that take a function, and the ones that join two options.
+import console
+import option
+import result
+
+type Ticket:
+    seat: U64
+
+impl Discard for Ticket:
+    fn discard(self: Ticket):
+        return
+
+fn main(console: Console<Write>):
+    let by: U64 = 3
+    let seven: Option<U64> = Some(7)
+    let none: Option<U64> = None
+    console.print_int(seven.map(fn(n: U64) -> U64: n * by).unwrap_or(0))
+    console.print_int(none.map(fn(n: U64) -> U64: n * by).unwrap_or(1))
+    console.print_int(seven.map_or(0, fn(n: U64) -> U64: n + by))
+    console.print_int(none.map_or_else(fn() -> U64: by, fn(n: U64) -> U64: n))
+    console.print_int(seven.and_then(fn(n: U64) -> Option<U64>: Some(n + 1)).unwrap_or(0))
+    console.print_int(none.or_else(fn() -> Option<U64>: Some(by)).unwrap_or(0))
+    console.print_int(none.unwrap_or_else(fn() -> U64: by + 40))
+    let asked: Result<U64, U64> = none.ok_or_else(fn() -> U64: by * 2)
+    console.print_int(asked.unwrap_or_else(fn(e: U64) -> U64: e + 100))
+    if seven.is_some_and(fn(n: &U64) -> Bool: *n > 5) && none.is_none_or(fn(n: &U64) -> Bool: *n > 5):
+        console.print_int(1)
+    console.print_int(seven.filter(fn(n: &U64) -> Bool: *n > 9).unwrap_or(4))
+    console.print_int(none.or(seven).unwrap_or(0))
+    console.print_int(seven.xor(none).expect())
+    // The value may be an owner: the function takes it over.
+    let held: Option<Ticket> = Some(Ticket(seat: 12))
+    let seat = held.map(fn(ticket: Ticket) -> U64: ticket.seat)
+    console.print_int(seat.unwrap_or(0))
+    let gone: Option<Ticket> = Some(Ticket(seat: 5))
+    match gone.filter(fn(ticket: &Ticket) -> Bool: ticket.seat > 9):
+        Some(ticket):
+            ticket.discard()
+        None:
+            console.print_int(0)

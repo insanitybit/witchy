@@ -1,0 +1,17 @@
+// An impl for one number is that number's alone.
+import console
+
+type Ring<const N: U64>:
+    slots: [U64; N]
+
+trait Tiny:
+    fn tiny(self: &Self) -> Bool
+
+impl Tiny for Ring<2>:
+    fn tiny(self: &Ring<2>) -> Bool:
+        return true
+
+fn main(console: Console<Write>):
+    let ring = Ring<3>(slots: [0; 3])
+    if ring.tiny():
+        console.print_int(1)

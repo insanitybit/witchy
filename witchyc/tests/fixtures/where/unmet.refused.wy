@@ -1,0 +1,15 @@
+// A clause is a bound: a type given for the parameter meets it.
+import console
+
+trait Scored:
+    fn score(self: &Self) -> U64
+
+type Card:
+    rank: U64
+
+fn doubled<T>(a: &T) -> U64 where T: Any + Scored:
+    return a.score() * 2
+
+fn main(console: Console<Write>):
+    let card = Card(rank: 9)
+    console.print_int(doubled<Card>(&card))

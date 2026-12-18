@@ -1,0 +1,663 @@
+// An ordered map (`import btree`): a B-tree of entries kept in the order of their keys'
+// `Ord`. Looking a key up, putting one in and taking one out each visit one node per level,
+// and a walk gives the entries from the least key to the greatest. The nodes live in one
+// Vec and name each other by index, so the tree owns them all and no node owns another.
+import "wasm-vec.wy"
+import "wasm-option.wy"
+import "wasm-order.wy"
+
+// A node holds at most 11 entries, and every node but the root at least 5.
+let BTREE_MOST = 11
+let BTREE_HALF = 6
+let BTREE_NONE = 18446744073709551615
+
+pub type BTreeEntry<K, V>:
+    key: K
+    value: V
+
+type BTreeNode<K, V>:
+    entries: Vec<BTreeEntry<K, V>>
+    // The nodes below: none in a leaf, one more than the entries otherwise.
+    children: Vec<U64>
+    // The next node not in use, where this one is not.
+    free: U64
+
+pub sealed type BTreeMap<K, V>:
+    nodes: Vec<BTreeNode<K, V>>
+    root: U64
+    count: U64
+    free: U64
+
+// `item` in at `index` of a Vec with room for it.
+fn btree_put<T: Any>(items: &mut Vec<T>, index: U64, item: T):
+    match items.push_spare_mut(item):
+        Ok:
+            let mut at = items.len() - 1
+            while at > index:
+                match items.exchange(at, at - 1):
+                    Ok:
+                        at -= 1
+                    Err(code):
+                        unreachable
+        Err(back):
+            unreachable
+
+fn btree_put_index(items: &mut Vec<U64>, index: U64, item: U64):
+    match items.push_spare_mut(item):
+        Ok:
+            let mut at = items.len() - 1
+            while at > index:
+                match items.swap(at, at - 1):
+                    Ok:
+                        at -= 1
+                    Err(code):
+                        unreachable
+        Err(back):
+            unreachable
+
+fn btree_take<T: Any>(items: &mut Vec<T>, index: U64) -> T:
+    match items.remove_at(index):
+        Ok(item):
+            return item
+        Err(code):
+            unreachable
+
+// `item` in place of the one at `index`, which comes out.
+fn btree_swap<T: Any>(items: &mut Vec<T>, index: U64, item: T) -> T:
+    match items.replace_mut(index, item):
+        Ok(before):
+            return before
+        Err(back):
+            unreachable
+
+fn btree_take_index(items: &mut Vec<U64>, index: U64) -> U64:
+    let found = items[index]
+    let mut at = index
+    while at + 1 < items.len():
+        items[at] = items[at + 1]
+        at += 1
+    items.truncate_mut(items.len() - 1)
+    return found
+
+impl<K: Any + Ord, V: Any> BTreeMap<K, V>:
+    // An empty map, which holds no memory.
+    pub fn new() -> BTreeMap<K, V>:
+        return BTreeMap(nodes: Vec.new(), root: BTREE_NONE, count: 0, free: BTREE_NONE)
+
+    pub fn len(self: &BTreeMap<K, V>) -> U64:
+        return self.count
+
+    pub fn is_empty(self: &BTreeMap<K, V>) -> Bool:
+        return self.count == 0
+
+    fn entries_of<'m>(self: &'m BTreeMap<K, V>, node: U64) -> &'m Vec<BTreeEntry<K, V>>:
+        let held = self.nodes.cell(node)
+        return &held.entries
+
+    fn entries_mut<'m>(self: &'m mut BTreeMap<K, V>, node: U64) -> &'m mut Vec<BTreeEntry<K, V>>:
+        let held = self.nodes.cell_mut(node)
+        return &mut held.entries
+
+    fn children_of<'m>(self: &'m BTreeMap<K, V>, node: U64) -> &'m Vec<U64>:
+        let held = self.nodes.cell(node)
+        return &held.children
+
+    fn children_mut<'m>(self: &'m mut BTreeMap<K, V>, node: U64) -> &'m mut Vec<U64>:
+        let held = self.nodes.cell_mut(node)
+        return &mut held.children
+
+    fn entry_at<'m>(self: &'m BTreeMap<K, V>, node: U64, at: U64) -> &'m BTreeEntry<K, V>:
+        return self.entries_of(node).cell(at)
+
+    fn key_at<'m>(self: &'m BTreeMap<K, V>, node: U64, at: U64) -> &'m K:
+        let entry = self.entry_at(node, at)
+        return &entry.key
+
+    // Where in a node the key is, or the child to look for it in: the first entry whose
+    // key is not less than it.
+    fn seek(self: &BTreeMap<K, V>, node: U64, key: &K) -> (U64, Bool):
+        let entries = self.entries_of(node)
+        let mut at: U64 = 0
+        while at < entries.len():
+            let entry = entries.cell(at)
+            match key.cmp(&entry.key):
+                Less:
+                    return (at, false)
+                Equal:
+                    return (at, true)
+                Greater:
+                    at += 1
+        return (at, false)
+
+    fn is_leaf(self: &BTreeMap<K, V>, node: U64) -> Bool:
+        return self.children_of(node).len() == 0
+
+    fn held(self: &BTreeMap<K, V>, node: U64) -> U64:
+        return self.entries_of(node).len()
+
+    fn child(self: &BTreeMap<K, V>, node: U64, at: U64) -> U64:
+        let below = self.children_of(node)
+        return below[at]
+
+    // The node and the place of a key's entry.
+    fn locate(self: &BTreeMap<K, V>, key: &K) -> Option<(U64, U64)>:
+        if self.root == BTREE_NONE:
+            return None
+        let mut node = self.root
+        while true:
+            let found = self.seek(node, key)
+            if found.1:
+                return Some((node, found.0))
+            if self.is_leaf(node):
+                return None
+            node = self.child(node, found.0)
+        return None
+
+    pub fn contains_key(self: &BTreeMap<K, V>, key: &K) -> Bool:
+        return self.locate(key).is_some()
+
+    // The value of a key.
+    pub fn get<'m>(self: &'m BTreeMap<K, V>, key: &K) -> Option<&'m V>:
+        match self.locate(key):
+            Some(place):
+                let entry = self.entry_at(place.0, place.1)
+                return Some(&entry.value)
+            None:
+                return None
+
+    // The value of a key, to change.
+    pub fn get_mut<'m>(self: &'m mut BTreeMap<K, V>, key: &K) -> Option<&'m mut V>:
+        match self.locate(key):
+            Some(place):
+                let entry = self.entries_mut(place.0).cell_mut(place.1)
+                return Some(&mut entry.value)
+            None:
+                return None
+
+    // The entry with the least key greater than `after`, or with the least key of all
+    // where `any` is set.
+    fn following<'m, 'k>(self: &'m BTreeMap<K, V>, after: &'k K, any: Bool) -> Option<&'m BTreeEntry<K, V>>:
+        if self.root == BTREE_NONE || self.count == 0:
+            return None
+        let mut best: Option<(U64, U64)> = None
+        let mut node = self.root
+        while true:
+            let held = self.held(node)
+            let mut at: U64 = 0
+            if !any:
+                while at < held && !after.cmp(self.key_at(node, at)).is_lt():
+                    at += 1
+            if at < held:
+                best = Some((node, at))
+            if self.is_leaf(node):
+                break
+            node = self.child(node, at)
+        match best:
+            Some(place):
+                return Some(self.entry_at(place.0, place.1))
+            None:
+                return None
+
+    // The entry with the greatest key less than `before`, or with the greatest key of all.
+    fn preceding<'m, 'k>(self: &'m BTreeMap<K, V>, before: &'k K, any: Bool) -> Option<&'m BTreeEntry<K, V>>:
+        if self.root == BTREE_NONE || self.count == 0:
+            return None
+        let mut best: Option<(U64, U64)> = None
+        let mut node = self.root
+        while true:
+            let held = self.held(node)
+            let mut at: U64 = held
+            if !any:
+                while at > 0 && !before.cmp(self.key_at(node, at - 1)).is_gt():
+                    at -= 1
+            if at > 0:
+                best = Some((node, at - 1))
+            if self.is_leaf(node):
+                break
+            node = self.child(node, at)
+        match best:
+            Some(place):
+                return Some(self.entry_at(place.0, place.1))
+            None:
+                return None
+
+    // The entry with the least key, and with the greatest.
+    pub fn first<'m>(self: &'m BTreeMap<K, V>) -> Option<&'m BTreeEntry<K, V>>:
+        if self.count == 0:
+            return None
+        let mut node = self.root
+        while !self.is_leaf(node):
+            node = self.child(node, 0)
+        return Some(self.entry_at(node, 0))
+
+    pub fn last<'m>(self: &'m BTreeMap<K, V>) -> Option<&'m BTreeEntry<K, V>>:
+        if self.count == 0:
+            return None
+        let mut node = self.root
+        while !self.is_leaf(node):
+            node = self.child(node, self.held(node))
+        return Some(self.entry_at(node, self.held(node) - 1))
+
+    // The entry with the least key greater than `key`, and with the greatest key less.
+    pub fn next_after<'m, 'k>(self: &'m BTreeMap<K, V>, key: &'k K) -> Option<&'m BTreeEntry<K, V>>:
+        return self.following(key, false)
+
+    pub fn next_before<'m, 'k>(self: &'m BTreeMap<K, V>, key: &'k K) -> Option<&'m BTreeEntry<K, V>>:
+        return self.preceding(key, false)
+
+    // Each entry from the least key to the greatest: `for entry in map.entries():`. The map
+    // is lent while it is walked.
+    pub fn entries(self: &BTreeMap<K, V>) -> BTreeEntries<K, V>:
+        return BTreeEntries(map: self, last: None, from: None)
+
+    // The entries whose keys are `from` or greater, in order.
+    pub fn entries_from<'m>(self: &'m BTreeMap<K, V>, from: &'m K) -> BTreeEntries<'m, K, V>:
+        return BTreeEntries(map: self, last: None, from: Some(from))
+
+    // A node with room for all it may hold, from those not in use or new.
+    fn node(self: &mut BTreeMap<K, V>, allocator: &Allocator) -> Result<U64, U64>:
+        if self.free != BTREE_NONE:
+            let found = self.free
+            let held = self.nodes.cell_mut(found)
+            let next = held.free
+            held.free = BTREE_NONE
+            self.free = next
+            return Ok(found)
+        let entries: Vec<BTreeEntry<K, V>> = Vec.with_capacity(allocator, BTREE_MOST)?
+        let children: Vec<U64> = match Vec.with_capacity(allocator, BTREE_MOST + 1):
+            Ok(made):
+                made
+            Err(code):
+                entries.release_empty()
+                return Err(code)
+        match self.nodes.push_mut(allocator, BTreeNode(entries: entries, children: children, free: BTREE_NONE)):
+            Ok:
+                return Ok(self.nodes.len() - 1)
+            Err(back):
+                let BTreeNode(unused, below, next) = back
+                unused.release_empty()
+                below.close()
+                return Err(1)
+
+    fn release_node(self: &mut BTreeMap<K, V>, node: U64):
+        self.children_mut(node).truncate_mut(0)
+        let before = self.free
+        let held = self.nodes.cell_mut(node)
+        held.free = before
+        self.free = node
+
+    // The full child at `at` of `parent` becomes two, with its middle entry between them
+    // in the parent, which has room. `spare` is the node for the upper half.
+    fn split(self: &mut BTreeMap<K, V>, parent: U64, at: U64, spare: U64):
+        let low = self.child(parent, at)
+        let mut moved: U64 = 0
+        while moved < BTREE_HALF - 1:
+            let entry = btree_take(self.entries_mut(low), BTREE_HALF)
+            btree_put(self.entries_mut(spare), moved, entry)
+            moved += 1
+        if !self.is_leaf(low):
+            let mut carried: U64 = 0
+            while carried < BTREE_HALF:
+                let below = btree_take_index(self.children_mut(low), BTREE_HALF)
+                btree_put_index(self.children_mut(spare), carried, below)
+                carried += 1
+        let middle = btree_take(self.entries_mut(low), BTREE_HALF - 1)
+        btree_put(self.entries_mut(parent), at, middle)
+        btree_put_index(self.children_mut(parent), at + 1, spare)
+
+    // Put an entry in. `Ok(None)`: the key is new. `Ok(Some(entry))`: the key was there,
+    // and this is the entry it had. `Err(entry)`: there was no memory for it, the map is as
+    // it was and the entry comes back.
+    pub fn insert(self: &mut BTreeMap<K, V>, allocator: &Allocator, key: K, value: V) -> Result<Option<BTreeEntry<K, V>>, BTreeEntry<K, V>>:
+        return self.place(allocator, BTreeEntry(key: key, value: value))
+
+    // `insert`, of an entry.
+    pub fn place(self: &mut BTreeMap<K, V>, allocator: &Allocator, entry: BTreeEntry<K, V>) -> Result<Option<BTreeEntry<K, V>>, BTreeEntry<K, V>>:
+        match self.locate(&entry.key):
+            Some(place):
+                return Ok(Some(btree_swap(self.entries_mut(place.0), place.1, entry)))
+            None:
+                self.count += 0
+        if self.root == BTREE_NONE:
+            match self.node(allocator):
+                Ok(made):
+                    self.root = made
+                Err(code):
+                    return Err(entry)
+        if self.held(self.root) == BTREE_MOST:
+            // The tree grows at the top: a new root over the old one, which is then split.
+            let spare = match self.node(allocator):
+                Ok(made):
+                    made
+                Err(code):
+                    return Err(entry)
+            let above = match self.node(allocator):
+                Ok(made):
+                    made
+                Err(code):
+                    self.release_node(spare)
+                    return Err(entry)
+            let old = self.root
+            btree_put_index(self.children_mut(above), 0, old)
+            self.root = above
+            self.split(above, 0, spare)
+        let mut node = self.root
+        while true:
+            let found = self.seek(node, &entry.key)
+            let mut at = found.0
+            if self.is_leaf(node):
+                btree_put(self.entries_mut(node), at, entry)
+                self.count += 1
+                return Ok(None)
+            if self.held(self.child(node, at)) == BTREE_MOST:
+                let spare = match self.node(allocator):
+                    Ok(made):
+                        made
+                    Err(code):
+                        return Err(entry)
+                self.split(node, at, spare)
+                if entry.key.cmp(self.key_at(node, at)).is_gt():
+                    at += 1
+            node = self.child(node, at)
+        return Err(entry)
+
+    // The entries of the child at `at + 1`, and the entry between the two, move into the
+    // child at `at`.
+    fn merge(self: &mut BTreeMap<K, V>, parent: U64, at: U64):
+        let low = self.child(parent, at)
+        let high = self.child(parent, at + 1)
+        let between = btree_take(self.entries_mut(parent), at)
+        let dropped = btree_take_index(self.children_mut(parent), at + 1)
+        let mut end = self.held(low)
+        btree_put(self.entries_mut(low), end, between)
+        while self.held(high) > 0:
+            end += 1
+            let entry = btree_take(self.entries_mut(high), 0)
+            btree_put(self.entries_mut(low), end, entry)
+        while self.children_of(high).len() > 0:
+            let below = btree_take_index(self.children_mut(high), 0)
+            let last = self.children_of(low).len()
+            btree_put_index(self.children_mut(low), last, below)
+        self.release_node(dropped)
+
+    // The child at `at` of `parent` is given an entry more than the least a node holds,
+    // from a neighbour with one to spare or by joining a neighbour. The place of the child
+    // afterwards.
+    fn fill(self: &mut BTreeMap<K, V>, parent: U64, at: U64) -> U64:
+        let short = self.child(parent, at)
+        if self.held(short) >= BTREE_HALF:
+            return at
+        if at > 0 && self.held(self.child(parent, at - 1)) >= BTREE_HALF:
+            let left = self.child(parent, at - 1)
+            let last = self.held(left) - 1
+            let carried = btree_take(self.entries_mut(left), last)
+            let down = btree_swap(self.entries_mut(parent), at - 1, carried)
+            btree_put(self.entries_mut(short), 0, down)
+            if !self.is_leaf(left):
+                let end = self.children_of(left).len() - 1
+                let below = btree_take_index(self.children_mut(left), end)
+                btree_put_index(self.children_mut(short), 0, below)
+            return at
+        if at < self.held(parent) && self.held(self.child(parent, at + 1)) >= BTREE_HALF:
+            let right = self.child(parent, at + 1)
+            let carried = btree_take(self.entries_mut(right), 0)
+            let down = btree_swap(self.entries_mut(parent), at, carried)
+            let end = self.held(short)
+            btree_put(self.entries_mut(short), end, down)
+            if !self.is_leaf(right):
+                let below = btree_take_index(self.children_mut(right), 0)
+                let last = self.children_of(short).len()
+                btree_put_index(self.children_mut(short), last, below)
+            return at
+        if at < self.held(parent):
+            self.merge(parent, at)
+            return at
+        self.merge(parent, at - 1)
+        return at - 1
+
+    // Take the entry with the greatest key out of the tree under `from`, a node with an
+    // entry to spare; `least` for the one with the least key.
+    fn take_end(self: &mut BTreeMap<K, V>, from: U64, least: Bool) -> BTreeEntry<K, V>:
+        let mut node = from
+        while !self.is_leaf(node):
+            let wanted = if least: 0 else: self.held(node)
+            let at = self.fill(node, wanted)
+            let down = if least: 0 else: at
+            let below = if least || at == wanted: self.child(node, down) else: self.child(node, at)
+            node = below
+        let at = if least: 0 else: self.held(node) - 1
+        return btree_take(self.entries_mut(node), at)
+
+    // A root left with no entries gives way to its one child, or to nothing.
+    fn settle(self: &mut BTreeMap<K, V>):
+        let root = self.root
+        if self.held(root) > 0:
+            return
+        if self.is_leaf(root):
+            return
+        self.root = self.child(root, 0)
+        self.release_node(root)
+
+    // Take a key's entry out.
+    pub fn remove(self: &mut BTreeMap<K, V>, key: &K) -> Option<BTreeEntry<K, V>>:
+        if !self.contains_key(key):
+            return None
+        let mut node = self.root
+        while true:
+            let found = self.seek(node, key)
+            let at = found.0
+            if self.is_leaf(node):
+                let entry = btree_take(self.entries_mut(node), at)
+                self.count -= 1
+                self.settle()
+                return Some(entry)
+            if found.1:
+                let left = self.child(node, at)
+                let right = self.child(node, at + 1)
+                if self.held(left) >= BTREE_HALF:
+                    let above = self.take_end(left, false)
+                    let entry = btree_swap(self.entries_mut(node), at, above)
+                    self.count -= 1
+                    self.settle()
+                    return Some(entry)
+                if self.held(right) >= BTREE_HALF:
+                    let above = self.take_end(right, true)
+                    let entry = btree_swap(self.entries_mut(node), at, above)
+                    self.count -= 1
+                    self.settle()
+                    return Some(entry)
+                self.merge(node, at)
+                node = left
+            else:
+                let place = self.fill(node, at)
+                node = self.child(node, place)
+        return None
+
+    // Take out the entry with the least key, and with the greatest.
+    pub fn pop_first(self: &mut BTreeMap<K, V>) -> Option<BTreeEntry<K, V>>:
+        if self.count == 0:
+            return None
+        let entry = self.take_end(self.root, true)
+        self.count -= 1
+        self.settle()
+        return Some(entry)
+
+    pub fn pop_last(self: &mut BTreeMap<K, V>) -> Option<BTreeEntry<K, V>>:
+        if self.count == 0:
+            return None
+        let entry = self.take_end(self.root, false)
+        self.count -= 1
+        self.settle()
+        return Some(entry)
+
+// A walk over a map's entries in the order of their keys (`BTreeMap.entries`).
+pub sealed type BTreeEntries<'a, K, V>:
+    map: &'a BTreeMap<K, V>
+    last: Option<&'a K>
+    from: Option<&'a K>
+
+impl<'a, K: Any + Ord, V: Any> Iterator for BTreeEntries<'a, K, V>:
+    type Item = &'a BTreeEntry<K, V>
+    pub fn next(self: &mut BTreeEntries<'a, K, V>) -> Option<&'a BTreeEntry<K, V>>:
+        let map = self.map
+        let found: Option<&'a BTreeEntry<K, V>> = match self.from:
+            Some(start):
+                self.from = None
+                match map.get_entry(start):
+                    Some(entry):
+                        Some(entry)
+                    None:
+                        map.following(start, false)
+            None:
+                match self.last:
+                    Some(key):
+                        map.following(key, false)
+                    None:
+                        map.first()
+        match found:
+            Some(entry):
+                self.last = Some(&entry.key)
+                return Some(entry)
+            None:
+                // Past the end: nothing follows the greatest key.
+                return None
+
+impl<K: Any + Ord, V: Any> BTreeMap<K, V>:
+    // A key's entry.
+    pub fn get_entry<'m>(self: &'m BTreeMap<K, V>, key: &K) -> Option<&'m BTreeEntry<K, V>>:
+        match self.locate(key):
+            Some(place):
+                return Some(self.entry_at(place.0, place.1))
+            None:
+                return None
+
+impl<K: Any + Discard, V: Any + Discard> Discard for BTreeEntry<K, V>:
+    fn discard(self: BTreeEntry<K, V>):
+        let BTreeEntry(key, value) = self
+        key.discard()
+        value.discard()
+
+impl<K: Any + Discard, V: Any + Discard> Discard for BTreeNode<K, V>:
+    fn discard(self: BTreeNode<K, V>):
+        let BTreeNode(entries, children, free) = self
+        entries.discard()
+        children.close()
+
+impl<K: Any + Discard, V: Any + Discard> Discard for BTreeMap<K, V>:
+    fn discard(self: BTreeMap<K, V>):
+        let BTreeMap(nodes, root, count, free) = self
+        nodes.discard()
+
+// An ordered set (`import btree`): the keys of a `BTreeMap`, each once, walked from the
+// least to the greatest. (A map's value is stored, so each key carries a `Bool`: the
+// language has no type argument that takes no room.)
+pub sealed type BTreeSet<K>:
+    map: BTreeMap<K, Bool>
+
+impl<K: Any + Ord> BTreeSet<K>:
+    // An empty set, which holds no memory.
+    pub fn new() -> BTreeSet<K>:
+        return BTreeSet(map: BTreeMap.new())
+
+    pub fn len(self: &BTreeSet<K>) -> U64:
+        return self.map.len()
+
+    pub fn is_empty(self: &BTreeSet<K>) -> Bool:
+        return self.map.is_empty()
+
+    pub fn contains(self: &BTreeSet<K>, item: &K) -> Bool:
+        return self.map.contains_key(item)
+
+    // Put an item in. `Ok(None)`: it is new. `Ok(Some(item))`: an equal one was there and
+    // comes out. `Err(item)`: there was no memory for it, and it comes back.
+    pub fn insert(self: &mut BTreeSet<K>, allocator: &Allocator, item: K) -> Result<Option<K>, K>:
+        match self.map.insert(allocator, item, true):
+            Ok(before):
+                match before:
+                    Some(entry):
+                        let BTreeEntry(key, value) = entry
+                        return Ok(Some(key))
+                    None:
+                        return Ok(None)
+            Err(back):
+                let BTreeEntry(key, value) = back
+                return Err(key)
+
+    // Take an item out.
+    pub fn remove(self: &mut BTreeSet<K>, item: &K) -> Option<K>:
+        match self.map.remove(item):
+            Some(entry):
+                let BTreeEntry(key, value) = entry
+                return Some(key)
+            None:
+                return None
+
+    // The least item, and the greatest.
+    pub fn first<'s>(self: &'s BTreeSet<K>) -> Option<&'s K>:
+        match self.map.first():
+            Some(entry):
+                return Some(&entry.key)
+            None:
+                return None
+
+    pub fn last<'s>(self: &'s BTreeSet<K>) -> Option<&'s K>:
+        match self.map.last():
+            Some(entry):
+                return Some(&entry.key)
+            None:
+                return None
+
+    // Take out the least item, and the greatest.
+    pub fn pop_first(self: &mut BTreeSet<K>) -> Option<K>:
+        match self.map.pop_first():
+            Some(entry):
+                let BTreeEntry(key, value) = entry
+                return Some(key)
+            None:
+                return None
+
+    pub fn pop_last(self: &mut BTreeSet<K>) -> Option<K>:
+        match self.map.pop_last():
+            Some(entry):
+                let BTreeEntry(key, value) = entry
+                return Some(key)
+            None:
+                return None
+
+    // Each item from the least to the greatest: `for item in set.items():`.
+    pub fn items(self: &BTreeSet<K>) -> BTreeItems<K>:
+        return BTreeItems(entries: self.map.entries())
+
+    // The items that are `from` or greater, in order.
+    pub fn items_from<'s>(self: &'s BTreeSet<K>, from: &'s K) -> BTreeItems<'s, K>:
+        return BTreeItems(entries: self.map.entries_from(from))
+
+    // Whether every item of this set is in `other`, and whether none is.
+    pub fn is_subset(self: &BTreeSet<K>, other: &BTreeSet<K>) -> Bool:
+        for item in self.items():
+            if !other.contains(item):
+                return false
+        return true
+
+    pub fn is_disjoint(self: &BTreeSet<K>, other: &BTreeSet<K>) -> Bool:
+        for item in self.items():
+            if other.contains(item):
+                return false
+        return true
+
+pub sealed type BTreeItems<'a, K>:
+    entries: BTreeEntries<'a, K, Bool>
+
+impl<'a, K: Any + Ord> Iterator for BTreeItems<'a, K>:
+    type Item = &'a K
+    pub fn next(self: &mut BTreeItems<'a, K>) -> Option<&'a K>:
+        match self.entries.next():
+            Some(entry):
+                return Some(&entry.key)
+            None:
+                return None
+
+impl<K: Any + Discard> Discard for BTreeSet<K>:
+    fn discard(self: BTreeSet<K>):
+        let BTreeSet(map) = self
+        map.discard()

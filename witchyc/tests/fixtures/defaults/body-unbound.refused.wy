@@ -1,0 +1,16 @@
+// A default's body is checked against the trait alone: it knows nothing of the types that
+// implement it.
+trait Area:
+    fn area(self: &Self) -> U64
+    fn side_of(self: &Self) -> U64:
+        return self.side
+
+type Square:
+    side: U64
+
+impl Area for Square:
+    fn area(self: &Square) -> U64:
+        return self.side * self.side
+
+fn main():
+    return

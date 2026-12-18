@@ -1,0 +1,34 @@
+// An `Instant` is a reading of the clock that only goes forward: two of them give the
+// Duration between, to the nanosecond, and a Duration moves one on.
+import console
+import option
+import time
+
+fn main(console: Console<Write>, clock: Clock):
+    let start = Instant.now(&clock)
+    let mut spins: U64 = 0
+    for i in 0..2000:
+        spins = spins ^ i
+    let later = Instant.now(&clock)
+    if !(later < start) && spins < 2048:
+        console.print_int(1)
+    let took = later - start
+    // Real time passed, and far less than a minute of it.
+    if took.nanos() > 0 && took < 1m && start.elapsed(&clock) >= took:
+        console.print_int(1)
+    // The earlier from the later is no time, and `checked_since` says which it was.
+    let none = start - later
+    if none.is_zero() && start.checked_since(later).is_none() == (took.nanos() > 0):
+        console.print_int(1)
+    let deadline = start + 5s
+    let left = deadline - start
+    if start < deadline && left == 5s && deadline.since(start).seconds() == 5:
+        console.print_int(1)
+    match deadline.checked_sub(5s):
+        Some(back):
+            if back == start:
+                console.print_int(1)
+        None:
+            console.print_int(0)
+    if start.checked_add(Duration.from_nanos(18446744073709551615)).is_none():
+        console.print_int(1)

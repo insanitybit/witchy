@@ -1,0 +1,11 @@
+// A key has an order: `Ord`.
+import console
+import btree
+
+type Point:
+    x: U64
+    y: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut map: BTreeMap<Point, U64> = BTreeMap.new()
+    console.print_int(map.len())

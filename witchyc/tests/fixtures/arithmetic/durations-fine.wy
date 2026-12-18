@@ -1,0 +1,32 @@
+// Nanoseconds and microseconds: a duration is whole nanoseconds, written in any of its
+// units, and counted in any.
+import console
+import option
+import time
+
+fn main(console: Console<Write>):
+    let short = 1ms500us40ns
+    console.print_int(short.nanos())
+    console.print_int(short.micros())
+    console.print_int(short.ms())
+    console.print("${short}")
+    console.print("${2s + 5ns}")
+    console.print_int((1m30s).seconds())
+    console.print_int((2s + 750us).subsec_nanos())
+    console.print_int(Duration.from_micros(7).nanos() + Duration.from_secs(2).ms() + Duration.from_ms(3).micros())
+    if Duration.zero().is_zero() && 40ns < 1us && Duration.from_nanos(1000) == 1us:
+        console.print_int(1)
+    // Past what a Duration holds: the longest there is, not a stop.
+    console.print_int(Duration.from_secs(18446744073709551615).nanos() % 1000)
+    match (5ms).checked_sub(6ms):
+        Some(left):
+            console.print_int(left.nanos())
+        None:
+            console.print_int((5ms).saturating_sub(6ms).nanos() + (6ms).saturating_sub(5ms).ms())
+    match (5ms).checked_add(6ms):
+        Some(sum):
+            console.print("${sum}")
+        None:
+            console.print_int(0)
+    if Duration.from_nanos(18446744073709551615).checked_add(1ns).is_none():
+        console.print_int(1)

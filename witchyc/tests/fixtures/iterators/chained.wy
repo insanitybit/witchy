@@ -1,0 +1,60 @@
+// `import iter` gives every `Iterator` the methods of `Iter`: adapters chained in the order
+// they run, ended by a `for` or by a consumer.
+import console
+import option
+import vec
+import iter
+
+gen fn evens(limit: U64) -> U64:
+    let mut n: U64 = 0
+    while n < limit:
+        yield n
+        n += 2
+
+type Countdown:
+    left: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(self.left)
+
+impl Discard for Countdown:
+    fn discard(self: Countdown):
+        return
+
+fn total<I: Any + Discard + Iterator<Item = U64>>(source: I) -> U64:
+    return source.filter(fn(n: U64) -> Bool: n % 2 == 1).fold(0, fn(sum: U64, n: U64) -> U64: sum + n)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let by: U64 = 10
+    // A range, a generator and a type with its own `next`, each chained.
+    for n in (0..100).skip(5).step_by(2).take(3):
+        console.print_int(n)
+    for pair in evens(100).map(fn(n: U64) -> U64: n * by).enumerate().take(2):
+        console.print_int(pair.0 * 1000 + pair.1)
+    for n in Countdown(left: 4).chain(7..9):
+        console.print_int(n)
+    for n in (0..50).take_while(fn(n: U64) -> Bool: n < 8).skip_while(fn(n: U64) -> Bool: n < 6):
+        console.print_int(n)
+    for pair in (0..3).zip(evens(100)):
+        console.print_int(pair.0 * 10 + pair.1)
+    // Consumers.
+    console.print_int((0..5).fold(100, fn(sum: U64, n: U64) -> U64: sum + n))
+    console.print_int(evens(9).count())
+    if (0..9).any(fn(n: U64) -> Bool: n == 4) && !(0..9).all(fn(n: U64) -> Bool: n < 4):
+        console.print_int(1)
+    console.print_int((0..9).find(fn(n: &U64) -> Bool: *n * *n > 20).unwrap_or(0))
+    console.print_int((3..9).position(fn(n: U64) -> Bool: n == 6).unwrap_or(99))
+    console.print_int((0..9).last().unwrap_or(0) + (0..9).nth(2).unwrap_or(0))
+    console.print_int(total(0..10))
+    console.print_int(total(Countdown(left: 6)))
+    match (0..20).filter(fn(n: U64) -> Bool: n % 5 == 0).collect(&allocator):
+        Ok(items):
+            console.print_int(items.len() * 100 + items[3])
+            items.discard()
+        Err(code):
+            console.print_int(code)

@@ -4,6 +4,7 @@ import net
 import scheduler
 import tasks
 import testing
+import time
 
 const START: U64 = 1767225600000
 
@@ -63,3 +64,17 @@ test fn randomness_is_real(clock: &Clock, random: &Rand) -> Result<(), Failure>:
     let second = random.next_u64()
     testing.ok(first != second)?
     return testing.eq_u64(clock.now_ms(), START)
+
+// An `Instant` reads the same pinned clock, so elapsed times are exact; and it does not go
+// back when the wall clock is set back.
+test fn an_instant_only_goes_forward(clock: &Clock) -> Result<(), Failure>:
+    let start = Instant.now(clock)
+    testing.eq_u64(start.elapsed(clock).nanos(), 0)?
+    testing.advance(clock, 90)
+    testing.eq_u64(start.elapsed(clock).ms(), 90)?
+    testing.set_time(clock, 5)
+    let later = Instant.now(clock)
+    testing.ok(!(later < start))?
+    testing.eq_u64((later - start).ms(), 90)?
+    testing.advance(clock, 10)
+    return testing.eq_u64(start.elapsed(clock).nanos(), 100000000)

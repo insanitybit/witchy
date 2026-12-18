@@ -1,0 +1,1120 @@
+// `import math`: each function against values computed elsewhere to full precision, within
+// 4 parts in 10^15; the exact results of rounding; and what the edges give.
+import console
+import float
+import math
+
+fn close(got: F64, want: F64, within: F64) -> Bool:
+    if want == 0.0:
+        return F64.abs(got) <= within
+    return F64.abs(got - want) <= within * F64.abs(want)
+
+fn part_0(console: &Console<Write>) -> U64:
+    let mut wrong: U64 = 0
+    if !close((0.0).exp(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(0)
+    if !close((0.0).sin(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(1)
+    if !close((0.0).cos(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(2)
+    if !close((0.0).tan(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(3)
+    if !close((0.0).atan(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(4)
+    if !close((0.0).sinh(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(5)
+    if !close((0.0).cosh(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(6)
+    if !close((0.0).tanh(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(7)
+    if !close((0.0).cbrt(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(8)
+    if !close((0.0).asin(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(9)
+    if !close((0.0).acos(), 1.5707963267948966, 4.0e-15):
+        wrong += 1
+        console.print_int(10)
+    if !close((0.0).atan2(2.0), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(11)
+    if !close((0.0).atan2(0.0 - 3.0), 3.141592653589793, 4.0e-15):
+        wrong += 1
+        console.print_int(12)
+    if !close((0.0).hypot(4.0), 4.0, 4.0e-15):
+        wrong += 1
+        console.print_int(13)
+    if !close((0.0).powi(3), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(14)
+    if !close((1.0e-09).exp(), 1.000000001, 4.0e-15):
+        wrong += 1
+        console.print_int(15)
+    if !close((1.0e-09).sin(), 1.0e-09, 4.0e-15):
+        wrong += 1
+        console.print_int(16)
+    if !close((1.0e-09).cos(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(17)
+    if !close((1.0e-09).tan(), 1.0e-09, 4.0e-15):
+        wrong += 1
+        console.print_int(18)
+    if !close((1.0e-09).atan(), 1.0e-09, 4.0e-15):
+        wrong += 1
+        console.print_int(19)
+    if !close((1.0e-09).sinh(), 1.0e-09, 4.0e-15):
+        wrong += 1
+        console.print_int(20)
+    if !close((1.0e-09).cosh(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(21)
+    if !close((1.0e-09).tanh(), 1.0e-09, 4.0e-15):
+        wrong += 1
+        console.print_int(22)
+    if !close((1.0e-09).cbrt(), 0.0010000000000000005, 4.0e-15):
+        wrong += 1
+        console.print_int(23)
+    if !close((1.0e-09).ln(), (0.0 - 20.72326583694641), 4.0e-15):
+        wrong += 1
+        console.print_int(24)
+    if !close((1.0e-09).log2(), (0.0 - 29.897352853986263), 4.0e-15):
+        wrong += 1
+        console.print_int(25)
+    if !close((1.0e-09).log10(), (0.0 - 9.0), 4.0e-15):
+        wrong += 1
+        console.print_int(26)
+    if !close((1.0e-09).pow(2.5), 3.16227766016838e-23, 4.0e-15):
+        wrong += 1
+        console.print_int(27)
+    if !close((1.0e-09).pow(0.0 - 0.75), 5623413.25190349, 4.0e-15):
+        wrong += 1
+        console.print_int(28)
+    if !close((1.0e-09).asin(), 1.0e-09, 4.0e-15):
+        wrong += 1
+        console.print_int(29)
+    if !close((1.0e-09).acos(), 1.5707963257948965, 4.0e-15):
+        wrong += 1
+        console.print_int(30)
+    if !close((1.0e-09).atan2(2.0), 5.0e-10, 4.0e-15):
+        wrong += 1
+        console.print_int(31)
+    if !close((1.0e-09).atan2(0.0 - 3.0), 3.1415926532564598, 4.0e-15):
+        wrong += 1
+        console.print_int(32)
+    if !close((1.0e-09).hypot(4.0), 4.0, 4.0e-15):
+        wrong += 1
+        console.print_int(33)
+    if !close((1.0e-09).powi(3), 1.0000000000000002e-27, 4.0e-15):
+        wrong += 1
+        console.print_int(34)
+    if !close((0.1).exp(), 1.1051709180756477, 4.0e-15):
+        wrong += 1
+        console.print_int(35)
+    if !close((0.1).sin(), 0.09983341664682815, 4.0e-15):
+        wrong += 1
+        console.print_int(36)
+    if !close((0.1).cos(), 0.9950041652780258, 4.0e-15):
+        wrong += 1
+        console.print_int(37)
+    if !close((0.1).tan(), 0.10033467208545054, 4.0e-15):
+        wrong += 1
+        console.print_int(38)
+    if !close((0.1).atan(), 0.09966865249116204, 4.0e-15):
+        wrong += 1
+        console.print_int(39)
+    if !close((0.1).sinh(), 0.10016675001984403, 4.0e-15):
+        wrong += 1
+        console.print_int(40)
+    if !close((0.1).cosh(), 1.0050041680558035, 4.0e-15):
+        wrong += 1
+        console.print_int(41)
+    if !close((0.1).tanh(), 0.09966799462495582, 4.0e-15):
+        wrong += 1
+        console.print_int(42)
+    if !close((0.1).cbrt(), 0.4641588833612779, 4.0e-15):
+        wrong += 1
+        console.print_int(43)
+    if !close((0.1).ln(), (0.0 - 2.3025850929940455), 4.0e-15):
+        wrong += 1
+        console.print_int(44)
+    if !close((0.1).log2(), (0.0 - 3.321928094887362), 4.0e-15):
+        wrong += 1
+        console.print_int(45)
+    if !close((0.1).log10(), (0.0 - 1.0), 4.0e-15):
+        wrong += 1
+        console.print_int(46)
+    if !close((0.1).pow(2.5), 0.00316227766016838, 4.0e-15):
+        wrong += 1
+        console.print_int(47)
+    if !close((0.1).pow(0.0 - 0.75), 5.62341325190349, 4.0e-15):
+        wrong += 1
+        console.print_int(48)
+    if !close((0.1).asin(), 0.1001674211615598, 4.0e-15):
+        wrong += 1
+        console.print_int(49)
+    return wrong
+
+fn part_1(console: &Console<Write>) -> U64:
+    let mut wrong: U64 = 0
+    if !close((0.1).acos(), 1.4706289056333368, 4.0e-15):
+        wrong += 1
+        console.print_int(50)
+    if !close((0.1).atan2(2.0), 0.049958395721942765, 4.0e-15):
+        wrong += 1
+        console.print_int(51)
+    if !close((0.1).atan2(0.0 - 3.0), 3.108271657711546, 4.0e-15):
+        wrong += 1
+        console.print_int(52)
+    if !close((0.1).hypot(4.0), 4.001249804748512, 4.0e-15):
+        wrong += 1
+        console.print_int(53)
+    if !close((0.1).powi(3), 0.0010000000000000002, 4.0e-15):
+        wrong += 1
+        console.print_int(54)
+    if !close((0.5).exp(), 1.6487212707001282, 4.0e-15):
+        wrong += 1
+        console.print_int(55)
+    if !close((0.5).sin(), 0.479425538604203, 4.0e-15):
+        wrong += 1
+        console.print_int(56)
+    if !close((0.5).cos(), 0.8775825618903728, 4.0e-15):
+        wrong += 1
+        console.print_int(57)
+    if !close((0.5).tan(), 0.5463024898437905, 4.0e-15):
+        wrong += 1
+        console.print_int(58)
+    if !close((0.5).atan(), 0.46364760900080615, 4.0e-15):
+        wrong += 1
+        console.print_int(59)
+    if !close((0.5).sinh(), 0.5210953054937474, 4.0e-15):
+        wrong += 1
+        console.print_int(60)
+    if !close((0.5).cosh(), 1.1276259652063807, 4.0e-15):
+        wrong += 1
+        console.print_int(61)
+    if !close((0.5).tanh(), 0.46211715726000974, 4.0e-15):
+        wrong += 1
+        console.print_int(62)
+    if !close((0.5).cbrt(), 0.7937005259840998, 4.0e-15):
+        wrong += 1
+        console.print_int(63)
+    if !close((0.5).ln(), (0.0 - 0.6931471805599453), 4.0e-15):
+        wrong += 1
+        console.print_int(64)
+    if !close((0.5).log2(), (0.0 - 1.0), 4.0e-15):
+        wrong += 1
+        console.print_int(65)
+    if !close((0.5).log10(), (0.0 - 0.3010299956639812), 4.0e-15):
+        wrong += 1
+        console.print_int(66)
+    if !close((0.5).pow(2.5), 0.1767766952966369, 4.0e-15):
+        wrong += 1
+        console.print_int(67)
+    if !close((0.5).pow(0.0 - 0.75), 1.681792830507429, 4.0e-15):
+        wrong += 1
+        console.print_int(68)
+    if !close((0.5).asin(), 0.5235987755982988, 4.0e-15):
+        wrong += 1
+        console.print_int(69)
+    if !close((0.5).acos(), 1.0471975511965976, 4.0e-15):
+        wrong += 1
+        console.print_int(70)
+    if !close((0.5).atan2(2.0), 0.24497866312686414, 4.0e-15):
+        wrong += 1
+        console.print_int(71)
+    if !close((0.5).atan2(0.0 - 3.0), 2.976443976175166, 4.0e-15):
+        wrong += 1
+        console.print_int(72)
+    if !close((0.5).hypot(4.0), 4.031128874149275, 4.0e-15):
+        wrong += 1
+        console.print_int(73)
+    if !close((0.5).powi(3), 0.125, 4.0e-15):
+        wrong += 1
+        console.print_int(74)
+    if !close((0.9).exp(), 2.45960311115695, 4.0e-15):
+        wrong += 1
+        console.print_int(75)
+    if !close((0.9).sin(), 0.7833269096274834, 4.0e-15):
+        wrong += 1
+        console.print_int(76)
+    if !close((0.9).cos(), 0.6216099682706644, 4.0e-15):
+        wrong += 1
+        console.print_int(77)
+    if !close((0.9).tan(), 1.260158217550339, 4.0e-15):
+        wrong += 1
+        console.print_int(78)
+    if !close((0.9).atan(), 0.7328151017865067, 4.0e-15):
+        wrong += 1
+        console.print_int(79)
+    if !close((0.9).sinh(), 1.0265167257081753, 4.0e-15):
+        wrong += 1
+        console.print_int(80)
+    if !close((0.9).cosh(), 1.4330863854487743, 4.0e-15):
+        wrong += 1
+        console.print_int(81)
+    if !close((0.9).tanh(), 0.7162978701990245, 4.0e-15):
+        wrong += 1
+        console.print_int(82)
+    if !close((0.9).cbrt(), 0.9654893846056297, 4.0e-15):
+        wrong += 1
+        console.print_int(83)
+    if !close((0.9).ln(), (0.0 - 0.10536051565782628), 4.0e-15):
+        wrong += 1
+        console.print_int(84)
+    if !close((0.9).log2(), (0.0 - 0.15200309344504995), 4.0e-15):
+        wrong += 1
+        console.print_int(85)
+    if !close((0.9).log10(), (0.0 - 0.045757490560675115), 4.0e-15):
+        wrong += 1
+        console.print_int(86)
+    if !close((0.9).pow(2.5), 0.7684334714209162, 4.0e-15):
+        wrong += 1
+        console.print_int(87)
+    if !close((0.9).pow(0.0 - 0.75), 1.0822263849169964, 4.0e-15):
+        wrong += 1
+        console.print_int(88)
+    if !close((0.9).asin(), 1.1197695149986342, 4.0e-15):
+        wrong += 1
+        console.print_int(89)
+    if !close((0.9).acos(), 0.45102681179626236, 4.0e-15):
+        wrong += 1
+        console.print_int(90)
+    if !close((0.9).atan2(2.0), 0.4228539261329407, 4.0e-15):
+        wrong += 1
+        console.print_int(91)
+    if !close((0.9).atan2(0.0 - 3.0), 2.8501358591119264, 4.0e-15):
+        wrong += 1
+        console.print_int(92)
+    if !close((0.9).hypot(4.0), 4.1, 4.0e-15):
+        wrong += 1
+        console.print_int(93)
+    if !close((0.9).powi(3), 0.7290000000000001, 4.0e-15):
+        wrong += 1
+        console.print_int(94)
+    if !close((1.0).exp(), 2.718281828459045, 4.0e-15):
+        wrong += 1
+        console.print_int(95)
+    if !close((1.0).sin(), 0.8414709848078965, 4.0e-15):
+        wrong += 1
+        console.print_int(96)
+    if !close((1.0).cos(), 0.5403023058681398, 4.0e-15):
+        wrong += 1
+        console.print_int(97)
+    if !close((1.0).tan(), 1.557407724654902, 4.0e-15):
+        wrong += 1
+        console.print_int(98)
+    if !close((1.0).atan(), 0.7853981633974483, 4.0e-15):
+        wrong += 1
+        console.print_int(99)
+    return wrong
+
+fn part_2(console: &Console<Write>) -> U64:
+    let mut wrong: U64 = 0
+    if !close((1.0).sinh(), 1.1752011936438014, 4.0e-15):
+        wrong += 1
+        console.print_int(100)
+    if !close((1.0).cosh(), 1.5430806348152437, 4.0e-15):
+        wrong += 1
+        console.print_int(101)
+    if !close((1.0).tanh(), 0.7615941559557649, 4.0e-15):
+        wrong += 1
+        console.print_int(102)
+    if !close((1.0).cbrt(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(103)
+    if !close((1.0).ln(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(104)
+    if !close((1.0).log2(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(105)
+    if !close((1.0).log10(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(106)
+    if !close((1.0).pow(2.5), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(107)
+    if !close((1.0).pow(0.0 - 0.75), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(108)
+    if !close((1.0).asin(), 1.5707963267948966, 4.0e-15):
+        wrong += 1
+        console.print_int(109)
+    if !close((1.0).acos(), 0.0, 4.0e-15):
+        wrong += 1
+        console.print_int(110)
+    if !close((1.0).atan2(2.0), 0.4636476090008061, 4.0e-15):
+        wrong += 1
+        console.print_int(111)
+    if !close((1.0).atan2(0.0 - 3.0), 2.819842099193151, 4.0e-15):
+        wrong += 1
+        console.print_int(112)
+    if !close((1.0).hypot(4.0), 4.123105625617661, 4.0e-15):
+        wrong += 1
+        console.print_int(113)
+    if !close((1.0).powi(3), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(114)
+    if !close((1.5).exp(), 4.4816890703380645, 4.0e-15):
+        wrong += 1
+        console.print_int(115)
+    if !close((1.5).sin(), 0.9974949866040544, 4.0e-15):
+        wrong += 1
+        console.print_int(116)
+    if !close((1.5).cos(), 0.0707372016677029, 4.0e-15):
+        wrong += 1
+        console.print_int(117)
+    if !close((1.5).tan(), 14.10141994717172, 4.0e-15):
+        wrong += 1
+        console.print_int(118)
+    if !close((1.5).atan(), 0.982793723247329, 4.0e-15):
+        wrong += 1
+        console.print_int(119)
+    if !close((1.5).sinh(), 2.1292794550948173, 4.0e-15):
+        wrong += 1
+        console.print_int(120)
+    if !close((1.5).cosh(), 2.352409615243247, 4.0e-15):
+        wrong += 1
+        console.print_int(121)
+    if !close((1.5).tanh(), 0.9051482536448664, 4.0e-15):
+        wrong += 1
+        console.print_int(122)
+    if !close((1.5).cbrt(), 1.1447142425533319, 4.0e-15):
+        wrong += 1
+        console.print_int(123)
+    if !close((1.5).ln(), 0.4054651081081644, 4.0e-15):
+        wrong += 1
+        console.print_int(124)
+    if !close((1.5).log2(), 0.5849625007211562, 4.0e-15):
+        wrong += 1
+        console.print_int(125)
+    if !close((1.5).log10(), 0.17609125905568124, 4.0e-15):
+        wrong += 1
+        console.print_int(126)
+    if !close((1.5).pow(2.5), 2.7556759606310752, 4.0e-15):
+        wrong += 1
+        console.print_int(127)
+    if !close((1.5).pow(0.0 - 0.75), 0.7377879464668811, 4.0e-15):
+        wrong += 1
+        console.print_int(128)
+    if !close((1.5).atan2(2.0), 0.6435011087932844, 4.0e-15):
+        wrong += 1
+        console.print_int(129)
+    if !close((1.5).atan2(0.0 - 3.0), 2.677945044588987, 4.0e-15):
+        wrong += 1
+        console.print_int(130)
+    if !close((1.5).hypot(4.0), 4.272001872658765, 4.0e-15):
+        wrong += 1
+        console.print_int(131)
+    if !close((1.5).powi(3), 3.375, 4.0e-15):
+        wrong += 1
+        console.print_int(132)
+    if !close((2.0).exp(), 7.38905609893065, 4.0e-15):
+        wrong += 1
+        console.print_int(133)
+    if !close((2.0).sin(), 0.9092974268256817, 4.0e-15):
+        wrong += 1
+        console.print_int(134)
+    if !close((2.0).cos(), (0.0 - 0.4161468365471424), 4.0e-15):
+        wrong += 1
+        console.print_int(135)
+    if !close((2.0).tan(), (0.0 - 2.185039863261519), 4.0e-15):
+        wrong += 1
+        console.print_int(136)
+    if !close((2.0).atan(), 1.1071487177940906, 4.0e-15):
+        wrong += 1
+        console.print_int(137)
+    if !close((2.0).sinh(), 3.6268604078470186, 4.0e-15):
+        wrong += 1
+        console.print_int(138)
+    if !close((2.0).cosh(), 3.7621956910836314, 4.0e-15):
+        wrong += 1
+        console.print_int(139)
+    if !close((2.0).tanh(), 0.9640275800758169, 4.0e-15):
+        wrong += 1
+        console.print_int(140)
+    if !close((2.0).cbrt(), 1.2599210498948732, 4.0e-15):
+        wrong += 1
+        console.print_int(141)
+    if !close((2.0).ln(), 0.6931471805599453, 4.0e-15):
+        wrong += 1
+        console.print_int(142)
+    if !close((2.0).log2(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(143)
+    if !close((2.0).log10(), 0.3010299956639812, 4.0e-15):
+        wrong += 1
+        console.print_int(144)
+    if !close((2.0).pow(2.5), 5.656854249492381, 4.0e-15):
+        wrong += 1
+        console.print_int(145)
+    if !close((2.0).pow(0.0 - 0.75), 0.5946035575013605, 4.0e-15):
+        wrong += 1
+        console.print_int(146)
+    if !close((2.0).atan2(2.0), 0.7853981633974483, 4.0e-15):
+        wrong += 1
+        console.print_int(147)
+    if !close((2.0).atan2(0.0 - 3.0), 2.5535900500422257, 4.0e-15):
+        wrong += 1
+        console.print_int(148)
+    if !close((2.0).hypot(4.0), 4.47213595499958, 4.0e-15):
+        wrong += 1
+        console.print_int(149)
+    return wrong
+
+fn part_3(console: &Console<Write>) -> U64:
+    let mut wrong: U64 = 0
+    if !close((2.0).powi(3), 8.0, 4.0e-15):
+        wrong += 1
+        console.print_int(150)
+    if !close((3.0).exp(), 20.085536923187668, 4.0e-15):
+        wrong += 1
+        console.print_int(151)
+    if !close((3.0).sin(), 0.1411200080598672, 4.0e-15):
+        wrong += 1
+        console.print_int(152)
+    if !close((3.0).cos(), (0.0 - 0.9899924966004454), 4.0e-15):
+        wrong += 1
+        console.print_int(153)
+    if !close((3.0).tan(), (0.0 - 0.1425465430742778), 4.0e-15):
+        wrong += 1
+        console.print_int(154)
+    if !close((3.0).atan(), 1.2490457723982544, 4.0e-15):
+        wrong += 1
+        console.print_int(155)
+    if !close((3.0).sinh(), 10.017874927409903, 4.0e-15):
+        wrong += 1
+        console.print_int(156)
+    if !close((3.0).cosh(), 10.067661995777765, 4.0e-15):
+        wrong += 1
+        console.print_int(157)
+    if !close((3.0).tanh(), 0.9950547536867305, 4.0e-15):
+        wrong += 1
+        console.print_int(158)
+    if !close((3.0).cbrt(), 1.4422495703074083, 4.0e-15):
+        wrong += 1
+        console.print_int(159)
+    if !close((3.0).ln(), 1.0986122886681098, 4.0e-15):
+        wrong += 1
+        console.print_int(160)
+    if !close((3.0).log2(), 1.584962500721156, 4.0e-15):
+        wrong += 1
+        console.print_int(161)
+    if !close((3.0).log10(), 0.47712125471966244, 4.0e-15):
+        wrong += 1
+        console.print_int(162)
+    if !close((3.0).pow(2.5), 15.588457268119896, 4.0e-15):
+        wrong += 1
+        console.print_int(163)
+    if !close((3.0).pow(0.0 - 0.75), 0.4386913376508308, 4.0e-15):
+        wrong += 1
+        console.print_int(164)
+    if !close((3.0).atan2(2.0), 0.982793723247329, 4.0e-15):
+        wrong += 1
+        console.print_int(165)
+    if !close((3.0).atan2(0.0 - 3.0), 2.356194490192345, 4.0e-15):
+        wrong += 1
+        console.print_int(166)
+    if !close((3.0).hypot(4.0), 5.0, 4.0e-15):
+        wrong += 1
+        console.print_int(167)
+    if !close((3.0).powi(3), 27.0, 4.0e-15):
+        wrong += 1
+        console.print_int(168)
+    if !close((7.25).exp(), 1408.1048482046956, 4.0e-15):
+        wrong += 1
+        console.print_int(169)
+    if !close((7.25).sin(), 0.8230808790115055, 4.0e-15):
+        wrong += 1
+        console.print_int(170)
+    if !close((7.25).cos(), 0.5679241732886948, 4.0e-15):
+        wrong += 1
+        console.print_int(171)
+    if !close((7.25).tan(), 1.4492795301268253, 4.0e-15):
+        wrong += 1
+        console.print_int(172)
+    if !close((7.25).atan(), 1.433730152484709, 4.0e-15):
+        wrong += 1
+        console.print_int(173)
+    if !close((7.25).sinh(), 704.0520690151534, 4.0e-15):
+        wrong += 1
+        console.print_int(174)
+    if !close((7.25).cosh(), 704.0527791895422, 4.0e-15):
+        wrong += 1
+        console.print_int(175)
+    if !close((7.25).tanh(), 0.9999989913051835, 4.0e-15):
+        wrong += 1
+        console.print_int(176)
+    if !close((7.25).cbrt(), 1.9354383203138983, 4.0e-15):
+        wrong += 1
+        console.print_int(177)
+    if !close((7.25).ln(), 1.9810014688665833, 4.0e-15):
+        wrong += 1
+        console.print_int(178)
+    if !close((7.25).log2(), 2.8579809951275723, 4.0e-15):
+        wrong += 1
+        console.print_int(179)
+    if !close((7.25).log10(), 0.8603380065709937, 4.0e-15):
+        wrong += 1
+        console.print_int(180)
+    if !close((7.25).pow(2.5), 141.52886258750368, 4.0e-15):
+        wrong += 1
+        console.print_int(181)
+    if !close((7.25).pow(0.0 - 0.75), 0.22633227826974422, 4.0e-15):
+        wrong += 1
+        console.print_int(182)
+    if !close((7.25).atan2(2.0), 1.3016288340091962, 4.0e-15):
+        wrong += 1
+        console.print_int(183)
+    if !close((7.25).atan2(0.0 - 3.0), 1.9631364710104124, 4.0e-15):
+        wrong += 1
+        console.print_int(184)
+    if !close((7.25).hypot(4.0), 8.280247580839598, 4.0e-15):
+        wrong += 1
+        console.print_int(185)
+    if !close((7.25).powi(3), 381.078125, 4.0e-15):
+        wrong += 1
+        console.print_int(186)
+    if !close((10.0).exp(), 22026.465794806718, 4.0e-15):
+        wrong += 1
+        console.print_int(187)
+    if !close((10.0).sin(), (0.0 - 0.5440211108893698), 4.0e-15):
+        wrong += 1
+        console.print_int(188)
+    if !close((10.0).cos(), (0.0 - 0.8390715290764524), 4.0e-15):
+        wrong += 1
+        console.print_int(189)
+    if !close((10.0).tan(), 0.6483608274590867, 4.0e-15):
+        wrong += 1
+        console.print_int(190)
+    if !close((10.0).atan(), 1.4711276743037345, 4.0e-15):
+        wrong += 1
+        console.print_int(191)
+    if !close((10.0).sinh(), 11013.232874703393, 4.0e-15):
+        wrong += 1
+        console.print_int(192)
+    if !close((10.0).cosh(), 11013.232920103323, 4.0e-15):
+        wrong += 1
+        console.print_int(193)
+    if !close((10.0).tanh(), 0.9999999958776927, 4.0e-15):
+        wrong += 1
+        console.print_int(194)
+    if !close((10.0).cbrt(), 2.154434690031884, 4.0e-15):
+        wrong += 1
+        console.print_int(195)
+    if !close((10.0).ln(), 2.302585092994046, 4.0e-15):
+        wrong += 1
+        console.print_int(196)
+    if !close((10.0).log2(), 3.321928094887362, 4.0e-15):
+        wrong += 1
+        console.print_int(197)
+    if !close((10.0).log10(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(198)
+    if !close((10.0).pow(2.5), 316.22776601683796, 4.0e-15):
+        wrong += 1
+        console.print_int(199)
+    return wrong
+
+fn part_4(console: &Console<Write>) -> U64:
+    let mut wrong: U64 = 0
+    if !close((10.0).pow(0.0 - 0.75), 0.1778279410038923, 4.0e-15):
+        wrong += 1
+        console.print_int(200)
+    if !close((10.0).atan2(2.0), 1.373400766945016, 4.0e-15):
+        wrong += 1
+        console.print_int(201)
+    if !close((10.0).atan2(0.0 - 3.0), 1.8622531212727638, 4.0e-15):
+        wrong += 1
+        console.print_int(202)
+    if !close((10.0).hypot(4.0), 10.77032961426901, 4.0e-15):
+        wrong += 1
+        console.print_int(203)
+    if !close((10.0).powi(3), 1000.0, 4.0e-15):
+        wrong += 1
+        console.print_int(204)
+    if !close((37.5).exp(), 1.9321599304402836e+16, 4.0e-15):
+        wrong += 1
+        console.print_int(205)
+    if !close((37.5).sin(), (0.0 - 0.19779879963646227), 4.0e-15):
+        wrong += 1
+        console.print_int(206)
+    if !close((37.5).cos(), 0.9802426408101081, 4.0e-15):
+        wrong += 1
+        console.print_int(207)
+    if !close((37.5).tan(), (0.0 - 0.20178554921156475), 4.0e-15):
+        wrong += 1
+        console.print_int(208)
+    if !close((37.5).atan(), 1.5441359784202986, 4.0e-15):
+        wrong += 1
+        console.print_int(209)
+    if !close((37.5).sinh(), 9660799652201418.0, 4.0e-15):
+        wrong += 1
+        console.print_int(210)
+    if !close((37.5).cosh(), 9660799652201418.0, 4.0e-15):
+        wrong += 1
+        console.print_int(211)
+    if !close((37.5).tanh(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(212)
+    if !close((37.5).cbrt(), 3.3471647504108475, 4.0e-15):
+        wrong += 1
+        console.print_int(213)
+    if !close((37.5).ln(), 3.624340932976365, 4.0e-15):
+        wrong += 1
+        console.print_int(214)
+    if !close((37.5).log2(), 5.22881869049588, 4.0e-15):
+        wrong += 1
+        console.print_int(215)
+    if !close((37.5).log10(), 1.5740312677277188, 4.0e-15):
+        wrong += 1
+        console.print_int(216)
+    if !close((37.5).pow(2.5), 8611.48737697211, 4.0e-15):
+        wrong += 1
+        console.print_int(217)
+    if !close((37.5).pow(0.0 - 0.75), 0.06598976005119687, 4.0e-15):
+        wrong += 1
+        console.print_int(218)
+    if !close((37.5).atan2(2.0), 1.5175134752352042, 4.0e-15):
+        wrong += 1
+        console.print_int(219)
+    if !close((37.5).atan2(0.0 - 3.0), 1.6506263125071339, 4.0e-15):
+        wrong += 1
+        console.print_int(220)
+    if !close((37.5).hypot(4.0), 37.71272994626615, 4.0e-15):
+        wrong += 1
+        console.print_int(221)
+    if !close((37.5).powi(3), 52734.375, 4.0e-15):
+        wrong += 1
+        console.print_int(222)
+    if !close((100.0).exp(), 2.6881171418161356e+43, 4.0e-15):
+        wrong += 1
+        console.print_int(223)
+    if !close((100.0).sin(), (0.0 - 0.5063656411097588), 4.0e-15):
+        wrong += 1
+        console.print_int(224)
+    if !close((100.0).cos(), 0.8623188722876839, 4.0e-15):
+        wrong += 1
+        console.print_int(225)
+    if !close((100.0).tan(), (0.0 - 0.5872139151569291), 4.0e-15):
+        wrong += 1
+        console.print_int(226)
+    if !close((100.0).atan(), 1.5607966601082315, 4.0e-15):
+        wrong += 1
+        console.print_int(227)
+    if !close((100.0).sinh(), 1.3440585709080678e+43, 4.0e-15):
+        wrong += 1
+        console.print_int(228)
+    if !close((100.0).cosh(), 1.3440585709080678e+43, 4.0e-15):
+        wrong += 1
+        console.print_int(229)
+    if !close((100.0).tanh(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(230)
+    if !close((100.0).cbrt(), 4.641588833612778, 4.0e-15):
+        wrong += 1
+        console.print_int(231)
+    if !close((100.0).ln(), 4.605170185988092, 4.0e-15):
+        wrong += 1
+        console.print_int(232)
+    if !close((100.0).log2(), 6.643856189774724, 4.0e-15):
+        wrong += 1
+        console.print_int(233)
+    if !close((100.0).log10(), 2.0, 4.0e-15):
+        wrong += 1
+        console.print_int(234)
+    if !close((100.0).pow(2.5), 100000.0, 4.0e-15):
+        wrong += 1
+        console.print_int(235)
+    if !close((100.0).pow(0.0 - 0.75), 0.03162277660168379, 4.0e-15):
+        wrong += 1
+        console.print_int(236)
+    if !close((100.0).atan2(2.0), 1.550798992821746, 4.0e-15):
+        wrong += 1
+        console.print_int(237)
+    if !close((100.0).atan2(0.0 - 3.0), 1.6007873316517744, 4.0e-15):
+        wrong += 1
+        console.print_int(238)
+    if !close((100.0).hypot(4.0), 100.07996802557444, 4.0e-15):
+        wrong += 1
+        console.print_int(239)
+    if !close((100.0).powi(3), 1000000.0, 4.0e-15):
+        wrong += 1
+        console.print_int(240)
+    if !close((1234.5678).sin(), 0.07803344920002027, 4.0e-15):
+        wrong += 1
+        console.print_int(241)
+    if !close((1234.5678).cos(), (0.0 - 0.9969507414140119), 4.0e-15):
+        wrong += 1
+        console.print_int(242)
+    if !close((1234.5678).tan(), (0.0 - 0.07827212113744211), 4.0e-15):
+        wrong += 1
+        console.print_int(243)
+    if !close((1234.5678).atan(), 1.5699863269056236, 4.0e-15):
+        wrong += 1
+        console.print_int(244)
+    if !close((1234.5678).tanh(), 1.0, 4.0e-15):
+        wrong += 1
+        console.print_int(245)
+    if !close((1234.5678).cbrt(), 10.72765953572873, 4.0e-15):
+        wrong += 1
+        console.print_int(246)
+    if !close((1234.5678).ln(), 7.118476228297786, 4.0e-15):
+        wrong += 1
+        console.print_int(247)
+    if !close((1234.5678).log2(), 10.269790353251189, 4.0e-15):
+        wrong += 1
+        console.print_int(248)
+    if !close((1234.5678).log10(), 3.0915149455092013, 4.0e-15):
+        wrong += 1
+        console.print_int(249)
+    return wrong
+
+fn part_5(console: &Console<Write>) -> U64:
+    let mut wrong: U64 = 0
+    if !close((1234.5678).pow(2.5), 53553438.87113243, 4.0e-15):
+        wrong += 1
+        console.print_int(250)
+    if !close((1234.5678).pow(0.0 - 0.75), 0.004801354702388409, 4.0e-15):
+        wrong += 1
+        console.print_int(251)
+    if !close((1234.5678).atan2(2.0), 1.5691763280792308, 4.0e-15):
+        wrong += 1
+        console.print_int(252)
+    if !close((1234.5678).atan2(0.0 - 3.0), 1.5732263222112035, 4.0e-15):
+        wrong += 1
+        console.print_int(253)
+    if !close((1234.5678).hypot(4.0), 1234.5742799835252, 4.0e-15):
+        wrong += 1
+        console.print_int(254)
+    if !close((1234.5678).powi(3), 1881675960.2665586, 4.0e-15):
+        wrong += 1
+        console.print_int(255)
+    if !close(((0.0 - 0.3)).exp(), 0.7408182206817179, 4.0e-15):
+        wrong += 1
+        console.print_int(256)
+    if !close(((0.0 - 0.3)).sin(), (0.0 - 0.29552020666133955), 4.0e-15):
+        wrong += 1
+        console.print_int(257)
+    if !close(((0.0 - 0.3)).cos(), 0.955336489125606, 4.0e-15):
+        wrong += 1
+        console.print_int(258)
+    if !close(((0.0 - 0.3)).tan(), (0.0 - 0.3093362496096232), 4.0e-15):
+        wrong += 1
+        console.print_int(259)
+    if !close(((0.0 - 0.3)).atan(), (0.0 - 0.2914567944778671), 4.0e-15):
+        wrong += 1
+        console.print_int(260)
+    if !close(((0.0 - 0.3)).sinh(), (0.0 - 0.3045202934471426), 4.0e-15):
+        wrong += 1
+        console.print_int(261)
+    if !close(((0.0 - 0.3)).cosh(), 1.0453385141288605, 4.0e-15):
+        wrong += 1
+        console.print_int(262)
+    if !close(((0.0 - 0.3)).tanh(), (0.0 - 0.2913126124515909), 4.0e-15):
+        wrong += 1
+        console.print_int(263)
+    if !close(((0.0 - 0.3)).cbrt(), (0.0 - 0.6694329500821695), 4.0e-15):
+        wrong += 1
+        console.print_int(264)
+    if !close(((0.0 - 0.3)).asin(), (0.0 - 0.30469265401539747), 4.0e-15):
+        wrong += 1
+        console.print_int(265)
+    if !close(((0.0 - 0.3)).acos(), 1.8754889808102941, 4.0e-15):
+        wrong += 1
+        console.print_int(266)
+    if !close(((0.0 - 0.3)).atan2(2.0), (0.0 - 0.14888994760949725), 4.0e-15):
+        wrong += 1
+        console.print_int(267)
+    if !close(((0.0 - 0.3)).atan2(0.0 - 3.0), (0.0 - 3.0419240010986313), 4.0e-15):
+        wrong += 1
+        console.print_int(268)
+    if !close(((0.0 - 0.3)).hypot(4.0), 4.011234224026316, 4.0e-15):
+        wrong += 1
+        console.print_int(269)
+    if !close(((0.0 - 0.3)).powi(3), (0.0 - 0.026999999999999996), 4.0e-15):
+        wrong += 1
+        console.print_int(270)
+    if !close(((0.0 - 1.0)).exp(), 0.36787944117144233, 4.0e-15):
+        wrong += 1
+        console.print_int(271)
+    if !close(((0.0 - 1.0)).sin(), (0.0 - 0.8414709848078965), 4.0e-15):
+        wrong += 1
+        console.print_int(272)
+    if !close(((0.0 - 1.0)).cos(), 0.5403023058681398, 4.0e-15):
+        wrong += 1
+        console.print_int(273)
+    if !close(((0.0 - 1.0)).tan(), (0.0 - 1.557407724654902), 4.0e-15):
+        wrong += 1
+        console.print_int(274)
+    if !close(((0.0 - 1.0)).atan(), (0.0 - 0.7853981633974483), 4.0e-15):
+        wrong += 1
+        console.print_int(275)
+    if !close(((0.0 - 1.0)).sinh(), (0.0 - 1.1752011936438014), 4.0e-15):
+        wrong += 1
+        console.print_int(276)
+    if !close(((0.0 - 1.0)).cosh(), 1.5430806348152437, 4.0e-15):
+        wrong += 1
+        console.print_int(277)
+    if !close(((0.0 - 1.0)).tanh(), (0.0 - 0.7615941559557649), 4.0e-15):
+        wrong += 1
+        console.print_int(278)
+    if !close(((0.0 - 1.0)).cbrt(), (0.0 - 1.0), 4.0e-15):
+        wrong += 1
+        console.print_int(279)
+    if !close(((0.0 - 1.0)).asin(), (0.0 - 1.5707963267948966), 4.0e-15):
+        wrong += 1
+        console.print_int(280)
+    if !close(((0.0 - 1.0)).acos(), 3.141592653589793, 4.0e-15):
+        wrong += 1
+        console.print_int(281)
+    if !close(((0.0 - 1.0)).atan2(2.0), (0.0 - 0.4636476090008061), 4.0e-15):
+        wrong += 1
+        console.print_int(282)
+    if !close(((0.0 - 1.0)).atan2(0.0 - 3.0), (0.0 - 2.819842099193151), 4.0e-15):
+        wrong += 1
+        console.print_int(283)
+    if !close(((0.0 - 1.0)).hypot(4.0), 4.123105625617661, 4.0e-15):
+        wrong += 1
+        console.print_int(284)
+    if !close(((0.0 - 1.0)).powi(3), (0.0 - 1.0), 4.0e-15):
+        wrong += 1
+        console.print_int(285)
+    if !close(((0.0 - 2.5)).exp(), 0.0820849986238988, 4.0e-15):
+        wrong += 1
+        console.print_int(286)
+    if !close(((0.0 - 2.5)).sin(), (0.0 - 0.5984721441039564), 4.0e-15):
+        wrong += 1
+        console.print_int(287)
+    if !close(((0.0 - 2.5)).cos(), (0.0 - 0.8011436155469337), 4.0e-15):
+        wrong += 1
+        console.print_int(288)
+    if !close(((0.0 - 2.5)).tan(), 0.7470222972386602, 4.0e-15):
+        wrong += 1
+        console.print_int(289)
+    if !close(((0.0 - 2.5)).atan(), (0.0 - 1.1902899496825317), 4.0e-15):
+        wrong += 1
+        console.print_int(290)
+    if !close(((0.0 - 2.5)).sinh(), (0.0 - 6.0502044810397875), 4.0e-15):
+        wrong += 1
+        console.print_int(291)
+    if !close(((0.0 - 2.5)).cosh(), 6.132289479663686, 4.0e-15):
+        wrong += 1
+        console.print_int(292)
+    if !close(((0.0 - 2.5)).tanh(), (0.0 - 0.9866142981514303), 4.0e-15):
+        wrong += 1
+        console.print_int(293)
+    if !close(((0.0 - 2.5)).cbrt(), (0.0 - 1.3572088082974532), 4.0e-15):
+        wrong += 1
+        console.print_int(294)
+    if !close(((0.0 - 2.5)).atan2(2.0), (0.0 - 0.8960553845713439), 4.0e-15):
+        wrong += 1
+        console.print_int(295)
+    if !close(((0.0 - 2.5)).atan2(0.0 - 3.0), (0.0 - 2.44685437739309), 4.0e-15):
+        wrong += 1
+        console.print_int(296)
+    if !close(((0.0 - 2.5)).hypot(4.0), 4.716990566028302, 4.0e-15):
+        wrong += 1
+        console.print_int(297)
+    if !close(((0.0 - 2.5)).powi(3), (0.0 - 15.625), 4.0e-15):
+        wrong += 1
+        console.print_int(298)
+    if !close(((0.0 - 8.0)).exp(), 0.00033546262790251185, 4.0e-15):
+        wrong += 1
+        console.print_int(299)
+    return wrong
+
+fn part_6(console: &Console<Write>) -> U64:
+    let mut wrong: U64 = 0
+    if !close(((0.0 - 8.0)).sin(), (0.0 - 0.9893582466233818), 4.0e-15):
+        wrong += 1
+        console.print_int(300)
+    if !close(((0.0 - 8.0)).cos(), (0.0 - 0.14550003380861354), 4.0e-15):
+        wrong += 1
+        console.print_int(301)
+    if !close(((0.0 - 8.0)).tan(), 6.799711455220378, 4.0e-15):
+        wrong += 1
+        console.print_int(302)
+    if !close(((0.0 - 8.0)).atan(), (0.0 - 1.446441332248135), 4.0e-15):
+        wrong += 1
+        console.print_int(303)
+    if !close(((0.0 - 8.0)).sinh(), (0.0 - 1490.4788257895502), 4.0e-15):
+        wrong += 1
+        console.print_int(304)
+    if !close(((0.0 - 8.0)).cosh(), 1490.479161252178, 4.0e-15):
+        wrong += 1
+        console.print_int(305)
+    if !close(((0.0 - 8.0)).tanh(), (0.0 - 0.9999997749296758), 4.0e-15):
+        wrong += 1
+        console.print_int(306)
+    if !close(((0.0 - 8.0)).cbrt(), (0.0 - 2.0), 4.0e-15):
+        wrong += 1
+        console.print_int(307)
+    if !close(((0.0 - 8.0)).atan2(2.0), (0.0 - 1.3258176636680326), 4.0e-15):
+        wrong += 1
+        console.print_int(308)
+    if !close(((0.0 - 8.0)).atan2(0.0 - 3.0), (0.0 - 1.9295669970654687), 4.0e-15):
+        wrong += 1
+        console.print_int(309)
+    if !close(((0.0 - 8.0)).hypot(4.0), 8.94427190999916, 4.0e-15):
+        wrong += 1
+        console.print_int(310)
+    if !close(((0.0 - 8.0)).powi(3), (0.0 - 512.0), 4.0e-15):
+        wrong += 1
+        console.print_int(311)
+    if !close(((0.0 - 55.5)).exp(), 7.882359790600851e-25, 4.0e-15):
+        wrong += 1
+        console.print_int(312)
+    if !close(((0.0 - 55.5)).sin(), 0.8667595742607592, 4.0e-15):
+        wrong += 1
+        console.print_int(313)
+    if !close(((0.0 - 55.5)).cos(), 0.49872621790648564, 4.0e-15):
+        wrong += 1
+        console.print_int(314)
+    if !close(((0.0 - 55.5)).tan(), 1.7379466792405172, 4.0e-15):
+        wrong += 1
+        console.print_int(315)
+    if !close(((0.0 - 55.5)).atan(), (0.0 - 1.5527802582408412), 4.0e-15):
+        wrong += 1
+        console.print_int(316)
+    if !close(((0.0 - 55.5)).sinh(), (0.0 - 6.343278070054784e+23), 4.0e-15):
+        wrong += 1
+        console.print_int(317)
+    if !close(((0.0 - 55.5)).cosh(), 6.343278070054784e+23, 4.0e-15):
+        wrong += 1
+        console.print_int(318)
+    if !close(((0.0 - 55.5)).tanh(), (0.0 - 1.0), 4.0e-15):
+        wrong += 1
+        console.print_int(319)
+    if !close(((0.0 - 55.5)).cbrt(), (0.0 - 3.814441812926558), 4.0e-15):
+        wrong += 1
+        console.print_int(320)
+    if !close(((0.0 - 55.5)).atan2(2.0), (0.0 - 1.5347758773657074), 4.0e-15):
+        wrong += 1
+        console.print_int(321)
+    if !close(((0.0 - 55.5)).atan2(0.0 - 3.0), (0.0 - 1.624797827170865), 4.0e-15):
+        wrong += 1
+        console.print_int(322)
+    if !close(((0.0 - 55.5)).hypot(4.0), 55.64395744373327, 4.0e-15):
+        wrong += 1
+        console.print_int(323)
+    if !close(((0.0 - 55.5)).powi(3), (0.0 - 170953.875), 4.0e-15):
+        wrong += 1
+        console.print_int(324)
+    if !close((1.0e-300).ln(), (0.0 - 690.7755278982137), 4.0e-15):
+        wrong += 1
+        console.print_int(325)
+    if !close((5.0e-324).ln(), (0.0 - 744.4400719213812), 4.0e-15):
+        wrong += 1
+        console.print_int(326)
+    if !close((1.0e+300).ln(), 690.7755278982137, 4.0e-15):
+        wrong += 1
+        console.print_int(327)
+    if !close((123456.789).ln(), 11.723646487185881, 4.0e-15):
+        wrong += 1
+        console.print_int(328)
+    if !close((100000.25).ln(), 11.512927964967103, 4.0e-15):
+        wrong += 1
+        console.print_int(329)
+    if !close((700.0).exp(), 1.0142320547350045e+304, 4.0e-15):
+        wrong += 1
+        console.print_int(330)
+    if !close(((0.0 - 700.0)).exp(), 9.85967654375977e-305, 4.0e-15):
+        wrong += 1
+        console.print_int(331)
+    if !close(((0.0 - 740.0)).exp(), 4.2e-322, 4.0e-15):
+        wrong += 1
+        console.print_int(332)
+    if !close((50.0).exp(), 5.184705528587072e+21, 4.0e-15):
+        wrong += 1
+        console.print_int(333)
+    if !close((100000.0).sin(), 0.03574879797201651, 4.0e-15):
+        wrong += 1
+        console.print_int(334)
+    if !close((100000.0).cos(), (0.0 - 0.9993608074382124), 4.0e-15):
+        wrong += 1
+        console.print_int(335)
+    if !close((12345.678).sin(), (0.0 - 0.7040813137533816), 4.0e-15):
+        wrong += 1
+        console.print_int(336)
+    if !close((12345.678).cos(), 0.7101193587160628, 4.0e-15):
+        wrong += 1
+        console.print_int(337)
+    if !close(((0.0 - 99999.5)).sin(), (0.0 - 0.5104916150747798), 4.0e-15):
+        wrong += 1
+        console.print_int(338)
+    if !close(((0.0 - 99999.5)).cos(), (0.0 - 0.8598827309222711), 4.0e-15):
+        wrong += 1
+        console.print_int(339)
+    if !close((1000000.0).sin(), (0.0 - 0.34999350217129294), 4.0e-15):
+        wrong += 1
+        console.print_int(340)
+    if !close((1000000.0).cos(), 0.9367521275331447, 4.0e-15):
+        wrong += 1
+        console.print_int(341)
+    return wrong
+
+fn exact(console: &Console<Write>):
+    if (2.5).round() != 3.0:
+        console.print_int(1000)
+    if (0.0 - 2.5).round() != (0.0 - 3.0):
+        console.print_int(1001)
+    if (2.4).round() != 2.0:
+        console.print_int(1002)
+    if (2.5).ceil() != 3.0:
+        console.print_int(1003)
+    if (0.0 - 2.5).ceil() != (0.0 - 2.0):
+        console.print_int(1004)
+    if (0.0 - 2.5).trunc() != (0.0 - 2.0):
+        console.print_int(1005)
+    if (2.75).fract() != 0.75:
+        console.print_int(1006)
+    if (0.0 - 2.75).fract() != (0.0 - 0.75):
+        console.print_int(1007)
+    if (0.0 - 3.0).signum() != (0.0 - 1.0):
+        console.print_int(1008)
+    if (5.0).clamp(1.0, 3.0) != 3.0:
+        console.print_int(1009)
+    if (2.0).powi(10) != 1024.0:
+        console.print_int(1010)
+    if (2.0).powi(0 - 2) != 0.25:
+        console.print_int(1011)
+    if (0.0 - 8.0).pow(3.0) != (0.0 - 512.0):
+        console.print_int(1012)
+    if (180.0).to_radians() != 3.141592653589793:
+        console.print_int(1013)
+    if F64.pi().to_degrees() != 180.0:
+        console.print_int(1014)
+    if (0.0).exp() != 1.0:
+        console.print_int(1015)
+    if (1.0).ln() != 0.0:
+        console.print_int(1016)
+    if (0.0).sin() != 0.0:
+        console.print_int(1017)
+    if (0.0).cos() != 1.0:
+        console.print_int(1018)
+
+fn main(console: Console<Write>):
+    let mut wrong: U64 = 0
+    wrong += part_0(&console)
+    wrong += part_1(&console)
+    wrong += part_2(&console)
+    wrong += part_3(&console)
+    wrong += part_4(&console)
+    wrong += part_5(&console)
+    wrong += part_6(&console)
+    console.print_int(342)
+    console.print_int(wrong)
+    exact(&console)
+    let nan = F64.nan()
+    if nan.is_nan() && !nan.is_finite() && F64.infinity().is_infinite() && (1.0).is_finite() && (0.0 - 1.0).ln().is_nan() && (0.0).ln() == 0.0 - F64.infinity() && (1000.0).exp() == F64.infinity() && (0.0 - 1000.0).exp() == 0.0 && (2.0).asin().is_nan() && nan.sin().is_nan() && (0.0 - 2.0).pow(0.5).is_nan():
+        console.print_int(1)

@@ -2,6 +2,32 @@ use super::diagnostics::read_only;
 use super::*;
 
 impl Checker<'_> {
+    /// Whether an operand is plainly a number or a Bool: a literal, or a name, field or call
+    /// whose type is known with no inference (`hint`). Such an operand has no operator trait.
+    fn plain_operand(&self, operand: &a::Expr) -> bool {
+        matches!(operand.kind, a::Expression::Integer(_) | a::Expression::Float(_))
+            || self.hint(operand).is_some_and(|ty| matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool))
+    }
+    /// The function of a trait's own method `method` (`Trait#method`, parser.rs
+    /// `default_function`) for a value of type `owner`: of the one trait with such a method
+    /// that the type implements. A trait with type parameters has none found this way: its
+    /// arguments are not written at a method call.
+    fn provided(&mut self, owner: Ty, method: &str, at: &std::ops::Range<usize>) -> Result<Option<String>> {
+        let Some(writing) = self.defaults.get(method) else { return Ok(None) };
+        let traits: Vec<String> = writing.iter().filter(|of| !self.signatures.contains_key(&crate::compiler::methods::name(of, method))).cloned().collect();
+        let mut found = Vec::new();
+        for of in traits {
+            if self.impls.inputs(&of).unwrap_or(0) == 0 && self.satisfies(owner, &of, &[]).is_ok() { found.push(of); }
+        }
+        match found.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some(crate::parser::default_function(only, method))),
+            [first, second, ..] => {
+                let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
+                Err(Diagnostic::new("W0401", at.clone(), format!("two traits give this type a method `{method}`, `{}` and `{}`: call the one meant as `Trait.{method}(value, ...)`", shown(first), shown(second))))
+            }
+        }
+    }
     /// What `expr` is written out as, when it is a method call or an operator that is one. An
     /// inference of its own when nothing else is open (`infer_hint`): what it reads of one
     /// operand it need not read again for the call it writes.
@@ -273,17 +299,45 @@ impl Checker<'_> {
         // `Output`. `a < b` is `a.before(&b)`, `a > b` is `b.before(&a)`, `a <= b` is
         // `!b.before(&a)` and `a >= b` is `!a.before(&b)`, from `Before`. Two numbers keep their
         // own operators.
-        if let a::Expression::Binary(op @ ("+" | "-" | "*" | "<" | "<=" | ">" | ">="), left, right) = &expr.kind {
+        // `-value`, `~value` and `!value` on a value that is no number or Bool: `Neg.neg(value)`
+        // and `Not.not(value)` (library/wasm-ops.wy), through the trait by name as below.
+        if let a::Expression::Unary(op @ ("-" | "~" | "!"), inner) = &expr.kind {
+            let definition = self.definition;
+            // Nearly every operand is a number or a Bool, which what is in scope says at once.
+            if self.plain_operand(inner) { return Ok(None); }
+            let held = self.infer_hint(inner, None, 0, &mut 0)?;
+            if !held.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || matches!(ty, Ty::Param { owner, .. } if owner == definition)) { return Ok(None); }
+            let (operator_trait, method) = if *op == "-" { ("Neg", "neg") } else { ("Not", "not") };
+            let span = expr.span.clone();
+            let callee = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name(operator_trait.into()), span: span.clone() }), method.into()), span: span.clone() };
+            let call = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![(**inner).clone()]), span };
+            self.operator = true;
+            let written = self.method_call(&call);
+            self.operator = false;
+            return Ok(Some(written?.unwrap_or(call)));
+        }
+        if let a::Expression::Binary(op @ ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | "<" | "<=" | ">" | ">="), left, right) = &expr.kind {
+            // Two numbers keep their own operator. For the operators a number has always had
+            // alone, what is in scope says so at once, with no inference (`+`, `-`, `*` and the
+            // comparisons go on, as what is read here is kept for the call's own reading).
+            if matches!(*op, "/" | "%" | "&" | "|" | "^" | "<<" | ">>") && self.plain_operand(left) && self.plain_operand(right) { return Ok(None); }
             let mut visits = 0;
             let left_ty = self.infer_hint(left, None, 0, &mut visits)?;
             let right_ty = self.infer_hint(right, None, 0, &mut visits)?;
-            let arithmetic = matches!(*op, "+" | "-" | "*");
-            // A value of a program's type; for `+ - *`, one of a type parameter of this function
-            // too, whose bound says what it adds (`T: Add<T, Output = T>`).
+            let arithmetic = !matches!(*op, "<" | "<=" | ">" | ">=");
+            // A comparison of a type with a three-way order (`Ord`, library/wasm-order.wy) is
+            // that order's: a type parameter bound by it, or a type that implements it.
             let definition = self.definition;
-            let own = |ty: Option<Ty>| ty.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || (arithmetic && matches!(ty, Ty::Param { owner, .. } if owner == definition)));
-            if !own(left_ty) && !own(right_ty) {
-                if arithmetic { self.operands = Some((expr as *const a::Expr, left_ty, right_ty)); }
+            let ordered = !arithmetic && self.signatures.contains_key("Ord.lt") && match left_ty.map(|ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), ty => ty }) {
+                Some(Ty::Param { owner, index }) if owner == definition => self.bounds[index as usize].iter().any(|bound| crate::compiler::methods::bound_name(bound) == "Ord"),
+                Some(ty @ (Ty::Aggregate(_) | Ty::Sum(_))) => self.select("Ord", ty, &[])?.is_some(),
+                _ => false,
+            };
+            // A value of a program's type; for an operator that computes, one of a type parameter
+            // of this function too, whose bound says what it adds (`T: Add<T, Output = T>`).
+            let own = |ty: Option<Ty>| ty.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || ((arithmetic || ordered) && matches!(ty, Ty::Param { owner, .. } if owner == definition)));
+            if !own(left_ty) && !own(right_ty) && !ordered {
+                if matches!(*op, "+" | "-" | "*") { self.operands = Some((expr as *const a::Expr, left_ty, right_ty)); }
                 return Ok(None);
             }
             let literal = |e: &a::Expr| matches!(e.kind, a::Expression::Integer(_) | a::Expression::Float(_));
@@ -298,7 +352,11 @@ impl Checker<'_> {
             if !arithmetic && (number(left_ty, left) || number(right_ty, right)) {
                 return Err(Diagnostic::new("W0401", expr.span.clone(), "a comparison of a program's type takes two values of that type, not a number: write the number as one (`5ms`, `Money(cents: 5)`)"));
             }
-            let operator_trait = match *op { "+" => "Add", "-" => "Sub", _ => "Mul" };
+            let (operator_trait, operator_method) = match *op {
+                "+" => ("Add", "add"), "-" => ("Sub", "sub"), "*" => ("Mul", "mul"), "/" => ("Div", "div"), "%" => ("Rem", "rem"),
+                "&" => ("BitAnd", "bitand"), "|" => ("BitOr", "bitor"), "^" => ("BitXor", "bitxor"), "<<" => ("Shl", "shl"), ">>" => ("Shr", "shr"),
+                _ => ("Before", "before"),
+            };
             // A bare number on the right takes the `Rhs` of the left type's only impl
             // (check/inference.rs, `infer_call`). Where that is no number, say so here.
             if arithmetic && literal(right) && let Some(held) = left_ty.filter(|ty| !matches!(ty, Ty::Param { .. }))
@@ -331,19 +389,20 @@ impl Checker<'_> {
             let after = std::iter::once("sort_after").chain(self.others("sort_after").map(String::as_str))
                 .find_map(|key| self.signatures.get(key).filter(|sig| sig.public && (self.reach.packages.is_empty() || self.reach.standard(sig.module))).map(|sig| format!("sort_after@{}", sig.module)))
                 .unwrap_or_else(|| "sort_after@".to_string());
+            // An operand that is a reference already is lent as it is.
+            let lent = |e: &a::Expr, ty: Option<Ty>| if matches!(ty, Some(Ty::Borrow { .. })) { e.clone() } else { lend(e) };
             let call = match *op {
-                "+" => call(through("Add", "add"), vec![(**left).clone(), (**right).clone()]),
-                "-" => call(through("Sub", "sub"), vec![(**left).clone(), (**right).clone()]),
-                "*" => call(through("Mul", "mul"), vec![(**left).clone(), (**right).clone()]),
+                _ if ordered => call(through("Ord", match *op { "<" => "lt", "<=" => "le", ">" => "gt", _ => "ge" }), vec![lent(left, left_ty), lent(right, right_ty)]),
                 "<" | ">=" => call(through("Before", "before"), vec![lend(left), lend(right)]),
-                _ => call(named(&after), vec![lend(left), lend(right)]),
+                ">" | "<=" => call(named(&after), vec![lend(left), lend(right)]),
+                _ => call(through(operator_trait, operator_method), vec![(**left).clone(), (**right).clone()]),
             };
             // The trait's call is written out here, at once, so its name is read as the operator's.
-            self.operator = !matches!(*op, ">" | "<=");
+            self.operator = ordered || !matches!(*op, ">" | "<=");
             let written = self.method_call(&call);
             self.operator = false;
             let call = written?.unwrap_or(call);
-            return Ok(Some(if matches!(*op, ">=" | "<=") { not(call) } else { call }));
+            return Ok(Some(if !ordered && matches!(*op, ">=" | "<=") { not(call) } else { call }));
         }
         let a::Expression::Call(callee, args) = &expr.kind else { return Ok(None) };
         // `add10(5)` where `add10` is a local: a value is called through its `call` method, which
@@ -395,12 +454,19 @@ impl Checker<'_> {
                     }
                     return Ok(Some(call(found, None)));
                 }
+                // `Trait.method(value, ...)` of a method the trait itself gives (one with type
+                // parameters of its own): its one function.
+                let own = crate::parser::default_function(owner, method);
+                if !self.signatures.contains_key(&function) && self.signatures.contains_key(&own) { return Ok(Some(call(own, None))); }
                 return Ok(self.signatures.contains_key(&function).then(|| call(function, None)));
             }
         }
         // A bare number is a U64, as it is everywhere a type is not asked for.
         let literal = matches!(receiver.kind, a::Expression::Integer(_)).then_some(Ty::Unsigned(Scalar::U64));
-        let Some(ty) = self.hint(receiver).or_else(|| self.infer_hint(receiver, None, 0, &mut 0).ok().flatten()).or(literal) else { return Ok(None) };
+        // An operator's result is read through its trait where the operands are a program's
+        // type, as its `Output` need not be theirs (`(later - earlier).ms()`).
+        let computed = if matches!(receiver.kind, a::Expression::Binary(..)) { self.infer_hint(receiver, None, 0, &mut 0).ok().flatten() } else { None };
+        let Some(ty) = computed.or_else(|| self.hint(receiver)).or_else(|| self.infer_hint(receiver, None, 0, &mut 0).ok().flatten()).or(literal) else { return Ok(None) };
         let (owner, lent) = match ty { Ty::Borrow { pointee, .. } => (pointee.ty(), true), owner => (owner, false) };
         if let Some((declaration, _, _)) = self.layouts.opaque_return_parts(owner) {
             let defining = self.signatures.values().find(|signature| signature.definition == declaration)
@@ -409,7 +475,10 @@ impl Checker<'_> {
                 crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)
             }).filter(|name| self.signatures.contains_key(name)).collect::<BTreeSet<_>>();
             let mut functions = functions.into_iter();
-            let Some(function) = functions.next() else {
+            let first = functions.next();
+            // Or a method a trait itself gives every type that implements it.
+            let provided = if first.is_none() { self.provided(owner, method, &callee.span)? } else { None };
+            let Some(function) = first.or(provided) else {
                 return Err(Diagnostic::new("W0401", callee.span.clone(),
                     format!("no declared bound of this opaque return has a method `{method}`")));
             };
@@ -436,7 +505,9 @@ impl Checker<'_> {
                 // as many arguments as are given.
                 let other_arity = |bound: &str| matches!(method.as_str(), "call" | "call_once") && ["WitchyFn", "WitchyOnce"].iter().any(|family| crate::compiler::methods::bound_name(bound).strip_prefix(family).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n != args.len()));
                 let mut found = self.bounds[index as usize].iter().filter(|bound| !other_arity(bound)).map(|bound| crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)).filter(|f| self.signatures.contains_key(f));
-                let Some(first) = found.next() else {
+                let (first, second) = (found.next(), found.next().is_some());
+                let provided = if first.is_none() { self.provided(owner, method, &callee.span)? } else { None };
+                let Some(first) = first.or(provided) else {
                     // `I.Item`: an associated type is opaque here.
                     if let Some(written) = self.generics.get(index as usize).filter(|g| g.contains('.')) {
                         let written = written.split('#').next().unwrap_or(written);
@@ -445,7 +516,7 @@ impl Checker<'_> {
                     }
                     return Err(Diagnostic::new("W0401", callee.span.clone(), "no trait this type parameter is bound by has a method of this name"));
                 };
-                if found.next().is_some() {
+                if second {
                     return Err(Diagnostic::new("W0401", callee.span.clone(), "two traits this type parameter is bound by have a method of this name: call the one meant as `Trait.method(value)`"));
                 }
                 first
@@ -485,13 +556,16 @@ impl Checker<'_> {
         }
         // Borrowed UTF-8 has the methods of `impl str` and of traits for `&str` (`show_on`).
         let function = if matches!(owner, Ty::Slice(_)) && !self.signatures.contains_key(&function) && self.signatures.contains_key(&crate::compiler::methods::name("&str", method)) && self.layouts.nominal(owner) == Some("str") { crate::compiler::methods::name("&str", method) } else { function };
+        // A method the trait itself gives every type that implements it (one with type
+        // parameters of its own, docs/wasm-traits.md), where the type has none of the name.
+        let function = if self.signatures.contains_key(&function) || matches!(owner, Ty::Param { .. }) { function } else { self.provided(owner, method, &callee.span)?.unwrap_or(function) };
         let Some(signature) = self.signatures.get(&function) else {
             // A console's built-in operations are read below.
             // So are a slice's and borrowed UTF-8's (`len`, `part`, `as_bytes`: check/calls.rs).
             if matches!(owner, Ty::Console | Ty::Input | Ty::Host(_) | Ty::Slice(_)) { return Ok(None); }
             // `using` asks for this one by itself, so say where it comes from.
             // An operator on a Result: the value is inside it (`text.byte_at(i) == 32`).
-            if matches!(method.as_str(), "eq" | "add" | "sub" | "mul" | "before") && self.layouts.result_sum(owner).is_some() {
+            if matches!(method.as_str(), "eq" | "add" | "sub" | "mul" | "div" | "rem" | "before") && self.layouts.result_sum(owner).is_some() {
                 let shown = self.layouts.type_name(owner).unwrap_or_else(|_| "Result".into());
                 return Err(Diagnostic::new("W0401", callee.span.clone(), format!("this value is a `{shown}`, not a number: take the value out first (`let Ok(b): ... = ... else Err(e):`, or `match`)")));
             }
@@ -503,6 +577,9 @@ impl Checker<'_> {
             }
             if let Some(message) = match method.as_str() {
                 "add" | "sub" | "mul" => Some("the receiver's type has no method of this name: `+`, `-` and `*` on a value that is not a number call `add`, `sub` and `mul`, from implementing `Add`, `Sub` and `Mul` (`import ops`)"),
+                "div" | "rem" => Some("the receiver's type has no method of this name: `/` and `%` on a value that is not a number call `div` and `rem`, from implementing `Div` and `Rem` (`import ops`)"),
+                "bitand" | "bitor" | "bitxor" | "shl" | "shr" => Some("the receiver's type has no method of this name: `&`, `|`, `^`, `<<` and `>>` on a value that is not a number call `bitand`, `bitor`, `bitxor`, `shl` and `shr`, from implementing `BitAnd`, `BitOr`, `BitXor`, `Shl` and `Shr` (`import ops`)"),
+                "neg" | "not" => Some("the receiver's type has no method of this name: `-value`, and `~value` or `!value`, on a value that is not a number or a Bool call `neg` and `not`, from implementing `Neg` and `Not` (`import ops`)"),
                 "before" => Some("the receiver's type has no method of this name: `<`, `<=`, `>` and `>=` on a value that is not a number call `before`, from implementing `Before` (`derive(Before)`, `import sort`)"),
                 _ => None,
             } { return Err(Diagnostic::new("W0401", callee.span.clone(), message)); }

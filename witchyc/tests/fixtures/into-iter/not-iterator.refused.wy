@@ -1,0 +1,17 @@
+// What `into_iter` makes is stepped, so it is an `Iterator`.
+import console
+
+type Countdown:
+    from: U64
+
+type Falling:
+    left: U64
+
+impl IntoIterator for Countdown:
+    type Iter = Falling
+    fn into_iter(self: Countdown) -> Falling:
+        return Falling(left: self.from)
+
+fn main(console: Console<Write>):
+    for n in move Countdown(from: 3):
+        console.print_int(n)

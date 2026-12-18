@@ -50,3 +50,55 @@ impl Env:
             Err(raw):
                 raw.close()
                 return Err(NotText)
+
+    // The name of each variable the run granted that is set, in the order of the names'
+    // bytes: `names[index]` for each, and `env.get` for a value. A variable the run did
+    // not grant is not among them, whatever the machine's environment holds. Discard the
+    // Vec with `names.discard()`.
+    pub fn names(env: &Env, allocator: &Allocator) -> Result<Vec<String>, EnvError>:
+        let mut names: Vec<String> = Vec.new()
+        let mut index: U64 = 0
+        while true:
+            let length = env.raw_name_at(index)
+            if length == 18446744073709551615:
+                break
+            match env_name(env, allocator, length):
+                Ok(name):
+                    match names.push_mut(allocator, name):
+                        Ok:
+                            index += 1
+                        Err(lost):
+                            lost.discard()
+                            names.discard()
+                            return Err(OutOfMemory)
+                Err(error):
+                    names.discard()
+                    return Err(error)
+        return Ok(names)
+
+    // How many variables the run granted that are set.
+    pub fn count(env: &Env) -> U64:
+        let mut index: U64 = 0
+        while env.raw_name_at(index) != 18446744073709551615:
+            index += 1
+        return index
+
+// The name the host has chosen, `length` bytes of it.
+fn env_name(env: &Env, allocator: &Allocator, length: U64) -> Result<String, EnvError>:
+    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, length + 1) else Err(code):
+        return Err(OutOfMemory)
+    let mut bytes = made
+    for at in 0..length:
+        let byte = env.raw_value_byte(at)
+        match bytes.push_mut(allocator, U8.truncate(byte)):
+            Ok:
+                continue
+            Err(lost):
+                bytes.close()
+                return Err(OutOfMemory)
+    match String.from_utf8(bytes):
+        Ok(text):
+            return Ok(text)
+        Err(raw):
+            raw.close()
+            return Err(NotText)

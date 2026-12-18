@@ -1,0 +1,17 @@
+// An address read from text reaches nothing: a `Net` connects, to text it is granted.
+import console
+import option
+import result
+import address
+import net
+
+fn main(console: Console<Write>, net: Net):
+    match SocketAddr.parse("127.0.0.1:80"):
+        Ok(address):
+            match net.connect(address):
+                Ok(socket):
+                    socket.close()
+                Err(error):
+                    console.print_int(1)
+        Err(error):
+            console.print_int(2)

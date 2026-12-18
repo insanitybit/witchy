@@ -1,0 +1,49 @@
+// `BTreeSet`: each item once, walked in order.
+import console
+import option
+import vec
+import btree
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut set: BTreeSet<U64> = BTreeSet.new()
+    let mut again: U64 = 0
+    for n in 0..30:
+        match set.insert(&allocator, (n * 7) % 20):
+            Ok(before):
+                if before.is_some():
+                    again += 1
+            Err(back):
+                console.print_int(9999)
+    console.print_int(set.len())
+    console.print_int(again)
+    for item in set.items():
+        if *item % 5 == 0:
+            console.print_int(*item)
+    let seven: U64 = 7
+    let twenty: U64 = 20
+    if set.contains(&seven) && !set.contains(&twenty):
+        console.print_int(1)
+    console.print_int(set.remove(&seven).unwrap_or(99))
+    console.print_int(set.remove(&seven).unwrap_or(99))
+    console.print_int(set.pop_first().unwrap_or(99))
+    console.print_int(set.pop_last().unwrap_or(99))
+    let least: U64 = *set.first().unwrap_or(&twenty)
+    let most: U64 = *set.last().unwrap_or(&twenty)
+    console.print_int(least)
+    console.print_int(most)
+    let ten: U64 = 10
+    let mut upper: U64 = 0
+    for item in set.items_from(&ten):
+        upper += 1
+    console.print_int(upper)
+    let mut small: BTreeSet<U64> = BTreeSet.new()
+    for n in [3, 4, 5]:
+        match small.insert(&allocator, *n):
+            Ok(before):
+                before.discard()
+            Err(back):
+                back.discard()
+    if small.is_subset(&set) && !set.is_subset(&small) && !small.is_disjoint(&set):
+        console.print_int(1)
+    small.discard()
+    set.discard()

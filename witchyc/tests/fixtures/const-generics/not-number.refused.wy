@@ -1,0 +1,10 @@
+// A const argument is a whole number, a constant or a const parameter: not a type, and not
+// a value the program computes.
+import console
+
+type Ring<const N: U64>:
+    slots: [U64; N]
+
+fn main(console: Console<Write>):
+    let ring: Ring<U64> = Ring<3>(slots: [0; 3])
+    console.print_int(ring.slots[0])

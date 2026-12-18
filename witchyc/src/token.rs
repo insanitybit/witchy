@@ -7,7 +7,7 @@ pub enum Kind {
     Brand,
     Reserved(&'static str),
     Integer(u64),
-    /// `250ms`, `1m30s`: a Duration of that many milliseconds (library/wasm-time.wy).
+    /// `250ms`, `1m30s`: a Duration of that many nanoseconds (library/wasm-time.wy).
     Duration(u64),
     /// `1.5`, `2.0e-3`: the 64 bits of the nearest F64.
     Float(u64),

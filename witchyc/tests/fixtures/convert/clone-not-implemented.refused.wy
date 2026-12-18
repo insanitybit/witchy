@@ -1,0 +1,18 @@
+// A program's type has `clone` where it implements `Clone`.
+import console
+import convert
+import option
+import result
+import string
+import vec
+
+type Money:
+    cents: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let price = Money(cents: 5)
+    match price.clone(&allocator):
+        Ok(copy):
+            console.print_int(copy.cents)
+        Err(code):
+            console.print_int(code)

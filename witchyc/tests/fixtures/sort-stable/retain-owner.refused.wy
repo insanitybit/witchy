@@ -1,0 +1,12 @@
+// `retain` disposes of what it does not keep, so the elements have `Discard`.
+import console
+import vec
+import sort
+
+type Held:
+    file: Vec<U64>
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut all: Vec<Held> = Vec.new()
+    retain(&mut all, fn(h: &Held) -> Bool: h.file.len() > 0)
+    all.release_empty()

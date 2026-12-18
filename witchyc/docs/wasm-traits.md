@@ -304,10 +304,7 @@ A local variable or an imported file of the name `T` comes first, as elsewhere.
 
 ## Not yet
 
-A method name belongs to its type, so two traits with a method of the same
-name cannot both be implemented by one type. No default methods, no
-trait objects. `==` and `!=` on values that are not numbers or Bools go through `Eq.eq`; no
-other operator goes through a trait. A trait
+No trait objects. A trait
 method's contract speaks of its numbers, its result and pure methods of `self` ("Contracts on
 trait methods" below).
 
@@ -406,6 +403,205 @@ Trusted, as the rest of the trait rules: the checker's bound check, which is
 tested on both sides, not proved. The bound's text is read back as a type
 (`parser::parse_type`) where it is checked.
 
+## `where` clauses
+
+```
+fn total<T, U>(a: &T, b: &U) -> U64 where T: Any + Scored + Named, U: Any + Scored:
+    ...
+
+impl<A, B> Scored for Pair<A, B> where A: Any + Scored, B: Any + Scored:
+    ...
+
+fn first_score<S>(source: &S) -> U64 where S: Any + Source, S.Item: Scored:
+    ...
+```
+
+A `where` clause comes after a function's result (and `suspends`), or after an impl's
+type, before the `:`. Each clause adds bounds to a type parameter the same header declares,
+and they are that parameter's bounds as if written in its list: `Any`, traits with their
+arguments and bindings, call traits, `?Move`, lifetimes; `'a: 'b` for a lifetime parameter.
+A parameter may have some in the list and some in a clause (`where/basic.wy`).
+
+`S.Item: Scored` bounds an associated type, which the list cannot say: the associated type
+a bound of `S` gives and leaves open. The body may call `Scored`'s methods on a `S.Item`,
+and a caller's type must give an `Item` that implements it (`where/associated.wy`,
+`associated-unmet.refused.wy`). Such a clause lists traits: the associated type's kind is
+its trait's (`type Item: Any`).
+
+Refused: a clause on a name the header does not declare, a written-out type included
+(`where U64: Scored`; `undeclared.refused.wy`, `concrete.refused.wy`); `T.Item` where no
+bound of `T` gives an `Item`, or a bound binds it to a type (`no-such-associated.refused.wy`);
+a type that does not meet a clause (`unmet.refused.wy`). A method's clause bounds the
+method's own parameters; an impl's parameters are bounded on the impl. A trait declaration
+has no clause: its supertraits bound `Self`.
+
+## Supertraits
+
+```
+trait Ranked: Scored + Named:
+    fn rank(self: &Self) -> U64
+    fn total(self: &Self) -> U64:
+        return self.rank() * 100 + self.score() * 10 + self.id()
+
+fn ranked<R: Ranked>(value: &R) -> U64:
+    return scored(value) + value.id() + value.rank()
+```
+
+The traits after a trait's name are its supertraits: a type that implements `Ranked`
+implements `Scored` and `Named`. The list ends at the `:` that opens the trait's block, or
+at the end of the line for a trait with no methods of its own (`trait Both: Eq + Hash`).
+
+- A bound gives its supertraits, and theirs: under `R: Ranked` a value has `score` and `id`,
+  is given where `S: Scored` is asked for, and `R.Item` names an associated type a
+  supertrait declares. `Self` in the trait's own default methods has them too.
+- An impl is refused where its type does not implement a supertrait: "`Player` does not
+  implement `Scored`", at the impl. A generic impl is asked with its own bounds: `impl<T>
+  Ranked for Pair<T>` needs `Pair<T>: Scored` for every `T`, so its `T` is bound as
+  `Scored`'s impl for `Pair<T>` bounds it.
+- A supertrait may take type arguments, written over the trait's own type parameters and
+  `Self` (`trait Grow<By>: Scale<By>`), and may bind an associated type (`trait Numbers:
+  Seq<Item = U64>`).
+- A bound for the supertrait does not give the trait below it (`S: Scored` has no `rank`),
+  and no trait is above itself ("`First` is its own supertrait").
+
+How: a supertrait is a bound written out. Each list of bounds that names `Ranked` is read
+as `Ranked + Scored + Named` before anything reads it (`src/compiler/methods.rs`, `widen`),
+so methods, bounds and associated types follow from the rules above with nothing new. For
+each impl the compiler writes one call, of a function whose `Self` is bound by the
+supertraits, with the impl's type given: the ordinary check of a type against a bound is
+what refuses the impl.
+
+Fixtures: `tests/fixtures/supertraits/`.
+
+## Two traits with a method of one name
+
+```
+trait Named:
+    fn size(self: &Self) -> U64
+
+trait Sized:
+    fn size(self: &Self) -> U64
+
+impl Named for Box: ...
+impl Sized for Box: ...
+
+fn sized<T: Sized>(value: &T) -> U64:
+    return value.size()          // `Sized`'s: the bound says which
+
+Named.size(&box)                 // on a value, the trait is named
+```
+
+A type may implement two traits that each have a method of one name, and may have a
+method of its own of that name beside a trait's.
+
+- Through a bound, the method is the bound's trait's. With both bounds
+  (`T: Named + Sized`), `value.size()` is refused and `Named.size(value)` says which.
+- On a value of the type, `box.size()` is the type's own method where it has one. With
+  none of its own and two traits', it is refused: "two traits give this type a method
+  `size`, `Named` and `Sized`: call the one meant as `Trait.size(value, ...)`".
+- A default method of either trait calls its own trait's method.
+
+The traits whose methods the language itself calls by name keep that name on a type that
+implements them: `Discard`, `Iterator`, `LendingIterator`, `Walk`, `WalkMut`, `Eq`,
+`Before`, `Hash`, `HashKey`, `Show` and the call traits. A type that
+implements one has no method of its own named as one of its (`next`, `discard`, `eq`), and
+not two of these with a method of one name. Another trait may still give it such a method,
+called through a bound or as `Trait.method(value)`; on the value, the name is the
+language's trait's.
+
+How: where something else gives the type a method of that name, a trait's impl is filed
+by its trait, as an impl of a trait with type parameters is ("One impl for each type and
+argument list" below): its methods are functions of their own, `Type.method#n`, found by
+the trait and the type (`src/compiler/methods.rs`, `lift`).
+
+Fixtures: `traits/same-method*.wy`, `traits/impl-arguments-two-traits.refused.wy`.
+
+## Default methods
+
+```
+trait Area:
+    fn area(self: &Self) -> U64
+    fn doubled(self: &Self) -> U64:
+        return self.area() * 2
+
+impl Area for Square:
+    fn area(self: &Square) -> U64:
+        return self.side * self.side
+
+impl Area for Strip:
+    fn area(self: &Strip) -> U64:
+        return self.length
+    fn doubled(self: &Strip) -> U64:
+        return self.length + 1000
+```
+
+A trait method written with a body is a default. An impl that leaves it out has it:
+`Square(3).doubled()` is 18, on the value and through a bound (`fn twice<T: Area>(shape:
+&T)`). An impl that writes it has its own. A method with no body is still every impl's to
+write ("an impl of a trait provides every method of the trait that has no default").
+
+The body is checked once, where it is written, against the trait alone. `Self` there is a
+type that implements the trait and nothing more is known of it: `self.area()` and another
+default are called, `Self.zero()` calls a method without a receiver, and `Self.Item` and the
+trait's own type parameters are types. A field of `self`, or a method of another trait, is
+refused there ("field place requires a record", "no trait this type parameter is bound by
+has a method of this name", "`Self` does not implement `Other`"). `Self` may be an owner,
+so a default follows the rules of a type parameter declared `Any`: a `Self` it is given by
+value is handed on or consumed by one of the trait's methods, never dropped.
+
+A default is the code of its own file: it calls that file's private functions, whichever
+file the impl is in. It takes capabilities as parameters as any function does. With a
+contract (`requires`, `ensures`), its body proves the contract once, and a type that
+leaves the method out has it with that contract, as an impl that writes the method must
+prove it.
+
+How: the parser rewrites a default into a generic function no source names
+(`Trait#method`, with `Self` as its first type parameter, bounded by the trait, and the
+trait's type parameters after it), and the trait keeps the signature. An impl that leaves
+the method out is given a method that calls that function with its own type
+(`src/parser.rs`, `default_method`; `src/compiler/methods.rs`, `defaulted`). So the type
+has the method as it has those it writes, there is still no dictionary and no dynamic
+dispatch, and nothing after the parser knows of defaults.
+
+Fixtures: `tests/fixtures/defaults/`.
+
+### Methods with type parameters of their own
+
+```
+trait Scored:
+    fn score(self: &Self) -> U64
+
+    fn beats<T: Any + Scored>(self: &Self, other: &T) -> Bool:
+        return self.score() > other.score()
+
+    fn scaled<F: fn(U64) -> U64>(self: &Self, f: F) -> U64:
+        return f(self.score())
+```
+
+A method of a trait that has type parameters of its own has a body, and is the trait's
+one function: every type that implements the trait has it, and no impl writes it again
+("this method is not one of the trait's", `provided/written-again.refused.wy`). So a
+trait's methods are of two kinds. Those with only the trait's type parameters are each
+impl's to write or to leave to a default, and are found by the impl. Those with their
+own are written once, generic over `Self` and over their parameters, and a call is a call
+of that function; there is nothing to find. A signature alone with type parameters of
+its own is refused (`signature-alone.refused.wy`): each impl would then write a function
+per type it is given.
+
+`value.method(...)` reaches one where the value's type has no method of the name and
+implements the trait: a type that implements it directly or through an impl for every
+type, a type parameter bound by it, and an opaque return. `Trait.method(value, ...)`
+names it outright (`provided/basic.wy`). Two such traits a type implements, with a method
+of one name, are told apart that way. The trait has no type parameters of its own: a
+method call does not write them.
+
+Its `where` clauses may bound `Self` and its associated types further (`where Self:
+Discard, Self.Item: Show`), so one method asks more of the type than the trait does, and
+a type that lacks it is refused at that call alone. A method with a body and a `where`
+clause is of this kind whether or not it has type parameters of its own, since what it
+asks is not what every impl has: `fn count(self: Self) -> U64 where Self: Discard`. This is how `import iter` gives every
+`Iterator` its chained methods ([wasm-iteration.md](wasm-iteration.md#chained-methods)).
+
 ## Impls for every type that meets a bound
 
 ```
@@ -428,6 +624,9 @@ needs only `Hash` and `Eq`.
 - The impl's trait arguments may be its parameter or concrete types.
 - A type with a method of the same name as one of the trait's, not from
   implementing the trait directly, is refused: a trait call would reach it.
+- A type parameter whose bounds meet the impl's has the trait where a bound asks for
+  it: with `impl<T: Coded> Doubled for T`, a `T: Coded` is given where `D: Doubled` is
+  wanted. Its methods are still called through a bound that names the trait.
 
 Fixtures: `tests/fixtures/traits/blanket*.wy`.
 
@@ -519,7 +718,9 @@ library/wasm-ops.wy): the trait's method, never another method of the same name
 (`operators-own-method.refused.wy`). The impl is the left operand's type's, with the right
 operand's type as `Rhs`, so a type has one impl for each type it is used with
 (`operator-rhs.wy`), and the expression's type is that impl's `Output`, which need be
-neither operand's (`operator-output.wy`). Both operands are passed by value: copied in, or
+neither operand's (`operator-output.wy`). That holds for the expression in parentheses too,
+as a receiver or as an operand: `(later - earlier).ms()` calls the duration's method
+(`output-receiver.wy`). Both operands are passed by value: copied in, or
 moved where the type is not copied, and `Output` may be an owner (`operator-owner.wy`). Two
 numbers keep their own operators, and the library gives a number no impl; a program may
 (`impl Mul<Money> for U64`, `operator-number-left.wy`).
@@ -553,6 +754,77 @@ numbers keep their own operators, and the library gives a number no impl; a prog
 `a`, with `a` evaluated first), and `<=`/`>=` their negations (`operators-order.wy`), from
 `Before` (which `derive(Before)` makes); `==` is `eq` from `Eq`. These take two values of
 the one type (`operator-compare-number.refused.wy`).
+
+### The other operators
+
+`/` and `%` are `Div.div` and `Rem.rem`, and `&`, `|`, `^`, `<<` and `>>` are
+`BitAnd.bitand`, `BitOr.bitor`, `BitXor.bitxor`, `Shl.shl` and `Shr.shr`: each a trait with
+an `Rhs` and an `Output`, as `Add`, found and typed the same way, bare numbers and bounds
+included (`operators/arithmetic.wy`, `operators/bits.wy`). `total /= 4` and `total %= step`
+assign the result back and are refused where `Output` is another type. Their precedence is
+the numbers'. Nothing of a number's operator carries over: a type's `/` says itself what
+dividing by its zero is, and its `<<` takes whatever amount its impl takes.
+
+```
+pub trait Neg:
+    type Output: Any
+    fn neg(self: Self) -> Self.Output
+```
+
+`-value` is `Neg.neg(value)`, and `~value` and `!value` are both `Not.not(value)`, on a
+value that is neither a number nor a Bool. A type parameter negates where its bound says so
+(`T: Neg<Output = T>`).
+
+Refusals: a type without the impl (`operators/no-div.refused.wy`, `no-neg.refused.wy`), or
+without one for the right operand's type (`bits-other-type.refused.wy`); a type parameter
+with no such bound (`unbound.refused.wy`).
+
+### `Index`
+
+```
+pub trait Index<At>:
+    type Output: Any
+    fn index(self: &Self, at: At) -> Self.Output
+
+pub trait IndexSet<At, Item>:
+    fn index_set(self: &mut Self, at: At, item: Item)
+```
+
+`value[at]` was already the call `value.index(at)`, and `value[at] = item` the call
+`value.index_set(at, item)` ([wasm-index.md](wasm-index.md)). The traits name those methods,
+so a type may be indexed by more than one type, one impl each, and generic code may index a
+`C: Index<U64, Output = U64>` (`operators/index.wy`). A type's own `index` method, such as
+`Vec`'s, still comes first. A position of a type with no impl is refused with the impls the
+type has (`index-other-type.refused.wy`), and a type that is written to and has no `index`
+is not read (`index-read-unset.refused.wy`).
+
+### `Ord`: an order in three ways
+
+```
+pub type Ordering:
+    Less
+    Equal
+    Greater
+
+pub trait Ord: Eq:
+    fn cmp(self: &Self, other: &Self) -> Ordering
+    fn lt(self: &Self, other: &Self) -> Bool:
+        return self.cmp(other).is_lt()
+    // le, gt and ge likewise
+```
+
+`import order`. A type writes `cmp` and has `lt`, `le`, `gt` and `ge` as default methods; it
+may write any of them itself where one is cheaper than a whole `cmp`. On a type that
+implements `Ord`, and on a type parameter bound by it, `a < b` is `Ord.lt(&a, &b)`, `a <=
+b` is `Ord.le(&a, &b)`, `a > b` is `Ord.gt(&a, &b)` and `a >= b` is `Ord.ge(&a, &b)`, the
+left operand evaluated first (`operators/ord.wy`). A type with `Before` and no `Ord` keeps
+the comparisons above; one with both has `Ord`'s. `Ordering` has `is_lt`, `is_le`, `is_gt`,
+`is_ge`, `is_eq`, `reverse` and `then` (this order, or the next where this one is `Equal`:
+orders by a first key, then a second). `U8` to `U64` and `Bool` implement `Ord`.
+
+`Ord` has `Eq` above it, so an ordered type has `==`
+(`operators/ord-no-eq.refused.wy`), and nothing checks that `cmp` is an order, as nothing
+checks `before`. A type with neither trait has no `<` (`ord-unordered.refused.wy`).
 
 A chain (`a + b + c + ...`) is typed left to right in one pass, in steps in proportion to
 its length. One expression holds up to 40 such operators, over 41 values, and a longer one

@@ -1,0 +1,15 @@
+// A method with no default is still every impl's to write.
+trait Area:
+    fn area(self: &Self) -> U64
+    fn doubled(self: &Self) -> U64:
+        return self.area() * 2
+
+type Square:
+    side: U64
+
+impl Area for Square:
+    fn doubled(self: &Square) -> U64:
+        return 4
+
+fn main():
+    return

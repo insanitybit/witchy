@@ -1,0 +1,54 @@
+// `/`, `%` and `-value` on a program's type are its `Div`, `Rem` and `Neg` impls, and the
+// result is each impl's `Output`.
+import console
+import ops
+
+type Money:
+    cents: U64
+
+type Offset:
+    by: I64
+
+impl Div<U64> for Money:
+    type Output = Money
+    fn div(self: Money, other: U64) -> Money:
+        return Money(cents: self.cents / other)
+
+// A sum over a share: how many whole shares, a plain number.
+impl Div<Money> for Money:
+    type Output = U64
+    fn div(self: Money, other: Money) -> U64:
+        return self.cents / other.cents
+
+impl Rem<Money> for Money:
+    type Output = Money
+    fn rem(self: Money, other: Money) -> Money:
+        return Money(cents: self.cents % other.cents)
+
+impl Neg for Offset:
+    type Output = Offset
+    fn neg(self: Offset) -> Offset:
+        return Offset(by: 0 - self.by)
+
+fn halved<T: Any + Div<U64, Output = T>>(value: T) -> T:
+    return value / 2
+
+fn back<T: Any + Neg<Output = T>>(value: T) -> T:
+    return -value
+
+fn main(console: Console<Write>):
+    let total = Money(cents: 1050)
+    let share = Money(cents: 400)
+    console.print_int((total / 3).cents)
+    console.print_int(total / share)
+    console.print_int((total % share).cents)
+    console.print_int(halved<Money>(total).cents)
+    let mut rest = Money(cents: 90)
+    rest /= 4
+    console.print_int(rest.cents)
+    rest %= Money(cents: 5)
+    console.print_int(rest.cents)
+    let step = Offset(by: 7)
+    let other = -step
+    console.print_int(I64.bits(other.by + 10))
+    console.print_int(I64.bits(back<Offset>(other).by))

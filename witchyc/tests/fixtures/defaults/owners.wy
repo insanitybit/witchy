@@ -1,0 +1,45 @@
+// Defaults that take `self` by value and by `&mut`, with an owner inside, and one that hands
+// a reference back.
+import console
+import vec
+
+trait Bag:
+    fn count(self: &Self) -> U64
+    fn add(self: &mut Self, heap: &Allocator, n: U64) -> Bool
+    fn close(self: Self)
+    fn add_two(self: &mut Self, heap: &Allocator, n: U64) -> Bool:
+        if !self.add(heap, n):
+            return false
+        return self.add(heap, n + 1)
+    fn finish(self: Self) -> U64:
+        let n = self.count()
+        self.close()
+        return n
+
+type Numbers:
+    items: Vec<U64>
+
+impl Bag for Numbers:
+    fn count(self: &Numbers) -> U64:
+        return self.items.len()
+    fn add(self: &mut Numbers, heap: &Allocator, n: U64) -> Bool:
+        match self.items.push_mut(heap, n):
+            Ok(_):
+                return true
+            Err(_):
+                return false
+    fn close(self: Numbers):
+        let Numbers(items) = self
+        items.discard()
+
+fn fill<B: Any + Bag>(bag: B, heap: &Allocator) -> U64:
+    let mut held = bag
+    if !held.add_two(heap, 10):
+        return held.finish() + 100
+    return held.finish()
+
+fn main(console: Console<Write>, heap: Allocator):
+    let mut numbers = Numbers(Vec.new())
+    if numbers.add_two(&heap, 1):
+        console.print_int(numbers.count())
+    console.print_int(fill(numbers, &heap))

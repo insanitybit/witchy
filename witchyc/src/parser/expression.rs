@@ -124,10 +124,10 @@ impl Parser {
         let start = token.span.start;
         let kind = match token.kind {
             Kind::Integer(n) => Expression::Integer(n),
-            // `30s` is `Duration.from_ms(30000)` (`import time`).
+            // `30s` is `Duration.from_nanos(30000000000)` (`import time`).
             Kind::Duration(ms) => {
                 let at = |kind| Expr { kind, span: token.span.clone() };
-                let callee = at(Expression::Field(Box::new(at(Expression::Name("Duration".into()))), "from_ms".into()));
+                let callee = at(Expression::Field(Box::new(at(Expression::Name("Duration".into()))), "from_nanos".into()));
                 Expression::Call(Box::new(callee), vec![at(Expression::Integer(ms))])
             }
             Kind::Float(bits) => Expression::Float(bits),
@@ -188,6 +188,8 @@ impl Parser {
                     Expression::Unit
                 } else {
                     let expression = self.expression(0)?;
+                    // `(0..4).map(f)`: a range written as a value.
+                    let expression = self.ranged(expression)?;
                     if self.at(&Kind::Symbol(",")) {
                         // `(a, b)`: a tuple, the anonymous record of its values by position
                         // (`.0`, `.1`), as a variant's `.Tag(a, b)` payload is.

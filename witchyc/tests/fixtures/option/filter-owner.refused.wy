@@ -1,0 +1,12 @@
+// `filter` discards a value it says no to, so the value has `Discard`.
+import console
+import option
+
+type Ticket:
+    seat: Box<U64>
+
+fn keep(held: Option<Ticket>) -> Option<Ticket>:
+    return held.filter(fn(ticket: &Ticket) -> Bool: true)
+
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -63,12 +63,107 @@ methods. A program declares no trait or type of these names
 | `for item in &c` | `Walk` | `c.at(0)`, `c.at(1)`, ... until `Err`; `item` is `&Item` |
 | `for item in &mut c` | `WalkMut` | `c.at_mut(0)`, ... ; `item` is `&mut Item` |
 | `for item in c` | `Walk`, not `Iterator` | as `&c`: nothing is taken out |
+| `for item in move c` | `IntoIterator` | the loop takes `c` and steps `IntoIterator.into_iter(c)` |
+| `for item in c` | `IntoIterator` alone | the same |
 | any of them | an array, a slice | by index (below) |
 
 A type that fits none is refused, and the refusal names the trait: a type with a method
 `at` and no `impl Walk` is told to write one, and so for `at_mut` and `next`
 (`iterators/at-no-walk.refused.wy`, `at-mut-no-walk-mut.refused.wy`,
 `cursor-form.refused.wy`, `for/no-at.refused.wy`).
+
+## A container by value: `IntoIterator`
+
+```
+pub trait IntoIterator:
+    type Iter: Any
+    fn into_iter(self: Self) -> Self.Iter
+
+for ticket in move seats:      // seats: Vec<Ticket>
+    keep(ticket)
+```
+
+`IntoIterator` is the language's fourth trait here, in every file that names it.
+`for item in move c` takes the container and steps what `IntoIterator.into_iter(c)` makes
+of it, so each item is the loop's own, an owner too, and `c` is gone afterwards
+(`into-iter/own.wy`, `used-after.refused.wy`). The `move` is what says so: `for item in c`
+on a type that is walked still walks it and takes nothing, as before. Only a type that is
+neither stepped nor walked is taken with no `move`.
+
+What `into_iter` makes is an `Iterator` (`not-iterator.refused.wy`); a type with no impl is
+refused, naming the trait (`no-impl.refused.wy`). Generic code says it with a `where`
+clause on the associated type:
+
+```
+fn total<C: Any + IntoIterator>(items: C) -> U64 where C.Iter: Iterator<Item = U64> + Discard:
+    for item in move items:
+        ...
+```
+
+`import iter` implements it for `Vec<T>`: `VecItems<T>` owns the items and gives them
+first to last; leaving the loop early discards those not yet given, as any sequence a
+`for` holds is discarded (`into-iter/vec.wy`).
+
+## Chained methods
+
+```
+import iter
+
+let total = (0..100).filter(fn(n: U64) -> Bool: n % 3 == 0).map(fn(n: U64) -> U64: n * n).take(5).fold(0, fn(sum: U64, n: U64) -> U64: sum + n)
+
+for pair in squares(9).enumerate():       // (index, item)
+    ...
+```
+
+`import iter` declares `trait Iter: Iterator`, implemented for every `Iterator`: a range, a
+generator, a type with a `next` of its own, generic code's `I: Iterator`. Its methods have
+type parameters of their own, so each is the trait's one function
+([wasm-traits.md](wasm-traits.md#methods-with-type-parameters-of-their-own)); a type does
+not write them, and a type with a method of one of these names keeps its own.
+
+Adapters make a sequence from a sequence. Each holds its source (and its function) and
+asks for an item only when it is asked for one; each is also a function, `map(source, f)`.
+
+| Method | The sequence it makes |
+| --- | --- |
+| `map(f)` | `f(item)` for each item |
+| `filter(keep)` | the items `keep` says yes to |
+| `enumerate()` | `(index, item)`, counted from 0 |
+| `take(count)`, `skip(count)` | the first `count` items; those after them |
+| `take_while(keep)`, `skip_while(drop)` | the items up to, or from, the first the function says no to |
+| `step_by(step)` | the first item and every `step`th after it |
+| `chain(second)` | this sequence's items, then `second`'s |
+| `zip(second)` | `(left, right)` in step, until either ends |
+| `inspect(look)` | each item, after `look` has seen it |
+
+`filter`, `skip`, `take_while`, `skip_while`, `step_by` and `inspect` pass over items they
+do not hand on, so their items are copied values: numbers, references, copied views.
+`filter_owned(source, keep)` is the one for owners. `zip` discards an item of the first
+sequence that has no partner, so those items have `Discard`.
+
+Consumers step the sequence to its end, or to an answer, and dispose of it, so the
+sequence has `Discard` (a range and a generic generator over a `Discard` source do;
+`iterators/chained-consumer-undisposed.refused.wy`).
+
+| Method | Gives |
+| --- | --- |
+| `fold(start, f)` | `f(f(start, first), second)` and so on |
+| `for_each(f)` | nothing: `f(item)` for each |
+| `count()` | how many items there were |
+| `any(f)`, `all(f)` | whether `f` says yes to some item, to every item; asked no further than the answer |
+| `find(f)` | the first item `f(&item)` says yes to |
+| `position(f)` | where the first item `f` says yes to is |
+| `last()`, `nth(index)` | the last item; the item at `index` |
+| `collect(&allocator)` | `Ok(Vec)` of the items in order, or `Err(1)` where the allocator refused |
+
+`count`, `find`, `last`, `nth` and `collect` discard the items they pass over or cannot
+keep, so those items have `Discard`. A consumer's function is a closure that holds
+numbers and shared references; an adapter's may hold more, since the adapter keeps it
+([wasm-closures.md](wasm-closures.md)). A function that does not take the sequence's
+items is refused, naming what it was given
+(`iterators/chained-function-other-item.refused.wy`), and a type that is not an
+`Iterator` has none of the methods (`chained-not-iterator.refused.wy`).
+`iterators/chained.wy` runs each of them.
 
 ## Walking a container: `Walk` and `WalkMut`
 
