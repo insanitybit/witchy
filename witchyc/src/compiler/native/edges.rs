@@ -1149,12 +1149,13 @@ pub(super) fn select_diamonds(
     (size, count)
 }
 
-// Collapse straight-line inline continuations after all CFG consumers finish.
+// Collapse straight-line inline continuations. For an inlined constructor,
+// coalesce only the entry chain so loop recognizers still see the original body.
 // Count even unreachable edges, but only substitute parameters on paths known
 // reachable from entry. Unreachable cycles need not satisfy SSA dominance.
 pub(super) fn linear(
     f: &mut ir::Function, budget: &mut usize, mut sites: Option<&mut String>,
-    exposed_return: &mut bool,
+    exposed_return: &mut bool, entry_only: bool,
 ) -> (usize, Option<usize>) {
     let n = f.dfg.num_blocks();
     if n < 3 || n > 1024 || n + f.dfg.num_insts() > *budget {
@@ -1198,6 +1199,7 @@ pub(super) fn linear(
     let mut block = entry;
     let mut merged = 0;
     while let Some(next) = f.layout.next_block(block) {
+        if entry_only && block != entry { break; }
         let d = &f.dfg;
         let jump = f.layout.last_inst(block).and_then(|i| match d.insts[i] {
             Data::Jump { destination, .. } if destination.block(&d.value_lists) == next => Some((i, destination)),
@@ -1278,7 +1280,7 @@ fn linear_charges_before_editing_and_preserves_dead_cycles() {
         let cost = size * 2 + (size - 1) * 2;
         for limit in [0, cost - 1, cost - 1, cost] {
             let mut budget = limit;
-            let (used, merged) = linear(&mut f, &mut budget, None, &mut false);
+            let (used, merged) = linear(&mut f, &mut budget, None, &mut false, false);
             assert_eq!(used + budget, limit);
             if size <= 1024 && limit == cost {
                 assert_eq!(merged, Some(size - 1));
@@ -1306,7 +1308,7 @@ fn linear_charges_before_editing_and_preserves_dead_cycles() {
     let before = f.display().to_string();
     let mut budget = 100;
     let mut sites = String::new();
-    assert_eq!(linear(&mut f, &mut budget, Some(&mut sites), &mut false), (8, Some(0)));
+    assert_eq!(linear(&mut f, &mut budget, Some(&mut sites), &mut false, false), (8, Some(0)));
     assert!(sites.ends_with("=unreached"));
     assert_eq!(before, f.display().to_string());
 }
@@ -1337,7 +1339,7 @@ fn linear_counts_table_destinations_before_merging() {
     let before = f.display().to_string();
     for (limit, expected) in [(262, (6, None)), (263, (263, None)), (264, (264, Some(0)))] {
         let mut budget = limit;
-        assert_eq!(linear(&mut f, &mut budget, None, &mut false), expected);
+        assert_eq!(linear(&mut f, &mut budget, None, &mut false, false), expected);
         assert_eq!(before, f.display().to_string());
     }
 }

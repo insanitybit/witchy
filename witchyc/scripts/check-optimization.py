@@ -3601,6 +3601,39 @@ fn main(console: Console<Write>):
         assert memory.count("load.i8 ") > 1 and "store " in memory
     assert "store " in body(private_fields, "dynamic")
 
+    # The inlined constructor splits the initialization across two jumps.
+    # Promote the borrowed slice and its bound before entering the loop.
+    view = Path(tmp) / "window.wy"
+    view.write_text("""import console
+
+type Window<'a>:
+    bytes: &'a [U8]
+    length: U64
+
+fn opened(bytes: &[U8]) -> Window:
+    return Window(bytes, bytes.len())
+
+fn item(window: &Window, index: U64) -> U64:
+    if index >= window.length:
+        return 0
+    let bytes = (*window).bytes
+    return U8.to_u64(bytes[index])
+
+fn tally(bytes: &[U8], n: U64) -> U64:
+    let view = opened(bytes)
+    let mut total: U64 = 0
+    for i in 0..n:
+        total += item(&view, i)
+    return total
+
+fn main(out: Console<Write>):
+    let values: [U8; 4] = [1, 3, 7, 15]
+    out.print_int(tally(values.slice(), 6))
+""")
+    view.with_suffix(".expected").write_bytes(b"26\n")
+    assert "explicit_slot" not in body(view, "tally")
+    assert "explicit_slot 24" in body(view, "tally", WITCHY_NATIVE_OPT_DISABLE="linear")
+
     # The helper sees a mutable loan. After inlining, each destination
     # is a private byte. Carry both fields even when a complete, dense
     # constant write precedes the loop.

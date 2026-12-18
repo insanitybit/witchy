@@ -1007,7 +1007,7 @@ fn object(
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
             &mut placement, function.id, &lowered.roots, &lowered.mutable_words, print)?;
         optimizer.place(&mut context.func, i, placement)?;
-        optimizer.linear(&mut context.func, i, "post-simplify")?;
+        optimizer.linear(&mut context.func, i, "post-simplify", false)?;
         if let Some(site) = lowered.filtered {
             optimizer.filtered(&mut context.func, site, i)?;
         }

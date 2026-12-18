@@ -1425,11 +1425,15 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize, stage: &str) -> super::Result<()> {
+    pub(super) fn linear(
+        &mut self, f: &mut cranelift_codegen::ir::Function, index: usize, stage: &str, entry_only: bool,
+    ) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let mut exposed_return = false;
-        let (cost, result) = self.linear.as_mut().map_or((0, None), |budget| super::edges::linear(f, budget, decisions.as_mut(), &mut exposed_return));
+        let (cost, result) = self.linear.as_mut().map_or((0, None), |budget| {
+            super::edges::linear(f, budget, decisions.as_mut(), &mut exposed_return, entry_only)
+        });
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let merged = result.unwrap_or_default();
             let status = if self.linear.is_none() { "disabled" }
@@ -2731,17 +2735,25 @@ impl Pipeline {
         let cost = f.dfg.num_insts();
         let token_fields = stats.takes && self.fragments && cost <= self.fragment_budget
             && cost <= 128 && (1..=8).contains(&f.sized_stack_slots.len());
-        if token_fields && self.revisit {
-            // Inlined calls split even an empty destructor across
-            // several blocks. Expose the latch before building flow.
-            self.linear(f, index, "post-inline")?;
+        // An inlined constructor can split a single straight-line setup into
+        // several blocks before the first branch. Expose those stores to
+        // entry-field promotion while the ordinary scan budgets allow it.
+        let small_capture = stats.capture_candidate && cost <= self.capture_budget && cost <= 512
+            && f.sized_stack_slots.len() <= 4
+            && f.layout.entry_block().and_then(|b| f.layout.last_inst(b))
+                .is_some_and(|i| f.dfg.insts[i].opcode() == cranelift_codegen::ir::Opcode::Jump)
+            && f.sized_stack_slots.values().any(|slot| (16..=64).contains(&slot.size) && slot.size % 8 == 0);
+        if self.revisit && (token_fields || small_capture) {
+            // A take also needs to expose the loop latch after inlining
+            // a destructor. Otherwise leave loop continuations intact.
+            self.linear(f, index, "post-inline", !token_fields)?;
         }
-        // Avoid expanding lifetimes in large frames or revisiting
-        // one-word carriers with no subword or aggregate fields.
         // A borrowed word can be initialized after entry. Check the
         // incoming definitions on every path before promoting it.
         let promote_word = stats.word_user && cost <= 512 && f.sized_stack_slots.len() <= 16;
         stats.capture_candidate |= promote_word;
+        // Avoid expanding lifetimes in large frames or revisiting
+        // one-word carriers with no subword or aggregate fields.
         let fragments = self.fragments && (self.broad_fragments || promote_word
             || (stats.slot_wrapper && cost <= 256 && f.sized_stack_slots.len() <= 16)
             || (f.sized_stack_slots.len() <= 4 && f.sized_stack_slots.values().any(|slot| {
