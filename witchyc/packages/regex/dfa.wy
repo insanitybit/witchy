@@ -407,7 +407,10 @@ fn value_of(register: U64, registers: &[U64], at: U64) -> U64:
     return if register >= NEAR: at + NEAR - register else: registers[register]
 
 // Do what an action says at a place, all but going on. Gives the next row or DEAD.
-fn act(action: U64, acts: &[U32], ops: &[U32], registers: &mut [U64], at: U64) -> U64:
+fn act(dfa: &mut Dfa, action: U64, at: U64) -> U64:
+    let acts = (*dfa).acts.as_slice()
+    let ops = (*dfa).ops.as_slice()
+    let registers = (*dfa).registers.as_mut_slice()
     let accept = U32.to_u64(acts[action + 1])
     let moves = U32.to_u64(acts[action + 2])
     let end = U32.to_u64(acts[action + 3])
@@ -423,49 +426,123 @@ fn act(action: U64, acts: &[U32], ops: &[U32], registers: &mut [U64], at: U64) -
         registers[op >> 16] = value
     return U32.to_u64(acts[action])
 
-fn glide(classes: &[U8], table: &[U32], acts: &[U32], ops: &[U32], block: &[U16], pages: &[U8], registers: &mut [U64], text: &[U8], from: U64, first: U64, soon: Bool) -> Glide:
+// Go along for as long as nothing happens. It calls nothing, so it keeps all it uses in
+// registers, and is too long to be put where it is called.
+fn ride(classes: &[U8], table: &[U32], text: &[U8], from: U64, first: U64) -> Glide:
+    let mut at = from
+    let mut row = first
+    while at + 4 <= text.len():
+        let a = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
+        if a >= SPECIAL:
+            return Glide(at, row, a)
+        let b = U32.to_u64(table[U64.wrapping_add(a, U8.to_u64(classes[U8.to_u64(text[at + 1])]))])
+        if b >= SPECIAL:
+            return Glide(at + 1, a, b)
+        let c = U32.to_u64(table[U64.wrapping_add(b, U8.to_u64(classes[U8.to_u64(text[at + 2])]))])
+        if c >= SPECIAL:
+            return Glide(at + 2, b, c)
+        let d = U32.to_u64(table[U64.wrapping_add(c, U8.to_u64(classes[U8.to_u64(text[at + 3])]))])
+        if d >= SPECIAL:
+            return Glide(at + 3, c, d)
+        row = d
+        at += 4
+    while at < text.len():
+        let entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
+        if entry >= SPECIAL:
+            return Glide(at, row, entry)
+        row = entry
+        at += 1
+    return Glide(at, row, 0)
+
+// As `ride`, also over whole sequences of two or three bytes whose block is filled. `DECODE`
+// is for any others.
+fn wade(classes: &[U8], table: &[U32], block: &[U16], pages: &[U8], text: &[U8], from: U64, first: U64) -> Glide:
     let mut at = from
     let mut row = first
     let mut calm = from + CALM_AFTER
     while at < text.len():
         let byte = U8.to_u64(text[at])
-        let mut entry = U32.to_u64(table[row + U8.to_u64(classes[byte])])
+        let entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[byte]))])
         if entry < SPECIAL:
             row = entry
             at += 1
             if at == calm:
                 return Glide(at, row, CALM)
             continue
+        if entry != DECODE:
+            return Glide(at, row, entry)
+        let mut key = byte & 31
+        let mut end = at + 1
+        if byte >= 224:
+            if byte >= 240 || end >= text.len():
+                return Glide(at, row, DECODE)
+            let middle = U8.to_u64(text[end])
+            if middle & 192 != 128:
+                return Glide(at, row, DECODE)
+            key = 64 | ((byte & 15) << 6) | (middle & 63)
+            end += 1
+        else if byte < 192:
+            return Glide(at, row, DECODE)
+        if end >= text.len():
+            return Glide(at, row, DECODE)
+        let last = U8.to_u64(text[end])
+        let page = U16.to_u64(block[key])
+        if page == 0 || last & 192 != 128:
+            return Glide(at, row, DECODE)
+        let next = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(pages[((page - 1) << 6) | (last & 63)]))])
+        if next >= SPECIAL:
+            return Glide(at, row, next)
+        row = next
+        at = end + 1
+        calm = at + CALM_AFTER
+    return Glide(at, row, 0)
+
+// Few arguments, and an inner loop that does nothing but go along, so that all the loop uses
+// stays in registers.
+fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, soon: Bool) -> Glide:
+    let classes = (*program).tables.as_slice()
+    let mut at = from
+    let mut row = first
+    let mut calm = from + CALM_AFTER
+    while at < text.len():
+        let mut entry: U64 = 0
+        let stop = U64.min(calm, text.len())
+        let table = (*dfa).table.as_slice()
+        let near = U64.min(stop, at + 12)
+        while at < near:
+            entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
+            if entry >= SPECIAL:
+                break
+            row = entry
+            at += 1
+        if entry < SPECIAL && at < stop:
+            let far = ride(classes, table, text.part(0, stop), at, row)
+            at = far.at
+            row = far.row
+            entry = far.entry
+        if entry < SPECIAL:
+            return Glide(at, row, if at == calm: CALM else: 0)
         let mut size: U64 = 1
         if entry == DECODE:
-            // A whole sequence of two or three bytes whose block is filled.
-            let mut key = byte & 31
-            size = 2
-            if byte >= 224:
-                if byte >= 240 || at + 2 >= text.len():
-                    return Glide(at, row, DECODE)
-                key = 64 + ((byte & 15) << 6) + (U8.to_u64(text[at + 1]) & 63)
-                size = 3
-            else if byte < 192 || at + 1 >= text.len():
-                return Glide(at, row, DECODE)
-            let page = U16.to_u64(block[key])
-            let last = U8.to_u64(text[at + size - 1])
-            if page == 0 || last & 192 != 128 || (size == 3 && U8.to_u64(text[at + 1]) & 192 != 128):
-                return Glide(at, row, DECODE)
-            entry = U32.to_u64(table[row + U8.to_u64(pages[(page - 1) * 64 + (last & 63)])])
-            if entry < SPECIAL:
-                row = entry
-                at += size
-                calm = at + CALM_AFTER
-                continue
+            let far = wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, at, row)
+            at = far.at
+            row = far.row
+            entry = far.entry
+            if entry == 0:
+                return Glide(at, row, 0)
+            if entry >= ACTION:
+                // Whether it was a byte or a sequence that did it.
+                let byte = U8.to_u64(text[at])
+                if U32.to_u64(table[row + U8.to_u64(classes[byte])]) == DECODE:
+                    size = if byte < 224: 2 else: 3
         if entry < ACTION:
             return Glide(at, row, entry)
-        let next = act(entry - ACTION, acts, ops, registers, at)
-        if next == DEAD || (soon && registers[ACCEPT] != 0):
+        let next = act(dfa, entry - ACTION, at)
+        if next == DEAD || (soon && (*dfa).registers[ACCEPT] != 0):
             return Glide(at, row, DEAD)
         at += size
         // To accept again and again in one state is calm too.
-        if next != row || size != 1 || acts[entry - ACTION + 2] != acts[entry - ACTION + 3]:
+        if next != row || size != 1 || (*dfa).acts[entry - ACTION + 2] != (*dfa).acts[entry - ACTION + 3]:
             calm = at + CALM_AFTER
         else if at >= calm:
             return Glide(at, row, CALM)
@@ -670,7 +747,7 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
                 row = begin(program, dfa, maker, left, anchored)
                 if row == NONE:
                     return GAVE_UP
-        let stop = glide((*program).tables.as_slice(), (*dfa).table.as_slice(), (*dfa).acts.as_slice(), (*dfa).ops.as_slice(), (*dfa).block.as_slice(), (*dfa).pages.as_slice(), (*dfa).registers.as_mut_slice(), window, at, row, soon)
+        let stop = glide(program, dfa, window, at, row, soon)
         if stop.entry == DEAD:
             break
         at = stop.at
@@ -693,7 +770,7 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
                     let class = U8.to_u64((*program).tables[U8.to_u64(window[start - 1])])
                     let entry = U32.to_u64((*dfa).table[row + class])
                     if entry >= ACTION:
-                        let _ = act(entry - ACTION, (*dfa).acts.as_slice(), (*dfa).ops.as_slice(), (*dfa).registers.as_mut_slice(), start - 1)
+                        let _ = act(dfa, entry - ACTION, start - 1)
             let on = stretch((*maker).hot.as_slice(), window, start, state)
             let credit = U64.min((*maker).hot_credit + on.at - at, 65536)
             (*maker).hot_credit = credit - U64.min(credit, 32)
@@ -723,7 +800,7 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
                 if entry == NONE:
                     return GAVE_UP
         if entry >= ACTION:
-            entry = act(entry - ACTION, (*dfa).acts.as_slice(), (*dfa).ops.as_slice(), (*dfa).registers.as_mut_slice(), at)
+            entry = act(dfa, entry - ACTION, at)
             if soon && (*dfa).registers[ACCEPT] != 0:
                 break
         if last || entry == DEAD:
