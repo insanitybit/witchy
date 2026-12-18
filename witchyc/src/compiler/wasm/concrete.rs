@@ -195,6 +195,8 @@ impl Lower<'_> {
             return Ok(c::Expr { ty, kind: c::Value::Unit });
         }
         let kind=match e.kind {
+            s::Value::Compile(..) => return Err(error("unevaluated static operation")),
+            s::Value::Frozen(data) => { self.layouts.static_text = true; c::Value::Frozen(data) }
             s::Value::StaticStr(bytes)=>{self.layouts.static_text=true; c::Value::StaticStr(bytes)},
             s::Value::Unit=>c::Value::Unit,s::Value::U64(n)=>c::Value::U64(n),s::Value::Bool(b)=>c::Value::Bool(b),
             s::Value::EntryConsole=>c::Value::EntryConsole,s::Value::TaskWord=>c::Value::TaskWord,s::Value::InTask=>c::Value::InTask,s::Value::EntryInput=>c::Value::EntryInput,s::Value::EntryHost(host,grant)=>c::Value::EntryHost(host,host.authorizer_operand(grant)),s::Value::EntryAllocator=>c::Value::EntryAllocator,
@@ -564,6 +566,21 @@ fn granted_by_main(types:&Types, params:&[s::Ty], holders:&[(String,std::ops::Ra
         if !held.iter().any(|t| matches!(t,s::Ty::Host(h) if h.imported() && h.family()==family)) { return refuse(&format!("the {family:?} host functions"),&|t| matches!(t,s::Ty::Host(h) if h.imported() && h.family()==family)); }
     }
     Ok(())
+}
+
+/// The evaluator uses the backend's offsets, including the overlapping arms
+/// of a stored sum. Each returned cell is one logical carrier.
+pub(in crate::compiler) fn frozen_layout(types: &Types, element: s::Ty) -> Result<(usize, Vec<(usize, usize)>)> {
+    let mut lower = Lower { types, layouts: Layouts::default(), mapping: HashMap::new(),
+        pointee_layouts: HashMap::new(), waiting: vec![], depth: 0, tasks: None,
+        indexed: Default::default(), building: vec![], forward: HashMap::new() };
+    lower.layouts.initialize(types);
+    let ty = lower.ty(element)?;
+    let (size, _) = lower.layouts.storage(ty)?;
+    let cells = lower.layouts.cells(ty)?.into_iter().map(|cell| {
+        Ok((cell.byte_offset as usize, lower.layouts.storage(cell.ty)?.0 as usize))
+    }).collect::<Result<Vec<_>>>()?;
+    Ok((size as usize, cells))
 }
 
 #[cfg(test)]

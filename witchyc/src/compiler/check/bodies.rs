@@ -382,11 +382,16 @@ fn check_bodies(
     // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
     // checkpoint of a check that is not whole.
     let reusable = !restored && (cache.is_some() || crate::compiler::compiler_session::active());
-    let main_slot = (!has_opaque_returns && reusable && !collecting && !super::core_emit::recording())
+    // An inferred initializer writes its signature during body checking.
+    // Exact entry edits can restore those results with the retained prefix.
+    // Never splice an interval or a suffix across a changed inference.
+    let infer_constants = reusable && signatures.keys().any(|name| name.starts_with("#constantI"));
+    let main_slot = (reusable && !has_opaque_returns && (!infer_constants || cache.is_some())
+        && !collecting && !super::core_emit::recording())
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
         })).flatten();
-    let interval = main_slot.and_then(|index| cache.as_ref()?.edit(program, index));
+    let interval = main_slot.filter(|_| !infer_constants).and_then(|index| cache.as_ref()?.edit(program, index));
     let checkpoint = interval.as_ref().map(|range| range.start)
         .or_else(|| main_slot.filter(|&index| index != 0 || cache.is_some()));
     let mut environment = checkpoint.map(|_| {
@@ -419,7 +424,7 @@ fn check_bodies(
         )).filter(|&i| i != 0)
     });
     let mut imports = None;
-    if let (Some(index), Some(env)) = (checkpoint, &environment) {
+    if !infer_constants && let (Some(index), Some(env)) = (checkpoint, &environment) {
         let mut restore = |saved: Option<&BodyCheckpoint>| {
             let Some(saved) = saved else { return };
             let Some(entry) = saved.prefix(program, env, index) else { return };
@@ -537,6 +542,11 @@ fn check_bodies(
             }
         }
         if !restored && first.is_none() && required.is_empty() && checkpoint == Some(slot) {
+            if infer_constants && let Some(env) = &mut environment {
+                for f in functions.iter().filter(|f| f.name.starts_with("#constantI")) {
+                    env.signatures.get_mut(&f.name).expect("checked constant").result = f.result;
+                }
+            }
             pending = Some(BodyCheckpoint {
                 literal_prefix: literal_prefix.get(),
                 environment: environment.take(),
@@ -594,6 +604,8 @@ fn check_bodies(
                 hint_chain: std::ptr::null(),
                 hint_reach: 0,
                 needs_contract: &needs_contract,
+                static_initializer: f.name.starts_with("#constant"),
+                infer_constant: f.name.starts_with("#constantI"),
                 entry: f.name == "main",
                 nopanic_body:f.nopanic.is_some(),
                 contracted: !f.requires.is_empty()||!f.ensures.is_empty(),
@@ -726,6 +738,7 @@ fn check_bodies(
                         .map_err(|e| if e.message.starts_with("function contracts require ensures") { error("a trait method's contract has an `ensures`, as every contract does") } else { error("a trait method's contract speaks of its numbers, its result, and pure methods of `self` only") })?)
                 } else { None };
                 functions.push(Function {
+                    const_fn: f.const_fn,
                     definition: sig.definition,
                     type_parameters: vec![TypeParameter{ty:Ty::Param{owner:sig.definition,index:0},name:"Self".into(),family:ParameterFamily::AnyStorage,work:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::once_bound(b))),bounded:true,calls:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::call_bound(b)))}],
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
@@ -867,7 +880,7 @@ fn check_bodies(
             let mut source_body = f.body.clone();
             checker.labels(&mut source_body,&mut assertion_sites,&f.name)?;
             deref_lets(&mut source_body);
-            if sig.result != Ty::Unit || !sig.opaque_bounds.is_empty() { source_body = tail(source_body); }
+            if sig.result != Ty::Unit || !sig.opaque_bounds.is_empty() || checker.infer_constant { source_body = tail(source_body); }
             // Each parameter's scope is the body: an owner taken by value and still held
             // where the function ends is disposed of there.
             let taken: Vec<String> = f.parameters.iter().map(|parameter| parameter.0.clone()).collect();
@@ -890,10 +903,13 @@ fn check_bodies(
                     "a fresh extent is bound by directly returning one sealed record"));
             }
             checker.layouts.made_at(&checker.at)?;
-            if (sig.result != Ty::Unit || !sig.opaque_bounds.is_empty()) && !returns {
+            if (sig.result != Ty::Unit || !sig.opaque_bounds.is_empty() || checker.infer_constant) && !returns {
                 return Err(error(format!("function can fall through without a return: the end of `{}` can be reached, and it returns a value", f.name.split('@').next().unwrap_or(&f.name))));
             }
-            if !sig.opaque_bounds.is_empty() {
+            if checker.infer_constant {
+                resolved_opaque = Some(checker.inferred_opaque_result.filter(|t| *t != Ty::Unit)
+                    .ok_or_else(|| error("give this constant a result type or return a value"))?);
+            } else if !sig.opaque_bounds.is_empty() {
                 let hidden = checker.inferred_opaque_result
                     .ok_or_else(|| error("an opaque return needs a return expression to determine its hidden type"))?;
                 if checker.deferred_recursive_return {
@@ -950,6 +966,7 @@ fn check_bodies(
             let body = entry;
             effects.last_mut().expect("pushed above").sites = std::mem::take(&mut checker.sites);
             functions.push(Function {
+                const_fn: f.const_fn,
                 definition: sig.definition,
                 type_parameters: sig.generics.iter().enumerate().map(|(index,name)|TypeParameter{ty:Ty::Param{owner:sig.definition,index:index as u32},name:name.clone(),family:if sig.any[index]{ParameterFamily::AnyStorage}else{ParameterFamily::CopyStorage},work:sig.bounds[index].iter().any(|b|crate::compiler::methods::once_bound(b)),bounded:!sig.bounds[index].is_empty(),calls:sig.bounds[index].iter().any(|b|crate::compiler::methods::call_bound(b))}).collect(),
                 calls: checker.calls,
@@ -1062,7 +1079,7 @@ fn check_bodies(
             BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
         }
     }
-    Ok(Program { assertion_sites,
+    Ok(Program { assertion_sites, constants: Default::default(),
         functions,
         main,
         types: layouts,

@@ -1,0 +1,82 @@
+// A small regular language for the evaluator fixture. Each instruction is
+// a closed ASCII range, optionally repeated with +. Leave one bit for accept.
+import vec
+
+const fn parse_ranges(allocator: &Allocator, pattern: &str) -> Result<Vec<U8>, U64>:
+    let bytes = pattern.as_bytes()
+    let mut program: Vec<U8> = Vec.new()
+    let mut i: U64 = 0
+    while i < bytes.len():
+        if program.len() == 189 || bytes.len() - i < 5:
+            program.discard()
+            return Err(i)
+        if bytes[i] != 91 || bytes[i + 2] != 45 || bytes[i + 4] != 93:
+            program.discard()
+            return Err(i)
+        let low = bytes[i + 1]
+        let high = bytes[i + 3]
+        if low > high || high > 127:
+            program.discard()
+            return Err(i + 1)
+        i += 5
+        let mut repeated: U8 = 0
+        if i < bytes.len() && bytes[i] == 43:
+            i += 1
+            repeated = 1
+        if let Err(item) = program.push_mut(allocator, low):
+            program.discard()
+            return Err(i)
+        if let Err(item) = program.push_mut(allocator, high):
+            program.discard()
+            return Err(i)
+        if let Err(item) = program.push_mut(allocator, repeated):
+            program.discard()
+            return Err(i)
+    return Ok(program)
+
+pub type Compiled:
+    code: Vec<U8>
+    masks: Vec<U64>
+
+const fn accepting(program: &[U8], byte: U8) -> U64:
+    let mut bits: U64 = 0
+    for state in 0..program.len() / 3:
+        let offset = state * 3
+        if byte >= program[offset] && byte <= program[offset + 1]:
+            bits = bits | (1 << state)
+    return bits
+
+// Optional transition masks for the ASCII alphabet. With a smaller byte
+// budget, use the compact instructions to compute each mask on demand.
+pub const fn compile_classes(allocator: &Allocator, pattern: &str, budget: U64) -> Result<Compiled, U64>:
+    let code = parse_ranges(allocator, pattern)?
+    let mut masks: Vec<U64> = Vec.new()
+    if budget >= 1024:
+        for i in 0..128:
+            let mask = accepting(code.as_slice(), U8.truncate(i))
+            if let Err(item) = masks.push_mut(allocator, mask):
+                masks.discard()
+                code.discard()
+                return Err(pattern.as_bytes().len())
+    return Ok(Compiled(code, masks))
+
+// A + transition both stays and advances, so adjacent ranges can overlap
+// without a greedy choice or backtracking.
+pub fn full_match(program: &[U8], masks: &[U64], input: &str) -> Bool:
+    let bytes = input.as_bytes()
+    let count = program.len() / 3
+    let mut repeated: U64 = 0
+    for state in 0..count:
+        if program[state * 3 + 2] == 1:
+            repeated = repeated | (1 << state)
+    let mut active: U64 = 1
+    for i in 0..bytes.len():
+        let byte = bytes[i]
+        let mut allowed: U64 = 0
+        if U8.to_u64(byte) < masks.len():
+            allowed = masks[U8.to_u64(byte)]
+        else:
+            allowed = accepting(program, byte)
+        let matched = active & allowed
+        active = (matched << 1) | (matched & repeated)
+    return (active & (1 << count)) != 0

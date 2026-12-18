@@ -137,6 +137,23 @@ impl Body<'_, '_> {
                 self.expr(inner)?;
                 return Ok(vec![]);
             }
+            Logical::Compile(..) => return Err(error("unevaluated static operation")),
+            Logical::Frozen(object) => {
+                let id = if let Some(&id) = self.frozen.get(object) {
+                    id
+                } else {
+                    let id = self.module.declare_anonymous_data(false, false).map_err(error)?;
+                    let mut data = cranelift_module::DataDescription::new();
+                    data.set_align(8);
+                    data.define(if object.bytes.is_empty() { Box::new([0]) } else { object.bytes.as_slice().into() });
+                    self.module.define_data(id, &data).map_err(error)?;
+                    self.frozen.insert(object.clone(), id);
+                    id
+                };
+                let global = self.module.declare_data_in_func(id, self.fb.func);
+                let address = self.fb.ins().symbol_value(I64, global);
+                return Ok(vec![address, self.constant(object.length)]);
+            }
             Logical::StaticStr(text) => {
                 let address = self.literal_address(text)?;
                 return Ok(vec![address, self.constant(text.len() as u64)]);

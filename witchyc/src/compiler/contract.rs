@@ -24,7 +24,7 @@ pub(super) enum Prop { Bool(bool), Compare(&'static str,Math,Math), Not(Box<Self
     Truth(Math) }
 #[derive(Clone,Debug)]
 #[derive(witchy_library_image::Image)]
-pub(super) struct Clause {pub value:Prop,pub span:Range<usize>,
+pub(super) struct Clause {pub value:Prop,#[image_location] pub span:Range<usize>,
     /// The clause is stated for one variant of a `Result` result: `Ok` is 0, `Err` is 1.
     pub arm:Option<u8>}
 #[derive(Clone,Debug)]
@@ -56,14 +56,14 @@ pub(super) enum ElementKind {
 #[derive(witchy_library_image::Image)]
 pub(super) struct ElementClause {pub arm:Option<u8>,
     /// The buffer: a `Field` of a parameter.
-    pub buffer:Math,pub kind:ElementKind,pub span:Range<usize>}
+    pub buffer:Math,pub kind:ElementKind,#[image_location] pub span:Range<usize>}
 /// `forall i in (0, v.len()): P`, of the value of one parameter: `P` reads an element's number
 /// fields through an `ELEMENT_METHOD` step after the container's fields, and the value's own.
 #[derive(Clone,Debug)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct ElementInvariant {
     /// How many elements there are: the container's length, read through its method.
-    pub upper:Math,pub body:Prop,pub span:Range<usize>}
+    pub upper:Math,pub body:Prop,#[image_location] pub span:Range<usize>}
 /// The root of a field read from the result: no local has this number.
 pub(super) const RESULT:u32=u32::MAX;
 struct Resolve<'a>{scope:&'a BTreeMap<String,u32>,result:bool,

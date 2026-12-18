@@ -26,6 +26,12 @@ mod body;
 pub(super) mod build;
 mod inline;
 mod layout;
+
+pub(super) fn frozen_layout(types: &crate::compiler::semantic_types::Types, element: crate::compiler::logical_body::Ty)
+    -> Result<(usize, Vec<(usize, usize)>)> {
+    let storage = layout::Layout::new(types).storage(element)?;
+    Ok((storage.size as usize, storage.cells.iter().map(|cell| (cell.offset as usize, cell.bytes as usize)).collect()))
+}
 mod link;
 #[cfg(witchy_native_aws_lc)]
 #[path = "../../../runtime/native/crypto_flags.rs"]
@@ -742,6 +748,7 @@ fn object(
 
     let mut builder = FunctionBuilderContext::new();
     let mut literals = std::collections::BTreeMap::new();
+    let mut frozen = std::collections::BTreeMap::new();
     let mut context = module.make_context();
     let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
     let infer_ranges = !checked_mode && range_mode != "off";
@@ -860,6 +867,7 @@ fn object(
             builder,
             &mut module,
             &mut literals,
+            &mut frozen,
             &functions,
             print,
             &layout,

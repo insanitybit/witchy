@@ -30,7 +30,7 @@ const LOCALS: u32 = 4096;
 const INSTRUCTIONS: u64 = 65_536;
 /// The frame profile's stack top (src/compiler/layout: the stack ends here, below the heap).
 pub(crate) const STACK_HIGH: i64 = 66_560;
-/// The literal segment ends before the allocator's first payload address.
+/// Text and frozen data end before the allocator's first payload address.
 pub(crate) const LITERAL_HIGH: i64 = 98_304;
 
 // The two-page frame profile has no allocator payloads above the stack.
@@ -210,18 +210,38 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
         let mut s = r.part(size)?;
         match id {
             11 => {
-                // No passive segments, arbitrary initializer, or data for allocator memory.
-                if previous != 10 || memory < 2 || s.uint()? != 1 || s.uint()? != 0
+                // Ordinary text grows up from the stack. When there are
+                // frozen tables, an aligned binary segment ends exactly at
+                // the top of the same reserved region. Neither can overlap
+                // the other, the stack, or allocator storage.
+                let count = s.uint()?;
+                if previous != 10 || memory < 2 || !(1..=2).contains(&count) || s.uint()? != 0
                     || s.byte()? != 0x41 || s.signed32()? != STACK_HIGH || s.byte()? != 0x0b
                 {
                     return Err("literal data outside the Wasm literal region".into());
                 }
+                let high = literal_high(metadata);
                 let size = s.uint()?;
-                if size == 0 || i64::from(size) > literal_high(metadata) - STACK_HIGH {
+                let text_end = STACK_HIGH + i64::from(size);
+                if (size == 0 && count == 1) || text_end > high {
                     return Err("literal data exceeds the Wasm literal region".into());
                 }
                 let data = s.part(size)?;
                 std::str::from_utf8(data.bytes).map_err(|_| "invalid UTF-8 literal data")?;
+                if count == 2 {
+                    if s.uint()? != 0 || s.byte()? != 0x41 {
+                        return Err("frozen data must initialize program memory".into());
+                    }
+                    let at = s.signed32()?;
+                    if s.byte()? != 0x0b || at % 8 != 0 || at < text_end || at >= high {
+                        return Err("frozen data outside the Wasm literal region".into());
+                    }
+                    let size = s.uint()?;
+                    if i64::from(size) != high - at {
+                        return Err("invalid frozen data extent".into());
+                    }
+                    s.part(size)?;
+                }
             }
             0 => {
                 let title = s.text()?;
@@ -836,6 +856,32 @@ mod tests {
         refused(&at(&[0], b"x"), &granted(), "literal data outside");
         refused(&at(&literal_start, &[0xff]), &granted(), "invalid UTF-8 literal data");
         refused(&at(&literal_start, &vec![b'x'; 64_513]), &granted(), "literal data exceeds");
+
+        let frozen = |text: &[u8], flags: u8, offset: u32, binary: &[u8]| {
+            let mut data = vec![2, 0, 0x41];
+            data.extend(literal_start);
+            data.push(0x0b);
+            data.extend(leb(text.len() as u32));
+            data.extend(text);
+            data.extend([flags, 0x41]);
+            data.extend(leb(offset));
+            data.push(0x0b);
+            data.extend(leb(binary.len() as u32));
+            data.extend(binary);
+            let mut wasm = frame.clone();
+            wasm.extend(section(11, &data));
+            wasm
+        };
+        let last = 131_072 - 8;
+        for text in [&[][..], "hé".as_bytes()] {
+            inspect(&frozen(text, 0, last, &[0xff; 8]), &granted()).unwrap();
+        }
+        refused(&frozen(&[0xff], 0, last, &[0; 8]), &granted(), "invalid UTF-8 literal data");
+        refused(&frozen(&[], 1, last, &[0; 8]), &granted(), "must initialize program memory");
+        refused(&frozen(&[], 0, last + 1, &[0; 7]), &granted(), "frozen data outside");
+        refused(&frozen(&[], 0, last, &[0; 9]), &granted(), "invalid frozen data extent");
+        refused(&frozen(&[], 0, last, &[0; 7]), &granted(), "invalid frozen data extent");
+        refused(&frozen(&vec![0; 64_512], 0, last, &[0; 8]), &granted(), "frozen data outside");
     }
 
     #[test]

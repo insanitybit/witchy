@@ -197,11 +197,11 @@ impl Effects {
                 self.expr(capacity);
             }
             Value::Aggregate(args) | Value::BoxOp(_, _, args) => self.args(args),
-            Value::Discard(value) | Value::Sum { payload: value, .. } | Value::Repeat(value, _)
+            Value::Compile(_, value) | Value::Discard(value) | Value::Sum { payload: value, .. } | Value::Repeat(value, _)
             | Value::Retag(value, _) | Value::Project(value, _) | Value::SliceLen(value)
             | Value::Widen(value) | Value::ProofUtf8(value) | Value::Not(value)
             | Value::TaskStatus(value) | Value::Pause(value) => self.expr(value),
-            Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole
+            Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole
             | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::EntryHost(..) | Value::HostArgument(_)
             | Value::TaskWord | Value::InTask => {}
         }

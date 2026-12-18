@@ -17,7 +17,7 @@ fn actual_allocation_and_cleanup_bodies_have_owned_proofs_without_name_rules(){
 #[test]
 fn allocation_failure_cannot_be_replaced_with_success_and_move_posts_are_not_invented(){
     let source=actual();let original=reserve(&LIBRARY_GOALS);
-    let start=source.find("    pub fn reserve(input: Vec<T>").unwrap();let end=source.find("    pub fn push(input: Vec<T>").unwrap();let raw=&source[start..end];
+    let start=source.find("    pub const fn reserve(input: Vec<T>").unwrap();let end=source.find("    pub const fn push(input: Vec<T>").unwrap();let raw=&source[start..end];
     let wrong=raw.replace("            Err(allocation_error):\n                return Err(input)","            Err(allocation_error):\n                return Ok(input)");assert_ne!(raw,wrong);
     let changed=format!("{}{}{}",&source[..start],wrong,&source[end..]);let altered=prepared(&changed).unwrap();assert_ne!(original.statement,reserve(&altered).statement);
     let weak=source.replace("    ensures memory.same_prefix(target, old(source), count)\n","    ensures true\n");assert_ne!(weak,source);let weakened=prepared(&weak).unwrap();assert_ne!(original.statement,reserve(&weakened).statement);
@@ -152,7 +152,7 @@ fn constructor_resource_closure_rejects_a_live_focus_on_code_return() {
 
 #[test]
 fn constructor_calls_never_invent_heap_history_for_nontrivial_later_calls() {
-    let library=actual();let constructor=&library[..library.find("    pub fn len(").unwrap()];
+    let library=actual();let constructor=&library[..library.find("    pub const fn len(").unwrap()];
     let helper="fn observe<T>(input: Vec<T>) -> Result<Vec<T>, Vec<T>>:\n    requires memory.prefix(input.data, input.length, input.capacity)\n    ensures true\n    proof:\n        auto\n    return Ok(input)\n";
     let caller="fn later<T>(allocator: &Allocator) -> Result<Vec<T>, U64>:\n    let made: Result<Vec<T>, U64> = Vec.with_capacity(allocator, 1)\n    match made:\n        Ok(empty):\n            match observe(empty):\n                Ok(vector):\n                    return Ok(vector)\n                Err(back):\n                    return Ok(back)\n        Err(code):\n            return Err(code)\nfn main():\n    return\n";
     let failure=prepared(&format!("{constructor}{helper}{caller}")).err().unwrap();
@@ -220,7 +220,7 @@ fn a_consumed_owner_is_released_only_by_the_callees_word(){
     // The imported callee facts, not the callee bodies, are what vec_push is checked against.
     let weaker=source.replace("                memory.cell(output.data, old(input.length), item)\n                memory.unchanged_except(output.data, old(input.data), old(input.length))","                memory.unchanged_except(output.data, old(input.data), old(input.length))");assert_ne!(weaker,source);
     assert_ne!(body(&prepared(&weaker).unwrap(),"Vec.push").statement,push.statement);
-    let start=source.find("    pub fn push(input: Vec<T>, allocator").unwrap();
+    let start=source.find("    pub const fn push(input: Vec<T>, allocator").unwrap();
     let claimed=format!("{}{}",&source[..start],source[start..].replacen("                memory.cell(output.data, old(input.length), item)\n","                memory.cell(output.data, old(input.length), item)\n                memory.released(old(input.data))\n",1));
     let claim=body(&prepared(&claimed).unwrap(),"Vec.push").statement.clone();
     // The claim must rest on the callee's own word or the successor's fate. Reading the

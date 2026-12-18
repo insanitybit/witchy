@@ -37,6 +37,28 @@ impl Checker<'_> {
             return self.finish_expression(ty, Value::StaticStr(bytes));
         }
 
+        if self.static_initializer && let a::Expression::Call(callee, args) = &expr.kind
+            && let a::Expression::Field(receiver, method) = &callee.kind
+            && method == "freeze" && args.is_empty()
+        {
+            let vector = self.expr(receiver)?;
+            if self.layouts.record_name(vector.ty) != Some("Vec")
+                || !self.layouts.sealed_in(vector.ty).is_some_and(|module| self.reach.standard(module)) {
+                return Err(error("freeze consumes a standard library Vec"));
+            }
+            // The primitive consumes exactly the sealed library representation.
+            let fields = &self.layouts.get(vector.ty).expect("Vec is a record").fields;
+            if !fields.iter().map(|f| f.name.as_str()).eq(["data", "length", "capacity"]) {
+                return Err(error("unsupported Vec storage for freeze"));
+            }
+            let element = self.layouts.record_argument(vector.ty, "T")
+                .ok_or_else(|| error("freeze needs a concrete vector element type"))?;
+            crate::compiler::static_eval::check_element(self.layouts, element)?;
+            let Ty::Slice(id) = self.layouts.slice_of(element)? else { unreachable!() };
+            let result = Ty::Borrow { mutable: false, pointee: Pointee::Slice(id) };
+            return self.finish_expression(result, Value::Compile(
+                crate::compiler::logical_body::StaticOp::Freeze, Box::new(vector)));
+        }
         if let Some(call) = self.celled(expr)? { return self.expr_inner(&call, expected); }
         if let Some(guarded) = self.guarded_reads(expr) { return self.expr_inner(&guarded, expected); }
         // `"${name}"` with `name` a shared reference to a Copy value (a loop's `&Text`, `&U64`): the
@@ -295,9 +317,11 @@ impl Checker<'_> {
                 }
                 let a::Expression::Name(name) = &value.kind else { return Err(error("move requires a bound name")); };
                 let local = *self.scope.get(name).ok_or_else(|| error(format!("unknown move binding: no variable or parameter named `{name}` is in scope here")))?;
-                // The hidden name of an `if` value (early_exit.rs writes `move` of it): a shared
-                // reference is read, as any name holding one is, and keeps the loans the choice carried.
-                if name.starts_with("?if") && matches!(local.ty, Ty::Borrow { mutable: false, .. }) { return self.expr(value); }
+                // A compiler-generated return temporary or if expression
+                // reads a shared reference with its loans intact. The generated
+                // move is for the case that the expression produced an owner.
+                if (name.starts_with("?if") || name.starts_with("?using") || name.starts_with("?leave"))
+                    && matches!(local.ty, Ty::Borrow { mutable: false, .. }) { return self.expr(value); }
                 if matches!(local.ty, Ty::Borrow { .. }) { return Err(error("cannot move a borrowed reference or owner through it")); }
                 if self.layouts.properties(local.ty).copy { return self.expr(value); }
                 // A `!Move` value stays where it was made (OWNERSHIP-DESIGN §8, case 3). The one

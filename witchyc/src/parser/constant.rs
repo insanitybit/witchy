@@ -1,6 +1,5 @@
-//! Module constants: a top-level `let NAME = expression` (book: tour-modules.md). Each is
-//! evaluated here, in order, and every later use of the name in an expression is the value
-//! itself, so a constant is never state and costs nothing at run time.
+//! Module constants. Fold simple scalars early so they can also supply array
+//! lengths. Preserve imperative functions and typed initializers for checking.
 //!
 //! A constant is its file's, as types are (adversarial review round 16: a program's `let K`
 //! broke every library naming a parameter `K`). A name means the constant in the file that
@@ -9,6 +8,8 @@
 use super::{Parser, Kind, Token};
 use crate::{ast::{Expr, Expression}, diagnostic::Diagnostic};
 use std::collections::BTreeMap;
+
+mod initializer;
 
 /// Types every program can name without declaring them.
 pub(super) const BUILT_IN_TYPES: &[&str] = &["U8", "U16", "U32", "U64", "Usize", "I64", "Bool", "Console", "Allocator", "Allocation", "Dir", "File",
@@ -40,11 +41,11 @@ fn constant_sites_survive_renaming_and_exclude_locals() {
     assert_eq!(constants.len(), 3);
     assert!(matches!(constants.get("COUNT@1"), Some(Expression::Integer(12))));
     assert!(matches!(constants.get("NEXT@1"), Some(Expression::Integer(13))));
-    assert!(tokens.windows(2).any(|w| word(w.first(), "pub") && word(w.get(1), "fn")));
+    assert!(tokens.windows(3).any(|w| word(w.first(), "pub") && word(w.get(1), "const") && word(w.get(2), "fn")));
     assert!(tokens.windows(2).any(|w| word(w.first(), "let") && word(w.get(1), "local")));
 }
 
-/// Evaluate and remove module constants in declaration order.
+/// Lift module constants in declaration order.
 pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Result<(Vec<Token>, BTreeMap<String, Expression>), Diagnostic> {
     // Positions of the tokens that declare constants (`pub`, and each `let` line): left out of
     // what is kept, which is then moved, not copied (a copy per token was a profile's hot spot).
@@ -73,6 +74,7 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Resul
         }
     }
     let mut functions = BTreeMap::new();
+    let mut headers = Vec::new();
     let mut through = 0;
     for at in sites.declarations {
         let public = at > 0 && word(tokens.get(at - 1), "pub");
@@ -82,34 +84,17 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Resul
         }
         if word(tokens.get(at), "const") && word(tokens.get(at + 1), "fn") {
             let here = file(tokens[at].span.start);
-            let end = tokens[at + 2..].iter().position(|token| token.kind == Kind::Dedent)
-                .map_or(tokens.len(), |offset| at + 3 + offset);
-            let mut body_tokens = tokens[at + 2..end].to_vec();
-            body_tokens.push(Token { kind: Kind::End, span: tokens[at].span.clone() });
-            let mut parser = Parser::written(body_tokens, modules);
-            let signature = parser.token().span.clone();
-            let name = parser.name()?;
-            parser.expect(Kind::Symbol("("))?;
-            let parameters = parser.parameters(")", |p| {
-                let param = p.name()?;
-                p.expect(Kind::Symbol(":"))?;
-                Ok((param, scalar(p)?))
-            })?;
-            parser.expect(Kind::Symbol("->"))?;
-            let result = scalar(&mut parser)?;
-            parser.open_block()?;
-            if !parser.keyword("return") {
-                return Err(parser.error("a const function body must be one return expression"));
+            let head = tokens[at..].iter().position(|t| t.kind == Kind::Newline).map(|i| i + at)
+                .ok_or_else(|| Diagnostic::new("W0100", tokens[at].span.clone(), "expected a const function body"))?;
+            let end = super::static_if::block(&tokens, head + 1, &tokens[at])? + 1;
+            // Preserve literal substitution for the original scalar subset (including
+            // array lengths). All bodies still go through the ordinary parser and checker.
+            if word(tokens.get(head + 2), "return")
+                && let Ok((name, function)) = scalar_function(&tokens, at, end, modules, here, &functions)
+            {
+                functions.insert((here, name), function);
             }
-            let body = parser.expression(0)?;
-            parser.expect(Kind::Newline)?;
-            parser.expect(Kind::Dedent)?;
-            validate(&body, &parameters, here, &functions)
-                .map_err(|message| Diagnostic::new("W0401", body.span.clone(), message))?;
-            if functions.insert((here, name), ConstFunction { parameters, result, body }).is_some() {
-                return Err(Diagnostic::new("W0100", signature, "duplicate const function"));
-            }
-            dropped[at] = true;
+            through = end;
             continue;
         }
         if word(tokens.get(at), "let") || word(tokens.get(at), "const") {
@@ -122,25 +107,53 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Resul
             if BUILT_IN_TYPES.contains(&name.as_str()) {
                 return Err(Diagnostic::new("W0100", line[1].span.clone(), "this name is a built-in type; give the constant another name"));
             }
-            let (declared, value) = match line.get(2).map(|t| &t.kind) {
-                Some(Kind::Symbol(":")) => match (line.get(3).map(|t| &t.kind), line.get(4).map(|t| &t.kind)) {
-                    (Some(Kind::Name(ty)), Some(Kind::Symbol("="))) => (Some(ty.clone()), 5),
-                    _ => return Err(refuse("a typed module constant is `const NAME: Type = value` or `let NAME: Type = value`")),
-                },
-                Some(Kind::Symbol("=")) => (None, 3),
-                _ => return Err(refuse("a module constant is `const NAME = value` or `let NAME = value`")),
-            };
             let here = file(span.start);
             if homes.get(name).is_some_and(|h| h.iter().any(|(f, _)| *f == here)) { return Err(refuse("this module constant is already declared")); }
-            let mut expression: Vec<Token> = qualify(line[value..].to_vec(), &named, &homes, &file);
-            for token in &mut expression {
-                match meant(token, here, &homes, &imports)? {
-                    Some(key) => token.kind = Kind::Name(key),
-                    // A constant's value names only constants, so a private one of an imported file is meant.
-                    None => if let Kind::Name(n) = &token.kind && homes.get(n).is_some_and(|h| h.iter().any(|(f, public)| !public && imports.get(&here).is_some_and(|i| i.contains(f)))) {
-                        return Err(Diagnostic::new("W0401", token.span.clone(), "this module constant is private to the file that declares it; that file offers it with `pub let`"));
-                    },
+            let eq = line.iter().position(|t| t.kind == Kind::Symbol("="))
+                .filter(|&i| i == 2 || (i > 3 && line[2].kind == Kind::Symbol(":")))
+                .ok_or_else(|| refuse("a module constant is written `const NAME: Type = value`"))?;
+            let value = eq + 1;
+            let declared = if eq == 2 { None } else { Some(&line[3..eq]) };
+            let scalar_type = match declared {
+                None => None,
+                Some([Token { kind: Kind::Name(ty), .. }]) => Some(ty.as_str()),
+                _ => Some(""),
+            };
+            let rhs = &line[value..];
+            let mut typed = word(rhs.first(), "static") || !matches!(scalar_type, None | Some("U64" | "Bool"))
+                || rhs.iter().enumerate().any(|(i,t)| match &t.kind {
+                    Kind::Name(n) => rhs.get(i+1).is_some_and(|t| t.kind == Kind::Symbol("("))
+                        && !functions.contains_key(&(here, n.clone())),
+                    Kind::Symbol("-") if i == 0 => true,
+                    Kind::Symbol(">" | ">>") if rhs.get(i+1).is_some_and(|t| t.kind == Kind::Symbol("(")) => true,
+                    Kind::Text(_) | Kind::Symbol("[" | "{" | "&" | "|" | "^" | "~" | "<<" | ">>") => true,
+                    _ => false,
+                });
+            let mut expression = Vec::new();
+            if !typed {
+                expression = qualify(rhs.to_vec(), &named, &homes, &file);
+                for token in &mut expression {
+                    match meant(token, here, &homes, &imports)? {
+                        Some(key) => token.kind = Kind::Name(key),
+                        // A constant's value names only constants, so a private one of an imported file is meant.
+                        None => if let Kind::Name(n) = &token.kind && homes.get(n).is_some_and(|h| h.iter().any(|(f, public)| !public && imports.get(&here).is_some_and(|i| i.contains(f)))) {
+                            return Err(Diagnostic::new("W0401", token.span.clone(), "this module constant is private to the file that declares it; that file offers it with `pub let`"));
+                        },
+                    }
                 }
+                // Check the resolved key. A private typed constant in a different
+                // module cannot change which local expressions can name array lengths.
+                typed = expression.iter().any(|token| matches!(&token.kind,
+                    Kind::Name(n) if matches!(constants.get(n), Some(Expression::Call(..)))));
+            }
+            if typed {
+                let header = initializer::lower(&tokens, at, end, here, name, declared, rhs)?;
+                headers.push((at, header.tokens));
+                dropped[at..header.next].fill(true);
+                through = header.through;
+                constants.insert(format!("{name}@{here}"), header.expression);
+                homes.entry(name.clone()).or_default().push((here, public));
+                continue;
             }
             let tail = tokens.get(end).map_or(span.clone(), |t| t.span.clone());
             expression.push(Token { kind: Kind::Newline, span: tail.clone() });
@@ -149,7 +162,7 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Resul
             let parsed = parser.expression(0)?;
             if !parser.at(&Kind::Newline) { return Err(refuse("a module constant's value ends at the end of its line")); }
             let folded = evaluate(&parsed.kind, None, here, &functions, &mut 4096, 0).map_err(|message| Diagnostic::new("W0401", parsed.span.clone(), message))?;
-            match (declared.as_deref(), &folded) {
+            match (scalar_type, &folded) {
                 (None | Some("U64"), Expression::Integer(_)) | (None | Some("Bool"), Expression::Bool(_)) => {}
                 _ => return Err(refuse("a module constant is a U64 or a Bool, and its value must have the type written")),
             }
@@ -160,9 +173,22 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Resul
             through = next;
         }
     }
-    let mut kept = tokens;
-    let mut dropped = dropped.into_iter();
-    kept.retain(|_| !dropped.next().unwrap());
+    let kept = if headers.is_empty() {
+        let mut kept = tokens;
+        let mut dropped = dropped.into_iter();
+        kept.retain(|_| !dropped.next().unwrap());
+        kept
+    } else {
+        let mut headers = headers.into_iter().peekable();
+        let mut kept = Vec::with_capacity(tokens.len());
+        for (at, token) in tokens.into_iter().enumerate() {
+            if headers.peek().is_some_and(|(index,_)| *index == at) {
+                kept.extend(headers.next().unwrap().1);
+            }
+            if !dropped[at] { kept.push(token); }
+        }
+        kept
+    };
     if homes.is_empty() { return Ok((kept, constants)); }
     // A name means one thing: the constant, wherever an expression uses it. Declaring
     // something else with it would be read as the constant at every use. So a use is a
@@ -318,7 +344,7 @@ fn word(token: Option<&Token>, expected: &str) -> bool {
     matches!(token.map(|t| &t.kind), Some(Kind::Name(name)) if name == expected)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Scalar { U64, Bool }
 
 impl Scalar {
@@ -343,18 +369,56 @@ struct ConstFunction {
 
 type ConstFunctions = BTreeMap<(usize, String), ConstFunction>;
 
-fn validate(expr: &Expr, params: &[(String, Scalar)], file: usize, functions: &ConstFunctions) -> Result<(), &'static str> {
+fn scalar_function(tokens: &[Token], at: usize, end: usize, modules: &[usize], here: usize, functions: &ConstFunctions) -> Result<(String,ConstFunction),Diagnostic> {
+    let mut body_tokens = tokens[at + 2..end].to_vec();
+    body_tokens.push(Token { kind: Kind::End, span: tokens[at].span.clone() });
+    let mut parser = Parser::written(body_tokens, modules);
+    let name = parser.name()?;
+    parser.expect(Kind::Symbol("("))?;
+    let parameters = parser.parameters(")", |p| {
+        let param = p.name()?;
+        p.expect(Kind::Symbol(":"))?;
+        Ok((param, scalar(p)?))
+    })?;
+    parser.expect(Kind::Symbol("->"))?;
+    let result = scalar(&mut parser)?;
+    parser.open_block()?;
+    if !parser.keyword("return") {
+        return Err(parser.error("a const function body must be one return expression"));
+    }
+    let body = parser.expression(0)?;
+    parser.expect(Kind::Newline)?;
+    parser.expect(Kind::Dedent)?;
+    validate(&body, &parameters, here, functions)
+        .map_err(|message| Diagnostic::new("W0401", body.span.clone(), message))?;
+    Ok((name, ConstFunction { parameters, result, body }))
+}
+
+fn validate(expr: &Expr, params: &[(String, Scalar)], file: usize, functions: &ConstFunctions) -> Result<Scalar, &'static str> {
+    let check = |e: &Expr| validate(e, params, file, functions);
+    use Scalar::{U64, Bool};
     match &expr.kind {
-        Expression::Integer(_) | Expression::Bool(_) => Ok(()),
-        Expression::Name(name) if params.iter().any(|(param, _)| param == name) => Ok(()),
-        Expression::Unary("!", value) => validate(value, params, file, functions),
-        Expression::Binary("+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||", a, b) => {
-            validate(a, params, file, functions)?;
-            validate(b, params, file, functions)
+        Expression::Integer(_) => Ok(U64),
+        Expression::Bool(_) => Ok(Bool),
+        Expression::Name(name) => params.iter().find_map(|(param, ty)| (param == name).then_some(*ty))
+            .ok_or("a module constant may name only constants declared above it"),
+        Expression::Unary("!", value) if check(value)? == Bool => Ok(Bool),
+        Expression::Binary(op, a, b) => match (*op, check(a)?, check(b)?) {
+            ("+" | "-" | "*" | "/" | "%", U64, U64) => Ok(U64),
+            ("<" | "<=" | ">" | ">=" | "==" | "!=", U64, U64)
+            | ("==" | "!=" | "&&" | "||", Bool, Bool) => Ok(Bool),
+            _ => Err("wrong operand types in a scalar constant"),
+        },
+        Expression::Call(callee, args) => {
+            let Expression::Name(name) = &callee.kind else { return Err("expected a scalar constant function"); };
+            let function = functions.get(&(file, name.clone())).ok_or("expected an earlier scalar constant function")?;
+            if args.len() != function.parameters.len() { return Err("wrong number of const function arguments"); }
+            for (arg, (_, ty)) in args.iter().zip(&function.parameters) {
+                if check(arg)? != *ty { return Err("const function argument has the wrong type"); }
+            }
+            Ok(function.result)
         }
-        Expression::Call(callee, args) if matches!(&callee.kind, Expression::Name(name) if functions.contains_key(&(file, name.clone()))) =>
-            args.iter().try_for_each(|arg| validate(arg, params, file, functions)),
-        _ => Err("const function bodies use scalar expressions, parameters, and earlier const functions from the same file"),
+        _ => Err("expected a scalar constant expression"),
     }
 }
 
@@ -386,7 +450,12 @@ fn evaluate(e: &Expression, locals: Option<&[(String, Expression)]>, file: usize
         },
         Expression::Binary(op, a, b) => {
             let left = eval(&a.kind)?;
-            if locals.is_some() && matches!((op, &left), (&"&&", Bool(false)) | (&"||", Bool(true))) {
+            if matches!((op, &left), (&"&&", Bool(false)) | (&"||", Bool(true))) {
+                // A function's body was already validated. At module level,
+                // still type-check the skipped operand, without executing it.
+                if locals.is_none() && validate(b, &[], file, functions)? != Scalar::Bool {
+                    return Err("a logical operator needs two Bools");
+                }
                 return Ok(left);
             }
             let right = eval(&b.kind)?;

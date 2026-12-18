@@ -211,7 +211,7 @@ impl Scan<'_> {
             self.check_site(e as *const Expr as usize, *id);
         }
         match &e.kind {
-            Value::StaticStr(_)
+            Value::Frozen(_) | Value::StaticStr(_)
             | Value::Unit
             | Value::U64(_)
             | Value::Bool(_)
@@ -242,7 +242,7 @@ impl Scan<'_> {
                 self.expression(allocator);
                 self.expression(capacity);
             }
-            Value::Discard(inner)
+            Value::Compile(_, inner) | Value::Discard(inner)
             | Value::ProofUtf8(inner) | Value::Widen(inner)
             | Value::Not(inner)
             | Value::Project(inner, _)

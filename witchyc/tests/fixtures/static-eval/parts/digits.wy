@@ -1,0 +1,28 @@
+import vec
+
+pub type ParseError:
+    ExpectedDigit(U64)
+    ExpectedComma(U64)
+    NoRoom
+
+// The identical checked body runs in a constant initializer and at runtime.
+pub const fn parse_digits(allocator: &Allocator, input: &str) -> Result<Vec<U8>, ParseError>:
+    let bytes = input.as_bytes()
+    let mut digits: Vec<U8> = Vec.new()
+    let mut i: U64 = 0
+    while i < bytes.len():
+        if bytes[i] < 48 || bytes[i] > 57:
+            digits.discard()
+            return Err(ExpectedDigit(i))
+        if let Err(item) = digits.push_mut(allocator, bytes[i] - 48):
+            digits.discard()
+            return Err(NoRoom)
+        i += 1
+        if i == bytes.len():
+            return Ok(digits)
+        if bytes[i] != 44:
+            digits.discard()
+            return Err(ExpectedComma(i))
+        i += 1
+    digits.discard()
+    return Err(ExpectedDigit(i))

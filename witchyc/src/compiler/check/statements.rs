@@ -338,7 +338,7 @@ impl Checker<'_> {
                 let named = |value: &a::Expr| a::Expr { kind: a::Expression::Name(hidden(value)), span: value.span.clone() };
                 let ordered = match stmt {
                     a::Statement::Return(Some(value), _) if !self.layouts.lends(self.result) && lends_unnamed(value) => Some(vec![
-                        a::Statement::Bind { mutable: false, name: hidden(value), ty: Some(self.written_result.clone()), value: value.clone(), proof: None },
+                        a::Statement::Bind { mutable: false, name: hidden(value), ty: (!self.infer_constant).then(|| self.written_result.clone()), value: value.clone(), proof: None },
                         a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(named(value))), span: value.span.clone() }), value.span.clone())]),
                     a::Statement::If { condition, yes, no } if lends_unnamed(condition) && (leaves(yes, false) || leaves(no, false)) => Some(vec![
                         a::Statement::Bind { mutable: false, name: hidden(condition), ty: Some(a::Type::Named("Bool".into(), Vec::new())), value: condition.clone(), proof: None },
@@ -362,7 +362,7 @@ impl Checker<'_> {
             if let Some(end) = self.late_disposals(body, index, &mut ordinary_end) {
                 let a::Statement::Return(Some(value), _) = &body[end] else { unreachable!() };
                 let hidden = format!("?using{}.{}", value.span.start, value.span.end);
-                let mut ordered = vec![a::Statement::Bind { mutable: false, name: hidden.clone(), ty: Some(self.written_result.clone()), value: value.clone(), proof: None }];
+                let mut ordered = vec![a::Statement::Bind { mutable: false, name: hidden.clone(), ty: (!self.infer_constant).then(|| self.written_result.clone()), value: value.clone(), proof: None }];
                 ordered.extend(body[index..end].iter().map(|disposal| match disposal {
                     a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() => {
                         let mut early = call.clone();
@@ -634,7 +634,7 @@ impl Checker<'_> {
                             self.returned_constructor = Some((value as *const a::Expr as usize, self.result));
                             self.returning = true;
                             let first_opaque_return = self.inferred_opaque_result.is_none()
-                                && matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult");
+                                && (self.infer_constant || matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult"));
                             let checked = if first_opaque_return {
                                 self.expr_expected(value, None)
                             } else {
@@ -649,6 +649,7 @@ impl Checker<'_> {
                             }
                             checked
                         }
+                        None if self.infer_constant => return Err(error("a constant initializer must return a value")),
                         None if matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult") => {
                             return Err(error("an opaque return requires a value"));
                         }

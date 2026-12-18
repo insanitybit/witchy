@@ -42,6 +42,7 @@ pub(super) struct Expr {
 pub(super) enum Value {
     /// Immutable UTF-8 bytes stored for the lifetime of the executable.
     StaticStr(std::sync::Arc<str>),
+    Frozen(std::sync::Arc<crate::compiler::logical_body::Frozen>),
     Unit,
     U64(u64),
     Bool(bool),

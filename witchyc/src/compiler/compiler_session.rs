@@ -180,7 +180,7 @@ pub(super) fn analyze_library(
     let syntax = crate::parser::parse_imports(source, starts, target, prefix, library)?;
     let syntax = super::methods::lift(super::lower_generators(syntax)?)?;
     let parse_ns = start.elapsed().as_nanos();
-    let logical = check::with_library(&syntax, target, cache, library)?;
+    let logical = check::with_library(&syntax, target, cache, library, Some(source))?;
     let checked = Arc::new(CheckedSource {
         syntax: Arc::new(syntax),
         logical,

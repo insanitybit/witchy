@@ -457,7 +457,7 @@ impl Visit for Local<'_> {
             // The visitor handles operands and calls, and trap analysis
             // handles checked arithmetic. Require a decision for new primitives.
             HostArgument(_)
-            | StaticStr(_)
+            | Frozen(_) | Compile(..) | StaticStr(_)
             | Unit
             | U64(_)
             | Bool(_)

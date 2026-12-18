@@ -153,7 +153,7 @@ pub(super) trait Visit {
                 self.allocator(a);
                 self.expr(b);
             }
-            Discard(v)
+            Compile(_, v) | Discard(v)
             | Sum { payload: v, .. }
             | Repeat(v, _)
             | Retag(v, _)
@@ -166,7 +166,7 @@ pub(super) trait Visit {
             | TaskFinish(v)
             | ThreadJoin(v)
             | Pause(v) => self.expr(v),
-            StaticStr(_)
+            Frozen(_) | StaticStr(_)
             | Unit
             | U64(_)
             | Bool(_)

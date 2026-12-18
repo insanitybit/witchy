@@ -39,7 +39,7 @@ fn refuse(message: &'static str) -> Diagnostic { Diagnostic::new("W0401", 0..0, 
 /// not made where it is written, so its arguments are what a spawn evaluates.
 pub(super) fn children(value: &Value) -> Vec<&Expr> {
     match value {
-        Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::Unreachable | Value::EntryHost(..)
+        Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::Unreachable | Value::EntryHost(..)
         | Value::ReadPlace(_) | Value::Address(_) | Value::Move { .. } | Value::Extract { .. } | Value::Read(..) | Value::Exchange(..) => vec![],
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
@@ -59,7 +59,7 @@ pub(super) fn children(value: &Value) -> Vec<&Expr> {
 }
 fn children_mut(value: &mut Value) -> Vec<&mut Expr> {
     match value {
-        Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::Unreachable | Value::EntryHost(..)
+        Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::Unreachable | Value::EntryHost(..)
         | Value::ReadPlace(_) | Value::Address(_) | Value::Move { .. } | Value::Extract { .. } | Value::Read(..) | Value::Exchange(..) => vec![],
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
@@ -85,7 +85,7 @@ pub(super) fn places(value: &Value) -> Vec<&Place> {
         Value::Exchange(a, b) => vec![a, b],
         // Written out, not `_`: a new value that holds a place must be added above, or the trap
         // report (traps.rs) would not see its indexes (review 2026-11-21).
-        Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::EntryHost(..) | Value::Unreachable
+        Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::EntryHost(..) | Value::Unreachable
         | Value::TryAlloc { .. } | Value::BoxOp(..) | Value::Storage { .. } | Value::Discard(_) | Value::Aggregate(_)
         | Value::Sum { .. } | Value::Repeat(..) | Value::Retag(..) | Value::Project(..) | Value::Index(..) | Value::SliceAt(..) | Value::SliceIndex(..)
         | Value::SlicePart(..) | Value::SliceWithin(..) | Value::SliceCopy(..) | Value::SliceReadLe64(..) | Value::Widen(_) | Value::Signed(..) | Value::Float(..) | Value::Bits(..) | Value::Not(_) | Value::Binary(..)
@@ -221,7 +221,7 @@ impl Flatten<'_> {
     fn has(&self, e: &Expr) -> bool { has(e, self.pausing) }
     /// The value is evaluated now, by a statement of its own, and read from a local where it was.
     fn spill(&mut self, e: &mut Expr) {
-        if matches!(e.kind, Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_)) { return; }
+        if matches!(e.kind, Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_)) { return; }
         let ty = e.ty;
         let taken = std::mem::replace(e, Expr { ty: Ty::Unit, kind: Value::Unit });
         if self.layouts.flat(ty).is_empty() {

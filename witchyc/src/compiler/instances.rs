@@ -117,6 +117,7 @@ fn instance_body(source: &mut Function) -> Function {
 fn take_instance(source: &mut Function) -> Function {
     use std::mem::take;
     Function {
+        const_fn: source.const_fn,
         definition: source.definition,
         type_parameters: Vec::new(),
         calls: Vec::new(),
@@ -143,6 +144,8 @@ fn take_instance(source: &mut Function) -> Function {
     }
 }
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
+    constants: std::collections::BTreeMap<u32, Expr>,
+    constant_nodes: usize,
     foreign: bool,
     opens_pool: bool,
     movable: Vec<FunctionId>,
@@ -353,7 +356,7 @@ impl Builder {
                 self.expr(value, owner, args)?;
                 self.place(p, owner, args)?;
             }
-            Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Retag(v, _) | Value::Repeat(v, _)
+            Value::Compile(_, v) | Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Retag(v, _) | Value::Repeat(v, _)
             | Value::Project(v, _) | Value::SliceLen(v) | Value::Widen(v) | Value::ProofUtf8(v)
             | Value::Not(v) | Value::TaskStatus(v) | Value::TaskFinish(v) | Value::ThreadJoin(v)
             | Value::Pause(v) => self.expr(v, owner, args)?,
@@ -428,6 +431,13 @@ impl Builder {
                 self.operands(values, owner, args)?;
             }
             Value::Call(call) => {
+                if let Some(constant) = self.constants.get(&call.definition.0) {
+                    debug_assert!(call.args.is_empty() && constant.ty == e.ty);
+                    self.constant_nodes = self.constant_nodes.checked_sub(super::static_eval::nodes(constant))
+                        .ok_or_else(|| error("too many aggregate constant uses, use a frozen slice for large tables"))?;
+                    e.kind = constant.kind.clone();
+                    return Ok(());
+                }
                 call.result = self.types.substitute(call.result, owner, args)?;
                 self.operands(&mut call.args, owner, args)?;
                 // A reference given as a type argument here, or a call written in code that is not generic.
@@ -531,7 +541,7 @@ impl Builder {
                 *buffer = self.buffer(*buffer, owner, args)?;
             }
             // Exhaustive so a new expression or place cannot miss substitution.
-            Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_)
+            Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_)
             | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::TaskWord
             | Value::InTask | Value::EntryHost(..) | Value::HostArgument(_) => {}
         }
@@ -607,8 +617,12 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
-    let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
+    let mut b=Builder{constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    // Initializers were checked on their original bodies, including all
+    // proof sites. A published value has no runtime function or ABI limits.
+    let nongeneric=b.functions.iter().enumerate()
+        .filter(|(_,f)| f.type_parameters.is_empty() && !b.constants.contains_key(&f.definition.0))
+        .map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
     // instances are then dropped and do not count toward the function limit.

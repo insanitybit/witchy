@@ -1,0 +1,13 @@
+// Folding a call must preserve the callee's proof requirements.
+const fn verified(n: U64) -> U64:
+    requires n > 0
+    ensures result == n
+    proof:
+        auto
+    return n
+
+const COUNT: U64 = static(allocator):
+    return verified(0)
+
+fn main():
+    let count = COUNT

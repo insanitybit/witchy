@@ -35,6 +35,7 @@ mod native;
 #[cfg(witchy_native_host)]
 pub use native::worker::{enable as enable_native_worker, run as native_worker};
 mod instances;
+mod static_eval;
 mod call_graph;
 mod contract;
 mod memory_contract;

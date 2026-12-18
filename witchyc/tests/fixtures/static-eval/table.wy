@@ -1,0 +1,19 @@
+import console
+import vec
+
+const TABLE: &'static [U8] = static(allocator):
+    let mut bytes: Vec<U8> = Vec.new()
+    for i in 0..300:
+        if let Err(item) = bytes.push_mut(&allocator, U8.truncate(i * 73 + 11)):
+            static error "cannot allocate byte table"
+    return bytes.freeze()
+
+fn read(index: U64) -> U64:
+    let data = TABLE
+    return U8.to_u64(data[index])
+
+fn main(console: Console<Write>):
+    let data = TABLE
+    console.print_int(data.len())
+    console.print_int(read(0))
+    console.print_int(read(data.len() - 1))

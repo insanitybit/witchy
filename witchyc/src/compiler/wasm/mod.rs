@@ -13,7 +13,7 @@ mod allocator_code;
 pub(super) mod build;
 mod borrow;
 mod cell;
-mod concrete;
+pub(super) mod concrete;
 mod emit;
 mod forward;
 mod frame;
