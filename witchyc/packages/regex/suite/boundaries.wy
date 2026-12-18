@@ -1,0 +1,165 @@
+// What the Unicode assertions about words say at every place of every short text over a few
+// bytes, against a model that shares no code with the package.
+//
+// The rule: a text is scalars and bytes that are part of none. A word scalar has a word on
+// its side; any other scalar, a byte that is not UTF-8 and an end of the text have none. \b
+// holds where the sides differ and \B where they do not, and nothing holds inside a scalar.
+import vec
+import string
+import "../regex.wy"
+
+const BYTES: U64 = 11
+
+// How many bytes the scalar at a place has, or 0 where none starts.
+fn scalar_size(text: &[U8], at: U64) -> U64:
+    let lead = text[at]
+    if lead < 128:
+        return 1
+    if lead < 194 || lead == 255:
+        return 0
+    let size: U64 = if lead < 224: 2 else: if lead < 240: 3 else: 4
+    if at + size > text.len():
+        return 0
+    for i in 1..size:
+        if text[at + i] != 128 && text[at + i] != 144:
+            return 0
+    // F0 80 would be a longer form of a shorter scalar.
+    if lead == 240 && text[at + 1] == 128:
+        return 0
+    return size
+
+// Whether the scalar at a place is in a word: U+C0, U+D0, U+1000, U+1010, U+1410, U+10000,
+// U+10010, U+10400 and U+10410 are letters. U+1400 is a hyphen. Those from C2 are controls,
+// those from E2 spaces, hyphens and symbols, and those from F1 unassigned.
+fn scalar_word(text: &[U8], at: U64) -> Bool:
+    let lead = text[at]
+    if lead == 225:
+        return text[at + 1] == 128 || text[at + 2] == 144
+    return lead == 'a' || lead == 195 || lead == 240
+
+// Places as bits: the starts of scalars, those of word scalars, and of those that have a word
+// before them; places inside scalars; and for each scalar its end.
+type Model:
+    starts: U64
+    words: U64
+    after_words: U64
+    inside: U64
+    all: U64
+
+fn model(text: &[U8]) -> Model:
+    let mut made = Model(0, 0, 0, 0, (2 << text.len()) - 1)
+    let mut at: U64 = 0
+    while at < text.len():
+        let size = scalar_size(text, at)
+        if size > 0:
+            made.starts = made.starts | (1 << at)
+            if scalar_word(text, at):
+                made.words = made.words | (1 << at)
+                made.after_words = made.after_words | (1 << (at + size))
+            for i in 1..size:
+                made.inside = made.inside | (1 << (at + i))
+        at += U64.max(size, 1)
+    return made
+
+// Where an assertion holds.
+fn holding(m: Model, look: U64) -> U64:
+    let before = m.after_words
+    let after = m.words
+    let not_before = m.all ^ before
+    let not_after = m.all ^ after
+    let mut places = before ^ after
+    if look == 1:
+        places = m.all ^ places
+    if look == 2:
+        places = not_before & after
+    if look == 3:
+        places = before & not_after
+    if look == 4:
+        places = not_before
+    if look == 5:
+        places = not_after
+    return places & (m.all ^ m.inside)
+
+fn look_text(look: U64) -> &'static str:
+    if look == 0:
+        return "\\b"
+    if look == 1:
+        return "\\B"
+    if look == 2:
+        return "\\b{start}"
+    if look == 3:
+        return "\\b{end}"
+    if look == 4:
+        return "\\b{start-half}"
+    return "\\b{end-half}"
+
+const SHAPES: U64 = 5
+
+// An assertion alone, which is searched for byte by byte, and beside a scalar, which is not.
+fn push_pattern(out: &mut String, allocator: &Allocator, look: U64, shape: U64) -> Result<(), U64>:
+    let class = if shape < 3: "\\w" else: "\\W"
+    if shape == 1 || shape == 3:
+        out.push_text(allocator, class)?
+    out.push_text(allocator, look_text(look))?
+    if shape == 2 || shape == 4:
+        out.push_text(allocator, class)?
+    return Ok(())
+
+// Where the matches of a pattern start in a part of the text, by the rule.
+fn expected(text: &[U8], m: Model, look: U64, shape: U64, from: U64, to: U64) -> U64:
+    let places = holding(m, look)
+    let mut found: U64 = 0
+    for at in from..to + 1:
+        if shape == 0:
+            found = found | (places & (1 << at))
+            continue
+        let wanted = if shape < 3: m.words else: m.starts ^ m.words
+        if at == to || (wanted >> at) & 1 == 0:
+            continue
+        let end = at + scalar_size(text, at)
+        let asked = if shape == 1 || shape == 3: end else: at
+        if end <= to && (places >> asked) & 1 != 0:
+            found = found | (1 << at)
+    return found
+
+pub type Checked:
+    searches: U64
+    wrong: U64
+
+// Every text of up to `longest` bytes, and every part of those of up to `parts`.
+pub fn boundaries(allocator: &Allocator, longest: U64, parts: U64, cache_size: U64) -> Result<Checked, Error>:
+    let mut tally = Checked(0, 0)
+    // Letters and other scalars of every length can be made of these, and scalars that are wrong:
+    // with a byte missing, in too long a form, a continuation alone, and a byte never used.
+    let alphabet: [U8; 11] = ['a', ' ', 128, 144, 194, 195, 225, 226, 240, 241, 255]
+    for kind in 0..6 * SHAPES:
+        let look = kind / SHAPES
+        let shape = kind % SHAPES
+        let mut pattern = String.new(allocator)?
+        push_pattern(&mut pattern, allocator, look, shape)?
+        let mut options = Options.new()
+        options.utf8 = false
+        options.cache_size = cache_size
+        using regex: Regex = Regex.with_options(allocator, pattern.as_str(), options)?:
+            using mut cache: Cache = regex.cache(allocator)?:
+                let mut count: U64 = 1
+                for len in 0..longest + 1:
+                    for number in 0..count:
+                        let mut held: [U8; 8] = [0; 8]
+                        let mut rest = number
+                        for i in 0..len:
+                            held[i] = alphabet[rest % BYTES]
+                            rest = rest / BYTES
+                        let text = held.slice().part(0, len)
+                        let m = model(text)
+                        for from in 0..(if len <= parts: len + 1 else: 1):
+                            for to in (if len <= parts: from else: len)..len + 1:
+                                let mut got: U64 = 0
+                                let mut matches = regex.iter_in(&mut cache, Input(text, from, to, false), false)
+                                while let Some(found) = matches.next():
+                                    got = got | (1 << found.start)
+                                tally.searches += 1
+                                if got != expected(text, m, look, shape, from, to):
+                                    tally.wrong += 1
+                    count = count * BYTES
+    return Ok(tally)

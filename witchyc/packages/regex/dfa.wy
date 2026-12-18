@@ -127,8 +127,6 @@ fn left_care(looks: U64) -> U64:
     let sides = WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF
     if looks & sides != 0:
         care = care | IS_WORD
-    if looks & (NOT_WORD | WORD_START_HALF) != 0:
-        care = care | IS_INVALID
     if looks & (sides << ASCII_WORD) != 0:
         care = care | IS_ASCII_WORD
     return care

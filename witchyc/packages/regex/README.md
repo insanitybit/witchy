@@ -1,6 +1,6 @@
 # regex
 
-Regular expressions with the syntax and the answers of Rust's [`regex`](https://docs.rs/regex) crate.
+Regular expressions with the syntax of Rust's [`regex`](https://docs.rs/regex) crate, and its answers but for [a few](#differences-from-rust).
 
 ```witchy
 import "regex.wy"
@@ -38,7 +38,9 @@ Searches take bytes (`text.as_bytes()`). Bytes that are not UTF-8 are never an e
 ## Differences from Rust
 
 - Unicode tables are of version 17. Those of `regex` 1.13.2 are of 16.
-- With `Options.utf8` off, a Unicode `\b` or `\B` beside a stray continuation byte can differ. Rust looks back past such bytes to a letter that does not reach the place in question, so in `a\x80` it takes the end of the text to follow the `a`. Here it follows an invalid byte, which is no part of a word.
+- With `Options.utf8` off, a byte that is not part of a UTF-8 scalar is no part of a word, as a space is not. So beside such bytes, as everywhere else, `\B` holds where `\b` does not, and none of `\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` holds inside a scalar. This is about the Unicode ones; the ASCII ones, such as `(?-u:\B)`, take each byte for itself as in Rust. Rust differs in two ways:
+  - Its `\B`, `\b{start-half}` and `\b{end-half}` never hold beside such a byte. In `\xFFabc\xFF` it finds `\babc\b` but not `\b{start-half}abc\b{end-half}`; here both are found. One of its tests, `unicode5-not-noutf8`, expects this, and `tools/suite.py` changes what that one expects.
+  - It looks back past stray continuation bytes to a letter that does not reach the place in question, so in `a\x80` it takes the end of the text to follow the `a`. Here it follows the `\x80`.
 - No lookaround and no backreferences, as in Rust, and no `shortest_match`.
 - `replace` has no closures: loop over `captures_iter`.
 
@@ -47,8 +49,9 @@ Searches take bytes (`text.as_bytes()`). Bytes that are not UTF-8 are never an e
 `grimoire test` runs them all.
 
 - `test.wy`: Rust's `replace`, `misc`, `regression` and `regression_fuzz` tests, and this package's own.
-- `suite/`: Rust's TOML tests, as `tools/suite.py` writes them. Each runs with the automaton, with the automaton given next to no room, and with the PikeVM alone.
+- `suite/cases_*.wy`: Rust's TOML tests, as `tools/suite.py` writes them, with one changed as above. Each runs with the automaton, with the automaton given next to no room, and with the PikeVM alone.
 - `suite/programs.wy`: Rust's saved fuzz cases and its `searcher` tests, as `tools/programs.py` writes them.
+- `suite/boundaries.wy`: what the assertions about words say at every place of every text of up to four bytes out of eleven, and of every part of those of up to three, against a model that shares no code with the package.
 - `fuzz/`: a program that searches with random patterns from `tools/fuzz.py` in all three ways, and prints where they differ.
 
 The Unicode tables (`ucd_*.wy`) are written by `tools/ucd.py`.

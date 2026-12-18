@@ -28,7 +28,7 @@ pub const IS_ASCII_WORD: U64 = 2
 pub const IS_END: U64 = 4       // the line terminator
 pub const IS_LF: U64 = 8
 pub const IS_CR: U64 = 16
-pub const IS_INVALID: U64 = 32
+pub const IS_INSIDE: U64 = 32   // no class: the place is inside a scalar
 pub const IS_EDGE: U64 = 64     // no symbol: an end of the text
 
 // Class 0 stands for "a byte of 128 or more, not yet decoded" in scalar mode.
@@ -595,7 +595,6 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
         if let Err(_) = (*program).member.push_mut(allocator, 0):
             return Err(MEMORY)
     (*program).tables[SIZE + INVALID] = 1
-    (*program).tables[ABOUT + INVALID] = U8.truncate(IS_INVALID)
     (*program).tables[ABOUT + classes] = U8.truncate(IS_EDGE)
     for i in 0..edges.len():
         let c = U32.to_u64(class[i])
@@ -684,6 +683,10 @@ pub fn reads(program: &Program, at: U64, class: U64) -> U64:
     return NONE
 
 // Whether an assertion holds between two symbols, given what is said about each.
+//
+// A byte that is not UTF-8 is no part of a word, as is an end of the text. So at any place but
+// those inside a scalar, where no Unicode assertion about words holds, NOT_WORD is the opposite
+// of WORD. The ASCII ones take each byte for itself and hold anywhere.
 pub fn holds(look: U64, before: U64, after: U64) -> Bool:
     if look < WORD:
         if look == AT_START:
@@ -699,6 +702,8 @@ pub fn holds(look: U64, before: U64, after: U64) -> Bool:
         return after & (IS_EDGE | IS_CR) != 0 || (after & IS_LF != 0 && before & IS_CR == 0)
     let ascii = look >= WORD << ASCII_WORD
     let kind = if ascii: look >> ASCII_WORD else: look
+    if !ascii && after & IS_INSIDE != 0:
+        return false
     let word = if ascii: IS_ASCII_WORD else: IS_WORD
     let left = before & word != 0
     let right = after & word != 0
@@ -708,12 +713,6 @@ pub fn holds(look: U64, before: U64, after: U64) -> Bool:
         return !left && right
     if kind == WORD_END:
         return left && !right
-    // These say something is not a word, which a byte that is not UTF-8 cannot.
-    if !ascii:
-        if kind != WORD_END_HALF && before & IS_INVALID != 0:
-            return false
-        if kind != WORD_START_HALF && after & IS_INVALID != 0:
-            return false
     if kind == NOT_WORD:
         return left == right
     if kind == WORD_START_HALF:
@@ -783,13 +782,25 @@ pub fn compile(tree: &Tree, allocator: &Allocator, split_scalars: Bool, terminat
 fn says(program: &Program, text: &[U8], at: U64, size: U64) -> U64:
     let scalar = decode_utf8(text, at)
     if scalar.value == INVALID_SCALAR || (size != 0 && scalar.size != size):
-        return IS_INVALID
+        return 0
     let class = class_of(program, scalar.value)
     if (*program).bytes:
         return if class == 1: IS_WORD else: 0
     return U8.to_u64((*program).tables[ABOUT + class])
 
-fn wants_scalars(program: &Program) -> Bool:
+// Whether a place is inside a scalar.
+pub fn inside(text: &[U8], at: U64) -> Bool:
+    if at >= text.len() || text[at] < 128 || text[at] > 191:
+        return false
+    for k in 1..4:
+        if k > at:
+            break
+        if decode_utf8(text, at - k).size > k:
+            return true
+    return false
+
+// Whether an assertion asks what scalars are, and not only bytes, beside a place.
+pub fn wants_scalars(program: &Program) -> Bool:
     return (*program).looks & (WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF | WORD_END_HALF) != 0
 
 // What the assertions are told about the symbol after a place in the text, and before it.
@@ -800,6 +811,8 @@ pub fn after(program: &Program, text: &[U8], at: U64) -> U64:
     let about = if class == UNDECODED: 0 else: U8.to_u64((*program).tables[ABOUT + class])
     if class != UNDECODED && (!(*program).bytes || !wants_scalars(program)):
         return about
+    if inside(text, at):
+        return about | IS_INSIDE
     return about | says(program, text, at, 0)
 
 pub fn before(program: &Program, text: &[U8], at: U64) -> U64:

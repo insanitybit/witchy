@@ -7,6 +7,7 @@ import testing
 import vec
 import "regex.wy"
 import "syntax.wy"
+import "suite/boundaries.wy"
 import "suite/cases_1.wy"
 import "suite/cases_2.wy"
 import "suite/cases_3.wy"
@@ -323,3 +324,29 @@ test fn no_search_starts_inside_a_scalar(allocator: &Allocator) -> Result<(), Fa
                 return testing.ok(false)
             testing.eq_u64(m.start, 6)?
     return testing.ok(true)
+
+// Every text of up to four bytes out of eleven, every part of those of up to three, and thirty
+// patterns. The automaton and the PikeVM each have to agree with the model.
+fn boundaries_hold(allocator: &Allocator, cache_size: U64) -> Result<(), Failure>:
+    let Ok(tally) = boundaries(allocator, 4, 3, cache_size) else Err(_):
+        return testing.ok(false)
+    testing.eq_u64(tally.searches, 861330)?
+    return testing.eq_u64(tally.wrong, 0)
+
+// A search from inside a scalar still sees that its letter comes before what follows.
+test fn a_bound_inside_a_letter_hides_no_word(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.utf8 = false
+    let Ok(regex) = Regex.with_options(allocator, "\\ba", options) else Err(_):
+        return testing.ok(false)
+    let Ok(mut cache) = regex.cache(allocator) else Err(_):
+        return testing.ok(false)
+    let mut input = Input.of("Àa".as_bytes())
+    input.from = 1
+    return testing.ok(!regex.is_match_in(&mut cache, input))
+
+test fn word_boundaries_with_the_automaton(allocator: &Allocator) -> Result<(), Failure>:
+    return boundaries_hold(allocator, 262144)
+
+test fn word_boundaries_with_the_pikevm(allocator: &Allocator) -> Result<(), Failure>:
+    return boundaries_hold(allocator, 0)

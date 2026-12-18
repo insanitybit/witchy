@@ -175,6 +175,10 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
             slots[0] = found.at
             slots[1] = found.at + found.size
         return 0
+    // The automaton knows only classes, and not that a bound cuts the scalar around a place.
+    let mut cut = false
+    if wants_scalars(program) && !(*regex).utf8:
+        cut = inside(input.text, input.from) || inside(input.text, input.to)
     let dfa = (*cache).dfas.cell_mut(which)
     if (*dfa).skips && !input.anchored:
         if !seen:
@@ -183,11 +187,12 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
                 return NONE
             (*dfa).skipped = (*dfa).skipped + next - input.from
             input.from = next
-        (*dfa).awake = true
-    let maker = (*cache).makers.cell_mut(which)
-    let found = run(program, filter, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
-    if found != GAVE_UP:
-        return found
+        (*dfa).awake = !cut
+    if !cut:
+        let maker = (*cache).makers.cell_mut(which)
+        let found = run(program, filter, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
+        if found != GAVE_UP:
+            return found
     let pike = (*cache).pike.cell_mut(0)
     return search(program, pike, input.text, input.from, input.to, input.anchored, soon, slots)
 

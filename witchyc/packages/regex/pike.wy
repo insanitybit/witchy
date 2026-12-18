@@ -112,7 +112,8 @@ pub fn search(program: &Program, pike: &mut Pike, text: &[U8], from: U64, to: U6
             class = read.class
             next = at + read.size
             left = U8.to_u64((*program).tables[ABOUT + class])
-            if (*program).bytes:
+            // A byte that is no scalar here may end one that starts before `from`.
+            if (*program).bytes || class == INVALID:
                 left = before(program, text, next)
         let ahead = if next < to || to < text.len(): after(program, text, next) else: IS_EDGE
         for t in 0..count:
