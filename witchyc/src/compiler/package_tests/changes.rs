@@ -177,7 +177,12 @@ fn node(text: &str, sites: &BTreeSet<u64>) -> Option<Node> {
         let (id, after) = number(from)?;
         out.push_str(&text[kept..from]);
         out.push('#');
-        if let Some(space) = space { references.push(Reference::Type(space, id as usize)); }
+        if let Some(space) = space {
+            // TryAlloc and EmptyAlloc carry the runtime type ID (buffer + 1).
+            // Storage and Allocation already carry the element layout index.
+            let index = if word == "type_id" { id.checked_sub(1)? } else { id };
+            references.push(Reference::Type(space, index as usize));
+        }
         // A box operation's later operands are still to be read: continue past the number only.
         (at, kept) = (after, after);
     }
@@ -696,6 +701,10 @@ mod tests {
         same("Token(Range, 3)", "Token(Range, 9)");
         same("BoxOp(TryGrow, 3, [U64(1)])", "BoxOp(TryGrow, 9, [U64(1)])");
         same("type_id: 3 }, buffer: 4", "type_id: 5 }, buffer: 6");
+        let allocation = node("Allocation(0) EmptyAlloc { type_id: 1 } TryAlloc { type_id: 3 } Storage { buffer: 2 }", &sites).unwrap();
+        let element = |index| Reference::Type(Space::Element, index);
+        assert!(allocation.references == [element(0), element(0), element(2), element(2)]);
+        assert!(node("EmptyAlloc { type_id: 0 }", &sites).is_none());
         same("definition: FunctionId(3), instance: Some(4), args", "definition: FunctionId(5), instance: Some(6), args");
         assert_eq!(read("U64(77)").unwrap().0, "U64(#)");
         // Values, and text that only looks like a reference, stay as they are.
