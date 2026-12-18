@@ -1,5 +1,7 @@
 # Random patterns and texts for fuzz/main.wy, in the form that tools/suite.py describes.
 # python3 tools/fuzz.py SEED COUNT > cases
+# Flags beyond those: 256 multi-line, 512 dot matches a new line, 1024 CRLF, 2048 swapped greed,
+# 4096 white space ignored.
 import random, sys
 rnd = random.Random(int(sys.argv[1]))
 words = ["foo", "bar", "Sam", "Samwise", "ab", "abc", "#", "x=", "é", "ш", "日本", "key", "K", "sS"]
@@ -40,6 +42,14 @@ def text():
         else: out += rnd.choice(atoms + words + [" ", "\n", "\r"])
     b = out.encode()
     return b
+# Nearly a pattern: what to refuse is to be the same too.
+def broken(p):
+    p = list(p)
+    for _ in range(rnd.randint(1, 3)):
+        at = rnd.randint(0, len(p))
+        if p and rnd.random() < .5: del p[min(at, len(p) - 1)]
+        else: p.insert(at, rnd.choice(["(", ")", "[", "]", "{", "}", "*", "+", "?", "|", "\\", "^", "$", "-", "&&", "--", "~~", ",", ":", "(?", "(?<a>", "(?P<b>", "<", ">", "=", "!", "#", " ", "\\p", "\\P{", "\\x", "\\u{", "\\b{", "[:", ":]", "0", "2", "9", "i", "-u", "é"]))
+    return "".join(p)
 for i in range(int(sys.argv[2])):
     plain = rnd.random() < .15
     p = "".join(node(rnd.randint(1, 4)) for _ in range(rnd.randint(1, 3)))
@@ -54,4 +64,16 @@ for i in range(int(sys.argv[2])):
     if not utf8 and rnd.random() < .5:
         t = bytearray(t)
         for _ in range(rnd.randint(1, 4)): t.insert(rnd.randint(0, len(t)), rnd.choice([0xff, 0x80, 0xc3, 0xe2, 0xf0]))
-    print(f"f{i}", (rnd.random() < .15) + 2 + 4 * utf8 + 16, 10, 0, len(t), 1 << 62, 1, "x" + p.encode().hex(), "x" + bytes(t).hex(), "=")
+    flags = (rnd.random() < .15) + 2 + 4 * utf8 + 16
+    ends, start, stop, many = 10, 0, len(t), [p]
+    if rnd.random() < .3:
+        for bit in (256, 512, 1024, 2048, 4096): flags += bit * (rnd.random() < .3)
+        if rnd.random() < .2: flags -= 2
+        ends = rnd.choice([10, 10, 10, 10, 0, 32, 97, 255])
+    if rnd.random() < .1: many = [broken(p)]
+    elif rnd.random() < .12: many += ["".join(node(rnd.randint(1, 3)) for _ in range(rnd.randint(1, 2))) for _ in range(rnd.randint(1, 5))]
+    if len(many) == 1 and rnd.random() < .3:
+        places = [k for k in range(len(t) + 1) if not utf8 or k == len(t) or t[k] & 192 != 128]
+        start, stop = sorted((rnd.choice(places), rnd.choice(places)))
+        flags += 8 * (rnd.random() < .3)
+    print(f"f{i}", flags, ends, start, stop, 1 << 62, len(many), *("x" + q.encode().hex() for q in many), "x" + bytes(t).hex(), "=")

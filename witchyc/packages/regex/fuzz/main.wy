@@ -58,21 +58,41 @@ fn read_all(input: &Console<Read>, allocator: &Allocator) -> Result<Vec<U8>, U64
     return Ok(bytes)
 
 
-// All matches of a case with their groups, or the error's code.
-fn found(allocator: &Allocator, pattern: &[U8], hay: &[U8], options: Options, out: &mut String) -> Result<(), Error>:
+// All matches of a case with their groups, or the error's code. Of several patterns, which each
+// match is of, and then which match at all. `ends` is where each pattern ends in `patterns`,
+// and `part` where to search: from, to, and whether only at the start.
+fn found(allocator: &Allocator, patterns: &[U8], ends: &[U64], hay: &[U8], part: &[U64], options: Options, out: &mut String) -> Result<(), Error>:
     using mut tree: Tree = Tree.new(allocator)?:
-        Regex.add(allocator, &mut tree, pattern, options)?
+        let mut start: U64 = 0
+        for end in ends:
+            Regex.add(allocator, &mut tree, patterns.part(start, *end), options)?
+            start = *end
+        let count = ends.len()
+        if count > 1:
+            using set: RegexSet = RegexSet.finish(allocator, &tree, options)?:
+                using mut cache: Cache = set.cache(allocator)?:
+                    let mut hits: Vec<Bool> = Vec.filled(allocator, count, false)?
+                    let some = set.matches(&mut cache, hay, hits.as_mut_slice())
+                    if set.is_match(&mut cache, hay) != some:
+                        out.push_text(allocator, "is_match of the set differs")?
+                    for hit in &hits:
+                        out.push_text(allocator, if *hit: "1" else: "0")?
+            out.push_text(allocator, "/")?
         using regex: Regex = Regex.finish(allocator, &tree, options)?:
             using mut cache: Cache = regex.cache(allocator)?:
-                let mut count: U64 = 0
-                let some = regex.is_match(&mut cache, hay)
-                for m in regex.find_iter(&mut cache, hay):
+                let mut matched: U64 = 0
+                let some = regex.is_match_in(&mut cache, Input(hay, part[0], part[1], part[2] != 0))
+                for m in regex.iter_in(&mut cache, Input(hay, part[0], part[1], part[2] != 0), false):
+                    if count > 1:
+                        out.push_format(allocator, "${m.pattern}:")?
                     out.push_format(allocator, "${m.start}-${m.end};")?
-                    count += 1
-                if some != (count > 0):
+                    matched += 1
+                if some != (matched > 0):
                     out.push_text(allocator, "is_match differs")?
+                if count > 1:
+                    return Ok(())
                 out.push_text(allocator, "/")?
-                let mut all = regex.captures_iter(&mut cache, hay)
+                let mut all = regex.iter_in(&mut cache, Input(hay, part[0], part[1], part[2] != 0), true)
                 while let Some(m) = all.next():
                     span(out, allocator, Some(m))?
                     for g in 1..regex.group_count():
@@ -85,6 +105,8 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator) -> 
     let text = read_all(&input, &allocator)?
     let mut reader = Reader(text.as_slice(), 0)
     let mut pattern: Vec<U8> = Vec.new()
+    let mut patterns: Vec<U8> = Vec.new()
+    let mut ends: Vec<U64> = Vec.new()
     let mut hay: Vec<U8> = Vec.new()
     let mut first = String.new(&allocator)?
     let mut other = String.new(&allocator)?
@@ -92,23 +114,38 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator) -> 
     while reader.at < text.len():
         let name = reader.field()
         let flags = reader.number()
-        for i in 0..5:
-            let _ = reader.number()
-        reader.bytes(&mut pattern, &allocator)?
+        let terminator = reader.number()
+        let from = reader.number()
+        let to = reader.number()
+        let _ = reader.number()
+        patterns.clear_mut()
+        ends.clear_mut()
+        for i in 0..reader.number():
+            reader.bytes(&mut pattern, &allocator)?
+            patterns.extend_from_slice_mut(&allocator, pattern.as_slice())?
+            ends.push_mut(&allocator, patterns.len())?
         reader.bytes(&mut hay, &allocator)?
         let _ = reader.field()
         let mut options = Options.new()
         options.case_insensitive = flags & 1 != 0
         options.utf8 = flags & 4 != 0
+        options.unicode = flags & 2 != 0
+        options.multi_line = flags & 256 != 0
+        options.dot_matches_new_line = flags & 512 != 0
+        options.crlf = flags & 1024 != 0
+        options.swap_greed = flags & 2048 != 0
+        options.ignore_whitespace = flags & 4096 != 0
+        options.line_terminator = U8.truncate(terminator)
         options.cache_size = 0
+        let part: [U64; 3] = [from, to, flags & 8]
         first.clear()
-        if let Err(error) = found(&allocator, pattern.as_slice(), hay.as_slice(), options, &mut first):
+        if let Err(error) = found(&allocator, patterns.as_slice(), ends.as_slice(), hay.as_slice(), part.slice(), options, &mut first):
             first.push_format(&allocator, "error ${error.code}")?
         let sizes: [U64; 2] = [262144, 500]
         for size in sizes.slice():
             options.cache_size = *size
             other.clear()
-            if let Err(error) = found(&allocator, pattern.as_slice(), hay.as_slice(), options, &mut other):
+            if let Err(error) = found(&allocator, patterns.as_slice(), ends.as_slice(), hay.as_slice(), part.slice(), options, &mut other):
                 other.push_format(&allocator, "error ${error.code}")?
             if !same(first.as_bytes(), other.as_bytes()):
                 bad += 1
