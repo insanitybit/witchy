@@ -2,7 +2,7 @@
 //! either reads one guarded lane, is a scalar SSA input, or has a total
 //! interpretation on both scalar and vector values.
 use super::*;
-use crate::compiler::logical_body::{Binary, InstanceCall, Pointee, Reach};
+use crate::compiler::logical_body::{Binary, Float, InstanceCall, Pointee, Reach};
 use crate::compiler::native::body::{lanes, numbers};
 use crate::compiler::scalar::Scalar;
 
@@ -88,6 +88,23 @@ impl Plan {
                 None,
                 rhs,
             )
+        } else if !p.pointer
+            && update.is_none()
+            && b.loops.reductions
+            && b.loops.fold
+            && p.ty == Ty::F64
+        {
+            // Preserve the accumulator's operand position, including
+            // for signed zero and NaNs. No identity or reassociation.
+            let (op @ Op::Float(Float::Add | Float::Sub | Float::Mul), [x, term]) =
+                lanes::operation(rhs)?
+            else {
+                return None;
+            };
+            if root(x)? != p.root {
+                return None;
+            }
+            (prefix, None, Some((p.root, op)), term)
         } else if !p.pointer && b.loops.reductions && b.loops.fold && p.ty == Ty::U64 {
             let other = |x: &'a Expr, y: &'a Expr| {
                 if root(x) == Some(p.root) {
@@ -162,6 +179,10 @@ impl Plan {
             plan.locals.push((*id, v));
         }
         plan.result = plan.expr(b, expr, None, fuel, 0)?;
+        // A bare scalar sum has no independent arithmetic to pack.
+        if plan.ordered().is_some() && !matches!(plan.nodes[plan.result], Node::Combine(..)) {
+            return None;
+        }
         if plan.sources.is_empty() && plan.output.is_none()
             || plan.sources.len() > 1 && !b.loops.zipmaps
             || plan

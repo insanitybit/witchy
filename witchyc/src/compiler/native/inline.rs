@@ -606,6 +606,41 @@ mod tests {
     }
 
     #[test]
+    fn call_constants_must_precede_their_uses_in_entry() {
+        use cranelift_codegen::{cursor::FuncCursor, settings};
+        let mut list = candidates(&[(1, &[])]);
+        // Only the oversized-callee test is relevant to preparation.
+        list.bodies.get_mut(&FuncId::from_u32(1)).unwrap().limit = 1;
+        let mut f = ir::Function::with_name_signature(UserFuncName::user(0, 0), Signature::new(CallConv::SystemV));
+        let block = f.dfg.make_block();
+        f.layout.append_block(block);
+        let name = f.declare_imported_user_function(UserExternalName::new(0, 1));
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(I64));
+        let signature = f.import_signature(sig);
+        let callee = f.import_function(ExtFuncData {
+            name: ExternalName::User(name), signature, colocated: true, patchable: false,
+        });
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let one = pos.ins().iconst(I64, 1);
+        let two = pos.ins().iadd(one, one);
+        let literal = pos.ins().call(callee, &[one]);
+        let before = pos.ins().call(callee, &[two]);
+        let known = pos.ins().iconst(I64, 2);
+        let after = pos.ins().call(callee, &[two]);
+        let _duplicate = pos.ins().iconst(I64, 1);
+        pos.ins().return_(&[]);
+        let mut work = specialize::Work::default();
+        work.budget = 256;
+        work.residual = true;
+        work.prepare(&list, &mut f);
+        assert_eq!(f.dfg.inst_args(literal), &[one]);
+        assert_eq!(f.dfg.inst_args(before), &[two]);
+        assert_eq!(f.dfg.inst_args(after), &[known]);
+        cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+    }
+
+    #[test]
     fn proof_coverage_can_expose_only_a_small_complete_group_of_leaves() {
         let leaves = [(1, &[][..])];
         let mut c = candidates(&leaves);
@@ -781,9 +816,12 @@ pub(super) fn captures(f: &mut ir::Function, typed: bool, reuse: bool, local_fie
 // promote than a small, heavily reused one. Bound the number of resulting
 // live fields and reuse the ordinary escape, overlap and join checks.
 pub(super) fn sparse_candidate(f: &ir::Function) -> bool {
-    (1..=2).contains(&f.sized_stack_slots.len())
+    // The escape and overlap proof is per slot. A small temporary or
+    // an address-taken scalar beside the array need not veto the array.
+    (1..=4).contains(&f.sized_stack_slots.len())
         && f.dfg.num_insts() <= 512
-        && f.sized_stack_slots.values().all(|s| (65..=512).contains(&s.size) && s.key.is_none())
+        && f.sized_stack_slots.values().any(|s| s.size > 64)
+        && f.sized_stack_slots.values().all(|s| s.size <= 512 && s.key.is_none())
         && (1..=8).contains(
             &f.layout
                 .blocks()

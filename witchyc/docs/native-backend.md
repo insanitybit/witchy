@@ -2206,6 +2206,12 @@ Small loops over fixed arrays can be expanded when the compiler can
 evaluate their induction variables and bounds in advance. This includes
 triangular nests. The whole expansion must fit before lowering starts.
 Constant offsets then expose individual fields to store forwarding.
+The `fixed-indirect` case also accepts checked indices read from a
+slice or an array and short conditional updates. It expands at most
+four iterations within 192 work units. Each copy evaluates its own
+address, guard, check and store in source order. Repeated indices can
+observe earlier writes. A branch that changes the simulated induction
+variable or bound rules out this expansion.
 In a single block, final disjoint stores into one exclusive plain-data
 loan can be grouped by offset. A possible trap, load or other effect
 ends the group.
@@ -2216,9 +2222,13 @@ across the same stores. It can delay loads and pure computations until
 their first user or the first overlapping write. Shared inputs may alias
 each other. Each write must use an exclusive loan. The compiler checks
 every offset and width, preserves partial overlaps and keeps store order.
-A call, trap, fence, unknown address or control flow prevents scheduling.
-The threshold is twelve overlapping intervals in either register bank,
-with at least 24 reads for the floating-point case. Limits are 96 reads,
+A call, trap, fence or unknown address prevents scheduling in that
+block. Within a function of at most 32 blocks the scheduler can inspect
+up to four large blocks, including loop bodies and conditional arms.
+It moves no instruction across an edge. Live outputs are due before
+the terminator. The threshold on ARM64 is twelve overlapping intervals
+in either register bank, with at least 24 reads for the floating-point
+case. On x86-64 these thresholds are ten and sixteen. Limits are 96 reads,
 64 stores and 2,048 instructions. The `pressure` report shows `live-int`
 and `live-vector`. Disable it with `WITCHY_NATIVE_OPT_DISABLE=pressure`.
 
@@ -2313,6 +2323,14 @@ retains its original addition and overflow check. A second way to enter
 the body, another possible failure or any visible effect prevents folding.
 The report records these folds as `clz` or `ctz` at the loop header.
 
+For a cursor that searches an invariant word one bit at a time, the
+`scan` pass can mask the suffix and count its trailing zeros. The
+`next-one` and `next-zero` cases recognize either shift direction.
+The result stays between the initial cursor and the stopping bound,
+and an already finished cursor stays unchanged. Reaching bit 64 with
+work remaining still fails at the shift unless its exact proof site
+permits omitting the check.
+
 On little-endian ARM64, `pairs` can initialize a fresh pool, chunk or
 token cell with one register-pair store. The two fully evaluated words
 must cover all 16 bytes without padding. The token check precedes the
@@ -2372,6 +2390,14 @@ code. Floating-point operations keep their order within each lane.
 Wrapping unsigned sums and bitwise folds combine independent lanes with
 the initial accumulator exactly once.
 
+For an ordered floating-point reduction with an independent arithmetic
+term, `numeric-fold-ordered` evaluates the terms in pairs. Each pair
+feeds the left accumulator one lane at a time, in index order. Addition,
+subtraction and multiplication preserve the original seed and each
+rounding step. There is no horizontal reassociation or contraction.
+Small expressions can share one extent guard across four pairs. A lone
+scalar load or a term depending on the accumulator keeps its scalar loop.
+
 For checked U64 sums, `checkedsums` bounds the seed plus the full count
 times the largest possible term, for example from a U32 load or a mask.
 For wider terms a read-only reduction remembers each lane's carries and
@@ -2391,8 +2417,11 @@ setup independent of the producer can move ahead of it.
 result into a local slot that cannot be reached by its arguments. It
 also works for moved owners. The arguments still evaluate before the
 write. An outstanding loan that could observe the slot retains a separate
-return area. `sparsefields` promotes individual words in one or two
-private slots of 65 to 512 bytes with at most eight loads. `unread` tracks
+return area. `sparsefields` promotes individual words in up to four
+private slots of at most 512 bytes each, with at least one slot over
+64 bytes and at most eight loads. It checks every access for escape
+and overlap, including overwritten initializers. Only observed fields
+need values at joins. `unread` tracks
 read ranges across the entire body before removing private stores.
 Address escape, unknown offsets, overlapping reads and stack metadata
 keep affected storage live.
@@ -2412,9 +2441,27 @@ prove the intermediate fits. `residual` follows known branch decisions
 through an oversized callee and prices the reachable instructions.
 The result must fit the inline limit and remove at least half the
 original instructions. Argument evaluation and surviving traps remain.
+For callers with at most 128 instructions and 256 values, a bounded
+preview of scalar operations can reveal a computed constant argument
+before the inliner chooses this path. The call still evaluates the
+original computations, including checked arithmetic. The preview can
+select a branch without changing the argument. Substitution also
+requires an existing literal whose definition dominates the call,
+including instruction order in the entry block.
+
+On the successful edge of an equality test, `callranges` can use each
+word as a bound for the other. For example, a check that two slice
+lengths agree lets a loop over either length index the other slice.
+These facts refer to the exact SSA values. A new load has to prove
+stability separately. A conjunction can be discharged when the two
+required inequalities contradict a known bound, as when a cursor
+must be both below the end and at least 64 with an end at most 64.
 
 After inlining, `fieldmotion` can hoist a load inside a live direct
-plain-data loan. All writes in the loop, including nested loops and
+plain-data loan. A shared record containing a buffer or slice can also
+provide its own stable descriptor fields. The loan must exclude interior
+mutation. The pointer stored in a field grants no additional permission
+to read its payload. All writes in the loop, including nested loops and
 calls, must preserve the field. The `pre` pass can reuse a field or a
 total arithmetic expression at a two-way join. It supplies any missing
 value just before the corresponding unconditional jump. Unknown effects
@@ -2430,7 +2477,13 @@ intervening operations preserve it and the materialized values have no
 other users. Other entries and the tail use the original arithmetic.
 
 `tailcalls` can accumulate a common wrapping sum, product or bitwise
-operator in place of recursive returns. For a small read-only branching
+operator in place of recursive returns. For `affine-fold` each recursive
+return applies a wrapping map `m * x + term` to the recursive result.
+The loop composes pending maps as a scale and offset, starting at one
+and zero. Only the total multiply and add move before the self call.
+The base result receives the accumulated map once. A second use of the
+recursive result or a checked multiply keeps the original recursion.
+For a small read-only branching
 fold, `splitrecursion` separates the base case from a private continuation.
 The continuation receives values already computed by the test. Inlining
 the test at the remaining recursive call lets base cases avoid that call

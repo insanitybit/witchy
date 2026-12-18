@@ -58,6 +58,20 @@ fn descriptor(b: &mut Body<'_, '_>, id: u32) -> (Value, Value) {
 }
 
 impl Plan {
+    fn ordered(&self) -> Option<(u32, Op)> {
+        self.reduce.filter(|(_, op)| matches!(op, Op::Float(_)))
+    }
+
+    fn pairs(&self) -> usize {
+        // Keep a small window of independent loads and lane operations
+        // available while the scalar recurrence is running.
+        if self.ordered().is_some() && self.nodes.len() <= 5 && self.locals.len() <= 1 {
+            4
+        } else {
+            1
+        }
+    }
+
     fn vector(&self) -> Type {
         if self.ty == Ty::F64 { F64X2 } else { I64X2 }
     }
@@ -68,6 +82,7 @@ impl Plan {
             + 12 * self.sources.len()
             + 16 * usize::from(self.reduce.is_some())
             + 24 * usize::from(self.sum_bound.is_some())
+            + (self.pairs() - 1) * (12 + 4 * self.nodes.len())
     }
 
     fn independent(
@@ -173,26 +188,30 @@ impl Plan {
     fn prefix(&self, b: &mut Body<'_, '_>, end: Value, consumer: Option<&Plan>) {
         let index = var(b, self.counter);
         let start = b.fb.use_var(index);
-        let (ready, stop) = b.chunk_entry(start, end, 2);
+        let width = 2 * self.pairs() as u64;
+        let (ready, stop) = b.chunk_entry(start, end, width);
         let mut safe = self.independent(b, start, end, ready, true);
         if let Some(second) = consumer.filter(|p| p.output.is_some()) {
             safe = second.independent(b, start, end, safe, false);
         }
         let fold = consumer.unwrap_or(self);
         let sticky = fold.guard_sum(b, start, end, &mut safe);
-        let reduce = fold.reduce.map(|(id, op)| {
-            // Separate associative bit or wrapping lanes. Incorporate
-            // the caller's scalar seed exactly once, after the last pair.
-            let word = b.constant(if matches!(op, Op::Bits(Bits::And)) {
-                u64::MAX
-            } else {
-                0
+        let reduce = fold
+            .reduce
+            .filter(|(_, op)| matches!(op, Op::Bits(_)))
+            .map(|(id, op)| {
+                // Separate associative bit or wrapping lanes. Incorporate
+                // the caller's scalar seed exactly once, after the last pair.
+                let word = b.constant(if matches!(op, Op::Bits(Bits::And)) {
+                    u64::MAX
+                } else {
+                    0
+                });
+                let initial = b.fb.ins().splat(I64X2, word);
+                let lanes = b.fb.declare_var(I64X2);
+                b.fb.def_var(lanes, initial);
+                (var(b, id), op, lanes)
             });
-            let initial = b.fb.ins().splat(I64X2, word);
-            let lanes = b.fb.declare_var(I64X2);
-            b.fb.def_var(lanes, initial);
-            (var(b, id), op, lanes)
-        });
         let run = b.fb.create_block();
         let tail = b.fb.create_block();
         b.fb.ins().brif(safe, run, &[], tail, &[]);
@@ -220,6 +239,28 @@ impl Plan {
                 b.fb.def_var(var(b, next), last);
             }
         }
+        if let Some((id, op)) = fold.ordered() {
+            // The extent guard covers every read in the chunk. Only
+            // the independent expression is vectorized. Extract lanes
+            // in source order and round once per original operation.
+            let dst = var(b, id);
+            let mut acc = b.fb.use_var(dst);
+            for pair in 0..self.pairs() {
+                let value = if pair == 0 {
+                    result
+                } else {
+                    debug_assert!(consumer.is_none() && self.output.is_none());
+                    let i = b.fb.ins().iadd_imm_s(at, (2 * pair) as i64);
+                    let bytes = b.fb.ins().iadd_imm_s(offset, (16 * pair) as i64);
+                    self.emit(b, i, bytes, None)
+                };
+                for lane in 0..2 {
+                    let term = b.fb.ins().extractlane(value, lane);
+                    acc = op.emit(b, acc, term);
+                }
+            }
+            b.fb.def_var(dst, acc);
+        }
         if let Some((_, op, lanes)) = reduce {
             let previous = b.fb.use_var(lanes);
             let value = op.emit(b, previous, result);
@@ -231,12 +272,12 @@ impl Plan {
             }
             b.fb.def_var(lanes, value);
         }
-        let next = b.fb.ins().iadd_imm_s(at, 2);
+        let next = b.fb.ins().iadd_imm_s(at, width as i64);
         b.fb.def_var(index, next);
         if let Some(fold) = consumer {
             b.fb.def_var(var(b, fold.counter), next);
         }
-        let more = b.another_chunk(next, end, 2, stop);
+        let more = b.another_chunk(next, end, width, stop);
         if let Some((dst, op, lanes)) = reduce {
             let combine = b.fb.create_block();
             b.fb.ins().brif(more, run, &[], combine, &[]);
@@ -297,6 +338,7 @@ impl Body<'_, '_> {
         self.record_scan(
             test,
             match (plan.reduce.is_some(), plan.helpers != 0) {
+                (true, _) if plan.ordered().is_some() => "numeric-fold-ordered",
                 (true, _) if plan.needs_carry() => "numeric-sum-carry",
                 (true, _) if plan.sum_bound.is_some() => "numeric-sum-guard",
                 (true, true) => "numeric-fold-helper",

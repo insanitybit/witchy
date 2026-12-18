@@ -779,7 +779,9 @@ impl Body<'_, '_> {
             return Ok(());
         }
         let (folds, streams) = (self.loops.folds, self.loops.streams);
-        self.scan_prefix(condition, statements)?;
+        if self.scan_prefix(condition, statements)? {
+            return Ok(());
+        }
         if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
             return Ok(());
         }

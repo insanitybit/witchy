@@ -352,7 +352,7 @@ pub(in crate::compiler::native) fn run(
     if lift
         && roots
             .iter()
-            .any(|(_, r)| r.bytes > 0 && r.owners.is_empty())
+            .any(|(_, r)| r.bytes > 0 && super::readable(r))
         && f.layout.blocks().any(|b| {
             flow.cfg
                 .pred_iter(b)

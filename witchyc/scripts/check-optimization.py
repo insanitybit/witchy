@@ -7134,6 +7134,130 @@ fn main(console: Console<Write>):
     assert refusal.returncode == 2 and not refusal.stdout
 
 
+def check_indexed_updates():
+    src = Path(tmp) / "indexed.wy"
+    src.write_text("""import console
+
+type Low:
+    value: U64
+    at: U64
+
+fn scatter(order: &[U16; 4], bins: &mut [U64]) -> Low:
+    let mut low = Low(100, 0)
+    for step in 0..4:
+        let target = U16.to_u64((*order)[step])
+        let next = bins[target] + 3
+        bins[target] = next
+        if next < low.value:
+            low = Low(next, step)
+    return low
+
+fn adjust(codes: &[U16; 4], values: &mut [U64]):
+    for i in 0..4:
+        values[U16.to_u64((*codes)[i])] += 1
+
+fn guarded(codes: &[U16; 4], values: &mut [U64]):
+    let mut i: U64 = 0
+    let mut stop: U64 = 4
+    while i < stop:
+        let key = U16.to_u64((*codes)[i])
+        values[key] += 2
+        if key == 1:
+            stop = 1
+        i += 1
+
+fn main(out: Console<Write>):
+    let order: [U16; 4] = [1, 0, 1, 2]
+    let mut bins: [U64; 3] = [2, 7, 1]
+    let small = scatter(&order, bins.slice_mut())
+    out.print_int(small.value)
+    out.print_int(small.at)
+    adjust(&order, bins.slice_mut())
+    guarded(&order, bins.slice_mut())
+    for i in 0..3:
+        out.print_int(bins[i])
+""")
+    for switch in ("fixedloops", ""):
+        report = Path(tmp) / f"indexed-{switch}.tsv"
+        inspected_functions(src, b"4\n3\n6\n17\n5\n", **isolated,
+                            WITCHY_NATIVE_OPT_DISABLE=switch, WITCHY_NATIVE_OPT_REPORT=str(report))
+        with report.open() as records:
+            sites = {r["instance_key"].split("@")[0]: r["decisions"]
+                     for r in csv.DictReader(records, delimiter="\t") if r["pass"] == "unroll"}
+        for name in ("scatter", "adjust", "guarded"):
+            assert ("fixed-indirect" in sites[name]) == (not switch and name != "guarded"), sites
+    # The second and third updates precede the out-of-bounds fourth one.
+    src.write_text(src.read_text().replace("[1, 0, 1, 2]", "[1, 0, 1, 3]"))
+    failures = []
+    for switch in ("fixedloops", ""):
+        run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+            **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode
+        failures.append((result.returncode, result.stdout))
+    assert failures[0] == failures[1]
+
+
+def check_bit_runs():
+    src = Path(tmp) / "bits.wy"
+    cases = [(0, 0, 0), (0, 0, 64), (0, 6, 20), (1, 0, 1), (1, 63, 64),
+             (31, 1, 64), (1 << 63, 9, 64), (2**64 - 1, 0, 64), (55, 0, 65),
+             (55, 65, 65), (3, 2**64 - 1, 70), (47, 3, 1)]
+    expected = []
+    lines = []
+    for word, start, end in cases:
+        for name, target in (("unset", 0), ("present", 1)):
+            i = start
+            while i < end and word >> i & 1 != target:
+                assert i < 64
+                i += 1
+            lines.append(f"    console.print_int({name}({word}, {start}, {end}))")
+            expected.append(str(i))
+    src.write_text("""import console
+
+fn unset(bits: U64, at: U64, n: U64) -> U64:
+    let mut i = at
+    while i < n && bits & (1 << i) != 0:
+        i += 1
+    return i
+
+fn present(bits: U64, at: U64, n: U64) -> U64:
+    let mut p = at
+    while n > p && 0 == (bits >> p) & 1:
+        p = p + 1
+    return p
+
+fn changing(bits: U64) -> U64:
+    let mut word = bits
+    let mut cursor: U64 = 0
+    while cursor < 60 && word & (1 << cursor) != 0:
+        cursor += 1
+        word = word >> 1
+    return cursor
+
+fn main(console: Console<Write>):
+    console.print_int(changing(7))
+""" + "\n".join(lines) + "\n")
+    for disabled in ("scan", ""):
+        functions = inspected_functions(src, ("2\n" + "\n".join(expected) + "\n").encode(),
+                                        **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        selected = platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64") and not disabled
+        for name in ("unset", "present"):
+            assert ("ctz " in functions[name]) == selected, functions[name]
+        assert "ctz " not in functions["changing"], functions["changing"]
+    for word, start in ((2**64 - 1, 63), (0, 64)):
+        src.write_text(src.read_text().split("fn main(")[0] +
+                       f"fn main(console: Console<Write>):\n    console.print_int(unset({word}, {start}, 65))\n")
+        failures = []
+        for disabled in ("scan", ""):
+            run(compiler, "build", src, "-o", exe, "--target=native",
+                "--profile=release", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+            result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            assert result.returncode
+            failures.append((result.returncode, result.stdout))
+        assert failures[0] == failures[1]
+
+
 def check_shifts():
     source = Path(tmp) / "shifts.wy"
     source.write_text("""import console
@@ -12178,8 +12302,19 @@ type State:
     factor: U64
     tag: U64
 
+type Window<'a>:
+    data: &'a [U64]
+    scale: U64
+
 fn touch(s: &mut State, x: U64):
     s.total = U64.wrapping_add(s.total, x)
+
+fn tally(view: &Window, s: &mut State, n: U64) -> U64:
+    let mut out: U64 = 0
+    for i in 0..n:
+        touch(&mut *s, i)
+        out = U64.wrapping_add(out, view.data.len() ^ view.scale ^ i)
+    return out
 
 fn bump(s: &mut State, x: U64):
     s.factor = U64.wrapping_add(s.factor, x)
@@ -12241,8 +12376,13 @@ fn main(console: Console<Write>):
     console.print_int(change(&mut s, true, 9))
     console.print_int(change(&mut s, false, 3))
     console.print_int(s.total)
+    let data: [U64; 3] = [4, 9, 7]
+    let view = Window(data.slice(), 11)
+    console.print_int(tally(&view, &mut s, 0))
+    console.print_int(tally(&view, &mut s, 4))
+    console.print_int(s.total)
 """)
-    expected = b'92\n0\n62\n196\n84\n48\n50\n48\n33\n82\n57\n36\n'
+    expected = b'92\n0\n62\n196\n84\n48\n50\n48\n33\n82\n57\n36\n0\n38\n42\n'
     def inspect(**options):
         return inspected_functions(src, expected, **options)
 
@@ -12250,6 +12390,7 @@ fn main(console: Console<Write>):
     code = inspect(**isolated)
     assert code["blend"].index("load.i64") < code["blend"].index("jump ")
     assert code["shifting"].index("call ") < code["shifting"].index("load.i64")
+    assert code["tally"].split("jump ", 1)[0].count("load.i64") == 2, code["tally"]
     # Supply the computation on its missing edge. A write between the
     # earlier read and the join prevents reuse on the other edge.
     for name, op in (("choose", "load.i64"), ("expr", "imul")):
@@ -12257,6 +12398,7 @@ fn main(console: Console<Write>):
     assert "load.i64" in code["change"].rsplit("\nblock", 1)[-1]
     old = inspect(**isolated, WITCHY_NATIVE_OPT_DISABLE="pre,fieldmotion")
     assert old["blend"].index("call ") < old["blend"].index("load.i64")
+    assert "load.i64" in old["tally"].split("call ", 1)[1], old["tally"]
     assert "load.i64" in old["choose"].rsplit("\nblock", 1)[-1]
     assert "imul" in old["expr"].rsplit("\nblock", 1)[-1]
     inspect()
@@ -12406,6 +12548,29 @@ fn ordered(src: &[F64]) -> F64:
         sum = sum + src[i]
     return sum
 
+fn weighted(a: &[F64], b: &[F64], seed: F64) -> F64:
+    let mut sum = seed
+    if b.len() != a.len():
+        return sum
+    for i in 0..a.len():
+        sum += product(a[i], b[i])
+    return sum
+
+fn shifted(data: &[F64], start: U64, end: U64, scale: F64) -> F64:
+    let mut i = start
+    let mut sum = 1.0
+    while i < end:
+        let term = data[i] * scale
+        sum -= term
+        i += 1
+    return sum
+
+fn dependent(data: &[F64]) -> F64:
+    let mut total = 0.5
+    for i in 0..data.len():
+        total += data[i] * total
+    return total
+
 fn main(console: Console<Write>):
     let a: [F64; 7] = [1.0, 3.0, 5.0, -6.0, -4.0, 9.0, 2.0]
     let b: [F64; 7] = [2.0; 7]
@@ -12426,6 +12591,13 @@ fn main(console: Console<Write>):
     console.print_int(partial(e.slice_mut(), d.slice(), 5))
     console.print_int(intervening(e.slice_mut(), d.slice()))
     console.print_int(F64.bits(ordered(a.slice())))
+    let wide: [F64; 17] = [9007199254740992.0, 1.0, -9007199254740992.0, 3.0, 2.0, 1.0, 4.0, 5.0, 1.0, 9.0, -1.0, 0.0, 6.0, 2.0, 1.0, 0.0, 7.0]
+    let weights: [F64; 17] = [1.0; 17]
+    for n in 0..18:
+        console.print_int(F64.bits(weighted(wide.slice().part(0, n), weights.slice().part(0, n), -0.0)))
+        console.print_int(F64.bits(shifted(wide.slice(), 1, n, 0.5)))
+    console.print_int(F64.bits(weighted(wide.slice(), b.slice(), 3.0)))
+    console.print_int(F64.bits(dependent(weights.slice())))
     let mut more: [U64; 5] = [3; 5]
     checked(more.slice_mut())
     console.print_int(more[3])
@@ -12447,12 +12619,22 @@ fn main(console: Console<Write>):
                          functools.reduce(operator.and_, mix(14)[:n], 127),
                          (sum(x ^ 9 for x in numbers[1:n]) - 4) & mask])
     expected.extend([functools.reduce(operator.xor, mix(0)[:5], 55),
-                     functools.reduce(operator.or_, [19] + mix(0)[1:], 77), bits(sum(floats)), 21])
+                     functools.reduce(operator.or_, [19] + mix(0)[1:], 77), bits(sum(floats))])
+    wide = [float(2**53), 1., -float(2**53), 3., 2., 1., 4., 5., 1., 9., -1., 0., 6., 2., 1., 0., 7.]
+    for n in range(18):
+        # Use an explicit left fold even on Python versions with compensated sum.
+        expected.extend([bits(functools.reduce(operator.add, wide[:n], -0.0)),
+                         bits(functools.reduce(operator.sub, (x * 0.5 for x in wide[1:n]), 1.0))])
+    expected.extend([bits(3.), bits(65536.), 21])
     expected = "".join(f"{n}\n" for n in expected).encode()
     code = inspected_functions(src, expected, **isolated)
     assert code["apply"].count("load.f64x2") == 2 and "fmul" in code["apply"]
     assert "i64x2" in code["others"] and "i64x2" in code["digest"]
     assert "i64x2" not in code["checked"] and "f64x2" not in code["ordered"]
+    for name, op in (("weighted", "fadd"), ("shifted", "fsub")):
+        assert "load.f64x2" in code[name] and "fmul" in code[name], code[name]
+        assert code[name].count("extractlane") >= 2 and code[name].count(op) >= 2, code[name]
+    assert "f64x2" not in code["dependent"]
     assert code["fused"].count("load.i64x2") == 1 and "store" in code["fused"]
     for name in ("partial", "intervening"):
         assert code[name].count("load.i64x2") == 2, code[name]
@@ -12460,6 +12642,8 @@ fn main(console: Console<Write>):
     assert split["fused"].count("load.i64x2") == 2
     scalar = inspected_functions(src, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE="numeric")
     assert "f64x2" not in scalar["apply"] and "i64x2" not in scalar["digest"]
+    assert "f64x2" not in scalar["weighted"] and "trapnz" not in scalar["weighted"], scalar["weighted"]
+    assert "trapnz" in scalar["shifted"], scalar["shifted"]
     inspected_functions(src, expected)
 
     # The output extent exceeds the input. The fourth read must
@@ -12576,6 +12760,21 @@ fn main(out: Console<Write>):
         assert "live-int=70" in detail and "paired=18" in detail, detail
         assert code.count("load.i64x2") == n and code.count("store") == n // 2, code
 
+    # Introduce an early exit and a second invocation that takes it.
+    # The normal arm must keep its own schedule without touching the
+    # source or destination on the empty path.
+    guarded = source.read_text().replace(
+        "    let v0 =", "    if seed == 0:\n        return 17\n    let v0 ="
+    ).replace("    out.print_int(mix(&mut dst, &a, &b, 47))",
+              "    out.print_int(mix(&mut dst, &a, &b, 0))\n"
+              "    out.print_int(dst[0])\n    out.print_int(mix(&mut dst, &a, &b, 47))")
+    source.write_text(guarded)
+    source.with_suffix(".expected").write_bytes(b"17\n0\n" + source.with_suffix(".expected").read_bytes())
+    scheduled = body(source, "mix", **isolated)
+    disabled = body(source, "mix", WITCHY_NATIVE_OPT_DISABLE="pressure", **isolated)
+    assert "brif" in scheduled and scheduled.split("store", 1)[0].count("load.i64") == 2, scheduled
+    assert disabled.split("store", 1)[0].count("load.i64") == 2 * n, disabled
+
 
 def check_recursive_folds():
     source = Path(tmp) / "folds.wy"
@@ -12622,6 +12821,17 @@ fn different(n: U64, x: U64) -> U64:
         return n ^ different(n - 1, x)
     return x | different(n - 1, x)
 
+fn series(n: U64, factor: U64) -> U64:
+    if n == 0:
+        return 7
+    return U64.wrapping_add(n, U64.wrapping_mul(series(n - 1, factor), factor))
+
+fn nonlinear(n: U64) -> U64:
+    if n == 0:
+        return 2
+    let p = nonlinear(n - 1)
+    return U64.wrapping_add(U64.wrapping_mul(n, p), p)
+
 fn main(out: Console<Write>):
     let a: [U64; 5] = [12, 7, 0, 9, 18446744073709551615]
     for i in 0..6:
@@ -12633,6 +12843,9 @@ fn main(out: Console<Write>):
         out.print_int(union(k))
         out.print_int(ordered(k))
         out.print_int(different(k, 5))
+        out.print_int(series(k, 17))
+        out.print_int(series(k, 0))
+        out.print_int(nonlinear(k))
 """)
     import functools
     import operator
@@ -12641,22 +12854,25 @@ fn main(out: Console<Write>):
     words = [12, 7, 0, 9, (1 << 64) - 1]
     values = [functools.reduce(operator.xor, words[i:], i) for i in range(6)]
     ordered = different = 0
+    series = 7
     bits = 7
     for k in range(32):
         if k:
             ordered = k - ordered
             different = (k ^ different) if k & 1 else (5 | different)
             bits = 7 ^ 13 if k == 1 else bits & (k if k & 1 else 7)
+            series = (k + series * 17) % (1 << 64)
         values.extend([math.factorial(k) % (1 << 64), (k - 6) % (1 << 64), bits,
-                       functools.reduce(operator.or_, range(k + 1), 32), ordered, different])
+                       functools.reduce(operator.or_, range(k + 1), 32), ordered, different,
+                       series, k or 7, 2 * math.factorial(k + 1) % (1 << 64)])
     expected = "".join(f"{v}\n" for v in values).encode()
     fast = inspected_functions(source, expected)
     original = inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE="tailcalls")
-    for name in ("hash", "product", "size", "bits", "union"):
+    for name in ("hash", "product", "size", "bits", "union", "series"):
         assert "call fn" not in fast[name] and "call fn" in original[name], fast[name]
     # A reversed subtraction or different operations on different edges
     # would change the result when accumulated in descent order.
-    for name in ("ordered", "different"):
+    for name in ("ordered", "different", "nonlinear"):
         assert "call fn" in fast[name], fast[name]
 
 
@@ -12909,6 +13125,14 @@ fn finish(x: &mut U64, k: U64) -> U64:
     *x += 1
     return k
 
+fn mixed(seed: U64, flag: Bool) -> U64:
+    let mut array: [U64; 17] = [seed; 17]
+    let mut count: U64 = 1
+    array[7] = finish(&mut count, seed + 1)
+    if flag:
+        array[7] = seed + 6
+    return count + array[7]
+
 fn effects(x: &mut U64, seed: U64, flag: Bool) -> U64:
     let mut a: [U64; 17] = [seed; 17]
     a[9] = finish(&mut *x, seed)
@@ -12927,9 +13151,10 @@ fn main(out: Console<Write>):
         out.print_int(record(i, i < 2))
         out.print_int(effects(&mut count, i, i == 1))
         out.print_int(used(i, i))
+        out.print_int(mixed(i, i == 1))
     out.print_int(count)
 """)
-    expected = b"7\n0\n0\n9\n1\n10\n3\n2\n2\n4\n3\n3\n5\n"
+    expected = b"7\n0\n0\n3\n9\n1\n10\n9\n3\n2\n2\n5\n4\n3\n3\n6\n5\n"
     full = inspected_functions(src, expected, **isolated,
                                WITCHY_NATIVE_OPT_DISABLE="sparsefields,unread")
     partial = inspected_functions(src, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE="sparsefields")
@@ -12940,6 +13165,8 @@ fn main(out: Console<Write>):
     assert partial["record"].count("store ") == 4
     assert "explicit_slot" not in fast["record"] and "store " not in fast["record"]
     assert "call " in fast["effects"]
+    assert "call " in fast["mixed"] and "explicit_slot 136" not in fast["mixed"], fast["mixed"]
+    assert "explicit_slot 136" in partial["mixed"], partial["mixed"]
     for code in (full, partial, fast):
         assert code["used"].count("store ") == 13
     for options in ({}, {"WITCHY_NATIVE_OPT": "off"}, {"WITCHY_NATIVE_CHECKED": "1"}):
@@ -13205,6 +13432,10 @@ fn hot(x: U64) -> U64:
     let bytes: [U8; 11] = [3; 11]
     return forward(x, 6, bytes.slice())
 
+fn computed(x: U64) -> U64:
+    let flags: U64 = 14
+    return emit(x, flags & 7, U64.wrapping_add(flags, 1))
+
 fn dynamic(x: U64, mode: U64, n: U64) -> U64:
     return emit(x, mode, n)
 
@@ -13214,13 +13445,14 @@ fn main(out: Console<Write>):
         out.print_int(hot(i))
         out.print_int(dynamic(i, i, 10))
         out.print_int(forward(i, 5, other.slice()))
+        out.print_int(computed(i))
 """)
     expected = []
     for x in range(5):
         fast = x ^ 85
         large = (x * 19 + 23) % 997 + (x * 15 + 17) // 13 + (x * 7 + 9) % 113
         small = (x * 3 + 1) % 257 + (x * 11 + 6) % 251 + (x * 9 + 7) // 17
-        expected.extend([fast, 47 if x == 0 else fast if x == 2 else large, small])
+        expected.extend([fast, 47 if x == 0 else fast if x == 2 else large, small, fast])
     output = "".join(f"{n}\n" for n in expected).encode()
     for options in ({}, {"WITCHY_NATIVE_OPT_DISABLE": "residual"}, {"WITCHY_NATIVE_OPT_BUDGET": "64"}):
         code = inspected_functions(src, output, **options)
@@ -13228,6 +13460,7 @@ fn main(out: Console<Write>):
         assert "call fn" in code["dynamic"]
         if not options:
             assert "bxor" in code["hot"] and "brif" not in code["hot"]
+            assert "bxor" in code["computed"] and "call fn" not in code["computed"], code["computed"]
 
     # Selecting a path from the wrapped result cannot remove the
     # preceding checked increment, even when the argument is constant.
@@ -13324,7 +13557,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

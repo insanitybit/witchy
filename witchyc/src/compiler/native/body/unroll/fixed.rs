@@ -3,6 +3,7 @@
 //! Every other operation uses the original statement, site and order.
 use super::super::{Place, Projection};
 use super::{Binary, Body, Expr, I64, Local, Logical, Result, Stmt, Ty, ascending, variable};
+use crate::compiler::logical_body::Reach;
 
 enum Step<'s> {
     Word(u32, u64),
@@ -14,6 +15,7 @@ struct Plan<'s, 'a> {
     known: Vec<(u32, u64)>,
     steps: Vec<Step<'s>>,
     indexed: bool,
+    indirect: bool,
     iterations: usize,
     available: usize,
     fuel: usize,
@@ -69,6 +71,11 @@ impl<'s> Plan<'s, '_> {
         match &e.kind {
             Logical::U64(_) => {}
             Logical::ReadPlace(p) => self.place(p)?,
+            Logical::Widen(x) => self.expression(x, depth - 1)?,
+            Logical::SliceIndex(slice, at, _) => {
+                self.slice(slice)?;
+                self.expression(at, depth - 1)?;
+            }
             Logical::Float(_, args) | Logical::Bits(_, _, args) | Logical::Signed(_, args) => {
                 for arg in args {
                     self.expression(arg, depth - 1)?;
@@ -79,6 +86,62 @@ impl<'s> Plan<'s, '_> {
                 self.expression(b, depth - 1)?;
             }
             _ => return None,
+        }
+        Some(())
+    }
+
+    // An indexed gather or scatter is still performed in source order.
+    // The index in the fixed array is constant. The value it supplies
+    // may be out of range, repeated, or depend on an earlier write.
+    fn slice(&mut self, e: &Expr) -> Option<()> {
+        let Logical::ReadPlace(p) = &e.kind else {
+            return None;
+        };
+        if p.pointer
+            || !p.projections.is_empty()
+            || !matches!(self.locals[p.root as usize], Local::Words(a, b) if b == a + 2)
+        {
+            return None;
+        }
+        self.indirect = true;
+        self.spend(2)
+    }
+
+    // Leave a conditional update in place. It may change an ordinary
+    // accumulator, but never a simulated scalar, the induction variable
+    // or the bound. Do not flatten conditional checks into speculation.
+    fn guarded(&mut self, arm: &[Stmt]) -> Option<()> {
+        if arm.len() > 3 {
+            return None;
+        }
+        self.spend(arm.len())?;
+        for stmt in arm {
+            let (id, value) = match stmt {
+                Stmt::Set(id, e) => (*id, e),
+                Stmt::StorePlace(_, p, _, e) if !p.pointer && p.projections.is_empty() => {
+                    (p.root, e)
+                }
+                Stmt::Expire(ids) if ids.len() <= 8 => {
+                    if ids.iter().any(|id| self.known(*id).is_some()) {
+                        return None;
+                    }
+                    continue;
+                }
+                _ => return None,
+            };
+            if self.known(id).is_some() {
+                return None;
+            }
+            if let Logical::Aggregate(fields) = &value.kind {
+                if fields.len() > 4 {
+                    return None;
+                }
+                for field in fields {
+                    self.expression(field, 8)?;
+                }
+            } else {
+                self.expression(value, 8)?;
+            }
         }
         Some(())
     }
@@ -102,6 +165,27 @@ impl<'s> Plan<'s, '_> {
     fn statement(&mut self, stmt: &'s Stmt, depth: usize) -> Option<()> {
         self.spend(1)?;
         let (id, op, e) = match stmt {
+            Stmt::Set(
+                id,
+                Expr {
+                    kind: Logical::SliceAt(slice, at, Reach::Trap(_)),
+                    ..
+                },
+            ) if matches!(self.locals[*id as usize], Local::Scalar(_, I64)) => {
+                self.slice(slice)?;
+                self.expression(at, 12)?;
+                self.known.retain(|(i, _)| i != id);
+                self.steps.push(Step::Original(stmt));
+                return Some(());
+            }
+            Stmt::If(test, yes, no) => {
+                self.expression(test, 8)?;
+                self.guarded(yes)?;
+                self.guarded(no)?;
+                self.indirect = true;
+                self.steps.push(Step::Original(stmt));
+                return Some(());
+            }
             Stmt::Set(id, e) if matches!(self.locals[*id as usize], Local::Scalar(..)) => {
                 (*id, None, e)
             }
@@ -187,7 +271,7 @@ impl Body<'_, '_> {
             || !body.iter().any(|s| match s {
                 Stmt::While(..) => true,
                 Stmt::StorePlace(_, p, ..) => !p.projections.is_empty() || p.ty == Ty::F64,
-                Stmt::Set(_, e) => e.ty == Ty::F64,
+                Stmt::Set(_, e) => e.ty == Ty::F64 || matches!(e.kind, Logical::SliceAt(..)),
                 _ => false,
             })
         {
@@ -219,6 +303,7 @@ impl Body<'_, '_> {
             known: vec![(id, start)],
             steps: Vec::new(),
             indexed: false,
+            indirect: false,
             iterations: 0,
             available: self.loops.available - self.loops.growth,
             fuel,
@@ -231,9 +316,27 @@ impl Body<'_, '_> {
         if !ok || !plan.indexed {
             return Ok(false);
         }
+        let growth = if plan.indirect {
+            // Charge the expressions, address checks and both arms as
+            // well as the statements for these potentially larger copies.
+            let cost = fuel - plan.fuel;
+            if plan.iterations > 4 || cost > 192 || cost > plan.available {
+                return Ok(false);
+            }
+            cost
+        } else {
+            plan.steps.len()
+        };
         self.loops.full += 1;
-        self.loops.growth += plan.steps.len();
-        self.loops.record("fixed-array", None);
+        self.loops.growth += growth;
+        self.loops.record(
+            if plan.indirect {
+                "fixed-indirect"
+            } else {
+                "fixed-array"
+            },
+            None,
+        );
         self.loops.fixed_offsets = true;
         for step in plan.steps {
             match step {

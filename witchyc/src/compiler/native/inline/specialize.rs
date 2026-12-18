@@ -160,7 +160,7 @@ impl Work {
                     let v = d.first_result(i);
                     if d.value_type(v) == I64 {
                         if let Some(n) = literal(d, v) {
-                            entry_literals.insert(n, v);
+                            entry_literals.entry(n).or_insert((v, i));
                         }
                     }
                 }
@@ -195,14 +195,51 @@ impl Work {
         }
         self.known
             .extend(facts.into_iter().filter_map(|(p, n)| Some((p, n?))));
+        // The scalar pass runs after inlining. Preview its arithmetic
+        // here when a computed argument could resolve a dispatch. Keep
+        // every original instruction (especially checked failures) and
+        // publish facts only for actual full-word arguments.
+        let preview = size + d.num_values();
+        if self.residual && size <= 128 && d.num_values() <= 256
+            && self.visits + preview <= self.budget
+            && calls.iter().any(|&i| d.inst_args(i).iter().any(|&v| {
+                let v = d.resolve_aliases(v);
+                d.value_type(v) == I64 && matches!(d.value_def(v), ValueDef::Result(_, _))
+                    && literal(d, v).is_none()
+            }))
+        {
+            self.visits += preview;
+            let at = |v: Value| v.as_u32() as usize;
+            let mut values = vec![None; d.num_values()];
+            for (&p, &n) in &self.known {
+                values[at(p)] = Some(n);
+            }
+            for block in f.layout.blocks() {
+                for i in f.layout.block_insts(block) {
+                    super::super::scalar::preview(f, i, &mut values);
+                }
+            }
+            for &i in &calls {
+                for &v in d.inst_args(i) {
+                    let v = d.resolve_aliases(v);
+                    if d.value_type(v) == I64 && literal(d, v).is_none() && let Some(n) = values[at(v)] {
+                        self.known.insert(v, n);
+                    }
+                }
+            }
+        }
         // Register the wrapper with the literal visible at its calls.
-        // Reuse only entry constants, which dominate every reachable call.
-        // Never substitute an arbitrary incoming edge's definition at a join.
+        // The first matching entry constant dominates calls in later
+        // blocks, but can itself follow a call in the entry block. In
+        // that case keep the original operand. The value fact alone
+        // still lets us specialize this call without changing the SSA.
         for call in calls {
             for index in 0..f.dfg.inst_args(call).len() {
                 let actual = f.dfg.resolve_aliases(f.dfg.inst_args(call)[index]);
                 if let Some(value) = self.known.get(&actual)
-                    && let Some(&entry) = entry_literals.get(value)
+                    && let Some(&(entry, def)) = entry_literals.get(value)
+                    && (f.layout.inst_block(call) != f.layout.entry_block()
+                        || f.layout.pp_cmp(def, call).is_lt())
                 {
                     f.dfg.inst_args_mut(call)[index] = entry;
                 }

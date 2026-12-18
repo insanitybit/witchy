@@ -4,6 +4,28 @@ use crate::compiler::logical_body::{Binary, Bits, Expr, Ty, Value as Logical};
 use cranelift_module::Module;
 
 impl Body<'_, '_> {
+    pub(super) fn shift_proved(&mut self, site: u32, left: bool, width: u8) -> bool {
+        let key = CheckSite::Shift(site, left, width);
+        let proved = self.abi.shifts && self.abi.proved_sites.contains(&key);
+        if self.loops.measure && self.abi.shifts {
+            use std::fmt::Write;
+            self.loops.shift_visits += 1;
+            self.loops.shifts_removed += usize::from(proved);
+            let sites = &mut self.loops.shift_sites;
+            if sites.len() < 4096 {
+                if !sites.is_empty() {
+                    sites.push('|');
+                }
+                let direction = if left { "shl" } else { "shr" };
+                let outcome = if proved { "proved" } else { "missing-proof" };
+                write!(sites, "{site}={direction}{},{outcome}", width).unwrap();
+            } else if !sites.ends_with("|truncated") {
+                sites.push_str("|truncated");
+            }
+        }
+        proved
+    }
+
     pub(super) fn literal_address(&mut self, text: &std::sync::Arc<str>) -> Result<Value> {
         use cranelift_module::DataDescription;
 
@@ -299,24 +321,7 @@ impl Body<'_, '_> {
                         Bits::Or => self.fb.ins().bor(left, right),
                         Bits::Xor => self.fb.ins().bxor(left, right),
                         Bits::Shl | Bits::Shr => {
-                            let key = CheckSite::Shift(*site, *op == Bits::Shl, width.bits);
-                            let proved = self.abi.shifts && self.abi.proved_sites.contains(&key);
-                            if self.loops.measure && self.abi.shifts {
-                                use std::fmt::Write;
-                                self.loops.shift_visits += 1;
-                                self.loops.shifts_removed += usize::from(proved);
-                                let sites = &mut self.loops.shift_sites;
-                                if sites.len() < 4096 {
-                                    if !sites.is_empty() {
-                                        sites.push('|');
-                                    }
-                                    let direction = if *op == Bits::Shl { "shl" } else { "shr" };
-                                    let outcome = if proved { "proved" } else { "missing-proof" };
-                                    write!(sites, "{site}={direction}{},{outcome}", width.bits).unwrap();
-                                } else if !sites.ends_with("|truncated") {
-                                    sites.push_str("|truncated");
-                                }
-                            }
+                            let proved = self.shift_proved(*site, *op == Bits::Shl, width.bits);
                             if !proved {
                                 let past = self.fb.ins().icmp_imm_s(
                                     super::IntCC::UnsignedGreaterThanOrEqual,

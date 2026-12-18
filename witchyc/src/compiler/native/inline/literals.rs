@@ -130,6 +130,7 @@ pub(super) fn promote_selected(
     // A single load can pay for promotion when it controls dispatch.
     // Find the tested load cheaply before tracing private addresses.
     let dfg = &f.dfg;
+    let local_candidate = reuse && local_fields && f.sized_stack_slots.len() == 1 && dfg.num_insts() <= 128;
     let mut tests = BTreeSet::new();
     if reuse {
         let mut narrow = false;
@@ -155,7 +156,7 @@ pub(super) fn promote_selected(
                 tests.insert(load);
             }
         }
-        if !narrow && tests.is_empty() {
+        if !narrow && tests.is_empty() && !local_candidate {
             record!("skip=no-narrow-load-or-tag");
             return 0;
         }
@@ -166,7 +167,6 @@ pub(super) fn promote_selected(
     // Retain the first assignment for join promotion. The most recent
     // assignment is valid only after proving block-local access below.
     let mut stores = BTreeMap::new();
-    let local_candidate = reuse && local_fields && f.sized_stack_slots.len() == 1 && dfg.num_insts() <= 128;
     let mut repeated_entry = false;
     let mut loads = Vec::new();
     let mut updates = BTreeMap::<_, BTreeMap<_, _>>::new();
@@ -229,7 +229,7 @@ pub(super) fn promote_selected(
                     } if j == 1 && dfg.mem_flags[flags] == ir::MemFlagsData::new() => {
                         if let Some(key) = field(offset, dfg.value_type(args[0])) {
                             if let Some((initial, latest)) = stores.get_mut(&key) {
-                                if max_bytes > 8 && (b != entry || local_candidate)
+                                if max_bytes > 8 && (b != entry || local_candidate || max_bytes > 64)
                                     && dfg.value_type(*initial) == dfg.value_type(args[0])
                                 {
                                     repeated_entry |= b == entry;
@@ -300,6 +300,13 @@ pub(super) fn promote_selected(
     // A changing field needs a value at every control-flow join. Bound
     // growth independently of the number of possible environment fields.
     updates.retain(|(slot, _), _| !refused.contains(slot));
+    // Sparse frames may initialize dozens of fields, then overwrite
+    // some before the first branch. Charge joins only to fields that
+    // are actually read. The full escape and overlap scan above still
+    // sees every assignment, including unused and partial stores.
+    if max_bytes > 64 {
+        updates.retain(|key, _| loads.iter().any(|(read, _, _)| read == key));
+    }
     // A single read of each freshly constructed field is usually just
     // transport. For newly admitted frames require multiple reads
     // per observed field to justify the extra liveness.

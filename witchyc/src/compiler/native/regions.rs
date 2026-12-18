@@ -74,10 +74,15 @@ pub(super) struct Counts {
     pub sites: Option<String>,
 }
 
-// Only a direct borrow of plain storage and constant field offsets.
-// Do not follow pointers loaded from an owner or infer provenance from
-// a numeric value. The loan rule separates each mutable root from all
-// other admitted roots throughout the call.
+// A direct field of a shared record is stable for its loan even if
+// the record contains a buffer or a shared slice. Lowering admits
+// only checked roots without interior mutation. This permits reading
+// the descriptor itself, never following a pointer into its payload.
+// Mutable owners can exchange storage and remain excluded.
+fn readable(root: &Root) -> bool {
+    !root.mutable || root.owners.is_empty()
+}
+
 fn place(
     f: &Function,
     flow: &Flow,
@@ -85,7 +90,11 @@ fn place(
     addr: Value,
     write: bool,
 ) -> Option<(u64, i64)> {
-    plain_place(f, Some(flow), roots, addr, write)
+    if write {
+        return plain_place(f, Some(flow), roots, addr, true);
+    }
+    let (base, root, delta) = direct_place(f, Some(flow), addr)?;
+    roots.iter().any(|(v, loan)| *v == base && readable(loan)).then_some((root, delta))
 }
 
 // Before inlining there need not be a flow graph yet. In that case
@@ -198,7 +207,7 @@ impl Field {
         let Some(base) = f.dfg.block_params(entry).get(self.root.trailing_zeros() as usize) else {
             return false;
         };
-        roots.iter().any(|(v, root)| v == base && root.owners.is_empty() && self.end <= i64::from(root.bytes))
+        roots.iter().any(|(v, root)| v == base && readable(root) && self.end <= i64::from(root.bytes))
     }
 
     fn overlaps(self, other: Self) -> bool {
@@ -791,7 +800,7 @@ impl Regions {
         } else {
             // A store precluded a read summary in the initial survey.
             // Start one only after a complete rescan removed every write.
-            if !write_survey || !roots.iter().any(|(_, r)| r.owners.is_empty()) {
+            if !write_survey || !roots.iter().any(|(_, r)| readable(r)) {
                 return None;
             }
             let writes = self.writes.get(&id)?;
@@ -1063,7 +1072,7 @@ impl Regions {
         // A small writer may still preserve memory-independent results
         // when we cannot assign every destination a root.
         let mut ordinary = n <= 128;
-        let local = roots.iter().any(|(_, root)| root.owners.is_empty());
+        let local = roots.iter().any(|(_, root)| readable(root));
         let mut writes = Some(Writes::default());
         let mut edits = Vec::new();
         let mut getters = Vec::new();

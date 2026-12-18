@@ -5,6 +5,7 @@ pub(in crate::compiler::native) mod condition;
 pub(in crate::compiler::native) mod fold;
 pub(in crate::compiler::native) mod index;
 pub(in crate::compiler::native) mod stream;
+mod bit_run;
 mod numeric;
 mod permutation;
 use super::{
@@ -420,20 +421,24 @@ impl Body<'_, '_> {
         if sites.len() >= 4096 { sites.push_str("|limit"); }
     }
 
-    pub(super) fn scan_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
+    pub(super) fn scan_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<bool> {
         if !self.loops.scan {
-            return Ok(());
+            return Ok(false);
         }
         if self.loops.growth + 40 > self.loops.available
             || self.loops.visits >= self.loops.visit_limit
         {
             self.loops.scan_budget += 1;
-            return Ok(());
+            return Ok(false);
         }
         self.loops.visits += 1;
         self.loops.scan_visits += 1;
         let start = self.loops.measure.then(std::time::Instant::now);
-        let result = self.emit_scan(test, stmts);
+        let result = if self.scan_word(test, stmts)? {
+            Ok(true)
+        } else {
+            self.emit_scan(test, stmts).map(|()| false)
+        };
         if let Some(t) = start {
             self.loops.scan_ns += t.elapsed().as_nanos();
         }

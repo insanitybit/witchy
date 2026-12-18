@@ -1,6 +1,6 @@
 //! Order facts for unsigned choices, including diamonds which become
 //! selects only after the range pass. No additional CFG or snapshots.
-use super::{BTreeMap, Block, Data, Facts, Function, I64, IntCC, Op, Value, ValueDef};
+use super::{BTreeMap, Block, Data, Facts, Form, Function, I64, IntCC, Op, Value, ValueDef};
 use cranelift_codegen::ir::Inst;
 
 pub(super) struct Choices {
@@ -166,22 +166,32 @@ impl Choices {
         }
     }
 
-    pub(super) fn both_clear(&mut self, f: &Function, flag: Value, facts: &Facts) -> bool {
+    pub(super) fn combined_clear(&mut self, f: &Function, flag: Value, facts: &Facts) -> bool {
         let ValueDef::Result(i, 0) = f.dfg.value_def(flag) else {
             return false;
         };
-        let Data::Binary {
-            opcode: Op::Bor,
-            args,
-        } = f.dfg.insts[i]
-        else {
+        let Data::Binary { opcode, args, .. } = f.dfg.insts[i] else {
             return false;
         };
-        self.charge(64)
-            && args.iter().all(|&v| {
-                facts
-                    .condition(f, v, false)
-                    .is_some_and(|goal| facts.proves(&goal))
-            })
+        let clear = |v| facts.condition(f, v, false).is_some_and(|goal| facts.proves(&goal));
+        match opcode {
+            Op::Bor => self.charge(64) && args.into_iter().all(clear),
+            Op::Band if facts.directed && self.charge(96) => {
+                if args.into_iter().any(clear) {
+                    return true;
+                }
+                // When both conditions hold, both forms and their sum
+                // must be nonnegative. For example, i < n and i >= k
+                // require n - k - 1 >= 0. A dominating n <= k rules
+                // out the conjunction even when i itself is unknown.
+                let [Some(a), Some(b)] = args.map(|v| facts.condition(f, v, true)) else {
+                    return false;
+                };
+                a.combine(&b, 1)
+                    .and_then(|sum| Form::constant(-1).minus(&sum))
+                    .is_some_and(|goal| facts.proves_range(f, &goal))
+            }
+            _ => false,
+        }
     }
 }

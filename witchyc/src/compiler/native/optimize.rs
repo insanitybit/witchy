@@ -1628,7 +1628,7 @@ impl Pipeline {
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
         index: usize,
     ) -> super::Result<()> {
-        if !(1..=4).contains(&roots.len()) || f.dfg.num_insts() < 48 || f.layout.blocks().nth(1).is_some() {
+        if !(1..=4).contains(&roots.len()) || f.dfg.num_insts() < 48 || f.dfg.num_blocks() > 32 {
             return Ok(());
         }
         let start = self.report.as_ref().map(|_| Instant::now());

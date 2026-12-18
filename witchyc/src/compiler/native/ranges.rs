@@ -216,7 +216,11 @@ impl Facts {
             let overlaps = |positive| fact.terms.iter().any(|&(v, k)| {
                 (k > 0) == positive && goal.terms.iter().any(|&(x, n)| x == v && (n > 0) == positive)
             });
-            let lower = fact.offset < 0 && (!self.directed || overlaps(true));
+            // A bound such as m >= n can establish m >= 4 via n >= 4.
+            // It has no constant term of its own. Use this step only
+            // when the goal still needs a positive lower bound.
+            let lower = fact.offset < 0 && (!self.directed || overlaps(true))
+                || self.directed && goal.offset < 0 && fact.offset == 0 && overlaps(true);
             if !lower && !overlaps(false) {
                 continue;
             }
@@ -266,6 +270,10 @@ impl Facts {
 
     fn condition(&self, f: &Function, v: Value, truth: bool) -> Option<Form> {
         let (cond, [a, b]) = Self::comparison(f, v)?;
+        self.inequality(f, cond, a, b, truth)
+    }
+
+    fn inequality(&self, f: &Function, cond: IntCC, a: Value, b: Value, truth: bool) -> Option<Form> {
         let (a, b) = (self.form(f, a), self.form(f, b));
         use IntCC::*;
         // Zero is the unsigned lower bound, so != 0 is strict positivity.
@@ -292,6 +300,40 @@ impl Facts {
             diff.offset -= 1;
         }
         Some(diff)
+    }
+
+    fn equal(&self, f: &Function, flag: Value) -> bool {
+        if !self.directed || self.bounds.is_empty() {
+            return false;
+        }
+        let Some((IntCC::NotEqual, [a, b])) = Self::comparison(f, flag) else {
+            return false;
+        };
+        let (a, b) = (self.form(f, a), self.form(f, b));
+        a.minus(&b).is_some_and(|goal| self.proves_range(f, &goal))
+            && b.minus(&a).is_some_and(|goal| self.proves_range(f, &goal))
+    }
+
+    // Equality is two inequalities. Neither half alone can prove that
+    // a trap testing inequality is redundant. Record both only along
+    // the edge where equality was established, using the exact SSA
+    // operands so a later load of a changed length is unrelated.
+    fn assume(&mut self, f: &Function, v: Value, truth: bool) {
+        if self.bounds.len() >= 24 {
+            return;
+        }
+        let Some((cond, [a, b])) = Self::comparison(f, v) else { return };
+        if matches!((cond, truth), (IntCC::Equal, true) | (IntCC::NotEqual, false)) {
+            if self.directed && self.bounds.len() <= 22
+                && let Some(diff) = self.form(f, a).minus(&self.form(f, b))
+                && !diff.terms.is_empty()
+                && let Some(reverse) = Form::default().minus(&diff)
+            {
+                self.bounds.extend([diff, reverse]);
+            }
+        } else if let Some(bound) = self.inequality(f, cond, a, b, truth) {
+            self.bounds.push(bound);
+        }
     }
 
     // A zero-extended mask has no bits above the source width. Intersection
@@ -667,7 +709,8 @@ pub(super) fn eliminate_with(
                     let needed = facts.condition(f, flag, false);
                     if facts.safe.contains(&flag)
                         || needed.as_ref().is_some_and(|g| facts.proves_range(f, g))
-                        || choices.remaining > 0 && choices.both_clear(f, flag, &facts)
+                        || needed.is_none() && facts.equal(f, flag)
+                        || choices.remaining > 0 && choices.combined_clear(f, flag, &facts)
                     {
                         remove.push(i);
                     } else {
@@ -721,10 +764,12 @@ pub(super) fn eliminate_with(
                             facts.arithmetic(f, op, true);
                         }
                         // The remainder of this block is reached only on success.
-                        if facts.bounds.len() < 24
-                            && let Some(bound) = needed
-                        {
-                            facts.bounds.push(bound);
+                        if facts.bounds.len() < 24 {
+                            if let Some(bound) = needed {
+                                facts.bounds.push(bound);
+                            } else if call_ranges {
+                                facts.assume(f, flag, false);
+                            }
                         }
                     }
                 }
@@ -754,10 +799,8 @@ pub(super) fn eliminate_with(
                         let mut next = facts.clone();
                         if mode != "no-guards"
                             && let Data::Brif { arg, .. } = *data
-                            && next.bounds.len() < 24
-                            && let Some(bound) = facts.condition(f, arg, index == 0)
                         {
-                            next.bounds.push(bound);
+                            next.assume(f, arg, index == 0);
                         }
                         pending.insert(target, next);
                     }
@@ -1003,6 +1046,98 @@ mod tests {
         eliminate(&mut f);
         assert!(f.layout.inst_block(first).is_some());
         assert!(f.layout.inst_block(second).is_some());
+    }
+
+    #[test]
+    fn conjunction_requires_an_empty_intersection() {
+        for (cap, strict, removed) in [(64, true, true), (64, false, false), (65, true, false)] {
+            let mut f = Function::new();
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            let [index, end, peer] = [(); 3].map(|_| f.dfg.append_block_param(b, I64));
+            let mut pos = FuncCursor::new(&mut f).at_bottom(b);
+            let bound = pos.ins().iconst(I64, cap);
+            let width = pos.ins().iconst(I64, 64);
+            let over = pos.ins().icmp(UnsignedGreaterThan, end, bound);
+            let first = pos.ins().trapnz(over, TrapCode::unwrap_user(1));
+            let cond = if strict { UnsignedLessThan } else { UnsignedLessThanOrEqual };
+            let active = pos.ins().icmp(cond, index, end);
+            let [guard, unrelated] = [index, peer].map(|word| {
+                let past = pos.ins().icmp(UnsignedGreaterThanOrEqual, word, width);
+                let both = pos.ins().band(past, active);
+                pos.ins().trapnz(both, TrapCode::unwrap_user(2))
+            });
+            pos.ins().return_(&[]);
+            let flow = super::super::alias::Flow::new(&f);
+            eliminate_with(&mut f, &flow, "", &mut 0, &mut 256, &[], true);
+            assert!(f.layout.inst_block(first).is_some());
+            assert_eq!(f.layout.inst_block(guard).is_none(), removed);
+            assert!(f.layout.inst_block(unrelated).is_some());
+        }
+    }
+
+    #[test]
+    fn lower_bounds_transfer_only_in_the_implied_direction() {
+        let mut f = Function::new();
+        let block = f.dfg.make_block();
+        f.layout.append_block(block);
+        let [a, b] = [(); 2].map(|_| f.dfg.append_block_param(block, I64));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let four = pos.ins().iconst(I64, 4);
+        let lower = pos.ins().icmp(UnsignedGreaterThanOrEqual, a, four);
+        let order = pos.ins().icmp(UnsignedGreaterThanOrEqual, b, a);
+        let target = pos.ins().icmp(UnsignedGreaterThanOrEqual, b, four);
+        for (known, direction, proved) in [(false, true, false), (true, false, false), (true, true, true)] {
+            let mut facts = Facts { directed: true, ..Default::default() };
+            if known {
+                facts.assume(&f, lower, true);
+            }
+            facts.assume(&f, order, direction);
+            assert_eq!(facts.proves(&facts.condition(&f, target, true).unwrap()), proved);
+        }
+    }
+
+    #[test]
+    fn equal_extents_transfer_only_on_the_dominating_edge() {
+        for (relation, truth) in [(Equal, true), (NotEqual, false), (NotEqual, true), (Equal, false)] {
+            for reverse in [false, true] {
+                let mut f = Function::new();
+                let [entry, check, body, done] = [(); 4].map(|_| f.dfg.make_block());
+                for b in [entry, check, body, done] {
+                    f.layout.append_block(b);
+                }
+                let [left, right, next, index] = [(); 4].map(|_| f.dfg.append_block_param(entry, I64));
+                let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+                let cmp = pos.ins().icmp(relation, left, right);
+                let cmp = pos.ins().uextend(I64, cmp);
+                let (yes, no) = if truth { (check, done) } else { (done, check) };
+                pos.ins().brif(cmp, yes, &[], no, &[]);
+                pos.goto_bottom(check);
+                let (a, b) = if reverse { (right, left) } else { (left, right) };
+                let inside = pos.ins().icmp(UnsignedLessThan, index, a);
+                pos.ins().brif(inside, body, &[], done, &[]);
+                pos.goto_bottom(body);
+                let different = pos.ins().icmp(NotEqual, a, b);
+                let same = pos.ins().trapnz(different, TrapCode::unwrap_user(2));
+                let [peer, unrelated] = [b, next].map(|bound| {
+                    let flag = pos.ins().icmp(UnsignedGreaterThanOrEqual, index, bound);
+                    pos.ins().trapnz(flag, TrapCode::unwrap_user(1))
+                });
+                pos.ins().jump(done, &[]);
+                pos.goto_bottom(done);
+                let different = pos.ins().icmp(NotEqual, a, b);
+                let after_join = pos.ins().trapnz(different, TrapCode::unwrap_user(2));
+                pos.ins().return_(&[]);
+                let flow = super::super::alias::Flow::new(&f);
+                eliminate_with(&mut f, &flow, "", &mut 0, &mut 0, &[], true);
+                assert_eq!(f.layout.inst_block(same).is_none(), (relation == Equal) == truth);
+                // If the entering edge lacked the fact, the first check
+                // itself now establishes equality on the continuation.
+                assert!(f.layout.inst_block(peer).is_none());
+                assert!(f.layout.inst_block(unrelated).is_some());
+                assert!(f.layout.inst_block(after_join).is_some());
+            }
+        }
     }
 
     // Test both branch directions, strict boundaries and unrelated operands

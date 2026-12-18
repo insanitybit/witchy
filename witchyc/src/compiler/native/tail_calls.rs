@@ -1,5 +1,5 @@
 //! Reuse the current invocation for a direct self call with no remaining
-//! work, one checked unsigned addition, or an associative integer fold.
+//! work, one checked unsigned addition, or a total integer fold.
 //! Total folds may have several sites if they use the same operation.
 //! Run before any CFG, range or alias facts for this body are published.
 use cranelift_codegen::{
@@ -19,6 +19,7 @@ pub(super) mod entry;
 struct Combine {
     inst: Inst,
     term: usize,
+    factor: Option<(Inst, usize)>,
     op: Op,
     failure: Option<(Inst, TrapCode)>,
 }
@@ -112,12 +113,19 @@ fn tail(f: &Function, id: FuncId, ret: Inst) -> Option<Tail> {
         }
         _ => return None,
     };
-    let mut call = f.layout.prev_inst(combine)?;
-    // A literal on the right of the operator may be materialized
-    // after the call. Keep it immediately before the accumulator.
-    if d.insts[call].opcode() == Op::Iconst {
-        call = f.layout.prev_inst(call)?;
-    }
+    // The only intervening producer allowed here is a literal. It
+    // stays before the accumulator, so no effect moves across a call.
+    let preceding = |i| {
+        let prev = f.layout.prev_inst(i)?;
+        if d.insts[prev].opcode() == Op::Iconst {
+            f.layout.prev_inst(prev)
+        } else {
+            Some(prev)
+        }
+    };
+    let inner = preceding(combine)?;
+    let affine = d.insts[combine].opcode() == Op::Iadd && d.insts[inner].opcode() == Op::Imul;
+    let call = if affine { preceding(inner)? } else { inner };
     if !self_call(f, id, call) {
         return None;
     }
@@ -127,11 +135,21 @@ fn tail(f: &Function, id: FuncId, ret: Inst) -> Option<Tail> {
     if d.value_type(value) != I64 || d.resolve_aliases(result) != d.first_result(combine) {
         return None;
     }
-    // Exactly one operand must be the recursive result.
-    let term = match d.inst_args(combine) {
-        [x, y] if d.resolve_aliases(*x) == value && d.resolve_aliases(*y) != value => 1,
-        [x, y] if d.resolve_aliases(*y) == value && d.resolve_aliases(*x) != value => 0,
-        _ => return None,
+    // Each operator consumes the preceding result exactly once.
+    let other = |i, v| match d.inst_args(i) {
+        [x, y] if d.resolve_aliases(*x) == v && d.resolve_aliases(*y) != v => Some(1),
+        [x, y] if d.resolve_aliases(*y) == v && d.resolve_aliases(*x) != v => Some(0),
+        _ => None,
+    };
+    let (factor, term) = if affine {
+        let scale = other(inner, value)?;
+        let offset = other(combine, d.first_result(inner))?;
+        if d.resolve_aliases(d.inst_args(combine)[offset]) == value {
+            return None;
+        }
+        (Some((inner, scale)), offset)
+    } else {
+        (None, other(combine, value)?)
     };
     Some(Tail {
         call,
@@ -139,6 +157,7 @@ fn tail(f: &Function, id: FuncId, ret: Inst) -> Option<Tail> {
         combine: Some(Combine {
             inst: combine,
             term,
+            factor,
             op: d.insts[combine].opcode(),
             failure,
         }),
@@ -203,11 +222,17 @@ fn emit(
             (checked && !saturate).then(|| f.dfg.append_block_param(head, I8)),
         )
     });
+    let scale = combine
+        .and_then(|a| a.factor)
+        .map(|_| f.dfg.append_block_param(head, I64));
     let mut c = FuncCursor::new(f).at_bottom(entry);
     if let (Some((_, sticky)), Some(a)) = (state, combine) {
         start.push(c.ins().iconst(I64, a.identity()).into());
         if sticky.is_some() {
             start.push(c.ins().iconst(I8, 0).into());
+        }
+        if scale.is_some() {
+            start.push(c.ins().iconst(I64, 1).into());
         }
     }
     c.ins().jump(head, &start);
@@ -217,10 +242,19 @@ fn emit(
             .map(|&k| f.dfg.inst_args(t.call)[k].into())
             .collect();
         let mut c = FuncCursor::new(f).at_inst(t.combine.map_or(t.call, |a| a.inst));
+        let mut next_scale = scale;
         if let Some((sum, overflow)) = state {
             let (sum, overflow) = if let Some(a) = t.combine {
                 let term = c.func.dfg.inst_args(a.inst)[a.term];
-                if a.failure.is_none() {
+                if let (Some(s), Some((mul, k))) = (scale, a.factor) {
+                    // Compose the pending map s*x + sum with m*x + term
+                    // over wrapping words, outermost first. Only the
+                    // two total operations move before the recursion.
+                    let m = c.func.dfg.inst_args(mul)[k];
+                    let offset = c.ins().imul(s, term);
+                    next_scale = Some(c.ins().imul(s, m));
+                    (c.ins().iadd(sum, offset), None)
+                } else if a.failure.is_none() {
                     (a.total(&mut c, sum, term), None)
                 } else {
                     let (next, carry) = c.ins().uadd_overflow(sum, term);
@@ -238,11 +272,17 @@ fn emit(
             if let Some(bit) = overflow {
                 args.push(bit.into());
             }
+            if let Some(s) = next_scale {
+                args.push(s.into());
+            }
         }
         c.ins().jump(head, &args);
         f.layout.remove_inst(t.call);
         if let Some(a) = t.combine {
             f.layout.remove_inst(a.inst);
+            if let Some((mul, _)) = a.factor {
+                f.layout.remove_inst(mul);
+            }
             if let Some((trap, _)) = a.failure {
                 f.layout.remove_inst(trap);
             }
@@ -264,6 +304,7 @@ fn emit(
                 c.ins().trapnz(failed, code);
                 answer
             } else {
+                let value = scale.map_or(value, |s| c.ins().imul(s, value));
                 a.total(&mut c, sum, value)
             };
             f.dfg.inst_args_mut(ret)[0] = answer;
@@ -316,7 +357,9 @@ pub(super) fn run(
         if let Some(t) = tail(f, id, ret) {
             if let Some(a) = t.combine
                 && let Some(prior) = combine.replace(a)
-                && (prior.op != a.op || a.failure.is_some())
+                && (prior.op != a.op
+                    || prior.factor.is_some() != a.factor.is_some()
+                    || a.failure.is_some())
             {
                 return ("different-folds", 0);
             }
@@ -352,13 +395,16 @@ pub(super) fn run(
     if changing.is_empty() {
         return ("same-arguments", 0);
     }
-    let growth = 1
-        + tails.len()
-        + if combine.is_some() {
-            4 + 3 * exits.len()
-        } else {
-            0
-        };
+    let growth = if combine.is_some_and(|a| a.factor.is_some()) {
+        3 + 4 * tails.len() + 2 * exits.len()
+    } else {
+        1 + tails.len()
+            + if combine.is_some() {
+                4 + 3 * exits.len()
+            } else {
+                0
+            }
+    };
     if growth > *room {
         return ("budget", 0);
     }
@@ -369,6 +415,7 @@ pub(super) fn run(
             let kind = match t.combine {
                 None => "tail",
                 Some(a) if a.failure.is_some() => "checked-sum",
+                Some(a) if a.factor.is_some() => "affine-fold",
                 Some(_) => "word-fold",
             };
             if !s.is_empty() {

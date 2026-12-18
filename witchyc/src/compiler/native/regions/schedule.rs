@@ -1,4 +1,5 @@
-//! Shorten live ranges in large straight-line updates.
+//! Shorten live ranges within large straight-line updates, including
+//! a guarded arm or the body of a loop.
 //! Cranelift sinks pure operations to the store using them, leaving
 //! their loads at the top of the block. Sink those reads as well, only
 //! across disjoint fields or independent checked loans.
@@ -58,11 +59,55 @@ pub(in crate::compiler::native) fn run(
     {
         return ("shape", 0);
     }
-    let block = f.layout.entry_block().unwrap();
+    if f.layout.blocks().nth(1).is_some() {
+        // Never move a read across an edge. A value used by another
+        // block is due at the terminator. Pairing, which rewrites users,
+        // remains restricted to the original single-block domain.
+        if n > *budget {
+            return ("budget", 0);
+        }
+        *budget -= n;
+        let mut next = f.layout.entry_block();
+        let mut moved = 0;
+        let mut attempts = 0;
+        while let Some(block) = next {
+            next = f.layout.next_block(block);
+            if attempts == 4 || n > *budget {
+                break;
+            }
+            if f.layout.block_insts(block).nth(47).is_none() {
+                continue;
+            }
+            attempts += 1;
+            let (_, count) = schedule(f, block, roots, budget, sites.as_deref_mut(), false);
+            moved += count;
+        }
+        return (if moved > 0 { "applied" } else { "no-window" }, moved);
+    }
+    schedule(
+        f,
+        f.layout.entry_block().unwrap(),
+        roots,
+        budget,
+        sites,
+        pack,
+    )
+}
+
+fn schedule(
+    f: &mut Function,
+    block: cranelift_codegen::ir::Block,
+    roots: &[(Value, Root)],
+    budget: &mut usize,
+    mut sites: Option<&mut String>,
+    pack: bool,
+) -> (&'static str, usize) {
+    let d = &f.dfg;
+    let n = d.num_insts();
     let Some(ret) = f.layout.last_inst(block) else {
         return ("empty", 0);
     };
-    if d.insts[ret].opcode() != Op::Return {
+    if !matches!(d.insts[ret].opcode(), Op::Return | Op::Jump | Op::Brif) {
         return ("control", 0);
     }
     if n > *budget {
@@ -160,6 +205,11 @@ pub(in crate::compiler::native) fn run(
                     | Op::Fsub
                     | Op::Fmul
                     | Op::Fdiv
+                    | Op::Icmp
+                    | Op::Fcmp
+                    | Op::Select
+                    | Op::Umin
+                    | Op::Umax
                     | Op::Fneg
                     | Op::Fabs
                     | Op::Sqrt
@@ -179,11 +229,21 @@ pub(in crate::compiler::native) fn run(
     // For small working sets leave reads early to hide load latency.
     let integers = Pressure::peak(&pressure.integers);
     let floats = Pressure::peak(&pressure.floats);
-    if integers < 12 && (floats < 12 || reads < 24) {
+    // The baseline x86-64 allocator has fewer general and SIMD
+    // registers. Leave room for address operands and arithmetic.
+    let (gpr, simd, minimum_reads) = if cfg!(target_arch = "x86_64") {
+        (10, 10, 16)
+    } else {
+        (12, 12, 24)
+    };
+    if integers < gpr && (floats < simd || reads < minimum_reads) {
         return ("pressure", 0);
     }
     if let Some(log) = sites.as_deref_mut() {
         use std::fmt::Write;
+        if !log.is_empty() {
+            log.push(',');
+        }
         write!(log, "live-int={integers},live-vector={floats}").unwrap();
     }
     apply(f, plan, sites.as_deref_mut());
@@ -225,6 +285,67 @@ mod tests {
             types::{F64, I64},
         },
     };
+
+    #[test]
+    fn a_loop_keeps_the_branch_and_the_live_out_in_the_original_block() {
+        use cranelift_codegen::{ir::condcodes::IntCC, settings, verify_function};
+        for barrier in [false, true] {
+            let mut f = Function::new();
+            let [entry, body, exit] = [(); 3].map(|_| f.dfg.make_block());
+            for block in [entry, body, exit] {
+                f.layout.append_block(block);
+            }
+            f.signature.params.push(AbiParam::new(I64));
+            f.signature.returns.push(AbiParam::new(I64));
+            let base = f.dfg.append_block_param(entry, I64);
+            let remaining = f.dfg.append_block_param(body, I64);
+            let out = f.dfg.append_block_param(exit, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let four = pos.ins().iconst(I64, 4);
+            pos.ins().jump(body, &[four.into()]);
+            pos.goto_bottom(body);
+            let flags = MemFlagsData::new();
+            let values: Vec<_> = (0..24)
+                .map(|k| pos.ins().load(I64, flags, base, 8 * k))
+                .collect();
+            if barrier {
+                pos.ins().fence();
+            }
+            for (k, &v) in values.iter().enumerate() {
+                pos.ins().store(flags, v, base, 192 + 8 * k as i32);
+            }
+            let one = pos.ins().iconst(I64, 1);
+            let next = pos.ins().isub(remaining, one);
+            let more = pos.ins().icmp(IntCC::UnsignedGreaterThan, remaining, one);
+            let terminator = pos
+                .ins()
+                .brif(more, body, &[next.into()], exit, &[values[23].into()]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[out]);
+            let before = f.display().to_string();
+            let root = Root {
+                bytes: 384,
+                mutable: true,
+                owners: Default::default(),
+            };
+            let (_, moved) = run(&mut f, &[(base, root)], &mut 1024, None, true);
+            if barrier {
+                assert_eq!(moved, 0);
+                assert_eq!(before, f.display().to_string());
+            } else {
+                assert_eq!(moved, 23);
+                assert_eq!(f.layout.last_inst(body), Some(terminator));
+                assert_eq!(
+                    f.layout
+                        .block_insts(body)
+                        .filter(|&i| f.dfg.insts[i].opcode() == Op::Load)
+                        .count(),
+                    24
+                );
+            }
+            verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+        }
+    }
 
     // In-order observations remain valid even for partial overwrites.
     // The first store overwrites half of both the first and second cells.
