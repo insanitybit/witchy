@@ -50,6 +50,14 @@ impl Discard for Both:
     fn discard(self: Both):
         let Both(seen, own, at) = self
         own.close()
+
+// The owner between a borrowed and a copied parameter must be dropped
+// on both exits, after computing the result when that reads the owner.
+fn consume(extra: &U64, value: Both, read: Bool) -> U64:
+    if read:
+        return value.own.len() + *extra
+    return *extra
+
 fn main(console: Console<Write>, allocator: Allocator):
     let numbers = filled(&allocator, 5)
     if true:
@@ -58,3 +66,6 @@ fn main(console: Console<Write>, allocator: Allocator):
         let r: Result<Both, U64> = Ok(Both(&numbers, filled(&allocator, 3), 0))
         console.print_int(1)
     console.print_int(2)
+    let n: U64 = 7
+    console.print_int(consume(&n, Both(&numbers, filled(&allocator, 3), 0), true))
+    console.print_int(consume(&n, Both(&numbers, filled(&allocator, 3), 0), false))

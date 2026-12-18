@@ -904,11 +904,18 @@ fn check_bodies(
             checker.labels(&optional, &mut source_body,&mut assertion_sites,&f.name)?;
             deref_lets(&mut source_body, &checker.scope);
             if sig.result != Ty::Unit || !sig.opaque_bounds.is_empty() || checker.infer_constant { source_body = tail(source_body); }
-            // Each parameter's scope is the body: an owner taken by value and still held
-            // where the function ends is disposed of there.
-            let taken: Vec<String> = f.parameters.iter().map(|parameter| parameter.0.clone()).collect();
+            // Only local bindings use a scope marker to end a loan. A parameter
+            // with implicit discard therefore needs no marker on any exit.
+            // Main's grants are local slots outside the formal signature.
+            let taken = f.parameters.iter().enumerate().filter_map(|(i, (name, _))| {
+                if sig.params.get(i).is_some_and(|&ty| checker.layouts.properties(ty).implicit_discard) {
+                    None
+                } else {
+                    Some(name.as_str())
+                }
+            });
             source_body = crate::compiler::using::mutable_patterns(source_body);
-            source_body = crate::compiler::using::parameters(source_body, &taken, &f.result)?;
+            source_body = crate::compiler::using::parameters(source_body, taken, &f.result)?;
             checker.note_disposers(&source_body);
             let checked = checker.block(&source_body);
             // Keep the exact body the checker read, even on refusal. It is

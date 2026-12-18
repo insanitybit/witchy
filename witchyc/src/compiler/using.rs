@@ -89,8 +89,9 @@ impl Suffix {
 /// A function's body with each parameter disposed of where the function ends, as a binding
 /// is where its block does. The checker makes a disposal only for an owner taken by value
 /// that is still held.
-pub(super) fn parameters(body: Vec<a::Statement>, names: &[String], result: &a::Type) -> Result<Vec<a::Statement>, Diagnostic> {
-    let taken: Vec<Owner> = names.iter().filter(|name| !names_in(&body, false, &mut |n| n == name.as_str())).map(|name| Owner { name: name.clone(), span: 0..0, loops: 0, chosen: 0 }).collect();
+pub(super) fn parameters<'a>(body: Vec<a::Statement>, names: impl Iterator<Item = &'a str>, result: &a::Type) -> Result<Vec<a::Statement>, Diagnostic> {
+    let taken = names.filter(|name| !names_in(&body, false, &mut |n| n == *name))
+        .map(|name| Owner { name: name.to_owned(), span: 0..0, loops: 0, chosen: 0 }).collect();
     let mut walk = Walk { owners: Vec::new(), loops: 0, chosen: Vec::new(), result };
     walk.block(body, taken)
 }
