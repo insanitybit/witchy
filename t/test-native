@@ -36,11 +36,15 @@ fi
 bin=$coven/bin
 failed=0 ran=0
 
+selected() {
+    case "$1" in *"$pattern"*) return 0 ;; *) return 1 ;; esac
+}
+
 # Run one check, whose output is shown only when it fails.
 check() {
     name=$1
     shift
-    case "$name" in *"$pattern"*) ;; *) return 0 ;; esac
+    selected "$name" || return 0
     ran=$((ran + 1))
     if "$@" > "$work/output" 2>&1; then
         printf 'ok %s\n' "$name"
@@ -60,10 +64,24 @@ witness() {
     check "$name" python "$root/coven/witchy2/tests/native_${name}_witness.py" "$@"
 }
 
-for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror \
-    grimoire/examples/package-tests witchyc/packages/regex; do
+# Regex has its own sources and result directory. Run it alongside the other
+# packages and collect its result in order, before starting the witnesses.
+regex=witchyc/packages/regex
+if selected "package $regex"; then
+    "$grimoire/bin/grimoire" test "$regex" > "$work/regex-output" 2>&1 &
+    regex_pid=$!
+    trap 'kill "$regex_pid" 2>/dev/null || :; exit 1' HUP INT TERM
+fi
+regex_result() {
+    if wait "$regex_pid"; then return 0; fi
+    cat "$work/regex-output"
+    return 1
+}
+for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror grimoire/examples/package-tests; do
     check "package $package" "$grimoire/bin/grimoire" test "$package"
 done
+check "package $regex" regex_result
+trap 'exit 1' HUP INT TERM
 check install sh grimoire/tests/native_install_witness.sh "$compiler"
 grimoire_witness() {
     name=$1
