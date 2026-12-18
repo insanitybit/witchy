@@ -22,6 +22,10 @@ const DECODE: U64 = 2147483650
 const IDLE: U64 = 2147483651
 const ACTION: U64 = 2147483664  // and on: an action, from this
 
+// Not in the table: what `glide` gives after CALM_AFTER bytes that needed no thought.
+const CALM: U64 = 2147483652
+const CALM_AFTER: U64 = 64
+
 // In place of a register: no place, or one so many bytes back. Most threads die young, and
 // while their slots are only so far back there is nothing to move or set.
 const VOID: U64 = 65535
@@ -84,6 +88,16 @@ pub type Maker derive(Discard):
     // Registers of the thread being followed.
     held: Vec<U32>
     step: U64
+    // The states a calm search was seen in, as a table small enough that a step is a shift:
+    // for each byte, six bits for each state that say where the next state's bits are. The
+    // last six stand for anywhere else. From HOT_ROWS on are the rows of the states.
+    hot: Vec<U64>
+    hot_count: U64
+    // Bytes passed by way of `hot`, less what making and entering it costs. At 0 it is given
+    // up for good.
+    hot_credit: U64
+
+const HOT_ROWS: U64 = 256
 
 // What the left side of these assertions asks about.
 fn left_care(looks: U64) -> U64:
@@ -132,7 +146,8 @@ impl Maker:
         let work: Vec<U64> = Vec.with_capacity(allocator, count * 3 + 4)?
         let marks: Vec<U64> = Vec.filled(allocator, count * 2, 0)?
         let held: Vec<U32> = Vec.filled(allocator, tags, 0)?
-        return Ok(Maker(states, state_at, hashes, made, work, marks, held, 0))
+        let hot: Vec<U64> = Vec.filled(allocator, HOT_ROWS + 9, 0)?
+        return Ok(Maker(states, state_at, hashes, made, work, marks, held, 0, hot, 0, 10240))
 
 fn add(list: &mut Vec<U32>, item: U64) -> Bool:
     if let Err(_) = list.push_spare_mut(U32.truncate(item)):
@@ -148,6 +163,7 @@ fn forget(dfa: &mut Dfa, maker: &mut Maker):
     (*dfa).table.clear_mut()
     (*dfa).acts.clear_mut()
     (*dfa).ops.clear_mut()
+    (*maker).hot_count = 0
     for i in 0..(*dfa).starts.len():
         (*dfa).starts[i] = 0
     (*maker).states.clear_mut()
@@ -405,13 +421,17 @@ fn act(action: U64, acts: &[U32], ops: &[U32], registers: &mut [U64], at: U64) -
 fn glide(classes: &[U8], table: &[U32], acts: &[U32], ops: &[U32], block: &[U16], pages: &[U8], registers: &mut [U64], text: &[U8], from: U64, first: U64, soon: Bool) -> Glide:
     let mut at = from
     let mut row = first
+    let mut calm = from + CALM_AFTER
     while at < text.len():
         let byte = U8.to_u64(text[at])
         let mut entry = U32.to_u64(table[row + U8.to_u64(classes[byte])])
         if entry < SPECIAL:
             row = entry
             at += 1
+            if at == calm:
+                return Glide(at, row, CALM)
             continue
+        calm = at + 1 + CALM_AFTER
         let mut size: U64 = 1
         if entry == DECODE:
             // A whole sequence of two or three bytes whose block is filled.
@@ -441,6 +461,70 @@ fn glide(classes: &[U8], table: &[U32], acts: &[U32], ops: &[U32], block: &[U16]
         row = next
         at += size
     return Glide(at, row, 0)
+
+const ELSEWHERE: U64 = 54
+
+// Make `hot` of the states the search is about to go through. Nothing is made when they are
+// too few bytes long.
+fn heat(program: &Program, dfa: &Dfa, maker: &mut Maker, text: &[U8], from: U64, first: U64):
+    (*maker).hot_credit = (*maker).hot_credit - U64.min((*maker).hot_credit, 2048)
+    (*maker).hot[HOT_ROWS] = first
+    let mut count: U64 = 1
+    let mut row = first
+    for at in from..U64.min(text.len(), from + 256):
+        row = U32.to_u64((*dfa).table[row + U8.to_u64((*program).tables[U8.to_u64(text[at])])])
+        if row >= SPECIAL:
+            break
+        let mut i: U64 = 0
+        while i < count && (*maker).hot[HOT_ROWS + i] != row:
+            i += 1
+        if i == count:
+            if count == 9:
+                break
+            (*maker).hot[HOT_ROWS + count] = row
+            count += 1
+    (*maker).hot_count = count
+    for b in 0..256:
+        let class = U8.to_u64((*program).tables[b])
+        let mut bits = ELSEWHERE << ELSEWHERE
+        for i in 0..9:
+            let mut to = ELSEWHERE
+            if i < count:
+                let entry = U32.to_u64((*dfa).table[(*maker).hot[HOT_ROWS + i] + class])
+                for j in 0..count:
+                    if (*maker).hot[HOT_ROWS + j] == entry:
+                        to = j * 6
+            bits = bits | (to << (i * 6))
+        (*maker).hot[b] = bits
+
+type Stretch:
+    at: U64
+    state: U64
+
+// Go on through the hot states, and stop before the byte that leaves them.
+fn stretch(hot: &[U64], text: &[U8], from: U64, first: U64) -> Stretch:
+    let mut at = from
+    let mut state = first
+    while at + 8 <= text.len():
+        let mut s = hot[U8.to_u64(text[at])] >> (state & 63)
+        s = hot[U8.to_u64(text[at + 1])] >> (s & 63)
+        s = hot[U8.to_u64(text[at + 2])] >> (s & 63)
+        s = hot[U8.to_u64(text[at + 3])] >> (s & 63)
+        s = hot[U8.to_u64(text[at + 4])] >> (s & 63)
+        s = hot[U8.to_u64(text[at + 5])] >> (s & 63)
+        s = hot[U8.to_u64(text[at + 6])] >> (s & 63)
+        s = hot[U8.to_u64(text[at + 7])] >> (s & 63)
+        if s & 63 == ELSEWHERE:
+            break
+        state = s
+        at += 8
+    while at < text.len():
+        let s = (hot[U8.to_u64(text[at])] >> (state & 63)) & 63
+        if s == ELSEWHERE:
+            break
+        state = s
+        at += 1
+    return Stretch(at, state & 63)
 
 // Fill the block that the sequence at a place is in, if it can have one.
 fn fill(program: &Program, dfa: &mut Dfa, text: &[U8], at: U64, size: U64):
@@ -514,6 +598,22 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
             break
         at = stop.at
         row = stop.row
+        if stop.entry == CALM:
+            if (*maker).hot_credit == 0:
+                continue
+            let mut state = NONE
+            for i in 0..(*maker).hot_count:
+                if (*maker).hot[HOT_ROWS + i] == row:
+                    state = i * 6
+            if state == NONE:
+                heat(program, dfa, maker, window, at, row)
+                state = 0
+            let on = stretch((*maker).hot.as_slice(), window, at, state)
+            let credit = U64.min((*maker).hot_credit + on.at - at, 65536)
+            (*maker).hot_credit = credit - U64.min(credit, 32)
+            at = on.at
+            row = (*maker).hot[HOT_ROWS + on.state / 6]
+            continue
         let last = at >= to
         let mut class = (*program).classes
         let mut size: U64 = 1
