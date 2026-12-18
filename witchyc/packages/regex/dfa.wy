@@ -36,6 +36,10 @@ const BACK_COST: U64 = 32
 const START_LEFT: U64 = 4096
 const MOST_LEFT: U64 = 65536
 
+const FAR: U64 = 1088
+const FAR_BLOCKS: U64 = 64
+const FAR_BASE: U64 = 1152
+
 // In place of a register: no place, or one so many bytes back. Most threads die young, and
 // while their slots are only so far back there is nothing to move or set.
 const VOID: U64 = 65535
@@ -87,9 +91,10 @@ pub type Dfa derive(Discard):
     awake: Bool
     stops: U64
     skipped: U64
-    // Classes of scalars below 65536 in blocks of 64, filled when met. `block` says where the
-    // block of a two-byte sequence is by its first byte, and of a three-byte one by its first
-    // two. 0: not filled.
+    // Classes of scalars in blocks of 64, filled when met. `block` says where the block of a
+    // two-byte sequence is by its first byte, and of a three-byte one by its first two. 0: not
+    // filled. Those of four bytes share FAR_BLOCKS places by the low bits of the block's number:
+    // from FAR on `block` has which is there, plus one, and at FAR_BASE where the first is.
     block: Vec<U16>
     pages: Vec<U8>
 
@@ -179,8 +184,8 @@ impl Dfa:
         registers[DROPPED_AT] = 0
         if limited:
             registers[LEFT] = START_LEFT
-        let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: 1088, 0)?
-        let pages: Vec<U8> = Vec.with_capacity(allocator, if (*program).bytes: 0 else: 64 * 128)?
+        let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: FAR_BASE + 1, 0)?
+        let pages: Vec<U8> = Vec.with_capacity(allocator, if (*program).bytes: 0 else: 64 * (FAR + FAR_BLOCKS))?
         let starts: Vec<U32> = Vec.filled(allocator, 256, 0)?
         return Ok(Dfa(table, acts, ops, registers, starts, stride, tags, if backward: right_care((*program).looks) else: left_care((*program).looks), 0, usable, tags > 0, NEAREST, skips, false, 0, 0, block, pages))
 
@@ -579,7 +584,7 @@ fn ride(classes: &[U8], table: &[U32], text: &[U8], from: U64, first: U64) -> Gl
         at += 1
     return Glide(at, row, 0)
 
-// As `ride`, also over whole sequences of two or three bytes whose block is filled. `DECODE`
+// As `ride`, also over whole sequences whose block is filled. `DECODE`
 // is for any others.
 fn wade(classes: &[U8], table: &[U32], block: &[U16], pages: &[U8], text: &[U8], from: U64, first: U64) -> Glide:
     let mut at = from
@@ -598,20 +603,32 @@ fn wade(classes: &[U8], table: &[U32], block: &[U16], pages: &[U8], text: &[U8],
             return Glide(at, row, entry)
         let mut key = byte & 31
         let mut end = at + 1
-        if byte >= 224:
-            if byte >= 240 || end >= text.len():
+        let mut page: U64 = 0
+        if byte < 240:
+            if byte >= 224:
+                if end >= text.len():
+                    return Glide(at, row, DECODE)
+                let middle = U8.to_u64(text[end])
+                if middle & 192 != 128:
+                    return Glide(at, row, DECODE)
+                key = 64 + ((byte & 15) << 6) + (middle & 63)
+                end += 1
+            else if byte < 192:
                 return Glide(at, row, DECODE)
-            let middle = U8.to_u64(text[end])
-            if middle & 192 != 128:
+            if end >= text.len():
                 return Glide(at, row, DECODE)
-            key = 64 + ((byte & 15) << 6) + (middle & 63)
-            end += 1
-        else if byte < 192:
-            return Glide(at, row, DECODE)
-        if end >= text.len():
-            return Glide(at, row, DECODE)
+            page = U16.to_u64(block[key])
+        else:
+            if byte >= 248 || at + 4 > text.len():
+                return Glide(at, row, DECODE)
+            let second = U8.to_u64(text[at + 1])
+            let third = U8.to_u64(text[at + 2])
+            key = ((byte & 7) << 12) | ((second & 63) << 6) | (third & 63)
+            if (second & third) & 192 != 128 || (second | third) & 64 != 0 || U16.to_u64(block[FAR + (key & 63)]) != key + 1:
+                return Glide(at, row, DECODE)
+            page = U16.to_u64(block[FAR_BASE]) + (key & 63)
+            end = at + 3
         let last = U8.to_u64(text[end])
-        let page = U16.to_u64(block[key])
         if page == 0 || last & 192 != 128:
             return Glide(at, row, DECODE)
         let next = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(pages[((page - 1) << 6) | (last & 63)]))])
@@ -659,7 +676,7 @@ fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, s
                 // Whether it was a byte or a sequence that did it.
                 let byte = U8.to_u64(text[at])
                 if U32.to_u64(table[row + U8.to_u64(classes[byte])]) == DECODE:
-                    size = if byte < 224: 2 else: 3
+                    size = if byte < 224: 2 else: if byte < 240: 3 else: 4
         if entry < ACTION:
             return Glide(at, row, entry)
         let next = act(dfa, entry - ACTION, at)
@@ -814,18 +831,36 @@ fn stretch(hot: &[U64], text: &[U8], from: U64, first: U64) -> Stretch:
 
 // Fill the block that the sequence at a place is in, if it can have one.
 fn fill(program: &Program, dfa: &mut Dfa, text: &[U8], at: U64, size: U64):
-    if size < 2 || size > 3 || (*dfa).pages.len() + 64 > (*dfa).pages.capacity():
+    if size < 2:
+        return
+    let scalar = decode_utf8(text, at)
+    let first = scalar.value & 2097088
+    if size == 4:
+        if (*dfa).block[FAR_BASE] == 0:
+            (*dfa).block[FAR_BASE] = U16.truncate((*dfa).pages.len() / 64 + 1)
+            for i in 0..FAR_BLOCKS * 64:
+                if let Err(_) = (*dfa).pages.push_spare_mut(0):
+                    unreachable
+        let slot = (first >> 6) & 63
+        (*dfa).block[FAR + slot] = U16.truncate((first >> 6) + 1)
+        let start = (U16.to_u64((*dfa).block[FAR_BASE]) - 1 + slot) * 64
+        let mut interval = interval_of(program, first)
+        for i in 0..64:
+            while interval + 1 < (*program).from.len() && U32.to_u64((*program).from[interval + 1]) & SCALAR <= first + i:
+                interval += 1
+            (*dfa).pages[start + i] = U8.truncate(U32.to_u64((*program).from[interval]) >> CLASS_SHIFT)
         return
     let mut key = U8.to_u64(text[at]) & 31
     if size == 3:
         key = 64 + ((U8.to_u64(text[at]) & 15) << 6) + (U8.to_u64(text[at + 1]) & 63)
     if (*dfa).block[key] != 0:
         return
-    let scalar = decode_utf8(text, at)
-    let first = scalar.value & 2097088
+    let mut interval = interval_of(program, first)
     for i in 0..64:
-        if let Err(_) = (*dfa).pages.push_spare_mut(U8.truncate(class_of(program, first + i))):
-            return
+        while interval + 1 < (*program).from.len() && U32.to_u64((*program).from[interval + 1]) & SCALAR <= first + i:
+            interval += 1
+        if let Err(_) = (*dfa).pages.push_spare_mut(U8.truncate(U32.to_u64((*program).from[interval]) >> CLASS_SHIFT)):
+            unreachable
     (*dfa).block[key] = U16.truncate((*dfa).pages.len() / 64)
 
 // Write out the last accept, if there was one, and give its pattern or NONE.
@@ -879,13 +914,20 @@ fn ebb(classes: &[U8], table: &[U32], acts: &[U32], block: &[U16], pages: &[U8],
             size = 2
             if lead < 192:
                 let high = U8.to_u64(text[at - 3])
-                if high < 224 || high > 239:
-                    return Ebb(at, row, DECODE, best)
-                key = 64 + ((high & 15) << 6) + (lead & 63)
                 size = 3
+                if high >= 224 && high < 240:
+                    key = 64 + ((high & 15) << 6) + (lead & 63)
+                else:
+                    if high >= 192 || at - from < 4:
+                        return Ebb(at, row, DECODE, best)
+                    let highest = U8.to_u64(text[at - 4])
+                    key = ((highest & 7) << 12) | ((high & 63) << 6) | (lead & 63)
+                    if high < 128 || lead < 128 || highest < 240 || highest > 247 || U16.to_u64(block[FAR + (key & 63)]) != key + 1:
+                        return Ebb(at, row, DECODE, best)
+                    size = 4
             else if lead > 223:
                 return Ebb(at, row, DECODE, best)
-            let page = U16.to_u64(block[key])
+            let page = if size == 4: U16.to_u64(block[FAR_BASE]) + (key & 63) else: U16.to_u64(block[key])
             if page == 0:
                 return Ebb(at, row, DECODE, best)
             entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(pages[((page - 1) << 6) | (byte & 63)]))])
@@ -1015,7 +1057,8 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
                 if (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * 24:
                     (*dfa).skips = false
                     forget(dfa, maker)
-            let left = before(program, text, at)
+            // To say what a scalar is takes a while, and most patterns do not ask.
+            let left = if (*dfa).care == 0: 0 else: before(program, text, at)
             row = begin(program, dfa, maker, left, anchored)
             if row == NONE:
                 forget(dfa, maker)

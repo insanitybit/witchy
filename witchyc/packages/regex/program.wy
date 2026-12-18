@@ -35,8 +35,8 @@ pub const IS_EDGE: U64 = 64     // no symbol: an end of the text
 pub const UNDECODED: U64 = 0
 pub const INVALID: U64 = 1
 
-const CLASS_SHIFT: U64 = 21
-const SCALAR: U64 = 2097151
+pub const CLASS_SHIFT: U64 = 21
+pub const SCALAR: U64 = 2097151
 
 pub const ABOUT: U64 = 256
 pub const SAMPLE: U64 = 512
@@ -648,8 +648,8 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
 fn in_set(sets: &Vec<U64>, set_at: &Vec<U32>, s: U64, c: U64) -> Bool:
     return set.contains(sets.as_slice().part(U32.to_u64(set_at[s]), U32.to_u64(set_at[s + 1])), c)
 
-// The class of a scalar, in scalar mode.
-pub fn class_of(program: &Program, c: U64) -> U64:
+// Which interval of `from` a scalar is in.
+pub fn interval_of(program: &Program, c: U64) -> U64:
     let mut from: U64 = 0
     let mut to = (*program).from.len()
     while to - from > 1:
@@ -658,7 +658,11 @@ pub fn class_of(program: &Program, c: U64) -> U64:
             from = middle
         else:
             to = middle
-    return U32.to_u64((*program).from[from]) >> CLASS_SHIFT
+    return from
+
+// The class of a scalar, in scalar mode.
+pub fn class_of(program: &Program, c: U64) -> U64:
+    return U32.to_u64((*program).from[interval_of(program, c)]) >> CLASS_SHIFT
 
 pub type Symbol:
     class: U64

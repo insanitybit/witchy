@@ -346,6 +346,10 @@ impl Regex:
 
     pub fn find_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
         let input = if (*self).utf8: given.whole() else: given
+        return self.find_whole(cache, input)
+
+    // `find_in` and `captures_in` when no bound is inside a scalar that counts.
+    fn find_whole(self: &Regex, cache: &mut Cache, input: Input) -> Option<Match>:
         if input.from > input.to:
             return None
         let mut slots: [U64; 2] = [0; 2]
@@ -359,7 +363,11 @@ impl Regex:
         return self.captures_in(cache, Input.of(text))
 
     pub fn captures_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
-        let mut input = if (*self).utf8: given.whole() else: given
+        let input = if (*self).utf8: given.whole() else: given
+        return self.captures_whole(cache, input)
+
+    fn captures_whole(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
+        let mut input = given
         if input.from > input.to:
             return None
         let which = (*cache).dfas.len() - 1
@@ -380,15 +388,18 @@ impl Regex:
             return None
         return Some(Match((*cache).slots[0], (*cache).slots[1], found))
 
+    fn bounded<'a>(self: &Regex, input: Input<'a>) -> Input<'a>:
+        return if (*self).utf8: input.whole() else: input
+
     pub fn find_iter<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Matches<'a>:
-        return Matches(self, cache, Input.of(text), NONE_YET, false)
+        return Matches(self, cache, self.bounded(Input.of(text)), NONE_YET, false)
 
     // Matches in turn with their groups: after each, `group` is of that match.
     pub fn captures_iter<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Matches<'a>:
-        return Matches(self, cache, Input.of(text), NONE_YET, true)
+        return Matches(self, cache, self.bounded(Input.of(text)), NONE_YET, true)
 
     pub fn iter_in<'a>(self: &'a Regex, cache: &'a mut Cache, input: Input<'a>, groups: Bool) -> Matches<'a>:
-        return Matches(self, cache, input, NONE_YET, groups)
+        return Matches(self, cache, self.bounded(input), NONE_YET, groups)
 
     // The parts between matches, in turn: one more than there are matches.
     pub fn split<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Split<'a>:
@@ -515,7 +526,7 @@ impl<'a> Matches<'a>:
         if input.from > input.to:
             return None
         let regex = (*self).regex
-        let found = if (*self).groups: regex.captures_in((*self).cache, input) else: regex.find_in((*self).cache, input)
+        let found = if (*self).groups: regex.captures_whole((*self).cache, input) else: regex.find_whole((*self).cache, input)
         if let None = found:
             (*self).input.from = input.to + 1
         return found
@@ -532,6 +543,9 @@ impl<'a> Iterator for Matches<'a>:
         let mut m = first
         if m.start == m.end && m.end == (*self).last:
             (*self).input.from = m.end + 1
+            // A match ends where a scalar does, but this may be inside one.
+            let regex = (*self).regex
+            (*self).input = regex.bounded((*self).input)
             let Some(second) = self.look() else None:
                 return None
             m = second

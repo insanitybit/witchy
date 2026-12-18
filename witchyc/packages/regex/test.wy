@@ -6,6 +6,7 @@ import testing
 import vec
 import "regex.wy"
 import "syntax.wy"
+import "program.wy"
 import "tests/boundaries.wy"
 import "tests/tables_1.wy"
 import "tests/tables_2.wy"
@@ -417,3 +418,23 @@ test fn starts_are_found_by_going_back(allocator: &Allocator) -> Result<(), Fail
     agrees(allocator, "([a-z]{3})([a-z]{5,20}) (ж)", text.as_slice())?
     agrees(allocator, "\\b[а-я]{16,}\\b", text.as_slice())?
     return agrees(allocator, "[a-я]{18,19}", text.as_slice())
+
+// The classes of scalars are kept in blocks, of which some take the place of others.
+test fn scalars_of_every_size_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
+    let mut text: Vec<U8> = Vec.new()
+    for round in 0..2:
+        let mut c: U64 = 1 + round
+        while c < 1114112:
+            if c < 55296 || c > 57343:
+                let (word, size) = encoded(c)
+                for i in 0..size:
+                    if let Err(_) = text.push_mut(allocator, U8.truncate((word >> (8 * i)) & 255)):
+                        return testing.ok(false)
+                // A letter whose block is met again and again between the others.
+                if c > 65535:
+                    testing.set_up(text.extend_from_slice_mut(allocator, "𐁁".as_bytes()))?
+            c += if c < 2048: 5 else: if c < 65536: 37 else: 331
+    agrees(allocator, "\\w+", text.as_slice())?
+    agrees(allocator, "\\p{L}{2,}\\P{L}", text.as_slice())?
+    agrees(allocator, "[^\\p{Lu}]{30,}\\p{Lu}", text.as_slice())?
+    return agrees(allocator, "(?s).\\p{So}+[\\u{10000}-\\u{20000}]*\$", text.as_slice())
