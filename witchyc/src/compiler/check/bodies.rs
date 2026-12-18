@@ -439,10 +439,13 @@ fn check_bodies(
             BODY_CHECKPOINT.with_borrow(|saved| restore(saved.as_ref()));
         }
     }
+    // A prefix restored without its read history keeps the entire table.
+    let literal_prefix = std::cell::Cell::new(if start == 0 { 0 } else { program.text_literals.len() });
     if start == 0 && !collecting && !has_opaque_returns && !super::core_emit::recording()
         && let Some(library) = library
         && let Some(saved) = library::restore(library,program,&mut layouts,&signatures,&reach,&impls) {
         start = saved.boundary.index;
+        literal_prefix.set(saved.literal_prefix);
         layouts = saved.boundary.layouts;
         assertion_sites = saved.boundary.sites;
         effects = saved.effects;
@@ -456,8 +459,6 @@ fn check_bodies(
     let mut observing: Option<(&std::ops::Range<usize>, usize)> = None;
     let mut pending: Option<BodyCheckpoint> = None;
     let mut boundary = None;
-    // A prefix restored without its read history keeps the entire table.
-    let literal_prefix = std::cell::Cell::new(if start == 0 { 0 } else { program.text_literals.len() });
     let mut reused = functions.len();
     let opaque_declaration = |declaration: &a::Declaration| {
         matches!(declaration, a::Declaration::Function(function)

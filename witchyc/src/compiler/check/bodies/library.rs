@@ -229,6 +229,7 @@ impl BodyCache {
 }
 
 pub(super) struct Restored {
+    pub(super) literal_prefix: usize,
     pub(super) boundary: Boundary,
     pub(super) functions: Vec<Function>,
     pub(super) effects: Vec<crate::compiler::effects::Facts>,
@@ -290,11 +291,10 @@ pub(super) fn restore(
     {
         return None;
     }
-    if !boundary.layouts.use_header_positions(layouts) {
-        return None;
-    }
+    let literal_prefix = boundary.layouts.use_header_positions(layouts)?;
     standard::trace(|| format!("restored {} checked bodies", functions.len()));
     Some(Restored {
+        literal_prefix,
         boundary,
         functions,
         effects,

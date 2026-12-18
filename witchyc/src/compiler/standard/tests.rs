@@ -2,6 +2,16 @@ use super::*;
 use crate::compiler::{check::BodyCache, compiler_session};
 
 fn compare(index: &Index, source: &str, modules: &[usize], target: Target) -> usize {
+    compare_with_cache(index, source, modules, target, &mut BodyCache::default())
+}
+
+fn compare_with_cache(
+    index: &Index,
+    source: &str,
+    modules: &[usize],
+    target: Target,
+    cache: &mut BodyCache,
+) -> usize {
     let saved = index
         .select(source, modules, target)
         .expect("library entry");
@@ -16,8 +26,7 @@ fn compare(index: &Index, source: &str, modules: &[usize], target: Target) -> us
         )
     };
     let control = run(None, &mut BodyCache::default());
-    let mut cache = BodyCache::default();
-    let actual = run(Some(&saved), &mut cache);
+    let actual = run(Some(&saved), cache);
     match (control, actual) {
         (Ok((left, _)), Ok((right, _))) => {
             assert!(left.syntax == right.syntax, "syntax differs");
@@ -105,7 +114,15 @@ fn check_clients(file: &str) {
         "fn main():\n    let x = twice(4)\n    return\n"
     };
     let extended = format!("{prefix}fn twice(x: U64) -> U64:\n    return x + x\n{entry}");
-    assert!(compare(&index, &extended, &starts, Target::Wasm) > 0);
+    let mut cache = BodyCache::default();
+    let imported = compare_with_cache(&index, &extended, &starts, Target::Wasm, &mut cache);
+    assert!(imported > 0);
+    if file == "wasm-console.wy" {
+        // A changed application literal should preserve the local helper as well as the imports.
+        let edited = extended.replace("c.line(\"ok\")", "c.line(\"go\")");
+        assert_ne!(edited, extended);
+        assert!(compare_with_cache(&index, &edited, &starts, Target::Wasm, &mut cache) > imported);
+    }
     let mut mixed = starts.clone();
     let first = format!("{prefix}pub fn twice(n: U64) -> U64:\n    return n + n\n");
     mixed.push(first.len());

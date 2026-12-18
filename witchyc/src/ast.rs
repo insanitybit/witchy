@@ -681,7 +681,9 @@ impl Program {
         {
             return false;
         }
-        self.declarations.iter().zip(&other.declarations).enumerate().all(|(at, (left, right))| {
+        // A longer edit can shift the spans of later declarations. Check the end
+        // first so a shifted span rules out reuse before we compare the imports.
+        self.declarations.iter().zip(&other.declarations).enumerate().rev().all(|(at, (left, right))| {
             if at != index {
                 return left == right;
             }

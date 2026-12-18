@@ -2782,12 +2782,15 @@ impl Types {
         self.sites = sites;
     }
 
-    pub(super) fn use_header_positions(&mut self, header: &mut Types) -> bool {
-        if !header.text_literals.starts_with(&self.text_literals) || self.sites.len() < header.sites.len() { return false; }
+    /// The imported bodies can only have read literals present in the saved image.
+    /// Return that length before installing the application's larger table.
+    pub(super) fn use_header_positions(&mut self, header: &mut Types) -> Option<usize> {
+        if !header.text_literals.starts_with(&self.text_literals) || self.sites.len() < header.sites.len() { return None; }
+        let literal_prefix = self.text_literals.len();
         self.sites[..header.sites.len()].copy_from_slice(&header.sites);
         self.text_literals = std::mem::take(&mut header.text_literals);
         self.walked_grow();
-        true
+        Some(literal_prefix)
     }
 }
 
