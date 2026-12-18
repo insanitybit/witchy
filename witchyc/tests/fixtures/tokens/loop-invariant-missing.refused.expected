@@ -1,1 +1,2 @@
-the proof of `fill` was refused
+proof failed: function `fill`
+  not proved: the cell must be empty
