@@ -112,7 +112,9 @@ pub type Entry<K, V>:
     value: V
 
 type ProbeGroups:
-    Reserved(Buckets<U8x16>)
+    // One byte per slot. Tags use 1..128, vacancies use zero. A 255 in
+    // the first lane marks a group whose contents are still unknown.
+    Reserved(Vec<U8x16>)
     Unavailable
 
 pub sealed type MapProbeIndex:
@@ -162,7 +164,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             Ok(buffer):
                 if capacity > 16:
                     let groups = capacity / 16 + (capacity % 16 + 15) / 16
-                    let side: Result<Buckets<U8x16>, U64> = Buckets.new(allocator, groups)
+                    let side: Result<Vec<U8x16>, U64> = Vec.filled(allocator, groups, U8x16(255, 0))
                     match side:
                         Ok(tags):
                             return Ok(HashMap(buffer, 0, MapProbeIndex(Reserved(tags), capacity << 1)))
@@ -192,51 +194,52 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             Unavailable:
                 return
             Reserved(tags):
-                match tags.unique(group):
-                    Ok(header):
-                        let shift = (index % 8) * 8
-                        let mask = ~(255 << shift)
-                        if index % 16 < 8:
-                            (*header).low = ((*header).low & mask) | (tag << shift)
-                        else:
-                            (*header).high = ((*header).high & mask) | (tag << shift)
-                    Err(empty):
-                        if tag == 0:
-                            return
-                        let mut low: U64 = 0
-                        let mut high: U64 = 0
-                        for lane in 0..16:
-                            match (*map).cells.shared(group * 16 + lane):
-                                Ok(entry):
-                                    let fingerprint = 1 + (((*entry).key.hash() >> 17) & 127)
-                                    let bits = fingerprint << ((lane % 8) * 8)
-                                    if lane < 8:
-                                        low = low | bits
-                                    else:
-                                        high = high | bits
-                                Err(missing):
-                                    continue
-                        match tags.try_init(group, U8x16(low, high)):
-                            Ok:
-                                return
-                            Err(back):
-                                unreachable
+                let Ok(header) = tags.at_mut(group) else Err(code):
+                    unreachable
+                if ((*header).low & 255) != 255:
+                    let shift = (index % 8) * 8
+                    let mask = ~(255 << shift)
+                    if index % 16 < 8:
+                        (*header).low = ((*header).low & mask) | (tag << shift)
+                    else:
+                        (*header).high = ((*header).high & mask) | (tag << shift)
+                    return
+                if tag == 0:
+                    return
+                // Activation can happen after insertions into any group.
+                // Initialize from cells, including the one just installed.
+                let mut low: U64 = 0
+                let mut high: U64 = 0
+                for lane in 0..16:
+                    match (*map).cells.shared(group * 16 + lane):
+                        Ok(entry):
+                            let fingerprint = 1 + (((*entry).key.hash() >> 17) & 127)
+                            let bits = fingerprint << ((lane % 8) * 8)
+                            if lane < 8:
+                                low = low | bits
+                            else:
+                                high = high | bits
+                        Err(missing):
+                            continue
+                (*header).low = low
+                (*header).high = high
 
     // How many slots from `index` on, within its group, can neither hold the key nor be vacant:
     // 0 where the next one may, or the group has no fingerprints yet.
     fn skip(map: &HashMap<K, V>, index: U64, hash: U64) -> U64:
         let Reserved(tags) = &(*map).controls.groups else Unavailable:
             unreachable
-        match tags.shared(index / 16):
+        match tags.at(index / 16):
             Ok(header):
+                if ((*header).low & 255) == 255:
+                    return 0
                 let lanes = U8x16((*header).low, (*header).high)
                 let target = U8x16.splat(U8.truncate(1 + ((hash >> 17) & 127)))
                 let offset = index % 16
                 let stops = (lanes.eq_mask(target) | lanes.eq_mask(U8x16(0, 0))) >> offset
                 if stops == 0:
                     return 16 - offset
-                // The lowest bit set, by the exponent of the F64 it alone makes.
-                return (F64.bits(F64.from_u64(stops & U64.wrapping_sub(0, stops))) >> 52) - 1023
+                return U64.trailing_zeros(stops)
             Err(empty):
                 return 0
 
@@ -402,26 +405,42 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // A reference to the value stored under this key, for changing it where it is.
     // The map and the key stay lent while the reference is used.
     pub fn get_mut<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q) -> Result<&'m mut V, U64>:
-        // One probe that hands back the cell it stops at (it found the cell with `find_by`, then
-        // looked it up a second time).
         let capacity = (*map).controls.capacity()
         if capacity == 0:
             return Err(0)
         let hash = key.hash()
-        let mut index = hashmap_home(hash, capacity)
-        let mut step: U64 = 0
-        while step < capacity:
+        let home = hashmap_home(hash, capacity)
+        match (*map).cells.unique(home):
+            Ok(entry):
+                if key.equivalent(&(*entry).key):
+                    return Ok(&mut (*entry).value)
+            Err(empty):
+                return Err(home)
+        return map.get_mut_after(key, hash, home, capacity)
+
+    fn get_mut_after<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q, hash: U64, home: U64, capacity: U64) -> Result<&'m mut V, U64>:
+        let indexed = (*map).controls.active()
+        let mut index = home + 1
+        let mut remaining = capacity - 1
+        while remaining > 0:
+            if index == capacity:
+                index = 0
+            if indexed:
+                let distance = map.skip(index, hash)
+                if distance >= remaining:
+                    return Err(capacity)
+                index += distance
+                remaining -= distance
+                if index == capacity:
+                    index = 0
             match (*map).cells.unique(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(&mut (*entry).value)
-                Err(code):
+                Err(empty):
                     return Err(index)
-            // The next cell, wrapping at the end: no division a step.
+            remaining -= 1
             index += 1
-            if index == capacity:
-                index = 0
-            step += 1
         return Err(capacity)
 
     // The entry in one cell, for walking the map in time proportional to its capacity:
@@ -485,7 +504,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         while scanned < limit:
             let mut advance: U64 = 1
             if index % 16 == 0 && limit - scanned >= 16 && capacity - index >= 16:
-                if let Ok(header) = tags.shared(index / 16):
+                if let Ok(header) = tags.at(index / 16):
                     let lanes = U8x16((*header).low, (*header).high)
                     if lanes.eq_mask(U8x16(0, 0)) == 0:
                         advance = 16
@@ -716,19 +735,7 @@ impl MapProbeIndex:
             Unavailable:
                 return
             Reserved(data):
-                let mut tags = data
-                if (capacity_and_active & 1) != 0:
-                    for i in 0..tags.capacity():
-                        match tags.take(i):
-                            Ok(group):
-                                continue
-                            Err(empty):
-                                continue
-                match tags.try_release():
-                    Ok:
-                        return
-                    Err(back):
-                        unreachable
+                data.close()
 
 // What `get_or_insert` hands back when it inserts nothing; the map is as it was.
 pub type Missed<K, V>:
@@ -767,6 +774,15 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
             if index == capacity:
                 index = 0
             step += 1
+            if step < capacity && (*map).controls.active():
+                let distance = map.skip(index, hash)
+                if distance >= capacity - step:
+                    step = capacity
+                    break
+                step += distance
+                index += distance
+                if index == capacity:
+                    index = 0
         let slot = map.insert_absent(allocator, query, value, hash, index, step)?
         match (*map).cells.unique(slot):
             Ok(entry):

@@ -1,0 +1,61 @@
+// One home near the last, incomplete group. The displaced keys have
+// different tags. Empty the cluster and reuse those same headers.
+import console
+import hash
+import hashmap
+
+type Key derive(Discard):
+    id: U64
+
+impl Hash for Key:
+    fn hash(self: &Key) -> U64:
+        return 62 + self.id * 67 * 131072
+
+impl Eq for Key:
+    fn eq(self: &Key, other: &Key) -> Bool:
+        return self.id == other.id
+
+impl KeyFor<Key> for Key:
+    fn key_for(self: &Key, heap: &Allocator) -> Result<Key, U64>:
+        return Ok(Key(self.id))
+
+fn exercise(heap: &Allocator) -> U64:
+    let Ok(made): HashMap<Key, U64> = HashMap.new(heap, 67) else Err(code):
+        return 1
+    let mut table = made
+    let mut errors: U64 = 0
+    for round in 0..3:
+        for i in 0..44:
+            let key = Key(round * 44 + i)
+            for attempt in 0..2:
+                match table.get_or_insert(heap, &key, i):
+                    Ok(cell):
+                        if *cell != i + attempt:
+                            errors += 1
+                        *cell += 1
+                    Err(back):
+                        back.discard()
+                        errors += 1
+        for j in 0..44:
+            let i = j * 13 % 44
+            let key = Key(round * 44 + i)
+            match table.get_mut(&key):
+                Ok(cell):
+                    *cell += 1
+                Err(slot):
+                    errors += 1
+            match table.remove(&key):
+                Ok(entry):
+                    if entry.value != i + 3:
+                        errors += 1
+                    entry.discard()
+                Err(slot):
+                    errors += 1
+            if let Ok(again) = table.get_mut(&key):
+                errors += 1
+    errors += table.len()
+    table.discard()
+    return errors
+
+fn main(out: Console<Write>, heap: Allocator):
+    out.print_int(exercise(&heap))

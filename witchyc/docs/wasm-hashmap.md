@@ -37,6 +37,12 @@ writes. Unindexed groups are probed normally. An indexed group stores one byte p
 values 1 through 128 encode seven hash bits. Moving an entry updates its byte
 at both the source and destination.
 
+The reservation holds a dense vector of 16-byte groups. In a group
+without metadata, the first byte is 255. Such a group always uses individual
+bucket checks. A read, a mutable lookup or an insertion can skip a run only
+up to the first possible match or vacancy. No probe can examine more slots
+than the capacity. Partially filled final groups keep zero padding.
+
 Deletion repairs the probe chain without tombstones. During a long repair, the
 last entry in the run can fill the hole if that entry's probe path crosses it.
 Otherwise repair continues with selective backward shifts. `insert` keeps the
