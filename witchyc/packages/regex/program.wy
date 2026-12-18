@@ -72,6 +72,14 @@ pub type Program derive(Discard):
     route_at: Vec<U32>
     // low | high << 21 | next << 42: bytes in byte mode, else a class twice over.
     routes: Vec<U64>
+    // Made by `reverse`: it reads symbols from the last to the first.
+    backward: Bool
+    // The instructions of what comes before the node `compile` was told of are from `lead` on,
+    // and go on to `inner`. NONE without such a node.
+    lead: U64
+    inner: U64
+    // Whether anything may be repeated.
+    repeats: Bool
 
 pub fn inst(program: &Program, at: U64) -> Inst:
     return (*program).insts[at]
@@ -159,6 +167,9 @@ fn build(tree: &Tree, program: &mut Program, allocator: &Allocator, at: U64, nex
             while i > 0:
                 i -= 1
                 to = build(tree, program, allocator, U32.to_u64(children[i]), to, limit)?
+                if (*program).lead == NONE && U32.to_u64(children[i]) == (*program).inner:
+                    (*program).lead = (*program).insts.len()
+                    (*program).inner = to
             return Ok(to)
         if children.len() > 3 && are_words(tree, &children):
             let after: Vec<U32> = Vec.filled(allocator, children.len(), U32.truncate(next))?
@@ -720,12 +731,13 @@ pub fn holds(look: U64, before: U64, after: U64) -> Bool:
     return !right
 
 fn empty_program(bytes: Bool, terminator: U64) -> Program:
-    return Program(Vec.new(), 0, 0, bytes, 0, 0, 0, terminator, Vec.new(), Vec.new(), 0, Vec.new(), Vec.new(), Vec.new())
+    return Program(Vec.new(), 0, 0, bytes, 0, 0, 0, terminator, Vec.new(), Vec.new(), 0, Vec.new(), Vec.new(), Vec.new(), false, NONE, NONE, false)
 
-fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, limit: U64) -> Result<Program, U64>:
+fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, limit: U64, inner: U64) -> Result<Program, U64>:
     using mut program: Program = empty_program(bytes, terminator):
         program.patterns = (*tree).roots.len()
         program.groups = tree.groups()
+        program.inner = inner
         put(&mut program.route_at, allocator, 0)?
         let mut start = NONE
         let mut p = program.patterns
@@ -760,24 +772,210 @@ fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, 
 const TOO_MANY: U64 = 255
 
 // `split_scalars`: let an empty match fall inside a scalar, as a search over bytes may.
-pub fn compile(tree: &Tree, allocator: &Allocator, split_scalars: Bool, terminator: U64, limit: U64) -> Result<Program, U64>:
+// `inner`: a node of the outermost list, for `lead`, or NONE.
+pub fn compile(tree: &Tree, allocator: &Allocator, split_scalars: Bool, terminator: U64, limit: U64, inner: U64) -> Result<Program, U64>:
     // Symbols that are scalars give the same answers, but for empty matches inside one.
     let mut bytes = terminator > 127
     if split_scalars:
         for root in &(*tree).roots:
             if can_be_empty(tree, U32.to_u64(*root)):
                 bytes = true
+    let mut repeats = false
     for node in &(*tree).nodes:
         let kind = U32.to_u64((*node).kind)
         if kind == BYTE || kind == BYTES:
             bytes = true
-    match compile_as(tree, allocator, bytes, terminator, limit):
-        Ok(program):
+        if (kind == GREEDY || kind == LAZY) && U32.to_u64((*node).c) > 1:
+            repeats = true
+    match compile_as(tree, allocator, bytes, terminator, limit, inner):
+        Ok(made):
+            let mut program = made
+            program.repeats = repeats
             return Ok(program)
         Err(error):
             if error == TOO_MANY:
-                return compile_as(tree, allocator, true, terminator, limit)
+                let mut program = compile_as(tree, allocator, true, terminator, limit, inner)?
+                program.repeats = repeats
+                return Ok(program)
             return Err(error)
+
+// A program to be made by `reverse` when it is first wanted, with all the memory for that, as a
+// search allocates nothing.
+pub type Reverse derive(Discard):
+    // One, empty until it is made.
+    made: Vec<Program>
+    ready: Bool
+    // The edges: from which instruction to which, and by which route if that is not NONE.
+    source: Vec<U32>
+    target: Vec<U32>
+    route: Vec<U32>
+    // Where the edges to each instruction begin in `order`.
+    place: Vec<U32>
+    order: Vec<U32>
+
+// How many instructions it can have.
+pub fn most_reversed(program: &Program) -> U64:
+    return (*program).insts.len() * 6 + (*program).routes.len() * 2 + (*program).patterns + 2
+
+pub fn room_to_reverse(program: &Program, allocator: &Allocator) -> Result<Reverse, U64>:
+    let count = (*program).insts.len()
+    let routes = (*program).routes.len()
+    let edges = count * 2 + routes
+    let mut made = empty_program((*program).bytes, (*program).terminator)
+    let mut insts: Vec<Inst> = Vec.with_capacity(allocator, most_reversed(program))?
+    let mut from: Vec<U32> = Vec.with_capacity(allocator, (*program).from.len())?
+    let mut member: Vec<U64> = Vec.with_capacity(allocator, (*program).member.len())?
+    let mut route_at: Vec<U32> = Vec.with_capacity(allocator, routes * 2 + 1)?
+    let mut ways: Vec<U64> = Vec.with_capacity(allocator, routes * 2)?
+    let mut tables: Vec<U8> = Vec.with_capacity(allocator, (*program).tables.len())?
+    memory.exchange(&mut made.insts, &mut insts)
+    memory.exchange(&mut made.from, &mut from)
+    memory.exchange(&mut made.member, &mut member)
+    memory.exchange(&mut made.route_at, &mut route_at)
+    memory.exchange(&mut made.routes, &mut ways)
+    memory.exchange(&mut made.tables, &mut tables)
+    let mut held: Vec<Program> = Vec.new()
+    if let Err(back) = held.push_mut(allocator, made):
+        back.discard()
+        return Err(MEMORY)
+    let source: Vec<U32> = Vec.with_capacity(allocator, edges)?
+    let target: Vec<U32> = Vec.with_capacity(allocator, edges)?
+    let route: Vec<U32> = Vec.with_capacity(allocator, edges)?
+    let place: Vec<U32> = Vec.with_capacity(allocator, count + 1)?
+    let order: Vec<U32> = Vec.with_capacity(allocator, edges)?
+    return Ok(Reverse(held, false, source, target, route, place, order))
+
+fn set_down(list: &mut Vec<U32>, item: U64):
+    if let Err(_) = list.push_spare_mut(U32.truncate(item)):
+        unreachable
+
+fn set_inst(program: &mut Program, op: U64, out: U64, arg: U64) -> U64:
+    let at = (*program).insts.len()
+    if let Err(_) = (*program).insts.push_spare_mut(Inst(U32.truncate(op), U32.truncate(out), U32.truncate(arg))):
+        unreachable
+    return at
+
+fn set_way(program: &mut Program, way: U64):
+    if let Err(_) = (*program).routes.push_spare_mut(way):
+        unreachable
+
+// Make the program that matches the same texts read from their ends: every edge the other way
+// round. From `start` it matches what the whole pattern does. From `entry` it matches what could
+// be the beginning of a match up to somewhere in its lead.
+pub fn reverse(program: &Program, room: &mut Reverse):
+    if (*room).ready:
+        return
+    (*room).ready = true
+    let count = (*program).insts.len()
+    let loop_at = (*program).entry
+    for at in 0..count:
+        let op = U32.to_u64((*program).insts[at].op)
+        if op == MATCH || op == NEVER || at == loop_at || at == loop_at + 1:
+            continue
+        let out = U32.to_u64((*program).insts[at].out)
+        let arg = U32.to_u64((*program).insts[at].arg)
+        if op == ROUTES:
+            for i in U32.to_u64((*program).route_at[arg])..U32.to_u64((*program).route_at[arg + 1]):
+                set_down(&mut (*room).source, at)
+                set_down(&mut (*room).target, (*program).routes[i] >> 42)
+                set_down(&mut (*room).route, i)
+            continue
+        set_down(&mut (*room).source, at)
+        set_down(&mut (*room).target, out)
+        set_down(&mut (*room).route, NONE)
+        if op == SPLIT && arg != out:
+            set_down(&mut (*room).source, at)
+            set_down(&mut (*room).target, arg)
+            set_down(&mut (*room).route, NONE)
+    let edges = (*room).source.len()
+    for at in 0..count + 1:
+        set_down(&mut (*room).place, 0)
+    for edge in 0..edges:
+        let to = U32.to_u64((*room).target[edge])
+        (*room).place[to] = (*room).place[to] + 1
+        set_down(&mut (*room).order, 0)
+    let mut sum: U64 = 0
+    for at in 0..count + 1:
+        sum += U32.to_u64((*room).place[at])
+        (*room).place[at] = U32.truncate(sum)
+    for edge in 0..edges:
+        let to = U32.to_u64((*room).target[edge])
+        (*room).place[to] = (*room).place[to] - 1
+        let spot = U32.to_u64((*room).place[to])
+        (*room).order[spot] = U32.truncate(edge)
+
+    let source = (*room).source.as_slice()
+    let route = (*room).route.as_slice()
+    let place = (*room).place.as_slice()
+    let order = (*room).order.as_slice()
+    let made = (*room).made.cell_mut(0)
+    (*made).backward = true
+    (*made).patterns = (*program).patterns
+    (*made).looks = (*program).looks
+    (*made).classes = (*program).classes
+    for byte in &(*program).tables:
+        if let Err(_) = (*made).tables.push_spare_mut(*byte):
+            unreachable
+    for word in &(*program).from:
+        set_down(&mut (*made).from, U32.to_u64(*word))
+    for word in &(*program).member:
+        if let Err(_) = (*made).member.push_spare_mut(*word):
+            unreachable
+    for way in &(*program).routes:
+        set_way(made, *way)
+    set_down(&mut (*made).route_at, 0)
+    // First one instruction for each old one: what can come before it. Then the rest.
+    for at in 0..count:
+        let _ = set_inst(made, NEVER, 0, 0)
+    let done = set_inst(made, MATCH, 0, 0)
+    for at in 0..count:
+        let mut to = if at == (*program).start: done else: NONE
+        for i in U32.to_u64(place[at])..U32.to_u64(place[at + 1]):
+            let edge = U32.to_u64(order[i])
+            let from = U32.to_u64(source[edge])
+            let old = (*program).insts[from]
+            let op = U32.to_u64(old.op)
+            let mut step = from
+            if op == ROUTES:
+                let way = (*program).routes[U32.to_u64(route[edge])]
+                let first = (*made).routes.len()
+                set_way(made, route_of(way & SCALAR, (way >> 21) & SCALAR, from))
+                set_down(&mut (*made).route_at, first)
+                set_down(&mut (*made).route_at, first + 1)
+                let arg = (*made).route_at.len() - 2
+                step = set_inst(made, ROUTES, 0, arg)
+            else if op != SPLIT && op != SAVE:
+                step = set_inst(made, op, from, U32.to_u64(old.arg))
+            to = if to == NONE: step else: set_inst(made, SPLIT, step, to)
+        if to != NONE:
+            let shown = (*made).insts.cell_mut(at)
+            (*shown).op = U32.truncate(SPLIT)
+            (*shown).out = U32.truncate(to)
+            (*shown).arg = U32.truncate(to)
+    let mut whole = NONE
+    let mut lead = (*program).inner
+    for at in 0..count:
+        let op = U32.to_u64((*program).insts[at].op)
+        if op == MATCH:
+            whole = if whole == NONE: at else: set_inst(made, SPLIT, at, whole)
+        if (*program).lead != NONE && at >= (*program).lead && op > ASSERT && at != loop_at + 1:
+            lead = set_inst(made, SPLIT, at, lead)
+    if whole == NONE:
+        whole = set_inst(made, NEVER, 0, 0)
+    (*made).start = whole
+    (*made).entry = if (*program).lead == NONE: whole else: lead
+
+// The symbol that ends at a place, which is after `from`. A scalar that begins before `from` is
+// not seen whole.
+pub fn symbol_before(program: &Program, text: &[U8], at: U64, from: U64) -> Symbol:
+    let class = U8.to_u64((*program).tables[U8.to_u64(text[at - 1])])
+    if class != UNDECODED:
+        return Symbol(class, 1)
+    let start = previous_utf8(text, at)
+    let scalar = decode_utf8(text, start)
+    if start < from || scalar.value == INVALID_SCALAR || scalar.size != at - start:
+        return Symbol(INVALID, 1)
+    return Symbol(class_of(program, scalar.value), scalar.size)
 
 fn says(program: &Program, text: &[U8], at: U64, size: U64) -> U64:
     let scalar = decode_utf8(text, at)

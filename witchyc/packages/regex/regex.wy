@@ -100,6 +100,10 @@ pub type Regex derive(Discard):
     filter: Vec<Prefilter>
     // Only the start of the text can start a match.
     rooted: Bool
+    // Only the end of the text can end one.
+    tailed: Bool
+    // Whether to search backward can be of use.
+    turns: Bool
     // No match has fewer bytes.
     least: U64
     // Every group's name in order, each ended by a NUL.
@@ -114,6 +118,10 @@ pub type Cache derive(Discard):
     // one that learns its groups.
     dfas: Vec<Dfa>
     makers: Vec<Maker>
+    // The automaton that goes backward.
+    rear: Vec<Rear>
+    // Whether groups are better learnt once another search has found the match.
+    apart: Bool
     slots: Vec<U64>
 
 // One value in memory of its own: a record may hold only so many numbers itself.
@@ -124,7 +132,7 @@ fn boxed<T: Any + Discard>(allocator: &Allocator, value: T) -> Result<Vec<T>, U6
         return Err(MEMORY)
     return Ok(made)
 
-fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U64, tags: U64, all_tags: U64, skips: Bool) -> Result<Cache, U64>:
+fn new_cache(program: &Program, turns: Bool, allocator: &Allocator, slots: Vec<U64>, size: U64, tags: U64, all_tags: U64, skips: Bool) -> Result<Cache, U64>:
     let pike = Pike.new(program, allocator, slots.len())?
     let pikes = boxed(allocator, pike)?
     let mut dfas: Vec<Dfa> = Vec.new()
@@ -133,23 +141,38 @@ fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U6
         if i == 1 && all_tags == tags:
             break
         let count = if i == 0: tags else: all_tags
-        let dfa = Dfa.new(program, allocator, count, size, skips)?
+        let dfa = Dfa.new(program, allocator, count, size, skips, turns, false)?
         if let Err(back) = dfas.push_mut(allocator, dfa):
             back.discard()
             return Err(MEMORY)
-        let maker = Maker.new(program, allocator, count, size)?
+        let maker = Maker.new((*program).insts.len(), allocator, count, size)?
         if let Err(back) = makers.push_mut(allocator, maker):
             back.discard()
             return Err(MEMORY)
-    return Ok(Cache(pikes, dfas, makers, slots))
+    let mut rear = Rear(Vec.new(), Vec.new(), Vec.new())
+    if turns:
+        // It reads only what others have found, so it meets fewer states.
+        let room = size / 4
+        let reverse = room_to_reverse(program, allocator)?
+        let most = most_reversed(program)
+        let dfa = Dfa.new(program, allocator, 0, room, false, false, true)?
+        let maker = Maker.new(most, allocator, 0, room)?
+        let mut reverse_box = boxed(allocator, reverse)?
+        memory.exchange(&mut rear.reverses, &mut reverse_box)
+        let mut dfa_box = boxed(allocator, dfa)?
+        let mut maker_box = boxed(allocator, maker)?
+        memory.exchange(&mut rear.dfas, &mut dfa_box)
+        memory.exchange(&mut rear.makers, &mut maker_box)
+    let rears = boxed(allocator, rear)?
+    return Ok(Cache(pikes, dfas, makers, rears, false, slots))
 
 // Where a search may as well begin, or NONE when nothing can match.
-fn sighted(regex: &Regex, dfa: &mut Dfa, text: &[U8], from: U64, to: U64) -> U64:
+fn sighted(regex: &Regex, dfa: &mut Dfa, rear: &mut Rear, text: &[U8], from: U64, to: U64) -> U64:
     if to - from < (*regex).least:
         return NONE
     if !(*dfa).skips:
         return from
-    let next = next_candidate((*regex).filter.cell(0), text.part(0, to), from)
+    let next = next_candidate((*regex).filter.cell(0), (*regex).program.cell(0), rear, text.part(0, to), from)
     if next == to:
         return NONE
     (*dfa).skipped = (*dfa).skipped + next - from
@@ -179,10 +202,29 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
     let mut cut = false
     if wants_scalars(program) && !(*regex).utf8:
         cut = inside(input.text, input.from) || inside(input.text, input.to)
+    if (*regex).tailed && !cut && !input.anchored:
+        let start = start_of(program, (*cache).rear.cell_mut(0), input.text, input.from, input.to, false)
+        if start == NONE:
+            return NONE
+        if start != GAVE_UP:
+            if (*program).patterns == 1 && slots.len() <= 2:
+                if slots.len() == 2:
+                    slots[0] = start
+                    slots[1] = input.to
+                return 0
+            input.from = start
+            input.anchored = true
+    if which == 1 && (*cache).apart && !cut && !input.anchored:
+        let mut place: [U64; 2] = [0; 2]
+        if seek(regex, cache, 0, input, seen, false, place.slice_mut()) == NONE:
+            return NONE
+        input.from = place[0]
+        input.anchored = true
     let dfa = (*cache).dfas.cell_mut(which)
+    let rear = (*cache).rear.cell_mut(0)
     if (*dfa).skips && !input.anchored:
         if !seen:
-            let next = next_candidate(filter, input.text.part(0, input.to), input.from)
+            let next = next_candidate(filter, program, rear, input.text.part(0, input.to), input.from)
             if next == input.to:
                 return NONE
             (*dfa).skipped = (*dfa).skipped + next - input.from
@@ -190,8 +232,19 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
         (*dfa).awake = !cut
     if !cut:
         let maker = (*cache).makers.cell_mut(which)
-        let found = run(program, filter, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
-        if found != GAVE_UP:
+        let mut found = run(program, filter, rear, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
+        if found == TOO_HEAVY:
+            if which == 1:
+                (*cache).apart = true
+                return seek(regex, cache, which, input, true, soon, slots)
+            lighten(dfa, maker)
+            found = run(program, filter, rear, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
+        if found < TOO_HEAVY && slots.len() > 0 && (*dfa).tags == 0:
+            let start = start_of(program, rear, input.text, input.from, slots[1], false)
+            if start < TOO_HEAVY:
+                slots[0] = start
+                return found
+        else if found != GAVE_UP:
             return found
     let pike = (*cache).pike.cell_mut(0)
     return search(program, pike, input.text, input.from, input.to, input.anchored, soon, slots)
@@ -214,24 +267,34 @@ impl Regex:
 
     pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<Regex, Error>:
         let names = names_of(tree, allocator)?
-        let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit)?
-        let held = boxed(allocator, program)?
         let filter = prefilter(tree, allocator)?
+        let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit, filter.inner)?
+        let exact = filter.exact
+        let inner = filter.inner != NONE
         let filters = boxed(allocator, filter)?
         let mut rooted = true
+        let mut tailed = true
+        let mut most: U64 = 0
         for root in &(*tree).roots:
             rooted = rooted && starts_rooted(tree, U32.to_u64(*root))
+            tailed = tailed && ends_tailed(tree, U32.to_u64(*root))
+            if program.repeats:
+                most = U64.max(most, most_bytes(tree, U32.to_u64(*root)))
         let mut least = NONE
         for root in &(*tree).roots:
             least = U64.min(least, least_bytes(tree, U32.to_u64(*root)))
-        return Ok(Regex(held, filters, rooted, least, names, options.utf8, options.cache_size))
+        // Only in a repetition can many matches be under way for longer than needs no register to
+        // say where they start.
+        let turns = !exact && !rooted && (tailed || inner || (program.repeats && most > NEAREST)) && program.insts.len() < 100000
+        let held = boxed(allocator, program)?
+        return Ok(Regex(held, filters, rooted, tailed, turns, least, names, options.utf8, options.cache_size))
 
     pub fn cache(self: &Regex, allocator: &Allocator) -> Result<Cache, U64>:
         let program = (*self).program.cell(0)
         let groups = (*program).groups
         let slots: Vec<U64> = Vec.filled(allocator, groups * 2, UNSET)?
         let filter = (*self).filter.cell(0)
-        return new_cache(program, allocator, slots, (*self).cache_size, 1, groups * 2 - 1, (*filter).useful)
+        return new_cache(program, (*self).turns && (*self).cache_size > 0, allocator, slots, (*self).cache_size, 1, groups * 2 - 1, (*filter).useful)
 
     // Groups, the whole match included.
     pub fn group_count(self: &Regex) -> U64:
@@ -302,9 +365,9 @@ impl Regex:
         let which = (*cache).dfas.len() - 1
         let mut seen = false
         let filter = (*self).filter.cell(0)
-        if (*filter).useful && !input.anchored && !(*self).rooted:
+        if (*filter).useful && !input.anchored && !(*self).rooted && !(*self).tailed:
             let dfa = (*cache).dfas.cell_mut(which)
-            input.from = sighted(self, dfa, input.text, input.from, input.to)
+            input.from = sighted(self, dfa, (*cache).rear.cell_mut(0), input.text, input.from, input.to)
             if input.from == NONE:
                 return None
             seen = (*dfa).skips
@@ -581,6 +644,55 @@ fn starts_rooted(tree: &Tree, at: U64) -> Bool:
         return true
     return false
 
+// Whether every match ends with `$` or `\z`.
+fn ends_tailed(tree: &Tree, at: U64) -> Bool:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    if kind == LOOK:
+        return a == AT_END
+    if kind == GROUP:
+        return ends_tailed(tree, a)
+    if kind == GREEDY || kind == LAZY:
+        return U32.to_u64(node.b) > 0 && ends_tailed(tree, a)
+    if kind == LIST || kind == CHOICE:
+        let mut tailed = true
+        let mut child = a
+        while child != NONE:
+            let next = U32.to_u64(tree.node(child).next)
+            // Of a list only the last counts.
+            if kind == CHOICE || next == NONE:
+                tailed = ends_tailed(tree, child)
+                if !tailed:
+                    break
+            child = next
+        return tailed
+    return false
+
+// The most bytes a node can match, or NONE. No scalar has more than four.
+fn most_bytes(tree: &Tree, at: U64) -> U64:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    if kind == EMPTY || kind == LOOK:
+        return 0
+    if kind == GROUP:
+        return most_bytes(tree, a)
+    if kind == GREEDY || kind == LAZY:
+        return if U32.to_u64(node.c) == NONE: NONE else: U64.min(most_bytes(tree, a) * U32.to_u64(node.c), NONE)
+    if kind == LIST || kind == CHOICE:
+        let mut most: U64 = 0
+        let mut child = a
+        while child != NONE:
+            let part = most_bytes(tree, child)
+            most = if kind == LIST: U64.min(most + part, NONE) else: U64.max(most, part)
+            child = U32.to_u64(tree.node(child).next)
+        return most
+    if kind == CHAR:
+        let (_, size) = encoded(a)
+        return size
+    return if kind == SET: 4 else: 1
+
 fn names_of(tree: &Tree, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let mut made: Vec<U8> = Vec.new()
     for group in 0..tree.groups():
@@ -603,7 +715,7 @@ impl RegexSet:
             return RegexSet.finish(allocator, &tree, options)
 
     pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<RegexSet, Error>:
-        let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit)?
+        let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit, NONE)?
         let held = boxed(allocator, program)?
         return Ok(RegexSet(held))
 
@@ -613,7 +725,7 @@ impl RegexSet:
 
     pub fn cache(self: &RegexSet, allocator: &Allocator) -> Result<Cache, U64>:
         let program = (*self).program.cell(0)
-        return new_cache(program, allocator, Vec.new(), 0, 0, 0, false)
+        return new_cache(program, false, allocator, Vec.new(), 0, 0, 0, false)
 
     pub fn is_match(self: &RegexSet, cache: &mut Cache, text: &[U8]) -> Bool:
         let mut none: [U64; 1] = [0]

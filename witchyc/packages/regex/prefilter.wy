@@ -48,6 +48,8 @@ pub type Prefilter derive(Discard):
     // for. Such a part is at most `back_most` bytes, all of them in the set `back`.
     back: Vec<U64>
     back_most: U64
+    // The node that the sequences begin with, when there is such a part.
+    inner: U64
     // The sequences are the whole pattern, the better first: what is found is the match.
     exact: Bool
     // CARD bytes for each sequence, to check sixteen of its places at once: their masks, what
@@ -315,7 +317,7 @@ fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
     return (0, 0)
 
 fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0, false, Vec.new())
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0, NONE, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
 fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
@@ -389,6 +391,7 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
         if later.useful:
             memory.exchange(&mut later.back, &mut back)
             later.back_most = most
+            later.inner = child
             return Ok(later)
     return Ok(made)
 
@@ -525,12 +528,11 @@ fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> U64:
             return size
     return 0
 
-// The first place at or after `from` where a match could start, or the text's length.
-pub fn next_candidate(p: &Prefilter, text: &[U8], from: U64) -> U64:
-    let found = next_sequence(p, text, from).at
-    if (*p).back_most == 0 || found == text.len():
-        return found
-    let least = if found - from > (*p).back_most: found - (*p).back_most else: from
+// Where a match that has a sequence at `found`, and none from `from` up to there, could start,
+// going by the bytes before. Never more than `most` back, but for the rest of a scalar.
+pub fn step_back(p: &Prefilter, text: &[U8], from: U64, found: U64, most: U64) -> U64:
+    let far = U64.min(most, (*p).back_most)
+    let least = if found - from > far: found - far else: from
     let mut at = found
     while at > least:
         let b = U8.to_u64(text[at - 1])

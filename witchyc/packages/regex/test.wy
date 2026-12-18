@@ -346,3 +346,74 @@ test fn word_boundaries_with_the_automaton(allocator: &Allocator) -> Result<(), 
 
 test fn word_boundaries_with_the_pikevm(allocator: &Allocator) -> Result<(), Failure>:
     return boundaries_hold(allocator, 0)
+
+// The spans and groups of all matches, by way of the automata or of the PikeVM alone.
+fn all_found(allocator: &Allocator, pattern: &str, text: &[U8], cache_size: U64, site: U64) -> Result<String, Failure>:
+    let mut options = Options.new()
+    options.cache_size = cache_size
+    let mut out = testing.set_up(String.new(allocator), site)?
+    let Ok(regex) = Regex.with_options(allocator, pattern, options) else Err(_):
+        testing.ok(false, site)?
+        return Ok(out)
+    let mut cache = testing.set_up(regex.cache(allocator), site)?
+    testing.set_up(out.push_format(allocator, "${regex.is_match(&mut cache, text)};"), site)?
+    for m in regex.find_iter(&mut cache, text):
+        testing.set_up(out.push_format(allocator, "${m.start}-${m.end};"), site)?
+    let mut all = regex.captures_iter(&mut cache, text)
+    while let Some(m) = all.next():
+        testing.set_up(out.push_format(allocator, "${m.start}-${m.end}"), site)?
+        for g in 1..regex.group_count():
+            if let Some(span) = all.group(g):
+                testing.set_up(out.push_format(allocator, ",${span.start}-${span.end}"), site)?
+        testing.set_up(out.push_format(allocator, ";"), site)?
+    return Ok(out)
+
+fn agrees(allocator: &Allocator, pattern: &str, text: &[U8], site: U64 = source_site()) -> Result<(), Failure>:
+    let slow = all_found(allocator, pattern, text, 0, site)?
+    let fast = all_found(allocator, pattern, text, 262144, site)?
+    let cramped = all_found(allocator, pattern, text, 600, site)?
+    testing.eq_bytes(fast.as_bytes(), slow.as_bytes(), site)?
+    return testing.eq_bytes(cramped.as_bytes(), slow.as_bytes(), site)
+
+// `part` so many times, then `end`.
+fn repeated(allocator: &Allocator, part: &str, times: U64, end: &str) -> Result<Vec<U8>, Failure>:
+    let mut made: Vec<U8> = Vec.new()
+    for i in 0..times:
+        testing.set_up(made.extend_from_slice_mut(allocator, part.as_bytes()))?
+    testing.set_up(made.extend_from_slice_mut(allocator, end.as_bytes()))?
+    return Ok(made)
+
+test fn a_lead_longer_than_is_stepped_back_by_bytes(allocator: &Allocator) -> Result<(), Failure>:
+    finds(allocator, "[a-z]*Zr", "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooZr", "0-62;")?
+    let letters = repeated(allocator, "o", 60, "Zr")?
+    agrees(allocator, "[a-z]*Zr", letters.as_slice())?
+    let words = repeated(allocator, "some words\nжизнь и 日本 ", 20, "my Sherlock  Holmes, a Holmes")?
+    agrees(allocator, "\\w+\\s+Holmes", words.as_slice())?
+    agrees(allocator, "(\\w+)\\s+(\\w+)\\s+Holmes", words.as_slice())?
+    agrees(allocator, "(?s)ж.*Holmes", words.as_slice())?
+    // A later literal is of the match that starts first.
+    let ats = repeated(allocator, "bbbbbbbbbb", 8, "a....c@.@")?
+    return agrees(allocator, "(?:[ab.]{0,90}a.{7}|c)@", ats.as_slice())
+
+test fn a_match_at_the_end_is_found_from_there(allocator: &Allocator) -> Result<(), Failure>:
+    let text = repeated(allocator, "abc жизнь\n", 30, "one ünd twö")?
+    agrees(allocator, "\\w+\$", text.as_slice())?
+    agrees(allocator, "(\\w+) (\\w+)\$", text.as_slice())?
+    agrees(allocator, "[^b]*\$", text.as_slice())?
+    agrees(allocator, "\\b\\w+\\z|ö\$", text.as_slice())?
+    agrees(allocator, "x*\$", text.as_slice())?
+    agrees(allocator, "\\Bwö\$", text.as_slice())?
+    agrees(allocator, "(?m)^one .*\\z", text.as_slice())?
+    agrees(allocator, "abc\$", text.as_slice())?
+    finds(allocator, "b+\$", "abbcbb", "4-6;")?
+    return finds(allocator, "b+\$", "abbcbb\n", "")
+
+// So many matches are under way here that the automaton soon does without registers.
+test fn starts_are_found_by_going_back(allocator: &Allocator) -> Result<(), Failure>:
+    let text = repeated(allocator, "abcdefghijklmnopqrstuvwxyz жизньжизньжизньжизнь ", 60, "0123456789abcdefghijklmnopqrstuvwxyz789")?
+    agrees(allocator, "[a-z]{1,30}[0-9]", text.as_slice())?
+    agrees(allocator, "[a-z]{1,30}[0-9]+?", text.as_slice())?
+    agrees(allocator, "(?:[a-z]|\\d){17,40}? ", text.as_slice())?
+    agrees(allocator, "([a-z]{3})([a-z]{5,20}) (ж)", text.as_slice())?
+    agrees(allocator, "\\b[а-я]{16,}\\b", text.as_slice())?
+    return agrees(allocator, "[a-я]{18,19}", text.as_slice())
