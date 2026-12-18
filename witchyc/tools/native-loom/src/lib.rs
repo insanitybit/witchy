@@ -4,8 +4,9 @@
 //! These tests do not execute platform assembly or the Witchy compiler.
 #![cfg(test)]
 
-use atomic::{AtomicPtr, AtomicU64};
+use atomic::{AtomicPtr, AtomicU64, AtomicUsize};
 use core::ptr;
+use loom::thread::yield_now as spin_loop;
 use loom::{
     cell::UnsafeCell,
     sync::{Arc, Condvar, Mutex, atomic},
@@ -17,12 +18,8 @@ mod task_handoff;
 #[path = "../../../runtime/native/task_slot.rs"]
 mod task_slot;
 
-// A small job registry. Queues only inspect the intrusive link.
+// A small job registry with the same links as a native team.
 const SLOTS: usize = 4;
-#[derive(Clone, Copy)]
-struct Job {
-    next: usize,
-}
 #[path = "../../../runtime/native/run_queue.rs"]
 mod run_queue;
 
@@ -63,39 +60,26 @@ fn two_claimants_release_and_recycle_the_same_slot() {
     });
 }
 
-struct Registry {
-    queues: [run_queue::Queue; 2],
-    jobs: [Job; SLOTS],
-    steals: u64,
-}
-
 #[test]
 fn a_queued_job_belongs_to_exactly_one_worker() {
     loom::model(|| {
-        let mut initial = Registry {
-            queues: [run_queue::Queue::EMPTY; 2],
-            jobs: [Job { next: SLOTS }; SLOTS],
-            steals: 0,
-        };
+        let queues = [run_queue::Lane::default(), run_queue::Lane::default()];
+        let links = [(); SLOTS].map(|_| AtomicUsize::new(0));
         for i in 0..SLOTS {
-            initial.queues[0].push(&mut initial.jobs, i);
+            queues[0].push(&links, run_queue::Item::new(i));
         }
-        let r = Arc::new(Mutex::new(initial));
+        let r = Arc::new((queues, links, Mutex::new(0)));
         let pop = |worker| {
             let r = r.clone();
             thread::spawn(move || {
                 let mut mask = 0;
                 loop {
-                    let mut guard = r.lock().unwrap();
-                    let Registry {
-                        queues,
-                        jobs,
-                        steals,
-                    } = &mut *guard;
-                    let Some((index, taken)) = run_queue::take(queues, jobs, worker, *steals)
-                    else {
+                    let mut steals = r.2.lock().unwrap();
+                    let Some((item, taken)) = run_queue::take(&r.0, &r.1, worker, *steals) else {
                         return mask;
                     };
+                    let index = item.index();
+                    assert!(!item.again());
                     *steals += taken as u64;
                     assert_eq!(mask & (1 << index), 0);
                     mask |= 1 << index;
@@ -107,6 +91,45 @@ fn a_queued_job_belongs_to_exactly_one_worker() {
         let (left, right) = (a.join().unwrap(), b.join().unwrap());
         assert_eq!(left & right, 0);
         assert_eq!(left | right, (1 << SLOTS) - 1);
+    });
+}
+
+// The old head and a just-paused stack must end up on different workers.
+// If the thief takes the paused one, it must see the updated packet.
+#[test]
+fn stealing_during_a_yield_transfers_exclusive_access_to_the_packet() {
+    loom::model(|| {
+        let queues = [run_queue::Lane::default(), run_queue::Lane::default()];
+        let links = [(); 2].map(|_| AtomicUsize::new(0));
+        queues[0].push(&links, run_queue::Item::yielded(1));
+        let shared = Arc::new((queues, links, UnsafeCell::new(0)));
+        let remote = shared.clone();
+        let thief = thread::spawn(move || {
+            let (item, count) = run_queue::take(&remote.0, &remote.1, 1, 0).unwrap();
+            assert_eq!(count, 1);
+            assert!(item.again());
+            if item.index() == 0 {
+                remote.2.with_mut(|p| unsafe {
+                    assert_eq!(*p, 1);
+                    *p = 2;
+                });
+            }
+            item.index()
+        });
+        shared.2.with_mut(|p| unsafe { *p = 1 });
+        // On contention the current worker retains the stack until it
+        // can enqueue it under the registry lock.
+        let local = shared.0[0].rotate(&shared.1, 0).unwrap_or(0);
+        if local == 0 {
+            shared.2.with_mut(|p| unsafe { *p = 2 });
+        }
+        let stolen = thief.join().unwrap();
+        assert_eq!((1 << local) | (1 << stolen), 3);
+        shared.2.with(|p| assert_eq!(unsafe { *p }, 2));
+        for lane in &shared.0 {
+            assert!(!lane.has_work());
+            assert!(lane.take_one(&shared.1).is_none());
+        }
     });
 }
 

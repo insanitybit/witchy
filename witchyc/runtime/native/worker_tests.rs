@@ -138,14 +138,20 @@ fn partial_launch_cancel_publish_collect_and_shutdown() {
     assert_eq!(submit(id, 0, 0), 0);
     assert_eq!(witchy_worker_stat(id, 2), 32);
     assert_eq!(flags(queued), 0);
+    let key = witchy_worker_token(queued);
+    // An external entry excludes this poll from stall detection. It
+    // still needs a completion broadcast. A timeout can leave that
+    // broadcast armed until the next publication.
+    wait(&[key, 1], 0, false);
+    assert!(Guard::acquire().registry().waiting_for_done);
     witchy_worker_cancel(queued);
     witchy_worker_cancel(running);
-    let key = witchy_worker_token(queued);
     while flags(queued) == 0 {
         assert!(Instant::now() < end);
         wait(&[key], 50, false);
     }
     assert_eq!(flags(queued), 4);
+    assert!(!Guard::acquire().registry().waiting_for_done);
     assert_eq!(COMPLETED.load(Ordering::Acquire), 2);
     // Both results have been published but the consumer has taken neither.
     assert_eq!(submit(id, 0, 0), 0);
@@ -210,6 +216,55 @@ fn concurrent_owners_collect_only_their_own_results() {
         }
     });
     empty();
+}
+
+#[test]
+fn one_burst_starts_every_sleeping_worker_before_any_job_returns() {
+    let _owner = threaded();
+    const COUNT: usize = 8;
+    static ARRIVED: AtomicUsize = AtomicUsize::new(0);
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn hold(_: *const u64, _: *mut u8) {
+        ARRIVED.fetch_add(1, Ordering::Release);
+        while !RELEASE.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
+
+    let id = witchy_worker_pool(2, COUNT, COUNT, COUNT);
+    assert_ne!(id, 0);
+    let end = Instant::now() + Duration::from_secs(5);
+    // Each worker increments started and enters its first wait under
+    // one lock. Keep that lock through publication of the entire burst.
+    let mut guard = loop {
+        let mut guard = Guard::acquire();
+        if guard.registry().team(id).started == COUNT {
+            break guard;
+        }
+        drop(guard);
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    };
+    let tickets = [(); COUNT].map(|_| {
+        let registry = guard.registry();
+        let ticket = registry.reserve(id, 1, 0).unwrap();
+        registry.publish(ticket, Work::Call(hold), packet(ticket), 0);
+        ticket
+    });
+    drop(guard);
+
+    while ARRIVED.load(Ordering::Acquire) < COUNT && Instant::now() < end {
+        std::thread::yield_now();
+    }
+    let started = ARRIVED.load(Ordering::Acquire);
+    RELEASE.store(true, Ordering::Release);
+    for ticket in tickets {
+        unsafe { collect(ticket, ptr::null_mut(), 0) };
+    }
+    witchy_worker_close(id);
+    empty();
+    assert_eq!(started, COUNT);
 }
 
 #[test]

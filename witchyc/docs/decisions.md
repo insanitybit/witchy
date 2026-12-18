@@ -8462,16 +8462,20 @@ The [Cores guide](cores.md) describes the public operations.
 - A movable child owns its closure and result. Check their concrete types
   and all live frames at each pause before optimization, including implicit
   cleanup. A nested group pins its parent until the group finishes draining.
-- A worker borrows the stack for one step. A single outstanding ticket and
-  the worker registry mutex order publication and collection. A new wake
-  can request another step only after the previous worker is off the stack.
-  Cancellation never gives a caller permission to reclaim a running child.
+- A single ticket lends a stack to the team. Only one worker can enter it
+  at a time. A plain yield or an already changed channel epoch can go to
+  the back of the worker's FIFO on the same ticket. An idle worker can
+  still steal that step. Busy workers periodically check their neighbours'
+  queues so work behind a blocked worker gets a turn. Cancellation marks
+  the outstanding ticket and waits for the worker to give back the stack.
 - The first ready entry ends a wait. A [waiter](wasm-scheduler-waiters.md)
   keeps a pending wake while a nested join steps a sibling. Only the same
   suspended call can carry that wake into the next wait.
 - Use `ThreadChannel` to transfer owned values. A gate protects the rings
-  of slot addresses and the wake generation. Move and dispose of values
-  outside that lock. Local `Channel` keeps its own unsynchronized wait list.
+  of slot addresses and the wake generation. Its mutex is initialized
+  at creation and used from the first native thread launch onward.
+  Move and dispose of values outside that lock. Local `Channel` keeps
+  its own unsynchronized wait list.
 - In native package tests, `--task-order` can sample or enumerate ready
   orders on one worker. These runs bypass the test result cache. A replay
   controls cooperative order only. It cannot fix the timing of host events.

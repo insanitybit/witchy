@@ -57,8 +57,9 @@ struct Gate {
     channel: UnsafeCell<MaybeUninit<Channel>>,
 }
 
-// SAFETY: only the holder of lock accesses a published channel. Creation
-// and final retirement hold the registry mutex with no live end elsewhere.
+// SAFETY: the sole caller has exclusive access until the first thread
+// launch. From then on, every operation on a live channel takes its lock.
+// Creation and retirement hold the registry mutex with no other live end.
 unsafe impl Sync for Gate {}
 
 static GATES: [Gate; COUNT] = [const {
@@ -73,7 +74,7 @@ static GATES: [Gate; COUNT] = [const {
 }; COUNT];
 
 fn new_gate(grant: u64, capacity: usize) -> u64 {
-    if !initialize() {
+    if !ensure_registry() {
         return 0;
     }
     let Some(channel) = Channel::new(grant, capacity) else {
@@ -118,9 +119,8 @@ fn retire(gate: &Gate) {
     drop(channel);
 }
 
-// An operation changes slot ownership and arms or advances the epoch
-// under the same mutex. No allocation, guest callback, typed move or
-// notification occurs in that section.
+// Slot ownership and the epoch change in one critical section. No
+// allocation, guest callback, typed move or notification occurs there.
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn witchy_channel_gate(id: u64, op: u64, arg: u64) -> u64 {
     if op == CREATE {
@@ -137,11 +137,15 @@ pub(super) extern "C" fn witchy_channel_gate(id: u64, op: u64, arg: u64) -> u64 
     let gate = GATES
         .get(id.wrapping_sub(1) as usize)
         .unwrap_or_else(|| trap());
-    if unsafe { pthread_mutex_lock(gate.lock.0.get().cast()) } != 0 {
+    // A first launch can only happen between calls. It publishes all
+    // existing channels, including the mutex initialized at creation.
+    let shared = super::super::threaded();
+    if shared && unsafe { pthread_mutex_lock(gate.lock.0.get().cast()) } != 0 {
         trap()
     }
-    // SAFETY: this end keeps the channel live and the lock excludes
-    // concurrent access to its slot metadata.
+    // SAFETY: this end keeps the channel live. Until the first launch
+    // there is only one caller and no pause here. Afterwards the mutex
+    // excludes concurrent access to the slot metadata.
     let action = unsafe { (*gate.channel.get()).assume_init_mut().act(op, arg) };
     let (word, wake) = match action {
         Action::Return(value) => (value, false),
@@ -155,10 +159,11 @@ pub(super) extern "C" fn witchy_channel_gate(id: u64, op: u64, arg: u64) -> u64 
         ),
         Action::Retire => (0, false),
     };
-    if unsafe { pthread_mutex_unlock(gate.lock.0.get().cast()) } != 0 {
+    if shared && unsafe { pthread_mutex_unlock(gate.lock.0.get().cast()) } != 0 {
         trap()
     }
-    if wake {
+    // A local scheduler observes the changed epoch on its next poll.
+    if shared && wake {
         notify(&mut Guard::acquire());
     }
     if matches!(action, Action::Retire) {

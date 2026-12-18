@@ -22,6 +22,12 @@ fn pending(ticket: Receipt, ready: ThreadSender<U64>, held: ThreadSender<U64>, i
     let mut receiver = input
     if let Err(back) = ready.try_send(1):
         unreachable
+    // One child stays runnable throughout shutdown. Use the pass token
+    // directly so the child can observe the cancellation word.
+    if ticket.id == 8:
+        let turn: U64 = (1 << 59) + 1
+        while pause_for(turn) != CANCELLED:
+            pass()
     for n in 0..2:
         let Err(why) = receiver.receive() else Ok(value):
             unreachable

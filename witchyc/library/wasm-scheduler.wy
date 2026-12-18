@@ -351,7 +351,8 @@ pub sealed fn wake_every(head: &Waiter):
     while (*head).links.next != memory.address(head):
         wake_first(head)
 
-// Lets every task already queued run before this one goes on.
+// Goes behind the tasks already queued here. A movable task yields on
+// its worker's queue. Other workers can run concurrently.
 pub fn pass() suspends:
     let woke = pause_for(PASS)
 

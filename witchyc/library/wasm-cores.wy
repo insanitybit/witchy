@@ -1,6 +1,7 @@
 // Structured tasks on a native worker team. The calling thread owns the
 // scheduler, the root task, pinned stacks and all host wait registrations.
-// A worker borrows one movable stack exclusively for a single step.
+// A worker has exclusive access to a movable stack during a step.
+// Several runnable steps can share one outstanding ticket.
 import "wasm-tasks.wy"
 import "wasm-scheduler.wy"
 import "wasm-task-group.wy"

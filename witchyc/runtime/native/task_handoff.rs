@@ -1,6 +1,7 @@
 //! One permanently owned scheduler handle may have at most one loan to
-//! a worker. Until collection the scheduler must not read even the paused
-//! word or status. A wake during that interval only repeats the ticket.
+//! a team. Until collection the scheduler must not read even the paused
+//! word or status. Cancellation can mark the ticket while the team owns
+//! the stack. The scheduler still waits for the same ticket to complete.
 pub(super) struct Handoff {
     ticket: u64,
     sent_cancel: bool,

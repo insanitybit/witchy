@@ -1,5 +1,5 @@
-//! Even poll handles in [FIRST, END). The gate lock protects every
-//! transition except changed(), which may run on any polling thread.
+//! Even poll handles in [FIRST, END). A live gate serializes transitions,
+//! using its lock once threads can share it. Any poller may call changed().
 //! A stale generation never becomes current again, even on slot reuse.
 use super::{
     END, FIRST,

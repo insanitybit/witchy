@@ -259,8 +259,16 @@ runtime never executes guest work or joins an OS thread while holding
 the queue mutex.
 
 Each pool has a FIFO per worker and one condition variable. Idle workers can
-take half another worker's pending jobs. Publishing the first queued job
-wakes that pool's workers. Closing the pool wakes any remaining sleepers.
+take half another worker's pending jobs. The first job in an empty pool
+wakes one worker. If more than one job is waiting when that worker wakes,
+it signals the next worker before running its own job. Up to the pool's
+width, jobs can all start before any one finishes. Closing the pool wakes
+all remaining sleepers.
+
+Collectors and timed polls register under the same mutex before sleeping.
+A completion wakes all registered waiters. A result stays ready until
+collection even if there was no one to wake.
+
 For inputs and results up to 64 bytes the runtime uses storage in the
 reserved job slot. The 1024 slots together reserve 64 KiB of static
 address space for these buffers. Larger transfers use the heap. Both

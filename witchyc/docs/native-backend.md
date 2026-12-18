@@ -238,9 +238,11 @@ linear-memory confinement, fuel, deadlines, and output limits.
 On both native targets, tasks keep their frames on a separate guarded stack.
 Spawn copies the flattened task input, and a compiler-generated entry
 adapter passes it to the selected Witchy function. A step normally runs on
-the calling thread. [`Cores`](cores.md) can lend a movable task to a worker
-until its next pause or return. The scheduler collects the worker ticket
-before reading the stack, delivering another resume word or closing it.
+the calling thread. [`Cores`](cores.md) can lend a movable task to a team.
+A worker may requeue a paused task on the same ticket when the next
+resume word is already known. Queue release and acquisition transfer
+exclusive access to the packet and stack. The scheduler collects the
+ticket under the registry mutex before reading or closing the stack.
 Each table slot is claimed atomically and carries a generation. A failed
 allocation gives back the claim. Close releases a finished task before
 publishing the slot as free. Native stacks have a 64 KiB minimum and a
@@ -1662,7 +1664,9 @@ satisfied:
   other, and is found by its handle.
 - an accepted environment name is plain; a file identity is two decimal numbers.
 - task handles keep the slot number and cannot wrap. Jobs survive stealing
-  and each leaves the queues once. A round trip through a channel ring
+  and each leaves the queues once. A worker rotating its queue preserves
+  FIFO order and cannot treat a fresh job as a paused task.
+  A round trip through a channel ring
   preserves order and a closing receiver only drains published slots.
   A reused channel gate cannot revive an old wait. The number of jobs
   counted as possible producers stays bounded by the team width.
@@ -1673,7 +1677,7 @@ From `witchyc`, run the scheduling proofs with
 mise exec -- mbx exec cargo-kani kani --manifest-path tools/native-logic-kani/Cargo.toml \
   --default-unwind 16 -Z unstable-options --ignore-global-asm \
   --harness timers:: --harness channel_slots:: --harness channel_epoch:: \
-  --harness each_job_is_taken --harness a_task_handle_cannot
+  --harness run_queue:: --harness a_task_handle_cannot
 ```
 
 The proofs exclude the stack switch assembly. See the

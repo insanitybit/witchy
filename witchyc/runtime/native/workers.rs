@@ -15,6 +15,7 @@ use super::{
 use core::{
     cell::UnsafeCell,
     ffi::{c_int, c_void},
+    hint::spin_loop,
     mem::MaybeUninit,
     ptr,
     sync::atomic::{AtomicBool, Ordering},
@@ -22,7 +23,7 @@ use core::{
 
 #[path = "run_queue.rs"]
 mod run_queue;
-use run_queue::Queue;
+use run_queue::{Item, Lane};
 
 use core::sync::atomic;
 #[path = "channel_epoch.rs"]
@@ -35,6 +36,14 @@ mod channel_gate;
 const WIDTH: usize = 32;
 const TEAMS: usize = 32;
 const SLOTS: usize = 1024;
+// A worker can exchange two runnable steps without borrowing Registry.
+// Lane storage is reused only after the last worker in its team is joined.
+static LANES: [[Lane; WIDTH]; TEAMS] = [const { [const { Lane {
+    head: atomic::AtomicUsize::new(0),
+    tail: atomic::AtomicUsize::new(0),
+    len: atomic::AtomicUsize::new(0),
+} }; WIDTH] }; TEAMS];
+static LINKS: [atomic::AtomicUsize; SLOTS] = [const { atomic::AtomicUsize::new(0) }; SLOTS];
 const BYTES: usize = 64 << 20;
 // After timers and below intrusive waiter addresses. All tickets are odd,
 // so a join can distinguish them from a standalone thread's heap block.
@@ -47,6 +56,7 @@ type Key = usize;
 type Key = u32;
 
 unsafe extern "C" {
+    fn pthread_mutex_trylock(mutex: *mut c_void) -> c_int;
     fn pthread_cond_init(condition: *mut c_void, attributes: *const c_void) -> c_int;
     fn pthread_cond_wait(condition: *mut c_void, mutex: *mut c_void) -> c_int;
     fn pthread_cond_destroy(condition: *mut c_void) -> c_int;
@@ -68,6 +78,7 @@ unsafe extern "C" {
     fn pthread_condattr_setclock(attributes: *mut c_void, clock: c_int) -> c_int;
     #[cfg(target_os = "linux")]
     fn pthread_condattr_destroy(attributes: *mut c_void) -> c_int;
+    fn pthread_cond_signal(condition: *mut c_void) -> c_int;
     fn pthread_cond_broadcast(condition: *mut c_void) -> c_int;
     fn pthread_key_create(
         key: *mut Key,
@@ -77,7 +88,19 @@ unsafe extern "C" {
     fn pthread_setspecific(key: Key, value: *const c_void) -> c_int;
 }
 
-static MUTEX: Lock = Lock(UnsafeCell::new(Opaque([0; 8])));
+// Every submission, completion and collection touches this mutex. Keep
+// it on a separate cache line from the state read before taking the lock.
+fn registry_mutex() -> *mut c_void {
+    #[repr(align(128))]
+    struct Aligned {
+        lock: Lock,
+    }
+    static MUTEX: Aligned = Aligned {
+        lock: Lock(UnsafeCell::new(Opaque([0; 8]))),
+    };
+    MUTEX.lock.0.get().cast()
+}
+
 // A worker may only take jobs from its own team. Give each registry slot
 // a stable wait address. Slot reuse follows the last pthread_join.
 static WORK: [Lock; TEAMS] = [const { Lock(UnsafeCell::new(Opaque([0; 8]))) }; TEAMS];
@@ -114,7 +137,7 @@ unsafe fn init_registry() -> bool {
     // No participant can observe a partly initialized registry. Unwind
     // initialized resources in reverse order on a failed first launch.
     unsafe {
-        if pthread_mutex_init(MUTEX.0.get().cast(), ptr::null()) != 0 {
+        if pthread_mutex_init(registry_mutex(), ptr::null()) != 0 {
             return false;
         }
         let mut count = 0;
@@ -133,17 +156,19 @@ unsafe fn init_registry() -> bool {
         for event in WORK[..count].iter().rev() {
             pthread_cond_destroy(event.0.get().cast());
         }
-        pthread_mutex_destroy(MUTEX.0.get().cast());
+        pthread_mutex_destroy(registry_mutex());
         false
     }
 }
 
 fn initialize() -> bool {
-    if !first_thread() {
-        return false;
-    }
-    // Serialize the one initialization attempt with the existing runtime
-    // mutex. No registry operation ever acquires that mutex.
+    first_thread() && ensure_registry()
+}
+
+// A channel may be created before any thread starts. The sole caller
+// initializes the registry in that case. After the first launch the
+// runtime mutex serializes initialization, as for a worker pool.
+fn ensure_registry() -> bool {
     locked(|| unsafe {
         if READY.load(Ordering::Acquire) {
             return true;
@@ -208,9 +233,6 @@ struct Team {
     width: usize,
     limit: usize,
     budget: usize,
-    // One FIFO per worker. Only links and small counters move when an
-    // idle worker takes half a queue. Stack and packet addresses are fixed.
-    queues: [Queue; WIDTH],
     started: usize,
     active: u64,
     closing: bool,
@@ -231,7 +253,6 @@ impl Team {
         width: 0,
         limit: 0,
         budget: 0,
-        queues: [Queue::EMPTY; WIDTH],
         started: 0,
         active: 0,
         closing: false,
@@ -247,15 +268,20 @@ impl Team {
 }
 
 #[derive(Clone, Copy)]
+enum Work {
+    Call(Entry),
+    Step,
+}
+
+#[derive(Clone, Copy)]
 struct Job {
     runner: usize,
     ticket: u64,
     team: u64,
-    entry: Option<Entry>,
+    entry: Option<Work>,
     data: *mut u8,
     charge: usize,
     result: usize,
-    next: usize,
     ready: bool,
 }
 
@@ -268,13 +294,12 @@ impl Job {
         data: ptr::null_mut(),
         charge: 0,
         result: 0,
-        next: 0,
         ready: false,
     };
 }
 
 // Only mixed socket/worker waits need a kernel wake. The driver owns
-// the descriptor until it removes the subscription under MUTEX. A
+// the descriptor until it removes the subscription under the registry mutex. A
 // notification coalesces and never waits for the reader.
 #[derive(Clone, Copy)]
 pub(crate) struct Wake {
@@ -285,6 +310,7 @@ pub(crate) struct Wake {
 struct Registry {
     wakes: [Option<Wake>; SLOTS],
     waiting: usize,
+    waiting_for_done: bool,
     teams: [Team; TEAMS],
     jobs: [Job; SLOTS],
     threads: usize,
@@ -308,6 +334,7 @@ impl Registry {
     const EMPTY: Self = Self {
         wakes: [None; SLOTS],
         waiting: 0,
+        waiting_for_done: false,
         teams: [Team::EMPTY; TEAMS],
         jobs: [Job::EMPTY; SLOTS],
         threads: 0,
@@ -373,7 +400,6 @@ impl Registry {
                 team: id,
                 charge,
                 result,
-                next: SLOTS,
                 ..Job::EMPTY
             };
             self.bytes += charge;
@@ -396,7 +422,7 @@ impl Registry {
         team.outstanding -= 1;
     }
 
-    fn publish(&mut self, ticket: u64, entry: Entry, data: *mut u8, home: usize) {
+    fn publish(&mut self, ticket: u64, entry: Work, data: *mut u8, home: usize) {
         let index = slot(ticket);
         let job = &mut self.jobs[index];
         if job.ticket != ticket || job.entry.is_some() {
@@ -407,16 +433,38 @@ impl Registry {
         STOP[index].store(false, Ordering::Release);
         let id = job.team;
         let team = self.team(id);
-        let home = if home < team.width { home } else { team.submitted as usize % team.width };
-        team.queued += 1;
+        let home = if home < team.width {
+            home
+        } else {
+            let n = team.submitted as usize;
+            // Change the first lane each round so tasks with the same
+            // position in every batch do not all start on one worker.
+            let offset = match entry {
+                Work::Step => n / team.width,
+                Work::Call(_) => 0,
+            };
+            n.wrapping_add(offset) % team.width
+        };
         team.submitted += 1;
         team.peak_bytes = team.peak_bytes.max(team.bytes);
-        team.peak_queued = team.peak_queued.max(team.queued);
         self.producers += team.unfinished.publish(team.width);
-        self.teams[team_index(id)].queues[home].push(&mut self.jobs, index);
+        self.enqueue(id, Item::new(index), home);
+        // Only an empty queue can leave the team asleep. Signal once
+        // on transition to nonempty. The worker passes on the wake if
+        // the queue still has work for another worker.
+        if self.team(id).queued == 1 {
+            signal_work(id);
+        }
     }
 
-    fn pop(&mut self, id: u64, worker: usize) -> Option<Job> {
+    fn enqueue(&mut self, id: u64, item: Item, home: usize) {
+        let team = self.team(id);
+        team.queued += 1;
+        team.peak_queued = team.peak_queued.max(team.queued);
+        LANES[team_index(id)][home].push(&LINKS, item);
+    }
+
+    fn pop(&mut self, id: u64, worker: usize, peer: Option<usize>) -> Option<Item> {
         let team = &mut self.teams[team_index(id)];
         if team.id != id || worker >= team.width {
             trap()
@@ -424,15 +472,16 @@ impl Registry {
         if team.queued == 0 {
             return None;
         }
-        let (index, stolen) = run_queue::take(
-            &mut team.queues[..team.width], &mut self.jobs, worker, team.steals,
-        ).unwrap_or_else(|| trap());
-        let job = &mut self.jobs[index];
-        job.runner = worker;
+        let lanes = &LANES[team_index(id)][..team.width];
+        let (item, stolen) = peer
+            .and_then(|index| lanes[index].take_one(&LINKS))
+            .map(|item| (item, 1))
+            .or_else(|| run_queue::take(lanes, &LINKS, worker, team.steals))
+            .unwrap_or_else(|| trap());
         team.active |= 1 << worker;
         team.steals += stolen as u64;
         team.queued -= 1;
-        Some(*job)
+        Some(item)
     }
 
     fn job(&self, ticket: u64) -> &Job {
@@ -452,7 +501,8 @@ const INLINE_BYTES: usize = 64;
 struct Packet(UnsafeCell<MaybeUninit<[u8; INLINE_BYTES]>>);
 // SAFETY: reservation gives a single submitter the slot, publication
 // transfers it to one worker, and completion passes it to one collector.
-// All three handoffs and subsequent reuse use the registry mutex.
+// The registry mutex orders publication, completion and reuse. A lane's
+// release and acquire order any intervening transfers between workers.
 unsafe impl Sync for Packet {}
 static PACKETS: [Packet; SLOTS] = [const { Packet(UnsafeCell::new(MaybeUninit::uninit())) }; SLOTS];
 
@@ -470,9 +520,21 @@ static SHARED: Shared = Shared(UnsafeCell::new(Registry::EMPTY));
 struct Guard;
 impl Guard {
     fn acquire() -> Self {
-        if !READY.load(Ordering::Acquire)
-            || unsafe { pthread_mutex_lock(MUTEX.0.get().cast()) } != 0
-        {
+        if !READY.load(Ordering::Acquire) {
+            trap();
+        }
+        // A short job often ends while the submitter is still publishing
+        // the next one. Limit retries before joining the blocking wait.
+        const EBUSY: c_int = 16;
+        let mutex = registry_mutex();
+        for _ in 0..6 {
+            match unsafe { pthread_mutex_trylock(mutex) } {
+                0 => return Self,
+                EBUSY => spin_loop(),
+                _ => trap(),
+            }
+        }
+        if unsafe { pthread_mutex_lock(mutex) } != 0 {
             trap();
         }
         Self
@@ -483,7 +545,7 @@ impl Guard {
     }
 
     fn wait(&mut self, event: &Lock) {
-        if unsafe { pthread_cond_wait(event.0.get().cast(), MUTEX.0.get().cast()) } != 0 {
+        if unsafe { pthread_cond_wait(event.0.get().cast(), registry_mutex()) } != 0 {
             trap();
         }
     }
@@ -507,9 +569,77 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if unsafe { pthread_mutex_unlock(MUTEX.0.get().cast()) } != 0 {
+        if unsafe { pthread_mutex_unlock(registry_mutex()) } != 0 {
             trap();
         }
+    }
+}
+
+// One cooperative task may take several turns on a ticket. A rotation
+// trades its packet for another paused task's packet, so the final slot
+// can differ from the one the registry gave us.
+enum Outcome {
+    Complete(usize),
+    Requeue(usize),
+    CheckPeers(usize),
+}
+
+// SAFETY: the caller has just removed this job from the queue. No other
+// worker may use its packet until rotation or publication of completion.
+unsafe fn run(
+    job: Job,
+    mut item: Item,
+    queue: &Lane,
+    peers: &[Lane],
+    budget: &mut u64,
+) -> Outcome {
+    let work = job.entry.unwrap_or_else(|| trap());
+    loop {
+        let index = item.index();
+        // The scheduler will deliver cancellation at the saved pause.
+        // A first step still has to run to a pause or completion.
+        if item.again() && STOP[index].load(Ordering::Acquire) {
+            return Outcome::Complete(index);
+        }
+        let mut context = Local { slot: index, nested: 0 };
+        let yielded = unsafe {
+            if pthread_setspecific(KEY, (&raw mut context).cast()) != 0 {
+                trap()
+            }
+            let yielded = match work {
+                Work::Call(entry) => {
+                    entry(job.data.cast(), job.data);
+                    false
+                }
+                Work::Step => super::super::tasks::step_job(PACKETS[index].0.get().cast()),
+            };
+            if pthread_setspecific(KEY, ptr::null()) != 0 {
+                trap()
+            }
+            yielded
+        };
+        if !yielded || STOP[index].load(Ordering::Acquire) {
+            return Outcome::Complete(index);
+        }
+        *budget -= 1;
+        if *budget == 0 {
+            return Outcome::Requeue(index);
+        }
+        let Some(next) = queue.rotate(&LINKS, index) else {
+            return Outcome::Requeue(index);
+        };
+        // An empty FIFO would resume the same task immediately. Give
+        // a queued job on another lane a chance to run first.
+        if next == index && peers.iter().any(Lane::has_work) {
+            return Outcome::CheckPeers(index);
+        }
+        item = Item::yielded(next);
+    }
+}
+
+fn signal_work(id: u64) {
+    if unsafe { pthread_cond_signal(WORK[team_index(id)].0.get().cast()) } != 0 {
+        trap()
     }
 }
 
@@ -519,50 +649,94 @@ extern "C" fn worker(argument: *mut c_void) -> *mut c_void {
     let mut guard = Guard::acquire();
     let team = guard.registry().team(id);
     let lane = team.started;
+    let width = team.width;
     team.started += 1;
+    let lanes = &LANES[team_index(id)][..width];
+    let queue = &lanes[lane];
+    // Continuous yields must not hide work behind a blocked peer. Visit
+    // the lanes in turn even if this worker's own FIFO never empties.
+    const BATCH: u64 = 64;
+    // Allow a few earlier checks when a FIFO empties. Bound these so
+    // workers cannot keep passing a single spare job back and forth.
+    const EARLY_CHECKS: usize = 4;
+    let mut checks = EARLY_CHECKS;
+    let mut budget = BATCH;
+    let mut distance = 0;
+    let mut prepared = None;
     loop {
-        let job = loop {
-            if let Some(job) = guard.registry().pop(id, lane) {
-                break job;
+        let mut peer = None;
+        if budget == 0 {
+            budget = BATCH;
+            checks = EARLY_CHECKS;
+            if width > 1 {
+                distance = distance % (width - 1) + 1;
+                peer = Some((lane + distance) % width);
+            }
+        }
+        let item = loop {
+            if let Some(item) = prepared.take() {
+                break item;
+            }
+            if let Some(item) = guard.registry().pop(id, lane, peer.take()) {
+                break item;
             }
             if guard.registry().team(id).closing {
                 return ptr::null_mut();
             }
             guard.wait(event);
+            // We are about to take one job under the same lock. Wake
+            // another worker before running any possibly blocking call.
+            if guard.registry().team(id).queued > 1 {
+                signal_work(id);
+            }
         };
+        let job = guard.registry().jobs[item.index()];
+        let peers: &[Lane] = if checks == 0 { &[] } else { lanes };
         drop(guard);
-        let mut context = Local {
-            slot: slot(job.ticket),
-            nested: 0,
-        };
-        // SAFETY: the submitter registered both the input and space for
-        // this entry's output. The ticket remains live through collection.
-        unsafe {
-            if pthread_setspecific(KEY, (&raw mut context).cast()) != 0 {
-                trap()
-            }
-            (job.entry.unwrap_or_else(|| trap()))(job.data.cast(), job.data);
-            if pthread_setspecific(KEY, ptr::null()) != 0 {
-                trap()
-            }
-        }
-        // Publish completion and check for another job under one lock.
+        let before = budget;
+        // SAFETY: pop transferred exclusive ownership from this team's FIFO.
+        let outcome = unsafe { run(job, item, queue, peers, &mut budget) };
         guard = Guard::acquire();
         let registry = guard.registry();
-        registry.jobs[slot(job.ticket)].ready = true;
-        let team = registry.team(id);
-        registry.producers -= team.unfinished.finish(team.width);
-        notify(&mut guard);
+        if budget != before {
+            registry.team(id).submitted += before - budget;
+        }
+        match outcome {
+            Outcome::Requeue(index) | Outcome::CheckPeers(index) => {
+                if matches!(outcome, Outcome::CheckPeers(_)) && !queue.has_work() {
+                    checks -= 1;
+                    // Take other work first. The next iteration starts
+                    // under this same guard, with the chosen job in hand.
+                    prepared = registry.pop(id, lane, None);
+                }
+                // Retain the ticket, charge, cancellation bit and producer.
+                registry.enqueue(id, Item::yielded(index), lane);
+            }
+            Outcome::Complete(index) => {
+                registry.jobs[index].runner = lane;
+                registry.jobs[index].ready = true;
+                let team = registry.team(id);
+                registry.producers -= team.unfinished.finish(team.width);
+                notify(&mut guard);
+            }
+        }
     }
 }
 
 fn notify(guard: &mut Guard) {
     let registry = guard.registry();
+    if !registry.waiting_for_done && registry.waiting == 0 {
+        return;
+    }
     registry.sleepers.notify();
     for wake in registry.wakes[..registry.waiting].iter().flatten() {
         (wake.signal)(wake.fd);
     }
-    guard.wake(&DONE);
+    // The registry mutex orders each wait with this broadcast. Timeouts
+    // can leave the flag set for one unnecessary broadcast.
+    if core::mem::take(&mut registry.waiting_for_done) {
+        guard.wake(&DONE);
+    }
 }
 
 pub(super) fn depart(removed: &AtomicBool) {
@@ -717,36 +891,31 @@ unsafe extern "C" fn witchy_worker_submit(
         guard = Guard::acquire();
         data
     };
-    guard.registry().publish(ticket, entry, data, WIDTH);
-    // Workers sleep only when this queue is empty. Wake its sleepers
-    // on the transition to nonempty. The same lock orders both actions.
-    if guard.registry().team(id).queued == 1 {
-        guard.wake(&WORK[team_index(id)]);
-    }
+    guard.registry().publish(ticket, Work::Call(entry), data, WIDTH);
     ticket
 }
 
 // Stack steps have a two-word input and publish no output bytes. Their
 // result stays on the original task, protected by the same mutex handoff.
-pub(crate) unsafe fn publish_step(team: u64, entry: Entry, input: [u64; 2], home: usize) -> u64 {
+pub(crate) unsafe fn publish_step(team: u64, input: [u64; 2], home: usize) -> u64 {
     let mut guard = Guard::acquire();
     let Some(ticket) = guard.registry().reserve(team, 16, 0) else {
         return 0;
     };
     let data = packet(ticket);
     unsafe { ptr::copy_nonoverlapping(input.as_ptr(), data.cast(), 2) };
-    guard.registry().publish(ticket, entry, data, home);
-    if guard.registry().team(team).queued == 1 {
-        guard.wake(&WORK[team_index(team)]);
-    }
+    guard.registry().publish(ticket, Work::Step, data, home);
     ticket
 }
 
-pub(crate) fn take_step(ticket: u64) -> Option<usize> {
+pub(crate) fn take_step(ticket: u64, cancel: bool) -> Option<usize> {
     let mut guard = Guard::acquire();
     let registry = guard.registry();
     let job = registry.job(ticket);
     if !job.ready {
+        if cancel {
+            STOP[slot(ticket)].store(true, Ordering::Release);
+        }
         return None;
     }
     let home = job.runner;
@@ -780,6 +949,7 @@ pub(super) unsafe fn collect(ticket: u64, out: *mut u8, result: usize) {
     let mut guard = Guard::acquire();
     while !guard.registry().job(ticket).ready {
         let round = guard.park(false);
+        guard.registry().waiting_for_done = true;
         guard.wait(&DONE);
         guard.registry().sleepers.resume(round, false);
     }
@@ -810,6 +980,11 @@ pub(crate) fn is_event(handle: u64) -> bool {
 
 pub(crate) fn is_ticket(handle: u64) -> bool {
     is_event(handle) && handle & 1 != 0
+}
+
+pub(crate) fn channel_ready(token: u64) -> bool {
+    let epoch = token >> 8;
+    token & 255 == 1 && is_event(epoch) && epoch & 1 == 0 && channel_gate::changed(epoch)
 }
 
 /// Polling an unknown or collected generation reports closed. A matching
@@ -910,6 +1085,7 @@ pub(crate) fn wait(entries: &[u64], timeout: u32, clock: bool) {
     } else {
         None
     };
+    guard.registry().waiting_for_done = true;
     // The scheduler inspects readiness after every wake, including a
     // timeout or a completion for a different team.
     #[cfg(target_os = "macos")]
@@ -919,7 +1095,7 @@ pub(crate) fn wait(entries: &[u64], timeout: u32, clock: bool) {
             nanos: i64::from(timeout % 1000) * 1_000_000,
         };
         unsafe {
-            pthread_cond_timedwait_relative_np(DONE.0.get().cast(), MUTEX.0.get().cast(), &duration)
+            pthread_cond_timedwait_relative_np(DONE.0.get().cast(), registry_mutex(), &duration)
         }
     };
     #[cfg(target_os = "linux")]
@@ -934,7 +1110,7 @@ pub(crate) fn wait(entries: &[u64], timeout: u32, clock: bool) {
         until.nanos += i64::from(timeout) * 1_000_000;
         until.seconds += until.nanos / 1_000_000_000;
         until.nanos %= 1_000_000_000;
-        unsafe { pthread_cond_timedwait(DONE.0.get().cast(), MUTEX.0.get().cast(), &until) }
+        unsafe { pthread_cond_timedwait(DONE.0.get().cast(), registry_mutex(), &until) }
     };
     #[cfg(target_os = "macos")]
     const TIMED_OUT: c_int = 60;

@@ -45,7 +45,7 @@ entries, which it polls together.
 | `runtime.reported()` | The sum of what the tasks of every `block_on` so far reported (`report(value)`). |
 | `RunError` | `NoMemory`, `InsideTask`, `Stalled`, `BadLimits`. `impl From<RunError> for U64` gives a number for each (1 to 4), which `?` calls in a function whose errors are numbers: `Runtime.new(&allocator)?` in a `main` that returns `Result<(), U64>`. |
 | `Discard` | A runtime's memory is given back when its scope ends. No task is left then: a runtime waits in `block_on` and nowhere else. |
-| `pass()` | In a task: lets every task already queued run first. |
+| `pass()` | Yields to the tasks already queued in this runtime. A movable [`Cores`](cores.md) task goes to the back of its worker’s queue. |
 | `wait(key)`, `waiter(key)` | Waits for `key`, a number below 2^48 (an address the waiter owns, by convention), to be raised: the wait is a `Waiter` in the task's own frame ([the wait queue](wasm-scheduler-waiters.md)). |
 | `Asker.new(&allocator)` | What a task asks its scheduler through: an owner, given back when its scope ends. `asker.key()` is a number no other live asker has. |
 | `raise(&asker, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered for the waits that begin among the steps it was raised in. |

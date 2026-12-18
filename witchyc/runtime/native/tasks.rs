@@ -1,5 +1,5 @@
 //! Cooperative tasks on guarded stacks. A scheduler owns the handle,
-//! and may lend a stack to one worker until a completion ticket is
+//! and may lend a stack to a worker team until a completion ticket is
 //! collected. No Rust reference or thread-local binding spans a switch.
 
 #[path = "hardware_trap.rs"]
@@ -48,15 +48,14 @@ enum Status {
     Running,
 }
 
+#[repr(C)]
 struct Task {
-    task: Context,
-    caller: Context,
     parent: *mut Task,
     handle: u64,
     word: u64,
     status: Status,
-    // Accessed only by the scheduler. The worker owns word, status and
-    // both contexts until it has published completion of this ticket.
+    // A ticket gives the worker both contexts, word and status. Only
+    // the scheduler assigns the team and updates the handoff.
     team: u64,
     // Only a root or pinned child inherits a team without dispatching
     // itself. The scheduler owns pin depth. A worker may request a pin
@@ -64,6 +63,8 @@ struct Task {
     inherited: u64,
     pins: usize,
     request_pin: bool,
+    task: Context,
+    caller: Context,
     handoff: Handoff,
     entry: Entry,
     mapping: *mut c_void,
@@ -71,8 +72,8 @@ struct Task {
     input: [u64; LANES],
 }
 
-// Task allocation requires 16-byte alignment. Assembly receives pointers to
-// the individual contexts, regardless of Task field order.
+// Keep the pause word and status adjacent and the large input buffer last.
+// Assembly receives each context by address and requires 16-byte alignment.
 const _: () = {
     use core::mem::offset_of;
     assert!(align_of::<Task>() == 16);
@@ -257,8 +258,6 @@ unsafe extern "C" fn witchy_task_spawn(
     let context = unsafe { task_switch::initial(task, start.add(stack)) };
     unsafe {
         task.write(Task {
-            task: context,
-            caller: Context([0; 22]),
             parent: ptr::null_mut(),
             handle,
             word: 0,
@@ -267,6 +266,8 @@ unsafe extern "C" fn witchy_task_spawn(
             inherited: 0,
             pins: 0,
             request_pin: false,
+            task: context,
+            caller: Context([0; 22]),
             handoff: Handoff::NEW,
             entry,
             mapping,
@@ -322,8 +323,15 @@ extern "C" fn witchy_task_step(handle: u64, word: u64) -> u64 {
         if (*task).team == 0 {
             return resume(task, word);
         }
-        // A worker may set request_pin. Do not inspect it until after
-        // collection. Only a local resume changes the nesting depth.
+        team_step(task, word)
+    }
+}
+
+// Keep the local resume path small when worker support is linked in.
+#[inline(never)]
+unsafe fn team_step(task: *mut Task, word: u64) -> u64 {
+    unsafe {
+        // A worker may set request_pin. Read it only after collection.
         let mut token = if (*task).pins != 0 {
             resume(task, word)
         } else {
@@ -412,18 +420,33 @@ extern "C" fn witchy_task_attach(handle: u64, team: u64) {
     }
 }
 
-unsafe extern "C" fn step_job(input: *const u64, _: *mut u8) {
-    // Publication hands this worker the only right to enter the stack.
-    // Nothing below refers to this worker after returning from resume.
-    unsafe { resume(input.read() as *mut Task, input.add(1).read()) };
+const CANCELLED: u64 = 1 << 63;
+const PASS: u64 = (1 << 59) | 1;
+
+// The worker still owns the stack and the two-word packet. Only a plain
+// pass or an already changed channel epoch needs no scheduler decision.
+// Leave the paused word intact until the next worker actually resumes it.
+pub(super) unsafe fn step_job(input: *mut u64) -> bool {
+    use super::threads::workers;
+    unsafe {
+        let task = input.read() as *mut Task;
+        let word = input.add(1).read();
+        let token = resume(task, word);
+        if word == CANCELLED || !matches!((*task).status, Status::Paused)
+            || !(token == PASS || workers::channel_ready(token))
+        {
+            return false;
+        }
+        input.add(1).write(token + 4);
+        true
+    }
 }
 
 unsafe fn dispatch(task: *mut Task, word: u64) -> u64 {
     use super::threads::workers;
-    const CANCELLED: u64 = 1 << 63;
     const ALSO: u64 = 1 << 61;
     unsafe {
-        match (*task).handoff.poll(workers::take_step) {
+        match (*task).handoff.poll(|ticket| workers::take_step(ticket, word == CANCELLED)) {
             State::Running(ticket) => return (ticket << 8) | 1,
             State::Returned { sent_cancel } => {
                 if (*task).request_pin || word != CANCELLED || sent_cancel || matches!((*task).status, Status::Finished)
@@ -449,7 +472,7 @@ unsafe fn dispatch(task: *mut Task, word: u64) -> u64 {
         let team = (*task).team;
         let input = [task as u64, word];
         let ticket = (*task).handoff.lend(word == CANCELLED, |home| {
-            workers::publish_step(team, step_job, input, home)
+            workers::publish_step(team, input, home)
         });
         if ticket == 0 {
             // Resource pressure cannot strand or duplicate an admitted task.

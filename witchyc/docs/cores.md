@@ -153,13 +153,27 @@ use the calling thread at every width with the same transfer rules.
 
 The scheduler owns all host wait registrations and polls between finite
 batches of ready work. Each movable step normally returns to the worker
-that last ran it. An idle worker takes half a neighbour's backlog.
-A busy stack has one outstanding ticket. A wake or cancellation during
-a switch cannot resume it before the worker returns ownership. The
+that last ran it. On `pass()`, a worker puts the task behind the work
+already queued on that worker. It can do the same for a single
+`ThreadChannel` wait if the channel has already changed. Socket, timer,
+key and multiple waits go back to the scheduler.
+
+An idle worker takes half a neighbour's backlog. A worker about to
+resume the same task can also take queued work from a neighbour first.
+It tries this up to four times per 64 local yields to limit how often
+a spare job changes hands. Every 64 yields it checks one other queue
+even if its own stays busy, visiting the team in turn. This lets it
+pick up jobs queued behind a blocked worker. Tasks on different workers
+can run concurrently and have no global turn order.
+
+A busy stack has one outstanding ticket across these turns. Cancellation
+marks the ticket. A worker that sees the request returns the paused stack
+to the scheduler before the next resume. A running step must still pause
+or finish before anyone can collect or reclaim its stack. The
 coordinator can run a step itself under [pool pressure](parallel.md#bounds-and-publication)
 or to finish a multi-entry wait. Every worker is joined before `block_on`
-returns. `submitted()` and `steals()` count worker steps submitted and
-queued steps taken by other workers in the last run. `reported()` sums
+returns. `submitted()` counts worker steps, including local requeues.
+`steals()` counts queued steps taken by other workers. `reported()` sums
 task reports. A local run submits and steals zero steps.
 
 The native process shares 16,384 task slots, 16,384 timers and 4,096
@@ -167,9 +181,11 @@ thread-channel gates. A scheduler has at most 4,096 native tasks. Each
 channel has one mutex, two rings of slot addresses and one preallocated
 box per slot. A sender takes an empty slot, writes its value and publishes
 the slot. The receiver takes a published slot, moves the value out and
-returns the empty slot. The mutex protects slot ownership and wake
-registration. Moving values, allocation, disposal, signalling and waiting
-happen outside it. A waiter registers a numeric epoch under that mutex.
+returns the empty slot. Until the first native thread starts, only one
+caller can access the rings. From the first launch onward the mutex
+protects slot ownership and wake registration, including for channels
+created earlier. Moving values, allocation, disposal, signalling and
+waiting happen outside it. A waiter registers a numeric epoch.
 Publication changes the epoch before signalling. A late poll detects
 the change even after gate reuse. Wasm uses a local wait list.
 
@@ -186,8 +202,9 @@ On a native builder with a release compiler
 and no Wasm host, run `python3 scripts/test-multicore.py --native-only`
 from `witchyc`. The [Loom suite](../tools/native-loom/src/lib.rs)
 uses the production task slots, run queues, handoff, channel queues,
-wake epochs and sleeper counts with small tables. It models the guest
-boxes and the operating system's waits.
+wake epochs and sleeper counts with small tables. It checks that a worker
+stealing a task during a yield sees the updated packet. It models the
+guest boxes and the operating system's waits.
 Set `WITCHY_LOOM_FULL=1` for the longer FIFO search. These models cover
 bounded cases. The native tests separately force a real guarded stack to
 resume on a different OS thread.
