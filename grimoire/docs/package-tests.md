@@ -201,6 +201,57 @@ A case whose parameters need a value names it on the command line, after the pro
 
 A directory's path must resolve without a symbolic link. A slot left without a value blocks its case, and the run fails. An unselected case opens nothing.
 
+## Virtual directories in native tests
+
+Use `testing.directory(allocator)` to exercise ordinary file code without granting a
+host path. The test owns the controller. Pass `files.reader()` or `files.writer()`
+to the function under test as an ordinary `&Dir<Read>` or `&Dir<Write>`.
+The [frozen publisher tests](../native/test.wy) use the same operation with a
+real write grant and a virtual one in a single case.
+
+```witchy
+import fs
+import testing
+
+test fn publication_retries(allocator: &Allocator) -> Result<(), Failure>:
+    let files = testing.directory(allocator)
+    files.seed("main", "old".as_bytes())
+    files.seed("stage/program", "new".as_bytes())
+    files.fail_rename(1)
+    if let Ok(_) = files.writer().rename("stage/program", "main"):
+        return testing.ok(false)
+    testing.eq_u64(files.rename_count(), 1)?
+    testing.ok(files.rename_was("stage/program", "main"))?
+    testing.eq_u64(files.rename_result(), 5)?
+    if let Err(why) = files.writer().rename("stage/program", "main"):
+        return testing.ok(false)
+    files.close()
+    return Ok(())
+```
+
+Seeding creates missing parent directories. A fault names a one-based rename
+attempt on this root. An invalid path consumes no attempt. The selected attempt
+reports `Io` before either name changes. A second pending fault, a past attempt,
+or a fault left unused fails the case. The controller retains the paths and
+numeric status of the latest valid attempt. Check the count before interpreting
+a zero status. Fixtures and fault arguments are ordinary checked code. The
+runner tracks their dependencies, supplied inputs and compiler version when
+deciding whether to reuse a result.
+
+The model supports regular files, probes, creating and removing directories,
+removing files, file renames, ordinary readers, snapshots, and staged writes
+including append, exclusive creation and abandon. A reader keeps the bytes it
+opened across replacement. Use a real grant for listings, child directory
+handles, directory renames, links and host-specific behavior. An unsupported
+operation fails the case without accessing disk.
+
+Each case starts empty. It can create four independent roots. Each has 16 nodes
+including parents, 4,096 bytes per file, eight simultaneous file handles, and
+128 opens over the case. Close a file to reuse its storage. A stale handle
+cannot reach the next file. Exceeding the simulator limits fails the test.
+Guest allocations retain their ordinary limits. The test adapter is unavailable
+to release programs and Wasm tests.
+
 ## Properties and proofs
 
 Import `prop` for deterministic trials, record derives, custom strategies and shrinking in Witchy.

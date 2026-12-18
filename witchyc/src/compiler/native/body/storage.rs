@@ -26,6 +26,7 @@ pub(super) enum Runtime {
     ReadInputBulk,
     ReadSmall,
     DirectoryPath,
+    TestSeed,
     ClockNow,
     ClockMonotonic,
     ClockTimer,
@@ -258,6 +259,7 @@ impl Runtime {
             Self::ReadInputLocal => base("witchy_read_local", 2, true),
             Self::ReadSmall => base("witchy_directory_read_small", 3, true),
             Self::DirectoryPath => base("witchy_directory_path", 3, false),
+            Self::TestSeed => base("witchy_test_io_seed", 3, false),
             Self::ReadInputBulk => base("witchy_read_input_bulk", 3, true),
             Self::Net => base("witchy_native_net", 4, true),
             Self::CopySlice => base("witchy_copy_slice", 3, false),
@@ -275,6 +277,25 @@ impl Body<'_, '_> {
         arguments: &[Value],
     ) -> Result<Option<Value>> {
         let (name, count, returns, requires_aws_lc) = function.signature();
+        // Bind the adapter at emission. Ordinary images keep the direct calls,
+        // including when they import testing without using a virtual directory.
+        let name = if self.plan.test_directories {
+            match function {
+                Runtime::Directory => "witchy_test_io_directory",
+                Runtime::DirectoryPath => "witchy_test_io_directory_path",
+                Runtime::ReadSmall => "witchy_test_io_directory_read_small",
+                Runtime::FileStatus => "witchy_test_io_file_status",
+                Runtime::FileByte => "witchy_test_io_file_byte",
+                Runtime::FileSnapshotRemaining => "witchy_test_io_file_snapshot_remaining",
+                Runtime::FileRead => "witchy_test_io_file_read",
+                Runtime::FileClose => "witchy_test_io_file_close",
+                Runtime::SeekFile => "witchy_test_io_file_seek",
+                Runtime::WriteFile => "witchy_test_io_write_file",
+                _ => name,
+            }
+        } else {
+            name
+        };
         self.requires_aws_lc |= requires_aws_lc;
         let mut signature = self.module.make_signature();
         signature.params.resize(count, AbiParam::new(I64));

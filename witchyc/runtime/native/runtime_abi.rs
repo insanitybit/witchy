@@ -10,6 +10,7 @@ mod net_access;
 mod io_calls;
 mod plan_number;
 mod case_time;
+mod test_status;
 mod clock_random;
 mod console;
 mod stderr_grant;
@@ -202,6 +203,9 @@ fn witchy_run_guest(
     let case_ns = entered.and_then(|t| deadline::monotonic_ns()?.checked_sub(t));
     let status = if output && (!console::finish() || stdout.flush() < 0) { 2 } else { status };
     heap::report_allocations();
+    if case_ns.is_some() && case_time::unused_fault() {
+        return test_status::UNUSED_FAULT;
+    }
     if case_ns.is_some_and(|ns| !case_time::report(ns)) {
         return 2;
     }

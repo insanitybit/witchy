@@ -847,6 +847,10 @@ mod native_manifest;
 mod native_package_clock;
 
 #[cfg(witchy_native_host)]
+#[path = "wasm_cli/native_package_directories.rs"]
+mod native_package_directories;
+
+#[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_package_changes.rs"]
 mod native_package_changes;
 

@@ -38,7 +38,10 @@ pub fn prepare(out: &Path, archive: &Path) -> io::Result<()> {
     let mut exports: Vec<_> = names
         .lines()
         .filter(|name| {
+            // A virtual I/O adapter is linked on demand by the system
+            // linker. Never root its code or storage in a general image.
             name.starts_with("_witchy_")
+                && !name.starts_with("_witchy_test_io_")
                 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
         .collect();

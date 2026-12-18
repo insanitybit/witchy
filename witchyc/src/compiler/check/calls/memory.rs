@@ -425,6 +425,17 @@ impl Checker<'_> {
             return Ok((ty, Value::Foreign(symbol.into(), values)));
         }
         Ok(match method {
+            "test_directory" => {
+                use crate::compiler::host::{Host, HostOp, Right};
+                if !self.reach.standard(self.module) {
+                    return Err(error("use testing.directory to create a virtual directory in a package test"));
+                }
+                let [allocator] = args else { return Err(error("memory.test_directory takes an allocator borrow")); };
+                let saved = (self.lent(), self.carried.len());
+                let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
+                self.unlend(saved);
+                (Ty::Host(Host::Dir(Right::All)), Value::Host(HostOp::TestDirectory, None, vec![allocator?]))
+            }
             "fresh_position" => {
                 let [allocator] = args else { return Err(error("memory.fresh_position takes an allocator borrow")); };
                 let saved = (self.lent(), self.carried.len());

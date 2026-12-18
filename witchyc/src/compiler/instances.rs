@@ -25,6 +25,8 @@ pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instan
     pub byte_input_only: bool,
     /// An emitted function moves the clock, as only a package test's may.
     pub sets_clock: bool,
+    /// Route calls through the test adapter only in images that use it.
+    pub test_directories: bool,
     /// Per method of an impl of a trait with type parameters (`Limit.clamp#1`): the impl's header.
     pub headers:std::collections::BTreeMap<String,String>,
     /// Bodies nothing reaches: not emitted, but held to the limits their types decide (concrete.rs).
@@ -153,6 +155,7 @@ struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec
     latest: Vec<Option<u32>>,
     byte_input: bool,
     sets_clock: bool,
+    test_directories: bool,
     other_input: bool,
     /// What `nosuspend` type parameters ask of each instance (effects.rs).
     quiet:super::effects::Quiet}
@@ -397,6 +400,7 @@ impl Builder {
             Value::Host(op, p, values) => {
                 self.other_input |= *op == super::host::HostOp::InputBulk;
                 self.sets_clock |= *op == super::host::HostOp::ClockSet;
+                self.test_directories |= op.test_directory();
                 if let Some(p) = p { self.place(p, owner, args)?; }
                 self.operands(values, owner, args)?;
             }
@@ -645,7 +649,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
             return Err(error("duplicate specialization for these type arguments"));
         }
     }
-    let mut b=Builder{cases,constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let mut b=Builder{cases,constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,test_directories:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     // Initializers were checked on their original bodies, including all
     // proof sites. A published value has no runtime function or ABI limits.
     let nongeneric=b.functions.iter().enumerate()
@@ -662,6 +666,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let reached=b.pending.len();b.limit=usize::MAX;
     let byte_input_only = b.byte_input && !b.other_input;
     let sets_clock = b.sets_clock;
+    let test_directories = b.test_directories;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
     if !b.movable.is_empty() {
         b.check_movable()?;
@@ -679,7 +684,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
         let required=format!("{}.",found.trait_name);
         for name in &trait_methods { if let Some(method)=name.strip_prefix(&required) { headers.insert(found.method(method),found.header.clone()); } }
     }
-    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only,sets_clock})
+    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only,sets_clock,test_directories})
 }
 
 #[cfg(test)]

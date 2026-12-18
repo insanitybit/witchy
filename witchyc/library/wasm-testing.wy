@@ -73,3 +73,50 @@ pub fn report_result(result: Result<(), Failure>, output: &Console<Write>):
             output.print_word(failure.site)
             output.print_word(failure.actual)
             output.print_word(failure.expected)
+
+// A native package test owns the controller. Give the code under test
+// only the ordinary directory borrow it needs.
+pub sealed type TestDirectory:
+    root: Dir
+
+pub fn directory(allocator: &Allocator) -> TestDirectory:
+    let root: Dir = memory.test_directory(allocator)
+    return TestDirectory(root)
+
+impl TestDirectory:
+    pub fn reader(test: &TestDirectory) -> &Dir<Read>:
+        return &(*test).root
+
+    pub fn writer(test: &TestDirectory) -> &Dir<Write>:
+        return &(*test).root
+
+    // Install a file and its parent directories before running the operation.
+    pub fn seed(test: &TestDirectory, path: &str, contents: &[U8]):
+        let root = &(*test).root
+        root.raw_path(path.as_bytes())
+        root.raw_test_seed(contents)
+
+    // The nth valid rename on this root fails once, before either name changes.
+    pub fn fail_rename(test: &TestDirectory, nth: U64):
+        let root = &(*test).root
+        root.raw_test_fail_rename(nth)
+
+    pub fn rename_count(test: &TestDirectory) -> U64:
+        let root = &(*test).root
+        return root.raw_test_rename_count()
+
+    // The last rename's file-system status. Zero means success.
+    pub fn rename_result(test: &TestDirectory) -> U64:
+        let root = &(*test).root
+        return root.raw_test_rename_result()
+
+    pub fn rename_was(test: &TestDirectory, from: &str, to: &str) -> Bool:
+        let root = &(*test).root
+        root.raw_path(from.as_bytes())
+        root.raw_rename_from()
+        root.raw_path(to.as_bytes())
+        return root.raw_test_rename_matches() != 0
+
+    pub fn close(test: TestDirectory):
+        let TestDirectory(root) = test
+        let closed = root.raw_close()

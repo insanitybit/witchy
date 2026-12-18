@@ -2,6 +2,8 @@
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
+#[path = "test_directory.rs"]
+mod test_directory;
 
 use super::global::{Global, State};
 use core::ffi::c_int;

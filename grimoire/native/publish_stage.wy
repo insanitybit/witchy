@@ -1,0 +1,22 @@
+import fs
+import span
+import string
+
+// Keep validation and the single publication operation together. This
+// consumes the stage argument on success and on failure.
+pub fn publish(stage: String, target: &Dir<Write>, allocator: &Allocator) -> Result<(), U64>:
+    using mut name: String = stage:
+        let path = name.span()
+        let stem = ".grimoire-build."
+        let mut valid = path.starts_with_text(stem) && path.len() == stem.byte_len() + 6
+        if valid:
+            for value in path.part(stem.byte_len(), path.len()).as_bytes():
+                let byte = *value
+                if !(byte >= 'a' && byte <= 'z') && !(byte >= 'A' && byte <= 'Z') && !(byte >= '0' && byte <= '9'):
+                    valid = false
+        if !valid:
+            return Err(2)
+        name.push_text(allocator, "/app/program")?
+        if let Err(_) = target.rename(name.as_str(), "main"):
+            return Err(1)
+        return Ok(())

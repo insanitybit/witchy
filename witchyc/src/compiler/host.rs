@@ -390,9 +390,22 @@ pub(super) enum HostOp {
     P256Verify,
     RsaPkcs1Sha256Verify,
     LocalExchange,
+    /// Private to the standard testing library. Only a package test can
+    /// construct a virtual root or inspect its script.
+    TestDirectory,
+    TestSeed,
+    TestFailRename,
+    TestRenameCount,
+    TestRenameResult,
+    TestRenameMatches,
 }
 
 impl HostOp {
+    pub fn test_directory(self) -> bool {
+        matches!(self, Self::TestDirectory | Self::TestSeed | Self::TestFailRename
+            | Self::TestRenameCount | Self::TestRenameResult | Self::TestRenameMatches)
+    }
+
     /// A public operation, `provider.raw_sha256(data, digest)`: no receiver, so no authority; the
     /// slices it takes, in order.
     pub fn public(name: &str) -> Option<(Self, &'static [bool])> {
@@ -422,6 +435,11 @@ impl HostOp {
         let files = matches!(on, Host::Dir(_) | Host::File(_));
         let (reads, writes) = match on { Host::Dir(right) => (right.reads(), right.writes()), _ => (false, false) };
         Some(match (name, on) {
+            ("raw_test_seed", Host::Dir(Right::All)) => (Self::TestSeed, Operand::Bytes(false), Out::Nothing),
+            ("raw_test_fail_rename", Host::Dir(Right::All)) => (Self::TestFailRename, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_test_rename_count", Host::Dir(Right::All)) => (Self::TestRenameCount, Operand::None, Out::Number),
+            ("raw_test_rename_result", Host::Dir(Right::All)) => (Self::TestRenameResult, Operand::None, Out::Number),
+            ("raw_test_rename_matches", Host::Dir(Right::All)) => (Self::TestRenameMatches, Operand::None, Out::Number),
             ("raw_path_byte", Host::Dir(_)) => (Self::PathByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_path", Host::Dir(_)) => (Self::PathBytes, Operand::Bytes(false), Out::Nothing),
             // A file has one right: a full `Dir` opens through its `Dir<Read>` or `Dir<Write>` view.

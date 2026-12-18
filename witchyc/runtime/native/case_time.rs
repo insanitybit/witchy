@@ -32,10 +32,23 @@ extern "C" fn witchy_test_order(bound: u64) -> u64 {
     u64::from(PREFIX[index].load(Relaxed).saturating_sub(1)).min(bound)
 }
 
+static TEST_IMAGE: AtomicBool = AtomicBool::new(false);
+pub(super) fn admitted() -> bool {
+    TEST_IMAGE.load(Relaxed)
+}
+
+// A test can return early without explicitly closing its controller.
+// Check outstanding expectations also on the ordinary return path.
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+pub(super) fn expect_fault() { PENDING.fetch_add(1, Relaxed); }
+pub(super) fn used_fault() { PENDING.fetch_sub(1, Relaxed); }
+pub(super) fn unused_fault() -> bool { PENDING.load(Relaxed) != 0 }
+
 static WANTED: AtomicBool = AtomicBool::new(false);
 
 /// Read what the runner asks, before the guest can start a thread.
 pub(super) fn admit() {
+    TEST_IMAGE.store(true, Relaxed);
     unsafe extern "C" {
         fn getenv(name: *const c_char) -> *const c_char;
     }

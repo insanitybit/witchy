@@ -36,7 +36,7 @@ pub(super) fn bind_snapshot(slot: usize, length: u64) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_file_snapshot_remaining(handle: u64) -> u64 {
+pub(super) extern "C" fn witchy_file_snapshot_remaining(handle: u64) -> u64 {
     if handle == SNAPSHOT {
         return witchy_snapshot_remaining();
     }
@@ -66,7 +66,7 @@ fn read_file(slot: u32, out: Option<&mut [u8]>) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_file_status(handle: u64) -> u64 {
+pub(super) extern "C" fn witchy_file_status(handle: u64) -> u64 {
     if (1..=5).contains(&handle) {
         return handle;
     }
@@ -81,7 +81,7 @@ extern "C" fn witchy_file_status(handle: u64) -> u64 {
 /// `File<Read>.raw_seek(offset)`: position a regular file the program opened; its size
 /// plus one, or 0 when it cannot be positioned (a snapshot, the launch grant, a listing).
 #[unsafe(no_mangle)]
-extern "C" fn witchy_file_seek(handle: u64, offset: u64) -> u64 {
+pub(super) extern "C" fn witchy_file_seek(handle: u64, offset: u64) -> u64 {
     if handle == SNAPSHOT || offset > i64::MAX as u64 {
         return 0;
     }
@@ -96,7 +96,7 @@ extern "C" fn witchy_file_seek(handle: u64, offset: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_file_byte(handle: u64) -> u64 {
+pub(super) extern "C" fn witchy_file_byte(handle: u64) -> u64 {
     if handle == SNAPSHOT {
         return witchy_snapshot_byte();
     }
@@ -107,7 +107,7 @@ extern "C" fn witchy_file_byte(handle: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_file_read(handle: u64, address: u64, count: u64) -> u64 {
+pub(super) unsafe extern "C" fn witchy_file_read(handle: u64, address: u64, count: u64) -> u64 {
     let out = address as *mut u8;
     if handle == SNAPSHOT {
         return unsafe { witchy_snapshot_read(out, count as usize) };
@@ -127,7 +127,7 @@ unsafe extern "C" fn witchy_file_read(handle: u64, address: u64, count: u64) -> 
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_file_close(handle: u64) -> u64 {
+pub(super) extern "C" fn witchy_file_close(handle: u64) -> u64 {
     if (1..=5).contains(&handle) {
         return 0;
     }

@@ -116,6 +116,8 @@ impl HostOp {
             Self::NetOnlyBytes | Self::NetConnectBytes | Self::NetStartConnect => unreachable!("native network operations are refused before Wasm emission"),
             Self::InputBulk | Self::ReadSmall | Self::OpenPlainList | Self::OpenEntries | Self::PathBytes | Self::RemoveEmptyDir | Self::RenameNew => unreachable!("native directory operations are refused before Wasm emission"),
             Self::SnapshotRemaining => "fs_snapshot_remaining", Self::SeekFile => "fs_seek",
+            Self::TestDirectory | Self::TestSeed | Self::TestFailRename | Self::TestRenameCount
+                | Self::TestRenameResult | Self::TestRenameMatches => unreachable!("checked before Wasm emission"),
             Self::ClockSet => "clock_set",
             Self::ClockNow => "clock_now_ms", Self::ClockTimer => "clock_timer", Self::ClockTimerEnd => "clock_timer_end", Self::ClockMonotonic => "clock_monotonic_ns", Self::RandNext => "rand_u64", Self::GrantNameByte => "grant_name_byte", Self::GrantLookup => "grant_lookup",
             Self::RandP384Agree => "rand_p384_agree",
@@ -160,6 +162,8 @@ impl HostOp {
             Self::SnapshotRemaining => Family::FileSnapshot,
             Self::SeekFile => Family::FileSeek,
             Self::ClockMonotonic => Family::ClockSteady,
+            Self::TestDirectory | Self::TestSeed | Self::TestFailRename | Self::TestRenameCount
+                | Self::TestRenameResult | Self::TestRenameMatches => unreachable!("checked before Wasm emission"),
             Self::ClockSet => Family::TestClock,
             Self::ClockNow | Self::ClockTimer | Self::ClockTimerEnd => Family::Clock, Self::RandNext | Self::RandP384Agree | Self::RandP384Start | Self::RandP384Public | Self::RandP384Finish | Self::RandP384Close => Family::Rand, Self::GrantNameByte | Self::GrantLookup => Family::Grants,
             Self::EnvNameByte | Self::EnvLookup | Self::EnvValueByte => Family::Env,

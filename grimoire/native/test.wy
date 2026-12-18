@@ -1,0 +1,141 @@
+import fs
+import string
+import testing
+import "publish_stage.wy"
+
+fn publish(target: &Dir<Write>, allocator: &Allocator, stage: &str) -> U64:
+    let Ok(name): String = String.from_str(allocator, stage) else Err(code):
+        unreachable
+    match publish_stage.publish(name, target, allocator):
+        Ok:
+            return 0
+        Err(code):
+            return code
+
+fn check_file(root: &Dir<Read>, path: &str, contents: &str) -> Result<(), Failure>:
+    let mut bytes: [U8; 32] = [0; 32]
+    let Ok(count) = root.read_small(path, bytes.slice_mut()) else Err(why):
+        return testing.ok(false)
+    return testing.eq_bytes(bytes.slice().part(0, count), contents.as_bytes())
+
+test fn retry_after_publication_failure(allocator: &Allocator) -> Result<(), Failure>:
+    let files = testing.directory(allocator)
+    files.seed("main", "old".as_bytes())
+    files.seed(".grimoire-build.abc123/app/program", "new".as_bytes())
+    files.fail_rename(1)
+    testing.eq_u64(publish(files.writer(), allocator, ".grimoire-build.abc/23"), 2)?
+    testing.eq_u64(files.rename_count(), 0)?
+    testing.eq_u64(publish(files.writer(), allocator, ".grimoire-build.abc123"), 1)?
+    testing.eq_u64(files.rename_count(), 1)?
+    testing.eq_u64(files.rename_result(), 5)?
+    testing.ok(files.rename_was(".grimoire-build.abc123/app/program", "main"))?
+    testing.eq_bool(files.rename_was("main", ".grimoire-build.abc123/app/program"), false)?
+    check_file(files.reader(), "main", "old")?
+    check_file(files.reader(), ".grimoire-build.abc123/app/program", "new")?
+    testing.eq_u64(publish(files.writer(), allocator, ".grimoire-build.abc123"), 0)?
+    testing.eq_u64(files.rename_count(), 2)?
+    testing.eq_u64(files.rename_result(), 0)?
+    check_file(files.reader(), "main", "new")?
+    testing.eq_bool(files.reader().exists(".grimoire-build.abc123/app/program"), false)?
+    files.close()
+    return Ok(())
+
+test fn missing_stage_preserves_main(allocator: &Allocator) -> Result<(), Failure>:
+    let files = testing.directory(allocator)
+    files.seed("main", "old".as_bytes())
+    testing.eq_u64(publish(files.writer(), allocator, ".grimoire-build.absent"), 1)?
+    testing.eq_u64(files.rename_count(), 1)?
+    check_file(files.reader(), "main", "old")?
+    files.close()
+    return Ok(())
+
+test fn same_operation_on_disk_and_in_memory(allocator: &Allocator, disk: &Dir<Write>) -> Result<(), Failure>:
+    let files = testing.directory(allocator)
+    files.seed("main", "old".as_bytes())
+    files.seed(".grimoire-build.abc123/app/program", "new".as_bytes())
+    testing.eq_u64(publish(disk, allocator, ".grimoire-build.absent"), 1)?
+    testing.eq_u64(publish(files.writer(), allocator, ".grimoire-build.absent"), 1)?
+    testing.eq_u64(publish(disk, allocator, ".grimoire-build.abc123"), 0)?
+    testing.eq_u64(publish(files.writer(), allocator, ".grimoire-build.abc123"), 0)?
+    check_file(files.reader(), "main", "new")?
+    files.close()
+    return Ok(())
+
+test fn roots_do_not_share_files_or_faults(allocator: &Allocator) -> Result<(), Failure>:
+    let first = testing.directory(allocator)
+    let other = testing.directory(allocator)
+    first.seed("app/stage", "one".as_bytes())
+    other.seed("app/stage", "two".as_bytes())
+    first.fail_rename(1)
+    if let Ok(_) = first.writer().rename("app/stage", "../main"):
+        return testing.ok(false)
+    if let Ok(_) = first.writer().rename("/app/stage", "main"):
+        return testing.ok(false)
+    testing.eq_u64(first.rename_count(), 0)?
+    if let Err(why) = other.writer().rename("app/stage", "main"):
+        return testing.ok(false)
+    if let Ok(_) = first.writer().rename("app/stage", "main"):
+        return testing.ok(false)
+    testing.eq_u64(first.rename_count(), 1)?
+    testing.eq_u64(other.rename_count(), 1)?
+    check_file(other.reader(), "main", "two")?
+    check_file(first.reader(), "app/stage", "one")?
+    testing.eq_bool(first.reader().exists("main"), false)?
+    testing.ok(first.reader().is_dir("app"))?
+    first.close()
+    other.close()
+    return Ok(())
+
+test fn publication_keeps_open_readers(allocator: &Allocator) -> Result<(), Failure>:
+    let files = testing.directory(allocator)
+    files.seed("main", "old".as_bytes())
+    files.seed(".grimoire-build.abc123/app/program", "new".as_bytes())
+    let Ok(old) = files.reader().open("main") else Err(why):
+        return testing.ok(false)
+    let outcome = publish(files.writer(), allocator, ".grimoire-build.abc123")
+    let mut buffer: [U8; 8] = [0; 8]
+    let count = old.read_some(buffer.slice_mut())
+    old.close()
+    testing.eq_u64(outcome, 0)?
+    testing.eq_u64(count, 3)?
+    testing.eq_bytes(buffer.slice().part(0, count), "old".as_bytes())?
+    check_file(files.reader(), "main", "new")?
+    files.close()
+    return Ok(())
+
+test fn writers_publish_only_at_finish(allocator: &Allocator) -> Result<(), Failure>:
+    let files = testing.directory(allocator)
+    files.seed("main", "old".as_bytes())
+    let Ok(staged) = files.writer().create("main") else Err(why):
+        return testing.ok(false)
+    if let Err(why) = staged.write_bytes("unused".as_bytes()):
+        staged.abandon()
+        return testing.ok(false)
+    let before = check_file(files.reader(), "main", "old")
+    staged.abandon()
+    before?
+    check_file(files.reader(), "main", "old")?
+    let Ok(first) = files.writer().create_new("next") else Err(why):
+        return testing.ok(false)
+    let Ok(other) = files.writer().create_new("next") else Err(why):
+        first.abandon()
+        return testing.ok(false)
+    let written = first.write("winner")
+    let committed = first.finish()
+    let collision = other.finish()
+    if let Err(why) = written:
+        return testing.ok(false)
+    if let Err(why) = committed:
+        return testing.ok(false)
+    if let Ok(_) = collision:
+        return testing.ok(false)
+    let Ok(extra) = files.writer().append("next") else Err(why):
+        return testing.ok(false)
+    if let Err(why) = extra.write_byte('!'):
+        extra.abandon()
+        return testing.ok(false)
+    if let Err(why) = extra.finish():
+        return testing.ok(false)
+    check_file(files.reader(), "next", "winner!")?
+    files.close()
+    return Ok(())

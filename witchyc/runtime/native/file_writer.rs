@@ -146,7 +146,7 @@ unsafe extern "C" fn witchy_open_directory_output(
 /// For a slice write, the guest emitter supplies a readable span. Output
 /// buffers are private to each owned file until it is finished or abandoned.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: u64) -> u64 {
+pub(super) unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: u64) -> u64 {
     let channel = channel();
     if channel < 0 {
         trap();

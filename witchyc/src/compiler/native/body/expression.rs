@@ -409,6 +409,12 @@ impl Body<'_, '_> {
             Logical::EntryInput | Logical::Read(..) => {
                 return Err(error("Console<Read> requires the Wasm target"));
             }
+            Logical::Host(crate::compiler::host::HostOp::TestDirectory, None, operands) if super::super::BROKERED => {
+                let grant = self.allocator_grant(&operands[0])?;
+                let create = self.constant(22);
+                let root = self.constant(0);
+                self.runtime_value(super::storage::Runtime::Directory, &[create, root, grant])?
+            }
             Logical::Host(op, Some(receiver), operands)
                 if super::super::BROKERED && matches!(receiver.ty, Ty::Host(crate::compiler::host::Host::Dir(_))) =>
             {
@@ -419,11 +425,13 @@ impl Body<'_, '_> {
                     let (address, count) = self.slice(&operands[0])?;
                     return Ok(vec![self.runtime_value(super::storage::Runtime::ReadSmall, &[handle, address, count])?]);
                 }
-                if *op == HostOp::PathBytes {
+                if matches!(op, HostOp::PathBytes | HostOp::TestSeed) {
                     let location = self.locate(receiver)?;
                     let handle = self.read_location(location)?[0];
                     let (address, count) = self.slice(&operands[0])?;
-                    self.runtime(super::storage::Runtime::DirectoryPath, &[handle, address, count])?;
+                    use super::storage::Runtime;
+                    let call = if *op == HostOp::TestSeed { Runtime::TestSeed } else { Runtime::DirectoryPath };
+                    self.runtime(call, &[handle, address, count])?;
                     return Ok(vec![]);
                 }
                 let mode = match op {
@@ -447,12 +455,16 @@ impl Body<'_, '_> {
                     HostOp::Rename => 13,
                     HostOp::RemoveEmptyDir => 17,
                     HostOp::RenameNew => 18,
+                    HostOp::TestFailRename => 23,
+                    HostOp::TestRenameCount => 24,
+                    HostOp::TestRenameResult => 25,
+                    HostOp::TestRenameMatches => 26,
                     _ => return Err(error("unsupported native directory operation")),
                 };
                 let location = self.locate(receiver)?;
                 let handle = self.read_location(location)?[0];
                 let mode = self.constant(mode);
-                let value = if *op == HostOp::PathByte { self.one(&operands[0])? } else { self.constant(0) };
+                let value = if matches!(op, HostOp::PathByte | HostOp::TestFailRename) { self.one(&operands[0])? } else { self.constant(0) };
                 let result = self.runtime_value(super::storage::Runtime::Directory, &[mode, handle, value])?;
                 if expr.ty == Ty::Unit {
                     return Ok(vec![]);

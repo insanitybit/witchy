@@ -1,4 +1,6 @@
 //! Build package test images and adapters from one resolved source snapshot.
+#[path = "../../runtime/native/test_status.rs"]
+mod test_status;
 mod case_glob;
 mod changes;
 mod native_assertions;
@@ -779,7 +781,19 @@ fn run_native_case(
         std::thread::sleep(Duration::from_millis(1));
     };
     let answer = reader.join().map_err(|_| format!("{name}: could not read the answer"))?.map_err(problem)?;
-    if !status.success() { return Err(format!("test {name} failed during execution")); }
+    if !status.success() {
+        use test_status::*;
+        let reason = match status.code() {
+            Some(TEST_LIMIT) => "virtual I/O limit exceeded",
+            Some(BAD_SEED) => "invalid or duplicate virtual file",
+            Some(BAD_SCRIPT) => "invalid or overlapping fault script",
+            Some(UNUSED_FAULT) => "expected fault was never used",
+            Some(CLOSED_HANDLE) => "closed or invalid virtual handle",
+            Some(UNSUPPORTED_IO) => "unsupported virtual I/O operation",
+            _ => return Err(format!("test {name} failed during execution")),
+        };
+        return Err(format!("test {name} incomplete: {reason}"));
+    }
     let (answer, ns) = answer.split_last_chunk::<8>().ok_or_else(|| format!("invalid assertion result in {name}"))?;
     let answer = match &mut order {
         Some(trial) => trial.decode(answer).map_err(|why| format!("{name}: {why}"))?,

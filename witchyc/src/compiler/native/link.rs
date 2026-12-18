@@ -238,7 +238,8 @@ pub(in crate::compiler) fn link(
         }
     };
     #[cfg(target_os = "linux")]
-    linker.args(["-pie", "-Wl,-z,now,-z,noexecstack"]);
+    // The runtime archive also contains the test-only I/O adapters.
+    linker.args(["-pie", "-Wl,--gc-sections,-z,now,-z,noexecstack"]);
     linker.current_dir(&image.0);
     // Force the runtime's main object and its program imports before untrusted C definitions;
     // repeat the archive afterwards for runtime exports C calls (`witchy_dir_descriptor`).
