@@ -38,6 +38,7 @@ Searches take bytes (`text.as_bytes()`). Bytes that are not UTF-8 are never an e
 ## Differences from Rust
 
 - Unicode tables are of version 17. Those of `regex` 1.13.2 are of 16.
+- With `Options.utf8` off, a Unicode `\b` or `\B` beside a stray continuation byte can differ. Rust looks back past such bytes to a letter that does not reach the place in question, so in `a\x80` it takes the end of the text to follow the `a`. Here it follows an invalid byte, which is no part of a word.
 - No lookaround and no backreferences, as in Rust, and no `shortest_match`.
 - `replace` has no closures: loop over `captures_iter`.
 
