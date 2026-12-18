@@ -40,6 +40,10 @@ pub type Prefilter derive(Discard):
     mask1: U64
     byte1: U64
     useful: Bool
+    // What was found may come after a part of the match that has no sequences worth testing
+    // for. Such a part is at most `back_most` bytes, all of them in the set `back`.
+    back: Vec<U64>
+    back_most: U64
 
 fn push(list: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
     if let Err(_) = list.push_mut(allocator, item):
@@ -242,7 +246,37 @@ fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
     return (0, 0)
 
 fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false)
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, false, 0, 0, 0, 0, false, Vec.new(), 0)
+
+// Add every byte that a node can match to a set, and give the most bytes it can match.
+fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    if kind == EMPTY || kind == LOOK:
+        return Ok(0)
+    if kind == GROUP:
+        return bytes_of(tree, a, set, allocator)
+    if kind == LIST || kind == CHOICE:
+        let mut most: U64 = 0
+        let mut child = a
+        while child != NONE:
+            let part = bytes_of(tree, child, set, allocator)?
+            most = if kind == LIST: U64.min(most + part, NONE) else: U64.max(most, part)
+            child = U32.to_u64(tree.node(child).next)
+        return Ok(most)
+    if kind == GREEDY || kind == LAZY:
+        let part = bytes_of(tree, a, set, allocator)?
+        return Ok(if node.c == U32.truncate(NONE) && part > 0: NONE else: U64.min(part * U32.to_u64(node.c), NONE))
+    let mut empty = new_sequences()
+    close_one(&mut empty, allocator, true)?
+    let found = extend(tree, at, &empty, allocator)?
+    let mut most: U64 = 0
+    for i in 0..found.ends.len():
+        most = U64.max(most, end_of(&found, i) - start_of(&found, i))
+    for word in 0..found.sets.len():
+        (*set)[word % 4] = (*set)[word % 4] | found.sets[word]
+    return Ok(most)
 
 pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = new_sequences()
@@ -253,6 +287,42 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
         copy_all(&mut found, &part, allocator, false)?
         if crowded(&found):
             return Ok(none_useful())
+    let made = choose(found, allocator)?
+    if made.useful || (*tree).roots.len() != 1:
+        return Ok(made)
+    // Perhaps something later in the pattern is worth looking for.
+    let mut at = U32.to_u64((*tree).roots[0])
+    while tree.node(at).kind == U32.truncate(GROUP):
+        at = U32.to_u64(tree.node(at).a)
+    if tree.node(at).kind != U32.truncate(LIST):
+        return Ok(made)
+    let mut back: Vec<U64> = Vec.filled(allocator, 4, 0)?
+    let mut most: U64 = 0
+    let mut child = U32.to_u64(tree.node(at).a)
+    let mut tries: U64 = 0
+    while tries < 8:
+        tries += 1
+        most = U64.min(most + bytes_of(tree, child, &mut back, allocator)?, NONE)
+        child = U32.to_u64(tree.node(child).next)
+        if child == NONE:
+            break
+        let mut rest = new_sequences()
+        close_one(&mut rest, allocator, true)?
+        let mut part = child
+        while part != NONE && any_open(&rest):
+            let mut longer = extend(tree, part, &rest, allocator)?
+            memory.exchange(&mut rest, &mut longer)
+            part = U32.to_u64(tree.node(part).next)
+        let mut later = choose(rest, allocator)?
+        if later.useful:
+            memory.exchange(&mut later.back, &mut back)
+            later.back_most = most
+            return Ok(later)
+    return Ok(made)
+
+// The best places to test sequences at, and the tables for that.
+fn choose(given: Sequences, allocator: &Allocator) -> Result<Prefilter, U64>:
+    let mut found = given
     let count = found.ends.len()
     let mut shortest = LONGEST
     for i in 0..count:
@@ -358,6 +428,19 @@ fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> Bool:
 
 // The first place at or after `from` where a match could start, or the text's length.
 pub fn next_candidate(p: &Prefilter, text: &[U8], from: U64) -> U64:
+    let found = next_sequence(p, text, from)
+    if (*p).back_most == 0 || found == text.len():
+        return found
+    let least = if found - from > (*p).back_most: found - (*p).back_most else: from
+    let mut at = found
+    while at > least:
+        let b = U8.to_u64(text[at - 1])
+        if ((*p).back[b / 64] >> (b % 64)) & 1 == 0:
+            break
+        at -= 1
+    return at
+
+fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> U64:
     let reach = U64.max((*p).first, U64.max((*p).second, (*p).third)) + 16
     let mut at = from
     if text.len() >= reach && at <= text.len() - reach:

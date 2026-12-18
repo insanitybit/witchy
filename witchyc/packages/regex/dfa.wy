@@ -7,6 +7,7 @@
 // and its groups. States are made when first reached. When their room is full they are all
 // dropped, and when that happens too often the search is left to the PikeVM.
 import vec
+import simd
 import utf
 import "syntax.wy"
 import "program.wy"
@@ -96,6 +97,9 @@ pub type Maker derive(Discard):
     // Bytes passed by way of `hot`, less what making and entering it costs. At 0 it is given
     // up for good.
     hot_credit: U64
+    // When the first hot state was seen to do nothing but stay, tables of 16 bytes for the
+    // halves of a byte that tell which bytes leave it. Empty otherwise.
+    loop: Vec<U8>
 
 const HOT_ROWS: U64 = 256
 
@@ -146,8 +150,9 @@ impl Maker:
         let work: Vec<U64> = Vec.with_capacity(allocator, count * 3 + 4)?
         let marks: Vec<U64> = Vec.filled(allocator, count * 2, 0)?
         let held: Vec<U32> = Vec.filled(allocator, tags, 0)?
+        let loop: Vec<U8> = Vec.with_capacity(allocator, 32)?
         let hot: Vec<U64> = Vec.filled(allocator, HOT_ROWS + 9, 0)?
-        return Ok(Maker(states, state_at, hashes, made, work, marks, held, 0, hot, 0, 10240))
+        return Ok(Maker(states, state_at, hashes, made, work, marks, held, 0, hot, 0, 10240, loop))
 
 fn add(list: &mut Vec<U32>, item: U64) -> Bool:
     if let Err(_) = list.push_spare_mut(U32.truncate(item)):
@@ -431,7 +436,6 @@ fn glide(classes: &[U8], table: &[U32], acts: &[U32], ops: &[U32], block: &[U16]
             if at == calm:
                 return Glide(at, row, CALM)
             continue
-        calm = at + 1 + CALM_AFTER
         let mut size: U64 = 1
         if entry == DECODE:
             // A whole sequence of two or three bytes whose block is filled.
@@ -452,14 +456,20 @@ fn glide(classes: &[U8], table: &[U32], acts: &[U32], ops: &[U32], block: &[U16]
             if entry < SPECIAL:
                 row = entry
                 at += size
+                calm = at + CALM_AFTER
                 continue
         if entry < ACTION:
             return Glide(at, row, entry)
         let next = act(entry - ACTION, acts, ops, registers, at)
         if next == DEAD || (soon && registers[ACCEPT] != 0):
             return Glide(at, row, DEAD)
-        row = next
         at += size
+        // To accept again and again in one state is calm too.
+        if next != row || size != 1 || acts[entry - ACTION + 2] != acts[entry - ACTION + 3]:
+            calm = at + CALM_AFTER
+        else if at >= calm:
+            return Glide(at, row, CALM)
+        row = next
     return Glide(at, row, 0)
 
 const ELSEWHERE: U64 = 54
@@ -484,6 +494,13 @@ fn heat(program: &Program, dfa: &Dfa, maker: &mut Maker, text: &[U8], from: U64,
             (*maker).hot[HOT_ROWS + count] = row
             count += 1
     (*maker).hot_count = count
+    (*maker).loop.clear_mut()
+    if from + 64 < text.len():
+        let mut still = true
+        for at in from..from + 32:
+            still = still && stays(dfa, first, U8.to_u64((*program).tables[U8.to_u64(text[at])]))
+        if still:
+            watch(program, dfa, maker, first)
     for b in 0..256:
         let class = U8.to_u64((*program).tables[b])
         let mut bits = ELSEWHERE << ELSEWHERE
@@ -496,6 +513,66 @@ fn heat(program: &Program, dfa: &Dfa, maker: &mut Maker, text: &[U8], from: U64,
                         to = j * 6
             bits = bits | (to << (i * 6))
         (*maker).hot[b] = bits
+
+// Whether a class leads from a state to itself and moves nothing.
+fn stays(dfa: &Dfa, row: U64, class: U64) -> Bool:
+    let entry = U32.to_u64((*dfa).table[row + class])
+    if entry < ACTION:
+        return entry == row
+    let act = entry - ACTION
+    return U32.to_u64((*dfa).acts[act]) == row && (*dfa).acts[act + 2] == (*dfa).acts[act + 3]
+
+// Fill `loop` for a state, if the bytes that leave it fall in eight groups or fewer: high
+// halves that have the same low halves are one group.
+fn watch(program: &Program, dfa: &Dfa, maker: &mut Maker, row: U64):
+    let mut lows: [U64; 8] = [0; 8]
+    let mut groups: U64 = 0
+    let mut tables: [U8; 32] = [0; 32]
+    for high in 0..16:
+        let mut set: U64 = 0
+        for low in 0..16:
+            let class = U8.to_u64((*program).tables[high * 16 + low])
+            if !stays(dfa, row, class):
+                set = set | (1 << low)
+        if set == 0:
+            continue
+        let mut group: U64 = 0
+        while group < groups && lows[group] != set:
+            group += 1
+        if group == 8:
+            return
+        if group == groups:
+            lows[group] = set
+            groups += 1
+        let bit = U8.truncate(1 << group)
+        tables[16 + high] = bit
+        for low in 0..16:
+            if (set >> low) & 1 != 0:
+                tables[low] = tables[low] | bit
+    for byte in tables.slice():
+        if let Err(_) = (*maker).loop.push_spare_mut(*byte):
+            return
+
+// The first byte at or after a place that leaves the state `loop` is for, give or take the
+// last few bytes of the text.
+fn stay(loop: &[U8], text: &[U8], from: U64) -> U64:
+    let lows = U8x16.load(loop, 0)
+    let highs = U8x16.load(loop, 16)
+    let half = U8x16.splat(15)
+    let nothing = U8x16.splat(0)
+    let mut at = from
+    while at + 32 <= text.len():
+        let x = U8x16.load(text, at)
+        let y = U8x16.load(text, at + 16)
+        let a = lows.swizzle(x.bit_and(half)).bit_and(highs.swizzle(x.shift_right(4)))
+        let b = lows.swizzle(y.bit_and(half)).bit_and(highs.swizzle(y.shift_right(4)))
+        if a.bit_or(b).any():
+            let first = 65535 ^ a.cmp_eq(nothing).bitmask()
+            if first != 0:
+                return at + U64.trailing_zeros(first)
+            return at + 16 + U64.trailing_zeros(65535 ^ b.cmp_eq(nothing).bitmask())
+        at += 32
+    return at
 
 type Stretch:
     at: U64
@@ -608,7 +685,16 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
             if state == NONE:
                 heat(program, dfa, maker, window, at, row)
                 state = 0
-            let on = stretch((*maker).hot.as_slice(), window, at, state)
+            let mut start = at
+            if state == 0 && (*maker).loop.len() == 32:
+                start = stay((*maker).loop.as_slice(), window, at)
+                // Of all the accepts on the way only the last counts.
+                if start > at:
+                    let class = U8.to_u64((*program).tables[U8.to_u64(window[start - 1])])
+                    let entry = U32.to_u64((*dfa).table[row + class])
+                    if entry >= ACTION:
+                        let _ = act(entry - ACTION, (*dfa).acts.as_slice(), (*dfa).ops.as_slice(), (*dfa).registers.as_mut_slice(), start - 1)
+            let on = stretch((*maker).hot.as_slice(), window, start, state)
             let credit = U64.min((*maker).hot_credit + on.at - at, 65536)
             (*maker).hot_credit = credit - U64.min(credit, 32)
             at = on.at

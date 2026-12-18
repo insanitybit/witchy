@@ -1,0 +1,123 @@
+// Searches with each of the cases that tools/fuzz.py writes, in every way there is to, and
+// prints where they differ. Also prints what each found, to compare with another program.
+import console
+import vec
+import string
+import "../regex.wy"
+import "../syntax.wy"
+
+type Reader<'a>:
+    text: &'a [U8]
+    at: U64
+
+impl<'a> Reader<'a>:
+    // The field up to the next space or the end of the line, and over what ends it.
+    fn field(self: &mut Reader<'a>) -> &'a [U8]:
+        let text = (*self).text
+        let from = (*self).at
+        let mut at = from
+        while at < text.len() && text[at] != ' ' && text[at] != 10:
+            at += 1
+        (*self).at = at + 1
+        return text.part(from, at)
+
+    fn number(self: &mut Reader<'a>) -> U64:
+        let mut value: U64 = 0
+        for digit in self.field():
+            value = value * 10 + U8.to_u64(*digit) - '0'
+        return value
+
+    fn bytes(self: &mut Reader<'a>, made: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
+        let digits = self.field()
+        made.clear_mut()
+        for i in 0..digits.len() / 2:
+            let value = nibble(digits[i * 2 + 1]) * 16 + nibble(digits[i * 2 + 2])
+            if let Err(_) = made.push_mut(allocator, U8.truncate(value)):
+                return Err(1)
+        return Ok(())
+
+fn nibble(digit: U8) -> U64:
+    let c = U8.to_u64(digit)
+    return if c > '9': c - 'a' + 10 else: c - '0'
+
+fn span(out: &mut String, allocator: &Allocator, m: Option<Match>) -> Result<(), U64>:
+    match m:
+        Some(g):
+            return out.push_format(allocator, "${g.start}-${g.end}")
+        None:
+            return out.push_text(allocator, "-")
+
+fn read_all(input: &Console<Read>, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    let mut block: Vec<U8> = Vec.filled(allocator, 65536, 0)?
+    let mut bytes: Vec<U8> = Vec.new()
+    while true:
+        let got = input.next_bytes(block.as_mut_slice())
+        if got == 0:
+            break
+        bytes.extend_from_slice_mut(allocator, block.as_slice().part(0, got))?
+    return Ok(bytes)
+
+
+// All matches of a case with their groups, or the error's code.
+fn found(allocator: &Allocator, pattern: &[U8], hay: &[U8], options: Options, out: &mut String) -> Result<(), Error>:
+    using mut tree: Tree = Tree.new(allocator)?:
+        Regex.add(allocator, &mut tree, pattern, options)?
+        using regex: Regex = Regex.finish(allocator, &tree, options)?:
+            using mut cache: Cache = regex.cache(allocator)?:
+                let mut count: U64 = 0
+                let some = regex.is_match(&mut cache, hay)
+                for m in regex.find_iter(&mut cache, hay):
+                    out.push_format(allocator, "${m.start}-${m.end};")?
+                    count += 1
+                if some != (count > 0):
+                    out.push_text(allocator, "is_match differs")?
+                out.push_text(allocator, "/")?
+                let mut all = regex.captures_iter(&mut cache, hay)
+                while let Some(m) = all.next():
+                    span(out, allocator, Some(m))?
+                    for g in 1..regex.group_count():
+                        out.push_text(allocator, ",")?
+                        span(out, allocator, all.group(g))?
+                    out.push_text(allocator, ";")?
+    return Ok(())
+
+fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator) -> Result<(), U64>:
+    let text = read_all(&input, &allocator)?
+    let mut reader = Reader(text.as_slice(), 0)
+    let mut pattern: Vec<U8> = Vec.new()
+    let mut hay: Vec<U8> = Vec.new()
+    let mut first = String.new(&allocator)?
+    let mut other = String.new(&allocator)?
+    let mut bad: U64 = 0
+    while reader.at < text.len():
+        let name = reader.field()
+        let flags = reader.number()
+        for i in 0..5:
+            let _ = reader.number()
+        reader.bytes(&mut pattern, &allocator)?
+        reader.bytes(&mut hay, &allocator)?
+        let _ = reader.field()
+        let mut options = Options.new()
+        options.case_insensitive = flags & 1 != 0
+        options.utf8 = flags & 4 != 0
+        options.cache_size = 0
+        first.clear()
+        if let Err(error) = found(&allocator, pattern.as_slice(), hay.as_slice(), options, &mut first):
+            first.push_format(&allocator, "error ${error.code}")?
+        let sizes: [U64; 2] = [262144, 500]
+        for size in sizes.slice():
+            options.cache_size = *size
+            other.clear()
+            if let Err(error) = found(&allocator, pattern.as_slice(), hay.as_slice(), options, &mut other):
+                other.push_format(&allocator, "error ${error.code}")?
+            if !same(first.as_bytes(), other.as_bytes()):
+                bad += 1
+                console.write("DIFFERS ")
+                console.write_bytes(name)
+                console.print(" cache ${*size}")
+        console.write_bytes(name)
+        console.write(" ")
+        console.write_string(&first)
+        console.write("\n")
+    console.print("${bad} differ")
+    return Ok(())
