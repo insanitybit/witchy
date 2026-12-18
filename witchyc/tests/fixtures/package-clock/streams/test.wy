@@ -1,0 +1,206 @@
+import net
+import scheduler
+import task_group
+import tasks
+import testing
+import time
+
+fn request(socket: &Socket) -> Result<(), Failure>:
+    let Ok(n) = socket.write_some("hello".as_bytes()) else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(n, 2)?
+    if let Err(why) = socket.write_all("llo".as_bytes()):
+        return testing.ok(false)
+    return Ok(())
+
+test fn short_writes_and_fragments(clock: &Clock) -> Result<(), Failure>:
+    let mut peer = testing.stream(clock)
+    let start = clock.now_ms()
+    peer.write_limit(2)
+    peer.deliver_at(start + 5, "ab".as_bytes())
+    peer.deliver_at(start + 10, "c".as_bytes())
+    peer.deliver_at(start + 10, "de".as_bytes())
+    peer.eof_at(start + 10)
+    let client = peer.socket()
+    request(client)?
+    let mut data: [U8; 8] = [0; 8]
+    let written = peer.sent(data.slice_mut())
+    testing.eq_bytes(data.slice().part(0, written), "hello".as_bytes())?
+    let Err(receive_error) = client.try_read(data.slice_mut()) else Ok(n):
+        return testing.ok(false)
+    match receive_error:
+        WouldBlock:
+            ()
+        _:
+            return testing.ok(false)
+    let entry = net.wait_entry(client.raw_handle(), true, false)
+    let mut entries: [U64; 1] = [entry]
+    testing.eq_u64(net.poll(entries.slice_mut()), 1)?
+    testing.eq_u64(clock.now_ms(), start + 5)?
+    let Ok(first) = client.read_some(data.slice_mut()) else Err(why):
+        return testing.ok(false)
+    testing.eq_bytes(data.slice().part(0, first), "ab".as_bytes())?
+    testing.eq_u64(net.poll(entries.slice_mut()), 1)?
+    testing.eq_u64(clock.now_ms(), start + 10)?
+    let Ok(second) = client.read_some(data.slice_mut()) else Err(why):
+        return testing.ok(false)
+    testing.eq_bytes(data.slice().part(0, second), "cde".as_bytes())?
+    let Ok(last) = client.read_some(data.slice_mut()) else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(last, 0)?
+    // The peer closed its write half. It can still accept a response.
+    if let Err(write_error) = client.write_all("!".as_bytes()):
+        return testing.ok(false)
+    testing.eq_u64(peer.sent(data.slice_mut()), 6)?
+    peer.close()
+    return Ok(())
+
+test fn timeout_preserves_the_response(clock: &Clock) -> Result<(), Failure>:
+    let start = clock.now_ms()
+    let mut peer = testing.stream(clock)
+    peer.deliver_at(start + 100, "x".as_bytes())
+    let client = peer.socket()
+    let read = net.wait_entry(client.raw_handle(), true, false)
+    let timer = clock.timer(start + 30)
+    let mut events: [U64; 2] = [read, timer]
+    let ready = net.poll(events.slice_mut())
+    clock.end_timer(timer)
+    testing.eq_u64(ready, 1)?
+    testing.eq_bool(net.entry_readable(events[0]), false)?
+    testing.ok(net.entry_readable(events[1]))?
+    testing.eq_u64(clock.now_ms(), start + 30)?
+    let next = clock.timer(start + 100)
+    events[1] = next
+    let together = net.poll(events.slice_mut())
+    clock.end_timer(next)
+    testing.eq_u64(together, 2)?
+    testing.ok(net.entry_readable(events[0]) && net.entry_readable(events[1]))?
+    testing.eq_u64(clock.now_ms(), start + 100)?
+    let Ok(byte) = client.next_byte() else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(U8.to_u64(byte), 120)?
+    peer.close()
+    return Ok(())
+
+test fn reset_and_closed_handles(clock: &Clock) -> Result<(), Failure>:
+    let mut first = testing.stream(clock)
+    first.reset_at(clock.now_ms())
+    let client = first.socket()
+    let old = net.wait_entry(client.raw_handle(), true, false)
+    let mut bytes: [U8; 1] = [0]
+    let Err(receive_error) = client.try_read(bytes.slice_mut()) else Ok(n):
+        return testing.ok(false)
+    match receive_error:
+        Io:
+            ()
+        _:
+            return testing.ok(false)
+    first.close()
+    let second = testing.stream(clock)
+    let socket = second.socket()
+    let live = net.wait_entry(socket.raw_handle(), true, false)
+    let mut entries: [U64; 2] = [old, live]
+    testing.eq_u64(net.poll(entries.slice_mut()), 1)?
+    testing.ok(net.entry_closed(entries[0]))?
+    testing.eq_u64(entries[1], live)?
+    second.close()
+    return Ok(())
+
+fn read_fragmented(socket: Socket) -> U64 suspends:
+    let mut bytes: [U8; 3] = [0; 3]
+    let result = socket.read_exact_async(bytes.slice_mut())
+    socket.close()
+    if let Err(why) = result:
+        return 0
+    return U8.to_u64(bytes[0]) * 10000 + U8.to_u64(bytes[1]) * 100 + U8.to_u64(bytes[2])
+
+test fn async_read_waits_twice(clock: &Clock, allocator: &Allocator) -> Result<(), Failure>:
+    let start = clock.now_ms()
+    let mut peer = testing.stream(clock)
+    peer.deliver_at(start + 10, "A".as_bytes())
+    peer.deliver_at(start + 20, "BC".as_bytes())
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        peer.close()
+        return testing.ok(false)
+    let client: Socket = peer.into_socket()
+    let Ok(value) = runtime.block_on(fn() -> U64: read_fragmented(client)) else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(value, 656667)?
+    return testing.eq_u64(clock.now_ms(), start + 20)
+
+fn receive(socket: Socket) suspends:
+    let byte = response(socket)
+
+fn expire(clock: Clock, delay: U64) suspends:
+    let slept = clock.sleep(delay)
+
+fn attempt(allocator: Allocator, socket: Socket, clock: Clock, delay: U64) -> Result<U64, U64> suspends:
+    return race(&allocator, 8192, fn() -> (): receive(socket), fn() -> (): expire(clock, delay))
+
+fn completion(clock: &Clock, allocator: &Allocator, delay: U64) -> Result<U64, Failure>:
+    let mut peer = testing.stream(clock)
+    peer.deliver_at(clock.now_ms() + 50, "a".as_bytes())
+    let client: Socket = peer.into_socket()
+    let old = net.wait_entry(client.raw_handle(), true, false)
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        client.close()
+        return testing.set_up(Err(2))
+    let own = allocator.share()
+    let timer = clock.share()
+    let Ok(done): Result<U64, U64> = runtime.block_on(fn() -> Result<U64, U64>: attempt(own, client, timer, delay)) else Err(why):
+        return testing.set_up(Err(2))
+    // The task closes its socket on completion and on cancellation.
+    let mut entries: [U64; 1] = [old]
+    testing.eq_u64(net.poll(entries.slice_mut()), 1)?
+    testing.ok(net.entry_closed(entries[0]))?
+    return testing.set_up(done)
+
+test fn race_a_timeout(clock: &Clock, allocator: &Allocator) -> Result<(), Failure>:
+    let start = clock.now_ms()
+    testing.eq_u64(completion(clock, allocator, 10)?, 1)?
+    testing.eq_u64(clock.now_ms(), start + 10)?
+    testing.eq_u64(completion(clock, allocator, 90)?, 0)?
+    return testing.eq_u64(clock.now_ms(), start + 60)
+
+fn response(socket: Socket) -> U64 suspends:
+    let mut byte: [U8; 1] = [0]
+    let read = socket.read_exact_async(byte.slice_mut())
+    socket.close()
+    if let Err(why) = read:
+        return 0
+    return U8.to_u64(byte[0])
+
+fn alarm(clock: Clock) -> U64 suspends:
+    let slept = clock.sleep(50)
+    return 1000
+
+// Independent children give the task-order explorer a choice at start and
+// another choice when the stream and timer become ready in the same batch.
+fn together(heap: Allocator, socket: Socket, clock: Clock) -> Result<U64, U64> suspends:
+    using mut group: TaskGroup<U64> = TaskGroup.new(&heap, 2, 8192)?:
+        let Ok(a): Handle = group.spawn(fn() -> U64: response(socket)) else Err(why):
+            return Err(11)
+        let Ok(b): Handle = group.spawn(fn() -> U64: alarm(clock)) else Err(why):
+            return Err(12)
+        let mut sum: U64 = 0
+        for child in [a, b]:
+            let Ok(done) = group.join(*child) else Err(why):
+                return Err(13)
+            if let Completed(value) = done:
+                sum += value
+        return Ok(sum)
+
+test fn simultaneous_wake(clock: &Clock, allocator: &Allocator) -> Result<(), Failure>:
+    let start = clock.now_ms()
+    let mut peer = testing.stream(clock)
+    peer.deliver_at(start + 50, "a".as_bytes())
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        peer.close()
+        return testing.ok(false)
+    let heap = allocator.share()
+    let client: Socket = peer.into_socket()
+    let timer = clock.share()
+    let Ok(done): Result<U64, U64> = runtime.block_on(fn() -> Result<U64, U64>: together(heap, client, timer)) else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(testing.set_up(done)?, 1097)?
+    return testing.eq_u64(clock.now_ms(), start + 50)

@@ -278,8 +278,10 @@ impl Body<'_, '_> {
     ) -> Result<Option<Value>> {
         let (name, count, returns, requires_aws_lc) = function.signature();
         // Bind the adapter at emission. Ordinary images keep the direct calls,
-        // including when they import testing without using a virtual directory.
-        let name = if self.plan.test_directories {
+        // including when they import testing without using a virtual provider.
+        let name = if self.plan.test_streams && matches!(function, Runtime::Net) {
+            "witchy_test_io_net"
+        } else if self.plan.test_directories {
             match function {
                 Runtime::Directory => "witchy_test_io_directory",
                 Runtime::DirectoryPath => "witchy_test_io_directory_path",

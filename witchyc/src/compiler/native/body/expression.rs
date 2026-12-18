@@ -890,6 +890,13 @@ impl Body<'_, '_> {
                     HostOp::NetDatagram => 22,
                     HostOp::NetDatagramSend => 23,
                     HostOp::NetDatagramRecv => 24,
+                    HostOp::TestStream => 25,
+                    HostOp::TestDeliverAt => 26,
+                    HostOp::TestDeliver => 27,
+                    HostOp::TestEofAt => 28,
+                    HostOp::TestResetAt => 29,
+                    HostOp::TestWriteLimit => 30,
+                    HostOp::TestSent => 31,
                     _ => return Err(error(format_args!("host operation {op:?} has no native lowering"))),
                 };
                 let mut args = vec![self.constant(opcode)];

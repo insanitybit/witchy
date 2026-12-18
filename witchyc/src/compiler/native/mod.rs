@@ -291,6 +291,9 @@ fn compile_with(
     let source_leaves: Vec<_> = logical.functions.iter().map(|f| f.calls.is_empty()).collect();
     let phase = Instant::now();
     let plan = instances::prepare(logical)?;
+    if plan.test_streams && test.is_none() {
+        return Err(error("only a package test can create or control a scripted stream"));
+    }
     if plan.test_directories && test.is_none() {
         return Err(error("only a package test can create or control a virtual directory"));
     }

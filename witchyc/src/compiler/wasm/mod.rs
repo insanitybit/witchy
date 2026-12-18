@@ -203,6 +203,9 @@ fn prepare_wasm(
     let main_parameters = logical.main_parameters;
     let secret_slots = std::mem::take(&mut logical.secret_slots);
     let plan = instances::prepare(logical)?;
+    if plan.test_streams {
+        return Err(Diagnostic::new("W0401", 0..0, "scripted streams require a native package test"));
+    }
     if plan.test_directories {
         return Err(Diagnostic::new("W0401", 0..0, "virtual directories require a native package test"));
     }

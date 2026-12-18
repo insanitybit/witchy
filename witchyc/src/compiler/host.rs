@@ -398,9 +398,21 @@ pub(super) enum HostOp {
     TestRenameCount,
     TestRenameResult,
     TestRenameMatches,
+    TestStream,
+    TestDeliverAt,
+    TestDeliver,
+    TestEofAt,
+    TestResetAt,
+    TestWriteLimit,
+    TestSent,
 }
 
 impl HostOp {
+    pub fn test_stream(self) -> bool {
+        matches!(self, Self::TestStream | Self::TestDeliverAt | Self::TestDeliver | Self::TestEofAt
+            | Self::TestResetAt | Self::TestWriteLimit | Self::TestSent)
+    }
+
     pub fn test_directory(self) -> bool {
         matches!(self, Self::TestDirectory | Self::TestSeed | Self::TestFailRename
             | Self::TestRenameCount | Self::TestRenameResult | Self::TestRenameMatches)
@@ -471,6 +483,13 @@ impl HostOp {
             ("raw_timer", Host::Clock) => (Self::ClockTimer, Operand::Given(Scalar::U64), Out::Number),
             ("raw_timer_end", Host::Clock) => (Self::ClockTimerEnd, Operand::Given(Scalar::U64), Out::Nothing),
             ("raw_monotonic_ns", Host::Clock) => (Self::ClockMonotonic, Operand::None, Out::Number),
+            ("raw_test_stream", Host::Clock) => (Self::TestStream, Operand::None, Out::Handle(Host::Socket)),
+            ("raw_test_deliver_at", Host::Socket) => (Self::TestDeliverAt, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_test_deliver", Host::Socket) => (Self::TestDeliver, Operand::Bytes(false), Out::Nothing),
+            ("raw_test_eof_at", Host::Socket) => (Self::TestEofAt, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_test_reset_at", Host::Socket) => (Self::TestResetAt, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_test_write_limit", Host::Socket) => (Self::TestWriteLimit, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_test_sent", Host::Socket) => (Self::TestSent, Operand::Bytes(true), Out::Number),
             ("raw_set_test_time", Host::Clock) => (Self::ClockSet, Operand::Given(Scalar::U64), Out::Nothing),
             ("raw_name_byte", Host::Grants) => (Self::GrantNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_lookup", Host::Grants) => (Self::GrantLookup, Operand::None, Out::Number),

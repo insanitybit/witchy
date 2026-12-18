@@ -93,7 +93,7 @@ pub(super) fn prepare_random() -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_clock_now_ms(grant: u64) -> u64 {
+pub(super) extern "C" fn witchy_clock_now_ms(grant: u64) -> u64 {
     const CLOCK: u64 = 16;
     const REALTIME: c_int = 0;
     if grant == CLOCK && pinned() {

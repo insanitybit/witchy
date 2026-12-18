@@ -7,6 +7,8 @@ mod hardware_trap;
 mod storage;
 #[path = "net_reactor.rs"]
 mod reactor;
+#[path = "test_stream.rs"]
+mod scripted;
 
 use super::{
     global::{Global, State, Table}, io_state, net_access::{Endpoint, Stream, stream_operation},
@@ -331,7 +333,7 @@ fn target(group: u64, index: u64) -> Target {
 
 // The dispatcher supplies writable guest entries. No shared table or
 // reference to a socket stays borrowed during a blocking wait.
-unsafe fn socket_poll(entries: *mut u64, count: u64, group: u64) -> u64 {
+unsafe fn socket_poll<const SCRIPTED: bool>(entries: *mut u64, count: u64, group: u64) -> u64 {
     if group != 0 {
         GROUPS.with(|groups| { group_mut(groups, group); });
     }
@@ -347,7 +349,7 @@ unsafe fn socket_poll(entries: *mut u64, count: u64, group: u64) -> u64 {
     let until = monotonic_ms() + 5000;
     let mut timeout = 5000;
     loop {
-        let ready = poll_once(entries, group, timeout);
+        let ready = poll_once::<SCRIPTED>(entries, group, timeout);
         if ready != 0 || (group == 0 && threads::workers::channels_idle(entries, false)) {
             return ready;
         }
@@ -359,13 +361,13 @@ unsafe fn socket_poll(entries: *mut u64, count: u64, group: u64) -> u64 {
     }
 }
 
-fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
+fn poll_once<const SCRIPTED: bool>(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
     unsafe extern "C" {
         safe fn witchy_clock_now_ms(grant: u64) -> u64;
     }
     use threads::workers;
     const CLOCK: u64 = 16;
-    let reusable = entries.len() >= 32;
+    let reusable = !SCRIPTED && entries.len() >= 32;
     let mut driver = None;
     if reusable && let Some(mut previous) = Driver::idle() {
         if let Some(ready) = previous.reuse(entries, group, timeout) {
@@ -380,6 +382,14 @@ fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
     let mut dial = u64::MAX;
     for &entry in entries.iter() {
         if entry == 0 && group == 0 { continue; }
+        // A virtual socket contributes its next wake to the same clock as
+        // the timers. A real descriptor or busy worker still prevents a jump.
+        if SCRIPTED && group == 0 && scripted::owns(entry >> 8) {
+            if let Some(due) = scripted::wake(entry) {
+                timer = Some(due.min(timer.unwrap_or(due)));
+            }
+            continue;
+        }
         match target(group, entry >> 8) {
             Target::Socket(source, deadline) => {
                 has_socket = true;
@@ -432,6 +442,12 @@ fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
     let mut ready = 0;
     for entry in entries {
         if *entry == 0 && group == 0 { continue; }
+        if SCRIPTED && group == 0 && scripted::owns(*entry >> 8) {
+            let flags = scripted::flags(*entry);
+            *entry = (*entry & !28) | flags;
+            ready += u64::from(flags != 0);
+            continue;
+        }
         let flags = match target(group, *entry >> 8) {
             Target::Socket(_, Some(due)) if elapsed >= due => 16,
             Target::Socket(source, _) => {
@@ -725,7 +741,7 @@ unsafe fn net_operation(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
         if handle != 0 {
             socket_trap();
         }
-        return unsafe { socket_poll(operand as *mut u64, count, 0) };
+        return unsafe { socket_poll::<false>(operand as *mut u64, count, 0) };
     }
     if channel < 0 || endpoint_count > ENDPOINT_LIMIT {
         socket_trap();
@@ -790,7 +806,7 @@ unsafe fn net_operation(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
             if handle == 0 {
                 socket_trap();
             }
-            return unsafe { socket_poll(operand as *mut u64, count, handle) };
+            return unsafe { socket_poll::<false>(operand as *mut u64, count, handle) };
         }
         15 if !(net || listener_grant) => socket_trap(),
         15..=17 => return socket_group(op, handle, operand),

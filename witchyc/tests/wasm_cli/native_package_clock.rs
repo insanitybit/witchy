@@ -47,6 +47,15 @@ fn a_pinned_clock_waits_for_a_worker_and_fits_a_fixture() {
 }
 
 #[test]
+fn scripted_streams_share_the_timer_queue_and_explore_both_ready_orders() {
+    let Some(result) = run("streams", &["--task-order", "all:4"]) else { return };
+    assert!(result.status.success(), "{result:?}");
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(report.lines().count(), 6, "{report}");
+    assert!(report.contains("test.wy::simultaneous_wake (4 task orders checked)"), "{report}");
+}
+
+#[test]
 fn a_case_that_spins_on_a_pinned_clock_meets_its_deadline() {
     let Some(result) = run("spins", &[]) else { return };
     assert!(!result.status.success());

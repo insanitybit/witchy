@@ -621,8 +621,8 @@ impl Checker<'_> {
                 let Some((op, operand, out)) = HostOp::method(method, host) else {
                     return Err(error("this directory or file has no such operation: its right does not allow it"));
                 };
-                if op.test_directory() && !self.reach.standard(self.module) {
-                    return Err(error("virtual directory controls are private to the testing library"));
+                if (op.test_directory() || op.test_stream()) && !self.reach.standard(self.module) {
+                    return Err(error("virtual I/O controls are private to the testing library"));
                 }
                 let wanted = match operand { crate::compiler::host::Operand::Slices(slices) => slices.len(), _ => usize::from(matches!(operand, crate::compiler::host::Operand::Given(_) | crate::compiler::host::Operand::Bytes(_) | crate::compiler::host::Operand::Words | crate::compiler::host::Operand::Handle(_))) };
                 if args.len() != wanted { return Err(error("a raw host operation takes one number, slice or handle, or nothing (a signer's `raw_sign`, two slices)")); }

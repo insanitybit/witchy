@@ -252,6 +252,48 @@ cannot reach the next file. Exceeding the simulator limits fails the test.
 Guest allocations retain their ordinary limits. The test adapter is unavailable
 to release programs and Wasm tests.
 
+## Scripted streams in native tests
+
+Use `testing.stream(clock)` for a connected peer in a test that takes a
+pinned clock. Hand the ordinary `&Socket` to client code, or move the socket
+into a task with `peer.into_socket()`. The peer opens no network connection.
+
+```witchy
+import net
+import testing
+import time
+
+test fn response(clock: &Clock) -> Result<(), Failure>:
+    let mut peer = testing.stream(clock)
+    let at = clock.now_ms() + 10
+    peer.deliver_at(at, "A".as_bytes())
+    peer.eof_at(at)
+    let client = peer.socket()
+    let mut entries: [U64; 1] = [net.wait_entry(client.raw_handle(), true, false)]
+    testing.eq_u64(net.poll(entries.slice_mut()), 1)?
+    testing.eq_u64(clock.now_ms(), at)?
+    let Ok(byte) = client.next_byte() else Err(why):
+        return testing.ok(false)
+    testing.eq_u64(U8.to_u64(byte), 65)?
+    peer.close()
+    return Ok(())
+```
+
+Schedule nonempty byte slices at nondecreasing absolute times in milliseconds.
+Reads can span deliveries. End the script with `eof_at` to close the peer's
+write half or `reset_at` to fail the connection. Without either event an empty
+stream stalls. Use `try_read` for `WouldBlock`, or the suspending read methods
+for a wait. A synchronous read with nothing available returns a timeout.
+Use `write_limit(n)` to cap each successful write at a positive byte count.
+`sent(output)` copies the full history of accepted bytes into a sufficiently
+large buffer and returns its length.
+
+Poll and the task runtime see the same readiness, including ties with timers.
+A pending real socket or busy worker still prevents time from skipping ahead.
+Use `--task-order all:32` to explore ready tasks. Each case can create eight
+streams with 16 events and 4,096 bytes in each direction per stream. A closed
+handle stays closed. Use live tests for dialing, listeners and socket groups.
+
 ## Properties and proofs
 
 Import `prop` for deterministic trials, record derives, custom strategies and shrinking in Witchy.
