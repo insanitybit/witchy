@@ -10117,6 +10117,117 @@ fn main(console: Console<Write>):
     assert cross.count(" = fsub ") == 2 and ":incompatible" in sites, sites
 
 
+def check_divide_folds():
+    import struct
+
+    source = Path(tmp) / "folds.wy"
+    source.write_text("""import console
+
+type Scores:
+    left: F64
+    right: F64
+
+type Output:
+    a: U64
+    b: U64
+
+fn ratios(data: &[F64], seed: F64) -> Output:
+    let mut sums = Scores(seed, -0.0)
+    for i in 0..data.len():
+        let x = data[i]
+        let gains = Scores(x, x)
+        let scales = Scores(x + 1.0, x + 2.0)
+        sums = Scores(sums.left + gains.left / scales.left,
+            sums.right + gains.right / scales.right)
+    return Output(F64.bits(sums.left), F64.bits(sums.right))
+
+fn quotient(a: Scores, b: Scores) -> Scores:
+    return Scores(a.left / b.left, a.right / b.right)
+
+fn difference(a: Scores, b: Scores) -> Scores:
+    return Scores(a.left - b.left, a.right - b.right)
+
+fn residuals(data: &[F64], seed: F64) -> Output:
+    let mut sums = Scores(-0.0, seed)
+    for i in 0..data.len():
+        let x = data[i]
+        let gains = Scores(x, x + 1.0)
+        let scales = Scores(x + 3.0, x + 3.0)
+        sums = difference(quotient(gains, scales), sums)
+    return Output(F64.bits(sums.left), F64.bits(sums.right))
+
+fn transfer(values: &[F64], seed: F64) -> Scores:
+    let mut sums = Scores(seed, 0.5)
+    for i in 0..values.len():
+        let x = values[i]
+        let nums = Scores(x, x)
+        let dens = Scores(x + 1.0, x + 2.0)
+        sums = Scores(sums.left + nums.left / dens.left,
+            sums.right + nums.right / dens.right)
+    return sums
+
+fn scaled(data: &[F64], divisor: Scores) -> Output:
+    let mut sums = Scores(0.0, -0.0)
+    for i in 0..data.len():
+        let x = data[i]
+        let gains = Scores(x, x + 1.0)
+        sums = Scores(sums.left + gains.left / divisor.left,
+            sums.right + gains.right / divisor.right)
+    return Output(F64.bits(sums.left), F64.bits(sums.right))
+
+fn main(out: Console<Write>):
+    let items: [F64; 7] = [1.0, 3.0, 5.0, -0.5, -0.0, 0.5, 0.0000000000001]
+    for i in 0..8:
+        let chunk = items.slice().part(0, i)
+        let a = ratios(chunk, 0.5)
+        out.print_int(a.a)
+        out.print_int(a.b)
+        let b = residuals(chunk, -1.0)
+        out.print_int(b.a)
+        out.print_int(b.b)
+        let result = transfer(chunk, 0.25)
+        out.print_int(F64.bits(result.left))
+        out.print_int(F64.bits(result.right))
+        let c = scaled(chunk, Scores(0.25, 2.0))
+        out.print_int(c.a)
+        out.print_int(c.b)
+""")
+    # Compute both lanes independently. Every prefix includes the exact
+    # original seed, including the sign of zero for the empty prefix.
+    expected = []
+    a, b, c, d = 0.5, -0.0, -0.0, -1.0
+    e, f, g, h = 0.25, 0.5, 0.0, -0.0
+    for x in [None, 1.0, 3.0, 5.0, -0.5, -0.0, 0.5, 1e-13]:
+        if x is not None:
+            a += x / (x + 1.0)
+            b += x / (x + 2.0)
+            c = x / (x + 3.0) - c
+            d = (x + 1.0) / (x + 3.0) - d
+            e += x / (x + 1.0)
+            f += x / (x + 2.0)
+            g += x / 0.25
+            h += (x + 1.0) / 2.0
+        for value in (a, b, c, d, e, f, g, h):
+            expected.append(str(struct.unpack("<Q", struct.pack("<d", value))[0]))
+    output = ("\n".join(expected) + "\n").encode()
+    for enabled in (True, False):
+        report = Path(tmp) / f"folds-{enabled}.tsv"
+        functions = inspected_functions(source, output, WITCHY_NATIVE_OPT_REPORT=str(report),
+                                        WITCHY_NATIVE_OPT_DISABLE="" if enabled else "pairfolds")
+        with report.open() as stream:
+            sites = {row["instance_key"].split("@")[0] for row in csv.DictReader(stream, delimiter="\t")
+                     if row["pass"] == "pairfolds" and "scalar-divide-fold" in row["decisions"]}
+        selected = enabled and arm_counts and sys.platform == "darwin"
+        # The caller inlines ratios and other folds. Its first eligible
+        # recurrence splits too, within the one-per-function budget.
+        assert sites == ({"ratios", "residuals", "main"} if selected else set()), sites
+        if arm_counts or platform.machine() in ("x86_64", "AMD64"):
+            for name in ("ratios", "residuals", "transfer", "scaled"):
+                # A whole-pair exit and an already packed divisor retain SIMD.
+                count = 2 if name in sites else 1
+                assert functions[name].count(" = fdiv") == count, functions[name]
+
+
 def check_tail_calls():
     source = Path(tmp) / "recursion.wy"
     source.write_text("""import console
@@ -13557,7 +13668,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

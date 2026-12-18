@@ -161,6 +161,7 @@ pub(super) struct Pipeline {
     local_fields: bool,
     fragment_budget: usize,
     pair_budget: usize,
+    pair_fold_budget: usize,
     compact: bool,
     scan: bool,
     widen: bool,
@@ -417,6 +418,7 @@ impl Pipeline {
             _ => return Err(error("expected WITCHY_NATIVE_PROMOTION=auto or broad")),
         };
         let mut pairs = scan;
+        let mut pair_folds = cfg!(all(target_arch = "aarch64", target_os = "macos"));
         let mut compact = literals;
         let mut recurrences = scan;
         let mut saved_seeds = scan;
@@ -452,6 +454,7 @@ impl Pipeline {
                 "captures" => captures = false,
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
+                "pairfolds" => pair_folds = false,
                 "initializers" => compact = false,
                 "recurrences" => recurrences = false,
                 "savedseeds" => saved_seeds = false,
@@ -716,6 +719,7 @@ impl Pipeline {
             recurrence_masks,
             compact: compact && joined,
             pair_budget: if pairs { cap(65536) } else { 0 },
+            pair_fold_budget: if pair_folds && lanes && pairs { cap(32768) } else { 0 },
             scan,
             widen: widen && scan && fold,
             widen_budget: cap(4096),
@@ -1987,8 +1991,28 @@ impl Pipeline {
     }
 
     pub(super) fn finish_pairs(&mut self, index: usize, mut state: super::body::pairs::Pairs,
-        f: &mut cranelift_codegen::ir::Function,
+        f: &mut cranelift_codegen::ir::Function, expanded: bool,
     ) -> Result<(), Diagnostic> {
+        // A helper may supply the division, the update, or both. Original
+        // source-level decisions alone do not describe an inlined loop.
+        if (expanded || state.packed != 0) && self.pair_fold_budget != 0 && self.expansion >= 6 {
+            let start = self.report.as_ref().map(|_| Instant::now());
+            let before = self.pair_fold_budget;
+            let split = super::body::pairs::folds::run(f, &mut self.pair_fold_budget);
+            let growth = if split.is_some() { 6 } else { 0 };
+            self.expansion -= growth;
+            if let (Some(report), Some(start)) = (&mut self.report, start)
+                && self.pair_fold_budget != before
+            {
+                let (status, detail) = match split {
+                    Some(site) => ("applied", format!("{site}=scalar-divide-fold")),
+                    None => ("no-match", String::new()),
+                };
+                report.row(contracts::PAIR_FOLDS, index, "post-simplify", &detail, format_args!(
+                    "{index}\t{status}\t{}\t0\t0\t0\t{growth}\t{}\t0\t{}\t0\t0\t0\t0",
+                    before - self.pair_fold_budget, start.elapsed().as_nanos(), usize::from(split.is_some()))).map_err(error)?;
+            }
+        }
         if !state.words.is_empty() {
             state.finish_words(f, self.report.is_some());
         }

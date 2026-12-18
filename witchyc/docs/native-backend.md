@@ -1838,6 +1838,31 @@ arrays, and enclosing aggregates still use their declared memory layout.
 When an operation consumes the two matching projections of one local, it
 uses the existing vector value. Equal SSA operands use one broadcast.
 
+On macOS ARM64 a pair of running sums can use separate registers after
+inlining. Packing a quotient into a pair can make both sums wait for
+the later division operand. When both division inputs come from
+existing scalar values, the compiler can keep two independent chains.
+The private argument and result conventions stay unchanged.
+
+The rewrite needs one incoming seed and one update, both passed by
+unconditional jumps. It checks all uses, including branch arguments and
+unreachable blocks. A whole-pair consumer, another use of the quotient
+or update, a vector memory operand, a call in the update block, or an
+extra predecessor keeps the original loop. Either ordering of addition
+or subtraction retains the source operand order. Each lane takes its own
+seed and processes the same terms in the original sequence. No input load
+is split or moved. An empty iteration range returns the original bits.
+
+Only functions with at most 512 CLIF instructions qualify. Validation
+uses up to 4,096 visits per function. The module budget of 32,768
+visits covers both the candidate search and validation. The compiler can
+replace one pair per function with up to eight scalar projections.
+The `pairfolds` report
+records `scalar-divide-fold` for a successful split. Disable just this
+decision with `WITCHY_NATIVE_OPT_DISABLE=pairfolds`. Disabling all
+pair arithmetic can keep the sum in a vector while performing scalar
+operations, which adds lane transfers.
+
 At n=1000, the scalar, paired-scalar and paired-SIMD builds printed
 `1.274224148`. A separate instrumented run compared all 2,000 final
 vector elements bit for bit across the three versions. The paired Wasm

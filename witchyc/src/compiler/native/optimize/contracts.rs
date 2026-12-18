@@ -208,6 +208,16 @@ pub(super) const FIELD_WORDS: Contract = Contract {
     consumers: "recursion splitting,Cranelift",
 };
 
+pub(super) const PAIR_FOLDS: Contract = Contract {
+    name: "pairfolds",
+    requires: "scalar operands,independent sums,two incoming jumps",
+    reads: "lane definitions,all uses,loop arguments",
+    writes: "block parameters,jump arguments,scalar arithmetic,projections",
+    invalidates: "arguments,definitions,uses",
+    charges: "instruction and operand visits,expansion",
+    consumers: "Cranelift",
+};
+
 pub(super) const PAIRS: Contract = Contract {
     name: "pairs",
     requires: "private carriers,scalar recurrence,dense constant layout or fresh cell",

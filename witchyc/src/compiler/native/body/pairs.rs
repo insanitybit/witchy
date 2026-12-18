@@ -37,6 +37,7 @@ pub(in crate::compiler::native) struct Word {
     pub bits: u64,
 }
 
+pub(in crate::compiler::native) mod folds;
 pub(in crate::compiler::native) mod words;
 
 impl Pairs {

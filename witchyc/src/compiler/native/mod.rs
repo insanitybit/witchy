@@ -997,7 +997,7 @@ fn object(
             optimizer.reloads(&mut context.func, i)?;
         }
         optimizer.frames(&mut context.func, i)?;
-        optimizer.finish_pairs(i, pairs, &mut context.func)?;
+        optimizer.finish_pairs(i, pairs, &mut context.func, expanded)?;
         if price_guards {
             candidates.partial(function.id, &context.func, frame, &lowered.roots,
                 &lowered.entry_words, &mut optimizer.partial_budget);
