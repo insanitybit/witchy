@@ -19,7 +19,7 @@ pub const ASSERT: U64 = 3       // arg: assertion
 pub const ANY: U64 = 4
 pub const ONE: U64 = 5          // arg: class
 pub const MANY: U64 = 6         // arg: set, a row of `member`
-pub const ROUTES: U64 = 7       // arg: entry of `route_at`; byte mode only
+pub const ROUTES: U64 = 7       // arg: entry of `route_at`
 pub const NEVER: U64 = 8
 
 // What a class says to the assertions.
@@ -40,6 +40,7 @@ const SCALAR: U64 = 2097151
 
 pub const ABOUT: U64 = 256
 pub const SAMPLE: U64 = 512
+pub const SIZE: U64 = 768
 
 pub type Inst derive(Discard):
     op: U32
@@ -59,7 +60,7 @@ pub type Program derive(Discard):
     looks: U64
     terminator: U64
     // The class of each byte, then ABOUT: what each class says, then SAMPLE: a byte of each
-    // class, for ROUTES.
+    // class, for ROUTES, then SIZE: how many bytes a symbol of each class has.
     tables: Vec<U8>
     // Intervals of scalars in order: where each starts, with its class above CLASS_SHIFT.
     // In byte mode they only say which scalars are in words: class 1 is.
@@ -69,7 +70,7 @@ pub type Program derive(Discard):
     // Four words a set: which classes are in it.
     member: Vec<U64>
     route_at: Vec<U32>
-    // low | high << 8 | next << 16
+    // low | high << 21 | next << 42: bytes in byte mode, else a class twice over.
     routes: Vec<U64>
 
 pub fn inst(program: &Program, at: U64) -> Inst:
@@ -159,6 +160,9 @@ fn build(tree: &Tree, program: &mut Program, allocator: &Allocator, at: U64, nex
                 i -= 1
                 to = build(tree, program, allocator, U32.to_u64(children[i]), to, limit)?
             return Ok(to)
+        if children.len() > 3 && are_words(tree, &children):
+            let after: Vec<U32> = Vec.filled(allocator, children.len(), U32.truncate(next))?
+            return build_words(tree, program, allocator, &children, &after, limit)
         i -= 1
         to = build(tree, program, allocator, U32.to_u64(children[i]), next, limit)?
         while i > 0:
@@ -200,6 +204,132 @@ fn build(tree: &Tree, program: &mut Program, allocator: &Allocator, at: U64, nex
         if before == to:
             break
     return Ok(to)
+
+fn route_of(low: U64, high: U64, next: U64) -> U64:
+    return low | (high << 21) | (next << 42)
+
+// Whether a choice is between plain texts.
+fn are_words(tree: &Tree, children: &Vec<U32>) -> Bool:
+    for child in children:
+        let node = tree.node(U32.to_u64(*child))
+        if U32.to_u64(node.kind) == LIST:
+            let mut at = U32.to_u64(node.a)
+            while at != NONE:
+                let part = tree.node(at)
+                if U32.to_u64(part.kind) != CHAR:
+                    return false
+                at = U32.to_u64(part.next)
+        else if U32.to_u64(node.kind) != CHAR:
+            return false
+    return true
+
+// A node's edges are in order of preference, and an edge with the symbol NONE ends a word.
+// Edges with different symbols may trade places, so a word shares any node its first
+// symbols lead to, but for those before a word that ended there.
+type Trie derive(Discard):
+    symbol: Vec<U32>
+    to: Vec<U32>
+    // The next edge of the same node.
+    next: Vec<U32>
+    // For each node its first edge, the first it may still share, and its last.
+    first: Vec<U32>
+    shared: Vec<U32>
+    last: Vec<U32>
+
+impl Trie:
+    fn node(self: &mut Trie, allocator: &Allocator) -> Result<U64, U64>:
+        put(&mut (*self).first, allocator, NONE)?
+        put(&mut (*self).shared, allocator, NONE)?
+        put(&mut (*self).last, allocator, NONE)?
+        return Ok((*self).first.len() - 1)
+
+    // Go from a node by a symbol.
+    fn step(self: &mut Trie, allocator: &Allocator, node: U64, symbol: U64) -> Result<U64, U64>:
+        let mut edge = U32.to_u64((*self).shared[node])
+        while edge != NONE:
+            if U32.to_u64((*self).symbol[edge]) == symbol:
+                return Ok(U32.to_u64((*self).to[edge]))
+            edge = U32.to_u64((*self).next[edge])
+        let child = if symbol == NONE: 0 else: self.node(allocator)?
+        let made = (*self).symbol.len()
+        put(&mut (*self).symbol, allocator, symbol)?
+        put(&mut (*self).to, allocator, child)?
+        put(&mut (*self).next, allocator, NONE)?
+        let last = U32.to_u64((*self).last[node])
+        if last == NONE:
+            (*self).first[node] = U32.truncate(made)
+        else:
+            (*self).next[last] = U32.truncate(made)
+        if symbol == NONE:
+            (*self).shared[node] = U32.truncate(NONE)
+        else if U32.to_u64((*self).shared[node]) == NONE:
+            (*self).shared[node] = U32.truncate(made)
+        (*self).last[node] = U32.truncate(made)
+        return Ok(child)
+
+// `after`: where to go on after each word.
+fn build_words(tree: &Tree, program: &mut Program, allocator: &Allocator, children: &Vec<U32>, after: &Vec<U32>, limit: U64) -> Result<U64, U64>:
+    let mut trie = Trie(Vec.new(), Vec.new(), Vec.new(), Vec.new(), Vec.new(), Vec.new())
+    let _ = trie.node(allocator)?
+    for w in 0..children.len():
+        let child = U32.to_u64((*children)[w])
+        let node = tree.node(child)
+        let many = U32.to_u64(node.kind) == LIST
+        let mut part = if many: U32.to_u64(node.a) else: child
+        let mut at: U64 = 0
+        while part != NONE:
+            let c = U32.to_u64(tree.node(part).a)
+            if (*program).bytes:
+                let (word, count) = encoded(c)
+                for i in 0..count:
+                    at = trie.step(allocator, at, (word >> (8 * i)) & 255)?
+            else:
+                at = trie.step(allocator, at, c)?
+            part = if many: U32.to_u64(tree.node(part).next) else: NONE
+        let _ = trie.step(allocator, at, NONE)?
+        let edge = trie.to.len() - 1
+        trie.to[edge] = (*after)[w]
+    // A node is made after those that lead to it, so from the last each finds its own done.
+    let mut place: Vec<U32> = Vec.filled(allocator, trie.first.len(), 0)?
+    let mut order: Vec<U32> = Vec.new()
+    let mut node = trie.first.len()
+    while node > 0:
+        node -= 1
+        // Runs of edges between ends of words, each to be one instruction.
+        order.clear_mut()
+        let mut edge = U32.to_u64(trie.first[node])
+        let mut fresh = true
+        while edge != NONE:
+            let end = U32.to_u64(trie.symbol[edge]) == NONE
+            if end || fresh:
+                put(&mut order, allocator, edge)?
+            fresh = end
+            edge = U32.to_u64(trie.next[edge])
+        let mut to = NONE
+        let mut i = order.len()
+        while i > 0:
+            i -= 1
+            edge = U32.to_u64(order[i])
+            let mut made = U32.to_u64(trie.to[edge])
+            if U32.to_u64(trie.symbol[edge]) != NONE:
+                let follow = U32.to_u64(trie.next[edge])
+                let alone = follow == NONE || U32.to_u64(trie.symbol[follow]) == NONE
+                if alone:
+                    made = emit(program, allocator, ONE, U32.to_u64(place[U32.to_u64(trie.to[edge])]), U32.to_u64(trie.symbol[edge]), limit)?
+                else:
+                    while edge != NONE && U32.to_u64(trie.symbol[edge]) != NONE:
+                        let read = U32.to_u64(trie.symbol[edge])
+                        let route = route_of(read, read, U32.to_u64(place[U32.to_u64(trie.to[edge])]))
+                        if let Err(_) = (*program).routes.push_mut(allocator, route):
+                            return Err(MEMORY)
+                        edge = U32.to_u64(trie.next[edge])
+                    let end = (*program).routes.len()
+                    put(&mut (*program).route_at, allocator, end)?
+                    let arg = (*program).route_at.len() - 2
+                    made = emit(program, allocator, ROUTES, 0, arg, limit)?
+            to = if to == NONE: made else: emit(program, allocator, SPLIT, made, to, limit)?
+        place[node] = U32.truncate(to)
+    return Ok(U32.to_u64(place[0]))
 
 // The UTF-8 bytes of a scalar, the first lowest, and how many.
 pub fn encoded(c: U64) -> (U64, U64):
@@ -285,7 +415,7 @@ fn close_levels(program: &mut Program, allocator: &Allocator, levels: &mut Vec<L
         else:
             to = next
         let level = levels.cell_mut(i)
-        let route = (*level).low | ((*level).high << 8) | (to << 16)
+        let route = route_of((*level).low, (*level).high, to)
         if let Err(_) = (*level).routes.push_mut(allocator, route):
             return Err(MEMORY)
         (*level).open = false
@@ -346,12 +476,18 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
         if U32.to_u64((*node).op) == ONE:
             add(&mut chars, allocator, U32.to_u64((*node).arg), U32.to_u64((*node).arg))?
     for route in &(*program).routes:
-        add(&mut chars, allocator, *route & 255, (*route >> 8) & 255)?
+        add(&mut chars, allocator, *route & SCALAR, (*route >> 21) & SCALAR)?
     sort(&mut chars)
     for i in 0..chars.len():
         if i == 0 || chars[i] != chars[i - 1]:
             put(&mut set_at, allocator, sets.len())?
             add(&mut sets, allocator, low(chars[i]), high(chars[i]))?
+    // Symbols of one class have one size.
+    if !bytes:
+        let longer: [U64; 3] = [128, 2048, 65536]
+        for start in longer.slice():
+            put(&mut set_at, allocator, sets.len())?
+            add(&mut sets, allocator, *start, MOST)?
     let looks = (*program).looks
     let unicode_word = looks & (WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF | WORD_END_HALF)
     let tells = set_at.len()
@@ -434,7 +570,7 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
             classes += 1
         class[i] = number[old]
     (*program).classes = classes
-    for i in 0..768:
+    for i in 0..1024:
         if let Err(_) = (*program).tables.push_mut(allocator, 0):
             return Err(MEMORY)
     let mut at: U64 = 0
@@ -458,10 +594,13 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
     for i in 0..own * 4:
         if let Err(_) = (*program).member.push_mut(allocator, 0):
             return Err(MEMORY)
+    (*program).tables[SIZE + INVALID] = 1
     (*program).tables[ABOUT + INVALID] = U8.truncate(IS_INVALID)
     (*program).tables[ABOUT + classes] = U8.truncate(IS_EDGE)
     for i in 0..edges.len():
         let c = U32.to_u64(class[i])
+        let (_, size) = encoded(if bytes: 0 else: edges[i])
+        (*program).tables[SIZE + c] = U8.truncate(size)
         for s in 0..own:
             if in_set(&sets, &set_at, s, edges[i]):
                 let word = s * 4 + c / 64
@@ -486,6 +625,11 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
             let c = U32.to_u64(old.arg)
             let made = if bytes || c < 128: U8.to_u64((*program).tables[c]) else: class_of(program, c)
             patch(program, i, U32.to_u64(old.out), made)
+    if !bytes:
+        for i in 0..(*program).routes.len():
+            let route = (*program).routes[i]
+            let c = class_of(program, route & SCALAR)
+            (*program).routes[i] = route_of(c, c, route >> 42)
     return Ok(true)
 
 fn in_set(sets: &Vec<U64>, set_at: &Vec<U32>, s: U64, c: U64) -> Bool:
@@ -529,11 +673,11 @@ pub fn reads(program: &Program, at: U64, class: U64) -> U64:
     if op == ANY:
         return U32.to_u64(node.out)
     if op == ROUTES:
-        let byte = U8.to_u64((*program).tables[SAMPLE + class])
+        let key = if (*program).bytes: U8.to_u64((*program).tables[SAMPLE + class]) else: class
         for i in U32.to_u64((*program).route_at[arg])..U32.to_u64((*program).route_at[arg + 1]):
             let route = (*program).routes[i]
-            if byte >= route & 255 && byte <= (route >> 8) & 255:
-                return route >> 16
+            if key >= route & SCALAR && key <= (route >> 21) & SCALAR:
+                return route >> 42
     return NONE
 
 // Whether an assertion holds between two symbols, given what is said about each.
@@ -583,6 +727,15 @@ fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, 
         put(&mut program.route_at, allocator, 0)?
         let mut start = NONE
         let mut p = program.patterns
+        if p > 3 && are_words(tree, &(*tree).roots):
+            let mut after: Vec<U32> = Vec.new()
+            for i in 0..p:
+                let done = emit(&mut program, allocator, MATCH, 0, i, limit)?
+                let close = emit(&mut program, allocator, SAVE, done, 1, limit)?
+                put(&mut after, allocator, close)?
+            start = build_words(tree, &mut program, allocator, &(*tree).roots, &after, limit)?
+            start = emit(&mut program, allocator, SAVE, start, 0, limit)?
+            p = 0
         while p > 0:
             p -= 1
             let done = emit(&mut program, allocator, MATCH, 0, p, limit)?

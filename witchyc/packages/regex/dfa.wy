@@ -22,9 +22,17 @@ const DECODE: U64 = 2147483650
 const IDLE: U64 = 2147483651
 const ACTION: U64 = 2147483664  // and on: an action, from this
 
-const NOW: U64 = 65535          // as a register: the place itself
-const VOID: U64 = 65534         // as a register: no place
+// In place of a register: no place, or one so many bytes back. Most threads die young, and
+// while their slots are only so far back there is nothing to move or set.
+const VOID: U64 = 65535
+const NEAR: U64 = 65280
+const NEAREST: U64 = 15
 const MOST_REGISTERS: U64 = 200
+// After the registers: where the last accept is in `ops`, plus one, the place of it, and the
+// values it took.
+const ACCEPT: U64 = 201
+const END: U64 = 202
+const TAKEN: U64 = 203
 const MOST_STATES: U64 = 8192
 const HASHES: U64 = 16384
 
@@ -36,7 +44,8 @@ pub type Dfa derive(Discard):
     // Four words an action: the next row or DEAD, where its moves start in `ops`, where its
     // accept starts, where that ends. NONE for the accept when there is none.
     acts: Vec<U32>
-    // Moves: to << 16 | from. Accepts: the pattern, then the register of each tag.
+    // Moves: to << 16 | from. Accepts: the pattern, then slot << 16 | from for each slot
+    // that is set.
     ops: Vec<U32>
     registers: Vec<U64>
     // The first state for what is said before it, twice: anchored or not. 0: not made.
@@ -49,10 +58,18 @@ pub type Dfa derive(Discard):
     drops: U64
     dropped_at: U64
     usable: Bool
+    // How far back a slot may be before it needs a register. NEAREST at first, and less once
+    // telling such places apart has made too many states.
+    nearest: U64
     // Whether the prefilter is in use, how often it stopped, and how far it has gone.
     skips: Bool
     stops: U64
     skipped: U64
+    // Classes of scalars below 65536 in blocks of 64, filled when met. `block` says where the
+    // block of a two-byte sequence is by its first byte, and of a three-byte one by its first
+    // two. 0: not filled.
+    block: Vec<U16>
+    pages: Vec<U8>
 
 pub type Maker derive(Discard):
     // States one after another: what was said, then for each thread its instruction and
@@ -99,9 +116,11 @@ impl Dfa:
         let table: Vec<U32> = Vec.with_capacity(allocator, some)?
         let acts: Vec<U32> = Vec.with_capacity(allocator, some / 4)?
         let ops: Vec<U32> = Vec.with_capacity(allocator, some / 4)?
-        let registers: Vec<U64> = Vec.filled(allocator, MOST_REGISTERS + 1, UNSET)?
+        let registers: Vec<U64> = Vec.filled(allocator, TAKEN + tags, UNSET)?
+        let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: 1088, 0)?
+        let pages: Vec<U8> = Vec.with_capacity(allocator, if (*program).bytes: 0 else: 64 * 128)?
         let starts: Vec<U32> = Vec.filled(allocator, 256, 0)?
-        return Ok(Dfa(table, acts, ops, registers, starts, stride, tags, left_care((*program).looks), 0, 0, usable, skips, 0, 0))
+        return Ok(Dfa(table, acts, ops, registers, starts, stride, tags, left_care((*program).looks), 0, 0, usable, NEAREST, skips, 0, 0, block, pages))
 
 impl Maker:
     pub fn new(program: &Program, allocator: &Allocator, tags: U64, room: U64) -> Result<Maker, U64>:
@@ -241,7 +260,7 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
                     if arg != 1 && tag < tags:
                         let old = U32.to_u64((*maker).held[tag])
                         push(&mut (*maker).work, (tag << 33) | PUT_BACK | old)
-                        (*maker).held[tag] = U32.truncate(NOW)
+                        (*maker).held[tag] = U32.truncate(NEAR)
                     pc = out
                 else if op == ASSERT:
                     if !holds(arg, left, right):
@@ -249,12 +268,17 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
                     pc = out
                 else if op == MATCH:
                     accepts = true
+                    let head = (*dfa).ops.len()
                     if !add(&mut (*dfa).ops, arg):
                         return NONE
                     if tags > 0:
                         for i in 0..tags:
-                            if !add(&mut (*dfa).ops, U32.to_u64((*maker).held[i])):
+                            let register = U32.to_u64((*maker).held[i])
+                            let slot = if i == 0: 0 else: i + 1
+                            if register != VOID && !add(&mut (*dfa).ops, (slot << 16) | register):
                                 return NONE
+                        let taken = (*dfa).ops.len() - head - 1
+                        (*dfa).ops[head] = U32.truncate(arg | (taken << 16))
                         // The rest of the threads are worse than this match.
                         (*maker).work.clear_mut()
                     break
@@ -269,7 +293,7 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
                                 let _ = add(&mut (*maker).made, register)
                     break
     let moves_at = (*dfa).ops.len()
-    if !number(dfa, maker):
+    if !number(dfa, maker, U8.to_u64((*program).tables[SIZE + class])):
         return NONE
     let end = (*dfa).ops.len()
     let mut next = DEAD
@@ -291,9 +315,9 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
     (*dfa).table[row + class] = U32.truncate(entry)
     return entry
 
-// Number the registers of `made` from 0 in the order they appear, and add the moves that
+// Step what is near by the symbol read, of `size` bytes. Number the registers of `made` from 0 in the order they appear, and add the moves that
 // bring the old ones there. False when there is no room.
-fn number(dfa: &mut Dfa, maker: &mut Maker) -> Bool:
+fn number(dfa: &mut Dfa, maker: &mut Maker, size: U64) -> Bool:
     let tags = (*dfa).tags
     if tags == 0:
         return true
@@ -305,6 +329,9 @@ fn number(dfa: &mut Dfa, maker: &mut Maker) -> Bool:
         for i in 0..tags:
             let old = U32.to_u64((*maker).made[at + 1 + i])
             if old == VOID:
+                continue
+            if old >= NEAR && old + size <= NEAR + (*dfa).nearest:
+                (*maker).made[at + 1 + i] = U32.truncate(old + size)
                 continue
             let mut new: U64 = 0
             while new < count && U16.to_u64(source[new]) != old:
@@ -355,16 +382,99 @@ type Glide:
     // The entry met at `at`, or 0 at the end.
     entry: U64
 
-fn glide(table: &[U32], classes: &[U8], text: &[U8], from: U64, first: U64) -> Glide:
+fn value_of(register: U64, registers: &[U64], at: U64) -> U64:
+    return if register >= NEAR: at + NEAR - register else: registers[register]
+
+// Do what an action says at a place, all but going on. Gives the next row or DEAD.
+fn act(action: U64, acts: &[U32], ops: &[U32], registers: &mut [U64], at: U64) -> U64:
+    let accept = U32.to_u64(acts[action + 1])
+    let moves = U32.to_u64(acts[action + 2])
+    let end = U32.to_u64(acts[action + 3])
+    if moves > accept:
+        registers[ACCEPT] = accept + 1
+        registers[END] = at
+        for i in accept + 1..moves:
+            let value = value_of(U32.to_u64(ops[i]) & 65535, registers, at)
+            registers[TAKEN + i - accept - 1] = value
+    for i in moves..end:
+        let op = U32.to_u64(ops[i])
+        let value = value_of(op & 65535, registers, at)
+        registers[op >> 16] = value
+    return U32.to_u64(acts[action])
+
+fn glide(classes: &[U8], table: &[U32], acts: &[U32], ops: &[U32], block: &[U16], pages: &[U8], registers: &mut [U64], text: &[U8], from: U64, first: U64, soon: Bool) -> Glide:
     let mut at = from
     let mut row = first
     while at < text.len():
-        let entry = U32.to_u64(table[row + U8.to_u64(classes[U8.to_u64(text[at])])])
-        if entry >= SPECIAL:
+        let byte = U8.to_u64(text[at])
+        let mut entry = U32.to_u64(table[row + U8.to_u64(classes[byte])])
+        if entry < SPECIAL:
+            row = entry
+            at += 1
+            continue
+        let mut size: U64 = 1
+        if entry == DECODE:
+            // A whole sequence of two or three bytes whose block is filled.
+            let mut key = byte & 31
+            size = 2
+            if byte >= 224:
+                if byte >= 240 || at + 2 >= text.len():
+                    return Glide(at, row, DECODE)
+                key = 64 + ((byte & 15) << 6) + (U8.to_u64(text[at + 1]) & 63)
+                size = 3
+            else if byte < 192 || at + 1 >= text.len():
+                return Glide(at, row, DECODE)
+            let page = U16.to_u64(block[key])
+            let last = U8.to_u64(text[at + size - 1])
+            if page == 0 || last & 192 != 128 || (size == 3 && U8.to_u64(text[at + 1]) & 192 != 128):
+                return Glide(at, row, DECODE)
+            entry = U32.to_u64(table[row + U8.to_u64(pages[(page - 1) * 64 + (last & 63)])])
+            if entry < SPECIAL:
+                row = entry
+                at += size
+                continue
+        if entry < ACTION:
             return Glide(at, row, entry)
-        row = entry
-        at += 1
+        let next = act(entry - ACTION, acts, ops, registers, at)
+        if next == DEAD || (soon && registers[ACCEPT] != 0):
+            return Glide(at, row, DEAD)
+        row = next
+        at += size
     return Glide(at, row, 0)
+
+// Fill the block that the sequence at a place is in, if it can have one.
+fn fill(program: &Program, dfa: &mut Dfa, text: &[U8], at: U64, size: U64):
+    if size < 2 || size > 3 || (*dfa).pages.len() + 64 > (*dfa).pages.capacity():
+        return
+    let mut key = U8.to_u64(text[at]) & 31
+    if size == 3:
+        key = 64 + ((U8.to_u64(text[at]) & 15) << 6) + (U8.to_u64(text[at + 1]) & 63)
+    if (*dfa).block[key] != 0:
+        return
+    let scalar = decode_utf8(text, at)
+    let first = scalar.value & 2097088
+    for i in 0..64:
+        if let Err(_) = (*dfa).pages.push_spare_mut(U8.truncate(class_of(program, first + i))):
+            return
+    (*dfa).block[key] = U16.truncate((*dfa).pages.len() / 64)
+
+// Write out the last accept, if there was one, and give its pattern or NONE.
+fn settle(dfa: &mut Dfa, found: U64, slots: &mut [U64]) -> U64:
+    if (*dfa).registers[ACCEPT] == 0:
+        return found
+    let accept = (*dfa).registers[ACCEPT] - 1
+    (*dfa).registers[ACCEPT] = 0
+    for i in 0..slots.len():
+        slots[i] = UNSET
+    if slots.len() > 1:
+        slots[1] = (*dfa).registers[END]
+        let mut i: U64 = 0
+        let count = U32.to_u64((*dfa).ops[accept]) >> 16
+        while i < count:
+            let slot = U32.to_u64((*dfa).ops[accept + 1 + i]) >> 16
+            slots[slot] = (*dfa).registers[TAKEN + i]
+            i += 1
+    return U32.to_u64((*dfa).ops[accept]) & 65535
 
 // As the PikeVM's search, with slots[0] and slots[1] the match and the rest its groups when
 // the automaton has tags for them. GAVE_UP when the PikeVM should do it.
@@ -372,11 +482,11 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
     if !(*dfa).usable:
         return GAVE_UP
     let window = text.part(0, to)
-    let end_class = (*program).classes
     let mut found = NONE
     let mut at = from
     let mut row: U64 = 0
     let mut idle = true
+    (*dfa).registers[ACCEPT] = 0
     while true:
         if idle:
             idle = false
@@ -399,26 +509,27 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
                 row = begin(program, dfa, maker, left, anchored)
                 if row == NONE:
                     return GAVE_UP
-        let stop = glide((*dfa).table.as_slice(), (*program).tables.as_slice(), window, at, row)
+        let stop = glide((*program).tables.as_slice(), (*dfa).table.as_slice(), (*dfa).acts.as_slice(), (*dfa).ops.as_slice(), (*dfa).block.as_slice(), (*dfa).pages.as_slice(), (*dfa).registers.as_mut_slice(), window, at, row, soon)
+        if stop.entry == DEAD:
+            break
         at = stop.at
         row = stop.row
-        let mut entry = stop.entry
-        let mut class = end_class
-        let mut size: U64 = 1
         let last = at >= to
+        let mut class = (*program).classes
+        let mut size: U64 = 1
         if at < text.len():
-            class = U8.to_u64((*program).tables[U8.to_u64(text[at])])
-            if class == UNDECODED:
-                // Past `to` the symbol is only looked at, so it may be whole.
-                let read = symbol(program, if last: text else: window, at)
-                class = read.class
-                size = read.size
-        if last || entry == DECODE:
-            entry = U32.to_u64((*dfa).table[row + class])
+            // Past `to` the symbol is only looked at, so it may be whole.
+            let read = symbol(program, if last: text else: window, at)
+            class = read.class
+            size = read.size
+            if stop.entry == DECODE:
+                fill(program, dfa, window, at, size)
+        let mut entry = U32.to_u64((*dfa).table[row + class])
         if entry == UNKNOWN:
             entry = make(program, dfa, maker, row, class)
             if entry == NONE:
                 // Start the states again from this one.
+                found = settle(dfa, found, slots)
                 if !restart(dfa, maker, row, at):
                     return GAVE_UP
                 row = (*dfa).stride
@@ -426,35 +537,15 @@ pub fn run(program: &Program, filter: &Prefilter, dfa: &mut Dfa, maker: &mut Mak
                 if entry == NONE:
                     return GAVE_UP
         if entry >= ACTION:
-            let act = entry - ACTION
-            let next = U32.to_u64((*dfa).acts[act])
-            let accept = U32.to_u64((*dfa).acts[act + 1])
-            let moves = U32.to_u64((*dfa).acts[act + 2])
-            let end = U32.to_u64((*dfa).acts[act + 3])
-            if moves > accept:
-                found = U32.to_u64((*dfa).ops[accept])
-                if slots.len() > 1:
-                    slots[1] = at
-                    for i in 0..moves - accept - 1:
-                        let register = U32.to_u64((*dfa).ops[accept + 1 + i])
-                        let value = if register == NOW: at else: if register == VOID: UNSET else: (*dfa).registers[register]
-                        slots[if i == 0: 0 else: i + 1] = value
-                if soon:
-                    return found
-            if last || next == DEAD:
-                return found
-            for i in moves..end:
-                let op = U32.to_u64((*dfa).ops[i])
-                let register = op & 65535
-                (*dfa).registers[op >> 16] = if register == NOW: at else: (*dfa).registers[register]
-            row = next
-        else:
-            if last || entry == DEAD:
-                return found
-            idle = entry == IDLE
-            row = entry
+            entry = act(entry - ACTION, (*dfa).acts.as_slice(), (*dfa).ops.as_slice(), (*dfa).registers.as_mut_slice(), at)
+            if soon && (*dfa).registers[ACCEPT] != 0:
+                break
+        if last || entry == DEAD:
+            break
+        idle = entry == IDLE
+        row = entry
         at += size
-    return found
+    return settle(dfa, found, slots)
 
 // Drop all states but that of `row`, which becomes the first. False when the room fills so
 // often that the table is no help.
@@ -464,7 +555,9 @@ fn restart(dfa: &mut Dfa, maker: &mut Maker, row: U64, at: U64) -> Bool:
     let gone = if at >= (*dfa).dropped_at: at - (*dfa).dropped_at else: at
     (*dfa).drops = (*dfa).drops + 1
     (*dfa).dropped_at = at
-    if (*dfa).drops > 3 && gone < states * 10:
+    (*dfa).nearest = (*dfa).nearest / 4
+    // Making a state costs the automaton a few times what a step costs the PikeVM.
+    if (*dfa).drops > 3 && gone < states * 2:
         return false
     (*maker).made.clear_mut()
     for i in U32.to_u64((*maker).state_at[state])..U32.to_u64((*maker).state_at[state + 1]):
