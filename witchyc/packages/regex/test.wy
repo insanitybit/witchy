@@ -299,3 +299,8 @@ test fn rust_fuzz_and_searcher(allocator: &Allocator) -> Result<(), Failure>:
         return testing.ok(false)
     eq(allocator, &report, "")?
     return testing.eq_u64(count, 21)
+
+// Blocks of three-byte sequences once shared a place in the table.
+test fn blocks_of_scalars_stay_apart(allocator: &Allocator) -> Result<(), Failure>:
+    return finds(allocator, "[ก-ะ]+", "กขḁḂกḁ", "0-6;12-15;")
+

@@ -566,7 +566,7 @@ fn wade(classes: &[U8], table: &[U32], block: &[U16], pages: &[U8], text: &[U8],
             let middle = U8.to_u64(text[end])
             if middle & 192 != 128:
                 return Glide(at, row, DECODE)
-            key = 64 | ((byte & 15) << 6) | (middle & 63)
+            key = 64 + ((byte & 15) << 6) + (middle & 63)
             end += 1
         else if byte < 192:
             return Glide(at, row, DECODE)
