@@ -1,0 +1,652 @@
+// Trees to programs: the instructions and tables every matcher runs on.
+//
+// A program reads symbols. In scalar mode a symbol is a whole UTF-8 sequence, or one byte
+// that is not part of one; in byte mode it is a byte. Symbols that no part of the pattern
+// tells apart are one class, and instructions test classes. A program is arrays of numbers
+// and a pure function of its patterns and options.
+import vec
+import sort
+import utf
+import "set.wy"
+import "property.wy"
+import "syntax.wy"
+
+pub const MATCH: U64 = 0        // arg: pattern
+pub const SPLIT: U64 = 1        // out first, then arg
+pub const SAVE: U64 = 2         // arg: slot
+pub const ASSERT: U64 = 3       // arg: assertion
+// The rest read a symbol. All numbers from here on do.
+pub const ANY: U64 = 4
+pub const ONE: U64 = 5          // arg: class
+pub const MANY: U64 = 6         // arg: set, a row of `member`
+pub const ROUTES: U64 = 7       // arg: entry of `route_at`; byte mode only
+pub const NEVER: U64 = 8
+
+// What a class says to the assertions.
+pub const IS_WORD: U64 = 1
+pub const IS_ASCII_WORD: U64 = 2
+pub const IS_END: U64 = 4       // the line terminator
+pub const IS_LF: U64 = 8
+pub const IS_CR: U64 = 16
+pub const IS_INVALID: U64 = 32
+pub const IS_EDGE: U64 = 64     // no symbol: an end of the text
+
+// Class 0 stands for "a byte of 128 or more, not yet decoded" in scalar mode.
+pub const UNDECODED: U64 = 0
+pub const INVALID: U64 = 1
+
+const CLASS_SHIFT: U64 = 21
+const SCALAR: U64 = 2097151
+
+pub const ABOUT: U64 = 256
+pub const SAMPLE: U64 = 512
+
+pub type Inst derive(Discard):
+    op: U32
+    out: U32
+    arg: U32
+
+pub type Program derive(Discard):
+    insts: Vec<Inst>
+    // Where an unanchored search starts (a lazy loop over ANY before `start`), and where an
+    // anchored one does.
+    entry: U64
+    start: U64
+    bytes: Bool
+    patterns: U64
+    groups: U64
+    // Every assertion used, as one number.
+    looks: U64
+    terminator: U64
+    // The class of each byte, then ABOUT: what each class says, then SAMPLE: a byte of each
+    // class, for ROUTES.
+    tables: Vec<U8>
+    // Intervals of scalars in order: where each starts, with its class above CLASS_SHIFT.
+    // In byte mode they only say which scalars are in words: class 1 is.
+    from: Vec<U32>
+    // Classes, 0 and INVALID included. The number itself stands for the end of the text.
+    classes: U64
+    // Four words a set: which classes are in it.
+    member: Vec<U64>
+    route_at: Vec<U32>
+    // low | high << 8 | next << 16
+    routes: Vec<U64>
+
+pub fn inst(program: &Program, at: U64) -> Inst:
+    return (*program).insts[at]
+
+fn emit(program: &mut Program, allocator: &Allocator, op: U64, out: U64, arg: U64, limit: U64) -> Result<U64, U64>:
+    let at = (*program).insts.len()
+    if at >= limit:
+        return Err(LARGE)
+    if let Err(_) = (*program).insts.push_mut(allocator, Inst(U32.truncate(op), U32.truncate(out), U32.truncate(arg))):
+        return Err(MEMORY)
+    return Ok(at)
+
+fn patch(program: &mut Program, at: U64, out: U64, arg: U64):
+    let place = (*program).insts.cell_mut(at)
+    (*place).out = U32.truncate(out)
+    (*place).arg = U32.truncate(arg)
+
+fn can_be_empty(tree: &Tree, at: U64) -> Bool:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    if kind == EMPTY || kind == LOOK:
+        return true
+    if kind == GROUP:
+        return can_be_empty(tree, U32.to_u64(node.a))
+    if kind == GREEDY || kind == LAZY:
+        return node.b == 0 || can_be_empty(tree, U32.to_u64(node.a))
+    if kind == LIST || kind == CHOICE:
+        let mut child = U32.to_u64(node.a)
+        while child != NONE:
+            if can_be_empty(tree, child) == (kind == CHOICE):
+                return kind == CHOICE
+            child = U32.to_u64(tree.node(child).next)
+        return kind == LIST
+    return false
+
+// A split that prefers `first` when greedy.
+fn split(program: &mut Program, allocator: &Allocator, greedy: Bool, first: U64, second: U64, limit: U64) -> Result<U64, U64>:
+    if greedy:
+        return emit(program, allocator, SPLIT, first, second, limit)
+    return emit(program, allocator, SPLIT, second, first, limit)
+
+// Instructions for a node, going on to `next`. Built from the end, so `next` exists.
+fn build(tree: &Tree, program: &mut Program, allocator: &Allocator, at: U64, next: U64, limit: U64) -> Result<U64, U64>:
+    let node = tree.node(at)
+    let kind = U32.to_u64(node.kind)
+    let a = U32.to_u64(node.a)
+    if kind == EMPTY:
+        return Ok(next)
+    if kind == CHAR:
+        if !(*program).bytes || a < 128:
+            return emit(program, allocator, ONE, next, a, limit)
+        let (word, count) = encoded(a)
+        let mut to = next
+        for i in 0..count:
+            to = emit(program, allocator, ONE, to, (word >> ((count - 1 - i) * 8)) & 255, limit)?
+        return Ok(to)
+    if kind == BYTE:
+        return emit(program, allocator, ONE, next, a, limit)
+    if kind == BYTES:
+        return emit(program, allocator, MANY, next, a, limit)
+    if kind == SET:
+        let set = tree.set(a)
+        if set.len() == 0:
+            return emit(program, allocator, NEVER, next, 0, limit)
+        if !(*program).bytes || high(set[set.len() - 1]) < 128:
+            return emit(program, allocator, MANY, next, a, limit)
+        return build_utf8(program, allocator, set, next, limit)
+    if kind == LOOK:
+        (*program).looks = (*program).looks | a
+        return emit(program, allocator, ASSERT, next, a, limit)
+    if kind == GROUP:
+        let index = U32.to_u64(node.b)
+        let close = emit(program, allocator, SAVE, next, index * 2 + 1, limit)?
+        let inside = build(tree, program, allocator, a, close, limit)?
+        return emit(program, allocator, SAVE, inside, index * 2, limit)
+    if kind == LIST || kind == CHOICE:
+        let mut children: Vec<U32> = Vec.new()
+        let mut child = a
+        while child != NONE:
+            put(&mut children, allocator, child)?
+            child = U32.to_u64(tree.node(child).next)
+        let mut to = next
+        let mut i = children.len()
+        if kind == LIST:
+            while i > 0:
+                i -= 1
+                to = build(tree, program, allocator, U32.to_u64(children[i]), to, limit)?
+            return Ok(to)
+        i -= 1
+        to = build(tree, program, allocator, U32.to_u64(children[i]), next, limit)?
+        while i > 0:
+            i -= 1
+            let first = build(tree, program, allocator, U32.to_u64(children[i]), next, limit)?
+            to = emit(program, allocator, SPLIT, first, to, limit)?
+        return Ok(to)
+    // A repetition.
+    let greedy = kind == GREEDY
+    let least = U32.to_u64(node.b)
+    let most = U32.to_u64(node.c)
+    let mut to = next
+    let mut copies = least
+    if most == NONE:
+        let loop_at = emit(program, allocator, SPLIT, 0, 0, limit)?
+        let body = build(tree, program, allocator, a, loop_at, limit)?
+        if greedy:
+            patch(program, loop_at, body, next)
+        else:
+            patch(program, loop_at, next, body)
+        if least > 0:
+            to = body
+            copies = least - 1
+        else if can_be_empty(tree, a):
+            // x* as (x+)?, so an empty x is tried once and its groups are kept.
+            to = split(program, allocator, greedy, body, next, limit)?
+        else:
+            to = loop_at
+    else:
+        for i in least..most:
+            let body = build(tree, program, allocator, a, to, limit)?
+            to = split(program, allocator, greedy, body, next, limit)?
+            // Copies of nothing would never reach the limit on instructions.
+            if body == next && i > least:
+                break
+    for i in 0..copies:
+        let before = to
+        to = build(tree, program, allocator, a, to, limit)?
+        if before == to:
+            break
+    return Ok(to)
+
+// The UTF-8 bytes of a scalar, the first lowest, and how many.
+pub fn encoded(c: U64) -> (U64, U64):
+    if c < 128:
+        return (c, 1)
+    if c < 2048:
+        return ((192 | (c >> 6)) | ((128 | (c & 63)) << 8), 2)
+    if c < 65536:
+        return ((224 | (c >> 12)) | ((128 | ((c >> 6) & 63)) << 8) | ((128 | (c & 63)) << 16), 3)
+    return ((240 | (c >> 18)) | ((128 | ((c >> 12) & 63)) << 8) | ((128 | ((c >> 6) & 63)) << 16) | ((128 | (c & 63)) << 24), 4)
+
+// One level of the UTF-8 tree being built: its finished routes, and the range it last took.
+type Level derive(Discard):
+    routes: Vec<U64>
+    low: U64
+    high: U64
+    open: Bool
+
+// A byte automaton for scalars: sequences of byte ranges arrive in order, and each shares
+// its first bytes with the one before it. Equal ends are made once.
+fn build_utf8(program: &mut Program, allocator: &Allocator, set: &[U64], next: U64, limit: U64) -> Result<U64, U64>:
+    let mut levels: Vec<Level> = Vec.new()
+    for i in 0..4:
+        if let Err(_) = levels.push_mut(allocator, Level(Vec.new(), 0, 0, false)):
+            return Err(MEMORY)
+    // Where this set's own nodes begin: only they go on to `next`.
+    let first = (*program).insts.len()
+    let edges: [U64; 4] = [127, 2047, 55295, 65535]
+    for range in set:
+        let mut from = low(*range)
+        let last = high(*range)
+        while from <= last:
+            if from >= 55296 && from < 57344:
+                from = 57344
+                continue
+            // The largest piece whose sequences are one product of byte ranges.
+            let mut to = last
+            for edge in edges.slice():
+                if from <= *edge && to > *edge:
+                    to = *edge
+            if from >= 128:
+                for i in 1..4:
+                    let mask: U64 = (1 << (6 * i)) - 1
+                    if from & ~mask != to & ~mask:
+                        if from & mask != 0:
+                            to = from | mask
+                            break
+                        if to & mask != mask:
+                            to = (to & ~mask) - 1
+            let (a, count) = encoded(from)
+            let (b, _) = encoded(to)
+            let mut shared: U64 = 0
+            while shared < count:
+                let level = levels.cell(shared)
+                if !(*level).open || (*level).low != (a >> (8 * shared)) & 255 || (*level).high != (b >> (8 * shared)) & 255:
+                    break
+                shared += 1
+            close_levels(program, allocator, &mut levels, shared, next, first, limit)?
+            for i in shared..count:
+                let level = levels.cell_mut(i)
+                (*level).open = true
+                (*level).low = (a >> (8 * i)) & 255
+                (*level).high = (b >> (8 * i)) & 255
+            from = to + 1
+    close_levels(program, allocator, &mut levels, 0, next, first, limit)?
+    return finish_level(program, allocator, &mut levels, 0, first, limit)
+
+// Finish the open ranges from `keep` down, the deepest first.
+fn close_levels(program: &mut Program, allocator: &Allocator, levels: &mut Vec<Level>, keep: U64, next: U64, first: U64, limit: U64) -> Result<(), U64>:
+    let mut to = next
+    let mut i: U64 = 4
+    while i > keep:
+        i -= 1
+        let shown = levels.cell(i)
+        if !(*shown).open:
+            continue
+        let mut deeper: U64 = 0
+        if i < 3:
+            let below = levels.cell(i + 1)
+            deeper = (*below).routes.len()
+        if deeper > 0:
+            to = finish_level(program, allocator, levels, i + 1, first, limit)?
+        else:
+            to = next
+        let level = levels.cell_mut(i)
+        let route = (*level).low | ((*level).high << 8) | (to << 16)
+        if let Err(_) = (*level).routes.push_mut(allocator, route):
+            return Err(MEMORY)
+        (*level).open = false
+    return Ok(())
+
+fn finish_level(program: &mut Program, allocator: &Allocator, levels: &mut Vec<Level>, at: U64, first: U64, limit: U64) -> Result<U64, U64>:
+    let level = levels.cell_mut(at)
+    let count = (*level).routes.len()
+    // The same node, if this set has it: the latest few are where repeats are.
+    let mut i = (*program).insts.len()
+    let mut tries: U64 = 0
+    while i > first && tries < 64:
+        i -= 1
+        tries += 1
+        let old = (*program).insts[i]
+        if U32.to_u64(old.op) != ROUTES:
+            continue
+        let from = U32.to_u64((*program).route_at[U32.to_u64(old.arg)])
+        let to = U32.to_u64((*program).route_at[U32.to_u64(old.arg) + 1])
+        if to - from != count:
+            continue
+        let mut equal = true
+        for j in 0..count:
+            if (*program).routes[from + j] != (*level).routes[j]:
+                equal = false
+                break
+        if equal:
+            (*level).routes.clear_mut()
+            return Ok(i)
+    for j in 0..count:
+        let route = (*level).routes[j]
+        if let Err(_) = (*program).routes.push_mut(allocator, route):
+            return Err(MEMORY)
+    (*level).routes.clear_mut()
+    let end = (*program).routes.len()
+    put(&mut (*program).route_at, allocator, end)?
+    return emit(program, allocator, ROUTES, 0, (*program).route_at.len() - 2, limit)
+
+// Divide the symbols into classes, and point ONE and MANY at them. False when there are
+// more classes than a byte can number.
+fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result<Bool, U64>:
+    // Every set that has to be told from the rest, one after another: the tree's own, the
+    // characters, then those of the assertions.
+    let mut sets: Vec<U64> = Vec.new()
+    let mut set_at: Vec<U32> = Vec.new()
+    let bytes = (*program).bytes
+    let most: U64 = if bytes: 255 else: MOST
+    for s in 0..(*tree).set_at.len() - 1:
+        put(&mut set_at, allocator, sets.len())?
+        let set = tree.set(s)
+        // Sets that byte mode turned into routes are told apart by the routes.
+        if !bytes || set.len() == 0 || high(set[set.len() - 1]) < 256:
+            for range in set:
+                add(&mut sets, allocator, low(*range), high(*range))?
+    let own = set_at.len()
+    let mut chars: Vec<U64> = Vec.new()
+    for node in &(*program).insts:
+        if U32.to_u64((*node).op) == ONE:
+            add(&mut chars, allocator, U32.to_u64((*node).arg), U32.to_u64((*node).arg))?
+    for route in &(*program).routes:
+        add(&mut chars, allocator, *route & 255, (*route >> 8) & 255)?
+    sort(&mut chars)
+    for i in 0..chars.len():
+        if i == 0 || chars[i] != chars[i - 1]:
+            put(&mut set_at, allocator, sets.len())?
+            add(&mut sets, allocator, low(chars[i]), high(chars[i]))?
+    let looks = (*program).looks
+    let unicode_word = looks & (WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF | WORD_END_HALF)
+    let tells = set_at.len()
+    if looks >= WORD:
+        put(&mut set_at, allocator, sets.len())?
+        let _ = ascii_class(&mut sets, allocator, "word".as_bytes())?
+        if unicode_word != 0 && !bytes:
+            put(&mut set_at, allocator, sets.len())?
+            perl_class(&mut sets, allocator, 'w')?
+    if looks & (LINE_START | LINE_END | CRLF_START | CRLF_END) != 0:
+        let ends: [U64; 3] = [10, 13, (*program).terminator]
+        for c in ends.slice():
+            put(&mut set_at, allocator, sets.len())?
+            // A terminator past ASCII ends no line in scalar mode: it is no scalar there.
+            if bytes || *c < 128:
+                add(&mut sets, allocator, *c, *c)?
+    let count = set_at.len()
+    put(&mut set_at, allocator, sets.len())?
+
+    // Intervals no set divides.
+    let mut edges: Vec<U64> = Vec.new()
+    if let Err(_) = edges.push_mut(allocator, 0):
+        return Err(MEMORY)
+    if !bytes:
+        if let Err(_) = edges.push_mut(allocator, 128):
+            return Err(MEMORY)
+    for range in &sets:
+        if let Err(_) = edges.push_mut(allocator, low(*range)):
+            return Err(MEMORY)
+        if high(*range) < most:
+            if let Err(_) = edges.push_mut(allocator, high(*range) + 1):
+                return Err(MEMORY)
+    sort(&mut edges)
+    let mut kept: U64 = 0
+    for i in 1..edges.len():
+        if edges[i] != edges[kept]:
+            kept += 1
+            edges[kept] = edges[i]
+    edges.truncate_mut(kept + 1)
+
+    // Split each class by each set: what is in the set moves to a new class, one for each
+    // it had before.
+    let mut class: Vec<U32> = Vec.filled(allocator, edges.len(), 0)?
+    let mut renamed: Vec<U64> = Vec.new()
+    if let Err(_) = renamed.push_mut(allocator, 0):
+        return Err(MEMORY)
+    for s in 0..count:
+        let mut i: U64 = 0
+        for r in U32.to_u64(set_at[s])..U32.to_u64(set_at[s + 1]):
+            let from = low(sets[r])
+            let to = high(sets[r])
+            let mut top = edges.len()
+            if i < top && edges[i] < from:
+                while i < top:
+                    let middle = (i + top) / 2
+                    if edges[middle] < from:
+                        i = middle + 1
+                    else:
+                        top = middle
+            while i < edges.len() && edges[i] <= to:
+                let old = U32.to_u64(class[i])
+                // The set, then the class it makes of this one.
+                if renamed[old] >> 32 != s + 1:
+                    renamed[old] = ((s + 1) << 32) | renamed.len()
+                    if let Err(_) = renamed.push_mut(allocator, 0):
+                        return Err(MEMORY)
+                class[i] = U32.truncate(renamed[old] & 4294967295)
+                i += 1
+
+    // Number the classes in use. In scalar mode those past ASCII need no class of their own
+    // beside the ASCII ones: a class is what the sets say, wherever its symbols are.
+    let mut number: Vec<U32> = Vec.filled(allocator, renamed.len(), 0)?
+    let mut classes: U64 = 2
+    for i in 0..edges.len():
+        let old = U32.to_u64(class[i])
+        if number[old] == 0:
+            if classes > 254:
+                return Ok(false)
+            number[old] = U32.truncate(classes)
+            classes += 1
+        class[i] = number[old]
+    (*program).classes = classes
+    for i in 0..768:
+        if let Err(_) = (*program).tables.push_mut(allocator, 0):
+            return Err(MEMORY)
+    let mut at: U64 = 0
+    for b in 0..(if bytes: 256 else: 128):
+        while at + 1 < edges.len() && edges[at + 1] <= b:
+            at += 1
+        (*program).tables[b] = U8.truncate(U32.to_u64(class[at]))
+        (*program).tables[SAMPLE + U32.to_u64(class[at])] = U8.truncate(b)
+    if !bytes:
+        for i in 0..edges.len():
+            put(&mut (*program).from, allocator, edges[i] | (U32.to_u64(class[i]) << CLASS_SHIFT))?
+    else if unicode_word != 0:
+        let mut words: Vec<U64> = Vec.new()
+        perl_class(&mut words, allocator, 'w')?
+        put(&mut (*program).from, allocator, 0)?
+        for range in &words:
+            put(&mut (*program).from, allocator, low(*range) | (1 << CLASS_SHIFT))?
+            put(&mut (*program).from, allocator, high(*range) + 1)?
+
+    // Which classes each of the tree's sets holds, and what the assertions ask of a class.
+    for i in 0..own * 4:
+        if let Err(_) = (*program).member.push_mut(allocator, 0):
+            return Err(MEMORY)
+    (*program).tables[ABOUT + INVALID] = U8.truncate(IS_INVALID)
+    (*program).tables[ABOUT + classes] = U8.truncate(IS_EDGE)
+    for i in 0..edges.len():
+        let c = U32.to_u64(class[i])
+        for s in 0..own:
+            if in_set(&sets, &set_at, s, edges[i]):
+                let word = s * 4 + c / 64
+                (*program).member[word] = (*program).member[word] | (1 << (c % 64))
+        let mut about: U64 = 0
+        if looks >= WORD:
+            if in_set(&sets, &set_at, tells, edges[i]):
+                about = IS_ASCII_WORD
+            if unicode_word != 0 && !bytes && in_set(&sets, &set_at, tells + 1, edges[i]):
+                about = about | IS_WORD
+        if looks & (LINE_START | LINE_END | CRLF_START | CRLF_END) != 0:
+            if edges[i] == 10:
+                about = about | IS_LF
+            if edges[i] == 13:
+                about = about | IS_CR
+            if edges[i] == (*program).terminator:
+                about = about | IS_END
+        (*program).tables[ABOUT + c] = U8.truncate(about)
+    for i in 0..(*program).insts.len():
+        let old = (*program).insts[i]
+        if U32.to_u64(old.op) == ONE:
+            let c = U32.to_u64(old.arg)
+            let made = if bytes || c < 128: U8.to_u64((*program).tables[c]) else: class_of(program, c)
+            patch(program, i, U32.to_u64(old.out), made)
+    return Ok(true)
+
+fn in_set(sets: &Vec<U64>, set_at: &Vec<U32>, s: U64, c: U64) -> Bool:
+    return contains(sets.as_slice().part(U32.to_u64(set_at[s]), U32.to_u64(set_at[s + 1])), c)
+
+// The class of a scalar, in scalar mode.
+pub fn class_of(program: &Program, c: U64) -> U64:
+    let mut from: U64 = 0
+    let mut to = (*program).from.len()
+    while to - from > 1:
+        let middle = (from + to) / 2
+        if U32.to_u64((*program).from[middle]) & SCALAR <= c:
+            from = middle
+        else:
+            to = middle
+    return U32.to_u64((*program).from[from]) >> CLASS_SHIFT
+
+pub type Symbol:
+    class: U64
+    size: U64
+
+// The symbol at `at`, which is before the end.
+pub fn symbol(program: &Program, text: &[U8], at: U64) -> Symbol:
+    let class = U8.to_u64((*program).tables[U8.to_u64(text[at])])
+    if class != UNDECODED:
+        return Symbol(class, 1)
+    let scalar = decode_utf8(text, at)
+    if scalar.value == INVALID_SCALAR:
+        return Symbol(INVALID, 1)
+    return Symbol(class_of(program, scalar.value), scalar.size)
+
+pub fn reads(program: &Program, at: U64, class: U64) -> U64:
+    let node = (*program).insts[at]
+    let op = U32.to_u64(node.op)
+    let arg = U32.to_u64(node.arg)
+    if op == ONE:
+        return if arg == class: U32.to_u64(node.out) else: NONE
+    if op == MANY:
+        let word = (*program).member[arg * 4 + class / 64]
+        return if (word >> (class % 64)) & 1 != 0: U32.to_u64(node.out) else: NONE
+    if op == ANY:
+        return U32.to_u64(node.out)
+    if op == ROUTES:
+        let byte = U8.to_u64((*program).tables[SAMPLE + class])
+        for i in U32.to_u64((*program).route_at[arg])..U32.to_u64((*program).route_at[arg + 1]):
+            let route = (*program).routes[i]
+            if byte >= route & 255 && byte <= (route >> 8) & 255:
+                return route >> 16
+    return NONE
+
+// Whether an assertion holds between two symbols, given what is said about each.
+pub fn holds(look: U64, before: U64, after: U64) -> Bool:
+    if look < WORD:
+        if look == AT_START:
+            return before & IS_EDGE != 0
+        if look == AT_END:
+            return after & IS_EDGE != 0
+        if look == LINE_START:
+            return before & (IS_EDGE | IS_END) != 0
+        if look == LINE_END:
+            return after & (IS_EDGE | IS_END) != 0
+        if look == CRLF_START:
+            return before & (IS_EDGE | IS_LF) != 0 || (before & IS_CR != 0 && after & IS_LF == 0)
+        return after & (IS_EDGE | IS_CR) != 0 || (after & IS_LF != 0 && before & IS_CR == 0)
+    let ascii = look >= WORD << ASCII_WORD
+    let kind = if ascii: look >> ASCII_WORD else: look
+    let word = if ascii: IS_ASCII_WORD else: IS_WORD
+    let left = before & word != 0
+    let right = after & word != 0
+    if kind == WORD:
+        return left != right
+    if kind == WORD_START:
+        return !left && right
+    if kind == WORD_END:
+        return left && !right
+    // These say something is not a word, which a byte that is not UTF-8 cannot.
+    if !ascii:
+        if kind != WORD_END_HALF && before & IS_INVALID != 0:
+            return false
+        if kind != WORD_START_HALF && after & IS_INVALID != 0:
+            return false
+    if kind == NOT_WORD:
+        return left == right
+    if kind == WORD_START_HALF:
+        return !left
+    return !right
+
+fn empty_program(bytes: Bool, terminator: U64) -> Program:
+    return Program(Vec.new(), 0, 0, bytes, 0, 0, 0, terminator, Vec.new(), Vec.new(), 0, Vec.new(), Vec.new(), Vec.new())
+
+fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, limit: U64) -> Result<Program, U64>:
+    using mut program: Program = empty_program(bytes, terminator):
+        program.patterns = (*tree).roots.len()
+        program.groups = tree.groups()
+        put(&mut program.route_at, allocator, 0)?
+        let mut start = NONE
+        let mut p = program.patterns
+        while p > 0:
+            p -= 1
+            let done = emit(&mut program, allocator, MATCH, 0, p, limit)?
+            let close = emit(&mut program, allocator, SAVE, done, 1, limit)?
+            let body = build(tree, &mut program, allocator, U32.to_u64((*tree).roots[p]), close, limit)?
+            let open = emit(&mut program, allocator, SAVE, body, 0, limit)?
+            start = if start == NONE: open else: emit(&mut program, allocator, SPLIT, open, start, limit)?
+        if start == NONE:
+            start = emit(&mut program, allocator, NEVER, 0, 0, limit)?
+        program.start = start
+        let loop_at = emit(&mut program, allocator, SPLIT, 0, 0, limit)?
+        let any = emit(&mut program, allocator, ANY, loop_at, 0, limit)?
+        patch(&mut program, loop_at, start, any)
+        program.entry = loop_at
+        if !classify(tree, &mut program, allocator)?:
+            // Only scalars can be in so many classes.
+            return Err(TOO_MANY)
+        return Ok(program)
+
+const TOO_MANY: U64 = 255
+
+// `split_scalars`: let an empty match fall inside a scalar, as a search over bytes may.
+pub fn compile(tree: &Tree, allocator: &Allocator, split_scalars: Bool, terminator: U64, limit: U64) -> Result<Program, U64>:
+    let mut bytes = split_scalars
+    for node in &(*tree).nodes:
+        let kind = U32.to_u64((*node).kind)
+        if kind == BYTE || kind == BYTES:
+            bytes = true
+    match compile_as(tree, allocator, bytes, terminator, limit):
+        Ok(program):
+            return Ok(program)
+        Err(error):
+            if error == TOO_MANY:
+                return compile_as(tree, allocator, true, terminator, limit)
+            return Err(error)
+
+fn says(program: &Program, text: &[U8], at: U64, size: U64) -> U64:
+    let scalar = decode_utf8(text, at)
+    if scalar.value == INVALID_SCALAR || (size != 0 && scalar.size != size):
+        return IS_INVALID
+    let class = class_of(program, scalar.value)
+    if (*program).bytes:
+        return if class == 1: IS_WORD else: 0
+    return U8.to_u64((*program).tables[ABOUT + class])
+
+fn wants_scalars(program: &Program) -> Bool:
+    return (*program).looks & (WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF | WORD_END_HALF) != 0
+
+// What the assertions are told about the symbol after a place in the text, and before it.
+pub fn after(program: &Program, text: &[U8], at: U64) -> U64:
+    if at >= text.len():
+        return IS_EDGE
+    let class = U8.to_u64((*program).tables[U8.to_u64(text[at])])
+    let about = if class == UNDECODED: 0 else: U8.to_u64((*program).tables[ABOUT + class])
+    if class != UNDECODED && (!(*program).bytes || !wants_scalars(program)):
+        return about
+    return about | says(program, text, at, 0)
+
+pub fn before(program: &Program, text: &[U8], at: U64) -> U64:
+    if at == 0:
+        return IS_EDGE
+    let class = U8.to_u64((*program).tables[U8.to_u64(text[at - 1])])
+    let about = if class == UNDECODED: 0 else: U8.to_u64((*program).tables[ABOUT + class])
+    if class != UNDECODED && (!(*program).bytes || !wants_scalars(program)):
+        return about
+    let start = previous_utf8(text, at)
+    return about | says(program, text, start, at - start)

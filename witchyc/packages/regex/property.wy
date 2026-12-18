@@ -1,0 +1,180 @@
+// Named sets: Unicode properties, \d \s \w, and the POSIX classes.
+import vec
+import "set.wy"
+import "ucd_categories.wy"
+import "ucd_scripts.wy"
+import "ucd_properties.wy"
+import "ucd_breaks.wy"
+import "ucd_ages.wy"
+
+pub const UNKNOWN_NAME: U64 = 0
+pub const UNKNOWN_VALUE: U64 = 1
+pub const FOUND: U64 = 2
+pub const FOUND_NOT: U64 = 3
+
+// Where `;KINDname:` ends in an index of names, or 0.
+fn locate(index: &[U8], kind: U64, name: &[U8]) -> U64:
+    let mut at: U64 = 0
+    while at + name.len() + 3 <= index.len():
+        if index[at] != ';':
+            at += 1
+            continue
+        if index[at + 1] == U8.truncate(kind):
+            let mut i: U64 = 0
+            while i < name.len() && index[at + 2 + i] == name[i]:
+                i += 1
+            if i == name.len() && index[at + 2 + i] == ':':
+                return at + 3 + i
+        at += 1
+    return 0
+
+fn add_named(set: &mut Vec<U64>, allocator: &Allocator, index: &[U8], table: &[U8], kind: U64, name: &[U8]) -> Result<Bool, U64>:
+    let mut at = locate(index, kind, name)
+    if at == 0:
+        return Ok(false)
+    let mut pair: [U64; 2] = [0; 2]
+    for i in 0..2:
+        while index[at] >= '0' && index[at] <= '9':
+            pair[i] = pair[i] * 10 + U8.to_u64(index[at]) - '0'
+            at += 1
+        at += 1
+    add_table(set, allocator, table, pair[0], pair[0] + pair[1])?
+    return Ok(true)
+
+fn add_category(set: &mut Vec<U64>, allocator: &Allocator, name: &[U8]) -> Result<Bool, U64>:
+    return add_named(set, allocator, ucd_categories.names().as_bytes(), ucd_categories.sets().as_bytes(), 'g', name)
+
+fn add_script(set: &mut Vec<U64>, allocator: &Allocator, kind: U64, name: &[U8]) -> Result<Bool, U64>:
+    return add_named(set, allocator, ucd_scripts.names().as_bytes(), ucd_scripts.sets().as_bytes(), kind, name)
+
+pub fn perl_class(set: &mut Vec<U64>, allocator: &Allocator, letter: U64) -> Result<(), U64>:
+    let name = if letter == 'd': "d" else: if letter == 's': "s" else: "w"
+    let _ = add_named(set, allocator, ucd_categories.names().as_bytes(), ucd_categories.sets().as_bytes(), 'p', name.as_bytes())?
+    return Ok(())
+
+// The loose form of a name: no case, spaces, underscores, hyphens or leading "is".
+fn loosen(name: &[U8], allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    let mut made: Vec<U8> = Vec.new()
+    let mut from: U64 = 0
+    if name.len() >= 2 && (name[0] | 32) == 'i' && (name[1] | 32) == 's':
+        from = 2
+    for i in from..name.len():
+        let c = U8.to_u64(name[i])
+        if c == ' ' || c == '_' || c == '-' || c > 127:
+            continue
+        let small = if c >= 'A' && c <= 'Z': c + 32 else: c
+        if let Err(_) = made.push_mut(allocator, U8.truncate(small)):
+            return Err(1)
+    if from == 2 && made.len() == 1 && made[0] == 'c':
+        made.clear_mut()
+        made.extend_from_slice_mut(allocator, "isc".as_bytes())?
+    return Ok(made)
+
+fn is(a: &[U8], text: &str) -> Bool:
+    let b = text.as_bytes()
+    if a.len() != b.len():
+        return false
+    for i in 0..a.len():
+        if a[i] != b[i]:
+            return false
+    return true
+
+// Add what `\p{...}` names between its braces.
+pub fn find_property(set: &mut Vec<U64>, allocator: &Allocator, text: &[U8]) -> Result<U64, U64>:
+    // The first of !=, : and = that is there divides a name from its value.
+    let mut divide = text.len()
+    let mut value_at = text.len()
+    for i in 0..text.len():
+        if i + 1 < text.len() && text[i] == '!' && text[i + 1] == '=':
+            divide = i
+            value_at = i + 2
+            break
+    if divide == text.len():
+        let marks: [U8; 2] = [':', '=']
+        for mark in marks.slice():
+            for i in 0..text.len():
+                if divide == text.len() && text[i] == *mark:
+                    divide = i
+                    value_at = i + 1
+    if divide < text.len():
+        let name = loosen(text.part(0, divide), allocator)?
+        let value = loosen(text.part(value_at, text.len()), allocator)?
+        let property = name.as_slice()
+        let mut known = true
+        let found = if is(property, "gc") || is(property, "generalcategory"):
+            add_category(set, allocator, value.as_slice())?
+        else if is(property, "sc") || is(property, "script"):
+            add_script(set, allocator, 's', value.as_slice())?
+        else if is(property, "scx") || is(property, "scriptextensions"):
+            add_script(set, allocator, 'x', value.as_slice())?
+        else if is(property, "age"):
+            add_named(set, allocator, ucd_ages.names().as_bytes(), ucd_ages.sets().as_bytes(), 'a', value.as_slice())?
+        else if is(property, "gcb") || is(property, "graphemeclusterbreak"):
+            add_named(set, allocator, ucd_breaks.names().as_bytes(), ucd_breaks.sets().as_bytes(), 'c', value.as_slice())?
+        else if is(property, "wb") || is(property, "wordbreak"):
+            add_named(set, allocator, ucd_breaks.names().as_bytes(), ucd_breaks.sets().as_bytes(), 'w', value.as_slice())?
+        else if is(property, "sb") || is(property, "sentencebreak"):
+            add_named(set, allocator, ucd_breaks.names().as_bytes(), ucd_breaks.sets().as_bytes(), 't', value.as_slice())?
+        else:
+            known = false
+            false
+        if !known:
+            return Ok(UNKNOWN_NAME)
+        if !found:
+            return Ok(UNKNOWN_VALUE)
+        if text[divide] == '!':
+            return Ok(FOUND_NOT)
+        return Ok(FOUND)
+    let made = loosen(text, allocator)?
+    let name = made.as_slice()
+    // These name a category here, though each is also short for a property.
+    if !is(name, "cf") && !is(name, "sc") && !is(name, "lc"):
+        if add_named(set, allocator, ucd_properties.names().as_bytes(), ucd_properties.sets().as_bytes(), 'b', name)?:
+            return Ok(FOUND)
+    if add_category(set, allocator, name)?:
+        return Ok(FOUND)
+    if add_script(set, allocator, 's', name)?:
+        return Ok(FOUND)
+    return Ok(UNKNOWN_NAME)
+
+pub fn ascii_class(set: &mut Vec<U64>, allocator: &Allocator, name: &[U8]) -> Result<Bool, U64>:
+    // Ranges as pairs of hexadecimal bytes.
+    let ranges = if is(name, "alnum"):
+        "3039415a617a"
+    else if is(name, "alpha"):
+        "415a617a"
+    else if is(name, "ascii"):
+        "007f"
+    else if is(name, "blank"):
+        "09092020"
+    else if is(name, "cntrl"):
+        "001f7f7f"
+    else if is(name, "digit"):
+        "3039"
+    else if is(name, "graph"):
+        "217e"
+    else if is(name, "lower"):
+        "617a"
+    else if is(name, "print"):
+        "207e"
+    else if is(name, "punct"):
+        "212f3a405b607b7e"
+    else if is(name, "space"):
+        "090d2020"
+    else if is(name, "upper"):
+        "415a"
+    else if is(name, "word"):
+        "3039415a5f5f617a"
+    else if is(name, "xdigit"):
+        "303941466166"
+    else:
+        ""
+    let digits = ranges.as_bytes()
+    for i in 0..digits.len() / 4:
+        add(set, allocator, pair(digits, i * 4), pair(digits, i * 4 + 2))?
+    return Ok(digits.len() > 0)
+
+fn pair(digits: &[U8], at: U64) -> U64:
+    let a = U8.to_u64(digits[at])
+    let b = U8.to_u64(digits[at + 1])
+    return (a & 15) * 16 + (b & 15) + (if b > 57: 9 else: 0)

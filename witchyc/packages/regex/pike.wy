@@ -1,0 +1,201 @@
+// The PikeVM: every thread of a program in step, in order of preference. It runs any
+// program with any groups in time linear in the text, and is what the other matchers must
+// agree with.
+import vec
+import "syntax.wy"
+import "program.wy"
+import "dfa.wy"
+
+// Room for the threads at a place and at the next. `marks` holds, for each instruction, the
+// last step that reached it. Every vector has its full capacity from the start.
+pub type Pike derive(Discard):
+    marks: Vec<U64>
+    step: U64
+    now: Vec<U32>
+    then: Vec<U32>
+    // Each thread's slots, in the order of the threads.
+    now_slots: Vec<U64>
+    then_slots: Vec<U64>
+    // The closure's work: an instruction, or a slot to put back (its number, then what it held).
+    work: Vec<U64>
+    // The slots of the thread the closure is following.
+    held: Vec<U64>
+
+const PUT_BACK: U64 = 4294967296
+
+impl Pike:
+    pub fn new(program: &Program, allocator: &Allocator, slots: U64) -> Result<Pike, U64>:
+        let count = (*program).insts.len()
+        let marks: Vec<U64> = Vec.filled(allocator, count, 0)?
+        let now: Vec<U32> = Vec.with_capacity(allocator, count)?
+        let then: Vec<U32> = Vec.with_capacity(allocator, count)?
+        let now_slots: Vec<U64> = Vec.with_capacity(allocator, count * slots)?
+        let then_slots: Vec<U64> = Vec.with_capacity(allocator, count * slots)?
+        // An instruction is entered once a step, and leaves at most three entries.
+        let work: Vec<U64> = Vec.with_capacity(allocator, count * 3 + 4)?
+        let held: Vec<U64> = Vec.filled(allocator, slots, UNSET)?
+        return Ok(Pike(marks, 0, now, then, now_slots, then_slots, work, held))
+
+// Room was made for all of these when the Pike was.
+fn spare(list: &mut Vec<U64>, item: U64):
+    if let Err(_) = list.push_spare_mut(item):
+        unreachable
+
+// Add to `then` the threads an instruction leads to without reading, with the slots in
+// `held`. Those that a better thread reached this step are left out.
+fn reach(program: &Program, pike: &mut Pike, from: U64, at: U64, left: U64, right: U64, width: U64):
+    let step = (*pike).step
+    spare(&mut (*pike).work, from)
+    while let Ok(entry) = (*pike).work.take_last_mut():
+        if entry >= PUT_BACK:
+            let Ok(old) = (*pike).work.take_last_mut() else Err(_):
+                return
+            (*pike).held[entry - PUT_BACK] = old
+            continue
+        let mut sid = entry
+        while true:
+            if (*pike).marks[sid] == step:
+                break
+            (*pike).marks[sid] = step
+            let inst = (*program).insts[sid]
+            let op = U32.to_u64(inst.op)
+            let out = U32.to_u64(inst.out)
+            let arg = U32.to_u64(inst.arg)
+            if op == SPLIT:
+                spare(&mut (*pike).work, arg)
+                sid = out
+            else if op == SAVE:
+                if arg < width:
+                    let old = (*pike).held[arg]
+                    spare(&mut (*pike).work, old)
+                    spare(&mut (*pike).work, PUT_BACK + arg)
+                    (*pike).held[arg] = at
+                sid = out
+            else if op == ASSERT:
+                if !holds(arg, left, right):
+                    break
+                sid = out
+            else:
+                if op != NEVER:
+                    if let Err(_) = (*pike).then.push_spare_mut(U32.truncate(sid)):
+                        unreachable
+                    for i in 0..width:
+                        let slot = (*pike).held[i]
+                        spare(&mut (*pike).then_slots, slot)
+                break
+
+// The best match that starts in from ..= to and is all before `to`. Assertions see the text
+// on both sides. Gives its pattern, with `slots` set, or NONE. With `soon`, the search ends
+// at the first place a match is known.
+pub fn search(program: &Program, pike: &mut Pike, text: &[U8], from: U64, to: U64, anchored: Bool, soon: Bool, slots: &mut [U64]) -> U64:
+    let width = slots.len()
+    let window = text.part(0, to)
+    let mut found = NONE
+    let mut at = from
+    clear(pike)
+    let mut left = before(program, text, at)
+    while true:
+        let right = after(program, text, at)
+        // `then` holds the threads that go on here. A new one comes after them all.
+        if found == NONE && (!anchored || at == from):
+            for i in 0..width:
+                (*pike).held[i] = UNSET
+            reach(program, pike, (*program).start, at, left, right, width)
+        turn(pike)
+        let count = (*pike).now.len()
+        if count == 0 && (found != NONE || anchored):
+            return found
+        let mut class = NONE
+        let mut next = at
+        if at < to:
+            let read = symbol(program, window, at)
+            class = read.class
+            next = at + read.size
+            left = U8.to_u64((*program).tables[ABOUT + class])
+            if (*program).bytes:
+                left = before(program, text, next)
+        let ahead = if next < to || to < text.len(): after(program, text, next) else: IS_EDGE
+        for t in 0..count:
+            let sid = U32.to_u64((*pike).now[t])
+            let inst = (*program).insts[sid]
+            if U32.to_u64(inst.op) == MATCH:
+                found = U32.to_u64(inst.arg)
+                for i in 0..width:
+                    slots[i] = (*pike).now_slots[t * width + i]
+                if soon:
+                    return found
+                // What follows is worse than this match.
+                break
+            if class == NONE:
+                continue
+            let out = reads(program, sid, class)
+            if out != NONE:
+                for i in 0..width:
+                    (*pike).held[i] = (*pike).now_slots[t * width + i]
+                reach(program, pike, out, next, left, ahead, width)
+        if at >= to:
+            return found
+        at = next
+    return found
+
+fn clear(pike: &mut Pike):
+    (*pike).now.clear_mut()
+    (*pike).now_slots.clear_mut()
+    (*pike).then.clear_mut()
+    (*pike).then_slots.clear_mut()
+    (*pike).work.clear_mut()
+    (*pike).step = (*pike).step + 1
+
+// Go to the threads reached last.
+fn turn(pike: &mut Pike):
+    memory.exchange(&mut (*pike).now, &mut (*pike).then)
+    memory.exchange(&mut (*pike).now_slots, &mut (*pike).then_slots)
+    (*pike).then.clear_mut()
+    (*pike).then_slots.clear_mut()
+    (*pike).step = (*pike).step + 1
+
+// Set `hits[p]` for each pattern with a match anywhere in from ..= to. Says whether any has.
+pub fn search_all(program: &Program, pike: &mut Pike, text: &[U8], from: U64, to: U64, anchored: Bool, soon: Bool, hits: &mut [Bool]) -> Bool:
+    let window = text.part(0, to)
+    let mut missing = (*program).patterns
+    for i in 0..missing:
+        hits[i] = false
+    let mut at = from
+    clear(pike)
+    let mut left = before(program, text, at)
+    while missing > 0:
+        let right = after(program, text, at)
+        if !anchored || at == from:
+            reach(program, pike, (*program).start, at, left, right, 0)
+        turn(pike)
+        let count = (*pike).now.len()
+        if count == 0 && anchored:
+            break
+        let mut class = NONE
+        let mut next = at
+        if at < to:
+            let read = symbol(program, window, at)
+            class = read.class
+            next = at + read.size
+            left = before(program, text, next)
+        let ahead = after(program, text, next)
+        for t in 0..count:
+            let sid = U32.to_u64((*pike).now[t])
+            let inst = (*program).insts[sid]
+            if U32.to_u64(inst.op) == MATCH:
+                let p = U32.to_u64(inst.arg)
+                if !hits[p]:
+                    hits[p] = true
+                    missing -= 1
+                    if soon:
+                        return true
+                continue
+            if class == NONE:
+                continue
+            let out = reads(program, sid, class)
+            if out != NONE:
+                reach(program, pike, out, next, left, ahead, 0)
+        if at >= to:
+            break
+        at = next
+    return missing < (*program).patterns

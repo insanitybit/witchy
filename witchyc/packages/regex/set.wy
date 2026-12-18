@@ -1,0 +1,187 @@
+// Sets of scalars or bytes: a vector of ranges, each `low << 32 | high`. A finished set is
+// in order with no two ranges touching, which every operation here but `add` both expects
+// and gives.
+import vec
+import sort
+import "ucd_fold.wy"
+
+pub const MOST: U64 = 1114111
+
+pub fn low(range: U64) -> U64:
+    return range >> 32
+
+pub fn high(range: U64) -> U64:
+    return range & 4294967295
+
+pub fn add(set: &mut Vec<U64>, allocator: &Allocator, from: U64, to: U64) -> Result<(), U64>:
+    if let Err(_) = set.push_mut(allocator, (from << 32) | to):
+        return Err(1)
+    return Ok(())
+
+pub fn add_all(set: &mut Vec<U64>, allocator: &Allocator, other: &Vec<U64>) -> Result<(), U64>:
+    for range in other:
+        add(set, allocator, low(*range), high(*range))?
+    return Ok(())
+
+pub fn finish(set: &mut Vec<U64>):
+    let mut ordered = true
+    for i in 1..set.len():
+        if high(set[i - 1]) + 1 >= low(set[i]):
+            ordered = false
+            break
+    if ordered:
+        return
+    sort(set)
+    let mut kept: U64 = 0
+    for i in 1..set.len():
+        let last = set[kept]
+        let next = set[i]
+        if low(next) <= high(last) + 1:
+            if high(next) > high(last):
+                set[kept] = (low(last) << 32) | high(next)
+        else:
+            kept += 1
+            set[kept] = next
+    set.truncate_mut(kept + 1)
+
+pub fn contains(set: &[U64], c: U64) -> Bool:
+    let mut from: U64 = 0
+    let mut to = set.len()
+    while from < to:
+        let middle = (from + to) / 2
+        if high(set[middle]) < c:
+            from = middle + 1
+        else:
+            to = middle
+    return from < set.len() && low(set[from]) <= c
+
+// Everything up to `most` that is not in the set.
+pub fn negated(set: &Vec<U64>, allocator: &Allocator, most: U64) -> Result<Vec<U64>, U64>:
+    let mut made: Vec<U64> = Vec.with_capacity(allocator, set.len() + 1)?
+    let mut at: U64 = 0
+    for range in set:
+        if low(*range) > at:
+            add(&mut made, allocator, at, low(*range) - 1)?
+        at = high(*range) + 1
+    if at <= most:
+        add(&mut made, allocator, at, most)?
+    return Ok(made)
+
+// Put one set in the place of another.
+pub fn become(set: &mut Vec<U64>, allocator: &Allocator, other: &Vec<U64>) -> Result<(), U64>:
+    set.clear_mut()
+    return add_all(set, allocator, other)
+
+pub fn negate(set: &mut Vec<U64>, allocator: &Allocator, most: U64) -> Result<(), U64>:
+    let made = negated(set, allocator, most)?
+    return become(set, allocator, &made)
+
+pub fn both(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
+    let mut made: Vec<U64> = Vec.new()
+    let mut i: U64 = 0
+    let mut j: U64 = 0
+    while i < a.len() && j < b.len():
+        let from = if low(a[i]) > low(b[j]): low(a[i]) else: low(b[j])
+        let to = if high(a[i]) < high(b[j]): high(a[i]) else: high(b[j])
+        if from <= to:
+            add(&mut made, allocator, from, to)?
+        if high(a[i]) < high(b[j]):
+            i += 1
+        else:
+            j += 1
+    return Ok(made)
+
+pub fn without(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
+    let rest = negated(b, allocator, MOST)?
+    return both(a, &rest, allocator)
+
+pub fn either(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
+    let mut made = without(a, b, allocator)?
+    let other = without(b, a, allocator)?
+    add_all(&mut made, allocator, &other)?
+    finish(&mut made)
+    return Ok(made)
+
+fn digit(table: &[U8], at: U64) -> U64:
+    let c = U8.to_u64(table[at])
+    if c > 92:
+        return c - 49
+    return c - 48
+
+fn four(table: &[U8], at: U64) -> U64:
+    return digit(table, at) | (digit(table, at + 1) << 6) | (digit(table, at + 2) << 12) | (digit(table, at + 3) << 18)
+
+// The first entry of the fold table at or past a scalar.
+fn fold_entry(table: &[U8], c: U64) -> U64:
+    let mut from: U64 = 0
+    let mut to = table.len() / 8
+    while from < to:
+        let middle = (from + to) / 2
+        if four(table, middle * 8) < c:
+            from = middle + 1
+        else:
+            to = middle
+    return from
+
+// The next scalar that has the same simple folding, or the scalar itself.
+pub fn next_case(c: U64) -> U64:
+    let table = folds().as_bytes()
+    let at = fold_entry(table, c)
+    if at * 8 < table.len() && four(table, at * 8) == c:
+        return four(table, at * 8 + 4)
+    return c
+
+// Every scalar that folds as one in the set does.
+pub fn add_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
+    let table = folds().as_bytes()
+    let count = set.len()
+    for i in 0..count:
+        let from = low(set[i])
+        let to = high(set[i])
+        let mut at = fold_entry(table, from)
+        while at * 8 < table.len():
+            let c = four(table, at * 8)
+            if c > to:
+                break
+            let mut other = four(table, at * 8 + 4)
+            while other != c:
+                if other < from || other > to:
+                    add(set, allocator, other, other)?
+                other = next_case(other)
+            at += 1
+    finish(set)
+    return Ok(())
+
+pub fn add_ascii_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
+    let count = set.len()
+    for i in 0..count:
+        let from = low(set[i])
+        let to = high(set[i])
+        for c in 65..91:
+            if c >= from && c <= to:
+                add(set, allocator, c + 32, c + 32)?
+        for c in 97..123:
+            if c >= from && c <= to:
+                add(set, allocator, c - 32, c - 32)?
+    finish(set)
+    return Ok(())
+
+// A set written by tools/ucd.py: gaps and lengths in base 32, the low digit first.
+pub fn add_table(set: &mut Vec<U64>, allocator: &Allocator, table: &[U8], from: U64, to: U64) -> Result<(), U64>:
+    let mut at = from
+    let mut c: U64 = 0
+    while at < to:
+        let mut pair: [U64; 2] = [0; 2]
+        for i in 0..2:
+            let mut shift: U64 = 0
+            while true:
+                let d = digit(table, at)
+                at += 1
+                pair[i] = pair[i] | ((d & 31) << shift)
+                shift += 5
+                if d < 32:
+                    break
+        let first = c + pair[0]
+        add(set, allocator, first, first + pair[1])?
+        c = first + pair[1] + 1
+    return Ok(())

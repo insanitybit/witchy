@@ -1,0 +1,439 @@
+// Regular expressions with the syntax and the answers of Rust's `regex` crate.
+//
+//     let date = Regex.new(&allocator, "(?<y>\\d{4})-(?<m>\\d{2})")?
+//     let mut cache = date.cache(&allocator)?
+//     if let Some(m) = date.find(&mut cache, text):     // m.start, m.end
+//     for m in date.find_iter(&mut cache, text):
+//
+// Matches are leftmost-first, and any single search takes time linear in the text. The
+// compiled pattern never changes, so any number of searches can share it; each needs a
+// cache of its own, made once with all its memory. Searching allocates nothing and
+// cannot fail. Text is bytes: what is not UTF-8 matches only what asks for bytes.
+import vec
+import option
+import utf
+import "syntax.wy"
+import "program.wy"
+import "pike.wy"
+import "dfa.wy"
+
+// Why a pattern was refused, and the byte of it where that was seen.
+pub type Error:
+    code: U64
+    at: U64
+
+impl From<U64> for Error:
+    fn from(code: U64) -> Error:
+        return Error(code & 255, code >> 8)
+
+impl Error:
+    pub fn message(self: Error) -> &'static str:
+        return explain(self.code)
+
+pub type Options:
+    case_insensitive: Bool
+    multi_line: Bool
+    dot_matches_new_line: Bool
+    crlf: Bool
+    swap_greed: Bool
+    ignore_whitespace: Bool
+    unicode: Bool
+    // Refuse patterns that can match part of a scalar, and never give an empty match inside
+    // one. Without it `(?-u:\xFF)` is a pattern, and the empty one matches at every byte.
+    utf8: Bool
+    line_terminator: U8
+    // The most instructions a compiled pattern may have.
+    size_limit: U64
+    // Entries in each table of states a cache has. 0 leaves every search to the PikeVM.
+    cache_size: U64
+
+impl Options:
+    pub fn new() -> Options:
+        return Options(false, false, false, false, false, false, true, true, 10, 500000, 262144)
+
+pub type Match:
+    start: U64
+    end: U64
+
+// A text and the part of it to search. Assertions still see what is around the part.
+pub type Input<'a>:
+    text: &'a [U8]
+    from: U64
+    to: U64
+    // Only a match that starts at `from` will do.
+    anchored: Bool
+
+impl<'a> Input<'a>:
+    pub fn of(text: &'a [U8]) -> Input<'a>:
+        return Input(text, 0, text.len(), false)
+
+    // The same search with no bound inside a scalar, where UTF-8 patterns match nothing.
+    // It starts past its end when there is nothing to search.
+    fn whole(self: Input<'a>) -> Input<'a>:
+        let mut made = self
+        let start = scalar_around(self.text, self.from)
+        if start.start != start.end:
+            made.from = if self.anchored: self.to + 1 else: start.end
+        let end = scalar_around(self.text, self.to)
+        if end.start != end.end:
+            made.to = end.start
+        return made
+
+// The scalar a place is inside of, or the place itself.
+fn scalar_around(text: &[U8], at: U64) -> Match:
+    if at < text.len() && text[at] >= 128 && text[at] < 192:
+        let mut lead = at
+        while lead > 0 && at - lead < 3 && text[lead] >= 128 && text[lead] < 192:
+            lead -= 1
+        let scalar = decode_utf8(text, lead)
+        if lead < at && lead + scalar.size > at:
+            return Match(lead, lead + scalar.size)
+    return Match(at, at)
+
+pub type Regex derive(Discard):
+    program: Vec<Program>
+    // Every group's name in order, each ended by a NUL.
+    names: Vec<U8>
+    utf8: Bool
+    cache_size: U64
+
+// What a search works in. It belongs to the Regex that made it.
+pub type Cache derive(Discard):
+    pike: Vec<Pike>
+    // Two automata and what makes their states: one that learns only where a match is, and
+    // one that learns its groups.
+    dfas: Vec<Dfa>
+    makers: Vec<Maker>
+    slots: Vec<U64>
+
+// One value in memory of its own: a record may hold only so many numbers itself.
+fn boxed<T: Any + Discard>(allocator: &Allocator, value: T) -> Result<Vec<T>, U64>:
+    let mut made: Vec<T> = Vec.new()
+    if let Err(back) = made.push_mut(allocator, value):
+        back.discard()
+        return Err(MEMORY)
+    return Ok(made)
+
+fn new_cache(program: &Program, allocator: &Allocator, slots: Vec<U64>, size: U64, tags: U64, all_tags: U64) -> Result<Cache, U64>:
+    let pike = Pike.new(program, allocator, slots.len())?
+    let pikes = boxed(allocator, pike)?
+    let mut dfas: Vec<Dfa> = Vec.new()
+    let mut makers: Vec<Maker> = Vec.new()
+    for i in 0..2:
+        if i == 1 && all_tags == tags:
+            break
+        let count = if i == 0: tags else: all_tags
+        let dfa = Dfa.new(program, allocator, count, size)?
+        if let Err(back) = dfas.push_mut(allocator, dfa):
+            back.discard()
+            return Err(MEMORY)
+        let maker = Maker.new(program, allocator, count, size)?
+        if let Err(back) = makers.push_mut(allocator, maker):
+            back.discard()
+            return Err(MEMORY)
+    return Ok(Cache(pikes, dfas, makers, slots))
+
+// Search with the automaton, or the PikeVM when that gives up.
+fn seek(program: &Program, cache: &mut Cache, which: U64, input: Input, soon: Bool, slots: &mut [U64]) -> U64:
+    let dfa = (*cache).dfas.cell_mut(which)
+    let maker = (*cache).makers.cell_mut(which)
+    let found = run(program, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
+    if found != GAVE_UP:
+        return found
+    let pike = (*cache).pike.cell_mut(0)
+    return search(program, pike, input.text, input.from, input.to, input.anchored, soon, slots)
+
+impl Regex:
+    pub fn new(allocator: &Allocator, pattern: &str) -> Result<Regex, Error>:
+        return Regex.with_options(allocator, pattern, Options.new())
+
+    pub fn with_options(allocator: &Allocator, pattern: &str, options: Options) -> Result<Regex, Error>:
+        using mut tree: Tree = Tree.new(allocator)?:
+            parse(&mut tree, pattern.as_bytes(), allocator, flags_of(options), U8.to_u64(options.line_terminator), options.utf8)?
+            let names = names_of(&tree, allocator)?
+            let program = compile(&tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit)?
+            let held = boxed(allocator, program)?
+            return Ok(Regex(held, names, options.utf8, options.cache_size))
+
+    pub fn cache(self: &Regex, allocator: &Allocator) -> Result<Cache, U64>:
+        let program = (*self).program.cell(0)
+        let groups = (*program).groups
+        let slots: Vec<U64> = Vec.filled(allocator, groups * 2, UNSET)?
+        return new_cache(program, allocator, slots, (*self).cache_size, 1, groups * 2 - 1)
+
+    // Groups, the whole match included.
+    pub fn group_count(self: &Regex) -> U64:
+        let program = (*self).program.cell(0)
+        return (*program).groups
+
+    pub fn group_name(self: &Regex, group: U64) -> Option<&str>:
+        let bytes = (*self).names.as_slice()
+        let mut at: U64 = 0
+        let mut i: U64 = 0
+        while at < bytes.len():
+            let start = at
+            while bytes[at] != 0:
+                at += 1
+            if i == group:
+                if at == start:
+                    return None
+                return match str.from_utf8_bytes(bytes.part(start, at)):
+                    Ok(name):
+                        Some(name)
+                    Err(_):
+                        None
+            i += 1
+            at += 1
+        return None
+
+    pub fn group_index(self: &Regex, name: &str) -> Option<U64>:
+        for i in 1..self.group_count():
+            if let Some(said) = self.group_name(i):
+                if same(said.as_bytes(), name.as_bytes()):
+                    return Some(i)
+        return None
+
+    pub fn is_match(self: &Regex, cache: &mut Cache, text: &[U8]) -> Bool:
+        return self.is_match_in(cache, Input.of(text))
+
+    pub fn is_match_in(self: &Regex, cache: &mut Cache, given: Input) -> Bool:
+        let input = if (*self).utf8: given.whole() else: given
+        if input.from > input.to:
+            return false
+        let mut none: [U64; 1] = [0]
+        let program = (*self).program.cell(0)
+        return seek(program, cache, 0, input, true, none.slice_mut().part(0, 0)) != NONE
+
+    pub fn find(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
+        return self.find_in(cache, Input.of(text))
+
+    pub fn find_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
+        let input = if (*self).utf8: given.whole() else: given
+        if input.from > input.to:
+            return None
+        let mut slots: [U64; 2] = [0; 2]
+        let program = (*self).program.cell(0)
+        if seek(program, cache, 0, input, false, slots.slice_mut()) == NONE:
+            return None
+        return Some(Match(slots[0], slots[1]))
+
+    // Like `find`, and keeps where each group matched for `cache.group`.
+    pub fn captures(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
+        return self.captures_in(cache, Input.of(text))
+
+    pub fn captures_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
+        let input = if (*self).utf8: given.whole() else: given
+        if input.from > input.to:
+            return None
+        let program = (*self).program.cell(0)
+        // The slots leave the cache while it is searched with.
+        let mut slots: Vec<U64> = Vec.new()
+        memory.exchange(&mut slots, &mut (*cache).slots)
+        let which = (*cache).dfas.len() - 1
+        let found = seek(program, cache, which, input, false, slots.as_mut_slice())
+        memory.exchange(&mut slots, &mut (*cache).slots)
+        if found == NONE:
+            return None
+        return Some(Match((*cache).slots[0], (*cache).slots[1]))
+
+    pub fn find_iter<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Matches<'a>:
+        return Matches(self, cache, Input.of(text), NONE_YET, false)
+
+    // Matches in turn with their groups: after each, `group` is of that match.
+    pub fn captures_iter<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Matches<'a>:
+        return Matches(self, cache, Input.of(text), NONE_YET, true)
+
+    pub fn iter_in<'a>(self: &'a Regex, cache: &'a mut Cache, input: Input<'a>, groups: Bool) -> Matches<'a>:
+        return Matches(self, cache, input, NONE_YET, groups)
+
+impl Cache:
+    // Where a group matched in the last `captures` search that found a match.
+    pub fn group(self: &Cache, index: U64) -> Option<Match>:
+        if index * 2 + 1 >= (*self).slots.len():
+            return None
+        let start = (*self).slots[index * 2]
+        let end = (*self).slots[index * 2 + 1]
+        if start == UNSET || end == UNSET:
+            return None
+        return Some(Match(start, end))
+
+const NONE_YET: U64 = 18446744073709551615
+
+// Matches one after another. Use `while let Some(m) = matches.next()` to reach `group`
+// between them.
+pub type Matches<'a>:
+    regex: &'a Regex
+    cache: &'a mut Cache
+    // What is left to search: past the end once there is nothing.
+    input: Input<'a>
+    // Where the last match ended: an empty match there is not another one.
+    last: U64
+    groups: Bool
+
+impl<'a> Matches<'a>:
+    fn look(self: &mut Matches<'a>) -> Option<Match>:
+        let input = (*self).input
+        if input.from > input.to:
+            return None
+        let regex = (*self).regex
+        let found = if (*self).groups: regex.captures_in((*self).cache, input) else: regex.find_in((*self).cache, input)
+        if let None = found:
+            (*self).input.from = input.to + 1
+        return found
+
+    pub fn group(self: &Matches<'a>, index: U64) -> Option<Match>:
+        let cache = &*(*self).cache
+        return cache.group(index)
+
+impl<'a> Iterator for Matches<'a>:
+    type Item = Match
+    pub fn next(self: &mut Matches<'a>) -> Option<Match>:
+        let Some(first) = self.look() else None:
+            return None
+        let mut m = first
+        if m.start == m.end && m.end == (*self).last:
+            (*self).input.from = m.end + 1
+            let Some(second) = self.look() else None:
+                return None
+            m = second
+        (*self).input.from = m.end
+        (*self).last = m.end
+        return Some(m)
+
+fn flags_of(options: Options) -> U64:
+    let mut flags: U64 = 0
+    if options.case_insensitive:
+        flags = flags | CASELESS
+    if options.multi_line:
+        flags = flags | LINES
+    if options.dot_matches_new_line:
+        flags = flags | DOT_ALL
+    if options.crlf:
+        flags = flags | CRLF
+    if options.swap_greed:
+        flags = flags | SWAP
+    if options.ignore_whitespace:
+        flags = flags | VERBOSE
+    if options.unicode:
+        flags = flags | UNICODE
+    return flags
+
+fn names_of(tree: &Tree, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    let mut made: Vec<U8> = Vec.new()
+    for group in 0..tree.groups():
+        let from = U32.to_u64((*tree).name_at[group])
+        let to = U32.to_u64((*tree).name_at[group + 1])
+        made.extend_from_slice_mut(allocator, (*tree).names.as_slice().part(from, to))?
+        if let Err(_) = made.push_mut(allocator, 0):
+            return Err(MEMORY)
+    return Ok(made)
+
+// Several patterns searched for at once.
+pub type RegexSet derive(Discard):
+    program: Vec<Program>
+
+impl RegexSet:
+    pub fn new(allocator: &Allocator, patterns: &[Text], options: Options) -> Result<RegexSet, Error>:
+        using mut tree: Tree = Tree.new(allocator)?:
+            for pattern in patterns:
+                RegexSet.add(allocator, &mut tree, (*pattern).as_str().as_bytes(), options)?
+            return RegexSet.finish(allocator, &tree, options)
+
+    // One pattern more for a set that `finish` will make.
+    pub fn add(allocator: &Allocator, tree: &mut Tree, pattern: &[U8], options: Options) -> Result<(), Error>:
+        parse(tree, pattern, allocator, flags_of(options), U8.to_u64(options.line_terminator), options.utf8)?
+        return Ok(())
+
+    pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<RegexSet, Error>:
+        let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit)?
+        let held = boxed(allocator, program)?
+        return Ok(RegexSet(held))
+
+    pub fn len(self: &RegexSet) -> U64:
+        let program = (*self).program.cell(0)
+        return (*program).patterns
+
+    pub fn cache(self: &RegexSet, allocator: &Allocator) -> Result<Cache, U64>:
+        let program = (*self).program.cell(0)
+        return new_cache(program, allocator, Vec.new(), 0, 0, 0)
+
+    pub fn is_match(self: &RegexSet, cache: &mut Cache, text: &[U8]) -> Bool:
+        let mut none: [U64; 1] = [0]
+        let program = (*self).program.cell(0)
+        let pike = (*cache).pike.cell_mut(0)
+        return search(program, pike, text, 0, text.len(), false, true, none.slice_mut().part(0, 0)) != NONE
+
+    // Sets `hits[i]` for each pattern i that matches anywhere, of at least `len()`.
+    pub fn matches(self: &RegexSet, cache: &mut Cache, text: &[U8], hits: &mut [Bool]) -> Bool:
+        let program = (*self).program.cell(0)
+        let pike = (*cache).pike.cell_mut(0)
+        return search_all(program, pike, text, 0, text.len(), false, false, hits)
+
+fn explain(code: U64) -> &'static str:
+    match code:
+        1:
+            return "out of memory"
+        2:
+            return "an assertion has no place in a class"
+        3:
+            return "not a range of characters"
+        4:
+            return "a class is not closed"
+        5:
+            return "a repetition needs a number"
+        6:
+            return "a repetition's number is too large"
+        7:
+            return "a repetition's most is below its least"
+        8:
+            return "a repetition is not closed"
+        9:
+            return "a hexadecimal escape is empty"
+        10:
+            return "not a hexadecimal digit"
+        11:
+            return "not a Unicode scalar value"
+        12:
+            return "the pattern ends inside an escape"
+        13:
+            return "not an escape"
+        14:
+            return "not a flag"
+        15:
+            return "a flag is repeated"
+        16:
+            return "the pattern ends inside flags"
+        17:
+            return "a group's name is empty"
+        18:
+            return "not a character of a group's name"
+        19:
+            return "the pattern ends inside a group's name"
+        20:
+            return "two groups have this name"
+        21:
+            return "a group is not closed"
+        22:
+            return "no group is open here"
+        23:
+            return "groups are nested too deep"
+        24:
+            return "nothing to repeat"
+        25:
+            return "not a kind of word boundary"
+        26:
+            return "backreferences are not supported"
+        27:
+            return "lookaround is not supported"
+        28:
+            return "no Unicode property has this name"
+        29:
+            return "the Unicode property has no such value"
+        30:
+            return "only allowed with Unicode on"
+        31:
+            return "can match bytes that are not UTF-8"
+        32:
+            return "the line terminator is not ASCII"
+        _:
+            return "the compiled pattern is over the size limit"
