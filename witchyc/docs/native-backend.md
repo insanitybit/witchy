@@ -2489,6 +2489,13 @@ stability separately. A conjunction can be discharged when the two
 required inequalities contradict a known bound, as when a cursor
 must be both below the end and at least 64 with an end at most 64.
 
+The same pass can bound an unsigned remainder by its divisor and a bitwise
+intersection by either operand. After checking `n > 0`, both `hash % n`
+and `hash & (n - 1)` are valid indices for length `n`. This proves only
+the range. Replacing remainder by masking would separately require a
+power of two. The pass preserves the original subtraction or division
+failure and considers only the exact operand versions in scope.
+
 After inlining, `fieldmotion` can hoist a load inside a live direct
 plain-data loan. A shared record containing a buffer or slice can also
 provide its own stable descriptor fields. The loan must exclude interior

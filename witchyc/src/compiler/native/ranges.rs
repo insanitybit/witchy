@@ -138,13 +138,42 @@ impl Facts {
         }
     }
 
-    // Positive terms cannot hurt an unsigned lower bound. Each negative
-    // term contributes at worst its coefficient times its own ceiling.
+    // A mask is at most either input. On the continuation of unsigned
+    // remainder the result is strictly below the divisor. Try this only
+    // for a missing upper bound, so unrelated bit operations never fill
+    // the path's fact table. Substitute once, without recursive expansion.
+    fn operand_bound(&self, f: &Function, goal: &Form) -> bool {
+        goal.terms.iter().any(|&(v, coefficient)| {
+            if coefficient != -1 || f.dfg.value_type(v) != I64 {
+                return false;
+            }
+            let ValueDef::Result(i, 0) = f.dfg.value_def(v) else { return false };
+            let Data::Binary { opcode, args: [a, b] } = f.dfg.insts[i] else { return false };
+            let proves = |operand, strict: bool| {
+                let mut rest = goal.clone();
+                rest.terms.retain(|&(word, _)| word != v);
+                rest.offset += i128::from(strict);
+                rest.minus(&self.form(f, operand)).is_some_and(|g| self.proves(&g))
+            };
+            match opcode {
+                Op::Band => proves(a, false) || proves(b, false),
+                Op::Urem => proves(b, true),
+                _ => false,
+            }
+        })
+    }
+
     fn proves_range(&self, f: &Function, goal: &Form) -> bool {
-        self.proves(goal) || (self.directed && goal.offset >= 0 && goal.terms.len() <= 4
-            && goal.offset + goal.terms.iter().filter(|(_, c)| *c < 0)
-                .map(|&(v, c)| i128::from(c) * i128::from(Self::ceiling(f, v)))
-                .sum::<i128>() >= 0)
+        if self.proves(goal) {
+            return true;
+        }
+        if !self.directed || goal.terms.len() > 4 {
+            return false;
+        }
+        // Positive terms cannot hurt an unsigned lower bound.
+        (goal.offset >= 0 && goal.offset + goal.terms.iter().filter(|(_, c)| *c < 0)
+            .map(|&(v, c)| i128::from(c) * i128::from(Self::ceiling(f, v)))
+            .sum::<i128>() >= 0) || self.operand_bound(f, goal)
     }
 
     fn limits(&self, f: &Function, word: Value) -> Option<(u64, u64)> {
@@ -732,6 +761,9 @@ pub(super) fn eliminate_with_tables(
                         || needed.is_none() && facts.equal(f, flag)
                         || choices.remaining > 0 && choices.combined_clear(f, flag, &facts)
                     {
+                        if explain {
+                            eprintln!("{} {i} eliminated by range facts for {flag}", f.name);
+                        }
                         remove.push(i);
                     } else {
                         if explain {
@@ -1018,6 +1050,37 @@ mod tests {
             pos.ins().return_(&[]);
             eliminate(&mut f);
             assert_eq!(f.layout.inst_block(trap).is_none(), safe, "{cc:?} {flip} {other} {bypass} {lower}");
+        }
+    }
+
+    #[test]
+    fn dynamic_mask_and_remainder_use_the_exact_bound() {
+        for case in ["modulo", "mask", "reversed", "or", "wrapped", "unrelated", "strict"] {
+            let mut f = Function::new();
+            let entry = f.dfg.make_block();
+            f.layout.append_block(entry);
+            let [key, n, other] = [(); 3].map(|_| f.dfg.append_block_param(entry, I64));
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let one = pos.ins().iconst(I64, 1);
+            let (mask, overflow) = pos.ins().usub_overflow(n, one);
+            let guard = (case != "wrapped").then(|| pos.ins().trapnz(overflow, TrapCode::unwrap_user(1)));
+            let index = match case {
+                "modulo" | "unrelated" | "strict" => pos.ins().urem(key, n),
+                "or" => pos.ins().bor(key, mask),
+                "reversed" => pos.ins().band(mask, key),
+                _ => pos.ins().band(key, mask),
+            };
+            let limit = match case { "strict" => mask, "unrelated" => other, _ => n };
+            let bad = pos.ins().icmp(UnsignedGreaterThanOrEqual, index, limit);
+            let check = pos.ins().trapnz(bad, TrapCode::unwrap_user(1));
+            pos.ins().return_(&[]);
+            let flow = super::super::alias::Flow::new(&f);
+            eliminate_with(&mut f, &flow, "", &mut 65536, &mut 65536, &[], true);
+            if let Some(guard) = guard {
+                assert!(f.layout.inst_block(guard).is_some(), "{case}");
+            }
+            assert_eq!(f.layout.inst_block(check).is_none(),
+                matches!(case, "modulo" | "mask" | "reversed"), "{case}");
         }
     }
 
