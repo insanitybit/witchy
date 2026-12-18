@@ -1,11 +1,95 @@
 use super::{Body, I64, InstBuilder, MemFlagsData, Result, Ty, Value};
 
 impl Body<'_, '_> {
+    // Whole local arrays only. These places require no evaluation, loan
+    // traversal, or bounds check. The layout of a numeric scalar is dense
+    // and its alignment divides its size. Check the array extent as well.
+    pub(super) fn array_move(&mut self, dest: u32, value: &super::Expr) -> Result<bool> {
+        use super::{Local, Logical};
+        use crate::compiler::semantic_types::Kind;
+        use cranelift_codegen::ir::types::{F64X2, I8X16, I16X8, I32X4, I64X2};
+
+        if self.pairs.visits >= self.pairs.limit
+            || !matches!(value.kind, Logical::Repeat(..) | Logical::ReadPlace(_))
+            || !matches!(value.ty, Ty::Aggregate(_))
+            || !self.choices.bulk(dest)
+            || !matches!(self.locals[dest as usize], Local::Stack(_, ty) if ty == value.ty)
+        {
+            return Ok(false);
+        }
+        let Kind::Array(element, count) = self.layout.aggregate(value.ty)?.kind else {
+            return Ok(false);
+        };
+        let ty = match element {
+            Ty::Unsigned(scalar) => match scalar.layout().size {
+                1 => I8X16,
+                2 => I16X8,
+                4 => I32X4,
+                8 => I64X2,
+                _ => return Ok(false),
+            },
+            Ty::Bool => I8X16,
+            Ty::I64 => I64X2,
+            Ty::F64 => F64X2,
+            _ => return Ok(false),
+        };
+        let width = ty.lane_type().bytes();
+        let size = self.layout.storage(value.ty)?.size;
+        if !(16..=512).contains(&size) || count.checked_mul(width) != Some(size) {
+            return Ok(false);
+        }
+        let suffix = size % 16;
+        let tail = if matches!(value.kind, Logical::ReadPlace(_)) {
+            suffix.count_ones()
+        } else {
+            suffix / width
+        };
+        let charge = 1 + (size / 16 + tail) as usize;
+        if charge > self.pairs.limit - self.pairs.visits {
+            return Ok(false);
+        }
+        let inner = match &value.kind {
+            Logical::Repeat(inner, n) if inner.ty == element && *n == count => inner,
+            Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty()
+                && self.choices.bulk(p.root)
+                && matches!(self.locals[p.root as usize], Local::Stack(_, ty) if ty == value.ty) =>
+            {
+                self.pairs.visits += charge;
+                return self.copy_cells(p.root, dest, size);
+            }
+            _ => return Ok(false),
+        };
+
+        // Evaluate exactly once before any write. Keep a short final
+        // suffix at its original width and never touch an extra byte.
+        self.pairs.visits += charge;
+        let word = self.one(inner)?;
+        let start = self.loops.measure.then(std::time::Instant::now);
+        self.forget_local(dest);
+        let to = self.local_address(dest)?;
+        let lane = if width == 8 { word } else { self.fb.ins().ireduce(ty.lane_type(), word) };
+        let chunk = self.fb.ins().splat(ty, lane);
+        let mut at = 0;
+        while size - at >= 16 {
+            self.fb.ins().store(MemFlagsData::new(), chunk, to, at as i32);
+            at += 16;
+        }
+        while at < size {
+            self.fb.ins().store(MemFlagsData::new(), lane, to, at as i32);
+            at += width;
+        }
+        self.pairs.packed += 1;
+        if let Some(t) = start {
+            self.pairs.elapsed += t.elapsed().as_nanos();
+            self.pairs.record(format_args!("local{dest}:fill({size},{width})"));
+        }
+        Ok(true)
+    }
+
     // A whole, initialized local aggregate has no index evaluation or loan
     // traversal. Copy only complete numeric cells, never aggregate padding.
     pub(super) fn numeric_snapshot(&mut self, dest: u32, value: &super::Expr) -> Result<bool> {
         use super::{Local, Logical};
-        use cranelift_codegen::ir::types::{I8, I8X16, I16, I32};
 
         let Logical::ReadPlace(place) = &value.kind else { return Ok(false) };
         if place.pointer || !place.projections.is_empty() || !matches!(value.ty, Ty::Aggregate(_))
@@ -41,32 +125,43 @@ impl Body<'_, '_> {
         if end != storage.size {
             return Ok(false);
         }
+        self.copy_cells(place.root, dest, end)
+    }
+
+    // Both addresses are whole stack slots of the same type. They are
+    // either identical or disjoint, never partially overlapping. Copy
+    // up to eight vectors at a time. An odd tail uses exact widths.
+    fn copy_cells(&mut self, source: u32, dest: u32, end: u32) -> Result<bool> {
+        use cranelift_codegen::ir::types::{I8, I8X16, I16, I32};
+
         let start = self.loops.measure.then(std::time::Instant::now);
         self.forget_local(dest);
-        let from = self.local_address(place.root)?;
+        let from = self.local_address(source)?;
         let to = self.local_address(dest)?;
-        // Read the full source before publishing any destination word.
-        // Up to eight full vectors or seven vectors and four suffixes.
-        let mut chunks = [None; 11];
         let mut offset = 0;
-        let mut count = 0;
-        for ty in [I8X16, I64, I32, I16, I8] {
-            while end - offset >= ty.bytes() {
-                let part = self.fb.ins().load(ty, MemFlagsData::new(), from, offset as i32);
-                chunks[count] = Some((part, offset));
-                count += 1;
-                offset += ty.bytes();
+        while offset < end {
+            let limit = (offset + 128).min(end);
+            // Seven vectors and up to four scalar suffixes.
+            let mut chunks = [None; 11];
+            let mut count = 0;
+            for ty in [I8X16, I64, I32, I16, I8] {
+                while limit - offset >= ty.bytes() {
+                    let part = self.fb.ins().load(ty, MemFlagsData::new(), from, offset as i32);
+                    chunks[count] = Some((part, offset));
+                    count += 1;
+                    offset += ty.bytes();
+                }
             }
-        }
-        debug_assert_eq!(offset, end);
-        for (part, at) in chunks.into_iter().take(count).flatten() {
-            self.fb.ins().store(MemFlagsData::new(), part, to, at as i32);
+            debug_assert_eq!(offset, limit);
+            for (part, at) in chunks.into_iter().take(count).flatten() {
+                self.fb.ins().store(MemFlagsData::new(), part, to, at as i32);
+            }
         }
         self.pairs.packed += 1;
         self.pairs.copied += end as usize;
         if let Some(t) = start {
             self.pairs.elapsed += t.elapsed().as_nanos();
-            self.pairs.record(format_args!("local{}->local{dest}:copy({end})", place.root));
+            self.pairs.record(format_args!("local{source}->local{dest}:copy({end})"));
         }
         Ok(true)
     }

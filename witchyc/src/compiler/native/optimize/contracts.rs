@@ -208,6 +208,16 @@ pub(super) const FIELD_WORDS: Contract = Contract {
     consumers: "recursion splitting,Cranelift",
 };
 
+pub(super) const PAIR_BITS: Contract = Contract {
+    name: "pairbits",
+    requires: "corresponding integer lanes,matching shifts and constants",
+    reads: "post-inline word definitions,vector producers,bit masks",
+    writes: "packed integer expressions",
+    invalidates: "definitions,uses",
+    charges: "function visits,bounded expression trees,expansion",
+    consumers: "Cranelift",
+};
+
 pub(super) const PAIR_FOLDS: Contract = Contract {
     name: "pairfolds",
     requires: "scalar operands,independent sums,two incoming jumps",
@@ -220,7 +230,7 @@ pub(super) const PAIR_FOLDS: Contract = Contract {
 
 pub(super) const PAIRS: Contract = Contract {
     name: "pairs",
-    requires: "private carriers,scalar recurrence,dense constant layout or fresh cell",
+    requires: "private carriers,scalar recurrence,dense stack arrays,constant layout or fresh cell",
     reads: "lane dependencies,types,loop inputs,exits,storage cells",
     writes: "packed values,guarded loop prefix,store width,fill stride",
     invalidates: "definitions,uses,flow",

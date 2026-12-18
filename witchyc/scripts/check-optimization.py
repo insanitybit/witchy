@@ -9294,10 +9294,15 @@ fn main(console: Console<Write>):
     console.print_int(snapshot(11, 11))
 """
         snapshot.with_suffix(".expected").write_bytes(b"1703\n5118\n")
+        extended = arm_counts and sys.platform == "darwin"
         for length in (12, 13, 18):
             snapshot.write_text(program.replace("12]", f"{length}]"))
             fast = body(snapshot, "snapshot", **isolated)
-            assert fast.count("load.i8x16") == (6 if length in (12, 13) else 0), fast
+            vectors = length // 2 if length <= 16 or extended else 0
+            assert fast.count("load.i8x16") == vectors, fast
+        if extended:
+            # The former size cutoff still applies with wide moves disabled.
+            assert "load.i8x16" not in body(snapshot, "snapshot", WITCHY_NATIVE_OPT_DISABLE="arraymoves", **isolated)
         snapshot.write_text(program)
         for disabled in ("snapshots", "pairs", "compositional"):
             slow = body(snapshot, "snapshot", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
@@ -9335,6 +9340,81 @@ fn main(console: Console<Write>):
         assert body(snapshot, "trial", **isolated).count("load.i8x16") == 5
         snapshot.write_text(records.replace("y: U64", "y: U8"))
         assert "load.i8x16" not in body(snapshot, "trial", **isolated)
+
+
+def check_array_moves():
+    if not (arm_counts and sys.platform == "darwin"):
+        return
+    src = Path(tmp) / "array-moves.wy"
+    src.write_text("""import console
+
+fn next(counter: &mut U64) -> U8:
+    *counter += 1
+    return U8.truncate(*counter)
+
+fn moves(i: U64, j: U64) -> U64:
+    let mut counter: U64 = 0
+    let mut a: [U8; 159] = [next(&mut counter); 159]
+    a[i] = 17
+    let mut b = a
+    a[j] = 42
+    let saved = b[i]
+    b = a
+    a[i] = 99
+    let copied = b[j]
+    b = [next(&mut counter); 159]
+    return counter * 1000000 + U8.to_u64(saved) * 10000 + U8.to_u64(copied) * 100 + U8.to_u64(b[158])
+
+fn edge(i: U64) -> U64:
+    let mut a: [U64; 64] = [9; 64]
+    a[i] = 5
+    let mut b = a
+    b[i] += 1
+    return b[i] + a[i] * 10
+
+fn too_big(i: U64) -> U64:
+    let mut a: [U64; 65] = [9; 65]
+    a[i] = 5
+    let mut b = a
+    b[i] += 1
+    return b[i] + a[i] * 10
+
+fn borrowed(a: &mut [U8; 19], seed: U8):
+    *a = [seed; 19]
+
+fn floating(seed: F64, i: U64) -> U64:
+    let mut a: [F64; 7] = [seed; 7]
+    a[i] = 4.0
+    return F64.bits(a[6])
+
+fn main(console: Console<Write>):
+    console.print_int(moves(158, 158))
+    console.print_int(moves(3, 141))
+    console.print_int(edge(63))
+    console.print_int(too_big(64))
+    let mut c: [U8; 19] = [1; 19]
+    borrowed(&mut c, 73)
+    console.print_int(U8.to_u64(c[18]))
+    console.print_int(floating(-0.0, 2))
+""")
+    expected = b"2174202\n2174202\n56\n56\n73\n9223372036854775808\n"
+    report = src.with_suffix(".tsv")
+    code = inspected_functions(src, expected, WITCHY_NATIVE_OPT_REPORT=str(report))
+    with report.open() as stream:
+        sites = {r["instance_key"].split("@")[0]: r["decisions"] for r in
+                 csv.DictReader(stream, delimiter="\t") if r["pass"] == "pairs"}
+    # A declaration and a reassignment. Each repeat evaluates the
+    # counter increment once. Read the last cell of the second group.
+    assert sites["moves"].count("fill(159,1)") == 2
+    assert sites["moves"].count("copy(159)") == 2
+    assert code["moves"].count("load.i8x16") == 18
+    assert "fill(56,8)" in sites["floating"]
+    assert "copy(512)" in sites["edge"] and code["edge"].count("load.i8x16") == 32
+    assert not sites["too_big"] and not sites["borrowed"]
+    for options in (dict(WITCHY_NATIVE_OPT_DISABLE="arraymoves"), dict(WITCHY_NATIVE_OPT_BUDGET="1"),
+                    dict(WITCHY_NATIVE_CHECKED="1")):
+        original = inspected_functions(src, expected, **options)
+        assert "load.i8x16" not in original["edge"] + original["moves"]
 
 
 def check_local_slots():
@@ -10115,6 +10195,81 @@ fn main(console: Console<Write>):
         assert ir.count(" = " + op + " ") == 2 and "extractlane" in ir, ir
     cross, sites = reported_body(pairs, "cross", "pairs", "lower", **isolated)
     assert cross.count(" = fsub ") == 2 and ":incompatible" in sites, sites
+
+
+def check_vector_helpers():
+    if not (arm_counts and sys.platform == "darwin"):
+        return
+    src = Path(tmp) / "vector-helpers.wy"
+    src.write_text("""import console
+import simd
+
+fn right(x: U8x16) -> U8x16:
+    return x.shift_right(3)
+
+fn left(x: U8x16) -> U8x16:
+    return x.shift_left(2)
+
+fn across(x: U8x16) -> U8x16:
+    return U8x16((x.low << 3) & 0xfff8fff8fff8fff8, (x.high << 3) & 0xfff8fff8fff8fff8)
+
+fn word(v: U64, k: U64) -> U64:
+    return (((v << 9) & 0xff00ff00ff00ff00) | ((v >> 6) & 0x00ff00ff00ff00ff)) ^ (~k)
+
+fn mix(x: U8x16, k: U8x16) -> U8x16:
+    let lo = word(x.low, k.low)
+    let hi = word(x.high, k.high)
+    return U8x16(lo, hi)
+
+fn cross(x: U8x16, k: U8x16) -> U8x16:
+    return U8x16((x.low >> 3) | k.high, (x.high >> 3) | k.low)
+
+fn different(x: U8x16) -> U8x16:
+    return U8x16(x.low >> 3, x.high >> 5)
+
+fn clipped(x: U8x16) -> U8x16:
+    return U8x16((x.low >> 5) & 0x070707070707070f, (x.high >> 5) & 0x070707070707070f)
+
+fn main(console: Console<Write>):
+    let x = U8x16(2455979432135829945, 1748797329344095521)
+    let k = U8x16(13975688213982752873, 1579929347582451611)
+    console.print_int(right(x).low)
+    console.print_int(left(x).high)
+    console.print_int(across(x).low)
+    console.print_int(mix(x, k).high)
+    console.print_int(cross(x, k).low)
+    console.print_int(different(x).high)
+    console.print_int(clipped(x).low)
+""")
+    x, y, k = 2455979432135829945, 1748797329344095521, 1579929347582451611
+    ones = (1 << 64) - 1
+    right = int.from_bytes(bytes(b >> 3 for b in x.to_bytes(8, "little")), "little")
+    left = int.from_bytes(bytes((b << 2) & 255 for b in y.to_bytes(8, "little")), "little")
+    mix = (((y << 9) & 0xff00ff00ff00ff00) | ((y >> 6) & 0x00ff00ff00ff00ff)) ^ (k ^ ones)
+    expected = "".join(f"{value}\n" for value in (
+        right, left, (x << 3) & 0xfff8fff8fff8fff8, mix, (x >> 3) | k, y >> 5,
+        (x >> 5) & 0x070707070707070f)).encode()
+    report = src.with_suffix(".tsv")
+    code = inspected_functions(src, expected, WITCHY_NATIVE_OPT_REPORT=str(report))
+    with report.open() as stream:
+        rows = {(r["pass"], r["instance_key"].split("@")[0]): r
+                for r in csv.DictReader(stream, delimiter="\t")}
+    for name, op in (("right", "ushr.i8x16"), ("left", "ishl.i8x16"), ("across", "ishl.i16x8")):
+        row = rows["pairbits", name]
+        assert op in row["decisions"] and row["stage"] == "post-simplify", row
+        assert "extractlane" not in code[name] and "call fn" not in code[name], code[name]
+    assert "vector-wrapper" in rows["specialize", "right"]["decisions"]
+    assert "logic.i64x2" in rows["pairbits", "mix"]["decisions"]
+    assert "extractlane" not in code["mix"] and code["mix"].count(" = bxor ") == 1
+    assert all(rows["pairbits", name]["status"] == "no-match" for name in ("cross", "different"))
+    # The low byte retains one bit from its neighbour. A word mask is legal,
+    # a byte shift would give a different result.
+    assert "ushr.i8x16" not in rows["pairbits", "clipped"]["decisions"]
+    assert "call fn" in inspected_functions(src, expected, WITCHY_NATIVE_OPT_DISABLE="vectorwrappers")["right"]
+    for options in (dict(WITCHY_NATIVE_OPT_DISABLE="pairbits"), dict(WITCHY_NATIVE_OPT_DISABLE="pairs"),
+                    dict(WITCHY_NATIVE_OPT_BUDGET="1"), dict(WITCHY_NATIVE_CHECKED="1")):
+        scalar = inspected_functions(src, expected, **options)
+        assert "extractlane" in scalar["across"] and "extractlane" in scalar["mix"]
 
 
 def check_divide_folds():
@@ -13693,6 +13848,8 @@ fn main(out: Console<Write>):
 
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+
+CHECKS.extend([check_vector_helpers, check_array_moves])
 
 
 def run_checks(checks, jobs):

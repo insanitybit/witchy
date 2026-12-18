@@ -13,6 +13,8 @@ struct Range {
     first: usize,
     last: usize,
     indexed: bool,
+    fixed_index: bool,
+    fixed_store: bool,
     exposed: bool,
 }
 
@@ -25,7 +27,13 @@ pub(in crate::compiler::native) struct Plan {
     pub nested: usize,
     pub reused: usize,
     pub refused: usize,
-    choices: Vec<Choice>,
+    choices: Vec<LocalPlan>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LocalPlan {
+    storage: Choice,
+    bulk: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -39,10 +47,11 @@ pub(super) enum Choice {
 
 impl Plan {
     pub(super) fn choice(&self, index: u32) -> Choice {
-        self.choices
-            .get(index as usize)
-            .copied()
-            .unwrap_or_default()
+        self.choices.get(index as usize).map(|p| p.storage).unwrap_or_default()
+    }
+
+    pub(super) fn bulk(&self, index: u32) -> bool {
+        self.choices.get(index as usize).is_some_and(|p| p.bulk)
     }
 }
 
@@ -69,6 +78,12 @@ impl Visit for Survey {
             Stmt::Set(id, _) => {
                 self.touch(*id);
             }
+            Stmt::StorePlace(_, p, _, _) | Stmt::Replace(_, p, _)
+                if matches!(p.projections.as_slice(), [Projection::Index { value, .. }]
+                    if matches!(value.kind, Logical::U64(_))) =>
+            {
+                self.touch(p.root).fixed_store = true;
+            }
             Stmt::Match { arms, .. } => {
                 for id in arms.iter().filter_map(|a| a.binding) {
                     self.touch(id).exposed = true;
@@ -91,7 +106,9 @@ impl Visit for Survey {
         match p.projections.as_slice() {
             [] | [Projection::Field { .. }] if !p.pointer => {}
             [Projection::Index { value, length, .. }] if !p.pointer => {
-                range.indexed |= !matches!(value.kind, Logical::U64(n) if n < u64::from(*length));
+                let fixed = matches!(value.kind, Logical::U64(n) if n < u64::from(*length));
+                range.fixed_index |= fixed;
+                range.indexed |= !fixed;
             }
             path if nested && !p.pointer && path.len() <= 4 && path.iter().all(|step| match step {
                 Projection::Field { .. } => true,
@@ -157,6 +174,7 @@ pub(in crate::compiler::native) fn analyze(
     budget: &mut usize,
     nested: bool,
     bundles: bool,
+    array_moves: bool,
     mut sites: Option<&mut String>,
 ) -> Result<Plan> {
     macro_rules! record {
@@ -179,7 +197,9 @@ pub(in crate::compiler::native) fn analyze(
             .locals
             .iter()
             .skip(first)
-            .any(|l| matches!(l.ty, Ty::Aggregate(_)) && !f.addressed.contains(&l.id)
+            .any(|l| matches!(l.ty, Ty::Aggregate(_))
+                && (!f.addressed.contains(&l.id) || (array_moves
+                    && layout.types.get(l.ty).is_some_and(|a| matches!(a.kind, Kind::Array(..)))))
                 && (l.id as usize >= f.params.len() || super::lanes::carrier(layout, l.ty).is_some()))
     {
         return Ok(plan);
@@ -195,7 +215,7 @@ pub(in crate::compiler::native) fn analyze(
         scan.position = i + 1;
         scan.block(std::slice::from_ref(statement));
     }
-    plan.choices.resize(f.locals.len(), Choice::Stack);
+    plan.choices.resize(f.locals.len(), LocalPlan::default());
     let mut slots: Vec<(usize, Ty, usize)> = vec![];
     let mut remaining = 64;
     for (id, l) in f.locals.iter().enumerate().skip(first) {
@@ -205,6 +225,10 @@ pub(in crate::compiler::native) fn analyze(
         {
             continue;
         }
+        // Leave fixed fields visible to sparse promotion and dead-store
+        // elimination. A wide initializer could otherwise hide an entire
+        // field behind an overlapping access, even before a later borrow.
+        plan.choices[id].bulk = array_moves && !r.fixed_store && (!r.fixed_index || r.indexed);
         // Parameters are live from entry and can never share storage
         // with locals even when their first read occurs late in the body.
         if id < f.params.len() && (r.indexed || super::lanes::carrier(layout, l.ty).is_none()) {
@@ -234,7 +258,7 @@ pub(in crate::compiler::native) fn analyze(
                 }
                 remaining -= lanes;
                 record!("local{id}=nested({lanes})");
-                plan.choices[id] = Choice::Nested;
+                plan.choices[id].storage = Choice::Nested;
                 plan.nested += 1;
                 plan.split += 1;
                 continue;
@@ -250,7 +274,7 @@ pub(in crate::compiler::native) fn analyze(
         if !r.indexed && lanes <= 8 && variables <= remaining {
             remaining -= variables;
             record!("local{id}=words({lanes})");
-            plan.choices[id] = Choice::Words;
+            plan.choices[id].storage = Choice::Words;
             plan.split += 1;
         } else if id < f.params.len() {
             continue;
@@ -259,7 +283,7 @@ pub(in crate::compiler::native) fn analyze(
             .find(|(_, ty, last)| *ty == l.ty && *last < r.first)
         {
             record!("local{id}=share(local{owner})");
-            plan.choices[id] = Choice::Share(*owner);
+            plan.choices[id].storage = Choice::Share(*owner);
             *last = r.last;
             plan.reused += 1;
         } else {

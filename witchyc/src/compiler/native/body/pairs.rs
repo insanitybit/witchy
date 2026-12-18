@@ -5,7 +5,7 @@
 use super::{Body, Expr, InstBuilder, Logical, Ty, Value};
 use crate::compiler::logical_body::{Bits, Float};
 use cranelift_codegen::ir::{
-    Type,
+    Function, Inst, InstructionData as Data, Opcode as Op, Type, ValueDef,
     types::{F64X2, I64X2},
 };
 use cranelift_frontend::Variable;
@@ -16,6 +16,8 @@ pub(in crate::compiler::native) struct Pairs {
     pub saved_seeds: bool,
     pub recurrence_masks: bool,
     pub snapshots: bool,
+    pub array_moves: bool,
+    pub word_pairs: bool,
     pub compact: bool,
     pub(in crate::compiler::native) words: Vec<Word>,
     pub copied: usize,
@@ -37,6 +39,7 @@ pub(in crate::compiler::native) struct Word {
     pub bits: u64,
 }
 
+pub(in crate::compiler::native) mod bits;
 pub(in crate::compiler::native) mod folds;
 pub(in crate::compiler::native) mod words;
 
@@ -52,6 +55,40 @@ impl Pairs {
         write!(self.sites, "#{visit}={detail}").unwrap();
         if self.sites.len() >= 4096 { self.sites.push_str("|limit"); }
     }
+}
+
+fn definition(f: &Function, value: Value) -> Option<Inst> {
+    match f.dfg.value_def(f.dfg.resolve_aliases(value)) {
+        ValueDef::Result(inst, 0) => Some(inst),
+        _ => None,
+    }
+}
+
+// Never split a memory access. Both inputs must already exist as scalar
+// SSA values and dominate the instruction being rewritten.
+fn fields(f: &Function, value: Value) -> Option<[Value; 2]> {
+    let d = &f.dfg;
+    let data = &d.insts[definition(f, value)?];
+    let (splat, lane) = match *data {
+        Data::TernaryImm8 {
+            opcode: Op::Insertlane,
+            args: [base, v],
+            imm: n @ 0..=1,
+        } => (&d.insts[definition(f, base)?], Some((n, v))),
+        _ => (data, None),
+    };
+    let Data::Unary {
+        opcode: Op::Splat,
+        arg,
+    } = *splat
+    else {
+        return None;
+    };
+    let mut pair = [arg; 2];
+    if let Some((n, v)) = lane {
+        pair[n as usize] = v;
+    }
+    Some(pair.map(|v| d.resolve_aliases(v)))
 }
 
 enum Step {

@@ -54,11 +54,22 @@ pub(super) struct Candidates {
     called: BTreeSet<FuncId>,
     /// The candidates that can reach themselves through the bodies of candidates.
     recursive: BTreeSet<FuncId>,
+    pub(super) vector_wrappers: bool,
     selective: bool,
     enabled: bool,
 }
 
+/// Properties observed while lowering the candidate. Only propagate
+/// an opportunity to its caller when the call actually disappears.
+#[derive(Default)]
+pub(super) struct Hints {
+    pub lane_count: bool,
+    pub verified: bool,
+    pub word_pairs: bool,
+}
+
 struct Candidate {
+    word_pairs: bool,
     body: ir::Function,
     generated: bool,
     frame: u32,
@@ -79,6 +90,7 @@ impl Default for Candidates {
     fn default() -> Self {
         let mode = std::env::var("WITCHY_NATIVE_INLINING").ok();
         Self {
+            vector_wrappers: false,
             paths: BTreeMap::new(),
             bodies: BTreeMap::new(),
             called: BTreeSet::new(),
@@ -94,9 +106,17 @@ impl Candidates {
     /// inliner remaps that symbol and the refill import at each site.
     pub(super) fn input_reader(&mut self, id: FuncId, body: &ir::Function) {
         self.bodies.insert(id, Candidate {
-            body: body.clone(), generated: true, frame: 0, limit: 32, min_budget: (0, 0), indirect_result: false,
+            word_pairs: false, body: body.clone(), generated: true, frame: 0, limit: 32, min_budget: (0, 0), indirect_result: false,
         });
         self.registered(id);
+    }
+
+    // Cost the complete wrapper with all of its stackless leaves.
+    // Existing traps stay in the inlined copy, in evaluation order.
+    fn vector_wrapper(&self, body: &ir::Function) -> bool {
+        self.vector_wrappers && (1..=4).contains(&body.dfg.ext_funcs.len())
+            && matches!(body.signature.returns.as_slice(), [r] if r.value_type == ir::types::I64X2)
+            && body.signature.params.iter().any(|p| p.value_type == ir::types::I64X2)
     }
 
     // A proved no-panic abstraction can be little more than a loop
@@ -124,6 +144,7 @@ impl Candidates {
         } else if size <= SMALL_WRAPPER || size > SMALL_LEAF || !body.sized_stack_slots.is_empty() {
             return None;
         }
+        let allow_checks = !slot && self.vector_wrapper(body);
         let mut guarded = false;
         let mut calls = 0;
         let mut largest = 0;
@@ -154,7 +175,7 @@ impl Candidates {
                         bytes = bytes.checked_add(leaf.frame)?;
                     }
                     if size > CALLER_BUDGET / 4 || bytes > MAX_FRAME_BYTES / 4 { return None; }
-                } else if data.opcode().is_call() || (!slot && data.opcode().can_trap()) {
+                } else if data.opcode().is_call() || (!slot && !allow_checks && data.opcode().can_trap()) {
                     return None;
                 }
             }
@@ -177,8 +198,7 @@ impl Candidates {
         body: &ir::Function,
         frame: u32,
         indirect_result: bool,
-        lane_count: bool,
-        verified: bool,
+        hints: Hints,
         special_leaf_budget: &mut usize,
     ) {
         if !self.enabled {
@@ -190,20 +210,21 @@ impl Candidates {
         // A direct two-lane result can hide the same scalar operations
         // as an inlined leaf. Price the whole group before admitting it.
         // Keep the original checks and calls, even for unproved helpers.
-        let pair = !verified && !indirect_result && self.selective
-            && body.dfg.ext_funcs.len() == 1 && body.dfg.num_insts() <= *special_leaf_budget
+        let pair = !hints.verified && !indirect_result && self.selective
+            && (body.dfg.ext_funcs.len() == 1 || self.vector_wrapper(body))
+            && body.dfg.num_insts() <= *special_leaf_budget
             && matches!(body.signature.returns.as_slice(), [r]
                 if matches!(r.value_type, ir::types::I64X2 | ir::types::F64X2));
         let price_wrapper = if indirect_result {
             *special_leaf_budget >= body.dfg.num_insts()
         } else {
-            verified || pair
+            hints.verified || pair
         };
         let limit = if body.dfg.ext_funcs.is_empty() {
             // Counting lanes replaces three mask operations with seven
             // cheaper operations. Keep the same leaf eligibility for one
             // reduction. Charge every instruction to the caller budget.
-            SMALL_LEAF + if lane_count { 4 } else { 0 }
+            SMALL_LEAF + if hints.lane_count { 4 } else { 0 }
         } else if self.selective && split_vector(body) {
             VECTOR_WRAPPER
         } else if self.selective && price_wrapper
@@ -273,7 +294,7 @@ impl Candidates {
         }
         if symbols_only {
             let mut candidate = Candidate {
-                body: body.clone(), generated: false, frame, limit, min_budget, indirect_result,
+                word_pairs: hints.word_pairs, body: body.clone(), generated: false, frame, limit, min_budget, indirect_result,
             };
             if candidate.static_dispatch() {
                 literals::promote(&mut candidate.body, None);
@@ -446,6 +467,7 @@ impl Inline for Caller<'_> {
             limit,
             min_budget,
             indirect_result,
+            word_pairs,
         }) = self.candidates.bodies.get(&callee)
         else {
             return self.partial(callee, caller, site, arguments);
@@ -517,6 +539,13 @@ impl Inline for Caller<'_> {
         }
         *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER;
         self.stats.capture_candidate |= exposes_stack;
+        self.stats.word_pairs |= *word_pairs;
+        if self.stats.special.measure && min_budget.0 > 0 && !*indirect_result
+            && self.candidates.vector_wrapper(body)
+        {
+            self.stats.vector_wrapper = true;
+            self.stats.special.record(site, "vector-wrapper");
+        }
         if *indirect_result && min_budget.0 > 0 {
             self.stats.slot_wrapper = true;
             self.stats.special.record(site, "result-slot-wrapper");
@@ -597,9 +626,13 @@ mod tests {
     }
 
     fn candidates(bodies: &[(u32, &[u32])]) -> Candidates {
-        let mut candidates = Candidates { paths: BTreeMap::new(), bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
+        let mut candidates = Candidates {
+            paths: BTreeMap::new(), bodies: BTreeMap::new(),
+            called: BTreeSet::new(), recursive: BTreeSet::new(),
+            vector_wrappers: false, selective: true, enabled: true,
+        };
         for &(id, calls) in bodies {
-            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, false, false, &mut 0);
+            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, Hints::default(), &mut 0);
             assert!(candidates.bodies.contains_key(&FuncId::from_u32(id)), "{id} is small enough to be a candidate");
         }
         candidates
@@ -648,9 +681,9 @@ mod tests {
         let wrapper = body(2, &[1; 10]);
         let cost = wrapper.dfg.num_insts() + 10 * body(1, &[]).dfg.num_insts();
         assert_eq!(c.wrapper_cost(&wrapper, 8, false), Some((cost, 8)));
-        c.consider(id, &wrapper, 0, false, false, false, &mut 0);
+        c.consider(id, &wrapper, 0, false, Hints::default(), &mut 0);
         assert_eq!(c.bodies[&id].limit, SMALL_WRAPPER);
-        c.consider(id, &wrapper, 0, false, false, true, &mut 0);
+        c.consider(id, &wrapper, 0, false, Hints { verified: true, ..Hints::default() }, &mut 0);
         assert_eq!(c.bodies[&id].limit, SMALL_LEAF);
         assert_eq!(c.bodies[&id].min_budget, (cost, 0));
         // No recursion, unknown calls, or expansion past the total budget.
@@ -662,7 +695,7 @@ mod tests {
         let last = larger.layout.last_inst(block).unwrap();
         let mut pos = cranelift_codegen::cursor::FuncCursor::new(&mut larger).at_inst(last);
         for i in 0..16 { pos.ins().iconst(I64, i); }
-        c.consider(FuncId::from_u32(6), &larger, 0, false, false, true, &mut 0);
+        c.consider(FuncId::from_u32(6), &larger, 0, false, Hints { verified: true, ..Hints::default() }, &mut 0);
         assert_eq!(c.wrapper_cost(&body(7, &[6; 10]), 0, false), None);
     }
 
@@ -712,7 +745,7 @@ mod tests {
         }
         pos.ins().return_(&[value]);
         let mut candidates = candidates(&[]);
-        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, false, &mut 0);
+        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, Hints::default(), &mut 0);
 
         let mut caller = ir::Function::new();
         caller.signature.returns.push(AbiParam::new(I64));
@@ -743,8 +776,8 @@ mod tests {
     fn inlined_bodies_name_the_heap_through_one_global_value() {
         let (mut leaf, block, word) = reads_the_heap(1);
         cranelift_codegen::cursor::FuncCursor::new(&mut leaf).at_bottom(block).ins().return_(&[word]);
-        let mut candidates = Candidates { paths: BTreeMap::new(), bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
-        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, false, &mut 0);
+        let mut candidates = candidates(&[]);
+        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, Hints::default(), &mut 0);
 
         // The caller reads the heap itself and calls the leaf twice.
         let (mut caller, block, word) = reads_the_heap(0);

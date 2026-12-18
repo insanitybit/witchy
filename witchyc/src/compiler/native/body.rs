@@ -65,6 +65,7 @@ enum Location {
 
 struct Body<'a, 'b> {
     fb: FunctionBuilder<'a>,
+    choices: &'b aggregates::Plan,
     pairs: &'b mut pairs::Pairs,
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
@@ -147,6 +148,7 @@ pub(super) fn lower(
     };
     let mut body = Body {
         fb,
+        choices,
         pairs,
         loops,
         reuse: Default::default(),
@@ -916,6 +918,9 @@ impl Body<'_, '_> {
                         self.fb.def_var(var, vector);
                         continue;
                     }
+                    if self.pairs.array_moves && self.array_move(*local, value)? {
+                        continue;
+                    }
                     if self.pairs.snapshots && self.numeric_snapshot(*local, value)? {
                         continue;
                     }
@@ -934,6 +939,11 @@ impl Body<'_, '_> {
                     // remain (docs/pointer-memory.md, "Permission tokens").
                     if self.layout.lanes(place.ty)? == 0 && self.layout.types.holds_token(place.ty) {
                         self.expr(value)?;
+                        continue;
+                    }
+                    if self.pairs.array_moves && op.is_none() && !place.pointer
+                        && place.projections.is_empty() && self.array_move(place.root, value)?
+                    {
                         continue;
                     }
                     if op.is_none()

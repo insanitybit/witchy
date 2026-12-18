@@ -572,6 +572,7 @@ fn object(
     let local_input = optimizer.local_streams && !plan.shared_streams.input;
     let local_output = optimizer.local_streams && !plan.shared_streams.output;
     let mut candidates = inline::Candidates::default();
+    candidates.vector_wrappers = optimizer.vector_wrappers;
     let input = if !local_input {
         input::Input::Shared
     } else if plan.byte_input_only && optimizer.buffer_input && candidates.enabled() && grants & 8 != 0 {
@@ -916,10 +917,13 @@ fn object(
             } else {
                 &mut disabled
             };
-            candidates.consider(function.id, &context.func, frame, function.indirect_result(), lane_count,
-                instance.function.nopanic.is_some() && function.proved_arithmetic
+            let hints = inline::Hints {
+                lane_count,
+                verified: instance.function.nopanic.is_some() && function.proved_arithmetic
                     && function.proved_array_bounds && function.proved_slice_bounds,
-                large_leaf);
+                word_pairs: pairs.word_pairs,
+            };
+            candidates.consider(function.id, &context.func, frame, function.indirect_result(), hints, large_leaf);
             if calls.special.measure && before != optimizer.special_leaf_budget {
                 let kind = if function.indirect_result() { "wrapper" } else { "leaf" };
                 calls.special.decisions = format!("{kind}-reserve={}", before - optimizer.special_leaf_budget);
@@ -929,7 +933,8 @@ fn object(
 
         let phase = Instant::now();
         let before_inline = context.func.dfg.num_insts();
-        let mut control = optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
+        let mut control = optimizer.inline(&candidates, &mut context, frame, function.id, &mut calls, i)?;
+        pairs.word_pairs |= calls.word_pairs;
         let expanded = context.func.dfg.num_insts() > before_inline;
         if let input::Input::Buffered(_, state) = input
             && optimizer.input_runs(state, i, &mut context.func)?

@@ -160,6 +160,9 @@ pub(super) struct Pipeline {
     broad_fragments: bool,
     local_fields: bool,
     fragment_budget: usize,
+    pub(super) vector_wrappers: bool,
+    bit_pair_budget: usize,
+    array_moves: bool,
     pair_budget: usize,
     pair_fold_budget: usize,
     compact: bool,
@@ -262,6 +265,8 @@ pub(super) struct Stats {
     pub capture_candidate: bool,
     pub takes: bool,
     pub slot_wrapper: bool,
+    pub vector_wrapper: bool,
+    pub word_pairs: bool,
     pub word_user: bool,
     pub stream: bool,
     pub loads: usize,
@@ -418,7 +423,11 @@ impl Pipeline {
             _ => return Err(error("expected WITCHY_NATIVE_PROMOTION=auto or broad")),
         };
         let mut pairs = scan;
-        let mut pair_folds = cfg!(all(target_arch = "aarch64", target_os = "macos"));
+        let native_pairs = cfg!(all(target_arch = "aarch64", target_os = "macos"));
+        let mut vector_wrappers = native_pairs;
+        let mut pair_bits = native_pairs;
+        let mut array_moves = native_pairs;
+        let mut pair_folds = native_pairs;
         let mut compact = literals;
         let mut recurrences = scan;
         let mut saved_seeds = scan;
@@ -454,6 +463,9 @@ impl Pipeline {
                 "captures" => captures = false,
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
+                "vectorwrappers" => vector_wrappers = false,
+                "pairbits" => pair_bits = false,
+                "arraymoves" => array_moves = false,
                 "pairfolds" => pair_folds = false,
                 "initializers" => compact = false,
                 "recurrences" => recurrences = false,
@@ -718,6 +730,9 @@ impl Pipeline {
             saved_seeds,
             recurrence_masks,
             compact: compact && joined,
+            vector_wrappers: vector_wrappers && pairs && joined && specialize && relations && ceiling != 0,
+            bit_pair_budget: if pair_bits && pairs && joined { cap(32768) } else { 0 },
+            array_moves: array_moves && snapshots && pairs && joined,
             pair_budget: if pairs { cap(65536) } else { 0 },
             pair_fold_budget: if pair_folds && lanes && pairs { cap(32768) } else { 0 },
             scan,
@@ -1941,6 +1956,7 @@ impl Pipeline {
             &mut self.aggregate_budget,
             self.nested,
             self.arrays != 0,
+            self.array_moves,
             sites.as_mut(),
         )?;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
@@ -1963,6 +1979,7 @@ impl Pipeline {
     pub(super) fn pairs(&self, nodes: usize) -> super::body::pairs::Pairs {
         super::body::pairs::Pairs {
             snapshots: self.snapshots && self.pairs,
+            array_moves: self.array_moves,
             compact: self.compact && self.pairs,
             recurrences: self.recurrences,
             saved_seeds: self.saved_seeds && nodes <= 512,
@@ -2011,6 +2028,23 @@ impl Pipeline {
                 report.row(contracts::PAIR_FOLDS, index, "post-simplify", &detail, format_args!(
                     "{index}\t{status}\t{}\t0\t0\t0\t{growth}\t{}\t0\t{}\t0\t0\t0\t0",
                     before - self.pair_fold_budget, start.elapsed().as_nanos(), usize::from(split.is_some()))).map_err(error)?;
+            }
+        }
+        if state.word_pairs && self.bit_pair_budget != 0 {
+            let start = self.report.as_ref().map(|_| Instant::now());
+            let before = self.bit_pair_budget;
+            let growth = self.expansion;
+            let mut sites = start.map(|_| String::new());
+            let count = super::body::pairs::bits::run(
+                f, &mut self.bit_pair_budget, &mut self.expansion, sites.as_mut(),
+            );
+            if let (Some(report), Some(start)) = (&mut self.report, start) {
+                let visits = before - self.bit_pair_budget;
+                let status = if count != 0 { "applied" }
+                    else if visits == 0 { "budget" } else { "no-match" };
+                report.row(contracts::PAIR_BITS, index, "post-simplify", sites.as_deref().unwrap_or_default(),
+                    format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{}\t{}\t0\t{count}\t0\t0\t0\t0",
+                        growth - self.expansion, start.elapsed().as_nanos())).map_err(error)?;
             }
         }
         if !state.words.is_empty() {
@@ -2629,7 +2663,7 @@ impl Pipeline {
         context: &mut Context,
         frame: u32,
         function: FuncId,
-        mut stats: Stats,
+        stats: &mut Stats,
         index: usize,
     ) -> Result<Option<super::alias::Flow>, Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
@@ -2649,11 +2683,11 @@ impl Pipeline {
         };
         let prepared = if skipped.is_none() {
             stats.literal_sites = self.report.as_ref().map(|_| String::new());
-            candidates.prepare_literals(&mut context.func, &mut stats)
+            candidates.prepare_literals(&mut context.func, stats)
         } else {
             Default::default()
         };
-        candidates.inline(context, frame, function, &prepared, &mut stats)?;
+        candidates.inline(context, frame, function, &prepared, stats)?;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if stats.inlined > 0 {
                 "applied"
@@ -2676,7 +2710,7 @@ impl Pipeline {
         self.special_budget -= work.visits;
         self.special_clones -= work.clones;
         if let Some(report) = &mut self.report {
-            let status = if work.clones > 0 || stats.slot_wrapper { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
+            let status = if work.clones > 0 || stats.slot_wrapper || stats.vector_wrapper { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
                 else if work.oversized_arguments > 0 { "argument-limit" }
                 else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
             report.row(contracts::SPECIALIZE, index, "inline", &work.decisions, format_args!("{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",

@@ -70,6 +70,7 @@ impl Body<'_, '_> {
     pub(super) fn pack_pair_values(&mut self, values: &[Value], ty: Type) -> Value {
         let low = self.bitcast_to(values[0], ty.lane_type());
         let high = self.bitcast_to(values[1], ty.lane_type());
+        self.pairs.word_pairs |= ty == I64X2;
         let vector = self.fb.ins().splat(ty, low);
         self.fb.ins().insertlane(vector, high, 1)
     }
@@ -156,6 +157,9 @@ impl Body<'_, '_> {
         Ok(if low == high {
             pair
         } else {
+            // Mark the assembly itself. The operands may become shifts
+            // only after inlining helpers or propagating through locals.
+            self.pairs.word_pairs |= ty == I64X2;
             self.fb.ins().insertlane(pair, high, 1)
         })
     }
@@ -218,6 +222,8 @@ impl Body<'_, '_> {
         } else {
             self.packed_cast(pair, ty)
         };
+        // A helper may supply a constant scale only after inlining.
+        self.pairs.word_pairs |= op.op == LaneOp::Mul;
         let result = match op.op {
             LaneOp::Add => self.fb.ins().iadd(a, b),
             LaneOp::Sub => self.fb.ins().isub(a, b),

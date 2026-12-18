@@ -1,6 +1,7 @@
 //! Keep independent scalar sums when packing a pair of divides would
 //! serialize both accumulators behind a lane insert. Match after inlining,
 //! when the origin of both division operands is visible.
+use super::{definition, fields};
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
@@ -22,40 +23,6 @@ struct Fold {
     numerators: [Value; 2],
     denominators: [Value; 2],
     projections: Vec<(Inst, usize)>,
-}
-
-fn definition(f: &Function, value: Value) -> Option<Inst> {
-    match f.dfg.value_def(f.dfg.resolve_aliases(value)) {
-        ValueDef::Result(inst, 0) => Some(inst),
-        _ => None,
-    }
-}
-
-// Never split a memory access. Both inputs already exist as scalar SSA
-// values and dominate the original division, even after block merging.
-fn fields(f: &Function, value: Value) -> Option<[Value; 2]> {
-    let d = &f.dfg;
-    let data = &d.insts[definition(f, value)?];
-    let (splat, lane) = match *data {
-        Data::TernaryImm8 {
-            opcode: Op::Insertlane,
-            args: [base, v],
-            imm: n @ 0..=1,
-        } => (&d.insts[definition(f, base)?], Some((n, v))),
-        _ => (data, None),
-    };
-    let Data::Unary {
-        opcode: Op::Splat,
-        arg,
-    } = *splat
-    else {
-        return None;
-    };
-    let mut pair = [arg; 2];
-    if let Some((n, v)) = lane {
-        pair[n as usize] = v;
-    }
-    Some(pair.map(|v| d.resolve_aliases(v)))
 }
 
 // Profitability only. Two divides and two adds use more arithmetic
