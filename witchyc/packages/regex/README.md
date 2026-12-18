@@ -1,6 +1,7 @@
 # regex
 
-Regular expressions with the syntax of Rust's [`regex`](https://docs.rs/regex) crate, and its answers but for [a few](#differences-from-rust).
+A Witchy regular expression engine tested against Rust's [`regex`](https://docs.rs/regex/1.13.2/regex/) crate.
+See [differences from Rust](#differences-from-rust) and the [coverage report](tests/COVERAGE.md).
 
 ```witchy
 import "regex.wy"
@@ -33,25 +34,92 @@ A `Regex` never changes once made, so any number of searches can share it. Each 
 
 Searches take bytes (`text.as_bytes()`). Bytes that are not UTF-8 are never an error; they match only what asks for bytes, such as `(?-u:\xFF)` with `Options.utf8` off. An `Error` has a `code`, the byte of the pattern it is `at`, and a `message()`.
 
-`Options` are Rust's builder settings: `case_insensitive`, `multi_line`, `dot_matches_new_line`, `crlf`, `swap_greed`, `ignore_whitespace`, `unicode`, `line_terminator`. `size_limit` counts instructions and not bytes. `cache_size` is the number of entries in each table of a cache.
+`Options` includes `case_insensitive`, `multi_line`, `dot_matches_new_line`, `crlf`,
+`swap_greed`, `ignore_whitespace`, `unicode` and `line_terminator`.
+`cache_size` is the number of entries in each table of a cache.
 
 ## Differences from Rust
 
-- Unicode tables are of version 17. Those of `regex` 1.13.2 are of 16.
-- With `Options.utf8` off, a byte that is not part of a UTF-8 scalar is no part of a word, as a space is not. So beside such bytes, as everywhere else, `\B` holds where `\b` does not, and none of `\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` holds inside a scalar. This is about the Unicode ones; the ASCII ones, such as `(?-u:\B)`, take each byte for itself as in Rust. Rust differs in two ways:
-  - Its `\B`, `\b{start-half}` and `\b{end-half}` never hold beside such a byte. In `\xFFabc\xFF` it finds `\babc\b` but not `\b{start-half}abc\b{end-half}`; here both are found. One of its tests, `unicode5-not-noutf8`, expects this, and `tools/suite.py` changes what that one expects.
-  - It looks back past stray continuation bytes to a letter that does not reach the place in question, so in `a\x80` it takes the end of the text to follow the `a`. Here it follows the `\x80`.
-- No lookaround and no backreferences, as in Rust, and no `shortest_match`.
-- `replace` has no closures: loop over `captures_iter`.
+- Witchy uses Unicode 17 tables. The reference crate uses Unicode 16.
+- Witchy's `size_limit` counts instructions. Rust limits compiled size in bytes.
+  With the defaults, Witchy accepts `\w{1000}` and
+  [Rust rejects it](https://github.com/rust-lang/regex/blob/1.13.2/src/regex/string.rs#L219-L230).
+- With `Options.utf8` off, Unicode word assertions treat invalid bytes as non-word characters.
+  Outside a scalar, `\B` holds wherever `\b` fails. No Unicode word assertion holds inside a scalar.
+  ASCII assertions such as `(?-u:\B)` inspect individual bytes as in Rust.
+  - In `\xFFabc\xFF`, both engines find `\babc\b`. Only Witchy finds `\b{start-half}abc\b{end-half}`.
+    Rust's `\B` and half-boundaries fail next to an invalid byte. The suite records the one
+    [different expectation](tests/COVERAGE.md#one-intentional-difference).
+  - In `a\x80b`, Witchy finds a word start before `b`. Rust looks past the invalid byte to `a`.
+    See `invalid_byte_breaks_word_context` in [test.wy](test.wy).
+- The package has no `shortest_match`, overlapping span iterator or bounded `RegexSet` search.
+  A set returns the IDs of matching patterns across the whole text.
+- Compiled patterns and sets have no source accessor or static `regex!` equivalent. Options have no
+  octal switch or configurable nesting limit. Both libraries reject lookaround and backreferences.
+- Use `group_count` and `group` for captures. There is no `static_captures_len` or fixed-size
+  `extract`. For computed replacements, loop over `captures_iter` since templates cannot call a closure.
 
 ## Tests
 
-`grimoire test` runs them all.
+Run `grimoire test .` here or `t/test native -k witchyc/packages/regex` at the repository root.
+The default native suite includes this package. The fixtures are checked in, so Grimoire can
+run the Witchy tests offline without Rust's source or Python.
 
-- `test.wy`: Rust's `replace`, `misc`, `regression` and `regression_fuzz` tests, and this package's own.
-- `suite/cases_*.wy`: Rust's TOML tests, as `tools/suite.py` writes them, with one changed as above. Each runs with the automaton, with the automaton given next to no room, and with the PikeVM alone.
-- `suite/programs.wy`: Rust's saved fuzz cases and its `searcher` tests, as `tools/programs.py` writes them.
-- `suite/boundaries.wy`: what the assertions about words say at every place of every text of up to four bytes out of eleven, and of every part of those of up to three, against a model that shares no code with the package.
-- `fuzz/`: a program that searches with random patterns from `tools/fuzz.py` in all three ways, and prints where they differ.
+The [coverage report](tests/COVERAGE.md) lists every table in Rust's `regex` 1.13.2 suite,
+the cases where only match existence is checked, and the gaps in the standalone tests.
+Each table runs with the normal cache, a small cache and the PikeVM alone. Sets always use
+the PikeVM. Each table is one native test. A failed assertion points to the generated line
+with the original case name. Look up that name in the corresponding upstream TOML file.
 
-The Unicode tables (`ucd_*.wy`) are written by `tools/ucd.py`.
+```sh
+grimoire test . --list
+grimoire test . --filter '*::rust_word_boundary' --fresh
+grimoire test . --filter '*::rust_fuzz_*'
+```
+
+[An independent model](tests/boundaries.wy) checks 861,330 searches per engine. It covers
+all texts of up to four bytes over an eleven-byte alphabet and every subrange of texts
+up to three bytes long.
+
+The tests in `test.wy` and `tests/api.wy` exercise the public API. The tests in
+`tests/errors.wy` check error codes and byte offsets. The saved fuzz inputs and searcher
+cases run as individual tests in `tests/programs.wy`. To compare Witchy's engines on
+random patterns and texts, run the separate driver with a seed and case count.
+
+```sh
+work=$(mktemp -d)
+witchyc build fuzz/main.wy -o "$work/fuzz" --target=native
+python3 tools/fuzz.py 1218 5000 > "$work/cases"
+"$work/fuzz" --output --allocator --input-stdin < "$work/cases" | tail -1
+```
+
+The last line reports how many cases differed. Omit `| tail -1` to see all the spans and
+captures. This driver compares Witchy configurations. It does not run a Rust implementation.
+
+### Updating the reference cases
+
+Use Python 3.11 or later and a checkout of [the source tag](https://github.com/rust-lang/regex/tree/1.13.2).
+The crates.io archive omits the saved fuzz inputs.
+
+```sh
+python3 -B tools/suite.py /path/to/regex --check
+```
+
+Omit `--check` to regenerate the fixtures and report. Review changed case names, expected
+results and API differences, then run `grimoire test . --fresh`. The checker maps handwritten
+standalone tests by name. When updating the Rust version, review their assertions and
+refresh the saved fuzz outcomes in `tools/programs.py` using Rust's `find_iter`.
+The Unicode data has a separate generator in `tools/ucd.py`.
+
+To verify the inventory, compare all four public runners and 70 standalone tests
+against a verbose run of the crate on stable Rust. This includes its normally ignored
+fuzz regression. The other 11 searcher examples need nightly Rust upstream and run
+as ordinary native cases in Witchy. Use one Rust test thread to keep the log readable.
+
+```sh
+ref=/path/to/regex
+work=$(mktemp -d)
+REGEX_TEST_VERBOSE=1 mise exec -- mbx test --release --manifest-path "$ref/Cargo.toml" \
+    -p regex --lib --test integration -- --include-ignored --nocapture --test-threads=1 > "$work/regex.log"
+python3 -B tools/suite.py "$ref" --check --rust-log "$work/regex.log"
+```

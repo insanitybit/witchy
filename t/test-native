@@ -1,6 +1,6 @@
 #!/bin/sh
-# Test native Coven and Grimoire: their Witchy package suites, then the witnesses, which drive
-# the installed commands from outside. With no prefixes, install both from this checkout first.
+# Run Witchy package suites, then the witnesses that drive the installed commands.
+# With no prefixes, install Coven and Grimoire from this checkout first.
 set -eu
 CDPATH= cd -- "$(dirname -- "$0")/.."
 root=$(pwd -P)
@@ -60,7 +60,8 @@ witness() {
     check "$name" python "$root/coven/witchy2/tests/native_${name}_witness.py" "$@"
 }
 
-for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror grimoire/examples/package-tests; do
+for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror \
+    grimoire/examples/package-tests witchyc/packages/regex; do
     check "package $package" "$grimoire/bin/grimoire" test "$package"
 done
 check install sh grimoire/tests/native_install_witness.sh "$compiler"

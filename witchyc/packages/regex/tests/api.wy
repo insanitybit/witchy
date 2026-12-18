@@ -1,0 +1,317 @@
+// Public API cases from regex 1.13.2, plus checks specific to Witchy's cache and byte APIs.
+// See RUST-REGEX-LICENSE.txt.
+import option
+import string
+import testing
+import vec
+import "../regex.wy"
+import "../syntax.wy"
+
+fn compile(allocator: &Allocator, pattern: &str, site: U64 = source_site()) -> Result<Regex, Failure>:
+    match Regex.new(allocator, pattern):
+        Ok(regex):
+            return Ok(regex)
+        Err(error):
+            return Err(Failure(7, site, error.code, 0))
+
+test fn unclosed_group_error(allocator: &Allocator) -> Result<(), Failure>:
+    match Regex.new(allocator, "("):
+        Ok(regex):
+            regex.discard()
+            return testing.ok(false)
+        Err(error):
+            testing.eq_u64(error.code, GROUP_UNCLOSED)?
+            testing.eq_u64(error.at, 0)?
+            return testing.eq_bytes(error.message().as_bytes(), "a group is not closed".as_bytes())
+
+test fn capture_index(allocator: &Allocator) -> Result<(), Failure>:
+    let text = "abc".as_bytes()
+    let regex = compile(allocator, "^(?P<name>.+)\$")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let Some(_) = regex.captures(&mut cache, text) else None:
+        return testing.ok(false)
+    let Some(index) = regex.group_index("name") else None:
+        return testing.ok(false)
+    testing.eq_u64(index, 1)?
+    for i in 0..2:
+        let Some(m) = cache.group(i) else None:
+            return testing.ok(false)
+        testing.eq_bytes(text.part(m.start, m.end), text)?
+    return testing.ok(true)
+
+// Witchy returns None where the Rust index operators panic.
+test fn capture_missing_number(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "^(?P<name>.+)\$")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let Some(_) = regex.captures(&mut cache, "abc".as_bytes()) else None:
+        return testing.ok(false)
+    return testing.ok(cache.group(2).is_none())
+
+test fn capture_missing_name(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "^(?P<name>.+)\$")?
+    return testing.ok(regex.group_index("bad name").is_none())
+
+fn capture_length(allocator: &Allocator, text: &str) -> Result<U64, Failure>:
+    let regex = compile(allocator, "(?P<number>[0-9]+)")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let Some(_) = regex.captures(&mut cache, text.as_bytes()) else None:
+        return Ok(0)
+    let Some(index) = regex.group_index("number") else None:
+        return Ok(0)
+    let Some(m) = cache.group(index) else None:
+        return Ok(0)
+    return Ok(text.as_bytes().part(m.start, m.end).len())
+
+test fn capture_index_lifetime(allocator: &Allocator) -> Result<(), Failure>:
+    let text = testing.set_up(String.from_str(allocator, "123"))?
+    return testing.eq_u64(capture_length(allocator, text.as_str())?, 3)
+
+fn literal(allocator: &Allocator, template: &str) -> Result<(), Failure>:
+    let regex = compile(allocator, "([^ ]+)[ ]+([^ ]+)")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let mut out: Vec<U8> = Vec.new()
+    testing.set_up(regex.replace_into(&mut cache, allocator, &mut out, "w1 w2".as_bytes(), template.as_bytes(), 1, false))?
+    return testing.eq_bytes(out.as_slice(), template.as_bytes())
+
+test fn replace_no_expand1(allocator: &Allocator) -> Result<(), Failure>:
+    return literal(allocator, "\$2 \$1")
+
+test fn replace_no_expand2(allocator: &Allocator) -> Result<(), Failure>:
+    return literal(allocator, "\$\$1")
+
+test fn replace_string_view(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "[0-9]")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let template = testing.set_up(String.from_str(allocator, "Z"))?
+    let out = testing.set_up(regex.replace(&mut cache, allocator, "age: 26", template.as_str()))?
+    return testing.eq_bytes(out.as_bytes(), "age: Z6".as_bytes())
+
+test fn test_match_properties(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "world")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let text = "Hello, world!".as_bytes()
+    let Some(m) = regex.find(&mut cache, text) else None:
+        return testing.ok(false)
+    testing.eq_u64(m.start, 7)?
+    testing.eq_u64(m.end, 12)?
+    testing.eq_u64(m.end - m.start, 5)?
+    return testing.eq_bytes(text.part(m.start, m.end), "world".as_bytes())
+
+test fn test_empty_match(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let Some(m) = regex.find(&mut cache, "".as_bytes()) else None:
+        return testing.ok(false)
+    testing.eq_u64(m.start, 0)?
+    return testing.eq_u64(m.end, 0)
+
+// Exercise the builder switches directly. Inline flags in the upstream tables
+// take a different route through the parser.
+test fn option_flags(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.multi_line = true
+    options.crlf = true
+    options.case_insensitive = true
+    options.ignore_whitespace = true
+    let Ok(lines) = Regex.with_options(allocator, "^ a b \$", options) else Err(_):
+        return testing.ok(false)
+    let mut cache = testing.set_up(lines.cache(allocator))?
+    let Some(m) = lines.find(&mut cache, "x\r\nAb\r\ny".as_bytes()) else None:
+        return testing.ok(false)
+    testing.eq_u64(m.start, 3)?
+    testing.eq_u64(m.end, 5)?
+    options.dot_matches_new_line = true
+    options.swap_greed = true
+    let Ok(short) = Regex.with_options(allocator, "a.*b", options) else Err(_):
+        return testing.ok(false)
+    let mut other = testing.set_up(short.cache(allocator))?
+    let Some(hit) = short.find(&mut other, "a\nbxb".as_bytes()) else None:
+        return testing.ok(false)
+    return testing.eq_u64(hit.end, 3)
+
+test fn small_size_limit(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.size_limit = 8
+    match Regex.with_options(allocator, "[a-z]{100}", options):
+        Ok(made):
+            made.discard()
+            return testing.ok(false)
+        Err(error):
+            return testing.eq_u64(error.code, LARGE)
+
+// A slice drops the surrounding context. Moving the start of a search preserves it.
+test fn search_offset_keeps_word_context(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "\\bchew\\b")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let text = "eschew".as_bytes()
+    let suffix = text.part(2, text.len())
+    let input = Input(text, 2, text.len(), false)
+    testing.ok(regex.is_match(&mut cache, suffix))?
+    testing.ok(!regex.is_match_in(&mut cache, input))?
+    let Some(m) = regex.find(&mut cache, suffix) else None:
+        return testing.ok(false)
+    testing.eq_u64(m.start, 0)?
+    testing.eq_u64(m.end, 4)?
+    testing.ok(regex.find_in(&mut cache, input).is_none())?
+    testing.ok(regex.captures(&mut cache, suffix).is_some())?
+    return testing.ok(regex.captures_in(&mut cache, input).is_none())
+
+test fn bounded_captures_see_surrounding_text(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "\\b(x+)\\b")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let text = "axx xx!".as_bytes()
+    let inside = Input(text, 1, 3, true)
+    testing.ok(regex.captures_in(&mut cache, inside).is_none())?
+    let bounded = Input(text, 4, 6, true)
+    let Some(m) = regex.captures_in(&mut cache, bounded) else None:
+        return testing.ok(false)
+    testing.eq_u64(m.start, 4)?
+    testing.eq_u64(m.end, 6)?
+    let Some(g) = cache.group(1) else None:
+        return testing.ok(false)
+    return testing.eq_bytes(text.part(g.start, g.end), "xx".as_bytes())
+
+test fn expand_named_optional_groups(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "(?<a>a)?(?<b>b)")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let mut out: Vec<U8> = Vec.new()
+    let text = "ab b".as_bytes()
+    let mut it = regex.captures_iter(&mut cache, text)
+    let Some(_) = it.next() else None:
+        return testing.ok(false)
+    testing.ok(it.group(1).is_some())?
+    let Some(_) = it.next() else None:
+        return testing.ok(false)
+    testing.ok(it.group(1).is_none())?
+    let Some(_) = regex.captures_in(&mut cache, Input(text, 3, 4, true)) else None:
+        return testing.ok(false)
+    testing.set_up(regex.expand(&cache, allocator, &mut out, text, "\${a}:\$b:\$0:\$unknown".as_bytes()))?
+    return testing.eq_bytes(out.as_slice(), ":b:b:".as_bytes())
+
+test fn replace_into_appends_raw_bytes(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.utf8 = false
+    let Ok(regex) = Regex.with_options(allocator, "(?-u:(\\xFF))", options) else Err(_):
+        return testing.ok(false)
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let mut out: Vec<U8> = Vec.new()
+    testing.set_up(out.extend_from_slice_mut(allocator, ">".as_bytes()))?
+    let text: [U8; 3] = [255, 'a', 255]
+    testing.set_up(regex.replace_into(&mut cache, allocator, &mut out, text.slice(), "[\$1]".as_bytes(), 1, true))?
+    let want: [U8; 6] = ['>', '[', 255, ']', 'a', 255]
+    return testing.eq_bytes(out.as_slice(), want.slice())
+
+// Raw bytes separate the two Unicode captures.
+test fn unicode_captures_among_invalid_bytes(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.utf8 = false
+    let pattern = "(?s)(?-u:.)*?(?<f1>.+)(?-u:.)*?(?<f2>.+)"
+    let Ok(regex) = Regex.with_options(allocator, pattern, options) else Err(_):
+        return testing.ok(false)
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let bytes: [U8; 13] = [255, 255, 'f', 'o', 'o', 255, 255, 255, 240, 159, 146, 169, 255]
+    let text = bytes.slice()
+    let Some(m) = regex.captures(&mut cache, text) else None:
+        return testing.ok(false)
+    let Some(first) = cache.group(1) else None:
+        return testing.ok(false)
+    let Some(second) = cache.group(2) else None:
+        return testing.ok(false)
+    testing.eq_u64(m.start, 0)?
+    testing.eq_u64(m.end, 12)?
+    testing.eq_bytes(text.part(first.start, first.end), "foo".as_bytes())?
+    return testing.eq_bytes(text.part(second.start, second.end), "💩".as_bytes())
+
+test fn empty_pattern_splits_bytes_inside_a_scalar(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.utf8 = false
+    let Ok(regex) = Regex.with_options(allocator, "", options) else Err(_):
+        return testing.ok(false)
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let text = "☃".as_bytes()
+    let starts: [U64; 5] = [0, 0, 1, 2, 3]
+    let ends: [U64; 5] = [0, 1, 2, 3, 3]
+    let mut i: U64 = 0
+    for m in regex.split(&mut cache, text):
+        testing.ok(i < 5)?
+        testing.eq_u64(m.start, starts[i])?
+        testing.eq_u64(m.end, ends[i])?
+        i += 1
+    return testing.eq_u64(i, 5)
+
+test fn split_includes_trailing_empty(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, ",")?
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let text = "α,,β,".as_bytes()
+    let expected: [Text; 4] = ["α", "", "β", ""]
+    let mut i: U64 = 0
+    for m in regex.split(&mut cache, text):
+        testing.ok(i < 4)?
+        testing.eq_bytes(text.part(m.start, m.end), expected[i].as_str().as_bytes())?
+        i += 1
+    return testing.eq_u64(i, 4)
+
+test fn set_clears_previous_hits(allocator: &Allocator) -> Result<(), Failure>:
+    let patterns: [Text; 3] = ["abc", "bc", "x"]
+    let Ok(set) = RegexSet.new(allocator, patterns.slice(), Options.new()) else Err(_):
+        return testing.ok(false)
+    testing.eq_u64(set.len(), 3)?
+    let mut cache = testing.set_up(set.cache(allocator))?
+    let mut hits: [Bool; 3] = [false; 3]
+    testing.ok(set.matches(&mut cache, "abc".as_bytes(), hits.slice_mut()))?
+    testing.ok(hits[0] && hits[1] && !hits[2])?
+    testing.ok(set.matches(&mut cache, "x".as_bytes(), hits.slice_mut()))?
+    testing.ok(!hits[0] && !hits[1] && hits[2])?
+    testing.ok(!set.matches(&mut cache, "".as_bytes(), hits.slice_mut()))?
+    return testing.ok(!hits[0] && !hits[1] && !hits[2])
+
+test fn string_replacement_rejects_partial_scalar(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.utf8 = false
+    let Ok(regex) = Regex.with_options(allocator, "(?-u:\\xA9)", options) else Err(_):
+        return testing.ok(false)
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    match regex.replace_all(&mut cache, allocator, "é", "x"):
+        Ok(made):
+            made.discard()
+            return testing.ok(false)
+        Err(code):
+            testing.eq_u64(code, NOT_UTF8)?
+    let mut out: Vec<U8> = Vec.new()
+    testing.set_up(regex.replace_into(&mut cache, allocator, &mut out, "é".as_bytes(), "x".as_bytes(), 0, true))?
+    let want: [U8; 2] = [195, 'x']
+    return testing.eq_bytes(out.as_slice(), want.slice())
+
+test fn empty_and_duplicate_sets(allocator: &Allocator) -> Result<(), Failure>:
+    let patterns: [Text; 2] = ["abc", "abc"]
+    let Ok(empty) = RegexSet.new(allocator, patterns.slice().part(0, 0), Options.new()) else Err(_):
+        return testing.ok(false)
+    let mut none = testing.set_up(empty.cache(allocator))?
+    testing.eq_u64(empty.len(), 0)?
+    testing.ok(!empty.is_match(&mut none, "abc".as_bytes()))?
+    let Ok(both) = RegexSet.new(allocator, patterns.slice(), Options.new()) else Err(_):
+        return testing.ok(false)
+    let mut cache = testing.set_up(both.cache(allocator))?
+    let mut hits: [Bool; 2] = [false; 2]
+    testing.eq_u64(both.len(), 2)?
+    testing.ok(both.matches(&mut cache, "abc".as_bytes(), hits.slice_mut()))?
+    return testing.ok(hits[0] && hits[1])
+
+test fn independent_capture_caches(allocator: &Allocator) -> Result<(), Failure>:
+    let regex = compile(allocator, "([a-z]+)|([0-9]+)")?
+    let mut letters = testing.set_up(regex.cache(allocator))?
+    let mut digits = testing.set_up(regex.cache(allocator))?
+    let Some(_) = regex.captures(&mut letters, "_abc".as_bytes()) else None:
+        return testing.ok(false)
+    let Some(_) = regex.captures(&mut digits, "12".as_bytes()) else None:
+        return testing.ok(false)
+    let Some(a) = letters.group(1) else None:
+        return testing.ok(false)
+    let Some(b) = digits.group(2) else None:
+        return testing.ok(false)
+    testing.ok(letters.group(2).is_none())?
+    testing.ok(digits.group(1).is_none())?
+    testing.eq_u64(a.start, 1)?
+    testing.eq_u64(a.end, 4)?
+    testing.eq_u64(b.start, 0)?
+    return testing.eq_u64(b.end, 2)

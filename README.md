@@ -31,8 +31,8 @@ t/test
 Bootstrap installs the tools pinned in `mise.toml` to mise's cache. The native
 tests use uv to provision Python 3.15.3. The build uses MBX and puts both
 release binaries in this worktree's `witchyc/target/release`. The test command
-runs both Rust crates' suites through MBX, then the native Coven and Grimoire
-checks. The Rust suites share the available CPUs while testing. Set `RUST_TEST_THREADS`
+runs both Rust crates' suites through MBX, then the Witchy package tests and native
+command checks. The Rust suites share the available CPUs while testing. Set `RUST_TEST_THREADS`
 to run the two in sequence with that many test threads each.
 Run `t/test rust` or `t/test native` to select a suite. Pass Cargo test
 arguments after `t/test rust` for focused compiler tests. The full Rust
@@ -43,8 +43,9 @@ regressions on native and Wasm. It needs the proof tools. Add
 `--repeat 100` to stress the native programs without rebuilding between runs.
 
 `t/test native` builds the compiler, installs Coven and Grimoire into a temporary
-prefix, runs their Witchy package tests, and then runs the witnesses: Python
-programs that drive the installed commands from outside. It needs the pinned Lean
+prefix, and runs the Witchy package tests for Coven, Grimoire and
+[regex](witchyc/packages/regex/README.md#tests). It then runs the witnesses that
+drive the installed commands from outside. It needs the pinned Lean
 SDK (`t/bootstrap --proofs`), and a compiler built with AWS-LC
 ([`WITCHY_NATIVE_AWS_LC_ROOT`](witchyc/docs/native-backend.md)) for the programs that sign. Select checks
 by name with `-k`. To reuse existing installations, pass

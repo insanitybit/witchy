@@ -1,0 +1,260 @@
+// Each generated call has its own assertion site, including calls within the same TOML file.
+// The data layout is documented in tools/suite.py.
+import testing
+import option
+import vec
+import string
+import "../regex.wy"
+import "../syntax.wy"
+
+type Reader<'a>:
+    text: &'a [U8]
+    at: U64
+
+impl<'a> Reader<'a>:
+    // The field up to the next space or the end of the line, and over what ends it.
+    fn field(self: &mut Reader<'a>) -> &'a [U8]:
+        let text = (*self).text
+        let from = (*self).at
+        let mut at = from
+        while at < text.len() && text[at] != ' ' && text[at] != 10:
+            at += 1
+        (*self).at = at + 1
+        return text.part(from, at)
+
+    fn number(self: &mut Reader<'a>) -> U64:
+        let mut value: U64 = 0
+        for digit in self.field():
+            value = value * 10 + U8.to_u64(*digit) - '0'
+        return value
+
+    fn bytes(self: &mut Reader<'a>, made: &mut Vec<U8>, allocator: &Allocator) -> Result<(), U64>:
+        let digits = self.field()
+        made.clear_mut()
+        for i in 0..digits.len() / 2:
+            let value = nibble(digits[i * 2 + 1]) * 16 + nibble(digits[i * 2 + 2])
+            if let Err(_) = made.push_mut(allocator, U8.truncate(value)):
+                return Err(1)
+        return Ok(())
+
+fn nibble(digit: U8) -> U64:
+    let c = U8.to_u64(digit)
+    return if c > '9': c - 'a' + 10 else: c - '0'
+
+type Checks:
+    site: U64
+    passed: U64
+    failure: Option<Failure>
+
+impl Checks:
+    fn record(self: &mut Checks, result: Result<(), Failure>):
+        if let Err(failure) = result:
+            if let None = (*self).failure:
+                (*self).failure = Some(failure)
+        else:
+            (*self).passed += 1
+
+// Each table row must reach precisely the checks promised by the generator. An allocation
+// error or a missed comparison can never stand in for a negative result.
+pub fn verify(allocator: &Allocator, row: &str, expected: U64, site: U64 = source_site()) -> Result<(), Failure>:
+    let sizes: [U64; 3] = [262144, 400, 0]
+    for size in sizes.slice():
+        one(allocator, *size, row, expected, site)?
+    return Ok(())
+
+fn one(allocator: &Allocator, size: U64, row: &str, expected: U64, site: U64) -> Result<(), Failure>:
+    let mut reader = Reader(row.as_bytes(), 0)
+    let mut checks = Checks(site, 0, None)
+    if let Err(error) = run(allocator, &mut checks, &mut reader, size):
+        return Err(Failure(7, site, error.code, 0))
+    if let Some(failure) = checks.failure:
+        return Err(failure)
+    return testing.eq_u64(checks.passed, expected, site)
+
+fn span(out: &mut String, allocator: &Allocator, m: Option<Match>) -> Result<(), U64>:
+    match m:
+        Some(g):
+            return out.push_format(allocator, "${g.start}-${g.end}")
+        None:
+            return out.push_text(allocator, "-")
+
+fn run(allocator: &Allocator, checks: &mut Checks, reader: &mut Reader, cache_size: U64) -> Result<(), Error>:
+    let site = (*checks).site
+    let _ = reader.field()  // The upstream case name, visible at the assertion site.
+    let flags = reader.number()
+    let terminator = reader.number()
+    let from = reader.number()
+    let to = reader.number()
+    let limit = reader.number()
+    let count = reader.number()
+    let mut options = Options.new()
+    options.case_insensitive = flags & 1 != 0
+    options.unicode = flags & 2 != 0
+    options.utf8 = flags & 4 != 0
+    options.line_terminator = U8.truncate(terminator)
+    options.cache_size = cache_size
+    let anchored = flags & 8 != 0
+    let compiles = flags & 16 != 0
+    let earliest = flags & 32 != 0
+    let overlapping = flags & 64 != 0
+    let all = flags & 128 != 0
+    using mut tree: Tree = Tree.new(allocator)?:
+        let mut pattern: Vec<U8> = Vec.new()
+        // Witchy numbers groups across patterns. The Rust tables start afresh in each.
+        let mut first: Vec<U64> = Vec.new()
+        for i in 0..count:
+            if count > 1:
+                if let Err(_) = first.push_mut(allocator, tree.groups()):
+                    return Err(Error(MEMORY, 0))
+            reader.bytes(&mut pattern, allocator)?
+            if compiles:
+                Regex.add(allocator, &mut tree, pattern.as_slice(), options)?
+        if !compiles:
+            let mut accepted = false
+            match compile_one(allocator, &mut tree, pattern.as_slice(), options):
+                Err(error):
+                    if error.code == MEMORY:
+                        return Err(error)
+                Ok(made):
+                    made.discard()
+                    accepted = true
+            checks.record(testing.eq_bool(accepted, compiles, site))
+            return Ok(())
+        let mut hay: Vec<U8> = Vec.new()
+        reader.bytes(&mut hay, allocator)?
+        let field = reader.field()
+        let want = field.part(1, field.len())
+        let yes = want.len() > 0
+        let mut got = String.new(allocator)?
+        let whole = from == 0 && to == hay.len()
+        if overlapping && all && !anchored && whole:
+            using set: RegexSet = RegexSet.finish(allocator, &tree, options)?:
+                using mut cache: Cache = set.cache(allocator)?:
+                    checks.record(testing.eq_bool(set.is_match(&mut cache, hay.as_slice()), yes, site))
+                    let mut hits: Vec<Bool> = Vec.filled(allocator, count, false)?
+                    let any = set.matches(&mut cache, hay.as_slice(), hits.as_mut_slice())
+                    checks.record(testing.eq_bool(any, yes, site))
+                    let mut which = String.new(allocator)?
+                    for i in 0..count:
+                        if hits[i]:
+                            got.push_format(allocator, "${i};")?
+                        if mentions(want, i):
+                            which.push_format(allocator, "${i};")?
+                    checks.record(testing.eq_bytes(got.as_bytes(), which.as_bytes(), site))
+            return Ok(())
+        using regex: Regex = Regex.finish(allocator, &tree, options)?:
+            using mut cache: Cache = regex.cache(allocator)?:
+                let input = Input(hay.as_slice(), from, to, anchored)
+                let full_text = whole && !anchored
+                let matched = if full_text: regex.is_match(&mut cache, input.text) else: regex.is_match_in(&mut cache, input)
+                checks.record(testing.eq_bool(matched, yes, site))
+                // The empty regex has exactly one match at each permitted boundary. For
+                // this case ordinary iteration also enumerates every overlapping span.
+                // An anchored search only permits the boundary at the original start.
+                let empty = overlapping && all && count == 1 && pattern.len() == 0
+                if !empty && (earliest || all || overlapping):
+                    return Ok(())
+                for round in 0..2:
+                    got.clear()
+                    let mut left = if empty && anchored: U64.min(limit, 1) else: limit
+                    let mut all_matches = matches(&regex, &mut cache, input, full_text, round == 1)
+                    while left > 0:
+                        left -= 1
+                        let Some(found) = all_matches.next() else None:
+                            break
+                        if got.byte_len() > 0:
+                            got.push_text(allocator, ";")?
+                        got.push_format(allocator, "${found.pattern}:${found.start}-${found.end}")?
+                        if round == 1:
+                            let start = if count > 1: first[found.pattern] else: 1
+                            let end = if found.pattern + 1 < count: first[found.pattern + 1] else: regex.group_count()
+                            for g in start..end:
+                                got.push_text(allocator, ",")?
+                                span(&mut got, allocator, all_matches.group(g))?
+                    if round == 1:
+                        checks.record(testing.eq_bytes(got.as_bytes(), want, site))
+                    else:
+                        let mut plain = String.new(allocator)?
+                        wholes(&mut plain, allocator, want)?
+                        checks.record(testing.eq_bytes(got.as_bytes(), plain.as_bytes(), site))
+    return Ok(())
+
+// A pattern can be refused by the parser or by the program size check.
+fn compile_one(allocator: &Allocator, tree: &mut Tree, pattern: &[U8], options: Options) -> Result<Regex, Error>:
+    Regex.add(allocator, tree, pattern, options)?
+    return Regex.finish(allocator, tree, options)
+
+// Exercise the same public entry points as Rust wherever the search allows it.
+fn matches<'a>(regex: &'a Regex, cache: &'a mut Cache, input: Input<'a>, full_text: Bool, groups: Bool) -> Matches<'a>:
+    if !full_text:
+        return regex.iter_in(cache, input, groups)
+    if groups:
+        return regex.captures_iter(cache, input.text)
+    return regex.find_iter(cache, input.text)
+
+// Whether a match of pattern `id` is among those expected.
+fn mentions(want: &[U8], id: U64) -> Bool:
+    let mut value: U64 = 0
+    let mut reading_id = true
+    for c in want:
+        if *c == ':':
+            if value == id:
+                return true
+            reading_id = false
+        else if *c == ';':
+            value = 0
+            reading_id = true
+        else if reading_id:
+            value = value * 10 + U8.to_u64(*c) - '0'
+    return false
+
+// The expected matches without their groups.
+fn wholes(out: &mut String, allocator: &Allocator, want: &[U8]) -> Result<(), U64>:
+    let mut keep = true
+    for c in want:
+        if *c == ',':
+            keep = false
+        if *c == ';':
+            keep = true
+        if keep:
+            out.push(allocator, U8.to_u64(*c))?
+    return Ok(())
+
+// The searcher cases give explicit Match and Reject steps.
+pub fn searcher(allocator: &Allocator, row: &str, site: U64 = source_site()) -> Result<(), Failure>:
+    let mut reader = Reader(row.as_bytes(), 0)
+    let mut pattern: Vec<U8> = Vec.new()
+    let mut hay: Vec<U8> = Vec.new()
+    testing.set_up(reader.bytes(&mut pattern, allocator), site)?
+    testing.set_up(reader.bytes(&mut hay, allocator), site)?
+    let want = reader.field()
+    let sizes: [U64; 3] = [262144, 400, 0]
+    for size in sizes.slice():
+        let mut options = Options.new()
+        options.cache_size = *size
+        let mut out = testing.set_up(String.new(allocator), site)?
+        match search_steps(allocator, pattern.as_slice(), hay.as_slice(), options, &mut out):
+            Ok(agrees):
+                testing.ok(agrees, site)?
+            Err(error):
+                return Err(Failure(7, site, error.code, 0))
+        testing.eq_bytes(out.as_bytes(), want.part(1, want.len()), site)?
+    return Ok(())
+
+fn search_steps(allocator: &Allocator, pattern: &[U8], hay: &[U8], options: Options, out: &mut String) -> Result<Bool, Error>:
+    using mut tree: Tree = Tree.new(allocator)?:
+        Regex.add(allocator, &mut tree, pattern, options)?
+        using regex: Regex = Regex.finish(allocator, &tree, options)?:
+            using mut cache: Cache = regex.cache(allocator)?:
+                let matched = regex.is_match(&mut cache, hay)
+                let mut seen = false
+                let mut at: U64 = 0
+                for m in regex.find_iter(&mut cache, hay):
+                    seen = true
+                    if m.start > at:
+                        out.push_format(allocator, "R${at}-${m.start};")?
+                    out.push_format(allocator, "M${m.start}-${m.end};")?
+                    at = m.end
+                if at < hay.len():
+                    out.push_format(allocator, "R${at}-${hay.len()};")?
+                return Ok(matched == seen)

@@ -1,0 +1,73 @@
+// The upstream tables only say whether compilation should succeed. Pin the public
+// Witchy diagnostics too, including byte positions following multibyte characters.
+import string
+import testing
+import "../regex.wy"
+import "../syntax.wy"
+
+fn rejects(allocator: &Allocator, pattern: &str, code: U64, at: U64, site: U64 = source_site()) -> Result<(), Failure>:
+    match Regex.new(allocator, pattern):
+        Ok(regex):
+            regex.discard()
+            return testing.ok(false, site)
+        Err(error):
+            testing.eq_u64(error.code, code, site)?
+            return testing.eq_u64(error.at, at, site)
+
+test fn classes_and_properties(allocator: &Allocator) -> Result<(), Failure>:
+    rejects(allocator, "[\\A]", CLASS_ESCAPE, 1)?
+    rejects(allocator, "[z-a]", CLASS_RANGE, 1)?
+    rejects(allocator, "π[ab", CLASS_UNCLOSED, 2)?
+    rejects(allocator, "\\p{UnknownProperty}", PROPERTY, 1)?
+    rejects(allocator, "\\p{Script=UnknownScript}", PROPERTY_VALUE, 1)?
+    rejects(allocator, "(?-u:\\pL)", NOT_UNICODE, 6)?
+    return rejects(allocator, "(?-u:\\xFF)", NOT_UTF8, 5)
+
+test fn repetitions(allocator: &Allocator) -> Result<(), Failure>:
+    rejects(allocator, "a{}", COUNT_EMPTY, 2)?
+    rejects(allocator, "a{4294967296}", COUNT_LARGE, 2)?
+    rejects(allocator, "a{2,1}", COUNT_ORDER, 1)?
+    rejects(allocator, "a{1,", COUNT_UNCLOSED, 1)?
+    return rejects(allocator, "a|+", NOTHING_TO_REPEAT, 2)
+
+test fn escapes_and_assertions(allocator: &Allocator) -> Result<(), Failure>:
+    rejects(allocator, "\\x{}", HEX_EMPTY, 2)?
+    rejects(allocator, "\\x1z", HEX_DIGIT, 3)?
+    rejects(allocator, "\\u{D800}", HEX_SCALAR, 2)?
+    rejects(allocator, "x\\", ESCAPE_ENDED, 1)?
+    rejects(allocator, "\\q", ESCAPE_UNKNOWN, 0)?
+    rejects(allocator, "\\b{side}", BOUNDARY, 2)?
+    rejects(allocator, "(a)\\1", BACKREFERENCE, 3)?
+    rejects(allocator, "(?=x)", LOOKAROUND, 0)?
+    return rejects(allocator, "é(?<!a)", LOOKAROUND, 2)
+
+test fn flags_and_groups(allocator: &Allocator) -> Result<(), Failure>:
+    rejects(allocator, "(?z)", FLAG, 2)?
+    rejects(allocator, "(?ii)", FLAG_REPEATED, 3)?
+    rejects(allocator, "(?i", FLAG_ENDED, 3)?
+    rejects(allocator, "(?<>a)", NAME_EMPTY, 3)?
+    rejects(allocator, "(?<1>x)", NAME_INVALID, 3)?
+    rejects(allocator, "(?<unfinished", NAME_ENDED, 3)?
+    rejects(allocator, "(?<x>a)(?<x>b)", NAME_REPEATED, 10)?
+    rejects(allocator, "x(", GROUP_UNCLOSED, 1)?
+    return rejects(allocator, "x)", GROUP_UNOPENED, 1)
+
+test fn nesting_limit(allocator: &Allocator) -> Result<(), Failure>:
+    let mut pattern = testing.set_up(String.new(allocator))?
+    for i in 0..252:
+        testing.set_up(pattern.push_text(allocator, "("))?
+    for i in 0..252:
+        testing.set_up(pattern.push_text(allocator, ")"))?
+    return rejects(allocator, pattern.as_str(), NESTED, 251)
+
+test fn non_ascii_terminator(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.line_terminator = 255
+    options.utf8 = false
+    match Regex.with_options(allocator, "a.", options):
+        Ok(regex):
+            regex.discard()
+            return testing.ok(false)
+        Err(error):
+            testing.eq_u64(error.code, TERMINATOR)?
+            return testing.eq_u64(error.at, 1)

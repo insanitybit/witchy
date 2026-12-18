@@ -1,5 +1,5 @@
-suite/cases_*.wy are made by tools/suite.py from the tests of https://github.com/rust-lang/regex
-(1.13.2), which are used under this license:
+The cases adapted from https://github.com/rust-lang/regex (1.13.2) in
+test.wy and tests/ use the following license.
 
 Copyright (c) 2014 The Rust Project Developers
 

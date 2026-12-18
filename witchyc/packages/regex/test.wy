@@ -1,44 +1,49 @@
-// The tests of Rust's regex crate that are programs rather than tables: tests/replace.rs,
-// misc.rs, regression.rs and regression_fuzz.rs of 1.13.2 (see suite/RUST-REGEX-LICENSE.txt),
-// and this package's own. The tables are in suite/.
+// Replacements and regressions from Rust regex 1.13.2, plus this package's own tests.
+// See tests/COVERAGE.md and tests/RUST-REGEX-LICENSE.txt.
 import option
 import string
 import testing
 import vec
 import "regex.wy"
 import "syntax.wy"
-import "suite/boundaries.wy"
-import "suite/cases_1.wy"
-import "suite/cases_2.wy"
-import "suite/cases_3.wy"
-import "suite/programs.wy"
-import "suite/table.wy"
+import "tests/boundaries.wy"
+import "tests/tables_1.wy"
+import "tests/tables_2.wy"
+import "tests/tables_3.wy"
+import "tests/programs.wy"
+import "tests/api.wy"
+import "tests/errors.wy"
 
-fn eq(allocator: &Allocator, got: &String, want: &str) -> Result<(), Failure>:
-    return testing.eq_bytes(got.as_bytes(), want.as_bytes())
+fn eq(got: &String, want: &str, site: U64 = source_site()) -> Result<(), Failure>:
+    return testing.eq_bytes(got.as_bytes(), want.as_bytes(), site)
 
 fn replaced(allocator: &Allocator, pattern: &str, text: &str, template: &str, limit: U64, want: &str) -> Result<(), Failure>:
     let Ok(regex) = Regex.new(allocator, pattern) else Err(_):
         return testing.ok(false)
     let Ok(mut cache) = regex.cache(allocator) else Err(_):
         return testing.ok(false)
-    let Ok(got) = regex.replacen(&mut cache, allocator, text, template, limit) else Err(_):
-        return testing.ok(false)
-    return eq(allocator, &got, want)
+    let result = match limit:
+        0:
+            regex.replace_all(&mut cache, allocator, text, template)
+        1:
+            regex.replace(&mut cache, allocator, text, template)
+        _:
+            regex.replacen(&mut cache, allocator, text, template, limit)
+    let got = testing.set_up(result)?
+    return eq(&got, want)
 
-// The matches as `start-end;`.
-fn spans(allocator: &Allocator, pattern: &str, text: &[U8], options: Options) -> Result<String, Error>:
-    using regex: Regex = Regex.with_options(allocator, pattern, options)?:
-        using mut cache: Cache = regex.cache(allocator)?:
-            let mut out = String.new(allocator)?
-            for m in regex.find_iter(&mut cache, text):
-                out.push_format(allocator, "${m.start}-${m.end};")?
-            return Ok(out)
+fn find_bytes(allocator: &Allocator, pattern: &str, text: &[U8], options: Options, want: &str, site: U64 = source_site()) -> Result<(), Failure>:
+    let Ok(regex) = Regex.with_options(allocator, pattern, options) else Err(_):
+        return testing.ok(false, site)
+    let mut cache = testing.set_up(regex.cache(allocator), site)?
+    testing.eq_bool(regex.is_match(&mut cache, text), want.as_bytes().len() > 0, site)?
+    let mut out = testing.set_up(String.new(allocator), site)?
+    for m in regex.find_iter(&mut cache, text):
+        testing.set_up(out.push_format(allocator, "${m.start}-${m.end};"), site)?
+    return eq(&out, want, site)
 
-fn finds(allocator: &Allocator, pattern: &str, text: &str, want: &str) -> Result<(), Failure>:
-    let Ok(got) = spans(allocator, pattern, text.as_bytes(), Options.new()) else Err(_):
-        return testing.ok(false)
-    return eq(allocator, &got, want)
+fn finds(allocator: &Allocator, pattern: &str, text: &str, want: &str, site: U64 = source_site()) -> Result<(), Failure>:
+    return find_bytes(allocator, pattern, text.as_bytes(), Options.new(), want, site)
 
 // The error a pattern gives: its code, or 0.
 fn refusal(allocator: &Allocator, pattern: &str) -> U64:
@@ -100,102 +105,121 @@ test fn replace_replacen_with_captures(allocator: &Allocator) -> Result<(), Fail
 test fn replace_not_references(allocator: &Allocator) -> Result<(), Failure>:
     return replaced(allocator, "(b)", "abc", "\$ \${1 \$", 0, "a\$ \${1 \$c")
 
-test fn refuses_0(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, "(*)") != 0)
+test fn invalid_regexes_no_crash(allocator: &Allocator) -> Result<(), Failure>:
+    testing.eq_u64(refusal(allocator, "(*)"), NOTHING_TO_REPEAT)?
+    testing.eq_u64(refusal(allocator, "(?:?)"), NOTHING_TO_REPEAT)?
+    testing.eq_u64(refusal(allocator, "(?)"), NOTHING_TO_REPEAT)?
+    return testing.eq_u64(refusal(allocator, "*"), NOTHING_TO_REPEAT)
 
-test fn refuses_1(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, "(?:?)") != 0)
+test fn regression_invalid_repetition_expr(allocator: &Allocator) -> Result<(), Failure>:
+    return testing.eq_u64(refusal(allocator, "(?m){1,1}"), NOTHING_TO_REPEAT)
 
-test fn refuses_2(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, "(?)") != 0)
+test fn regression_big_regex_overflow(allocator: &Allocator) -> Result<(), Failure>:
+    return testing.eq_u64(refusal(allocator, " {2147483516}{2147483416}{5}"), LARGE)
 
-test fn refuses_3(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, "*") != 0)
+// Rust's default byte limit rejects the Unicode variant. Both patterns fit
+// Witchy's default instruction limit.
+test fn size_limit_counts_instructions(allocator: &Allocator) -> Result<(), Failure>:
+    testing.eq_u64(refusal(allocator, "\\w{1000}"), 0)?
+    return testing.eq_u64(refusal(allocator, "(?-u:\\w){1000}"), 0)
 
-test fn refuses_4(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, "(?m){1,1}") != 0)
+// The original input contains NUL, SO and STX. Spelling NUL as a regex escape
+// would reject the pattern as a backreference before reaching the size check.
+test fn big_regex_fails_to_compile(allocator: &Allocator) -> Result<(), Failure>:
+    let bytes: [U8; 26] = [91, 0, 14, 2, 92, 119, 126, 126, 62, 91, 108, 9, 0, 93, 112, 63, 60, 93, 123, 57, 55, 49, 49, 53, 56, 125]
+    let pattern = testing.set_up(String.from_utf8_bytes(allocator, bytes.slice()))?
+    return testing.eq_u64(refusal(allocator, pattern.as_str()), LARGE)
 
-test fn refuses_5(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, " {2147483516}{2147483416}{5}") != 0)
-
-test fn refuses_6(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, "[\\0\\x0e\\x02\\w~~>[l\\t\\0]p?<]{971158}") != 0)
-
-test fn refuses_7(allocator: &Allocator) -> Result<(), Failure>:
-    return testing.ok(refusal(allocator, "(") != 0)
-
-test fn accepts_0(allocator: &Allocator) -> Result<(), Failure>:
+test fn regression_invalid_flags_expression(allocator: &Allocator) -> Result<(), Failure>:
     return testing.eq_u64(refusal(allocator, "(((?x)))"), 0)
 
-test fn accepts_1(allocator: &Allocator) -> Result<(), Failure>:
+test fn empty_any_errors_no_panic(allocator: &Allocator) -> Result<(), Failure>:
     return testing.eq_u64(refusal(allocator, "\\P{any}"), 0)
 
-test fn accepts_2(allocator: &Allocator) -> Result<(), Failure>:
+// Rust names this regression from its fuzzer `todo`.
+test fn nested_alternation_compiles(allocator: &Allocator) -> Result<(), Failure>:
     return testing.eq_u64(refusal(allocator, "(?:z|xx)@|xx"), 0)
 
-test fn accepts_3(allocator: &Allocator) -> Result<(), Failure>:
+test fn regression_unicode_perl_not_enabled(allocator: &Allocator) -> Result<(), Failure>:
     return testing.eq_u64(refusal(allocator, "(\\d+\\s?(years|year|y))?\\s?(\\d+\\s?(months|month|m))?\\s?(\\d+\\s?(weeks|week|w))?\\s?(\\d+\\s?(days|day|d))?\\s?(\\d+\\s?(hours|hour|h))?"), 0)
 
-test fn accepts_4(allocator: &Allocator) -> Result<(), Failure>:
+test fn fuzz1(allocator: &Allocator) -> Result<(), Failure>:
     return testing.eq_u64(refusal(allocator, "1}{55}{0}*{1}{55}{55}{5}*{1}{55}+{56}|;**"), 0)
 
-test fn finds_many_repeats(allocator: &Allocator) -> Result<(), Failure>:
+test fn regression_many_repeat_stack_overflow(allocator: &Allocator) -> Result<(), Failure>:
     return finds(allocator, "^.{1,2500}", "a", "0-1;")
 
-test fn finds_bad_word_boundary_no(allocator: &Allocator) -> Result<(), Failure>:
-    return finds(allocator, "(?i:(?:\\b|_)win(?:32|64|dows)?(?:\\b|_))", "ubi-Darwin-x86_64.tar.gz", "")
-
-test fn finds_bad_word_boundary_yes(allocator: &Allocator) -> Result<(), Failure>:
+test fn regression_bad_word_boundary(allocator: &Allocator) -> Result<(), Failure>:
+    finds(allocator, "(?i:(?:\\b|_)win(?:32|64|dows)?(?:\\b|_))", "ubi-Darwin-x86_64.tar.gz", "")?
     return finds(allocator, "(?i:(?:\\b|_)win(?:32|64|dows)?(?:\\b|_))", "ubi-Windows-x86_64.zip", "4-11;")
 
-test fn finds_complete_literals_suffix(allocator: &Allocator) -> Result<(), Failure>:
+test fn regression_complete_literals_suffix_incorrect(allocator: &Allocator) -> Result<(), Failure>:
     return finds(allocator, "aA|bA|cA|dA|eA|fA|gA|hA|iA|jA|kA|lA|mA|nA|oA|pA|qA|rA|sA|tA|uA|vA|wA|xA|yA|zA", "FUBAR", "")
 
-test fn finds_fail_branch(allocator: &Allocator) -> Result<(), Failure>:
+test fn fail_branch_prevents_match(allocator: &Allocator) -> Result<(), Failure>:
     return finds(allocator, ".*[a&&b]A|B", "B", "0-1;")
 
-test fn invalid_byte_ends_no_word(allocator: &Allocator) -> Result<(), Failure>:
+test fn regression_nfa_stops1(allocator: &Allocator) -> Result<(), Failure>:
     let hay: [U8; 2] = ['s', 228]
     let mut options = Options.new()
     options.utf8 = false
-    let Ok(got) = spans(allocator, "\\bs(?:[ab])", hay.slice(), options) else Err(_):
-        return testing.ok(false)
-    return eq(allocator, &got, "")
+    return find_bytes(allocator, "\\bs(?:[ab])", hay.slice(), options, "")
 
-// The groups of the first match as `start-end;`, with `-` for one that has none.
+// Rust can look past a stray continuation byte to the preceding scalar. Witchy
+// treats the byte itself as invalid. See "Differences from Rust" in README.md.
+test fn invalid_byte_breaks_word_context(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.utf8 = false
+    let text: [U8; 3] = ['a', 128, 'b']
+    let end = text.slice().part(0, 2)
+    let punct: [U8; 3] = ['!', 128, 'a']
+    find_bytes(allocator, "\\b", text.slice(), options, "0-0;1-1;2-2;3-3;")?
+    find_bytes(allocator, "\\B", text.slice(), options, "")?
+    find_bytes(allocator, "\\b{start}", text.slice(), options, "0-0;2-2;")?
+    find_bytes(allocator, "\\b{end}", end, options, "1-1;")?
+    find_bytes(allocator, "\\b{start-half}", punct.slice(), options, "0-0;1-1;2-2;")?
+    let padded: [U8; 5] = [255, 'a', 'b', 'c', 255]
+    find_bytes(allocator, "\\b{start-half}abc\\b{end-half}", padded.slice(), options, "1-4;")?
+    find_bytes(allocator, "\\b\\z", "a".as_bytes(), options, "1-1;")?
+    return find_bytes(allocator, "\\b\\z", end, options, "")
+
+// Each group of the first match, including its name and any missing span.
 fn groups(allocator: &Allocator, pattern: &str, text: &str, want: &str) -> Result<(), Failure>:
     let Ok(regex) = Regex.new(allocator, pattern) else Err(_):
         return testing.ok(false)
-    let Ok(mut cache) = regex.cache(allocator) else Err(_):
-        return testing.ok(false)
-    let Ok(mut out) = String.new(allocator) else Err(_):
-        return testing.ok(false)
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let mut out = testing.set_up(String.new(allocator))?
     if let Some(_) = regex.captures(&mut cache, text.as_bytes()):
         for g in 0..regex.group_count():
+            if let Some(name) = regex.group_name(g):
+                let Some(index) = regex.group_index(name) else None:
+                    return testing.ok(false)
+                testing.eq_u64(index, g)?
+                testing.set_up(out.push_text(allocator, name))?
+                testing.set_up(out.push_text(allocator, "="))?
             match cache.group(g):
                 Some(m):
-                    if let Err(_) = out.push_format(allocator, "${m.start}-${m.end};"):
-                        return testing.ok(false)
+                    testing.set_up(out.push_format(allocator, "${m.start}-${m.end};"))?
                 None:
-                    if let Err(_) = out.push_text(allocator, "-;"):
-                        return testing.ok(false)
-    return eq(allocator, &out, want)
+                    testing.set_up(out.push_text(allocator, "-;"))?
+    return eq(&out, want)
 
 test fn capture_misc(allocator: &Allocator) -> Result<(), Failure>:
-    return groups(allocator, "(.)(?P<a>a)?(.)(?P<b>.)", "abc", "0-3;0-1;-;1-2;2-3;")
+    return groups(allocator, "(.)(?P<a>a)?(.)(?P<b>.)", "abc", "0-3;0-1;a=-;1-2;b=2-3;")
 
 test fn sub_capture_matches(allocator: &Allocator) -> Result<(), Failure>:
     return groups(allocator, "([a-z])(([a-z])|([0-9]))", "a5", "0-2;0-1;1-2;-;1-2;")
 
-test fn captures_rep(allocator: &Allocator) -> Result<(), Failure>:
-    return groups(allocator, "([a-f]){2}(?P<foo>[x-z])", "abx", "0-3;1-2;2-3;")
+test fn regression_captures_rep(allocator: &Allocator) -> Result<(), Failure>:
+    return groups(allocator, "([a-f]){2}(?P<foo>[x-z])", "abx", "0-3;1-2;foo=2-3;")
 
 test fn capture_names(allocator: &Allocator) -> Result<(), Failure>:
     let Ok(regex) = Regex.new(allocator, "(.)(?P<a>.)") else Err(_):
         return testing.ok(false)
     testing.eq_u64(regex.group_count(), 3)?
-    if let Some(_) = regex.group_name(1):
-        return testing.ok(false)
+    for i in 0..2:
+        if let Some(_) = regex.group_name(i):
+            return testing.ok(false)
     let Some(name) = regex.group_name(2) else None:
         return testing.ok(false)
     testing.eq_bytes(name.as_bytes(), "a".as_bytes())?
@@ -203,43 +227,53 @@ test fn capture_names(allocator: &Allocator) -> Result<(), Failure>:
         return testing.ok(false)
     return testing.eq_u64(index, 2)
 
-fn parts(allocator: &Allocator, pattern: &str, text: &str, limit: U64, want: &str) -> Result<(), Failure>:
+fn parts(allocator: &Allocator, pattern: &str, text: &str, limit: U64, want: &str, site: U64 = source_site()) -> Result<(), Failure>:
     let Ok(regex) = Regex.new(allocator, pattern) else Err(_):
-        return testing.ok(false)
-    let Ok(mut cache) = regex.cache(allocator) else Err(_):
-        return testing.ok(false)
-    let Ok(mut out) = String.new(allocator) else Err(_):
-        return testing.ok(false)
+        return testing.ok(false, site)
+    let mut cache = testing.set_up(regex.cache(allocator), site)?
+    let mut out = testing.set_up(String.new(allocator), site)?
     let bytes = text.as_bytes()
     for m in regex.splitn(&mut cache, bytes, limit):
-        if let Err(_) = out.push_utf8_slice(allocator, bytes.part(m.start, m.end)):
-            return testing.ok(false)
-        if let Err(_) = out.push_text(allocator, "|"):
-            return testing.ok(false)
-    return eq(allocator, &out, want)
+        testing.set_up(out.push_utf8_slice(allocator, bytes.part(m.start, m.end)), site)?
+        testing.set_up(out.push_text(allocator, "|"), site)?
+    return eq(&out, want, site)
 
 test fn splits(allocator: &Allocator) -> Result<(), Failure>:
     parts(allocator, "[ \\t]+", "a b \t  c\td    e", 99, "a|b|c|d|e|")?
     parts(allocator, " ", "Mary had a little lamb", 3, "Mary|had|a little lamb|")?
     parts(allocator, "X", "", 9, "|")?
     parts(allocator, "X", "lionXXtigerXleopard", 9, "lion||tiger|leopard|")?
+    parts(allocator, "X", "lionXXtigerXleopard", 3, "lion||tigerXleopard|")?
+    parts(allocator, "::", "lion::tiger::leopard", 2, "lion|tiger::leopard|")?
+    parts(allocator, "X", "XXXXaXXbXc", 9, "||||a||b|c|")?
+    parts(allocator, "/", "(///)", 9, "(|||)|")?
+    parts(allocator, " +", "    a  b c", 9, "|a|b|c|")?
     parts(allocator, "0", "010", 9, "|1||")?
     parts(allocator, "", "rust", 9, "|r|u|s|t||")?
+    parts(allocator, "", "β日", 9, "|β|日||")?
+    parts(allocator, ",", "a,b,c", 1, "a,b,c|")?
+    parts(allocator, ",", "a,b,c", 2, "a|b,c|")?
+    parts(allocator, "\\W+", "Hey! How are you?", 3, "Hey|How|are you?|")?
     return parts(allocator, "\\W+", "Hey! How are you?", 0, "")
 
 test fn escapes(allocator: &Allocator) -> Result<(), Failure>:
     let Ok(got) = escape(allocator, "a.b[c]\$ é-") else Err(_):
         return testing.ok(false)
-    return eq(allocator, &got, "a\\.b\\[c\\]\\\$ é\\-")
+    eq(&got, "a\\.b\\[c\\]\\\$ é\\-")?
+    let all = "\\.+*?()|[]{}^\$#&-~"
+    let plain = testing.set_up(escape(allocator, all))?
+    return finds(allocator, plain.as_str(), all, "0-18;")
 
-// Rust's dfa_handles_pathological_case: the states are dropped over and over.
-test fn pathological(allocator: &Allocator) -> Result<(), Failure>:
-    let Ok(made): Vec<U8> = Vec.filled(allocator, 3000, '0') else Err(_):
+// Force the DFA to evict states with Rust’s full stress input.
+test fn dfa_handles_pathological_case(allocator: &Allocator) -> Result<(), Failure>:
+    let Ok(made): Vec<U8> = Vec.filled(allocator, 100021, '0') else Err(_):
         return testing.ok(false)
     let mut text = made
-    for i in 0..1000:
+    for i in 0..33334:
         text[i * 3] = '1'
-    text[2979] = '1'
+    text[100000] = '1'
+    for i in 0..7:
+        text[100001 + i * 3] = '1'
     let Ok(regex) = Regex.new(allocator, "[01]*1[01]{20}\$") else Err(_):
         return testing.ok(false)
     let Ok(mut cache) = regex.cache(allocator) else Err(_):
@@ -262,44 +296,6 @@ test fn sets(allocator: &Allocator) -> Result<(), Failure>:
     let mut hits: [Bool; 3] = [false; 3]
     testing.ok(set.matches(&mut cache, "a foo".as_bytes(), hits.slice_mut()))?
     return testing.ok(hits[0] && !hits[1] && hits[2])
-
-// Nothing in a part of Rust's tables may fail. Adds what passed and was skipped.
-fn part(allocator: &Allocator, cases: &str, cache_size: U64, total: &mut Tally) -> Result<(), Failure>:
-    let Ok(mut report) = String.new(allocator) else Err(_):
-        return testing.ok(false)
-    let Ok(tally) = run_all(allocator, cases, cache_size, &mut report) else Err(_):
-        return testing.ok(false)
-    eq(allocator, &report, "")?
-    (*total).passed = (*total).passed + tally.passed
-    (*total).skipped = (*total).skipped + tally.skipped
-    return testing.eq_u64(tally.failed, 0)
-
-// All of Rust's tables with caches of one size. Skipped are the kinds of search that the regex
-// crate does not offer either (overlapping matches, and all of them), and sets within bounds.
-fn tables(allocator: &Allocator, cache_size: U64) -> Result<(), Failure>:
-    let mut total = Tally(0, 0, 0)
-    part(allocator, cases_1(), cache_size, &mut total)?
-    part(allocator, cases_2(), cache_size, &mut total)?
-    part(allocator, cases_3(), cache_size, &mut total)?
-    testing.eq_u64(total.passed, 3418)?
-    return testing.eq_u64(total.skipped, 25)
-
-test fn rust_tables_with_the_automaton(allocator: &Allocator) -> Result<(), Failure>:
-    return tables(allocator, 262144)
-
-test fn rust_tables_with_hardly_any_cache(allocator: &Allocator) -> Result<(), Failure>:
-    return tables(allocator, 400)
-
-test fn rust_tables_with_the_pikevm(allocator: &Allocator) -> Result<(), Failure>:
-    return tables(allocator, 0)
-
-test fn rust_fuzz_and_searcher(allocator: &Allocator) -> Result<(), Failure>:
-    let Ok(mut report) = String.new(allocator) else Err(_):
-        return testing.ok(false)
-    let Ok(count) = run_programs(allocator, programs(), &mut report) else Err(_):
-        return testing.ok(false)
-    eq(allocator, &report, "")?
-    return testing.eq_u64(count, 21)
 
 // Blocks of three-byte sequences once shared a place in the table.
 test fn blocks_of_scalars_stay_apart(allocator: &Allocator) -> Result<(), Failure>:
