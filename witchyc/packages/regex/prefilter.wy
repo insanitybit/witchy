@@ -507,7 +507,9 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
             if sum < best:
                 best = sum
                 best_at = place
-        if places > 0 && (rate - best) * a_hit < F64.from_u64(BY_TABLE):
+        // How often bytes are met is a guess, and where it is wrong a second place saves far more than
+        // it costs. A third has to pay by the guess, and so does one that not all sequences have.
+        if places > 0 && (places > 1 || best_at >= shortest) && (rate - best) * a_hit < F64.from_u64(BY_TABLE):
             break
         for i in 0..count:
             rates[i] = rates[i] * weights[i * longest + best_at]
@@ -531,11 +533,13 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         if fewest < count:
             while deep < longest && heads_of(&alike, deep + 1) == fewest:
                 deep += 1
-            let mut less = cut_to(&found, &alike, deep, allocator)?
+            let mut less = cut_to(&found, &alike, deep, U64.max(deep, longest), allocator)?
             memory.exchange(&mut found, &mut less)
             count = found.ends.len()
-            shortest = U64.min(shortest, deep)
-            longest = U64.min(longest, deep)
+            let mut most: U64 = 0
+            for i in 0..count:
+                most = U64.max(most, end_of(&found, i) - start_of(&found, i))
+            longest = U64.min(longest, most)
             a_hit = F64.from_u64((after + TO_CHECK + (if count > 1: TO_CHECK_ONE * count else: 0)) * 16)
     if F64.from_u64(BY_BYTE) + hope * a_hit > limit:
         return Ok(none_useful())
@@ -698,16 +702,30 @@ fn heads_of(alike: &Vec<U64>, deep: U64) -> U64:
         count += if *same >= deep: 0 else: 1
     return count
 
-fn cut_to(found: &Sequences, alike: &Vec<U64>, deep: U64, allocator: &Allocator) -> Result<Sequences, U64>:
+// Sequences alike up to a place made one, which past it holds any byte that one of them has there. That
+// asks for less than they do, but for no more comparisons.
+fn cut_to(found: &Sequences, alike: &Vec<U64>, deep: U64, most: U64, allocator: &Allocator) -> Result<Sequences, U64>:
     let mut made = new_sequences()
-    for i in 0..(*found).ends.len():
-        if (*alike)[i] >= deep:
-            continue
+    let count = (*found).ends.len()
+    let mut i: U64 = 0
+    while i < count:
         let from = start_of(found, i)
-        for word in from * 4..U64.min(end_of(found, i), from + deep) * 4:
+        let mut size = end_of(found, i) - from
+        let mut next = i + 1
+        while next < count && (*alike)[next] >= deep:
+            size = U64.min(size, end_of(found, next) - start_of(found, next))
+            next += 1
+        size = U64.min(size, most)
+        let begun = made.sets.len()
+        for word in from * 4..(from + size) * 4:
             push(&mut made.sets, allocator, (*found).sets[word])?
+        for one in i + 1..next:
+            let other = start_of(found, one) * 4
+            for word in deep * 4..size * 4:
+                made.sets[begun + word] = made.sets[begun + word] | (*found).sets[other + word]
         if let Err(_) = made.ends.push_mut(allocator, U32.truncate(made.sets.len() / 4)):
             return Err(MEMORY)
+        i = next
     return Ok(made)
 
 // A word of the set a sequence has at a place. Past its end that is any byte.
@@ -794,7 +812,8 @@ fn find_pair(either: &Vec<U64>, unions: &Vec<F64>, shortest: U64, a_hit: F64, ma
         return
     let one = F64.from_u64(BY_BYTE) + rate0 * a_hit
     let two = F64.from_u64(BY_BYTE * 2) + rate0 * rate1 * a_hit
-    let alone = second == NONE || one < two
+    // Two where there are two, as above.
+    let alone = second == NONE
     let least = if alone: one else: two
     // Going by how common bytes are, it may be some times as dear and yet be cheaper in some text.
     if least > (*made).cost * 8.0:
@@ -1094,16 +1113,25 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
                 return thick(p, text, at, last, room)
             continue
         at += NEAR_BYTES
-        if at + 16 <= last:
-            let text0 = text.part(at + first, last + first + 16)
-            let text1 = text.part(at + second, last + second + 16)
-            if (*p).places == 1:
-                at += blocks_by_one(text0, low0, high0)
-            else if (*p).places == 2:
-                at += blocks_by_two(text0, text1, low0, high0, low1, high1)
-            else:
-                at += blocks_apart(text0, text1, text.part(at + third, last + third + 16), low0, high0, low1, high1, low2, high2)
+        at += clear(p, text, at, last)
     return Found(at, 0, failed)
+
+// How many bytes from a place on, by whole blocks, hold nothing that passes.
+fn clear(p: &Prefilter, text: &[U8], at: U64, last: U64) -> U64:
+    if at + 16 > last:
+        return 0
+    let tables = (*p).tables.as_slice()
+    let low0 = U8x16.load(tables, 0)
+    let high0 = U8x16.load(tables, 16)
+    let text0 = text.part(at + (*p).first, last + (*p).first + 16)
+    if (*p).places == 1:
+        return blocks_by_one(text0, low0, high0)
+    let low1 = U8x16.load(tables, 32)
+    let high1 = U8x16.load(tables, 48)
+    let text1 = text.part(at + (*p).second, last + (*p).second + 16)
+    if (*p).places == 2:
+        return blocks_by_two(text0, text1, low0, high0, low1, high1)
+    return blocks_apart(text0, text1, text.part(at + (*p).third, last + (*p).third + 16), low0, high0, low1, high1, U8x16.load(tables, 64), U8x16.load(tables, 80))
 
 // As `blocks`, for where many places pass the tests and are none of the sequences. Those of many
 // blocks are written down before they are looked at, as to leave the loop that tests is slow.
@@ -1136,6 +1164,9 @@ fn thick(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
             return Found(got.at, 1, failed)
         at = got.at
         reach = U64.min(reach * 2, 2048)
+        // What was thick may be thin from here on.
+        if got.size == 0:
+            at += clear(p, text, at, last)
     return Found(at, 0, failed)
 
 // The first from `first` on of the places written down where the bytes agree with a sequence's card, or
