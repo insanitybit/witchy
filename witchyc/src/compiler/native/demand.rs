@@ -23,6 +23,31 @@ pub(super) enum Input {
     Constant(u64),
     Fields(u64),
     All,
+    // The address of storage that holds the whole value. Nothing writes it
+    // during the call, and no result slot of the call overlaps it.
+    Address,
+}
+
+// A record that would take more words than there are argument registers.
+const ADDRESS_WORDS: u32 = 8;
+
+// Pass a record that its callee keeps in memory by the address of the
+// caller's copy. A parameter is never assigned in the source language, so
+// the callee only reads it. Task adapters copy their payload word by word,
+// and a suspended callee can outlive an ordinary caller's frame. A record
+// whose fields are passed in words of their own (`Fields`) stays as it is.
+pub(super) fn by_address(plan: &Plan, layout: &super::layout::Layout<'_>, private: &mut Private) -> super::Result<()> {
+    let Some(adapters) = &private.adapters else { return Ok(()) };
+    for (i, instance) in plan.instances.iter().enumerate() {
+        let f = &instance.function;
+        if i == plan.main as usize || f.suspends || adapters.contains(&i) { continue; }
+        for (&ty, input) in f.params.iter().zip(&mut private.inputs[i]) {
+            if *input == Input::All && matches!(ty, Ty::Aggregate(_)) && layout.lanes(ty)? > ADDRESS_WORDS {
+                *input = Input::Address;
+            }
+        }
+    }
+    Ok(())
 }
 
 // Use the same low-to-high order for direct calls, task payloads and

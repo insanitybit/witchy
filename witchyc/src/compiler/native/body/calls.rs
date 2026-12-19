@@ -97,6 +97,7 @@ impl Body<'_, '_> {
             temporary = Some(addr);
         }
         let mut by_value = None;
+        let mut taken = Vec::new();
         for (i, arg) in call.args.iter().enumerate() {
             use super::super::demand::Input;
             let keep = callee.inputs[i];
@@ -109,6 +110,10 @@ impl Body<'_, '_> {
                 continue;
             }
             if keep == Input::Omit && super::super::demand::forwarded(arg).is_some() { continue; }
+            if keep == Input::Address {
+                args.push(self.record_argument(call, i, destination, &mut taken)?);
+                continue;
+            }
             let start = args.len();
             if let super::super::inline::loan_reads::Passing::Word(slot) = callee.passing
                 && usize::from(slot) == i
@@ -134,7 +139,7 @@ impl Body<'_, '_> {
                     }
                     args.truncate(start + bits.count_ones() as usize);
                 }
-                Input::All => {}
+                Input::All | Input::Address => {}
             }
         }
         // Read the final value of the initialized local at call entry,
@@ -157,6 +162,7 @@ impl Body<'_, '_> {
             return Ok(values);
         }
         let inst = self.fb.ins().call(reference, &args);
+        self.spare_slots.append(&mut taken);
         if let Some(bits) = callee.result_fields {
             // Restore logical positions for set() and match_sum(). All
             // uses agree on this private mask, including packed arms.
@@ -230,8 +236,7 @@ impl Body<'_, '_> {
         {
             self.emit_call(call, Some(slot))?;
         } else if !self.store_bundle_result(slot, expr)? {
-            let lanes = self.expr(expr)?;
-            self.store_typed(slot, expr.ty, &lanes)?;
+            self.store_value(slot, expr)?;
         }
         self.fb.ins().return_(&[]);
         Ok(())

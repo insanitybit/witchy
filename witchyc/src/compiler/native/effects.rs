@@ -596,7 +596,7 @@ fn separate(
     for (&ty, &input) in params.iter().zip(inputs) {
         match input {
             Input::Constant(_) | Input::Omit => continue,
-            Input::Fields(_) => return false,
+            Input::Fields(_) | Input::Address => return false,
             Input::All => {}
         }
         let Some(&arg) = args.next() else { return false };
@@ -788,6 +788,11 @@ impl Queries {
                     continue;
                 };
                 let callee = &functions[i];
+                // Equal addresses do not show that the records are equal.
+                if callee.inputs.contains(&Input::Address) {
+                    recent.fill(None);
+                    continue;
+                }
                 if i == plan.main as usize
                     || callee.indirect_result()
                     || callee.result_fields.is_some()

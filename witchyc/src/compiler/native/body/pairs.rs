@@ -17,6 +17,7 @@ pub(in crate::compiler::native) struct Pairs {
     pub recurrence_masks: bool,
     pub snapshots: bool,
     pub array_moves: bool,
+    pub records: bool,
     pub word_pairs: bool,
     pub compact: bool,
     pub store_pairs: bool,

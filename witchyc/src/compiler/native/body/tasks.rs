@@ -83,7 +83,7 @@ impl Body<'_, '_> {
                 selected.as_slice()
             }
             Input::Omit => &[],
-            Input::Constant(_) => return Err(error("task inputs cannot use private call constants")),
+            Input::Constant(_) | Input::Address => return Err(error("task inputs cannot use private call conventions")),
         };
         let lanes = payload.len() as u32;
         let count = self.constant(u64::from(lanes));
@@ -189,7 +189,7 @@ impl Body<'_, '_> {
                 Input::All => payload.extend_from_slice(&values),
                 Input::Fields(bits) => payload.extend(super::super::demand::fields(bits).map(|i| values[i])),
                 Input::Omit => {}
-                Input::Constant(_) => return Err(error("worker inputs cannot use private call constants")),
+                Input::Constant(_) | Input::Address => return Err(error("worker inputs cannot use private call conventions")),
             }
             if index == 0 { capture = values; }
         }

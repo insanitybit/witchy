@@ -614,6 +614,9 @@ fn object(
     } else {
         Default::default()
     };
+    if optimizer.record_addresses {
+        demand::by_address(&plan, &layout, &mut demanded)?;
+    }
     let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget, optimizer.byte_path_budget, optimizer.prefix_keys);
     let mut functions = plan
         .instances
@@ -676,6 +679,10 @@ fn object(
                         demand::Input::Omit | demand::Input::Constant(_) => continue,
                         demand::Input::Fields(bits) => {
                             signature.params.extend(demand::fields(bits).map(|_| AbiParam::new(I64)));
+                            continue;
+                        }
+                        demand::Input::Address => {
+                            signature.params.push(AbiParam::new(I64));
                             continue;
                         }
                         demand::Input::All => {}
@@ -935,7 +942,7 @@ fn object(
         let folded = candidates.selective()
             && !function.indirect_result()
             && demanded.reuse_stack
-            && optimizer.tail_calls(function.id, &mut context.func, i)?;
+            && optimizer.tail_calls(function.id, &mut context.func, &lowered.argument_slots, i)?;
         optimizer.repeated(&plan, &functions, &mut context.func, &lowered.roots, i)?;
         let early = candidates.enabled() && i != plan.main as usize
             && optimizer.early_fields(&context.func, &lowered.roots);

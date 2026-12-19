@@ -189,6 +189,8 @@ pub(super) struct Pipeline {
     pub(super) vector_wrappers: bool,
     bit_pair_budget: usize,
     array_moves: bool,
+    pub(super) record_addresses: bool,
+    record_copies: bool,
     pair_budget: usize,
     pair_fold_budget: usize,
     compact: bool,
@@ -484,6 +486,8 @@ impl Pipeline {
         let mut vector_wrappers = native_pairs;
         let mut pair_bits = native_pairs;
         let mut array_moves = native_pairs;
+        let mut record_addresses = literals;
+        let mut record_copies = literals;
         let mut pair_folds = native_pairs;
         let mut compact = literals;
         let mut recurrences = scan;
@@ -528,6 +532,8 @@ impl Pipeline {
                 "vectorwrappers" => vector_wrappers = false,
                 "pairbits" => pair_bits = false,
                 "arraymoves" => array_moves = false,
+                "recordaddresses" => record_addresses = false,
+                "recordcopies" => record_copies = false,
                 "pairfolds" => pair_folds = false,
                 "initializers" => compact = false,
                 "recurrences" => recurrences = false,
@@ -835,6 +841,8 @@ impl Pipeline {
             vector_wrappers: vector_wrappers && pairs && joined && specialize && relations && ceiling != 0,
             bit_pair_budget: if pair_bits && pairs && joined { cap(32768) } else { 0 },
             array_moves: array_moves && snapshots && pairs && joined,
+            record_addresses,
+            record_copies,
             pair_budget: if pairs { cap(65536) } else { 0 },
             pair_fold_budget: if pair_folds && lanes && pairs { cap(32768) } else { 0 },
             scan,
@@ -1650,6 +1658,7 @@ impl Pipeline {
         &mut self,
         id: FuncId,
         f: &mut cranelift_codegen::ir::Function,
+        argument_slots: &[cranelift_codegen::ir::StackSlot],
         index: usize,
     ) -> super::Result<bool> {
         if self.tail_budget.is_none() && self.report.is_none() {
@@ -1664,7 +1673,7 @@ impl Pipeline {
         let available = self.expansion;
         let (status, count) = match &mut self.tail_budget {
             None => ("disabled", 0),
-            Some(budget) => super::tail_calls::run(f, id, budget, &mut self.expansion, decisions.as_mut()),
+            Some(budget) => super::tail_calls::run(f, id, argument_slots, budget, &mut self.expansion, decisions.as_mut()),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let visits = before - self.tail_budget.unwrap_or(0);
@@ -2061,6 +2070,7 @@ impl Pipeline {
                 Input::All => "all".into(),
                 Input::Omit => "omit".into(),
                 Input::Constant(_) => "constant".into(),
+                Input::Address => "address".into(),
                 Input::Fields(bits) => format!("fields({bits:#x})"),
             }
         }
@@ -2261,6 +2271,7 @@ impl Pipeline {
         super::body::pairs::Pairs {
             snapshots: self.snapshots && self.pairs,
             array_moves: self.array_moves,
+            records: self.record_copies,
             compact: self.compact && self.pairs,
             store_pairs: self.store_pairs,
             recurrences: self.recurrences,

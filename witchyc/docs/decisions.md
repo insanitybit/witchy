@@ -8656,3 +8656,26 @@ the records that own them would have had too many numbers. Nothing in the passes
 
 What it does not do: a large record passed by value is still copied on WebAssembly, where the
 stack is 1 KiB unless `--stack-bytes` says otherwise.
+
+## Native passes large records by address (2026-12-19)
+
+A record of more than eight words that its callee would keep in memory is now passed as one
+address. Before, its words went through registers and the stack and were stored again by the
+callee. No program can tell: a parameter is never assigned, so the callee only reads it.
+
+The caller gives the address of its own local when nothing can change that local before the call
+returns, and of a temporary copy otherwise:
+
+- A moved record has no loan left. A copied one that is lent somewhere (its address was taken) is
+  copied if another argument could lend it on, or if a later argument is more than a plain read.
+- `b = step(b)` copies `b`, as the result is written where the argument would be read.
+- The elements of a `Vec`, and what a `Box` holds, are always copied: only locals are lent.
+
+What keeps the old way: `main`, a function that may suspend, what a task starts with, programs
+with C bindings, and records whose fields are each passed as a word (`Input::Fields`).
+
+Temporary copies are slots that only one call uses. The tail-call pass knows them, so a loop of
+self calls that makes a record for another function in each pass is still a loop.
+
+A copy that stays is done 16 bytes at a time without its padding, and a record literal is built
+where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` turns both off.
