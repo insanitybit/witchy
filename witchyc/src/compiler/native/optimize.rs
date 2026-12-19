@@ -227,6 +227,7 @@ pub(super) struct Pipeline {
     table_search_budget: usize,
     word_budget: Option<usize>,
     word_offsets: bool,
+    loop_bounds_budget: Option<usize>,
     word_chains: bool,
     aggregate_budget: usize,
     calls: bool,
@@ -410,6 +411,7 @@ impl Pipeline {
         let mut table_search = lanes;
         let mut field_words = lanes;
         let mut word_loops = quotient;
+        let mut loop_bounds = literals;
         let mut word_offsets = quotient;
         let mut word_chains = quotient && cfg!(target_arch = "aarch64");
         let mut shifts = literals;
@@ -537,6 +539,7 @@ impl Pipeline {
                 "tablesearch" => table_search = false,
                 "fieldwords" => field_words = false,
                 "wordloops" => word_loops = false,
+                "loopbounds" => loop_bounds = false,
                 "wordoffsets" => word_offsets = false,
                 "wordchains" => word_chains = false,
                 "shifts" => shifts = false,
@@ -814,6 +817,7 @@ impl Pipeline {
             carry_budget: carries.then_some(cap(1 << 18)),
             count_budget: (late_counts && scan && predicates && conditions).then_some(cap(1 << 17)),
             table_search_budget: if table_search && scan && lanes { cap(32768) } else { 0 },
+            loop_bounds_budget: (loop_bounds && induction).then_some(cap(1 << 16)),
             word_budget: (word_loops && unroll.is_none()).then_some(cap(1 << 17)),
             word_offsets,
             word_chains: word_chains && carries,
@@ -1739,6 +1743,24 @@ impl Pipeline {
             let visits = before - self.schedule_budget.unwrap_or(0);
             report.row(contracts::PRESSURE, index, "placement", decisions.as_deref().unwrap_or_default(),
                 format_args!("{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn loop_bounds(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        let Some(budget) = &mut self.loop_bounds_budget else { return Ok(()) };
+        if f.dfg.num_blocks() < 8 { return Ok(()); }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut detail = self.report.as_ref().map(|_| String::new());
+        let before = *budget;
+        let available = self.expansion;
+        let (status, removed) = super::loop_bounds::run(f, budget, &mut self.expansion, detail.as_mut());
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - *budget;
+            let growth = available - self.expansion;
+            report.row(contracts::LOOP_BOUNDS, index, "post-simplify", detail.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t{removed}\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())

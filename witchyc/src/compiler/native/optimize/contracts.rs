@@ -268,6 +268,16 @@ pub(super) const PAIRS: Contract = Contract {
     consumers: "scalar,codegen",
 };
 
+pub(super) const LOOP_BOUNDS: Contract = Contract {
+    name: "loopbounds",
+    requires: "single entry,loop arguments",
+    reads: "checked relations,backedges,forwarding joins",
+    writes: "validated header,cold iteration,conditional traps",
+    invalidates: "definitions,flow,loop facts,uses",
+    charges: "body visits,growth",
+    consumers: "codegen",
+};
+
 pub(super) const EXTENTS: Contract = Contract {
     name: "extentguards",
     requires: "typed loop,scalar storage",

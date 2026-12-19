@@ -19,6 +19,7 @@ mod edges;
 mod scalar;
 mod thresholds;
 mod carry;
+mod loop_bounds;
 mod word_loops;
 mod late_counts;
 mod tail_calls;
@@ -1088,6 +1089,9 @@ fn object(
         } else {
             None
         };
+        if continuation.is_none() {
+            optimizer.loop_bounds(&mut context.func, i)?;
+        }
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = dump_clif.as_deref().filter(|&want| instance.function.name.contains(want)) {
