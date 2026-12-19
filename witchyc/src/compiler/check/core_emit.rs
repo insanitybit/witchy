@@ -19,7 +19,7 @@ thread_local! {
 
 #[derive(Default)]
 struct Recorded {
-    declarations: Option<(Types, BTreeMap<String, Signature>)>,
+    declarations: Option<(Types, BTreeMap<String, Signature>, std::rc::Rc<super::lifetimes::Shapes>)>,
     bodies: BTreeMap<String, Vec<a::Statement>>,
     outcomes: BTreeMap<String, std::result::Result<(), Diagnostic>>,
     /// The values of the matches a refutable `let` or a `?` became (`early_exit::guarded`).
@@ -30,9 +30,9 @@ struct Recorded {
 pub(super) fn recording() -> bool { RECORD.with(|r| r.borrow().is_some()) }
 // Keep the first pass's declarations, before body checks refine them or
 // infer proof requirements. These are the types of the expanded source.
-pub(super) fn record_declarations(layouts: &Types, signatures: &BTreeMap<String, Signature>) {
+pub(super) fn record_declarations(layouts: &Types, signatures: &BTreeMap<String, Signature>, shapes: std::rc::Rc<super::lifetimes::Shapes>) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
-        r.declarations.get_or_insert_with(|| (layouts.clone(), signatures.clone()));
+        r.declarations.get_or_insert_with(|| (layouts.clone(), signatures.clone(), shapes));
     });
 }
 pub(super) fn record_body(name: &str, body: Vec<a::Statement>) {
@@ -78,8 +78,8 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     }
     let expanded = match prepare(&syntax) { Ok(p) => p, Err(e) => { let _ = writeln!(text, ";; program refused before checking: {} {}", e.code, one_line(&e.message)); return text; } };
     let user = |module: u32| syntax.packages.get(module as usize).is_none_or(|p| !p.1) && !standard.get(module as usize).copied().unwrap_or(false);
-    let mut emitter = recorded.declarations.map(|(layouts, signatures)|
-        Emitter::new(&expanded, layouts, signatures, recorded.guards));
+    let mut emitter = recorded.declarations.map(|(layouts, signatures, shapes)|
+        Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards));
     let mut lines = Vec::new();
     for declaration in &expanded.declarations {
         let a::Declaration::Function(f) = declaration else { continue };
@@ -165,7 +165,7 @@ impl LtEnv {
 struct Emitter<'p> {
     layouts: Types,
     /// The checker's reading of the declared types, for the bounds their fields imply.
-    shapes: Option<std::rc::Rc<super::lifetimes::Shapes>>,
+    shapes: std::rc::Rc<super::lifetimes::Shapes>,
     signatures: BTreeMap<String, Signature>,
     functions: BTreeMap<&'p str, &'p a::Function>,
     records: BTreeMap<&'p str, (&'p [String], &'p [String], &'p [(String, a::Type)])>,
@@ -183,7 +183,7 @@ struct Emitter<'p> {
 }
 
 impl<'p> Emitter<'p> {
-    fn new(program: &'p a::Program, layouts: Types, signatures: BTreeMap<String, Signature>, guards: BTreeSet<(usize, usize)>) -> Self {
+    fn new(program: &'p a::Program, layouts: Types, signatures: BTreeMap<String, Signature>, shapes: std::rc::Rc<super::lifetimes::Shapes>, guards: BTreeSet<(usize, usize)>) -> Self {
         let mut functions = BTreeMap::new();
         let mut records = BTreeMap::new();
         let mut sums = BTreeMap::new();
@@ -198,7 +198,6 @@ impl<'p> Emitter<'p> {
             }
         }
         let used = ["int", "raw", "pt", "range", "atok", "alloc", "Parts", "Halves", "CellSplit", "static"].iter().map(|s| s.to_string()).collect();
-        let shapes = super::lifetimes::Shapes::of(program, &layouts.interior_names).ok();
         Emitter { layouts, shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards }
     }
 
@@ -526,15 +525,13 @@ impl<'p> Emitter<'p> {
         }
         // And those the fields of a declared type say (`Shapes::implied`): in `Deep<'a, 'b>` with a
         // field `&'b &'a U64`, `'a` outlives `'b`. One left out is a bound the callee is not given.
-        if let Some(shapes) = &self.shapes {
-            let mut implied = BTreeSet::new();
-            for (_, t) in &f.parameters { shapes.implied_by(t, &f.generics, &mut implied); }
-            let core = |name: &String| -> Vec<String> {
-                match name.strip_prefix('#') { Some(g) => env.types.get(g).map(|(_, names)| names.clone()).unwrap_or_default(), None => env.names.get(name).cloned().into_iter().collect() }
-            };
-            for (longer, shorter) in &implied {
-                for x in core(longer) { for y in core(shorter) { let pair = (x.clone(), y); if pair.0 != pair.1 && !outlives.contains(&pair) { outlives.push(pair); } } }
-            }
+        let mut implied = BTreeSet::new();
+        for (_, t) in &f.parameters { self.shapes.implied_by(t, &f.generics, &mut implied); }
+        let core = |name: &String| -> Vec<String> {
+            match name.strip_prefix('#') { Some(g) => env.types.get(g).map(|(_, names)| names.clone()).unwrap_or_default(), None => env.names.get(name).cloned().into_iter().collect() }
+        };
+        for (longer, shorter) in &implied {
+            for x in core(longer) { for y in core(shorter) { let pair = (x.clone(), y); if pair.0 != pair.1 && !outlives.contains(&pair) { outlives.push(pair); } } }
         }
         // The result's elided lifetimes: the one lifetime among the parameters, or a `&self`
         // receiver's.

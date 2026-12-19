@@ -125,6 +125,24 @@ impl Declared {
     }
 }
 
+/// `explicit` of a parameter's type: itself where it writes every lifetime and no alias.
+pub(super) fn explicit_parameter<'t>(t: &'t a::Type, shapes: &Shapes, counter: &mut usize) -> std::borrow::Cow<'t, a::Type> {
+    if written_out(t, shapes) { std::borrow::Cow::Borrowed(t) } else { std::borrow::Cow::Owned(explicit(t, shapes, counter, 0)) }
+}
+fn written_out(t: &a::Type, shapes: &Shapes) -> bool {
+    match t {
+        a::Type::Unit => true,
+        a::Type::Lifetime(l) => l != "'_",
+        a::Type::Borrow { inner, lifetime, .. } => lifetime.as_ref().is_some_and(|l| l != "'_") && written_out(inner, shapes),
+        a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => true,
+        a::Type::Named(name, arguments) => {
+            !shapes.is_alias(name) && (shapes.lifetimes_of(name) == 0 || arguments.iter().any(|a| matches!(a, a::Type::Lifetime(_)))) && arguments.iter().all(|t| written_out(t, shapes))
+        }
+        a::Type::Array { element: t, .. } | a::Type::Slice(t) => written_out(t, shapes),
+        a::Type::Record(fields) => fields.iter().all(|(_, t)| written_out(t, shapes)),
+        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).all(|t| written_out(t, shapes)),
+    }
+}
 /// A type with every alias written out and every elided lifetime given a name of its own, as
 /// `Walk` names them.
 pub(super) fn explicit(t: &a::Type, shapes: &Shapes, counter: &mut usize, depth: usize) -> a::Type {

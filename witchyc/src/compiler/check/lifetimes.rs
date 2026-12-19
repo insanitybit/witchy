@@ -151,7 +151,7 @@ pub(super) struct Reading {
     pub(super) tied: Option<std::rc::Rc<Tied>>,
     /// The parameters' types as declared, where one is a place (`invariant`): what may be
     /// written there is read from its type, position by position (declared.rs).
-    pub(super) declared: Option<std::rc::Rc<super::declared::Declared>>,
+    pub(super) declared: Option<crate::image::Deferred<super::declared::Declared>>,
 }
 
 /// A `&mut T` is invariant in `T`: a value returned at a `&mut` of the result that points into
@@ -521,6 +521,7 @@ impl Shapes {
         match self.applied(name, arguments, fresh)? { (Body::Alias(t), _) => Some(relabel(&t, fresh)), _ => None }
     }
     /// How many lifetimes a type written without them leaves out.
+    pub(super) fn is_alias(&self, name: &str) -> bool { self.types.get(name).is_some_and(|s| matches!(s.body, Body::Alias(_))) }
     pub(super) fn lifetimes_of(&self, name: &str) -> usize { self.types.get(name).map_or(0, |s| s.lifetimes.len()) }
     /// A record's fields or a sum's variants, given the type's arguments, every one written.
     pub(super) fn parts_of(&self, name: &str, arguments: &[a::Type]) -> Option<Body> {
@@ -898,7 +899,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // Each parameter's lifetimes.
     let mut named: Vec<Named> = Vec::new();
     let mut counter = 0;
-    let explicit: Vec<a::Type> = f.parameters.iter().map(|(_, t)| super::declared::explicit(t, shapes, &mut counter, 0)).collect();
+    let explicit: Vec<std::borrow::Cow<a::Type>> = f.parameters.iter().map(|(_, t)| super::declared::explicit_parameter(t, shapes, &mut counter)).collect();
     walk.counter = counter;
     for t in &explicit {
         let mut out = Named::default();
@@ -942,7 +943,10 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // from (`bound_ties`; reviews of stages 2 and 3: `i2`, `a1`, `j3`, `f2`). `'static` adds
     // nothing to a set.
     edges.extend(ties);
-    edges.retain(|(a, b)| a != b);
+    // Each once: nested references say the same of the same names again.
+    let mut kept: Vec<(String, String)> = Vec::with_capacity(edges.len());
+    for edge in edges { if edge.0 != edge.1 && !kept.contains(&edge) { kept.push(edge); } }
+    let edges = kept;
     // `'a: 'static`, `T: 'static`: carries nothing.
     let static_names: BTreeSet<String> = std::iter::once("'static".to_string()).chain(edges.iter().filter(|(_, b)| b == "'static").map(|(a, _)| a.clone())).collect();
     let mut carried: Vec<Lifetime> = Vec::new();
@@ -1247,19 +1251,24 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // invariant positions, the only ones written through: where it has any, what every one of
     // those allows (`H2<'x, 'a>` holding `&'x mut W<'a>` is written at `'a`, not `'x`).
     let places_all = named.iter().zip(&invariant_names).map(|(out, (lifetimes, generic))| {
-        let mut each: Vec<BTreeSet<Lifetime>> = Vec::new();
         let some = !lifetimes.is_empty() || !generic.is_empty();
         // What a parameter holds under several names is there only where each outlives this one.
-        let whole = |name: &str, set: BTreeSet<Lifetime>| -> BTreeSet<Lifetime> {
-            if invariant.is_empty() { return set; }
-            set.into_iter().filter(|l| { let Lifetime::Inner(p) = l else { return true }; let Some(held) = named.get(*p) else { return true };
-                held.lifetimes.iter().filter(|(_, top)| !*top).all(|(l, _)| static_names.contains(l) || reaches_by(&bounds, l, name))
-                    && held.parameters.iter().filter(|g| !branded(f, g)).all(|g| hashed_in(&static_names, g) || reaches_by(&bounds, &format!("#{g}"), name)) }).collect()
+        let whole = |name: &str, l: &Lifetime| -> bool {
+            let Lifetime::Inner(p) = l else { return true };
+            let Some(held) = named.get(*p).filter(|_| !invariant.is_empty()) else { return true };
+            held.lifetimes.iter().filter(|(_, top)| !*top).all(|(l, _)| l == name || static_names.contains(l) || reaches_by(&bounds, l, name))
+                && held.parameters.iter().filter(|g| !branded(f, g)).all(|g| name.strip_prefix('#') == Some(g) || hashed_in(&static_names, g) || reaches_by(&bounds, &format!("#{g}"), name))
         };
-        for (l, top) in out.lifetimes.iter().filter(|(l, _)| !some || lifetimes.contains(l)) { if !*top || some { each.push(if static_names.contains(l) { BTreeSet::new() } else { whole(l, sets.get(l).cloned().unwrap_or_default()) }); } }
-        for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { each.push(whole(&format!("#{t}"), hashed(&sets, t).cloned().unwrap_or_default())); }
-        let first = each.first().cloned().unwrap_or_default();
-        each.iter().skip(1).fold(first, |all, one| all.intersection(one).copied().collect()).into_iter().collect()
+        // What every position allows: the first's, less what another does not.
+        let mut all: Option<Vec<Lifetime>> = None;
+        let mut allow = |name: &str, set: Option<&BTreeSet<Lifetime>>| match (&mut all, set) {
+            (Some(all), Some(set)) => all.retain(|l| set.contains(l) && whole(name, l)),
+            (Some(all), None) => all.clear(),
+            (None, set) => all = Some(set.into_iter().flatten().copied().filter(|l| whole(name, l)).collect()),
+        };
+        for (l, top) in out.lifetimes.iter().filter(|(l, _)| !some || lifetimes.contains(l)) { if !*top || some { allow(l, sets.get(l).filter(|_| !static_names.contains(l))); } }
+        for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { allow(&format!("#{t}"), hashed(&sets, t)); }
+        all.unwrap_or_default()
     }).collect();
     // Elided lifetimes of a `&mut` result are the one elision gives.
     let unique_result = match &f.result {
@@ -1273,7 +1282,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     };
     let declared = (!invariant.is_empty()).then(|| {
         let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
-        std::rc::Rc::new(super::declared::declared(f, explicit, unique_result, bounds, &static_names, brands, shapes))
+        crate::image::Deferred::new(super::declared::declared(f, explicit.into_iter().map(std::borrow::Cow::into_owned).collect(), unique_result, bounds, &static_names, brands, shapes))
     });
     let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
     Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied, declared })

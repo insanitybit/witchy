@@ -180,7 +180,7 @@ fn headers(
     target: crate::parser::Target,
 ) -> Result<CheckpointEnvironment> {
     let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at, target)?;
-    if super::core_emit::recording() { super::core_emit::record_declarations(&layouts, &signatures); }
+    if super::core_emit::recording() { super::core_emit::record_declarations(&layouts, &signatures, super::lifetimes::Shapes::of(program, &layouts.interior_names)?); }
     let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
     let reach = Reach::of(program);
     // A type or trait named where only one can be: declared in the naming file, or offered by a

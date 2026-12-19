@@ -411,3 +411,65 @@ impl<T: Image> Image for std::rc::Rc<T> {
         Some(Self::new(T::decode(input)?))
     }
 }
+
+/// A value of the image decoded when first read: most signatures loaded are not asked for theirs.
+/// `T` holds no interned name, location or function id, which are read against the whole image.
+#[derive(Clone)]
+pub(crate) struct Deferred<T>(std::rc::Rc<(std::cell::OnceCell<T>, Vec<u8>)>);
+
+impl<T: Image> Deferred<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(std::rc::Rc::new((value.into(), Vec::new())))
+    }
+}
+impl<T: Image> std::ops::Deref for Deferred<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        let (value, bytes) = &*self.0;
+        value.get_or_init(|| T::decode(&mut Reader::new(bytes)).expect("the installation's image was checked when it was opened"))
+    }
+}
+impl<T: Image + PartialEq> PartialEq for Deferred<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+impl<T: Image + std::fmt::Debug> std::fmt::Debug for Deferred<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+impl<T: Image> Image for Deferred<T> {
+    fn encode(&self, out: &mut Writer) {
+        let mut own = Writer::default();
+        (**self).encode(&mut own);
+        own.len().encode(out);
+        out.extend_from_slice(&own);
+        out.invalid |= own.invalid;
+    }
+    fn decode(input: &mut Reader<'_>) -> Option<Self> {
+        let size = usize::decode(input)?;
+        let (data, rest) = input.data.split_at_checked(size)?;
+        input.data = rest;
+        Some(Self(std::rc::Rc::new((std::cell::OnceCell::new(), data.to_vec()))))
+    }
+}
+
+#[cfg(test)]
+mod deferred_tests {
+    use super::*;
+
+    #[test]
+    fn a_deferred_value_reads_back_and_leaves_what_follows() {
+        let value = Deferred::new(vec![Some("'a".to_owned()), None]);
+        let mut out = Writer::default();
+        (value.clone(), 7u32).encode(&mut out);
+        let bytes = out.bytes();
+        let mut input = Reader::new(&bytes);
+        let (back, after) = <(Deferred<Vec<Option<String>>>, u32)>::decode(&mut input).expect("decodes");
+        assert_eq!(after, 7);
+        assert!(input.is_empty());
+        assert_eq!(back, value);
+        assert!(Deferred::<Vec<String>>::decode(&mut Reader::new(&bytes[..1])).is_none());
+    }
+}
