@@ -1783,6 +1783,7 @@ impl Parser {
             // A recipe from a library (`keys.Key`, `keys.Key(by: id)`, parser/recipe.rs): the
             // recipe, its selection of fields (empty: all), and where it was named.
             let mut recipes: Vec<(recipe::Recipe, Vec<String>, Option<String>, std::ops::Range<usize>)> = Vec::new();
+            let mut json = derive::Json::default();
             let derived = if self.keyword("derive") {
                 self.expect(Kind::Symbol("("))?;
                 let mut names = Vec::new();
@@ -1824,8 +1825,22 @@ impl Parser {
                             }
                             recipes.push((recipe, selection, for_type, at));
                         }
+                        // Resolve existing module recipes first, including ones named like a codec.
+                        None if matches!(first.as_str(), "ReadJson" | "ToJson") => {
+                            let style = if self.symbol("(") {
+                                if !self.keyword("array") {
+                                    return Err(self.error("a JSON derive takes only the optional argument 'array'"));
+                                }
+                                self.expect(Kind::Symbol(")"))?;
+                                derive::JsonShape::Array
+                            } else { derive::JsonShape::Object };
+                            let slot = if first == "ReadJson" { &mut json.read } else { &mut json.write };
+                            if slot.replace(style).is_some() {
+                                return Err(Diagnostic::new("W0100", at, format!("{first} was already derived for this record")));
+                            }
+                        }
                         None if matches!(first.as_str(), "Eq" | "Hash" | "Before" | "Discard") => names.push(first),
-                        None => return Err(Diagnostic::new("W0100", at, format!("`derive` makes `Eq`, `Hash`, `Before` and `Discard`, or a recipe a module declares (`keys.Key`), not `{first}`"))),
+                        None => return Err(Diagnostic::new("W0100", at, format!("`derive` makes `Eq`, `Hash`, `Before`, `Discard`, `ReadJson` and `ToJson`, or a recipe a module declares (`keys.Key`), not `{first}`"))),
                     }
                     if !self.symbol(",") { break; }
                 }
@@ -1836,6 +1851,16 @@ impl Parser {
                 return Err(Diagnostic::new("W0100", span, "`?Move` is said of a record's type parameter: a record holding no value of it inline (a reference, a `Box`, or a marker) may be given a `!Move` type"));
             }
             self.unmoved.extend(unmoved.iter().map(|index| (name.clone(), *index)));
+            if !json.is_empty() {
+                if !lifetimes.is_empty() || matches!(self.token().kind, Kind::Symbol("=")) {
+                    return Err(Diagnostic::new("W0100", span, "a JSON derive requires a record without lifetime parameters"));
+                }
+                if let Some(g) = generics.iter().find(|g| matches!(g.as_str(),
+                    "JsonReader" | "JsonWriter" | "ReadJson" | "ToJson" | "Discard" | "Option" | "Result" | "Allocator" | "JsonError"))
+                {
+                    return Err(Diagnostic::new("W0100", span, format!("a JSON derive uses {g} as a type name. Rename this type parameter")));
+                }
+            }
             if !sealed && self.symbol("=") {
                 let ty = self.ty()?;
                 self.expect(Kind::Newline)?;
@@ -1876,6 +1901,9 @@ impl Parser {
             }
             self.expect(Kind::Dedent)?;
             if !variants.is_empty() {
+                if !json.is_empty() {
+                    return Err(Diagnostic::new("W0100", span, "a JSON derive requires a record with named fields"));
+                }
                 if sealed || !fields.is_empty() || !conditions.is_empty() {
                     return Err(self.error("a type lists either fields or variants; variants cannot be sealed or carry an invariant yet"));
                 }
@@ -1954,6 +1982,13 @@ impl Parser {
                     self.extra.push(declaration);
                 }
                 self.extra.append(&mut written.extra);
+            }
+            if !json.is_empty() {
+                let mut source = String::new();
+                json.append(&mut source, &name, &generics, &fields);
+                let mut tokens = lex_written(&source)?;
+                respan(&mut tokens, |_| span.clone());
+                self.written_impls(tokens, &name, None)?;
             }
             return Ok(Declaration::Record {
                 lifetimes,
@@ -2082,6 +2117,12 @@ impl Parser {
             for_parsed = Some(parsed);
         }
         self.derived.push(Derived { recipe: recipe.at..recipe.end, recipe_module: file_index(recipe.at), site: span.clone(), module: file_index(span.start), target: name.to_string(), for_type: for_parsed });
+        self.written_impls(tokens, name, Some(at))
+    }
+
+    // Built-in derives can also introduce literals, such as JSON keys. Give
+    // both kinds of expansion the enclosing module's visibility and indexes.
+    fn written_impls(&mut self, tokens: Vec<Token>, name: &str, recipe: Option<&std::ops::Range<usize>>) -> Result<(), Diagnostic> {
         let mut written = Parser::written(tokens, &self.modules);
         // The program's own literal table, so a recipe's text literal gets the program's
         // index for its text (review of slice 1: with a table of its own, thrown away
@@ -2093,10 +2134,13 @@ impl Parser {
             if matches!(written.token().kind, Kind::End) { break; }
             // An error in what the recipe wrote names the recipe (it was reported at the type with no
             // word of where the code came from).
-            let declaration = written.declaration().map_err(|error| Diagnostic::new(error.code, error.span.clone(), format!("{} (in the code the derive recipe writes for `{name}`)", error.message)))?;
+            let declaration = written.declaration().map_err(|error| {
+                if recipe.is_none() { return error; }
+                Diagnostic::new(error.code, error.span.clone(), format!("{} (in the code the derive recipe writes for `{name}`)", error.message))
+            })?;
             // Impls only (review: a recipe's `fn` or `type` landed in the type's module,
             // and a second type using it collided).
-            if !matches!(declaration, Declaration::Impl { .. }) {
+            if let Some(at) = recipe && !matches!(declaration, Declaration::Impl { .. }) {
                 self.texts = std::mem::take(&mut written.texts);
                 return Err(Diagnostic::new("W0100", at.clone(), "a derive recipe writes impls (`impl Trait for Self:`), nothing else"));
             }

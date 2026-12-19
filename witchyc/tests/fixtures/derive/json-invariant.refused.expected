@@ -1,0 +1,2 @@
+proof failed: function `Boxed.read_json`
+not proved: the invariant `n <= 9` of a sealed type this function changes or returns

@@ -1,4 +1,4 @@
-// derive makes Eq, Hash, Before and Discard only.
+// No built-in derive or local recipe named Show.
 import console
 
 type P derive(Show):

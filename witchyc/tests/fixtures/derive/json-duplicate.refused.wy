@@ -1,0 +1,5 @@
+import json_typed
+import json_reader
+
+type A derive(ReadJson, ReadJson(array)):
+    n: U64

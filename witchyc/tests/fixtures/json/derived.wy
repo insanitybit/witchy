@@ -1,0 +1,60 @@
+// Several derived records in one file share the program's literal table.
+// Field order, escapes and scope cleanup are observable on early exits.
+import console
+import json_reader
+import json_typed
+import string
+import text
+import vec
+
+type Pair derive(Discard, ReadJson(array), ToJson(array)):
+    name: String
+    count: U64
+
+type Message<T> derive(Discard, ReadJson, ToJson):
+    type: String
+    items: Vec<T>
+    active: Bool
+
+fn decode(out: &Console<Write>, heap: &Allocator, source: &str, limit: U64):
+    let Ok(input) = String.from_str(heap, source) else Err(code):
+        unreachable
+    let result: Result<Message<Pair>, JsonError> = from_json_direct(&input, heap)
+    input.close()
+    match result:
+        Ok(value):
+            let encoded = to_json_text(&value, heap, limit)
+            value.discard()
+            match encoded:
+                Ok(output):
+                    out.line(output.as_str())
+                    output.close()
+                Err(why):
+                    match why:
+                        WriteNoMemory:
+                            unreachable
+                        WriteTooLarge:
+                            out.line("too large")
+        Err(why):
+            match why:
+                Missing(field):
+                    out.line(field.as_str())
+                WrongKind(kind):
+                    out.line("wrong kind")
+                Malformed(code):
+                    out.line("malformed")
+                ReadNoMemory:
+                    unreachable
+
+fn main(console: Console<Write>, allocator: Allocator):
+    // First key wins. A duplicate still has to be syntactically valid JSON.
+    decode(&console, &allocator, "{\"active\":true,\"it\\u0065ms\":[[\"a\\n\\\"雪\",7],[\"b\",0]],\"other\":{\"x\":[null,false]},\"items\":42,\"type\":\"ok\"}", 200)
+    decode(&console, &allocator, "{\"type\":\"x\",\"items\":[],\"active\":false}", 38)
+    decode(&console, &allocator, "{\"type\":\"x\",\"items\":[],\"active\":false}", 37)
+    decode(&console, &allocator, "{\"type\":\"x\",\"items\":[[\"a\",2]]}", 200)
+    decode(&console, &allocator, "{\"items\":[[\"a\",2],[\"b\"]]}", 200)
+    decode(&console, &allocator, "{\"items\":[[\"a\",2,3]]}", 200)
+    decode(&console, &allocator, "{\"items\":[[\"a\",2],[\"b\",false]]}", 200)
+    decode(&console, &allocator, "{\"type\":\"x\",\"t\\u0079pe\":[false,]}", 200)
+    decode(&console, &allocator, "{\"type\":\"x\",\"items\":[],\"active\":true} 0", 200)
+    decode(&console, &allocator, "[]", 200)

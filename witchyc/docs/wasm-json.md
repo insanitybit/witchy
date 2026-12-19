@@ -147,6 +147,52 @@ value in one traversal. `from_json_direct<T>(&text, &allocator)` requires
 implementing `FromJson` can continue to use `from_json_text`, for example
 when it needs random access to several parts of the document.
 
+### Derive record readers and writers
+
+```witchy
+import json_reader
+import json_typed
+import string
+import vec
+
+type Point derive(Discard, ReadJson(array), ToJson(array)):
+    x: F64
+    y: F64
+
+type Track<T> derive(Discard, ReadJson, ToJson):
+    label: String
+    samples: Vec<T>
+```
+
+A `Track<Point>` reads and writes objects such as
+`{"label":"walk","samples":[[1,2],[3,4]]}`. Pass it to `to_json_text` to set
+an output byte limit. Read it with a typed result such as
+`let result: Result<Track<Point>, JsonError> = from_json_direct(&text, &allocator)`.
+
+* `ReadJson` requires every field. Keys can occur in any order. The first
+  occurrence supplies the value, including when a key uses a Unicode
+  escape. Unknown and repeated values still undergo JSON syntax checks.
+  An absent field produces `Missing` in declaration order.
+* `ToJson` emits escaped names and values in declaration order. Deriving
+  either trait is independent of deriving the other.
+* The `array` form reads or writes one element per field in declaration
+  order. A short array gives `Missing` with the next field name and a
+  surplus element gives `WrongKind`.
+* These derives apply to named records without lifetime parameters.
+  Type parameters for reading require `ReadJson` and `Discard`. Those for
+  writing require `ToJson`. The compiler checks the generated methods
+  like handwritten implementations, including invariants and cleanup
+  of partially decoded owners. A local derive recipe of the same name
+  continues to resolve to that recipe.
+
+See the [derived record example](../tests/fixtures/json/derived.wy)
+for nested owners, invalid inputs and exact output limits.
+
+### Customize a reader
+
+For optional fields, defaults, a different wire name or a different
+duplicate policy, write the reader explicitly.
+
 ```witchy
 type Counts derive(Discard):
     visits: U64

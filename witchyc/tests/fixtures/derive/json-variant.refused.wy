@@ -1,0 +1,6 @@
+import json_typed
+import json_reader
+
+type B derive(ToJson):
+    Ready
+    Empty

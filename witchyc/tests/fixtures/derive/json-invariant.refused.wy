@@ -1,0 +1,11 @@
+import console
+import string
+import json_reader
+import json_typed
+
+sealed type Boxed derive(ReadJson, Discard):
+    n: U64
+    invariant n <= 9
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.line("ok")

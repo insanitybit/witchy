@@ -1,0 +1,5 @@
+import json_typed
+import json_reader
+
+type C derive(ToJson(tuple)):
+    n: U64

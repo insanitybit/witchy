@@ -66,6 +66,87 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
     out
 }
 
+/// Reading and writing are independent. The default representation is an
+/// object. An array carries each field once, in declaration order.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum JsonShape { Object, Array }
+
+#[derive(Default)]
+pub(super) struct Json {
+    pub read: Option<JsonShape>,
+    pub write: Option<JsonShape>,
+}
+
+impl Json {
+    pub fn is_empty(&self) -> bool { self.read.is_none() && self.write.is_none() }
+
+    pub fn append(&self, out: &mut String, name: &str, generics: &[String], fields: &[(String, Type)]) {
+        let head = applied(name, generics);
+        if let Some(shape) = self.read {
+            let bounds = bounded(generics, "ReadJson + Discard", &[]);
+            out.push_str(&format!("impl{bounds} ReadJson for {head}:\n    fn read_json(reader: &mut JsonReader, allocator: &Allocator) -> Result<{head}, JsonError>:\n"));
+            match shape {
+                JsonShape::Object => read_object(out, fields),
+                JsonShape::Array => read_array(out, fields),
+            }
+            let values = (0..fields.len()).map(|i| format!("value{i}")).collect::<Vec<_>>();
+            out.push_str(&format!("        return Ok({name}({}))\n\n", values.join(", ")));
+        }
+        if let Some(shape) = self.write {
+            let bounds = bounded(generics, "ToJson", &[]);
+            let container = if shape == JsonShape::Array { "array" } else { "object" };
+            out.push_str(&format!("impl{bounds} ToJson for {head}:\n    fn to_json(self: &{head}, out: &mut JsonWriter):\n        out.begin_{container}()\n"));
+            for (field, _) in fields {
+                match shape {
+                    JsonShape::Object => out.push_str(&format!("        out.field(\"{field}\")\n")),
+                    JsonShape::Array => out.push_str("        out.element()\n"),
+                }
+                out.push_str(&format!("        out.value(&(*self).{field})\n"));
+            }
+            out.push_str(&format!("        out.end_{container}()\n\n"));
+        }
+    }
+}
+
+// Keep each decoded field in its own Option. Ordinary scope cleanup disposes
+// of filled slots and already extracted owners on every error path. Numbered
+// locals never depend on a user field also being a valid local name.
+// Use explicitly typed guards for field reads. Generated expressions share
+// the record's span, which would also give lifted tries the same name.
+fn read_object(out: &mut String, fields: &[(String, Type)]) {
+    out.push_str("        reader.begin_object()?\n");
+    for (i, (_, ty)) in fields.iter().enumerate() {
+        out.push_str(&format!("        let mut slot{i}: Option<{}> = None\n", ty.render()));
+    }
+    out.push_str("        while reader.next_field()?:\n");
+    for (i, (field, ty)) in fields.iter().enumerate() {
+        // Json.field selects the first occurrence. Validate remaining values
+        // with skip_value, including repeated keys spelled with escapes.
+        let branch = if i == 0 { "if" } else { "else if" };
+        out.push_str(&format!("            {branch} slot{i}.is_none() && reader.field_is(\"{field}\"):\n"));
+        out.push_str(&format!("                let Ok(decoded): {} = ReadJson.read_json(reader, allocator) else Err(error):\n                    return Err(error)\n", ty.render()));
+        out.push_str(&format!("                slot{i}.replace(Some(decoded)).discard()\n"));
+    }
+    if fields.is_empty() {
+        out.push_str("            reader.skip_value()?\n");
+    } else {
+        out.push_str("            else:\n                reader.skip_value()?\n");
+    }
+    for (i, (field, _)) in fields.iter().enumerate() {
+        out.push_str(&format!("        let Some(value{i}) = slot{i} else None:\n            return Err(Missing(\"{field}\"))\n"));
+    }
+}
+
+// There is no field lookup or temporary slot in the positional form.
+fn read_array(out: &mut String, fields: &[(String, Type)]) {
+    out.push_str("        reader.begin_array()?\n");
+    for (i, (field, ty)) in fields.iter().enumerate() {
+        out.push_str(&format!("        let more{i} = reader.next_element()?\n        if !more{i}:\n            return Err(Missing(\"{field}\"))\n"));
+        out.push_str(&format!("        let Ok(value{i}): {} = ReadJson.read_json(reader, allocator) else Err(error):\n            return Err(error)\n", ty.render()));
+    }
+    out.push_str(&format!("        if reader.next_element()?:\n            return Err(WrongKind(\"an array with {} elements\"))\n", fields.len()));
+}
+
 /// A field type that is a shared reference, or a sum of them (`Option<&'a Node<'a>>`): it owns
 /// nothing, and derived disposal leaves it as it is, never following the reference.
 fn shared_only(ty: &Type) -> bool {
