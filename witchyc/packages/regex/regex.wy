@@ -145,7 +145,7 @@ fn new_cache(program: &Program, turns: Bool, allocator: &Allocator, slots: Vec<U
         if let Err(back) = dfas.push_mut(allocator, dfa):
             back.discard()
             return Err(MEMORY)
-        let maker = Maker.new((*program).insts.len(), allocator, count, size)?
+        let maker = Maker.new((*program).insts.len(), (*program).classes + 1, allocator, count, size)?
         if let Err(back) = makers.push_mut(allocator, maker):
             back.discard()
             return Err(MEMORY)
@@ -156,7 +156,7 @@ fn new_cache(program: &Program, turns: Bool, allocator: &Allocator, slots: Vec<U
         let reverse = room_to_reverse(program, allocator)?
         let most = most_reversed(program)
         let dfa = Dfa.new(program, allocator, 0, room, false, false, true)?
-        let maker = Maker.new(most, allocator, 0, room)?
+        let maker = Maker.new(most, (*program).classes + 1, allocator, 0, room)?
         let mut reverse_box = boxed(allocator, reverse)?
         memory.exchange(&mut rear.reverses, &mut reverse_box)
         let mut dfa_box = boxed(allocator, dfa)?

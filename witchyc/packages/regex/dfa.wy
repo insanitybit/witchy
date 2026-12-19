@@ -61,7 +61,6 @@ const GOT_ROW: U64 = 207
 const GOT_TO: U64 = 208
 const TAKEN: U64 = 209
 const MOST_STATES: U64 = 32768
-const HASHES: U64 = 65536
 
 pub const UNSET: U64 = 18446744073709551615
 pub const GAVE_UP: U64 = 4294967294
@@ -203,11 +202,17 @@ impl Dfa:
         return Ok(Dfa(table, acts, ops, registers, starts, stride, tags, if backward: right_care((*program).looks) else: left_care((*program).looks), 0, usable, tags > 0, NEAREST, skips, false, 0, 0, block, pages))
 
 impl Maker:
-    // `count`: how many instructions the program may have.
-    pub fn new(count: U64, allocator: &Allocator, tags: U64, room: U64) -> Result<Maker, U64>:
+    // `count`: how many instructions the program may have. `stride`: that of the automaton.
+    pub fn new(count: U64, stride: U64, allocator: &Allocator, tags: U64, room: U64) -> Result<Maker, U64>:
+        // No more states than rows fit, and a table of places for them that is at most half full. It is
+        // written all over here and wherever the states are dropped, so it should not be longer.
+        let most = U64.min(MOST_STATES, room / stride + 1)
+        let mut places: U64 = 16
+        while places < most * 2:
+            places = places * 2
         let states: Vec<U32> = Vec.with_capacity(allocator, room)?
-        let state_at: Vec<U32> = Vec.with_capacity(allocator, MOST_STATES + 1)?
-        let hashes: Vec<U32> = Vec.filled(allocator, HASHES, 0)?
+        let state_at: Vec<U32> = Vec.with_capacity(allocator, most + 2)?
+        let hashes: Vec<U32> = Vec.filled(allocator, places, 0)?
         let made: Vec<U32> = Vec.with_capacity(allocator, count * (tags + 1) + 1)?
         let work: Vec<U64> = Vec.with_capacity(allocator, count * 3 + 4)?
         let marks: Vec<U64> = Vec.filled(allocator, count * 2, 0)?
@@ -256,7 +261,8 @@ fn intern(dfa: &mut Dfa, maker: &mut Maker) -> U64:
     for i in 0..size:
         hash = ((hash ^ U32.to_u64((*maker).made[i])) & 4294967295) * 2654435761
         hash = hash ^ (hash >> 29)
-    let mut place = hash % HASHES
+    let within = (*maker).hashes.len() - 1
+    let mut place = hash & within
     while true:
         let state = U32.to_u64((*maker).hashes[place])
         if state == 0:
@@ -268,10 +274,10 @@ fn intern(dfa: &mut Dfa, maker: &mut Maker) -> U64:
                 i += 1
             if i == size:
                 return state * (*dfa).stride
-        place = (place + 1) % HASHES
+        place = (place + 1) & within
     let state = (*maker).state_at.len() - 1
     let stride = (*dfa).stride
-    if state >= MOST_STATES || (*dfa).table.len() + stride > (*dfa).table.capacity():
+    if state >= MOST_STATES || (*maker).state_at.len() == (*maker).state_at.capacity() || (*dfa).table.len() + stride > (*dfa).table.capacity():
         return NONE
     if (*maker).states.len() + size > (*maker).states.capacity():
         return NONE
