@@ -5,6 +5,7 @@
 mod process;
 
 mod compare;
+mod coverage;
 mod generate;
 mod minimise;
 mod random;
@@ -19,13 +20,15 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str = "usage: loans fixtures [--allow FILE] [--list CATEGORY]... [OPTIONS] PATH...
+const USAGE: &str = "usage: loans fixtures [--allow FILE] [--list CATEGORY]... [--coverage FILE] [OPTIONS] PATH...
        loans generated [--seeds A:B] [--allow FILE] [--quiet] [--save DIR] [--minimise | --minimise-all] [--execute] [OPTIONS]
        loans print SEED
 options: --witchyc BIN, --checker BIN, --host BIN, --cache DIR, --jobs N
 
 `fixtures` compares every function of each `.wy` file, or of those below a directory.
---list prints every function of a category, or of those that begin with it.
+--list prints every function of a category, or of those that begin with it. --coverage writes
+what the comparison reaches and what it leaves out to FILE, and says what changed since the
+report that was there. That report never fails a run.
 
 `generated` compares a generated program for each seed from A up to B. --minimise cuts each
 disagreement the allowlist does not cover down, --minimise-all every one, and --save keeps the
@@ -139,7 +142,7 @@ fn programs(path: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 fn fixtures(words: &[String]) -> Result<bool, String> {
-    let options = Options::parse(words, &["--witchyc", "--checker", "--cache", "--jobs", "--allow", "--list"], &[], true)?;
+    let options = Options::parse(words, &["--witchyc", "--checker", "--cache", "--jobs", "--allow", "--list", "--coverage"], &[], true)?;
     if options.paths.is_empty() {
         return Err(USAGE.to_owned());
     }
@@ -165,9 +168,11 @@ fn fixtures(words: &[String]) -> Result<bool, String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?.join("witchyc");
     let (mut counts, mut failures) = (Counts::default(), Vec::new());
     let (mut compared, mut seen) = (HashSet::new(), HashSet::new());
+    let mut coverage = coverage::Coverage::default();
     for (file, rows) in files.iter().zip(&results) {
         let file = std::path::absolute(file).map_err(|e| e.to_string())?;
         let program = file.strip_prefix(&root).unwrap_or(&file).to_string_lossy().into_owned();
+        coverage.add(&program, rows);
         for row in rows {
             counts.add(&row.category);
             let line = format!("{program} {} {}: {}", row.function, row.category, row.detail);
@@ -192,6 +197,7 @@ fn fixtures(words: &[String]) -> Result<bool, String> {
     if found != 0 {
         println!("  allowed disagreements: {found}");
     }
+    coverage.publish(options.values.get("--coverage").map(Path::new));
     for failure in &failures {
         println!("FAIL: {failure}");
     }

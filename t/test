@@ -65,6 +65,7 @@ borrowck_tests() {
         lake build >/dev/null && sh run-tests.sh && sh check-proof.sh
     ) &&
     "$CARGO_TARGET_DIR/release/loans" fixtures --cache "$dev_cache/borrowck" \
+        --coverage "$dev_cache/borrowck-coverage.txt" \
         --allow witchyc/borrowck/compare-allowlist.txt witchyc/tests/fixtures &&
     "$CARGO_TARGET_DIR/release/loans" generated --seeds "$seeds" --quiet --cache "$dev_cache/borrowck" \
         --allow witchyc/borrowck/compare-gen-allowlist.txt &&

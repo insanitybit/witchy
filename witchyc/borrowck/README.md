@@ -628,6 +628,38 @@ U64) -> &'r Slot1<&'b U64>` returning `x`, decisions.md 2026-12-11); the model r
 Rust does. The compiler's callers hold `x`'s loans, and no caller was found that the compiler
 accepts and that reads freed memory.
 
+### What the comparison reaches
+
+`loans fixtures --coverage FILE` also says how far the comparison goes. It is a report and never
+fails a run: `t/test borrowck` writes it beside its cache, prints the summary, and says what
+changed since the report that was there. The numbers below are of 2026-12-19, at `c8a55619`.
+
+- **Functions inside.** Of the 17418 functions the compiler judged, 11254 are inside the model
+  (64.6%); 765 more it never reached. The headline above counts those 765 too.
+- **Outside, by kind of reason.** 4446 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1396 for a
+  place or where a value is kept (an index, a pattern, an anonymous record), 120 for another
+  lowering, 202 for something that is not about loans. A reason the tool does not know is
+  counted as another lowering, so a new one needs no change here.
+- **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
+  hole a review found. The model confirms the refusal in 463 of 2240 (20.7%). In 644 the function
+  that is refused for loans is outside the model, so only the compiler says it is refused; the
+  rest are refused for something else, before any body, or outside a function. The written
+  report lists these by fixture directory, and each outside reason with the refused functions
+  it holds.
+- **Inside by an assumption.** 2235 of the functions inside (19.9%) call an operation that
+  `emit-core` declared with a signature and no body, and that gives a value made from what it
+  was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
+  one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
+  `lend-field` and `reborrow-slot`. The model checks every use against the signature. That the
+  signature is what the language does there is the comparison's own assumption: the semantics
+  stops at a call of a function with no body (`callFn`), so the theorem says nothing of a run
+  past one. A helper written with a body (`grow-*`, `pack-*`) is checked by the model and is not
+  counted, and neither is a callee the program declares, whose signature is the one the compiler
+  reads.
+- **Functions that take loans.** Reported when the compiler writes a `;; loans` line for each
+  function, and as missing until then. It is not counted as none.
+
 ### Generated programs
 
 `loans generated` writes small programs from a seed, the same program for a seed on every

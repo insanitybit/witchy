@@ -60,6 +60,9 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 });
 static FUNCTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^;; function (\S+) (core|outside)=(\S+)(?: \((.*)\))? compiler=(\S+)(?: (.*))?$").unwrap());
+/// `;; loans NAME SHARED UNIQUE WRITES`: the loans the checker took in a function and the
+/// references it judged written through a place, where the compiler reports them.
+static LOANS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^;; loans (\S+) (\d+) (\d+) (\d+)$").unwrap());
 static VERDICT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\S+): (accepted|refused: (.*))$").unwrap());
 
 /// One function's comparison.
@@ -68,11 +71,26 @@ pub struct Row {
     pub function: String,
     pub category: String,
     pub detail: String,
+    /// Whether the compiler refused the function, and for something other than loans.
+    pub refused: bool,
+    pub not_loans: bool,
+    /// The loans the checker took (shared, unique) and the reference writes it judged, when the
+    /// compiler reports them.
+    pub loans: Option<[u32; 3]>,
+    /// The operations the function's core calls that have a signature and no body anywhere:
+    /// what `emit-core` wrote to stand for a part of the language the core lacks.
+    pub assumed: Vec<String>,
 }
 
 impl Row {
     fn new(function: &str, category: impl Into<String>, detail: &str) -> Self {
-        Self { function: function.to_owned(), category: category.into(), detail: detail.to_owned() }
+        Self { function: function.to_owned(), category: category.into(), detail: detail.to_owned(), refused: false, not_loans: false, loans: None, assumed: Vec::new() }
+    }
+
+    fn refused(mut self, message: &str) -> Self {
+        self.refused = true;
+        self.not_loans = not_loans(message).is_some();
+        self
     }
 
     pub fn disagrees(&self) -> bool {
@@ -138,7 +156,20 @@ impl Comparer {
         let programs: Vec<_> = outputs.iter().map(|output| reported_functions(output.as_ref())).collect();
         let texts: Vec<&str> = programs.iter().zip(&outputs).filter(|((_, cores), _)| !cores.is_empty()).map(|(_, output)| output.as_ref().unwrap().stdout.as_str()).collect();
         let mut checked = self.check(&texts)?.into_iter();
-        Ok(programs.into_iter().map(|(rows, cores)| if cores.is_empty() { rows } else { verdicts(rows, &cores, &checked.next().unwrap()) }).collect())
+        Ok(programs
+            .into_iter()
+            .zip(&outputs)
+            .map(|((rows, cores), output)| {
+                let emitted = output.as_ref().map_or("", |output| output.stdout.as_str());
+                let mut rows = if cores.is_empty() { rows } else { verdicts(rows, &cores, &checked.next().unwrap(), &assumed_operations(emitted)) };
+                let loans: HashMap<&str, [u32; 3]> =
+                    emitted.lines().filter_map(|line| LOANS.captures(line)).map(|m| (m.get(1).unwrap().as_str(), [2, 3, 4].map(|i| m[i].parse().unwrap_or(u32::MAX)))).collect();
+                for row in &mut rows {
+                    row.loans = loans.get(row.function.as_str()).copied();
+                }
+                rows
+            })
+            .collect())
     }
 
     /// One result for each core, even when only part of them needs checking.
@@ -265,6 +296,52 @@ fn split_verdicts(output: &str, paths: &[PathBuf]) -> Option<Vec<String>> {
     (groups.len() == paths.len() && groups.iter().all(|group| !group.is_empty())).then_some(groups)
 }
 
+/// The kind of a compiler refusal that is not about loans.
+fn not_loans(message: &str) -> Option<&'static str> {
+    NOT_LOANS.iter().find(|(pattern, _)| pattern.is_match(message)).map(|(_, kind)| *kind)
+}
+
+/// For each function of a core text, the kinds of operation it calls that `emit-core` declared
+/// with a signature of its own making, and that give something made from what they are given: a
+/// part lent, a value kept or taken out. A callee the program declares is an `extern` too, with
+/// parameters `x0`, `x1`, ... and the signature the compiler reads; a helper with a body
+/// (`grow-*`) is checked by the model; an operation that gives a number borrows nothing. None of
+/// those is counted.
+fn assumed_operations(core: &str) -> HashMap<&str, Vec<String>> {
+    static HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\((extern|fn) (\S+)").unwrap());
+    static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(call (\S+?)[ )]").unwrap());
+    static KIND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[~#@.-]?\d+$").unwrap());
+    let (mut made, mut functions) = (HashMap::new(), Vec::new());
+    let mut lines = core.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(head) = HEAD.captures(line) else { continue };
+        let name = head.get(2).unwrap().as_str().trim_end_matches(')');
+        if &head[1] == "extern" {
+            let callee = line.contains("(params (x0 ") || line.contains("(params )");
+            if !callee && !line.contains("(params)") && !line.trim_end().ends_with("(result int))") {
+                made.insert(name, KIND.replace(name, "").into_owned());
+            }
+        } else {
+            // A function's text runs to the next form that begins a line.
+            let mut body = vec![line];
+            while let Some(next) = lines.peek().filter(|next| !next.starts_with('(') && !next.starts_with(";;")) {
+                body.push(next);
+                lines.next();
+            }
+            functions.push((name, body));
+        }
+    }
+    functions
+        .into_iter()
+        .map(|(name, body)| {
+            let mut kinds: Vec<String> = body.iter().flat_map(|line| CALL.captures_iter(line)).filter_map(|call| made.get(call.get(1).unwrap().as_str()).cloned()).collect();
+            kinds.sort();
+            kinds.dedup();
+            (name, kinds)
+        })
+        .collect()
+}
+
 fn reported_functions(emitted: Option<&Output>) -> (Vec<Row>, Vec<Core>) {
     let Some(emitted) = emitted else { return (vec![Row::new("-", "outside: emit-core timed out", "")], Vec::new()) };
     if emitted.code != 0 {
@@ -277,7 +354,8 @@ fn reported_functions(emitted: Option<&Output>) -> (Vec<Row>, Vec<Core>) {
         if matches!(compiler, "unchecked" | "refused-before-bodies") {
             rows.push(Row::new(function, NOT_CHECKED, message));
         } else if text(2) == "outside" {
-            rows.push(Row::new(function, format!("outside: {}", what.replace('-', " ")), text(4)));
+            let row = Row::new(function, format!("outside: {}", what.replace('-', " ")), text(4));
+            rows.push(if compiler == "refused" { row.refused(message) } else { row });
         } else {
             let core = Core { core: what.to_owned(), function: function.to_owned(), accepted: compiler == "accepted", message: message.to_owned() };
             match cores.iter_mut().find(|c| c.core == what) {
@@ -289,7 +367,7 @@ fn reported_functions(emitted: Option<&Output>) -> (Vec<Row>, Vec<Core>) {
     (rows, cores)
 }
 
-fn verdicts(mut rows: Vec<Row>, cores: &[Core], checked: &Output) -> Vec<Row> {
+fn verdicts(mut rows: Vec<Row>, cores: &[Core], checked: &Output, assumed: &HashMap<&str, Vec<String>>) -> Vec<Row> {
     // The reason of each refusal, or `None` for a function the model accepts.
     let verdicts: HashMap<&str, Option<&str>> = checked.stdout.lines().filter_map(|line| VERDICT.captures(line)).map(|m| (m.get(1).unwrap().as_str(), m.get(3).map(|m| m.as_str()))).collect();
     if checked.code != 0 || verdicts.is_empty() {
@@ -304,12 +382,17 @@ fn verdicts(mut rows: Vec<Row>, cores: &[Core], checked: &Output) -> Vec<Row> {
             (true, Some(None)) => (AGREE_ACCEPT.to_owned(), ""),
             (false, Some(Some(_))) => (AGREE_REFUSE.to_owned(), ""),
             (true, Some(Some(reason))) => (COMPILER_ACCEPTS.to_owned(), *reason),
-            (false, Some(None)) => match NOT_LOANS.iter().find(|(pattern, _)| pattern.is_match(&core.message)) {
-                Some((_, kind)) => (format!("outside: compiler refusal not about loans ({kind})"), core.message.as_str()),
+            (false, Some(None)) => match not_loans(&core.message) {
+                Some(kind) => (format!("outside: compiler refusal not about loans ({kind})"), core.message.as_str()),
                 None => (COMPILER_REFUSES.to_owned(), core.message.as_str()),
             },
         };
-        rows.push(Row::new(&core.function, category, detail));
+        let mut row = Row::new(&core.function, category, detail);
+        if !core.accepted {
+            row = row.refused(&core.message);
+        }
+        row.assumed = assumed.get(core.core.as_str()).cloned().unwrap_or_default();
+        rows.push(row);
     }
     // A function `emit-core` wrote of its own (`Emitter::grower`) is called by its signature, so a
     // body the model refuses would leave the callers' verdicts standing on nothing.
@@ -378,6 +461,47 @@ mod tests {
         for cut in ["ok 5\nfirsterror 4\nbad", "ok 5\nfirst", "ok 5\nfirstok\n", "ok 5\nfirstwhat 3\nbad"] {
             assert_eq!(frames(cut, 2), outputs[..1], "{cut}");
         }
+    }
+
+    #[test]
+    fn an_operation_is_assumed_when_the_emitter_declared_it_and_it_holds_a_reference() {
+        let core = "\
+;; function main core=main compiler=accepted
+(extern Vec.close<U64> (params (x0 Vec<U64>)) (result int))
+(extern first<&U64> (lt a) (params (x0 (& a int))) (result (& a int)))
+(extern op-binary (params (x int) (y int)) (result int))
+(extern slice-len (lt a) (params (s (& a int))) (result int))
+(extern text-literal (params) (result (& static int)))
+(extern lend-element~1 (lt s a) (outlives (a s)) (params (p (&mut s (Arr a))) (i int)) (result (&mut s int)))
+(extern store (lt a) (params (x (Held a))) (result (& static (Held a))))
+(fn grow-put (lt a) (params (x (Slot a))) (result (Slot a)) (locals ) (body (return (move x))))
+(fn main (params (c int)) (result int) (locals (t (& a int)))
+  (body (let t (call first<&U64> (copy t))) (let n (call op-binary 1 2))
+    (let s (call grow-put (move s))) (let e (call lend-element~1 (move r) 0)) (let h (call store (move v)))
+    (let k (call slice-len (copy t))) (let w (call text-literal))))
+(fn other (params) (result int) (locals) (body (let n (call op-binary 1 2)) (let c (call Vec.close<U64> (move v)))))
+";
+        let assumed = assumed_operations(core);
+        assert_eq!(assumed["main"], ["lend-element", "store"]);
+        assert!(assumed["other"].is_empty() && assumed["grow-put"].is_empty());
+    }
+
+    #[test]
+    fn a_refusal_outside_the_model_keeps_whether_it_is_about_loans() {
+        let emitted = Output {
+            code: 0,
+            stdout: "\
+;; function a outside=method (x.f) compiler=refused W0401 this value is lent: a reference into it is still in use
+;; function b outside=method (x.f) compiler=refused W0101 type mismatch
+;; function c outside=method (x.f) compiler=accepted
+"
+            .into(),
+            stderr: String::new(),
+        };
+        let (rows, cores) = reported_functions(Some(&emitted));
+        assert!(cores.is_empty());
+        assert_eq!(rows.iter().map(|row| (row.refused, row.not_loans)).collect::<Vec<_>>(), [(true, false), (true, true), (false, false)]);
+        assert!(rows.iter().all(|row| row.category == "outside: method"));
     }
 
     #[test]
