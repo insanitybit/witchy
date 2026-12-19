@@ -618,6 +618,46 @@ fn act(dfa: &mut Dfa, action: U64, at: U64) -> U64:
         registers[op >> 16] = value
     return U32.to_u64(acts[action])
 
+// Where an entry leads if all its action does is accept, or NONE. Without actions it is always NONE.
+fn merely_accepts(acts: &[U32], entry: U64) -> U64:
+    if entry < ACTION || acts.len() == 0:
+        return NONE
+    let action = entry - ACTION
+    let next = U32.to_u64(acts[action])
+    return if next >= SPECIAL || acts[action + 2] != acts[action + 3]: NONE else: next
+
+// As `Glide`, with the last accept on the way that is still to be done, and where: NONE without one.
+type Roam:
+    at: U64
+    row: U64
+    entry: U64
+    action: U64
+    when: U64
+
+// Go along also over actions that only accept. What they take from registers stays the same until
+// one that moves some, so of all in a row only the last has to be done. It calls nothing.
+fn roam(classes: &[U8], table: &[U32], acts: &[U32], text: &[U8], from: U64, first: U64) -> Roam:
+    let mut at = from
+    let mut row = first
+    let mut last = NONE
+    let mut when: U64 = 0
+    while at < text.len():
+        let entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
+        if entry < SPECIAL:
+            row = entry
+        else:
+            if entry < ACTION:
+                return Roam(at, row, entry, last, when)
+            let action = entry - ACTION
+            let next = U32.to_u64(acts[action])
+            if next >= SPECIAL || acts[action + 2] != acts[action + 3]:
+                return Roam(at, row, entry, last, when)
+            last = action
+            when = at
+            row = next
+        at += 1
+    return Roam(at, row, 0, last, when)
+
 // Go along for as long as nothing happens. It calls nothing, so it keeps all it uses in
 // registers, and is too long to be put where it is called.
 fn ride(classes: &[U8], table: &[U32], text: &[U8], from: U64, first: U64) -> Glide:
@@ -648,10 +688,12 @@ fn ride(classes: &[U8], table: &[U32], text: &[U8], from: U64, first: U64) -> Gl
 
 // As `ride`, also over whole sequences whose block is filled. `DECODE`
 // is for any others.
-fn wade(classes: &[U8], table: &[U32], block: &[U16], pages: &[U8], text: &[U8], from: U64, first: U64) -> Glide:
+fn wade(classes: &[U8], table: &[U32], acts: &[U32], block: &[U16], pages: &[U8], text: &[U8], from: U64, first: U64) -> Roam:
     let mut at = from
     let mut row = first
     let mut calm = from + CALM_AFTER
+    let mut last = NONE
+    let mut when: U64 = 0
     while at < text.len():
         let byte = U8.to_u64(text[at])
         let entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[byte]))])
@@ -659,47 +701,60 @@ fn wade(classes: &[U8], table: &[U32], block: &[U16], pages: &[U8], text: &[U8],
             row = entry
             at += 1
             if at == calm:
-                return Glide(at, row, CALM)
+                return Roam(at, row, CALM, last, when)
             continue
         if entry != DECODE:
-            return Glide(at, row, entry)
+            let next = merely_accepts(acts, entry)
+            if next == NONE:
+                return Roam(at, row, entry, last, when)
+            last = entry - ACTION
+            when = at
+            row = next
+            at += 1
+            calm = at + CALM_AFTER
+            continue
         let mut key = byte & 31
         let mut end = at + 1
         let mut page: U64 = 0
         if byte < 240:
             if byte >= 224:
                 if end >= text.len():
-                    return Glide(at, row, DECODE)
+                    return Roam(at, row, DECODE, last, when)
                 let middle = U8.to_u64(text[end])
                 if middle & 192 != 128:
-                    return Glide(at, row, DECODE)
+                    return Roam(at, row, DECODE, last, when)
                 key = 64 + ((byte & 15) << 6) + (middle & 63)
                 end += 1
             else if byte < 192:
-                return Glide(at, row, DECODE)
+                return Roam(at, row, DECODE, last, when)
             if end >= text.len():
-                return Glide(at, row, DECODE)
+                return Roam(at, row, DECODE, last, when)
             page = U16.to_u64(block[key])
         else:
             if byte >= 248 || at + 4 > text.len():
-                return Glide(at, row, DECODE)
+                return Roam(at, row, DECODE, last, when)
             let second = U8.to_u64(text[at + 1])
             let third = U8.to_u64(text[at + 2])
             key = ((byte & 7) << 12) | ((second & 63) << 6) | (third & 63)
             if (second & third) & 192 != 128 || (second | third) & 64 != 0 || U16.to_u64(block[FAR + (key & 63)]) != key + 1:
-                return Glide(at, row, DECODE)
+                return Roam(at, row, DECODE, last, when)
             page = U16.to_u64(block[FAR_BASE]) + (key & 63)
             end = at + 3
-        let last = U8.to_u64(text[end])
-        if page == 0 || last & 192 != 128:
-            return Glide(at, row, DECODE)
-        let next = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(pages[((page - 1) << 6) | (last & 63)]))])
+        let tail = U8.to_u64(text[end])
+        if page == 0 || tail & 192 != 128:
+            return Roam(at, row, DECODE, last, when)
+        let mut next = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(pages[((page - 1) << 6) | (tail & 63)]))])
         if next >= SPECIAL:
-            return Glide(at, row, next)
+            let to = merely_accepts(acts, next)
+            if to == NONE:
+                return Roam(at, row, next, last, when)
+            last = next - ACTION
+            when = at
+            next = to
         row = next
         at = end + 1
         calm = at + CALM_AFTER
-    return Glide(at, row, 0)
+    return Roam(at, row, 0, last, when)
 
 // As `wade`, in byte mode: over bytes past ASCII that the state is told the kind of first.
 fn wade_bytes(program: &Program, dfa: &Dfa, text: &[U8], from: U64, first: U64) -> Glide:
@@ -762,17 +817,39 @@ fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, s
             return Glide(at, row, if at == calm: CALM else: 0)
         let mut size: U64 = 1
         if entry == DECODE:
-            let far = if (*program).bytes: wade_bytes(program, dfa, text, at, row) else: wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, at, row)
-            at = far.at
-            row = far.row
-            entry = far.entry
+            if (*program).bytes:
+                let far = wade_bytes(program, dfa, text, at, row)
+                at = far.at
+                row = far.row
+                entry = far.entry
+            else:
+                let acts = (*dfa).acts.as_slice()
+                let known = if soon: 0 else: acts.len()
+                let far = wade(classes, table, acts.part(0, known), (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, at, row)
+                at = far.at
+                row = far.row
+                entry = far.entry
+                let action = far.action
+                let when = far.when
+                if action != NONE:
+                    let _ = act(dfa, action, when)
             if entry == 0:
                 return Glide(at, row, 0)
             if entry >= ACTION:
                 if !(*program).bytes:
-                    size = size_at(classes, table, row, U8.to_u64(text[at]))
+                    size = size_at(classes, (*dfa).table.as_slice(), row, U8.to_u64(text[at]))
         if entry < ACTION:
             return Glide(at, row, entry)
+        if !soon && size == 1:
+            let far = roam(classes, (*dfa).table.as_slice(), (*dfa).acts.as_slice(), text.part(0, stop), at, row)
+            if far.action != NONE:
+                let _ = act(dfa, far.action, far.when)
+                at = far.at
+                row = far.row
+                if far.entry == 0 && at == calm:
+                    return Glide(at, row, CALM)
+                // Whatever is next is looked at again.
+                continue
         let next = act(dfa, entry - ACTION, at)
         if next == DEAD || (soon && (*dfa).registers[ACCEPT] != 0):
             return Glide(at, row, DEAD)
@@ -1221,42 +1298,39 @@ pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored:
     while true:
         let table = (*dfa).table.as_slice()
         let mut entry: U64 = 0
-        let near = U64.min(stop, at + 12)
-        while at < near:
-            entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
-            if entry >= SPECIAL:
-                break
-            row = entry
-            at += 1
-        if entry < SPECIAL && at < stop:
-            let far = ride(classes, table, text.part(0, stop), at, row)
+        let near = ride(classes, table, text.part(0, stop), at, row)
+        at = near.at
+        row = near.row
+        entry = near.entry
+        if entry >= ACTION && !soon:
+            let far = roam(classes, table, (*dfa).acts.as_slice(), text.part(0, stop), at, row)
             at = far.at
             row = far.row
             entry = far.entry
+            let action = far.action
+            let when = far.when
+            if action != NONE:
+                let _ = act(dfa, action, when)
         let mut size: U64 = 1
         if entry == DECODE && !(*program).bytes:
-            let far = wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text.part(0, stop), at, row)
+            let acts = (*dfa).acts.as_slice()
+            let known = if soon: 0 else: acts.len()
+            let far = wade(classes, (*dfa).table.as_slice(), acts.part(0, known), (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text.part(0, stop), at, row)
             at = far.at
             row = far.row
             entry = far.entry
+            let action = far.action
+            let when = far.when
+            if action != NONE:
+                let _ = act(dfa, action, when)
             if entry >= ACTION:
-                size = size_at(classes, table, row, U8.to_u64(text[at]))
+                size = size_at(classes, (*dfa).table.as_slice(), row, U8.to_u64(text[at]))
         let last = at == text.len()
         if last:
-            entry = U32.to_u64(table[row + (*program).classes])
+            entry = U32.to_u64((*dfa).table[row + (*program).classes])
         if entry == DEAD:
             break
-        let mut goes = entry >= ACTION
-        if goes:
-            let action = entry - ACTION
-            let moves = (*dfa).acts[action + 2] != (*dfa).acts[action + 3]
-            let stays = !soon && size == 1 && !last && U32.to_u64((*dfa).acts[action]) == row
-            if moves:
-                goes = affords(dfa, action)
-            else if stays:
-                // The bytes after it that do the same leave nothing but the place of the last.
-                at = last_alike(classes, (*dfa).table.as_slice(), text.part(0, stop), at, row, entry)
-        if !goes:
+        if entry < ACTION || !affords(dfa, entry - ACTION):
             if last && entry < SPECIAL:
                 break
             (*dfa).registers[GOT_ROW] = row
@@ -1271,20 +1345,11 @@ pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored:
         at += size
     return conclude(dfa, NONE, slots)
 
-// The last of the bytes from a place on that all have the same entry as that one.
-fn last_alike(classes: &[U8], table: &[U32], text: &[U8], from: U64, row: U64, entry: U64) -> U64:
-    let mut at = from + 1
-    while at < text.len():
-        if U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))]) != entry:
-            break
-        at += 1
-    return at - 1
-
 // Pay for the registers an action moves, if what is left allows it.
 fn affords(dfa: &mut Dfa, action: U64) -> Bool:
     let moved = U32.to_u64((*dfa).acts[action + 3]) - U32.to_u64((*dfa).acts[action + 2])
     let left = (*dfa).registers[LEFT]
-    if left == UNSET:
+    if moved == 0 || left == UNSET:
         return true
     if left <= moved + ACT_COST:
         return false
@@ -1491,7 +1556,9 @@ fn travel(program: &Program, dfa: &Dfa, text: &[U8], from: U64, first: U64) -> G
     if near.entry == DECODE:
         if (*program).bytes:
             return wade_bytes(program, dfa, text, near.at, near.row)
-        return wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, near.at, near.row)
+        // Each accept counts here, so it is not given the actions.
+        let far = wade(classes, table, table.part(0, 0), (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, near.at, near.row)
+        return Glide(far.at, far.row, far.entry)
     if near.entry == 0 && near.at == from + CALM_AFTER:
         return Glide(near.at, near.row, CALM)
     return near
