@@ -28,10 +28,11 @@ struct Recorded {
     /// was: a local lent there has its lifetime made short enough for them (`Body::grow`).
     grown: BTreeMap<(usize, usize), BTreeSet<usize>>,
     settled: Settled,
-    /// The loans taken (shared, unique) and the reference writes judged in the body being
-    /// checked, and those of each function whose outcome is known (`;; loans`).
-    counting: [u32; 3],
-    counted: BTreeMap<String, [u32; 3]>,
+    /// The loans taken (shared, unique), the reference writes judged, and the owners moved and
+    /// disposed of in the body being checked, and those of each function whose outcome is known
+    /// (`;; loans`).
+    counting: [u32; 5],
+    counted: BTreeMap<String, [u32; 5]>,
     /// Where the places the checker judged in the body being checked are written, and those of
     /// each function whose outcome is known: the lowering must have read every one (`visit`).
     judging: BTreeSet<(usize, usize)>,
@@ -56,9 +57,10 @@ fn all_visited() -> R<()> {
         None => Ok(()),
     }
 }
-/// What the checker counts for the comparison's report of the functions that take loans.
+/// What the checker counts for the comparison's report: the loans a function takes, the
+/// reference writes judged in it, and the owners it moves away or disposes of.
 #[derive(Clone, Copy)]
-pub(super) enum Counted { Shared, Unique, Write }
+pub(super) enum Counted { Shared, Unique, Write, Move, Dispose }
 pub(super) fn record_loan(what: Counted) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.counting[what as usize] += 1; });
 }
@@ -189,7 +191,7 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     }
     // What each function's check took, for the report of how far the comparison reaches.
     for (name, _, _) in &lines {
-        if let Some([shared, unique, writes]) = counted.get(name) { let _ = writeln!(text, ";; loans {} {shared} {unique} {writes}", atom(name)); }
+        if let Some([shared, unique, writes, moves, disposals]) = counted.get(name) { let _ = writeln!(text, ";; loans {} {shared} {unique} {writes} {moves} {disposals}", atom(name)); }
     }
     for (name, verdict, lowered) in &lines {
         match lowered {
@@ -2733,9 +2735,12 @@ mod visited_tests {
         record_place(&(3..7));
         record_outcome("f", &Ok(()));
         record_loan(Counted::Write);
+        record_loan(Counted::Move);
+        record_loan(Counted::Dispose);
+        record_loan(Counted::Dispose);
         record_outcome("g", &Ok(()));
         let recorded = RECORD.with(|r| r.borrow_mut().take()).unwrap();
-        assert_eq!((recorded.counted["f"], recorded.counted["g"]), ([1, 2, 0], [0, 0, 1]));
+        assert_eq!((recorded.counted["f"], recorded.counted["g"]), ([1, 2, 0, 0, 0], [0, 0, 1, 1, 2]));
         assert_eq!((recorded.judged["f"].len(), recorded.judged["g"].len()), (1, 0));
         // Nothing is kept when `emit-core` is not running.
         record_loan(Counted::Shared);

@@ -60,9 +60,10 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 });
 static FUNCTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^;; function (\S+) (core|outside)=(\S+)(?: \((.*)\))? compiler=(\S+)(?: (.*))?$").unwrap());
-/// `;; loans NAME SHARED UNIQUE WRITES`: the loans the checker took in a function and the
-/// references it judged written through a place, where the compiler reports them.
-static LOANS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^;; loans (\S+) (\d+) (\d+) (\d+)$").unwrap());
+/// `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`: the loans the checker took in a
+/// function, the references it judged written through a place, and the owners it moved away
+/// and disposed of, where the compiler reports them. An older compiler leaves out the last two.
+static LOANS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^;; loans (\S+) (\d+) (\d+) (\d+)(?: (\d+) (\d+))?$").unwrap());
 static VERDICT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\S+): (accepted|refused: (.*))$").unwrap());
 
 /// One function's comparison.
@@ -77,6 +78,8 @@ pub struct Row {
     /// The loans the checker took (shared, unique) and the reference writes it judged, when the
     /// compiler reports them.
     pub loans: Option<[u32; 3]>,
+    /// The owners the checker moved away and disposed of, when the compiler reports them.
+    pub owners: Option<[u32; 2]>,
     /// The operations the function's core calls that have a signature and no body anywhere:
     /// what `emit-core` wrote to stand for a part of the language the core lacks.
     pub assumed: Vec<String>,
@@ -84,7 +87,7 @@ pub struct Row {
 
 impl Row {
     fn new(function: &str, category: impl Into<String>, detail: &str) -> Self {
-        Self { function: function.to_owned(), category: category.into(), detail: detail.to_owned(), refused: false, not_loans: false, loans: None, assumed: Vec::new() }
+        Self { function: function.to_owned(), category: category.into(), detail: detail.to_owned(), refused: false, not_loans: false, loans: None, owners: None, assumed: Vec::new() }
     }
 
     fn refused(mut self, message: &str) -> Self {
@@ -162,10 +165,18 @@ impl Comparer {
             .map(|((rows, cores), output)| {
                 let emitted = output.as_ref().map_or("", |output| output.stdout.as_str());
                 let mut rows = if cores.is_empty() { rows } else { verdicts(rows, &cores, &checked.next().unwrap(), &assumed_operations(emitted)) };
-                let loans: HashMap<&str, [u32; 3]> =
-                    emitted.lines().filter_map(|line| LOANS.captures(line)).map(|m| (m.get(1).unwrap().as_str(), [2, 3, 4].map(|i| m[i].parse().unwrap_or(u32::MAX)))).collect();
+                let loans: HashMap<&str, ([u32; 3], Option<[u32; 2]>)> = emitted
+                    .lines()
+                    .filter_map(|line| LOANS.captures(line))
+                    .map(|m| {
+                        let count = |i: usize| m[i].parse().unwrap_or(u32::MAX);
+                        (m.get(1).unwrap().as_str(), ([2, 3, 4].map(count), m.get(5).map(|_| [5, 6].map(count))))
+                    })
+                    .collect();
                 for row in &mut rows {
-                    row.loans = loans.get(row.function.as_str()).copied();
+                    let counted = loans.get(row.function.as_str());
+                    row.loans = counted.map(|(loans, _)| *loans);
+                    row.owners = counted.and_then(|(_, owners)| *owners);
                 }
                 rows
             })

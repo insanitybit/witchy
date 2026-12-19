@@ -21,7 +21,7 @@ impl Checker<'_> {
         // Each name is of the type its field was declared with (declared.rs).
         if lends && let Some(declared) = self.declared_value(&value) { self.declared_locals.insert(whole.id, declared); }
         out.push(Stmt::Set(whole.id, value));
-        if !self.layouts.properties(ty).copy { self.flow.consume(whole.id)?; if self.at.start > 0 { self.moved_at.insert(whole.id, self.at.start); } }
+        if !self.layouts.properties(ty).copy { self.flow.consume(whole.id)?; super::core_emit::record_loan(super::core_emit::Counted::Move); if self.at.start > 0 { self.moved_at.insert(whole.id, self.at.start); } }
         let mut bound: Vec<(u32, u32, String)> = Vec::new();
         for (ordinal, name) in names {
             let field = &fields[ordinal];

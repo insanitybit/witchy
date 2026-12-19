@@ -682,11 +682,16 @@ literal's bytes and the host's clock and random reads lowered.
   reads.
 - **Functions that take loans.** The checker counts the loans it takes (`Checker::loan`) and the
   references it judges written through a place (`write_into`) in each function, and `emit-core`
-  writes them as `;; loans NAME SHARED UNIQUE WRITES`. A call's arguments and a method's
+  writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
   receiver are loans too, so this is every function that lends anything. Of the 10183 that do,
   5737 are inside the model (56.3%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
+- **Functions that move or dispose of an owner.** A use after a move and a container closed
+  under a reference are refusals too, and a function may risk them without lending anything.
+  The checker counts the owners it moves away (where it marks one consumed) and those it
+  disposes of at a scope's end, the last two numbers of the line. Of the 4910 functions that do
+  either, 3003 are inside the model (61.2%).
 
 **Every judged place is read.** The checker records where each place it judges is written
 (`place_inner`), and the lowering marks each expression it reads. A function with a judged
