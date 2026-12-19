@@ -273,7 +273,7 @@ impl Checker<'_> {
                 // Read out of a record's `'self` field, it points into the record's own heap
                 // contents (standing.rs).
                 self.standing_read(&place);
-                let inner = if place.projections.is_empty() && !place.pointer && self.rereads(place.ty) { self.inner_of(place.root) } else { None };
+                let inner = if !self.rereads(place.ty) { None } else if place.projections.is_empty() && !place.pointer { self.inner_of(place.root) } else { self.inner_of_field(&place) };
                 self.note_reread(&expr.span, place.ty, inner);
                 (place.ty, Value::ReadPlace(place))
             }
@@ -568,6 +568,11 @@ impl Checker<'_> {
                 let Some(Ty::Borrow { pointee, .. }) = self.hint(field) else { unreachable!() };
                 let ty = Ty::Borrow { mutable: *op == "&mut", pointee };
                 (ty, self.held_reborrow(field, ty, &[])?.kind)
+            }
+            // `&*view.item`, `&**r`: what is written after the `*` gives a `&` already.
+            a::Expression::Unary("&", target) if !Self::place_syntax(target) && let a::Expression::Unary("*", reference) = &target.kind && matches!(self.hint(reference), Some(Ty::Borrow { mutable: false, .. })) => {
+                let given = self.expr(reference)?;
+                (given.ty, given.kind)
             }
             a::Expression::Unary("&", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && (self.held_reference(target).is_some() || self.element_part(target, false, true).is_some()) => {
                 // A shared reference to a place is a value: it lends the place's root, or, when

@@ -115,6 +115,44 @@ impl Checker<'_> {
         if let Some(held) = self.holds.get(&local) { return held.through.clone(); }
         (local < self.parameters && matches!(self.locals[local as usize].ty, Ty::Borrow { .. })).then(|| vec![self.path_loan(local, vec![THROUGH])])
     }
+    /// The reference parameter a value is, or lends on all of what it points at, where `loans` are
+    /// on nothing else.
+    pub(super) fn whole_parameter(&self, value: &Expr, loans: &[u32]) -> Option<u32> {
+        let (Value::Address(at) | Value::ReadPlace(at) | Value::Move { place: at, .. }) = &value.kind else { return None };
+        if !at.projections.is_empty() || at.pointer != matches!(value.kind, Value::Address(_)) { return None; }
+        let parameter = if at.root < self.parameters { at.root } else { self.reborrowed_parameter(at.root)? as u32 };
+        (matches!(self.locals[parameter as usize].ty, Ty::Borrow { .. }) && loans.iter().all(|loan| self.decode(*loan & !UNIQUE).0 == parameter)).then_some(parameter)
+    }
+    /// Where a field or payload is a reference with its lifetime written (`PositionPart::lent`),
+    /// the position each loan of the value given for it is at: what the reference points at is
+    /// lent for the reference's own lifetime, and what is there borrows for those its type names.
+    /// Known of `&mut w`, and of a parameter given whole, whose referent's own loan (`THROUGH`)
+    /// the value then carries too. None where the two are not told apart.
+    pub(super) fn lent_apart(&mut self, part: &crate::compiler::semantic_types::PositionPart, value: &Expr, loans: &[u32]) -> Option<Vec<(usize, u32)>> {
+        let (own, inside) = part.lent.as_ref()?;
+        let (Value::Address(at) | Value::ReadPlace(at) | Value::Move { place: at, .. }) = &value.kind else { return None };
+        if matches!(value.kind, Value::Address(_)) && !at.pointer {
+            if at.root < self.parameters { return None; }
+            let held = self.holds.get(&at.root).map(Held::everywhere).unwrap_or_default();
+            return Some(loans.iter().flat_map(|loan| if held.iter().any(|h| h & !UNIQUE == loan & !UNIQUE) { inside.iter().map(|k| (*k, *loan)).collect() } else { vec![(*own, *loan)] }).collect());
+        }
+        if inside.is_empty() { return None; }
+        let parameter = self.whole_parameter(value, loans)?;
+        let through = self.path_loan(parameter, vec![THROUGH]);
+        self.lend_again(&[through]);
+        self.carried.push(through);
+        Some(loans.iter().map(|loan| (*own, *loan)).chain(inside.iter().map(|k| (*k, through))).collect())
+    }
+    /// The same of a reference in a field of a local whose lifetimes are told apart: what the
+    /// record holds at the positions the type it points at names (`PositionPart::lent`).
+    pub(super) fn inner_of_field(&self, place: &Place) -> Option<Vec<u32>> {
+        let [Projection::Field { ordinal }] = place.projections.as_slice() else { return None };
+        if place.pointer { return None; }
+        let held = self.holds.get(&place.root).filter(|held| held.positions.is_some())?;
+        let table = self.layouts.nominal(place.root_ty).and_then(|name| self.layouts.positional.get(name))?;
+        let (_, inside) = table.parts.get(*ordinal as usize)?.lent.as_ref()?;
+        Some(held.at(inside))
+    }
     /// What the statement carries past `mark` becomes `inner`: a reference read out of a slot,
     /// in place of the loan on the slot.
     pub(super) fn carry_inner(&mut self, mark: usize, inner: &[u32]) {

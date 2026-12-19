@@ -171,9 +171,16 @@ impl Checker<'_> {
                 // A sum with several lifetime parameters: the payload's loans are at the
                 // positions the variant's declared type names (§4.1).
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && let Some(part) = table.parts.get(arm as usize) {
+                    let given = self.carried[mark..].to_vec();
+                    let apart = self.lent_apart(part, &payload, &given);
                     let loans = self.carried[mark..].to_vec();
-                    let named = if part.named.is_empty() { (0..table.count).collect() } else { part.named.clone() };
-                    let positions = (0..table.count).map(|k| if named.contains(&k) { loans.clone() } else { Vec::new() }).collect();
+                    let positions = match apart {
+                        Some(at) => (0..table.count).map(|k| at.iter().filter(|(at, _)| *at == k).map(|(_, loan)| *loan).collect()).collect(),
+                        None => {
+                            let named = if part.named.is_empty() { (0..table.count).collect() } else { part.named.clone() };
+                            (0..table.count).map(|k| if named.contains(&k) { loans.clone() } else { Vec::new() }).collect()
+                        }
+                    };
                     self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None }));
                 }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
@@ -229,13 +236,8 @@ impl Checker<'_> {
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && table.parts.len() == each.len() {
                     let mut positions: Vec<Vec<u32>> = vec![Vec::new(); table.count];
                     for (((loans, inner), part), value) in each.iter().zip(&table.parts).zip(&values) {
-                        // `&mut w`: the loan on `w` is at the reference's own lifetime, and what
-                        // `w` holds is at those its type names.
-                        if let (Some((own, inside)), Value::Address(at)) = (&part.lent, &value.kind) && !at.pointer && at.root >= self.parameters {
-                            let held = self.holds.get(&at.root).map(Held::everywhere).unwrap_or_default();
-                            for loan in loans {
-                                if held.iter().any(|h| h & !UNIQUE == loan & !UNIQUE) { for k in inside { positions[*k].push(*loan); } } else { positions[*own].push(*loan); }
-                            }
+                        if let Some(at) = self.lent_apart(part, value, loans) {
+                            for (k, loan) in at { positions[k].push(loan); }
                             continue;
                         }
                         match (inner, &part.inner) {

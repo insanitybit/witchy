@@ -621,6 +621,8 @@ impl Checker<'_> {
         let Some((field, Ty::Borrow { pointee, .. })) = held else { return self.expr(reference) };
         let ty = Ty::Borrow { mutable, pointee };
         let given = self.held_reborrow(field, ty, beyond)?;
+        let inner = match &given.kind { Value::ReadPlace(place) if self.rereads(ty) => self.inner_of_field(place), _ => None };
+        self.note_reread(&reference.span, ty, inner);
         self.finish_expression(ty, given.kind)
     }
     /// The type of `&*r` or `&mut *r`.

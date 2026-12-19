@@ -8736,3 +8736,14 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
 - **What a record's fields say of its lifetimes holds where they are read apart** (2026-12-19). `view:
   &'m View<'a>` has `'a: 'm`, so an `&'a` read out of it is given where an `&'m` is asked for. The
   generator found it refused.
+- **A generator's record keeps the lifetimes its signature names** (2026-12-19). It had one for all
+  that was given, so `*slot = x` of two parameters could not be shown to be safe. One that names
+  lifetimes and takes a `&mut` to what may lend now has those, and a step is read as any method is.
+  Other generators keep the one: their callers have nothing to ask that more would answer. A step
+  loads its `&mut` fields last, so that nothing else is read while `*self` is lent.
+- **A reference in a record or a call's result is at its own lifetime, and what it points at is at
+  that one's** (2026-12-19). `Rec(slot, x)` of `slot: &'s mut &'a T` put the slot's loan at `'a`
+  too, so the record could not be returned, and a local lent to a call stayed lent by whatever was
+  read out of the result. The loans are told apart for a place lent and for a parameter given whole;
+  for any other value both stay at both. The generator found the calls.
+- **`&*e` of an `e` that gives a `&` is `e`** (2026-12-19). It was refused where `e` was no name.

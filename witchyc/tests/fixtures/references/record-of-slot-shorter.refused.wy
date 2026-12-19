@@ -1,0 +1,12 @@
+// Refused: what the slot is given lives no longer than the slot.
+import console
+
+type Rec<'a, 's>:
+    at: &'s mut &'a U64
+    x: &'a U64
+
+fn put<'a, 's>(at: &'s mut &'a U64, x: &'s U64) -> Rec<'a, 's>:
+    return Rec(at, x)
+
+fn main(console: Console<Write>):
+    console.print_int(1)

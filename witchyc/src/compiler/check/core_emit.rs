@@ -544,8 +544,8 @@ impl<'p> Emitter<'p> {
         if generics.len() != args.len() { return out("type without a declaration", format!("{shown}: arguments")); }
         let mut env = LtEnv::default();
         // A closure's record is made by the compiler and declares no lifetimes: each reference
-        // it captured has one of its own.
-        if self.compiler_made(&nominal) { env.fresh = Some(Vec::new()); }
+        // it captured has one of its own. A generator's that names its lifetimes is read as any.
+        if self.compiler_made(&nominal) && decl_lts.iter().all(|l| l.contains('#')) { env.fresh = Some(Vec::new()); }
         let mut lts = Vec::new();
         for (i, l) in decl_lts.iter().enumerate() { let core = format!("d{i}"); env.names.insert(l.clone(), core.clone()); lts.push(core); }
         for (g, arg) in generics.iter().zip(&args) {
@@ -822,11 +822,11 @@ impl<'p> Emitter<'p> {
         let skip = usize::from(f.made == Some(a::Made::Call) && f.parameters.first().is_some_and(|(n, _)| n == "self"));
         // A generator's step: an item that borrows does so from what the generator holds, by a
         // rule of its own (`Made::Step`). One that borrows nothing has no lifetime to read.
-        // Nor is one lowered whose generator holds a `&mut`: the step takes it out of `self` beside
-        // the other fields, which the core's loan of the whole of `*self` does not allow.
+        // Nor is one lowered whose generator holds several `&mut`: the step lends them on side by
+        // side, which the core's loan of the whole of `*self` does not allow.
         if matches!(f.made, Some(a::Made::Step { .. })) {
             let unique = sig_params.first().and_then(|t| match t { Ty::Borrow { pointee, .. } => self.layouts.get(pointee.ty()), _ => None })
-                .is_some_and(|record| record.fields.iter().any(|field| matches!(field.ty, Ty::Borrow { mutable: true, .. })));
+                .is_some_and(|record| record.fields.iter().filter(|field| matches!(field.ty, Ty::Borrow { mutable: true, .. })).count() > 1);
             if unique || self.slots(sig_result)? > 0 { return out("generator step", f.name.clone()); }
         }
         // `-> impl Trait + 'a`: the core has no type whose lifetimes are a set the hidden type's
@@ -1561,7 +1561,9 @@ impl<'e, 'p> Body<'e, 'p> {
         let arg = self.temp(format!("({op} {place})"), param)?;
         let arg = self.operand(arg, Use::Pass)?;
         let Val::Temp(root, _) = self.temp(format!("(call {name} {arg})"), result)? else { unreachable!() };
-        Ok(Some((CPlace { root, pf: None, deref: true, qf: None }, pointee.ty())))
+        // A reference there is in the slot lent (`make_adt`).
+        let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        Ok(Some((CPlace { root, pf: None, deref: true, qf }, pointee.ty())))
     }
 
     /// The type in the second arm of a `Result`.
@@ -1575,6 +1577,8 @@ impl<'e, 'p> Body<'e, 'p> {
     /// body, the same borrow, the model checks.
     fn read_past(&mut self, p: &CPlace, t: Ty) -> R<Option<String>> {
         let Ty::Borrow { mutable: false, pointee: whole } = self.locals[p.root].2 else { return Ok(None) };
+        // `&*p` is `p`.
+        if p.deref && p.pf.is_none() && p.qf.is_none() && t == whole.ty() && !self.slots.contains(&p.root) { return Ok(Some(format!("(copy {})", self.lname(p.root)))); }
         let (true, None, Some(field), None) = (p.deref, &p.pf, &p.qf, matches!(t, Ty::Borrow { .. } | Ty::Param { .. }).then_some(())) else { return Ok(None) };
         let adt = self.e.adt(whole.ty())?;
         let Some(at) = adt.variants[0].1.iter().position(|(n, _, _)| atom(n) == *field).filter(|_| adt.record) else { return Ok(None) };
@@ -2452,7 +2456,10 @@ impl<'e, 'p> Body<'e, 'p> {
         let sig = self.e.signatures.get(key).cloned().ok_or_else(|| Out { reason: "callee without a signature", detail: key.to_string() })?;
         if !sig.view.is_empty() { return out("view receiver", key.to_string()); }
         if !sig.keeps.is_empty() { return out("keeps clause", key.to_string()); }
-        let grown = self.calls.last().and_then(|at| self.e.grown.get(at)).cloned().unwrap_or_default();
+        // A loop's `next` is written where its sequence is: a place past its own parameters is one
+        // of the call that gave the sequence.
+        let mut grown = self.calls.last().and_then(|at| self.e.grown.get(at)).cloned().unwrap_or_default();
+        grown.retain(|place| *place < sig.params.len());
         let given = args.len() + receiver.is_some() as usize;
         if given != sig.params.len() { return out("call arguments", format!("{key}: {given} of {}", sig.params.len())); }
         let owner = sig.definition;
@@ -2779,7 +2786,14 @@ impl<'e, 'p> Body<'e, 'p> {
             }
             if whole { let rv = self.rvalue(value, Some(t))?; self.gone.remove(&p.root); self.pending.push(format!("(:= {} {rv})", self.lname(p.root))); return Ok(()); }
             let v = self.expr(value, Some(t))?;
-            self.operand(v, Use::Pass)?
+            let v = self.operand(v, Use::Pass)?;
+            // All of a local kept in a slot: the slot is new, and holds nothing of the old value.
+            if self.slots.contains(&p.root) && p.pf.is_none() && !p.deref && p.qf.is_none() {
+                let adt = self.e.adt(t)?;
+                self.pending.push(format!("(:= {} (con {} {v}))", self.lname(p.root), adt.name));
+                return Ok(());
+            }
+            v
         } else {
             if !matches!(t, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool) { return out("operator on a record", operation.to_string()); }
             let v = self.expr(value, Some(t))?;
@@ -2789,7 +2803,10 @@ impl<'e, 'p> Body<'e, 'p> {
             self.operand(tmp, Use::Pass)?
         };
         let widens = p.deref && self.e.grown.contains_key(&(target.span.start, target.span.end));
-        if widens && (p.pf.is_some() || self.slots.contains(&p.root)) && !self.given(p.root) {
+        // What the record itself holds (`*r.at = r.x`) is of the lifetimes the local took on when the
+        // record was made of both.
+        let own = p.pf.is_some() && rhs.starts_with(&format!("(copy (. {} ", self.lname(p.root)));
+        if widens && !own && (p.pf.is_some() || self.slots.contains(&p.root)) && !self.given(p.root) {
             return out("value written through a reference in a record", "");
         }
         if widens && p.pf.is_none() && !self.slots.contains(&p.root) {

@@ -209,9 +209,11 @@ yields what its parameters borrow is an `Iterator`.
 
 One that holds a `&mut` and yields a reference lends from its own record too, whatever the
 reference points at: the next step may write there (`generators/mutable-yield-live.refused.wy`).
-A step may write a reference through a `&mut &'a T` parameter only where the record's one
-lifetime shows it lives long enough. It does not for another parameter's `&'a T`, though both
-name `'a`, so that is refused (a limit of the record, not of the rule).
+A step may write one parameter's reference through another, as a function may: `*slot = x` of
+`slot: &mut &'a T` and `x: &'a T` (`generators/slot-written.wy`). The signature must say that what
+is written lives long enough (`slot-written-shorter.refused.wy`). A generator that names lifetimes
+and takes such a `&mut` keeps them in its record, with one of its own for each the signature leaves
+out, so a step and its callers are judged as with a record written by hand.
 
 A parameter may be a function value: `f: fn(U64) -> U64 nosuspend`, `each: &fn(U64) -> ()
 nosuspend`, or a type parameter bounded by a function type. The record is generic over the

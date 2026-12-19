@@ -616,10 +616,10 @@ impl Shapes {
                         _ => None,
                     };
                     let lent = match t {
-                        a::Type::Borrow { lifetime: Some(l), inner, .. } if !opaque => shape.lifetimes.iter().position(|own| own == l).map(|own| {
-                            let mut inside = BTreeSet::new();
-                            self.named_positions(inner, shape, &mut inside, &mut false, 0);
-                            (own, inside.into_iter().collect())
+                        a::Type::Borrow { lifetime: Some(l), inner, .. } => shape.lifetimes.iter().position(|own| own == l).map(|own| {
+                            let (mut inside, mut opaque) = (BTreeSet::new(), false);
+                            self.named_positions(inner, shape, &mut inside, &mut opaque, 0);
+                            (own, if opaque { (0..shape.lifetimes.len()).collect() } else { inside.into_iter().collect() })
                         }),
                         _ => None,
                     };
@@ -922,6 +922,13 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
 fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types, opaque: bool, full: bool) -> Result<Reading> {
     if let Some(a::Made::Step { lent }) = f.made {
         let position = if lent { vec![Lifetime::Own(0), Lifetime::Inner(0)] } else { vec![Lifetime::Inner(0)] };
+        // A record with lifetimes of its own (parser/generator.rs): a step may write through one
+        // of its fields, which is judged as in any method. Only the item is read otherwise.
+        if !f.lifetimes.names.is_empty() {
+            let method = a::Function { made: None, result: a::Type::Unit, ..f.clone() };
+            let written = read_as(&method, params, Ty::Unit, shapes, layouts, opaque, full)?;
+            return Ok(Reading { kinds: vec![position.clone(); f.generics.len()], positions: vec![position], ..written });
+        }
         // A generator's record holds what it was given: a value of any of its type parameters
         // may carry what the record does.
         return Ok(Reading { kinds: vec![position.clone(); f.generics.len()], positions: vec![position], ..Reading::default() });

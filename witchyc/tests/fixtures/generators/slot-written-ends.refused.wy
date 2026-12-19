@@ -1,0 +1,16 @@
+// Refused: the slot outlives what the generator may have put in it.
+import console
+import iter
+
+gen fn f<'a>(slot: &mut &'a U64, x: &'a U64, n: U64) -> U64:
+    *slot = x
+    yield **slot + n
+
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let mut s = &o
+    if true:
+        let t: U64 = 5
+        for x in f(&mut s, &t, 3):
+            console.print_int(x)
+    console.print_int(*s)

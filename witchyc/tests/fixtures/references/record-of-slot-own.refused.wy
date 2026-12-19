@@ -1,0 +1,13 @@
+// Refused: a reference to the slot itself lasts as long as the slot.
+import console
+
+type Rec<'a, 's>:
+    at: &'s mut &'a U64
+    x: &'a U64
+
+fn out<'a, 's>(at: &'s mut &'a U64, x: &'a U64) -> &'a &'a U64:
+    let r = Rec(at, x)
+    return &*r.at
+
+fn main(console: Console<Write>):
+    console.print_int(1)

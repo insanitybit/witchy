@@ -1,0 +1,31 @@
+// A call that gives such a record: what it holds at `'a` is what the slot holds, not the slot.
+import console
+
+type Slot<'a, 's>:
+    at: &'s mut &'a U64
+    x: &'a U64
+
+fn slot<'a, 's>(slot: &'s mut &'a U64, x: &'a U64) -> Slot<'a, 's>:
+    return Slot(slot, x)
+
+fn via<'a, 's>(at: &'s mut &'a U64, x: &'a U64) -> Slot<'a, 's>:
+    return slot(at, x)
+
+fn via2<'a, 's>(at: &'s mut &'a U64, x: &'a U64) -> &'a U64:
+    let c = slot(at, x)
+    return c.x
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let z: U64 = 3
+    let q = &x
+    let mut s = &z
+    let mut c = slot(&mut s, q)
+    *c.at = c.x
+    console.print_int(*s)
+    let d = via(&mut s, &z)
+    let v = d.x
+    s = v
+    console.print_int(*s)
+    console.print_int(*via2(&mut s, q))
+    console.print_int(*s)

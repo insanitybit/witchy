@@ -190,7 +190,7 @@ fn draw(random: &mut Random, body: &mut String, steps: &[&str], count: usize, pr
         if text.contains('@') && made == 0 { continue; }
         let mut line = text.to_owned();
         if text.contains('@') { line = text.replace('@', &format!("{prefix}{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
-        if text.contains("let # =") { line = line.replace('#', &format!("{prefix}{made}")); made += 1; }
+        if text.contains("let # =") || text.contains("let mut # =") { line = line.replace('#', &format!("{prefix}{made}")); made += 1; }
         // A name a step uses for itself alone.
         line = line.replace('#', &left.to_string());
         body.push_str(&format!("    {line}\n"));
@@ -382,6 +382,39 @@ fn captures(seed: u64) -> String {
     body
 }
 
+/// Records built of a reference to a reference beside what may be stored through it, by hand and
+/// as a generator's, whose steps write one parameter's reference through another.
+fn steps(seed: u64) -> String {
+    const MAKES: &[&str] = &[
+        "return Slot(slot, x)", "return Slot(slot, x)", "return Slot(slot, *slot)", "let made = Slot(slot, x)\n    return made", "*slot = x\n    return Slot(slot, x)",
+        "let mut made = Slot(slot, x)\n    *made.at = made.x\n    return made", "return Slot(slot, &*x)",
+    ];
+    const READS: &[(&str, &str)] = &[
+        ("&'a U64", "return made.x"), ("&'a U64", "return *made.at"), ("&'s U64", "return made.x"), ("&'s U64", "return &**made.at"), ("&'a U64", "return &**made.at"),
+        ("&'s mut &'a U64", "return made.at"), ("U64", "return **made.at"), ("U64", "return *made.x"),
+    ];
+    const STEPS: &[&str] = &["*slot = x", "*slot = x", "yield **slot", "yield **slot + *x", "yield n", "if n > 2:\n        *slot = x", "*slot = &*x", "let # = *slot\n    *slot = x\n    yield *#"];
+    const USES: &[&str] = &[
+        "for g# in stepped(&mut s, &y, 3):\n        t = t + g#", "for g# in stepped(&mut s, q, 3):\n        t = t + g#", "let mut # = stepped(&mut s, &y, 3)", "let # = slot(&mut s, &y)",
+        "let # = slot(&mut s, q)", "let mut # = slot(&mut s, q)\n    *#.at = #.x", "let mut # = Slot(&mut s, &y)\n    *#.at = #.x", "let # = Slot(&mut s, q)\n    t = t + *#.x",
+        "let # = read(&mut s, q)", "s = &z", "x = 7", "y = 8", "z = 9", "t = t + *s", "t = t + *s", "t = t + *q",
+        "if t > 3:\n        let mut w: U64 = 2\n        for g# in stepped(&mut s, &w, 3):\n            t = t + g#", "while t < 9:\n        t = t + 4\n        let mut # = slot(&mut s, &y)\n        *#.at = #.x",
+    ];
+    let mut random = Random::new(seed);
+    let mut body = String::from("\ntype Slot<'a, 's>:\n    at: &'s mut &'a U64\n    x: &'a U64\n");
+    body.push_str(&format!("\nfn slot<'a, 's>(slot: &'s mut &'a U64, x: &'a U64) -> Slot<'a, 's>:\n    {}\n", random.choice(MAKES)));
+    let (result, end) = random.choice(READS);
+    body.push_str(&format!("\nfn read<'a, 's>(slot: &'s mut &'a U64, x: &'a U64) -> {result}:\n    let made = Slot(slot, x)\n    {end}\n"));
+    body.push_str("\ngen fn stepped<'a>(slot: &mut &'a U64, x: &'a U64, n: U64) -> U64:\n");
+    let count = 1 + random.below(4);
+    draw(&mut random, &mut body, STEPS, count, "i", |_| false);
+    body.push_str("    yield n\n\nfn check_steps() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut t: U64 = 0\n    let q = &x\n    let mut s = &z\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, USES, count, "c", |text| ["x =", "y =", "z ="].iter().any(|s| text.contains(s)));
+    body.push_str("    return t + *s\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -416,6 +449,10 @@ pub fn generate(seed: u64) -> Program {
     if seed >= 2000 && seed % 32 == 3 {
         program.text = program.text.replacen("import vec\n", "import vec\nimport hashmap\n", 1);
         program.text.push_str(&maps(seed));
+    }
+    if seed >= 2000 && seed % 16 == 11 {
+        program.text = program.text.replacen("import vec\n", "import vec\nimport iter\n", 1);
+        program.text.push_str(&steps(seed));
     }
     program
 }

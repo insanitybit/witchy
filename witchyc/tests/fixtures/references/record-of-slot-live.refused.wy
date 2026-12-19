@@ -1,0 +1,18 @@
+// Refused: what was written through the record is lent while the slot is used.
+import console
+
+type Rec<'a, 's>:
+    at: &'s mut &'a U64
+    x: &'a U64
+
+fn keep<'a, 's>(at: &'s mut &'a U64, x: &'a U64):
+    let mut r = Rec(at, x)
+    *r.at = r.x
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let mut y: U64 = 5
+    let mut s = &x
+    keep(&mut s, &y)
+    y = 6
+    console.print_int(*s)

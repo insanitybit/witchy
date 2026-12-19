@@ -17,7 +17,6 @@ Each row was tried against the compiler on 2026-12-19. A restriction is one of t
 | References in work that starts a task or a thread | Soundness | The work may outlive the call: it is bounded `'static`. |
 | A `&mut` given for a plain `T` (`v.get(i)`, `Vec.filled`, `close`) | Soundness | A plain `T` is copied, and a `&mut` is never copied. A `T: Any` takes one: `at`, `at_mut`, `take_last_mut`, `discard`. |
 | A `&mut` (or an `&` into what it points at) used after it is written into what a parameter points at | Soundness | The caller reads it there once the function returns: `(*d).q = v`, then `*v = 3`. Use it first. |
-| A generator step that writes one parameter's reference through another (`*slot = x`) | Not built | The generator's record has one lifetime for both. |
 | `impl Trait for &U64`, a trait for one reference type | Limit | An impl is for every instance of its type, and one is never chosen over another. `impl<T: Any + Trait> Trait for &T` is written. |
 | A contract that names a field behind a record's reference | Not built | No proof reads a view. Contracts over `&T` and `&mut T` parameters, with `old(*p)`, are proved. |
 | A capability in an array | Not built | An array literal copies its elements. |

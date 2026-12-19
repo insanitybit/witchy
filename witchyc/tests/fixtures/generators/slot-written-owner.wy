@@ -1,0 +1,18 @@
+// The generator also holds a value it discards.
+import console
+import iter
+
+import string
+
+gen fn f<'a, T: Any + Discard>(slot: &mut &'a U64, x: &'a U64, kept: T) -> U64:
+    yield **slot
+    *slot = x
+    yield **slot
+
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let t: U64 = 5
+    let mut s = &o
+    for x in f(&mut s, &t, 3):
+        console.print_int(x)
+    console.print_int(*s)

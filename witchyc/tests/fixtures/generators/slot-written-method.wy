@@ -1,0 +1,21 @@
+// A generator method: what `self` borrows is written through a parameter.
+import console
+import iter
+
+type Pick<'a>:
+    first: &'a U64
+
+impl<'a> Pick<'a>:
+    gen fn each(self: &Self, slot: &mut &'a U64, n: U64) -> U64:
+        yield **slot
+        *slot = (*self).first
+        yield **slot + n
+
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let t: U64 = 5
+    let p = Pick(&t)
+    let mut s = &o
+    for x in p.each(&mut s, 2):
+        console.print_int(x)
+    console.print_int(*s)

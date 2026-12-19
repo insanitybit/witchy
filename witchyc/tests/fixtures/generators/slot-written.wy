@@ -1,0 +1,19 @@
+// A step writes one parameter's reference through another.
+import console
+import iter
+
+gen fn f<'a>(slot: &mut &'a U64, x: &'a U64, n: U64) -> U64:
+    let mut i: U64 = 0
+    while i < n:
+        if i == 1:
+            *slot = x
+        yield **slot + i
+        i += 1
+
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let t: U64 = 5
+    let mut s = &o
+    for x in f(&mut s, &t, 3):
+        console.print_int(x)
+    console.print_int(*s)

@@ -1,0 +1,44 @@
+// A record built of a reference to a reference: the reference is at its own lifetime, and what it
+// points at is at its own too, so each is given back for as long as it lives.
+import console
+
+type Rec<'a, 's>:
+    at: &'s mut &'a U64
+    shared: &'s &'a U64
+    x: &'a U64
+
+fn make<'a, 's>(at: &'s mut &'a U64, shared: &'s &'a U64, x: &'a U64) -> Rec<'a, 's>:
+    return Rec(at, shared, x)
+
+fn kept<'a, 's>(at: &'s mut &'a U64, shared: &'s &'a U64, x: &'a U64) -> &'a U64:
+    let mut r = Rec(at, shared, x)
+    *r.at = r.x
+    return r.x
+
+fn out<'a, 's>(at: &'s mut &'a U64, shared: &'s &'a U64, x: &'a U64) -> &'a U64:
+    let r = Rec(at, shared, x)
+    return *r.at
+
+fn out_shared<'a, 's>(r: Rec<'a, 's>) -> &'a U64:
+    return *r.shared
+
+fn again<'a, 's>(at: &'s mut &'a U64, shared: &'s &'a U64, x: &'a U64) -> &'a U64:
+    let r = Rec(at, shared, x)
+    return &**r.at
+
+fn take(x: &U64) -> U64:
+    return *x
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let y: U64 = 5
+    let z: U64 = 6
+    let mut s = &x
+    let t = &y
+    console.print_int(*kept(&mut s, &t, &z))
+    console.print_int(*s)
+    console.print_int(*out(&mut s, &t, &x))
+    console.print_int(*out_shared(make(&mut s, &t, &x)))
+    console.print_int(*again(&mut s, &t, &x))
+    let r = make(&mut s, &t, &x)
+    console.print_int(take(&**r.shared) + take(&*r.x))

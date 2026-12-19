@@ -1747,11 +1747,17 @@ impl Parser {
                     function.generics = generics.iter().cloned().chain(own.0.iter().cloned()).collect();
                     function.any = any.iter().cloned().chain(own.1.iter().cloned()).collect();
                     function.bounds = bounds.iter().cloned().chain(own.2.iter().cloned()).collect();
+                    // And so are the lifetimes its parameters may name (`self: &Self` of `Pick<'a>`).
+                    let its = function.lifetimes.clone();
+                    function.lifetimes.names = lifetimes.names.iter().chain(&its.names).cloned().collect();
+                    function.lifetimes.outlives = lifetimes.outlives.iter().chain(&its.outlives).cloned().collect();
+                    function.lifetimes.types = lifetimes.types.iter().chain(&its.types).cloned().collect();
                     if own.0.is_empty() && generics.is_empty() && generator::inlinable(&function) { self.inline_generators.entry(format!("{owner}.{}", function.name)).or_default().push(function.clone()); }
                     let written = function.clone();
                     let generator::Desugared { record, mut constructor, impls: state_methods, deferred, .. } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
                     if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: Some(own.clone()), first_mark: 0 }); }
                     (constructor.generics, constructor.any, constructor.bounds) = own;
+                    constructor.lifetimes = Lifetimes { names: constructor.lifetimes.names.split_off(lifetimes.names.len()), ..its };
                     for (name, _) in constructor.parameters.iter_mut() { if name == HELD { *name = "self".into(); } }
                     for statement in constructor.body.iter_mut() { statement.visit_exprs_mut(&mut |e| { rename(e, HELD, "self"); true }); }
                     self.generators.push((made.clone(), at.clone()));

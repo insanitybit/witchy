@@ -546,9 +546,9 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   as `elided lifetime`;
 - a generator's record (the one whose `next` is the generator's step) is declared the same way,
   after its type arguments' lifetimes. Its step is an ordinary function where the item borrows
-  nothing and the generator holds no `&mut`. Otherwise it stays outside as `generator step`: an
+  nothing and the generator holds at most one `&mut`. Otherwise it stays outside as `generator step`: an
   item that borrows does so from what the generator holds, by a rule of the checker's own, and
-  a step takes a held `&mut` out of `self` beside the other fields, which the core's loan of
+  a step lends several held `&mut`s on side by side, which the core's loan of
   the whole of `*self` does not allow (`generators/mutable-lends.wy`);
 - a bound that is a lifetime alone (`W: 'static`) is read as `T: 'a` is. A function-type bound
   with no `&mut` and no reference in its result (`W: once fn() -> R`, `F: fn(&T) -> R`) ties
@@ -690,19 +690,19 @@ fails a run: `t/test borrowck` writes it beside its cache, prints the summary, a
 changed since the report that was there. The numbers below are of 2026-12-19, with the text
 literal's bytes, the host's clock and random reads, and closure and generator records lowered.
 
-- **Functions inside.** Of the 17553 functions the compiler judged, 11978 are inside the model
-  (68.2%); 778 more it never reached. The headline above counts those 778 too.
-- **Outside, by kind of reason.** 3503 for reading a callee or a signature (a trait's method on
-  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1648 for a
-  place or where a value is kept (an index, a pattern), 206 for another lowering, 218 for something that is not about loans. A reason the tool does not know is
+- **Functions inside.** Of the 17804 functions the compiler judged, 12377 are inside the model
+  (69.5%); 778 more it never reached. The headline above counts those 778 too.
+- **Outside, by kind of reason.** 3437 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1559 for a
+  place or where a value is kept (an index, a pattern), 212 for another lowering, 219 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 484 of 2259 (21.4%). In 630 the function
+  hole a review found. The model confirms the refusal in 549 of 2294 (23.9%). In 604 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 2432 of the functions inside (20.3%) call an operation that
+- **Inside by an assumption.** 2656 of the functions inside (21.5%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,

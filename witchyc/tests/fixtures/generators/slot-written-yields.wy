@@ -1,0 +1,18 @@
+// It yields the references it writes.
+import console
+import iter
+
+gen fn f<'a>(slot: &mut &'a U64, x: &'a U64, n: U64) -> &'a U64:
+    yield *slot
+    *slot = x
+    yield x
+
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let t: U64 = 5
+    let mut s = &o
+    let mut g = f(&mut s, &t, 3)
+    if let Some(a) = g.next():
+        console.print_int(*a)
+    if let Some(a) = g.next():
+        console.print_int(*a)
