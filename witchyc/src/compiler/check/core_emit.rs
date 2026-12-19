@@ -394,6 +394,12 @@ impl<'p> Emitter<'p> {
         })
     }
 
+    /// Whether the compiler made this record and so wrote no lifetimes on it: a closure's, or a
+    /// generator's (the record whose `next` is the generator's step).
+    fn compiler_made(&self, record: &str) -> bool {
+        record.starts_with("Closure#") || self.functions.get(format!("{record}.next").as_str()).is_some_and(|f| matches!(f.made, Some(a::Made::Step { .. })))
+    }
+
     /// The core declaration of a record or sum, made once.
     fn adt(&mut self, t: Ty) -> R<Adt> {
         if let Some(done) = self.adts.get(&t) {
@@ -492,7 +498,7 @@ impl<'p> Emitter<'p> {
         let mut env = LtEnv::default();
         // A closure's record is made by the compiler and declares no lifetimes: each reference
         // it captured has one of its own.
-        if nominal.starts_with("Closure#") { env.fresh = Some(Vec::new()); }
+        if self.compiler_made(&nominal) { env.fresh = Some(Vec::new()); }
         let mut lts = Vec::new();
         for (i, l) in decl_lts.iter().enumerate() { let core = format!("d{i}"); env.names.insert(l.clone(), core.clone()); lts.push(core); }
         for (g, arg) in generics.iter().zip(&args) {
@@ -624,8 +630,10 @@ impl<'p> Emitter<'p> {
             }
             (a::Type::Named(name, args), Shape::Adt(..)) => {
                 if self.aliases.contains(name.as_str()) { return out("type alias", name.clone()); }
-                // A closure's record: one lifetime for each reference it captured (`make_adt`).
-                if name.starts_with("Closure#") && args.is_empty() { for _ in 0..n { names.push(env.lt(None)?); } return Ok(()); }
+                // A closure's or generator's record: after its type arguments' lifetimes, one for
+                // each reference it holds (`make_adt`).
+                let (made, start) = (self.compiler_made(name), names.len());
+                let mut rest = |names: &mut Vec<String>, env: &mut LtEnv| -> R<()> { if made { while names.len() < start + n { names.push(env.lt(None)?); } } Ok(()) };
                 let declared = self.records.get(name.as_str()).map(|r| r.0.len()).or_else(|| self.sums.get(name.as_str()).map(|s| s.0.len())).unwrap_or(0);
                 let written: Vec<&a::Type> = args.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).collect();
                 if written.is_empty() { for _ in 0..declared { names.push(env.lt(None)?); } }
@@ -634,11 +642,11 @@ impl<'p> Emitter<'p> {
                 let type_args: Vec<&a::Type> = args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).collect();
                 let sem_args = match self.stored(t) { Some(element) => vec![element], None => self.layouts.arguments(t) };
                 if type_args.len() != sem_args.len() {
-                    if sem_args.iter().all(|s| self.slots(*s).ok() == Some(0)) { return Ok(()); }
+                    if sem_args.iter().all(|s| self.slots(*s).ok() == Some(0)) { return rest(names, env); }
                     return out("type written another way", ast.render());
                 }
                 for (ast_arg, sem) in type_args.into_iter().zip(sem_args) { self.walk(ast_arg, sem, env, names)?; }
-                Ok(())
+                rest(names, env)
             }
             (a::Type::Record(written), Shape::Adt(..)) if self.layouts.nominal(t).is_none() && let Some(fields) = self.layouts.get(t).map(|a| a.fields.clone()) => {
                 for field in fields {
@@ -760,7 +768,15 @@ impl<'p> Emitter<'p> {
         // A call trait's `call` the compiler wrote: the one lifetime among its arguments, `self`
         // aside (LIFETIMES-DESIGN §4.5).
         let skip = usize::from(f.made == Some(a::Made::Call) && f.parameters.first().is_some_and(|(n, _)| n == "self"));
-        if matches!(f.made, Some(a::Made::Step { .. })) { return out("generator step", f.name.clone()); }
+        // A generator's step: an item that borrows does so from what the generator holds, by a
+        // rule of its own (`Made::Step`). One that borrows nothing has no lifetime to read.
+        // Nor is one lowered whose generator holds a `&mut`: the step takes it out of `self` beside
+        // the other fields, which the core's loan of the whole of `*self` does not allow.
+        if matches!(f.made, Some(a::Made::Step { .. })) {
+            let unique = sig_params.first().and_then(|t| match t { Ty::Borrow { pointee, .. } => self.layouts.get(pointee.ty()), _ => None })
+                .is_some_and(|record| record.fields.iter().any(|field| matches!(field.ty, Ty::Borrow { mutable: true, .. })));
+            if unique || self.slots(sig_result)? > 0 { return out("generator step", f.name.clone()); }
+        }
         // `-> impl Trait + 'a`: the core has no type whose lifetimes are a set the hidden type's
         // own do not show.
         if matches!(&f.result, a::Type::Named(marker, _) if marker == "#OpaqueResult") { return out("opaque return", f.name.clone()); }
