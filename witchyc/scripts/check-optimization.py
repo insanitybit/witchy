@@ -12144,6 +12144,50 @@ fn main(out: Console<Write>, allocator: Allocator):
             report.unlink()
 
 
+def check_remainder_bounds():
+    source = Path(tmp) / "residues.wy"
+    source.write_text("""import console
+
+type Window:
+    length: U64
+    tag: U64
+
+fn fits(w: &Window, n: U64) -> Bool:
+    let slot = n % w.length
+    if w.tag == 0:
+        return false
+    return slot < w.length
+
+fn change(w: &mut Window, n: U64) -> Bool:
+    let slot = n % w.length
+    w.length = w.tag
+    return slot < w.length
+
+fn main(out: Console<Write>):
+    for i in 0..8:
+        let mut w = Window(i + 1, i % 2)
+        if fits(&w, 24):
+            out.print_int(1)
+        else:
+            out.print_int(2)
+        if change(&mut w, 24):
+            out.print_int(3)
+        else:
+            out.print_int(4)
+""")
+    expected = b"2\n4\n1\n3\n" * 4
+    optimized = inspected_functions(source, expected)
+    disabled = inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE="rembounds")
+    assert "urem " in optimized["fits"] and not re.search(r"icmp(?:\.i64)? ult", optimized["fits"]), optimized["fits"]
+    assert re.search(r"icmp(?:\.i64)? ult", disabled["fits"]), disabled["fits"]
+    assert re.search(r"icmp(?:\.i64)? ult", optimized["change"]), optimized["change"]
+    # A zero divisor must fail even on the path that ignores the slot.
+    source.write_text(source.read_text().replace("Window(i + 1,", "Window(i,"))
+    run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release")
+    stopped = subprocess.run([exe, "--output"], env=env, capture_output=True, timeout=10)
+    assert stopped.returncode != 0 and not stopped.stdout, stopped
+
+
 def check_forwarded_words():
     # The inner reader writes only to its own frame. The outer reader
     # updates an independent exclusive loan before forwarding the key.
@@ -14921,7 +14965,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_forwarded_words, check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
+CHECKS.extend([check_remainder_bounds, check_forwarded_words, check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
 
 
 def run_checks(checks, jobs):

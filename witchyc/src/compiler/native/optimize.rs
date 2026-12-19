@@ -128,6 +128,7 @@ pub(super) struct Pipeline {
     checked_values: bool,
     joined: bool,
     bitfacts: bool,
+    rem_bounds: bool,
     intervals: bool,
     unrestricted: bool,
     broad_reuse: bool,
@@ -351,6 +352,7 @@ impl Pipeline {
         let mut checked_values = literals;
         let mut joined = literals;
         let mut bitfacts = literals;
+        let mut rem_bounds = literals;
         let mut intervals = literals;
         let mut unrestricted = false;
         let mut fields = literals;
@@ -537,6 +539,7 @@ impl Pipeline {
                 "checked-values" => checked_values = false,
                 "joined" => joined = false,
                 "bitfacts" => bitfacts = false,
+                "rembounds" => rem_bounds = false,
                 "intervals" => intervals = false,
                 "interval-policy" => unrestricted = true,
                 "linear" => linear = false,
@@ -695,6 +698,7 @@ impl Pipeline {
             checked_values,
             joined,
             bitfacts,
+            rem_bounds,
             intervals,
             unrestricted,
             broad_reuse,
@@ -2379,6 +2383,7 @@ impl Pipeline {
             stack_reads: self.unread && self.frame_budget.is_some(),
             cycles: self.carried && self.columns && self.induction.is_some(),
             bitfacts: self.bitfacts,
+            rem_bounds: self.rem_bounds,
             intervals: self.intervals,
             unrestricted: self.unrestricted,
             ..Default::default()

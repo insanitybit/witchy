@@ -8,6 +8,7 @@ use cranelift_codegen::ir::{
 use std::collections::HashMap;
 
 mod divisors;
+mod relations;
 
 #[derive(Default)]
 pub(super) struct Counts {
@@ -32,6 +33,7 @@ pub(super) struct Counts {
     pub converged: bool,
     pub joins: Vec<ir::Block>,
     pub bitfacts: bool,
+    pub rem_bounds: bool,
     pub comparisons: usize,
     pub intervals: bool,
     pub unrestricted: bool,
@@ -1095,8 +1097,10 @@ pub(super) fn run_with_loans(
     // (for example publishing a result) do not disturb their hot loop.
     let mut calls_in = None;
     let mut compute = counts.intervals;
+    let mut remainders = false;
     for b in f.layout.blocks() {
         for i in f.layout.block_insts(b) {
+            remainders |= f.dfg.insts[i].opcode() == Op::Urem;
             if compute && f.dfg.insts[i].opcode().is_call() {
                 compute = calls_in.is_none_or(|previous| previous == b)
                     && f.layout.last_inst(b).is_some_and(|t| f.dfg.insts[t].opcode() == Op::Return);
@@ -1296,7 +1300,7 @@ pub(super) fn run_with_loans(
                 if counts.columns && let Key::Compare(cc, a, b) = k && a == b {
                     return compare(cc, f.dfg.value_type(a).bits(), 0, 0).map(i64::from);
                 }
-                // In call-heavy bodies restrict the query to mask tests.
+                // In call-heavy bodies restrict the query to local relations and masks.
                 // Removing unrelated cold checks can disturb hot code layout.
                 if !counts.bitfacts || !(compute || counts.joined) || !executable { return None; }
                 let Key::Compare(cc, a, b) = k else { return None };
@@ -1315,6 +1319,13 @@ pub(super) fn run_with_loans(
                     }
                 };
                 let (a, b) = (source(a), source(b));
+                if remainders && counts.rem_bounds && counts.joined
+                    && let Some(n) = relations::remainder(f, flow, &pending, block, cc, [a, b], &mut fuel)
+                {
+                    counts.comparisons += 1;
+                    record!("{i}=remainder-bound");
+                    return Some(n);
+                }
                 if !compute {
                     // Admit a local mask test even when the surrounding
                     // loop calls out. No value is moved across the call.
@@ -2035,6 +2046,8 @@ mod tests {
             };
             assert_eq!(check(&pending, &mut 0), None);
             assert_eq!(check(&pending, &mut 16), valid.then_some(x));
+            assert_eq!(relations::remainder(&f, &flow, &pending, join,
+                IntCC::UnsignedGreaterThan, [y, x], &mut 16), valid.then_some(1));
             pending.taken.push((branch, 0));
             assert_eq!(check(&pending, &mut 16), Some(x));
             pending.taken[0].1 = 1;
