@@ -3386,9 +3386,9 @@ asked:
 - *Linux signing* (2026-11-23): AWS-LC FIPS builds offline here after all (cmake, a C
   compiler and perl in a local image, Go from another local image, one job): wired as a static
   archive; see native-trusted-executables.md, "Signing on Linux". The user allowed installing
-  what the build needs; nothing was installed or downloaded: the pins are the macOS ones and
-  3B's (aws-lc-rs 1.18.2, aws-lc-fips-sys 0.14.4, the FIPS 4.x line), the sources the crate
-  cache's, cmake 4.5.1/gcc/perl from `3b-audit-nydus-linux:local`, Go from
+  what the build needs; nothing was installed or downloaded: the pins are the macOS ones
+  (aws-lc-rs 1.18.2, aws-lc-fips-sys 0.14.4, the FIPS 4.x line), the sources the crate
+  cache's, cmake 4.5.1/gcc/perl from a local Linux image, Go from
   `golang:1.27.3-alpine` (copied out with `docker cp`, `GOPROXY=off`). The Go toolchain copy, the
   build tree and the installed prefix are kept under
   /Users/cobrien/workspace/generic/witchy-native-manifest-20261123/ (`lc/go`, `lc/target`,
