@@ -8643,3 +8643,16 @@ The [Cores guide](cores.md) describes the public operations.
 - **A library's type parameter and a program's type may share a name** (2026-12-19). `type V<'a>`
   beside `import hashmap` was asked for lifetimes inside `Entry<K, V>`. Such a type is made its
   file's own, as two types of one name already were.
+
+## A record holds up to 256 numbers (2026-12-19)
+
+A record, a sum, a parameter list and a result each held at most 32 numbers, because every one of
+them travels as flattened values. An array on its own already held 256. The limit now is one
+constant, `MOST_SLOTS`, and is 256 for all of them. What is stored on the heap may have 254, as
+the functions that store it take two numbers more. A record still has at most 32 fields.
+
+Why: the regex package kept its program, its filter and its automaton each in a `Vec` of one, as
+the records that own them would have had too many numbers. Nothing in the passes depended on 32.
+
+What it does not do: a large record passed by value is still copied on WebAssembly, where the
+stack is 1 KiB unless `--stack-bytes` says otherwise.

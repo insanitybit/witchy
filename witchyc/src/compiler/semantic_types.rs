@@ -3,8 +3,11 @@ use super::{logical_body::{Ty, FunctionId, Ghost, PointerKind}, properties::Prop
 use crate::{ast as a, diagnostic::Diagnostic};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
+/// The most numbers (slots) a record, a sum or an array holds in all, and the most a function's
+/// parameters or its result hold.
+pub(super) const MOST_SLOTS: usize = 256;
 /// What a record over the size limit is told: what a slot is and what to do instead.
-pub(super) const SLOTS: &str = "this type would hold more than 32 numbers, the most a record, or an array of records or arrays, may hold (aggregate exceeds 32 scalar slots: a slot is one number, so an array field counts once per element and a record field once per number inside it); keep a long array in a variable of its own (an array of numbers alone may have 256 elements) or in a `Vec`, beside the record and not in it";
+pub(super) const SLOTS: &str = "this type would hold more than 256 numbers, the most a type may hold (aggregate exceeds 256 scalar slots: a slot is one number, so an array field counts once per element and a record field once per number inside it); keep a long array, or a part with many fields, in a `Vec` or a `Box`, which takes a few slots however much it holds";
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Diagnostic::new("W0403", 0..0, message) }
 pub(super) const REFERENCE_TO_REFERENCE: &str = "this reference path exceeds 32 layers or would address an erased permission or host handle";
 pub(super) const NOT_BORROWED: &str = "this type argument does not live long enough: it is a reference, or a value that holds one (a view such as `Span`, a generator over a borrowed container, a closure that captured a reference), and the type parameter is bounded `'static`, so the generic code may keep its value for as long as the program runs: give a value that borrows nothing";
@@ -691,7 +694,7 @@ impl Types {
             if !names.insert(name) { return Err(error(format!("duplicate aggregate field: `{name}` is declared twice"))); }
             let field = self.role(ty,params,stack,depth,visits)?;
             role.leaves += field.leaves; role.owners += field.owners;
-            if role.leaves>32 { return Err(error(SLOTS)); }
+            if role.leaves>MOST_SLOTS { return Err(error(SLOTS)); }
         }
         // A `GhostToken` or `GhostCell` is held as an owner is: an array never holds one.
         if self.definitions[id].unique { role.owners = role.owners.max(1); }
@@ -717,19 +720,18 @@ impl Types {
             T::Array(element,n) if (1..=256).contains(n) => { let element=self.role(element,params,stack,depth+1,visits)?;
                 if element.owners!=0 { return Err(error("arrays require Copy elements without ownership")); }
                 let leaves=element.leaves * *n as usize;
-                // An array alone may hold up to 256 numbers: indexed in place it lives in the
-                // frame (concrete.rs). Within a record or sum the 32 limit still holds.
-                if leaves>256 { return Err(error("an array holds at most 256 numbers")); } Ok(Role { leaves, owners: 0 }) },
+                // Indexed in place, an array lives in the frame (concrete.rs).
+                if leaves>MOST_SLOTS { return Err(error("an array holds at most 256 numbers")); } Ok(Role { leaves, owners: 0 }) },
             T::Anonymous(fields) => { let mut role=Role { leaves: 0, owners: 0 };
                 for (_,t) in fields { let field=self.role(t,params,stack,depth+1,visits)?; role.leaves+=field.leaves; role.owners+=field.owners; }
-                if role.leaves>32 { return Err(error(SLOTS)); } Ok(role) },
+                if role.leaves>MOST_SLOTS { return Err(error(SLOTS)); } Ok(role) },
             T::Base(Ty::Unit) => Ok(Role { leaves: 0, owners: 0 }),
             T::Result(ok,err) => { let mut role=Role { leaves: 1, owners: 0 };
                 for arm in [ok,err] { let arm=self.role(arm,params,stack,depth+1,visits)?; role.leaves+=arm.leaves; role.owners+=arm.owners; }
-                if role.leaves>32 { return Err(error(SLOTS)); } Ok(role) },
+                if role.leaves>MOST_SLOTS { return Err(error(SLOTS)); } Ok(role) },
             T::Union(variants) => { let mut role=Role { leaves: 1, owners: 0 };
                 for (_,arm) in variants { let arm=self.role(arm,params,stack,depth+1,visits)?; role.leaves+=arm.leaves; role.owners+=arm.owners; }
-                if role.leaves>32 { return Err(error(SLOTS)); } Ok(role) },
+                if role.leaves>MOST_SLOTS { return Err(error(SLOTS)); } Ok(role) },
             T::Sum(id,args) => {
                 // A sum met inside itself is valid only behind an allocation, where its shape does not matter.
                 let key=*id+(1<<40);
@@ -739,7 +741,7 @@ impl Types {
                 let mut role=Role { leaves: 1, owners: 0 };
                 for (_,arm) in &self.sum_definitions[*id].variants { let arm=self.role(arm,&args,stack,depth+1,visits)?; role.leaves+=arm.leaves; role.owners+=arm.owners; }
                 stack.remove(&key);
-                if role.leaves>32 { return Err(error(SLOTS)); } Ok(role) },
+                if role.leaves>MOST_SLOTS { return Err(error(SLOTS)); } Ok(role) },
             // A `&` field makes the record a view: a value that lives in locals and keeps what
             // it was made from lent. What it points at is judged where the type is made.
             // A `&[T]` field: address and count, and the record is a view (docs/design-slices.md).

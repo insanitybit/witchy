@@ -283,8 +283,8 @@ fn indexed_assignment_preserves_type_and_mutability_checks() {
 
 #[test]
 fn scalarized_shape_and_abi_limits_are_checked_even_when_unused() {
-    rejects("fn unused(x: [U64; 32], extra: U64):\n    return\nfn main():\n    return\n");
-    rejects("type TooBig:\n    values: [U64; 32]\n    extra: U8\nfn main():\n    return\n");
+    rejects("fn unused(x: [U64; 256], extra: U64):\n    return\nfn main():\n    return\n");
+    rejects("type TooBig:\n    values: [U64; 256]\n    extra: U8\nfn main():\n    return\n");
     // Since 2026-11-15 a module holds 4096 functions (6 helpers here) and only what `main`
     // reaches counts; 64 callers of up to 63 functions each keep every body small.
     let reached = |n: usize| {
@@ -372,7 +372,7 @@ fn every_unused_generic_template_is_validated_without_specializing_it() {
         "type Bad<T>:\n    value: Bad<T>\n",
         "type Bad<T>:\n    value: Other<T>\ntype Other<T>:\n    value: Bad<T>\n",
         "type Bad<T>:\n    value: Other<T, T>\ntype Other<T>:\n    value: T\n",
-        "type Bad<T>:\n    value: [U64; 32]\n    extra: T\n",
+        "type Bad<T>:\n    value: [U64; 256]\n    extra: T\n",
         "type Bad<T>:\n    value: T\n    invariant valid(value)\n",
         "type T:\n    value: U8\ntype Bad<T>:\n    value: T\n",
         "type U8<T>:\n    value: T\n",
@@ -395,8 +395,8 @@ fn generic_specializations_are_canonical_and_bounded() {
     let (_, receipt) = witchy_two::wasm::compile_report(source).unwrap();
     assert_eq!(receipt.matches("record:Box<U8>").count(), 1);
 
-    compile("type Pair<T>:\n    x: T\n    y: T\nfn main():\n    let p: Pair<[U8; 16]> = Pair([1; 16], [2; 16])\n").unwrap();
-    rejects("type Pair<T>:\n    x: T\n    y: T\nfn main():\n    let p: Pair<[U8; 17]> = Pair([1; 17], [2; 17])\n");
+    compile("type Pair<T>:\n    x: T\n    y: T\nfn main():\n    let p: Pair<[U8; 128]> = Pair([1; 128], [2; 128])\n").unwrap();
+    rejects("type Pair<T>:\n    x: T\n    y: T\nfn main():\n    let p: Pair<[U8; 129]> = Pair([1; 129], [2; 129])\n");
 
     // 64 distinct array arguments and their Boxes are 128 types, which was once every type a
     // program could have; one more is as ordinary as the rest now (the limit, 4096, is
@@ -746,10 +746,10 @@ fn result_reserved_names_and_constructor_shadowing_fail_before_proof() {
 
 #[test]
 fn result_carrier_limits_count_the_tag_and_both_arm_ranges() {
-    compile("fn exact(r: Result<[U64; 15], [U64; 16]>):\n    return\nfn main():\n    return\n").unwrap();
-    compile("fn exact(r: Result<[U64; 31], ()>):\n    return\nfn main():\n    return\n").unwrap();
-    rejects("fn too_big(r: Result<[U64; 16], [U64; 16]>):\n    return\nfn main():\n    return\n");
-    rejects("fn too_big(r: Result<[U64; 32], ()>):\n    return\nfn main():\n    return\n");
+    compile("fn exact(r: Result<[U64; 127], [U64; 128]>):\n    return\nfn main():\n    return\n").unwrap();
+    compile("fn exact(r: Result<[U64; 255], ()>):\n    return\nfn main():\n    return\n").unwrap();
+    rejects("fn too_big(r: Result<[U64; 128], [U64; 128]>):\n    return\nfn main():\n    return\n");
+    rejects("fn too_big(r: Result<[U64; 256], ()>):\n    return\nfn main():\n    return\n");
 }
 
 #[test]
@@ -1043,16 +1043,16 @@ fn main(arena: Allocator):
 }
 
 #[test]
-fn typed_storage_thirty_carrier_boundary_is_checked_before_payload() {
-    for n in [30, 31, 32] {
+fn typed_storage_carrier_boundary_is_checked_before_payload() {
+    for n in [254, 255, 256] {
         let source = format!("fn a(owner: Box<[U8; {n}]>):\n    let _ = memory.unbox(owner)\nfn main():\n    return\n");
-        if n == 30 { compile(&source).unwrap(); }
-        else { linear_w0401_refuses(&source, "at most 30 element carriers"); }
+        if n == 254 { compile(&source).unwrap(); }
+        else { linear_w0401_refuses(&source, "at most 254 element carriers"); }
         let (_, report) = witchy_two::wasm::compile_report(&format!("fn a(p: &mut Allocation<[U8; {n}]>):\n    return\nfn main(arena: Allocator):\n    return\n")).unwrap();
-        assert!(report.contains(&format!("\"initialized_operations\":{},\"element_carriers\":{n}", n == 30)));
+        assert!(report.contains(&format!("\"initialized_operations\":{},\"element_carriers\":{n}", n == 254)));
     }
     // The wider array can still travel behind an allocation pointer.
-    compile("fn pass(b: Allocation<[U8; 32]>) -> Allocation<[U8; 32]>:\n    return b\nfn main():\n    return\n").unwrap();
+    compile("fn pass(b: Allocation<[U8; 256]>) -> Allocation<[U8; 256]>:\n    return b\nfn main():\n    return\n").unwrap();
 }
 
 #[test]
@@ -1080,7 +1080,7 @@ fn typed_storage_unique_loans_outer_loans_and_owner_replacement_remain_closed() 
 fn typed_storage_argument_stages_and_enclosing_loan_cleanup_are_discriminating() {
     for (source, reason) in [
         ("fn main():\n    memory.init_unchecked(1, 0, 2)\n", "typed storage requires an Allocation reference"),
-        ("fn bad(p: Box<[U8; 31]>):\n    let _ = memory.unbox(p)\nfn main():\n    return\n", "at most 30 element carriers"),
+        ("fn bad(p: Box<[U8; 255]>):\n    let _ = memory.unbox(p)\nfn main():\n    return\n", "at most 254 element carriers"),
     ] { linear_w0401_refuses(source, reason); }
     let error = compile("lemma good(x: U64):\n    ensures x == x\n    proof:\n        auto\nfn bad(p: &mut Allocation<U8>):\n    memory.init_unchecked(p, 0, true)\nfn main():\n    return\n").unwrap_err();
     assert_eq!(error.code, "W0402"); // invalid payload is checked before any Lean invocation
@@ -1243,14 +1243,14 @@ fn semantic_logical_unit_binders_and_wide_bindings_lower_to_separate_ranges() {
 
 #[test]
 fn physical_target_obligations_refuse_after_semantics_before_proof_or_emission() {
-    linear_w0401_refuses("fn bad(a: [U8; 32], extra: U64):\n    return\nfn main():\n    return\n", "at most 32 scalar parameters");
+    linear_w0401_refuses("fn bad(a: [U8; 256], extra: U64):\n    return\nfn main():\n    return\n", "at most 256 scalar parameters");
     let body=(0..1025).map(|i|format!("    let local{i} = 1\n")).collect::<String>();
     linear_w0401_refuses(&format!("fn bad():\n{body}fn main():\n    return\n"), "at most 1024 scalar locals");
-    for n in [31, 32] {
-        linear_w0401_refuses(&format!("fn bad(owner: Box<[U8; {n}]>):\n    let _ = memory.unbox(owner)\nfn main():\n    return\n"), "at most 30 element carriers");
+    for n in [255, 256] {
+        linear_w0401_refuses(&format!("fn bad(owner: Box<[U8; {n}]>):\n    let _ = memory.unbox(owner)\nfn main():\n    return\n"), "at most 254 element carriers");
     }
-    let wide="fn bad() -> Result<[U8; 32], U64>:\n    return Err(0)\nfn main():\n    return\n";
-    let e=compile(wide).unwrap_err(); assert_eq!(e.code,"W0403");assert!(e.message.contains("32 private carriers"));
+    let wide="fn bad() -> Result<[U8; 256], U64>:\n    return Err(0)\nfn main():\n    return\n";
+    let e=compile(wide).unwrap_err(); assert_eq!(e.code,"W0403");assert!(e.message.contains("256 private carriers"));
     let e=witchy_two::wasm::inspect(wide).unwrap_err();assert_eq!(e.code,"W0403");
 }
 
@@ -1313,9 +1313,9 @@ fn generic_inference_and_unused_bodies_refuse_without_a_concrete_standin() {
 fn generic_sccs_keep_scopes_and_propagate_real_target_constraints() {
     compile("fn left<T>(x: T, again: Bool) -> T:\n    if again:\n        return right(x, false)\n    return x\nfn right<U>(x: U, again: Bool) -> U:\n    if again:\n        return left(x, false)\n    return x\nfn main():\n    let a: U8 = left(1,true)\n    let b: U64 = left(2,false)\n").unwrap();
     linear_w0401_refuses("fn grow<T>(x: T):\n    grow([x; 2])\nfn main():\n    return\n", "polymorphic recursion requires identical type substitutions");
-    let transitive="fn unwrap<T>(p: Box<T>) -> T:\n    return memory.unbox(p)\nfn relay<U>(p: Box<U>) -> U:\n    return unwrap(p)\nfn bad(p: Box<[U8;31]>) -> [U8;31]:\n    return relay(p)\nfn main():\n    return\n";
-    linear_w0401_refuses(transitive,"at most 30 element carriers");
-    linear_w0401_refuses("fn duo<T>(a: T,b: T) -> T:\n    return a\nfn main():\n    let a: [U8;17] = [1;17]\n    let result = duo(a,a)\n", "at most 32 scalar parameters");
+    let transitive="fn unwrap<T>(p: Box<T>) -> T:\n    return memory.unbox(p)\nfn relay<U>(p: Box<U>) -> U:\n    return unwrap(p)\nfn bad(p: Box<[U8;255]>) -> [U8;255]:\n    return relay(p)\nfn main():\n    return\n";
+    linear_w0401_refuses(transitive,"at most 254 element carriers");
+    linear_w0401_refuses("fn duo<T>(a: T,b: T) -> T:\n    return a\nfn main():\n    let a: [U8;129] = [1;129]\n    let result = duo(a,a)\n", "at most 256 scalar parameters");
 }
 
 const GENERIC_BOX_OPS: &str = r#"fn roundtrip<T>(arena: &Allocator, item: T) -> Result<T, T>:

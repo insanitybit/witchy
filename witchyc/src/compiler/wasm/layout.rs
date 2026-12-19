@@ -1,7 +1,7 @@
 //! One descriptor drives concrete aggregate typing, ABI shapes and frame storage.
 //! Record ownership follows one field spine; physical cells never grant Copy.
 use super::ir::Ty;
-use crate::diagnostic::Diagnostic;
+use crate::{compiler::semantic_types::MOST_SLOTS, diagnostic::Diagnostic};
 use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -204,7 +204,7 @@ impl Layouts {
             counts.push(flat.len() as u32);
             carriers.extend(flat);
         }
-        if carriers.len() > 32 { return Err(error("a sum value exceeds 32 private carriers including its tag")); }
+        if carriers.len() > MOST_SLOTS { return Err(error("a sum value exceeds 256 private carriers including its tag")); }
         // In memory: the tag, then each variant's value laid out as its own type, all of them in
         // the one space after the tag: a value holds one variant, so they share it. Writes of
         // a variant's cells are conditional on the tag (`guards`), so one never overwrites another.
@@ -280,7 +280,7 @@ impl Layouts {
     /// No layout is manufactured for an unused generic record.
     pub fn templates_receipt(&self) -> Option<String> { self.templates.clone() }
     pub fn aggregate_into(&mut self, kind: Kind, fields: Vec<(String, Ty)>, into: Option<u32>) -> Result<Ty> {
-        // A record has at most 32 fields and 32 numbers in all; an array alone up to 256 of each.
+        // A record has at most 32 fields and an array 256 elements.
         let most = if matches!(kind, Kind::Array(..)) { 256 } else { 32 };
         if fields.is_empty() || fields.len() > most {
             return Err(error("aggregate shape limit"));
@@ -345,7 +345,7 @@ impl Layouts {
             } else {
                 flat.extend(self.flat(ty));
             }
-            if flat.len() > most {
+            if flat.len() > MOST_SLOTS {
                 return Err(error(crate::compiler::semantic_types::SLOTS));
             }
             output.push(Field {

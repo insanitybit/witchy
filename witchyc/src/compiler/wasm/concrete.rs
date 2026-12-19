@@ -1,5 +1,5 @@
 //! Sole logical-body -> concrete layout/register/frame boundary. No AST or ownership recheck.
-use crate::compiler::{logical_body as s, logical_place, semantic_types::{Types, LayoutEntry, Kind as SemanticKind}};
+use crate::compiler::{logical_body as s, logical_place, semantic_types::{Types, LayoutEntry, MOST_SLOTS, Kind as SemanticKind}};
 use super::{ir::{self as c, StorageOp}, layout::{Layouts, Kind}, place::{Place,Projection}, frame::Frame, match_arm::Arm, borrow::Pointee};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, HashMap};
@@ -352,9 +352,9 @@ impl Lower<'_> {
             ranges.push(locals.len() as u32); let t=self.ty(local.ty)?;locals.extend(self.layouts.flat(t));
         }
         let mut params=Vec::new(); for t in f.params {let t=self.ty(t)?;params.extend(self.layouts.flat(t));}
-        if params.len()>32 {return Err(Diagnostic::new("W0401",0..0,"at most 32 scalar parameters"));}
+        if params.len()>MOST_SLOTS {return Err(Diagnostic::new("W0401",0..0,"at most 256 scalar parameters"));}
         let result=self.ty(f.result)?;
-        if self.layouts.flat(result).len()>32 {return Err(Diagnostic::new("W0401",0..0,"a result holds at most 32 numbers: return a large array through `&mut`"));}
+        if self.layouts.flat(result).len()>MOST_SLOTS {return Err(Diagnostic::new("W0401",0..0,"a result holds at most 256 numbers: return more through `&mut`"));}
         self.indexed.clear();
         let body=self.block(std::sync::Arc::unwrap_or_clone(f.body),&ranges)?;
         // Arrays indexed in place join the addressed locals in the frame (benchmark: `a[i]` on a
@@ -475,7 +475,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     }
     for t in plan.constant_limits.iter().chain(plan.instances.iter().flat_map(|i|i.function.element_limits.iter())) {let t=lower.ty(*t)?;
         if lower.layouts.flat(t).len()>super::allocator::ELEMENT_CARRIERS {
-            return Err(Diagnostic::new("W0401",0..0,"initialized allocation operations require at most 30 element carriers"));
+            return Err(Diagnostic::new("W0401",0..0,"initialized allocation operations require at most 254 element carriers"));
         }
     }
     for entry in &plan.types.order {
@@ -490,7 +490,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     let allocator=holds(&|t| t==s::Ty::Allocator);
     let heap=allocator || holds(&|t| matches!(t,s::Ty::Allocation(_)) || plan.types.get(t).is_some_and(|a| a.fields.iter().any(|f| matches!(f.ty,s::Ty::Allocation(_)))));
     // A body nothing reaches is not emitted, but the limits its types decide hold for it as for
-    // any other, so a function is not refused only once something calls it: 32 numbers of
+    // any other, so a function is not refused only once something calls it: 256 numbers of
     // parameters and of result, and 1024 locals outside the frame. Arrays are left out of that
     // count here, since one indexed in place lives in the frame and only lowering says which:
     // the count never refuses what lowering would accept. Laid out apart, so nothing about these
@@ -502,9 +502,9 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
         let refuse=|message:&str| Diagnostic::new("W0401",at.clone(),format!("in `{name}`: {message}"));
         let mut params=0;
         for t in &i.function.params { let t=probe.ty(*t)?; params+=probe.layouts.flat(t).len(); }
-        if params>32 { return Err(refuse("at most 32 scalar parameters")); }
+        if params>MOST_SLOTS { return Err(refuse("at most 256 scalar parameters")); }
         let result=probe.ty(i.function.result)?;
-        if probe.layouts.flat(result).len()>32 { return Err(refuse("a result holds at most 32 numbers: return a large array through `&mut`")); }
+        if probe.layouts.flat(result).len()>MOST_SLOTS { return Err(refuse("a result holds at most 256 numbers: return more through `&mut`")); }
         let mut locals=0;
         for local in &i.function.locals {
             if matches!(local.ty, s::Ty::Aggregate(_)) && plan.types.get(local.ty).is_some_and(|a| matches!(a.kind, crate::compiler::semantic_types::Kind::Array(..))) { continue; }

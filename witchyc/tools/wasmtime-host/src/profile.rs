@@ -27,6 +27,8 @@ pub struct Granted {
 
 const FUNCTIONS: u32 = 4096;
 const LOCALS: u32 = 4096;
+/// The compiler's `MOST_SLOTS`: what a function's parameters, or its results, hold at most.
+const MOST_SLOTS: u32 = 256;
 const INSTRUCTIONS: u64 = 65_536;
 /// The frame profile's stack top (src/compiler/layout: the stack ends here, below the heap).
 pub(crate) const STACK_HIGH: i64 = 66_560;
@@ -289,8 +291,8 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
                 for _ in 0..s.count(FUNCTIONS + 2)? {
                     if s.byte()? != 0x60 { return Err("only function types allowed".into()); }
                     let (mut params, mut results) = (Vec::new(), Vec::new());
-                    for _ in 0..s.count(32)? { params.push(s.byte()?); }
-                    for _ in 0..s.count(32)? { results.push(s.byte()?); }
+                    for _ in 0..s.count(MOST_SLOTS)? { params.push(s.byte()?); }
+                    for _ in 0..s.count(MOST_SLOTS)? { results.push(s.byte()?); }
                     if params.iter().chain(&results).any(|t| *t != I32 && *t != I64 && *t != F64) { return Err("only i32/i64/f64 values allowed".into()); }
                     types.push(Type { params, results });
                 }
