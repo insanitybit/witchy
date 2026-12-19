@@ -604,6 +604,13 @@ fn object(
     let allocator_marker = grants & 2 != 0 && !checked_mode
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
     let mut demanded = optimizer.demand(&plan, allocator_marker, &layout, candidates.selective())?;
+    let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
+    let infer_ranges = !checked_mode && range_mode != "off";
+    let table_inputs = if infer_ranges && range_mode != "no-guards" && optimizer.shared_tables > 0 {
+        body::contents::shared::incoming(&plan, &layout, &mut demanded, optimizer.shared_tables)
+    } else {
+        Default::default()
+    };
     let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget, optimizer.byte_path_budget, optimizer.prefix_keys);
     let mut functions = plan
         .instances
@@ -756,8 +763,6 @@ fn object(
     let mut literals = std::collections::BTreeMap::new();
     let mut frozen = std::collections::BTreeMap::new();
     let mut context = module.make_context();
-    let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
-    let infer_ranges = !checked_mode && range_mode != "off";
     let alias_enabled = alias::enabled();
     let alias_report = std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some();
     let dump_clif = std::env::var("WITCHY_NATIVE_CLIF").ok();
@@ -870,7 +875,7 @@ fn object(
         let contents = if infer_ranges && range_mode != "no-guards"
             && !(function.proved_array_bounds && function.proved_slice_bounds)
         {
-            optimizer.contents(i, source, &plan, &layout)?
+            optimizer.contents(i, source, &plan, &layout, table_inputs.get(&i).map_or(&[], Vec::as_slice))?
         } else {
             Default::default()
         };

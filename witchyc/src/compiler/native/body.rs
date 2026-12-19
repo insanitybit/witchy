@@ -819,6 +819,13 @@ impl Body<'_, '_> {
         Ok(addr)
     }
 
+    fn index_trap(&mut self, past: Value, index: Value, len: Value, high: Option<u64>) {
+        let trap = self.fb.ins().trapnz(past, TRAP);
+        if let Some(high) = high && self.lookups.len() < 64 {
+            self.lookups.push(super::ranges::Lookup { trap, index, len, high });
+        }
+    }
+
     fn index_address(
         &mut self,
         addr: Value,
@@ -832,10 +839,7 @@ impl Body<'_, '_> {
                 .fb
                 .ins()
                 .icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
-            let trap = self.fb.ins().trapnz(past, TRAP);
-            if let Some(high) = high && self.lookups.len() < 64 {
-                self.lookups.push(super::ranges::Lookup { trap, index, len, high });
-            }
+            self.index_trap(past, index, len, high);
         }
         let stride = self.layout.storage(ty)?.size;
         Ok(self.offset(addr, index, stride))

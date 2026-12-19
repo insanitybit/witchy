@@ -48,7 +48,10 @@ impl Body<'_, '_> {
                 |_| Ok(vec![index]),
             )
         } else {
-            self.fb.ins().trapnz(past, TRAP);
+            let limit = if let Reach::Trap(site) = reach {
+                self.contents.limit(CheckSite::Slice(site))
+            } else { None };
+            self.index_trap(past, index, length, limit);
             Ok(vec![self.offset(address, index, stride)])
         }
     }

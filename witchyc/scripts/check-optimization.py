@@ -12556,6 +12556,105 @@ fn main(out: Console<Write>, heap: Allocator):
     assert outcomes[0] == outcomes[1]
 
 
+def check_shared_table_inputs():
+    src = Path(tmp) / "routing.wy"
+    program = """import console
+import int
+import vec
+
+type Routing:
+    inputs: Vec<[U16; 3]>
+    outputs: Vec<[U16; 2]>
+
+fn origin(heap: &Allocator) -> Routing:
+    let Ok(a): Vec<[U16; 3]> = Vec.filled(heap, 5, [0; 3]) else Err(code):
+        unreachable
+    let Ok(b): Vec<[U16; 2]> = Vec.filled(heap, 5, [2; 2]) else Err(code):
+        unreachable
+    let mut inputs = a
+    let mut outputs = b
+    for row in 0..5:
+        let x = inputs.cell_mut(row)
+        for col in 0..3:
+            (*x)[col] = U16.truncate(row * 3 + col)
+        let y = outputs.cell_mut(row)
+        (*y)[0] = U16.truncate(row / 2 + 3)
+        (*y)[1] = U16.truncate(row)
+    return Routing(inputs, outputs)
+
+fn process(r: &Routing, src: &[U64], dst: &mut [U64], row: U64) -> U64:
+    let x = r.inputs.cell(row)
+    let y = r.outputs.cell(row)
+    let a = U16.to_u64((*x)[row % 3])
+    let b = U16.to_u64((*y)[row % 2])
+    dst[b] = src[a] + row
+    return dst[b]
+
+fn fill(heap: &Allocator, r: &Routing, stop: U64) -> U64:
+    let Ok(source): Vec<U64> = Vec.filled(heap, 15, 5) else Err(code):
+        unreachable
+    let Ok(sink): Vec<U64> = Vec.filled(heap, 6, 1) else Err(code):
+        unreachable
+    let mut work = sink
+    let src = source.as_slice()
+    let dst = work.as_mut_slice()
+    let mut total: U64 = 0
+    for i in 0..stop:
+        total += process(r, src, dst, i)
+    let value = total + dst[3]
+    source.close()
+    work.close()
+    return value
+
+fn main(out: Console<Write>, heap: Allocator):
+    let routes = origin(&heap)
+    for n in 0..6:
+        out.print_int(fill(&heap, &routes, n))
+    let Routing(a,b) = routes
+    a.close()
+    b.close()
+"""
+    expected = b"1\n10\n16\n23\n34\n43\n"
+
+    def checks(text, **options):
+        src.write_text(text)
+        code = inspected_functions(src, expected, "--allocator", **options)["process"]
+        return code.count("trapnz")
+
+    # A read and a store use different fields, each initialized through
+    # a row loan. Both sources cross another private function boundary.
+    ref = checks(program, WITCHY_NATIVE_OPT_DISABLE="sharedtables")
+    assert checks(program) == ref - 2 == 1  # Keep the checked addition.
+    before = "    let mut total: U64 = 0"
+    # A second caller with fewer elements defeats only the source proof.
+    short = """    let tiny: [U64; 14] = [5; 14]
+    let _ = process(r, tiny.slice(), dst, 1)
+"""
+    assert checks(program.replace(before, short + before)) == ref - 1
+    # A second producer whose table has changed defeats both proofs,
+    # even though this particular invocation uses a different row.
+    altered = """    let mut other = origin(heap)
+    let part = other.inputs.cell_mut(0)
+    (*part)[0] = 27
+    let _ = process(&other, src, dst, 1)
+    let Routing(u, v) = other
+    u.close()
+    v.close()
+"""
+    assert checks(program.replace(before, altered + before)) == ref
+    # Neither a later copy of the counter nor an already used descriptor
+    # qualifies as an unchanged input to the proof.
+    late = program.replace("""        for col in 0..3:
+            (*x)[col] = U16.truncate(row * 3 + col)""", """        let mut index: U64 = 0
+        while index < 3:
+            index += 1
+            let col = index
+            (*x)[col - 1] = U16.truncate(row * 3 + col)""")
+    assert checks(late) == ref - 1
+    use = "    let dst = work.as_mut_slice()"
+    assert checks(program.replace(use, "    if work.len() == 0:\n        unreachable\n" + use)) == ref - 1
+
+
 def check_bound_inputs():
     src = Path(tmp) / "stride.wy"
     src.write_text("""import console
@@ -14654,7 +14753,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_dispatch_state])
+CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
 
 
 def run_checks(checks, jobs):

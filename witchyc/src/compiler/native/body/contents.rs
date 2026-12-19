@@ -3,6 +3,7 @@
 //! Its upper bound includes every write on every path, including subsequent
 //! loop iterations. Losing track of a writable alias invalidates the root
 //! for the whole analysis. No fact licenses an access to the source table.
+pub(in crate::compiler::native) mod shared;
 use super::{CheckSite, Layout, Logical as V, LogicalFunction as Function, Place, Projection, Stmt, Ty};
 use crate::compiler::{
     instances::Plan,
@@ -18,6 +19,7 @@ enum View {
     Array,
     Buffer,
     Owner(u32),
+    Record,
     Slice,
     Cell,
 }
@@ -43,6 +45,8 @@ struct Scan<'a> {
     nesting: usize,
     roots: Vec<Option<u64>>,
     classes: [u16; 16],
+    // A record can carry several independently initialized owners.
+    members: Vec<(usize, u32, usize, u32)>,
     // Store the use until all writes have been examined. A duplicated
     // check site cannot provide a unique identity for lowering.
     sites: Vec<(CheckSite, Option<usize>)>,
@@ -72,7 +76,33 @@ impl Frame<'_> {
     }
 }
 
-impl Scan<'_> {
+fn loop_copy(frame: &Frame, test: &Expr, body: &[Stmt]) -> Option<(u32, u64)> {
+    let V::Binary(_, Binary::Lt, left, right) = &test.kind else { return None };
+    let Stmt::Set(slot, value) = body.first()? else { return None };
+    let root = |x: &Expr| match &x.kind {
+        V::ReadPlace(p) if !p.pointer && p.projections.is_empty() && matches!(x.ty, Ty::Unsigned(_)) => {
+            Some(p.root)
+        }
+        _ => None,
+    };
+    if root(left)? != root(value)? {
+        return None;
+    }
+    let limit = match right.kind {
+        V::U64(n) => n,
+        _ => match frame.locals.get(root(right)? as usize)? {
+            Some(Upper(n)) => *n,
+            _ => return None,
+        },
+    };
+    Some((*slot, limit.checked_sub(1)?))
+}
+
+impl<'a> Scan<'a> {
+    fn new(plan: &'a Plan, layout: &'a Layout<'a>, left: usize) -> Self {
+        Self { plan, layout, left, nesting: 0, roots: vec![], classes: [0; 16], sites: vec![], members: vec![] }
+    }
+
     fn spend(&mut self, amount: usize) -> Option<()> {
         if amount > self.left {
             self.left = 0;
@@ -93,8 +123,15 @@ impl Scan<'_> {
     }
 
     fn forget(&mut self, fact: Fact) {
-        if let Object(id, _) | First(id, _) | Both(id, _) = fact {
+        if let Object(id, view) | First(id, view) | Both(id, view) = fact {
             self.roots[id] = Some(u64::MAX);
+            if view == Record {
+                for &(parent, _, child, _) in &self.members {
+                    if parent == id {
+                        self.roots[child] = Some(u64::MAX);
+                    }
+                }
+            }
         }
     }
 
@@ -142,6 +179,13 @@ impl Scan<'_> {
                 self.index(frame, value, CheckSite::Array(*site))?;
             }
             fact = match (fact, step) {
+                (Object(id, Record), Projection::Field { ordinal }) => self
+                    .members
+                    .iter()
+                    .find_map(|&(parent, member, child, pointer)| {
+                        (parent == id && member == *ordinal).then_some(Object(child, Owner(pointer)))
+                    })
+                    .unwrap_or_default(),
                 (Object(id, Owner(field)), Projection::Field { ordinal }) if field == *ordinal => {
                     Object(id, Buffer)
                 }
@@ -190,7 +234,7 @@ impl Scan<'_> {
                         (None, _) => value,
                         (Some(a), b) if a == b => a,
                         (Some(a @ First(..)), Other) | (Some(Other), a @ First(..)) => a,
-                        (Some(Both(a, x)), Both(b, y)) if x == y => {
+                        (Some(Both(a, x)), Both(b, y)) if x == y && x != Record => {
                             self.unite(a, b);
                             Both(a, x)
                         }
@@ -208,7 +252,16 @@ impl Scan<'_> {
                 }
                 Stmt::While(e, body, _) => {
                     self.expr(frame, e)?;
-                    self.block(frame, body)?;
+                    // At the first operation on the taken edge a direct
+                    // copy of the tested counter is below the unchanged
+                    // endpoint. The counter itself need not be invariant.
+                    if let Some((slot, high)) = loop_copy(frame, e, body) {
+                        self.spend(2)?;
+                        frame.bind(slot, Upper(high))?;
+                        self.block(frame, &body[1..])?;
+                    } else {
+                        self.block(frame, body)?;
+                    }
                 }
                 Stmt::Match { value, arms } => {
                     let source = self.expr(frame, value)?;
@@ -250,14 +303,22 @@ impl Scan<'_> {
         Some(frame.returns.unwrap_or_default())
     }
 
+    fn row(&self, ty: Ty) -> bool {
+        self.layout.types.get(ty).is_some_and(|a| matches!(a.kind, Kind::Array(Ty::Unsigned(_), _)))
+    }
+
+    fn element(&self, ty: Ty) -> View {
+        let element = if let Ty::Borrow { pointee, .. } = ty { pointee.ty() } else { ty };
+        if self.row(element) { Array } else { Cell }
+    }
+
     fn allocation(&self, ty: Ty) -> bool {
         match ty {
-            Ty::Allocation(i) => self
-                .layout
-                .types
-                .element_layouts()
-                .get(i as usize)
-                .is_some_and(|el| el.direct && matches!(el.element, Ty::Unsigned(_))),
+            Ty::Allocation(i) => {
+                self.layout.types.element_layouts().get(i as usize).is_some_and(|el| {
+                    el.direct && (matches!(el.element, Ty::Unsigned(_)) || self.row(el.element))
+                })
+            }
             _ => false,
         }
     }
@@ -324,15 +385,17 @@ impl Scan<'_> {
             },
             V::SliceIndex(xs, i, _) | V::SliceAt(xs, i, _) => {
                 let source = self.expr(frame, xs)?;
-                if let V::SliceIndex(_, _, Some(site)) = e.kind {
+                if let V::SliceIndex(_, _, Some(site)) | V::SliceAt(_, _, Reach::Trap(site)) = e.kind {
                     self.index(frame, i, CheckSite::Slice(site))?;
                 } else {
                     self.expr(frame, i)?;
                 }
                 match source {
                     Object(id, Slice) if matches!(e.ty, Ty::Unsigned(_)) => Read(id),
-                    Object(id, Slice) if matches!(e.kind, V::SliceAt(_, _, Reach::Result)) => First(id, Cell),
-                    Object(id, Slice) => Object(id, Cell),
+                    Object(id, Slice) if matches!(e.kind, V::SliceAt(_, _, Reach::Result)) => {
+                        First(id, self.element(self.layout.types.result_sum(e.ty)?.arms[0]))
+                    }
+                    Object(id, Slice) => Object(id, self.element(e.ty)),
                     _ => Unknown,
                 }
             }
@@ -346,6 +409,12 @@ impl Scan<'_> {
                 let lhs = self.expr(frame, a)?;
                 let rhs = self.expr(frame, b)?;
                 match (op, lhs, rhs) {
+                    (Binary::Div, Upper(a), _)
+                        if let V::U64(b) = b.kind
+                            && b != 0 =>
+                    {
+                        Upper(a / b)
+                    }
                     (Binary::Rem, Upper(a), Upper(b)) if b > 0 => Upper(a.min(b - 1)),
                     (Binary::Rem, _, Upper(n)) if n > 0 => Upper(n - 1),
                     (Binary::Add, Upper(a), Upper(b)) => a.checked_add(b).map_or(Unknown, Upper),
@@ -383,6 +452,19 @@ impl Scan<'_> {
                         Upper(n) => high = high.max(n),
                         Object(id, Buffer) if matches!(kind, Kind::Record(_)) && owner == Unknown => {
                             owner = Object(id, Owner(ordinal as u32))
+                        }
+                        Object(child, Owner(pointer))
+                            if matches!(kind, Kind::Record(_))
+                                && matches!(owner, Unknown | Object(_, Record)) =>
+                        {
+                            if owner == Unknown {
+                                owner = self.fresh(None, Record)?;
+                            }
+                            let Object(parent, Record) = owner else { return None };
+                            if self.members.len() == 16 {
+                                return None;
+                            }
+                            self.members.push((parent, ordinal as u32, child, pointer));
                         }
                         other => {
                             self.forget(other);
@@ -426,7 +508,7 @@ impl Scan<'_> {
                 let left = self.place(frame, a)?;
                 let right = self.place(frame, b)?;
                 match (left, right) {
-                    (Object(i, v), Object(j, w)) if v == w && a.ty == b.ty => self.unite(i, j),
+                    (Object(i, v), Object(j, w)) if v == w && v != Record && a.ty == b.ty => self.unite(i, j),
                     (Unknown, Unknown) => {}
                     _ => return None,
                 }
@@ -456,12 +538,25 @@ impl Scan<'_> {
                 };
                 use StorageOp::*;
                 match op {
+                    GetUnchecked | TakeUnchecked if self.row(e.ty) => Object(id, Array),
                     GetUnchecked | TakeUnchecked => Read(id),
-                    RefUnchecked | MutUnchecked => Object(id, Cell),
+                    RefUnchecked | MutUnchecked => Object(id, self.element(e.ty)),
                     SliceUnchecked => Object(id, Slice),
                     InitUnchecked | FillUnchecked | ReplaceUnchecked => {
-                        self.write(id, data);
-                        if matches!(op, ReplaceUnchecked) { Read(id) } else { Unknown }
+                        // Keep the union of all initialized values of a
+                        // fixed row, including writes through row loans.
+                        if let Object(row, Array) = data {
+                            self.unite(id, row);
+                        } else {
+                            self.write(id, data);
+                        }
+                        if !matches!(op, ReplaceUnchecked) {
+                            Unknown
+                        } else if self.row(e.ty) {
+                            Object(id, Array)
+                        } else {
+                            Read(id)
+                        }
                     }
                     MovePrefixUnchecked => {
                         let Object(target, Buffer) = data else { return None };
@@ -511,13 +606,13 @@ pub(in crate::compiler::native) fn analyze(
     plan: &Plan,
     layout: &Layout<'_>,
     budget: &mut usize,
+    inputs: &[shared::Argument],
 ) -> Bounds {
     if *budget == 0 || f.checks == 0 || f.locals.len() > 192 || f.suspends {
         return Bounds::default();
     }
     let allowance = (*budget).min(2048);
-    let mut scan =
-        Scan { plan, layout, left: allowance, nesting: 0, roots: vec![], classes: [0; 16], sites: vec![] };
+    let mut scan = Scan::new(plan, layout, allowance);
     if !f.locals.iter().any(|local| {
         let ty = match local.ty {
             Ty::Borrow { pointee, .. } => pointee.ty(),
@@ -527,15 +622,17 @@ pub(in crate::compiler::native) fn analyze(
     }) {
         return Bounds::default();
     }
-    if !f.locals.iter().skip(f.params.len()).any(|local| {
-        let ty = local.ty;
-        scan.owner(ty)
-            || matches!(ty, Ty::Aggregate(_))
-                && layout.aggregate(ty).is_ok_and(|a| matches!(a.kind, Kind::Array(Ty::Unsigned(_), _)))
-    }) {
+    if inputs.is_empty()
+        && !f.locals.iter().skip(f.params.len()).any(|local| {
+            let ty = local.ty;
+            scan.owner(ty)
+                || matches!(ty, Ty::Aggregate(_))
+                    && layout.aggregate(ty).is_ok_and(|a| matches!(a.kind, Kind::Array(Ty::Unsigned(_), _)))
+        })
+    {
         return Bounds::default();
     }
-    let result = scan.function(f, &[], 0);
+    let result = scan.seed(f, inputs);
     *budget -= allowance - scan.left;
     if result.is_none() {
         return Bounds::default();

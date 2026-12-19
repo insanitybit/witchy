@@ -471,10 +471,10 @@ pub(super) const REVISIT: Contract = Contract {
 pub(super) const CONTENTS: Contract = Contract {
     name: "contents",
     requires: "verified specialized bodies,private initialized storage",
-    reads: "typed places,allocation operations,all stores,callee bodies,check sites",
-    writes: "typed input ranges at array and slice accesses",
+    reads: "typed places,allocation operations,all stores,callee bodies,incoming calls,check sites",
+    writes: "private slice extent bounds,typed input ranges at array and slice accesses",
     invalidates: "none before lowering",
-    charges: "local slots,statements,expressions,projections",
+    charges: "local slots,statements,expressions,projections,call edges",
     consumers: "lower,ranges",
 };
 
