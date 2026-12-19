@@ -97,7 +97,7 @@ def check(client, fixture, work):
                         tls.sendall(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
                         try:
                             tls.unwrap().close()
-                        except (ssl.SSLEOFError, ConnectionResetError):
+                        except (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError):
                             pass
 
         def command(expected_source, destination=output):

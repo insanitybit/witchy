@@ -214,6 +214,7 @@ fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
     // (docs/decisions.md, 2026-12-11). Its loans are followed as the holder's.
     for source in [
         "type Keep<'a>:\n    value: Result<Result<&'a U64, U64>, U64>\n",
+        "type Keep<'a>:\n    value: Option<&'a mut U64>\n",
         "type Keep<T>:\n    value: T\n\nfn store(value: Keep<Result<Result<&U64, U64>, U64>>):\n    return\n",
         "fn store(value: .{held: Result<Result<&U64, U64>, U64>}):\n    return\n",
         "fn read(value: &Result<Result<&U64, U64>, U64>):\n    return\n",
@@ -228,8 +229,6 @@ fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
         "fn store(value: [Result<&mut U64, U64>; 2]):\n    return\n",
         // The Allocation sees an incomplete recursive sum before Seen is built.
         "type Tree<'a>:\n    Fork(Allocation<Tree<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n",
-        // A sum that holds a `&mut` is no record field.
-        "type Keep<'a>:\n    value: Option<&'a mut U64>\n",
     ] {
         assert!(checked(&format!("{source}{MAIN}")).is_err(), "{source}");
     }

@@ -81,7 +81,8 @@ def exercise(compiler, work, signed_fixture=None):
                     tls.sendall(body)
                     try:
                         tls.unwrap().close()
-                    except (ssl.SSLEOFError, ConnectionResetError):
+                    # A client that refuses the response may close before this side says goodbye.
+                    except (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError):
                         pass
 
         def run(binary, request, endpoint_args):

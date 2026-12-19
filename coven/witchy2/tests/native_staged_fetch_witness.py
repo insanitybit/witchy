@@ -243,7 +243,7 @@ def check_https_refresh(coordinator, fixture, work, request, expected, expected_
                     tls.sendall(response.encode() + body)
                     try:
                         tls.unwrap().close()
-                    except (ssl.SSLEOFError, ConnectionResetError):
+                    except (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError):
                         pass
 
         def run(version, wanted, trust=ca_pin, mode="root", coordinate=COORDINATE):
