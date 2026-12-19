@@ -61,6 +61,21 @@ Searches take bytes (`text.as_bytes()`). Bytes that are not UTF-8 are never an e
 - Use `group_count` and `group` for captures. There is no `static_captures_len` or fixed-size
   `extract`. For computed replacements, loop over `captures_iter` since templates cannot call a closure.
 
+## How it is built
+
+A pattern becomes a tree (`syntax.wy`), then a program for a machine that follows all ways to match
+at once (`program.wy`). Four things can run a search, the cheapest that can answer first:
+
+| File | What it does |
+| --- | --- |
+| `prefilter.wy` | looks for bytes that every match holds, many at a time |
+| `states.wy`, `loops.wy`, `rear.wy`, `dfa.wy` | an automaton made as the text asks for it: its states, the loops over its table, what reads backward, and the searches |
+| `pike.wy` | runs the program itself, in little memory. It takes over when the automaton's table fills too often |
+| `regex.wy` | picks among them |
+
+How common bytes are and what each step costs are guesses. They only decide what is tried first: a
+prefilter that keeps stopping for nothing is dropped during the search.
+
 ## Tests
 
 Run `grimoire test .` here or `t/test native -k witchyc/packages/regex` at the repository root.

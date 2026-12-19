@@ -685,7 +685,21 @@ test fn near_misses_are_no_matches(allocator: &Allocator) -> Result<(), Failure>
     let mut words = testing.set_up(regex.cache(allocator))?
     if let Some(m) = regex.find(&mut words, text.as_slice()):
         testing.eq_u64(m.start, text.len() - 5)?
-    return agrees(allocator, "qwert|yuiop", text.as_slice())
+    agrees(allocator, "qwert|yuiop", text.as_slice())?
+    // Then a stretch that nothing passes in, which may be gone over faster but not too far.
+    let mut long = repeated(allocator, "q.ert qw.rt qwe.t qwer. .wert y.iop yu.op yui.p yuio. .uiop ", 4, "")?
+    for i in 0..5000:
+        if let Err(_) = long.push_mut(allocator, '-'):
+            return testing.ok(false)
+    for shift in 0..40:
+        let size = long.len()
+        testing.set_up(long.extend_from_slice_mut(allocator, "yuiop".as_bytes()))?
+        let found = regex.find(&mut words, long.as_slice())
+        testing.eq_u64(if let Some(m) = found: m.start else: 0, size)?
+        long.truncate_mut(size)
+        if let Err(_) = long.push_mut(allocator, '-'):
+            return testing.ok(false)
+    return Ok(())
 
 // The last place that a filter finds has too little after it. What the search after that one says
 // must not depend on how far this one got.
@@ -702,6 +716,15 @@ test fn a_search_leaves_nothing_to_the_next(allocator: &Allocator) -> Result<(),
         testing.eq_u64(sum, 1346)?
     agrees(allocator, "b\\D", text)?
     agrees(allocator, "b\\D", text, utf8: false)?
+    // More than a filter compares, so it stops at the last `th` too.
+    let Ok(longer) = Regex.new(allocator, "th[^#]{30}") else Err(_):
+        return testing.ok(false)
+    let mut other = testing.set_up(longer.cache(allocator))?
+    for round in 0..4:
+        let first = longer.find(&mut other, "the quick brown fox jumps over the lazy dog".as_bytes())
+        testing.eq_u64(if let Some(m) = first: m.end else: 0, 32)?
+        testing.ok(longer.find(&mut other, "a quick brown fox jumps over it and then on".as_bytes()).is_none())?
+        testing.ok(longer.captures(&mut other, "a quick brown fox jumps over it and then on".as_bytes()).is_none())?
     let long = repeated(allocator, "SherlockSherlock HolmesSherlock", 5, "qqqqqq日本     SherlockSherlockb..........")?
     agrees(allocator, "SherlockSherlock HolmesSherlock", long.as_slice(), utf8: false)?
     return agrees(allocator, "SherlockSherlock HolmesSherlock", long.as_slice())
