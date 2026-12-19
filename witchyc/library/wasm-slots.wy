@@ -1,13 +1,15 @@
 // A sparse, fixed extent. A zero byte denotes a vacant payload cell.
-// The two arrays have independent lifetimes and element types.
+// Each allocation has its own extent. Any extra control bytes stay zero.
 pub sealed type Slots<T>:
     data: Allocation<T>
     tags: Allocation<U8>
     capacity: Usize
+    extent: Usize
     invariant capacity == memory.capacity(data)
-    invariant capacity == memory.capacity(tags)
-    invariant forall j in (0, capacity): memory.initialized(tags, j)
-    invariant forall j in (0, capacity): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+    invariant extent == memory.capacity(tags)
+    invariant capacity <= extent
+    invariant forall j in (0, extent): memory.initialized(tags, j)
+    invariant forall j in (0, extent): memory.initialized(data, j) == !memory.cell(tags, j, 0)
 
 impl<T: Any> Slots<T>:
     // Only control bytes are initialized. Failure leaves no live allocation.
@@ -15,20 +17,37 @@ impl<T: Any> Slots<T>:
         ensures match result:
             Ok(output):
                 output.capacity == requested
+                output.extent == requested
                 memory.empty_all(output.data)
             Err(code):
                 true
         proof:
             auto
+        return Slots.with_control_padding(allocator, requested, 0)
+
+    // Reserve trailing zero controls without adding payload slots. Overflow returns Err(1).
+    pub fn with_control_padding(allocator: &Allocator, requested: U64, padding: U64) -> Result<Slots<T>, U64>:
+        ensures match result:
+            Ok(output):
+                output.capacity == requested
+                output.extent == requested + padding
+                memory.empty_all(output.data)
+            Err(code):
+                true
+        proof:
+            auto
+        if requested > 18446744073709551615 - padding:
+            return Err(1)
+        let extent = requested + padding
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
         match allocation:
             Ok(payload):
-                let metadata: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, requested)
+                let metadata: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, extent)
                 match metadata:
                     Ok(raw):
                         let mut tags = raw
-                        memory.fill_unchecked(&mut tags, requested, 0)
-                        return Ok(Slots(payload, tags, Usize.checked(requested)))
+                        memory.fill_unchecked(&mut tags, extent, 0)
+                        return Ok(Slots(payload, tags, Usize.checked(requested), Usize.checked(extent)))
                     Err(code):
                         memory.release_allocation(payload, requested)
                         return Err(code)
@@ -45,6 +64,7 @@ impl<T: Any> Slots<T>:
                 memory.unchanged(back.data, old(input.data))
                 memory.unchanged(back.tags, old(input.tags))
                 back.capacity == old(input.capacity)
+                back.extent == old(input.extent)
         proof:
             auto
         let capacity = input.capacity
@@ -56,23 +76,31 @@ impl<T: Any> Slots<T>:
             if tag != 0:
                 return Err(input)
             i += 1
-        let Slots(data, bytes, extent) = input
+        let Slots(data, bytes, count, extent) = input
         let mut tags = bytes
-        memory.take_prefix_unchecked(&mut tags, capacity)
-        memory.release_allocation(tags, capacity)
-        memory.release_allocation(data, capacity)
+        memory.take_prefix_unchecked(&mut tags, extent)
+        memory.release_allocation(tags, extent)
+        memory.release_allocation(data, count)
         return Ok(())
 
     // Number of addressable slots.
     pub fn capacity(table: &Slots<T>) -> U64:
         return (*table).capacity
 
-    // The bytes may be searched or loaded in groups under this shared loan.
+    // One control byte per addressable slot.
     pub fn controls(table: &Slots<T>) -> &[U8]:
         ensures result.len() == table.capacity
         proof:
             auto
-        return memory.slice_unchecked(&(*table).tags, 0, (*table).capacity)
+        let all = memory.slice_unchecked(&(*table).tags, 0, (*table).extent)
+        return all.part(0, (*table).capacity)
+
+    // Include the zero-filled suffix for group loads.
+    pub fn padded_controls(table: &Slots<T>) -> &[U8]:
+        ensures result.len() == table.extent
+        proof:
+            auto
+        return memory.slice_unchecked(&(*table).tags, 0, (*table).extent)
 
     // Borrow an occupied slot. Err(1) for vacancy or an invalid index.
     pub fn shared(table: &Slots<T>, index: U64) -> Result<&T, U64>:

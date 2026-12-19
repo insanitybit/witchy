@@ -19,7 +19,7 @@ tuf/canonical.wy: Allocator ; no unchecked ; digest sha384:47588df50ae7d0cbc1e26
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:2a015630addd180a8edc48c62d6ed0daac49a303f171851a718a2a011db04a23b544e0fbc9ee694ab2c54541e9f6fe88
 tuf/metadata.wy: Allocator ; no unchecked ; digest sha384:219f752f9e673cf609ec27ef5a3a531993352d7a12861d53984514ae44737b21e31964cbda2e3dca73da4d64ca3227a2
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, File<Read> ; no unchecked ; digest sha384:9aab6e3539497962c8a8c8e42f608af26a73cfd580ca957bbc2878b5abe9932f073c60f54f0b21a08d74949bab826c24
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:d4046a1053e8b241b7dcaecc5232adfa013fc814d49d5a7996e303e63a626a5ed3900af46738cc4bae4c4d0cf1eb3d0c
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:25fdbaee17e2941f8b7a4131df2f780a663725cd45555ae49fe64d8351b53c5bec9b85b17d2b1a42b20f2919ce29dfb9
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
 <standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0
 tuf/publication_files.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:dcb3ef6823e97aed5d458d5926c43e0f351908676abe8a3a2fd17f6561e9ecc262369b1cb80e7e6018b5a9d380d5a14b
@@ -49,3 +49,4 @@ tuf/delegated_signing.wy: Allocator ; no unchecked ; digest sha384:6d352ff0a1fc2
 <standard>/wasm-time.wy: Allocator ; no unchecked ; digest sha384:9c551ef995986b2ee2165670da8b3113b3ba3d5beacb0ce733c3e7b4b715a6a11d624ce48d8c36b8439e7bc3aacdfa54
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tuf_delegate_prepare.wy: Allocator, Clock, Console<Write>, Dir<Read> ; no unchecked ; digest sha384:33b7e13ed1de5e830487100c8bad17a11e7a64397a3ae958df6f8baf242cf706b3aaa37c460f28e7972752f73e93d7fd
+<standard>/wasm-slots.wy: nothing ; no unchecked ; digest sha384:731b710111bf065a8bf3c86e9adaa24d3629ce98f8da95005e6b4a5d1ad7ea68ef661d02fa24ca5a19454510fd2ad752

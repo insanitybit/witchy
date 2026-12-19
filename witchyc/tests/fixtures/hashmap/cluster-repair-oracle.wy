@@ -95,8 +95,70 @@ fn exercise(allocator: &Allocator, initial: U64) -> U64:
     map.discard()
     return errors
 
+// Compare the vector walk with one checked read per cell, including
+// holes, an incomplete final group and a completely empty table.
+fn ordered(map: &HashMap<Key, Box<U64>>) -> Bool:
+    let mut walk = map.entries()
+    for slot in 0..map.capacity():
+        let Ok(entry) = map.entry(slot) else Err(empty):
+            continue
+        let Some(next) = walk.next() else None:
+            return false
+        if (*entry).key.id != (*next).key.id:
+            return false
+    if let Some(extra) = walk.next():
+        return false
+    return true
+
+// The first 17 owners move during resize. All 37 keys have home 29 after
+// that move, with distinct and colliding fingerprints on both sides of zero.
+fn move_owners(allocator: &Allocator) -> U64:
+    let Ok(start): HashMap<Key, Box<U64>> = HashMap.new(allocator, 17) else Err(code):
+        unreachable
+    let mut small = start
+    for i in 0..17:
+        let made: Result<Box<U64>, U64> = memory.try_box(allocator, i + 1)
+        let Ok(owner) = made else Err(back):
+            unreachable
+        if let Err(back) = small.insert(Key(i * 9), owner):
+            unreachable
+    let Ok(bigger) = small.resize(allocator, 37) else Err(back):
+        unreachable
+    let mut map = bigger
+    for i in 17..37:
+        let made: Result<Box<U64>, U64> = memory.try_box(allocator, i + 1)
+        let Ok(owner) = made else Err(back):
+            unreachable
+        if let Err(back) = map.insert(Key(i * 9), owner):
+            unreachable
+    let mut errors: U64 = 0
+    match map.get_mut(&Key(37 * 9)):
+        Ok(unexpected):
+            errors += 1
+        Err(slot):
+            if slot != 37:
+                errors += 1
+    if !ordered(&map):
+        errors += 1
+    for step in 0..37:
+        let i = step * 17 % 37
+        let key = Key(i * 9)
+        if let Err(slot) = map.get_mut(&key):
+            errors += 1
+        let Ok(removed) = map.remove(&key) else Err(slot):
+            unreachable
+        let Entry(done, item) = removed
+        let value: U64 = memory.unbox(item)
+        if value != i + 1 || done.id != i * 9:
+            errors += 1
+        if map.contains(&key) || !ordered(&map):
+            errors += 1
+    map.release()
+    return errors
+
 fn main(console: Console<Write>, allocator: Allocator):
     let mut errors: U64 = 0
     for seed in 1..17:
         errors += exercise(&allocator, seed)
+    errors += move_owners(&allocator)
     console.print_int(errors)

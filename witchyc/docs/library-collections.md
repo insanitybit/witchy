@@ -69,9 +69,11 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | Function | Signature | What it does |
 | --- | --- | --- |
 | `Slots<T>.with_capacity` | `(allocator: &Allocator, requested: U64) -> Result<Slots<T>, U64>` | Only control bytes are initialized. |
+| `Slots<T>.with_control_padding` | `(allocator: &Allocator, requested: U64, padding: U64) -> Result<Slots<T>, U64>` | Reserve trailing zero controls without adding payload slots. |
 | `Slots<T>.try_release` | `(input: Slots<T>) -> Result<(), Slots<T>>` | On failure the caller gets every element and both buffers back. |
 | `Slots<T>.capacity` | `(table: &Slots<T>) -> U64` | Number of addressable slots. |
-| `Slots<T>.controls` | `(table: &Slots<T>) -> &[U8]` | The bytes may be searched or loaded in groups under this shared loan. |
+| `Slots<T>.controls` | `(table: &Slots<T>) -> &[U8]` | One control byte per addressable slot. |
+| `Slots<T>.padded_controls` | `(table: &Slots<T>) -> &[U8]` | Include the zero-filled suffix for group loads. |
 | `Slots<T>.shared` | `(table: &Slots<T>, index: U64) -> Result<&T, U64>` | Borrow an occupied slot. |
 | `Slots<T>.insert` | `(self: &mut Slots<T>, index: U64, value: T) -> Result<(), T>` | An occupied or out-of-range index returns the item to the caller. |
 | `Slots<T>.insert_tagged` | `(self: &mut Slots<T>, index: U64, mark: U8, value: T) -> Result<(), T>` | A nonzero control can carry a fingerprint. |
@@ -91,7 +93,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Buckets<T>.try_init` | `(buckets: &mut Buckets<T>, index: U64, item: T) -> Result<(), T>` |  |
 | `Buckets<T>.take` | `(buckets: &mut Buckets<T>, index: U64) -> Result<T, U64>` |  |
 | `Buckets<T>.try_release` | `(input: Buckets<T>) -> Result<(), Buckets<T>>` |  |
-| `HashMapEntries<'a, K, V>.next` | `(self: &mut HashMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
+| `HashMapEntries<'a, K, V>.next` | `(self: &mut HashMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>` | Return each occupied entry in ascending cell order. |
 | `HashMap<K, V>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>` | An empty map of `capacity` cells. |
 | `HashMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>` | A map that holds `entries` entries without growing: twice as many cells, rounded up to odd (`new` takes cells, not entries), so it is half full when they are all in. |
 | `HashMap<K, V>.len` | `(map: &HashMap<K, V>) -> U64` | How many entries it holds. |

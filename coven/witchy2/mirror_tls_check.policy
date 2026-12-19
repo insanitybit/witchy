@@ -8,7 +8,7 @@
 <standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:7418dc835d36ec74f4477eeb427e2225b96c91a182fe810d63fe4f45e824d001918a3b8daa8ea7aa88c452c90b40b6d3
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:afc19f09ccb158c6854eb385ff376e92c1b4cf91738ae4f8afcfd33262c505381391d507d4f404da031c70ab591ecd6f
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:d4046a1053e8b241b7dcaecc5232adfa013fc814d49d5a7996e303e63a626a5ed3900af46738cc4bae4c4d0cf1eb3d0c
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:25fdbaee17e2941f8b7a4131df2f780a663725cd45555ae49fe64d8351b53c5bec9b85b17d2b1a42b20f2919ce29dfb9
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:a31f8f67916be6da82d52d098d2a91c54091bb54238dfd591e742eb422b40d7e7583e446ac734ec9396577f7bfc215b8
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0
 mirror/identity.wy: Dir<Read> ; no unchecked ; digest sha384:830ce10177ae0c6c8715ad25712a72ba9045124237ff0ca6de87f13366287dab1d199d112f18dde071abf0a654a4a1a7
@@ -24,3 +24,4 @@ tls13/identity_match.wy: TlsSigner ; no unchecked ; digest sha384:60c16c15c81f02
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:56ecdd57a7e150aff96d9183ad966b9833e939f6eda9baaa48d788d100e7b7b940ba9f3b1b86c96080b95a9ab06320d5
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 mirror_tls_check.wy: Allocator, Clock, Console<Write>, Dir<Read>, File<Read>, TlsSigner ; no unchecked ; digest sha384:b421bed7be7fe3305d80711f2022c86b40f4946e9867f6d7ef9b464a53e83af2f921019fe5fa8d0cfb6d9a12201cbfea
+<standard>/wasm-slots.wy: nothing ; no unchecked ; digest sha384:731b710111bf065a8bf3c86e9adaa24d3629ce98f8da95005e6b4a5d1ad7ea68ef661d02fa24ca5a19454510fd2ad752

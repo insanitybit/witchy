@@ -5,12 +5,17 @@ import vec
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(empty): Slots<U8> = Slots.with_capacity(&allocator, 0) else Err(e):
         unreachable
-    if empty.controls().len() != 0:
+    if empty.controls().len() != 0 || empty.padded_controls().len() != 0:
         unreachable
     let Ok(_) = empty.try_release() else Err(table):
         unreachable
 
-    let Ok(mut items): Slots<Vec<U64>> = Slots.with_capacity(&allocator, 17) else Err(e):
+    let overflow: Result<Slots<U8>, U64> = Slots.with_control_padding(&allocator, 18446744073709551615, 1)
+    let Err(overflow_code) = overflow else Ok(too_big):
+        unreachable
+    if overflow_code != 1:
+        unreachable
+    let Ok(mut items): Slots<Vec<U64>> = Slots.with_control_padding(&allocator, 17, 15) else Err(e):
         unreachable
     let Ok(mut input): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(e):
         unreachable
@@ -27,6 +32,14 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Err(mut table) = items.try_release() else Ok(_):
         unreachable
     if table.capacity() != 17 || table.controls()[0] != 0 || table.controls()[16] != 255:
+        unreachable
+    let view = table.padded_controls()
+    if table.controls().len() != 17 || view.len() != 32 || view[16] != 255:
+        unreachable
+    for i in 17..32:
+        if view[i] != 0:
+            unreachable
+    if let Ok(value) = table.shared(17):
         unreachable
     if let Ok(value) = table.shared(0):
         unreachable

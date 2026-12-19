@@ -30,10 +30,16 @@ original capacity and an entirely uninitialized extent.
 `import slots` provides [`Slots<T>`](../library/wasm-slots.wy), a fixed
 extent with one separately allocated control byte for each payload cell.
 A zero byte means vacant. Any other byte marks an initialized cell.
-`insert_tagged` can store a fingerprint and `controls` returns a shared
-slice suitable for group reads. A fingerprint match is only a candidate.
-A map must still check the key. [The reference](library-collections.md)
-lists the operations.
+`insert_tagged` can store a fingerprint. A fingerprint match only
+identifies a candidate. A map must still check the key.
+
+`with_capacity(allocator, n)` gives the control and payload buffers the
+same length. `with_control_padding(allocator, n, k)` reserves another
+`k` zero bytes at the end of the controls for group reads. It returns
+`Err(1)` if the sum overflows. Both constructors make exactly `n`
+addressable slots. `controls()` borrows the first `n` bytes and
+`padded_controls()` borrows the whole buffer. Neither view permits
+mutation. [The reference](library-collections.md) lists the operations.
 
 The proof applies to any sealed generic record with payload and byte
 allocations. Each allocation has its own identity, capacity, and state.
@@ -41,10 +47,16 @@ For example, `Slots` proves the following clauses.
 
 ```witchy
 invariant capacity == memory.capacity(data)
-invariant capacity == memory.capacity(tags)
-invariant forall j in (0, capacity): memory.initialized(tags, j)
-invariant forall j in (0, capacity): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+invariant extent == memory.capacity(tags)
+invariant capacity <= extent
+invariant forall j in (0, extent): memory.initialized(tags, j)
+invariant forall j in (0, extent): memory.initialized(data, j) == !memory.cell(tags, j, 0)
 ```
+
+The last clause covers the entire control buffer. An initialized payload
+requires an index strictly below its allocation's capacity. At any larger
+index below `extent`, the left side is false. The corresponding control
+must therefore be zero. This argument never reads a payload out of bounds.
 
 The compiler models payloads as optional values of the opaque element
 type. Control cells contain optional natural numbers. A byte literal in

@@ -1,10 +1,11 @@
-// Linear probing in a vector of optional entries. The map owns its vacancy state.
+// Linear probing with a single control byte for each sparse payload.
 import "wasm-vec.wy"
 import "wasm-simd.wy"
+import "wasm-slots.wy"
 import "wasm-hash.wy"
 
-// A hash table owns its vacancy state alongside the entries. Every vector element
-// is initialized, including the empty variant of a bucket.
+// KeyMap and standalone Buckets users can store arbitrary payloads here.
+// HashMap uses Slots so that the fingerprint also records initialization.
 type Bucket<T>:
     Filled(T)
     Vacant
@@ -82,6 +83,12 @@ impl<T: Any> Buckets<T>:
         for i in 0..count:
             if input.occupied(i):
                 return Err(input)
+        input.release_empty()
+        return Ok(())
+
+    // Check each vacancy as it leaves the vector. Only the fallible
+    // operation above needs a separate pass to preserve the input.
+    fn release_empty(input: Buckets<T>):
         let Buckets(data) = input
         let mut slots = data
         while slots.len() != 0:
@@ -92,16 +99,10 @@ impl<T: Any> Buckets<T>:
                     continue
                 Filled(item):
                     unreachable
-        match slots.try_release():
-            Ok:
-                return Ok(())
-            Err(remainder):
-                return Err(Buckets(remainder))
+        slots.release_empty()
 
 // Callers establish a nonzero capacity. Preserve the exact remainder for every hash.
 fn hashmap_home(hash: U64, capacity: U64) -> U64:
-    if hash < capacity:
-        return hash
     let mask = capacity - 1
     if (capacity & mask) == 0:
         return hash & mask
@@ -111,137 +112,161 @@ pub type Entry<K, V>:
     key: K
     value: V
 
-type ProbeGroups:
-    // One byte per slot. Tags use 1..128, vacancies use zero. A 255 in
-    // the first lane marks a group whose contents are still unknown.
-    Reserved(Vec<U8x16>)
-    Unavailable
+// Open one immutable tag array for a probe. The brand keeps starts from
+// two searches distinct, including when the maps have equal capacities.
+// The extent counts real buckets. A probe can only start at a real slot.
+sealed type ProbeWindow<'a, G>:
+    data: &'a [U8]
+    limit: U64
+    invariant limit == extent(G)
 
+sealed type ProbeStart<G>:
+    slot: U64
+    invariant slot < extent(G)
+
+const PROBE_PADDING: U64 = 15
+
+fn open_tags<G: Fresh>(tags: &[U8], capacity: U64) -> ProbeWindow<G>:
+    ensures true
+    proof:
+        auto
+    return ProbeWindow(tags, capacity)
+
+impl<'a, G: Brand> ProbeWindow<'a, G>:
+    fn at(self: &ProbeWindow<G>, index: U64) -> Result<ProbeStart<G>, U64>:
+        ensures true
+        proof:
+            auto
+        if index >= (*self).limit:
+            return Err(1)
+        return Ok(ProbeStart(index))
+
+    // A start below the logical limit leaves a full group in the
+    // padded slice. A short or inconsistent view forces a scalar check.
+    fn load(self: &ProbeWindow<G>, at: ProbeStart<G>) -> U8x16:
+        ensures true
+        proof:
+            auto
+        let tags = (*self).data
+        let index = at.slot
+        if tags.len() < 16 || tags.len() - PROBE_PADDING != (*self).limit:
+            return U8x16(0, 0)
+        return U8x16.load_proved(tags, index)
+
+// Zero marks a vacancy. An occupied byte is always in 1..128.
+fn probe_tag(hash: U64) -> U64:
+    ensures 0 < result && result <= 128
+    proof:
+        auto
+    return 1 + ((hash >> 17) & 127)
+
+// Stop at the first vacancy or possible match. Combine the packed
+// comparisons before extracting a single mask. This small leaf also
+// inlines into generic probes with a borrowed query.
+fn probe_distance(lanes: U8x16, target: U8x16) -> U64:
+    let found = U64.packed_eq_8_pair(lanes.low, lanes.high, target.low, target.high)
+    let empty = U64.packed_eq_8_pair(lanes.low, lanes.high, 0, 0)
+    let stop = U64.packed_or_8_pair(found.first, found.second, empty.first, empty.second)
+    let stops = U64.byte_bitmask(stop.first, stop.second)
+    if stops == 0:
+        return 16
+    return U64.trailing_zeros(stops)
+
+// A long probe enables filtering. Tags are maintained from the first insertion.
 pub sealed type MapProbeIndex:
-    groups: ProbeGroups
-    // Both allocators bound buffer bytes below 2^63 and charge at least one byte
-    // per cell. A successful capacity therefore leaves one bit for activation.
-    capacity_and_active: U64
+    enabled: Bool
 
 impl MapProbeIndex:
     fn active(index: &MapProbeIndex) -> Bool:
-        return ((*index).capacity_and_active & 1) != 0
+        return (*index).enabled
 
-    fn capacity(index: &MapProbeIndex) -> U64:
-        return (*index).capacity_and_active >> 1
+// One bit per byte of a complete control group.
+const ALL_LANES: U64 = 0xffff
 
-// A walk over a map's entries (`HashMap.entries`): the map, and the cell to look at next.
+// Complete groups only. Treat a short slice as vacant without loading.
+fn vacant_lanes(tags: &[U8], start: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if start > tags.len() || tags.len() - start < 16:
+        return ALL_LANES
+    let group = U8x16.load_proved(tags, start)
+    return group.eq_mask(U8x16(0, 0))
+
+// The walk borrows the map, so each batch can be consumed without
+// reloading its tags. `cell` names the next unread group or scalar tail.
 pub sealed type HashMapEntries<'a, K, V>:
     map: &'a HashMap<K, V>
     cell: U64
+    pending: U64
 
 impl<'a, K: Any + Hash + Eq, V: Any> Iterator for HashMapEntries<'a, K, V>:
     type Item = &'a Entry<K, V>
-    // The next entry at or after the cell, which moves past it.
+    // Return each occupied entry in ascending cell order.
     pub fn next(self: &mut HashMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>:
+        let bits = self.pending
+        if bits == 0:
+            return self.reload()
+        self.pending = bits & (bits - 1)
+        let slot = self.cell - 16 + U64.trailing_zeros(bits)
         let map = self.map
-        let cells = (*map).controls.capacity()
-        while self.cell < cells:
-            let slot = self.cell
-            self.cell += 1
+        let Ok(entry) = (*map).cells.shared(slot) else Err(empty):
+            unreachable
+        return Some(entry)
+
+impl<'a, K: Any + Hash + Eq, V: Any> HashMapEntries<'a, K, V>:
+    fn reload(self: &mut HashMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>:
+        let map = self.map
+        let tags = (*map).cells.controls()
+        let mut start = self.cell
+        while start < tags.len() && tags.len() - start >= 16:
+            let bits = vacant_lanes(tags, start) ^ ALL_LANES
+            if bits != 0:
+                self.cell = start + 16
+                self.pending = bits & (bits - 1)
+                let slot = start + U64.trailing_zeros(bits)
+                let Ok(entry) = (*map).cells.shared(slot) else Err(empty):
+                    unreachable
+                return Some(entry)
+            start += 16
+        // Fewer than sixteen cells remain.
+        while start < tags.len():
+            let slot = start
+            start += 1
             match (*map).cells.shared(slot):
                 Ok(entry):
+                    self.cell = start
                     return Some(entry)
                 Err(empty):
                     continue
+        self.cell = start
         return None
 
 pub sealed type HashMap<K, V>:
-    cells: Buckets<Entry<K, V>>
+    cells: Slots<Entry<K, V>>
     count: U64
     controls: MapProbeIndex
 
 impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // An empty map of `capacity` cells. Err: no room.
     pub fn new(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>:
-        let allocation: Result<Buckets<Entry<K, V>>, U64> = Buckets.new(allocator, capacity)
-        match allocation:
+        // Displacement by a full group first becomes possible at 17.
+        let padding: U64 = if capacity > 16: PROBE_PADDING else: 0
+        let made: Result<Slots<Entry<K, V>>, U64> = Slots.with_control_padding(allocator, capacity, padding)
+        match made:
             Ok(buffer):
-                if capacity > 16:
-                    let groups = capacity / 16 + (capacity % 16 + 15) / 16
-                    let side: Result<Vec<U8x16>, U64> = Vec.filled(allocator, groups, U8x16(255, 0))
-                    match side:
-                        Ok(tags):
-                            return Ok(HashMap(buffer, 0, MapProbeIndex(Reserved(tags), capacity << 1)))
-                        Err(code):
-                            ()
-                let none: ProbeGroups = Unavailable
-                return Ok(HashMap(buffer, 0, MapProbeIndex(none, capacity << 1)))
+                return Ok(HashMap(buffer, 0, MapProbeIndex(false)))
             Err(code):
                 return Err(code)
 
-    // A long chain of identical hashes cannot benefit from a signature filter.
+    // Test six bits. Both tags use the same bias, so the
+    // existing byte at home saves hashing its key again.
     fn can_filter(map: &HashMap<K, V>, home: U64, hash: U64) -> Bool:
-        match &(*map).controls.groups:
-            Unavailable:
-                return false
-            Reserved(_):
-                ()
-        match map.entry(home):
-            Ok(entry):
-                return ((((*entry).key.hash() ^ hash) >> 17) & 63) != 0
-            Err(empty):
-                return false
-
-    fn mark(map: &mut HashMap<K, V>, index: U64, tag: U64):
-        let group = index / 16
-        match &mut (*map).controls.groups:
-            Unavailable:
-                return
-            Reserved(tags):
-                let Ok(header) = tags.at_mut(group) else Err(code):
-                    unreachable
-                if ((*header).low & 255) != 255:
-                    let shift = (index % 8) * 8
-                    let mask = ~(255 << shift)
-                    if index % 16 < 8:
-                        (*header).low = ((*header).low & mask) | (tag << shift)
-                    else:
-                        (*header).high = ((*header).high & mask) | (tag << shift)
-                    return
-                if tag == 0:
-                    return
-                // Activation can happen after insertions into any group.
-                // Initialize from cells, including the one just installed.
-                let mut low: U64 = 0
-                let mut high: U64 = 0
-                for lane in 0..16:
-                    match (*map).cells.shared(group * 16 + lane):
-                        Ok(entry):
-                            let fingerprint = 1 + (((*entry).key.hash() >> 17) & 127)
-                            let bits = fingerprint << ((lane % 8) * 8)
-                            if lane < 8:
-                                low = low | bits
-                            else:
-                                high = high | bits
-                        Err(missing):
-                            continue
-                (*header).low = low
-                (*header).high = high
-
-    // How many slots from `index` on, within its group, can neither hold the key nor be vacant:
-    // 0 where the next one may, or the group has no fingerprints yet.
-    fn skip(map: &HashMap<K, V>, index: U64, hash: U64) -> U64:
-        let Reserved(tags) = &(*map).controls.groups else Unavailable:
-            unreachable
-        match tags.at(index / 16):
-            Ok(header):
-                if ((*header).low & 255) == 255:
-                    return 0
-                let lanes = U8x16((*header).low, (*header).high)
-                let target = U8x16.splat(U8.truncate(1 + ((hash >> 17) & 127)))
-                let offset = index % 16
-                let stops = (lanes.eq_mask(target) | lanes.eq_mask(U8x16(0, 0))) >> offset
-                if stops == 0:
-                    return 16 - offset
-                return U64.trailing_zeros(stops)
-            Err(empty):
-                return 0
+        let tags = (*map).cells.controls()
+        if home >= tags.len():
+            return false
+        let first = U8.to_u64(tags[home])
+        return (first & 63) != (probe_tag(hash) & 63)
 
     // A map that holds `entries` entries without growing: twice as many cells, rounded up to odd
     // (`new` takes cells, not entries), so it is half full when they are all in. `put` grows a
@@ -263,77 +288,91 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
 
     // How many cells it has.
     pub fn capacity(map: &HashMap<K, V>) -> U64:
-        return (*map).controls.capacity()
+        return (*map).cells.capacity()
 
     // Ok: the cell that holds this key. Err: the empty cell where it would go,
     // or the capacity when every cell is full.
     pub fn find(map: &HashMap<K, V>, key: &K) -> Result<U64, U64>:
-        let capacity = (*map).controls.capacity()
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
         return map.find_hashed(key, key.hash(), capacity)
 
     fn find_hashed(map: &HashMap<K, V>, key: &K, hash: U64, capacity: U64) -> Result<U64, U64>:
-        let mut index = hashmap_home(hash, capacity)
-        let mut step: U64 = 0
-        while step < capacity:
-            if (*map).controls.active():
-                let distance = map.skip(index, hash)
-                if distance > 0:
-                    if distance >= capacity - index:
-                        step += capacity - index
+        brand open_tags((*map).cells.padded_controls(), capacity) as opened:
+            let mut index = hashmap_home(hash, capacity)
+            let indexed = (*map).controls.active()
+            let target = U8x16.splat(U8.truncate(probe_tag(hash)))
+            let mut step: U64 = 0
+            while step < capacity:
+                if indexed:
+                    let Ok(position) = opened.at(index) else Err(code):
+                        unreachable
+                    let lanes = opened.load(position)
+                    let distance = probe_distance(lanes, target)
+                    if distance >= capacity - step:
+                        return Err(capacity)
+                    index += distance
+                    step += distance
+                    if index == capacity:
                         index = 0
-                    else:
-                        step += distance
-                        index += distance
-                    if step >= capacity:
-                        break
-            match (*map).cells.shared(index):
-                Ok(entry):
-                    if (*entry).key.eq(key):
-                        return Ok(index)
-                Err(code):
-                    return Err(index)
-            // The next cell, wrapping at the end: no division a step.
-            index += 1
-            if index == capacity:
-                index = 0
-            step += 1
+                        continue
+                    if distance == 16:
+                        continue
+
+                match (*map).cells.shared(index):
+                    Ok(entry):
+                        if (*entry).key.eq(key):
+                            return Ok(index)
+                    Err(code):
+                        return Err(index)
+                // Wrap without dividing at each step.
+                index += 1
+                if index == capacity:
+                    index = 0
+                step += 1
         return Err(capacity)
 
     // `find` for a key of any type that compares with keys and hashes as they do
     // (`Equivalent<K>`): a Text literal finds a String key without making a String.
     pub fn find_by<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<U64, U64>:
-        let capacity = (*map).controls.capacity()
-        if capacity == 0:
-            return Err(0)
-        let hash = key.hash()
-        let mut index = hashmap_home(hash, capacity)
-        let mut step: U64 = 0
-        while step < capacity:
-            if (*map).controls.active():
-                let distance = map.skip(index, hash)
-                if distance > 0:
-                    if distance >= capacity - index:
-                        step += capacity - index
+        let capacity = (*map).cells.capacity()
+        brand open_tags((*map).cells.padded_controls(), capacity) as opened:
+            if capacity == 0:
+                return Err(0)
+            let hash = key.hash()
+            let mut index = hashmap_home(hash, capacity)
+            let indexed = (*map).controls.active()
+            let target = U8x16.splat(U8.truncate(probe_tag(hash)))
+            let mut step: U64 = 0
+            while step < capacity:
+                if indexed:
+                    let Ok(position) = opened.at(index) else Err(code):
+                        unreachable
+                    let lanes = opened.load(position)
+                    let distance = probe_distance(lanes, target)
+                    if distance >= capacity - step:
+                        return Err(capacity)
+                    index += distance
+                    step += distance
+                    if index == capacity:
                         index = 0
-                    else:
-                        step += distance
-                        index += distance
-                    if step >= capacity:
-                        break
-            match (*map).cells.shared(index):
-                Ok(entry):
-                    if key.equivalent(&(*entry).key):
-                        return Ok(index)
-                Err(code):
-                    return Err(index)
-            // The next cell, wrapping at the end: no division a step.
-            index += 1
-            if index == capacity:
-                index = 0
-            step += 1
-        return Err(capacity)
+                        continue
+                    if distance == 16:
+                        continue
+
+                match (*map).cells.shared(index):
+                    Ok(entry):
+                        if key.equivalent(&(*entry).key):
+                            return Ok(index)
+                    Err(code):
+                        return Err(index)
+                // Wrap without dividing at each step.
+                index += 1
+                if index == capacity:
+                    index = 0
+                step += 1
+            return Err(capacity)
 
     // Whether a value is stored under this key.
     pub fn contains<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Bool:
@@ -344,47 +383,57 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                 return false
 
     // A reference to the value stored under this key.
-    // The same probe as `find`, handing back the cell it stops at rather than
-    // looking it up a second time. Err: as `find`'s.
     pub fn get<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q) -> Result<&'m V, U64>:
-        let capacity = (*map).controls.capacity()
+        let active = (*map).controls.active()
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
         let hash = key.hash()
-        let home = hashmap_home(hash, capacity)
-        match (*map).cells.shared(home):
-            Ok(entry):
-                if key.equivalent(&(*entry).key):
-                    return Ok(&(*entry).value)
-            Err(empty):
-                return Err(home)
+        let home = hash % capacity
+        if !active:
+            match (*map).cells.shared(home):
+                Ok(entry):
+                    if key.equivalent(&(*entry).key):
+                        return Ok(&(*entry).value)
+                Err(code):
+                    return Err(home)
         return map.get_after(key, hash, home, capacity)
 
+    // Once filtering is active, compare from home and stop at the first
+    // vacancy or possible match.
     fn get_after<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q, hash: U64, home: U64, capacity: U64) -> Result<&'m V, U64>:
-        if !(*map).controls.active():
-            return map.scalar_after(key, home, capacity)
-        let mut index = home + 1
-        let mut remaining = capacity - 1
-        while remaining > 0:
-            if index == capacity:
-                index = 0
-            let distance = map.skip(index, hash)
-            if distance > 0:
+        brand open_tags((*map).cells.padded_controls(), capacity) as opened:
+            if !(*map).controls.active():
+                return map.scalar_after(key, home, capacity)
+            let target = U8x16.splat(U8.truncate(probe_tag(hash)))
+            let mut index = home
+            let mut remaining = capacity
+            while remaining > 0:
+                if index == capacity:
+                    index = 0
+                let Ok(position) = opened.at(index) else Err(code):
+                    unreachable
+                let lanes = opened.load(position)
+                let distance = probe_distance(lanes, target)
                 if distance >= remaining:
                     return Err(capacity)
                 remaining -= distance
                 index += distance
                 if index == capacity:
                     index = 0
-            match (*map).cells.shared(index):
-                Ok(entry):
-                    if key.equivalent(&(*entry).key):
-                        return Ok(&(*entry).value)
-                Err(empty):
-                    return Err(index)
-            remaining -= 1
-            index += 1
-        return Err(capacity)
+                    continue
+                if distance == 16:
+                    continue
+
+                match (*map).cells.shared(index):
+                    Ok(entry):
+                        if key.equivalent(&(*entry).key):
+                            return Ok(&(*entry).value)
+                    Err(empty):
+                        return Err(index)
+                remaining -= 1
+                index += 1
+            return Err(capacity)
 
     fn scalar_after<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q, home: U64, capacity: U64) -> Result<&'m V, U64>:
         let mut index = home + 1
@@ -405,35 +454,47 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // A reference to the value stored under this key, for changing it where it is.
     // The map and the key stay lent while the reference is used.
     pub fn get_mut<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q) -> Result<&'m mut V, U64>:
-        let capacity = (*map).controls.capacity()
+        let active = (*map).controls.active()
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
         let hash = key.hash()
-        let home = hashmap_home(hash, capacity)
-        match (*map).cells.unique(home):
-            Ok(entry):
-                if key.equivalent(&(*entry).key):
-                    return Ok(&mut (*entry).value)
-            Err(empty):
-                return Err(home)
+        let home = hash % capacity
+        if !active:
+            match (*map).cells.borrow_mut(home):
+                Ok(entry):
+                    if key.equivalent(&(*entry).key):
+                        return Ok(&mut (*entry).value)
+                Err(code):
+                    return Err(home)
         return map.get_mut_after(key, hash, home, capacity)
 
     fn get_mut_after<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q, hash: U64, home: U64, capacity: U64) -> Result<&'m mut V, U64>:
         let indexed = (*map).controls.active()
-        let mut index = home + 1
-        let mut remaining = capacity - 1
+        let target = U8x16.splat(U8.truncate(probe_tag(hash)))
+        let mut index: U64 = if indexed: home else: home + 1
+        let mut remaining: U64 = if indexed: capacity else: capacity - 1
         while remaining > 0:
             if index == capacity:
                 index = 0
             if indexed:
-                let distance = map.skip(index, hash)
-                if distance >= remaining:
-                    return Err(capacity)
-                index += distance
-                remaining -= distance
-                if index == capacity:
-                    index = 0
-            match (*map).cells.unique(index):
+                // End the shared loan before borrowing a value exclusively.
+                brand open_tags((*map).cells.padded_controls(), capacity) as opened:
+                    let Ok(position) = opened.at(index) else Err(code):
+                        unreachable
+                    let lanes = opened.load(position)
+                    let distance = probe_distance(lanes, target)
+                    if distance >= remaining:
+                        return Err(capacity)
+                    index += distance
+                    remaining -= distance
+                    if index == capacity:
+                        index = 0
+                        continue
+                    if distance == 16:
+                        continue
+
+            match (*map).cells.borrow_mut(index):
                 Ok(entry):
                     if key.equivalent(&(*entry).key):
                         return Ok(&mut (*entry).value)
@@ -446,13 +507,18 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // The entry in one cell, for walking the map in time proportional to its capacity:
     // `for slot in 0..map.capacity():` and skip the cells that answer Err (empty).
     pub fn entry(map: &HashMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>:
-        let entry = (*map).cells.shared(slot)?
-        return Ok(entry)
+        if slot >= map.capacity():
+            return Err(1)
+        match (*map).cells.shared(slot):
+            Ok(entry):
+                return Ok(entry)
+            Err(empty):
+                return Err(2)
 
     // Each entry in turn: `for entry in map.entries():`. The order is the order of the
     // cells, which is not the order of insertion. The map is lent while it is walked.
     pub fn entries(map: &HashMap<K, V>) -> HashMapEntries<K, V>:
-        return HashMapEntries(map, 0)
+        return HashMapEntries(map, 0, 0)
 
     // Store a new key. A key that is already present, or a full table, hands the entry back.
     pub fn insert(map: &mut HashMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>:
@@ -468,16 +534,13 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             Ok(index):
                 return Err(entry)
             Err(index):
-                match (*map).cells.try_init(index, entry):
+                match (*map).cells.insert_tagged(index, U8.truncate(probe_tag(hash)), entry):
                     Ok:
-                        if (*map).controls.active():
-                            map.mark(index, 1 + ((hash >> 17) & 127))
-                        else:
+                        if !(*map).controls.active():
                             let home = hashmap_home(hash, capacity)
                             if index >= home && index - home >= 16 || index < home && capacity - (home - index) >= 16:
                                 if map.can_filter(home, hash):
-                                    (*map).controls.capacity_and_active = (*map).controls.capacity_and_active | 1
-                                    map.mark(index, 1 + ((hash >> 17) & 127))
+                                    (*map).controls.enabled = true
                         (*map).count += 1
                         return Ok(())
                     Err(back):
@@ -492,23 +555,32 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         map.close_hole(found)
         return Ok(taken)
 
-    // After four successive shifts, try moving the cluster's last entry directly.
+    // The hole was vacated by take. Each move clears its source, then
+    // installs its payload and nonzero fingerprint in the old hole.
+    fn shift(map: &mut HashMap<K, V>, hole: U64, source: U64, tag: U64):
+        let Ok(moving) = (*map).cells.take(source) else Err(code):
+            unreachable
+        if let Err(back) = (*map).cells.insert_tagged(hole, U8.truncate(tag), moving):
+            unreachable
+
+    // After four probes, try moving the last entry in the cluster directly.
     // If its probe path crosses the hole, removing it leaves an empty suffix and
     // all intervening entries remain reachable. Otherwise continue ordinary repair.
     fn move_tail(map: &mut HashMap<K, V>, hole: U64, first: U64, limit: U64, capacity: U64) -> Bool:
         let mut index = first
         let mut scanned: U64 = 0
         let mut last = hole
-        let Reserved(tags) = &(*map).controls.groups else Unavailable:
-            unreachable
+        let tags = (*map).cells.controls()
         while scanned < limit:
             let mut advance: U64 = 1
-            if index % 16 == 0 && limit - scanned >= 16 && capacity - index >= 16:
-                if let Ok(header) = tags.at(index / 16):
-                    let lanes = U8x16((*header).low, (*header).high)
-                    if lanes.eq_mask(U8x16(0, 0)) == 0:
-                        advance = 16
-            if advance == 1 && !(*map).cells.occupied(index):
+            if capacity - index >= 16 && limit - scanned >= 16:
+                let vacant = vacant_lanes(tags, index)
+                if vacant != 0:
+                    if (vacant & 1) == 0:
+                        last = index + U64.trailing_zeros(vacant) - 1
+                    break
+                advance = 16
+            else if tags[index] == 0:
                 break
             last = index + advance - 1
             scanned += advance
@@ -527,17 +599,8 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         else:
             if home > hole || home <= last:
                 return false
-        match (*map).cells.take(last):
-            Ok(moved):
-                match (*map).cells.try_init(hole, moved):
-                    Ok:
-                        map.mark(hole, 1 + ((hash >> 17) & 127))
-                        map.mark(last, 0)
-                        return true
-                    Err(back):
-                        unreachable
-            Err(code):
-                unreachable
+        map.shift(hole, last, probe_tag(hash))
+        return true
 
     // After the entry at `hole` was taken out, keep every entry reachable from its home: walk the
     // cluster after the hole, and move an entry back into the hole exactly when the hole lies on
@@ -546,10 +609,8 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // stays (Astra's selective backward shift, 2026-11-18: 44.2 -> 20.1 ms on remove/insert churn
     // at 75% load; the earlier repair took and re-placed every follower). Stops at an empty cell.
     fn close_hole(map: &mut HashMap<K, V>, start: U64):
-        let capacity = (*map).controls.capacity()
+        let capacity = (*map).cells.capacity()
         let indexed = (*map).controls.active()
-        if indexed:
-            map.mark(start, 0)
         let mut hole = start
         let mut index = start + 1
         if index == capacity:
@@ -567,26 +628,14 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                 Ok(entry):
                     let hash = (*entry).key.hash()
                     home = hashmap_home(hash, capacity)
-                    tag = 1 + ((hash >> 17) & 127)
+                    tag = probe_tag(hash)
                 Err(code):
-                    return
+                    break
             let wrapped: U64 = if index >= home: 0 else: capacity
             if U64.wrapping_sub(U64.wrapping_add(index, wrapped), home) >= gap:
-                match (*map).cells.take(index):
-                    Ok(moved):
-                        match (*map).cells.try_init(hole, moved):
-                            Ok:
-                                if indexed:
-                                    map.mark(hole, tag)
-                                    map.mark(index, 0)
-                                hole = index
-                                gap = 0
-                            Err(back):
-                                // The hole was just emptied: it takes the entry.
-                                unreachable
-                    Err(code):
-                        unreachable
-            // The next cell, wrapping at the end: no division a step.
+                map.shift(hole, index, tag)
+                hole = index
+                gap = 0
             index += 1
             if index == capacity:
                 index = 0
@@ -599,7 +648,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         // Its key is in no cell here (the caller moves entries out of another map of distinct
         // keys), so no key is compared: the first empty cell from its home is its place (Astra,
         // 2026-11-18: the growth transfer need not search for an equal key).
-        let capacity = (*map).controls.capacity()
+        let capacity = (*map).cells.capacity()
         if capacity == 0:
             unreachable
         let hash = entry.key.hash()
@@ -608,13 +657,13 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         while step < capacity:
             match (*map).cells.shared(index):
                 Ok(occupied):
-                    // The next cell, wrapping at the end: no division a step.
+                    // Wrap without dividing at each step.
                     index += 1
                     if index == capacity:
                         index = 0
                     step += 1
                 Err(empty):
-                    match (*map).cells.try_init(index, entry):
+                    match (*map).cells.insert_tagged(index, U8.truncate(probe_tag(hash)), entry):
                         Ok:
                             return
                         Err(back):
@@ -625,7 +674,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // the hole is closed as `remove` closes one, so every entry left is found (Astra, 2026-11-18:
     // keys 0 and 8 in eight cells, one taken, and `get(8)` missed the one left).
     pub fn take_any(map: &mut HashMap<K, V>) -> Result<Entry<K, V>, U64>:
-        let capacity = (*map).controls.capacity()
+        let capacity = (*map).cells.capacity()
         let mut index: U64 = 0
         while index < capacity:
             match (*map).cells.take(index):
@@ -644,7 +693,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // entry into it) and goes back to 0 at the end while entries remain (a probe run that wraps
     // around can move one behind it). Err(1): the map is empty.
     pub fn take_next(map: &mut HashMap<K, V>, cursor: &mut U64) -> Result<Entry<K, V>, U64>:
-        let capacity = (*map).controls.capacity()
+        let capacity = (*map).cells.capacity()
         // Each step moves the cursor or takes an entry; past twice the cells there is none.
         let mut steps: U64 = 0
         while (*map).count > 0 && steps < 2 * capacity + 2:
@@ -663,7 +712,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     // Move every entry into an empty map with more cells than this one has entries.
     // Keys in one map are distinct, so each finds a cell.
     fn pour(source: &mut HashMap<K, V>, target: &mut HashMap<K, V>):
-        let capacity = (*source).controls.capacity()
+        let capacity = (*source).cells.capacity()
         for index in 0..capacity:
             match (*source).cells.take(index):
                 Ok(entry):
@@ -710,13 +759,10 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
 
     // Release a map that holds no entries.
     pub fn try_release(input: HashMap<K, V>) -> Result<(), HashMap<K, V>>:
-        let HashMap(buffer, count, controls) = input
-        match buffer.try_release():
-            Ok:
-                controls.release()
-                return Ok(())
-            Err(remainder):
-                return Err(HashMap(remainder, count, controls))
+        if input.count != 0:
+            return Err(input)
+        input.release()
+        return Ok(())
 
     // Release a map that holds no entries; one that still holds some stops the run (a trap).
     // `discard()` empties a map of keys and values that can be discarded, and then releases it.
@@ -724,20 +770,10 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         let HashMap(buffer, count, controls) = input
         match buffer.try_release():
             Ok:
-                controls.release()
-            Err(back):
+                return
+            Err(nonempty):
                 unreachable
 
-impl MapProbeIndex:
-    fn release(input: MapProbeIndex):
-        let MapProbeIndex(groups, capacity_and_active) = input
-        match groups:
-            Unavailable:
-                return
-            Reserved(data):
-                data.close()
-
-// What `get_or_insert` hands back when it inserts nothing; the map is as it was.
 pub type Missed<K, V>:
     // The key could not be made: `value`, and the code `key_for` gave.
     NoKey(V, U64)
@@ -754,16 +790,35 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
     // it succeeds exactly when making the key and then `put` would (review: growing first lost
     // inserts on a tight heap). Err: what was given comes back, the map as it was.
     pub fn get_or_insert<'m, Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &'m mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&'m mut V, Missed<K, V>>:
-        // The probe as `get_mut`'s, stopping at the first empty cell.
-        let capacity = (*map).controls.capacity()
+        // Stop the same probe as `get_mut` at the first empty cell.
+        let capacity = (*map).cells.capacity()
         let mut index: U64 = 0
         let mut step: U64 = 0
         let mut hash: U64 = 0
         if capacity > 0:
             hash = query.hash()
             index = hashmap_home(hash, capacity)
+        let indexed = (*map).controls.active()
+        let target = U8x16.splat(U8.truncate(probe_tag(hash)))
         while step < capacity:
-            match (*map).cells.unique(index):
+            if indexed:
+                // End the shared loan before borrowing a value exclusively.
+                brand open_tags((*map).cells.padded_controls(), capacity) as opened:
+                    let Ok(position) = opened.at(index) else Err(code):
+                        unreachable
+                    let lanes = opened.load(position)
+                    let distance = probe_distance(lanes, target)
+                    if distance >= capacity - step:
+                        step = capacity
+                        break
+                    step += distance
+                    index += distance
+                    if index == capacity:
+                        index = 0
+                        continue
+                    if distance == 16:
+                        continue
+            match (*map).cells.borrow_mut(index):
                 Ok(entry):
                     if query.equivalent(&(*entry).key):
                         value.discard()
@@ -774,17 +829,8 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
             if index == capacity:
                 index = 0
             step += 1
-            if step < capacity && (*map).controls.active():
-                let distance = map.skip(index, hash)
-                if distance >= capacity - step:
-                    step = capacity
-                    break
-                step += distance
-                index += distance
-                if index == capacity:
-                    index = 0
         let slot = map.insert_absent(allocator, query, value, hash, index, step)?
-        match (*map).cells.unique(slot):
+        match (*map).cells.borrow_mut(slot):
             Ok(entry):
                 return Ok(&mut (*entry).value)
             Err(code):
@@ -793,7 +839,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
     // Carry the probe into the miss path. Keep the growth frame and
     // owned temporaries out of lookups that find an existing value.
     fn insert_absent<Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V, hashed: U64, at: U64, checked: U64) -> Result<U64, Missed<K, V>>:
-        let mut capacity = (*map).controls.capacity()
+        let mut capacity = (*map).cells.capacity()
         let mut index = at
         let mut step = checked
         let mut hash = hashed
@@ -814,7 +860,7 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
                             next.release()
                             if capacity == 0:
                                 hash = query.hash()
-                            capacity = (*map).controls.capacity()
+                            capacity = (*map).cells.capacity()
                             index = hashmap_home(hash, capacity)
                             free = false
                             step = 0
@@ -832,14 +878,11 @@ impl<K: Any + Hash + Eq, V: Any + Discard> HashMap<K, V>:
                             free = free
                 if !free:
                     return Err(NoRoom(key, value))
-                match (*map).cells.try_init(index, Entry(key, value)):
+                match (*map).cells.insert_tagged(index, U8.truncate(probe_tag(hash)), Entry(key, value)):
                     Ok:
-                        if (*map).controls.active():
-                            map.mark(index, 1 + ((hash >> 17) & 127))
-                        else if step >= 16:
+                        if !(*map).controls.active() && step >= 16:
                             if map.can_filter(hashmap_home(hash, capacity), hash):
-                                (*map).controls.capacity_and_active = (*map).controls.capacity_and_active | 1
-                                map.mark(index, 1 + ((hash >> 17) & 127))
+                                (*map).controls.enabled = true
                         (*map).count += 1
                     Err(back):
                         // The cell was found empty and nothing has run since: not reached.
@@ -865,7 +908,7 @@ impl<K: Any + Discard, V: Any + Discard> Discard for Entry<K, V>:
 
 // Empties each cell once, in order, and discards the key and value it held.
 fn hashmap_discard_entries<K: Any + Hash + Eq + Discard, V: Any + Discard>(map: &mut HashMap<K, V>):
-    let capacity = (*map).controls.capacity()
+    let capacity = (*map).cells.capacity()
     for index in 0..capacity:
         match (*map).cells.take(index):
             Ok(entry):
@@ -876,8 +919,7 @@ fn hashmap_discard_entries<K: Any + Hash + Eq + Discard, V: Any + Discard>(map: 
 
 impl<K: Any + Hash + Eq + Discard, V: Any + Discard> Discard for HashMap<K, V>:
     fn discard(self: HashMap<K, V>):
-        let Err(nonempty) = self.try_release() else Ok:
-            return
-        let mut rest = nonempty
-        hashmap_discard_entries(&mut rest)
+        let mut rest = self
+        if rest.len() != 0:
+            hashmap_discard_entries(&mut rest)
         rest.release()

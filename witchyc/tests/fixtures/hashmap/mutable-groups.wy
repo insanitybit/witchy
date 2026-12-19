@@ -1,4 +1,4 @@
-// One home near the last, incomplete group. The displaced keys have
+// One home near the end of the control array. The displaced keys have
 // different tags. Empty the cluster and reuse those same headers.
 import console
 import hash
@@ -54,6 +54,34 @@ fn exercise(heap: &Allocator) -> U64:
             if let Ok(again) = table.get_mut(&key):
                 errors += 1
     errors += table.len()
+    // The first five keys end at the wrap. A query 128 keys ahead
+    // shares the current fingerprint. Padding must never be returned
+    // as a vacancy, even after the table fills completely.
+    for i in 0..67:
+        if let Err(back) = table.insert(Key(i), i):
+            back.discard()
+            errors += 1
+        let missing = Key(i + 128)
+        let expected: U64 = if i == 66: 67 else: (63 + i) % 67
+        match table.find_by(&missing):
+            Ok(slot):
+                errors += 1
+            Err(slot):
+                if slot != expected:
+                    errors += 1
+        match table.get_mut(&missing):
+            Ok(cell):
+                errors += 1
+            Err(slot):
+                if slot != expected:
+                    errors += 1
+    let mut seen: U64 = 0
+    for item in table.entries():
+        if ((*item).key.id + 62) % 67 != seen:
+            errors += 1
+        seen += 1
+    if seen != 67:
+        errors += 1
     table.discard()
     return errors
 

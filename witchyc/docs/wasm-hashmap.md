@@ -1,7 +1,9 @@
 # HashMap
 
 `library/wasm-hashmap.wy` is a generic `HashMap<K: Any + Hash + Eq, V: Any>`
-written as ordinary Witchy code. It uses the vector library for storage.
+written as ordinary Witchy code. It owns a
+[sparse table](wasm-proof-memory.md#sparse-storage-with-byte-controls)
+of key and value pairs.
 
 ```
 let made: Result<HashMap<String, U64>, U64> = HashMap.new(&allocator, 4)
@@ -20,28 +22,39 @@ map.try_release() / map.release()
 The map is sealed. Construct it with `HashMap.new` or `HashMap.for_entries`. `new` takes a
 count of cells. `for_entries` takes a count of entries and makes twice as many cells, so the
 map is half full once they are all in (three quarters full for at most 12).
-The table uses linear probing over a vector of buckets. Every bucket contains
-an initialized value, either `Vacant` or `Filled(entry)`. This lets the map
-borrow an entry through a normal vector reference. Replacing a bucket
-transfers ownership of its entry.
 
-For capacities above 16, construction can reserve fingerprint storage.
-Allocation failure leaves scalar probing available. Each group of up to
-16 buckets uses a 16-byte vector. A group comparison can skip buckets with
-different fingerprints. A matching fingerprint still requires equality
-checking and the first vacancy ends the probe.
+The table uses linear probing. `Slots<Entry<K, V>>` stores each entry
+once. A separate control byte marks a vacancy with zero or an initialized
+entry with a fingerprint from 1 through 128. Insertions, removals and
+moves update both arrays under the same exclusive loan. The storage
+proof relates the byte to the entry's initialization. The map checks the
+key because distinct keys can have the same fingerprint.
 
-A long insertion probe can activate the filter if its key and the resident at
-its home have different signatures. Groups acquire metadata on subsequent
-writes. Unindexed groups are probed normally. An indexed group stores one byte per slot. Zero marks a vacancy and
-values 1 through 128 encode seven hash bits. Moving an entry updates its byte
-at both the source and destination.
+Above 16 cells, the control array ends with 15 additional zero bytes.
+The entry allocation always has exactly the requested number of cells.
+If either allocation fails, construction returns an error and frees any
+partial allocation. A failed resize returns the original map. If growth
+fails, `put` and `get_or_insert` can still use an existing free cell.
 
-The reservation holds a dense vector of 16-byte groups. In a group
-without metadata, the first byte is 255. Such a group always uses individual
-bucket checks. A read, a mutable lookup or an insertion can skip a run only
-up to the first possible match or vacancy. No probe can examine more slots
-than the capacity. Partially filled final groups keep zero padding.
+An insertion displaced by at least 16 slots can enable filtering when
+the low six bits of its control byte differ from those of the resident
+at its home. Enabling the filter costs constant time, even for a large
+sparse table.
+
+A filtered search borrows the controls under a [fresh brand](design-brands.md).
+Its extent is the bucket count. A start belongs to this opening and
+must name a real bucket. The extra 15 bytes let a proved load read a
+full group of 16 even at the final bucket. The first zero in the padding
+stops the skip exactly at the end. If any positions remain to search,
+the next bucket checked is zero. A group with no candidates skips
+all 16 cells. A mutable lookup ends the control loan before borrowing
+the selected payload exclusively.
+
+The first possible match or vacancy stops a skip. A zero control lets a
+lookup report a miss without loading the entry. Borrowing a value still
+requires a filled bucket and key equality. Scalar and filtered searches
+visit at most the table's capacity. A slot number returned by `find` is
+checked again on use and may refer to a different entry after a mutation.
 
 Deletion repairs the probe chain without tombstones. During a long repair, the
 last entry in the run can fill the hole if that entry's probe path crosses it.
@@ -70,8 +83,14 @@ slot. It accepts the same borrowed keys and returns the same miss index as
 
 ## Iteration and cleanup
 
-`for entry in &map:` visits entries in bucket order. `entry(index)` borrows
-one bucket and `get_mut` borrows its value for mutation. `try_release`
+`for entry in &map:` visits entries in bucket order. The iterator can
+reuse a mask of occupied lanes because it borrows the map for the walk.
+Each group of 16 controls supplies one mask. Padding contributes no
+occupied lanes to the last group. A table without controls uses
+individual bucket reads.
+
+`entry(index)` borrows one bucket and `get_mut` borrows its value for
+mutation. `try_release`
 returns a nonempty map to its caller. `discard` consumes the entries before
 releasing the storage. A key's `Hash` implementation must agree with its
 `Eq` implementation for lookups to find equal keys.
