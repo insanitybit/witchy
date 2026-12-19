@@ -680,11 +680,17 @@ pub(super) fn eliminate_with_tables(
             }
         }
     }
-    // Candidate invariant: limit >= cursor at entry to a merge. Both
-    // operands must be parameters of this very block. Check the actual
-    // arguments on every edge before deleting the header check. Facts
+    // Candidate invariant: limit >= cursor at entry to a merge. Loop
+    // simplification may have replaced one column with its dominating
+    // seed. Use that exact SSA definition on every edge. A calculation
+    // local to the header cannot be assumed on an incoming edge. Facts
     // following a successful check are legitimate induction hypotheses:
     // on a first failing execution all earlier checks succeeded.
+    #[derive(Clone, Copy)]
+    enum Input {
+        Column(usize),
+        Fixed(Value),
+    }
     let mut candidates = BTreeMap::new();
     for &b in joins.keys().filter(|_| mode != "no-induction") {
         if Some(b) == f.layout.entry_block() {
@@ -701,15 +707,23 @@ pub(super) fn eliminate_with_tables(
             if dfg.insts[op].opcode() != Op::UsubOverflow || f.layout.inst_block(op) != Some(b) {
                 continue;
             }
-            let parameter = |v| match dfg.value_def(dfg.resolve_aliases(v)) {
-                ValueDef::Param(owner, index) if owner == b => Some(index),
-                _ => None,
+            let input = |v| {
+                let value = dfg.resolve_aliases(v);
+                let owner = match dfg.value_def(value) {
+                    ValueDef::Param(owner, index) if owner == b => return Some(Input::Column(index)),
+                    ValueDef::Param(owner, _) => owner,
+                    ValueDef::Result(inst, _) => f.layout.inst_block(inst)?,
+                    ValueDef::Union(..) => return None,
+                };
+                (owner != b && flow.domtree.block_dominates(owner, b)).then_some(Input::Fixed(value))
             };
             let args = dfg.inst_args(op);
             if dfg.value_type(args[0]) != I64 {
                 continue;
             }
-            if let (Some(limit), Some(cursor)) = (parameter(args[0]), parameter(args[1])) {
+            if let (Some(limit), Some(cursor)) = (input(args[0]), input(args[1]))
+                && !matches!((limit, cursor), (Input::Fixed(_), Input::Fixed(_)))
+            {
                 candidates.insert(b, (trap, limit, cursor, 0usize));
                 break;
             }
@@ -876,13 +890,15 @@ pub(super) fn eliminate_with_tables(
                     {
                         let target = call.block(&dfg.value_lists);
                         if let Some((_, limit, cursor, proved)) = candidates.get_mut(&target) {
-                            let given = |index| {
-                                call.args(&dfg.value_lists)
-                                    .nth(index)?
-                                    .as_value()
-                                    .map(|v| facts.form(f, v))
+                            let given = |input| {
+                                let value = match input {
+                                    Input::Column(index) => call.args(&dfg.value_lists).nth(index)?.as_value()?,
+                                    Input::Fixed(value) => value,
+                                };
+                                Some(facts.form(f, value))
                             };
-                            if let (Some(end), Some(at)) = (given(*limit), given(*cursor))
+                            if flow.domtree.is_reachable(b)
+                                && let (Some(end), Some(at)) = (given(*limit), given(*cursor))
                                 && end.minus(&at).is_some_and(|g| facts.proves(&g))
                             {
                                 *proved += 1;
@@ -1540,19 +1556,22 @@ mod tests {
 
     #[test]
     fn induction_requires_entry_and_every_back_edge() {
-        for (initial, stride, safe) in [(0, 16, true), (0, 17, false), (1, 16, false)] {
+        for (initial, stride, safe, fixed) in [false, true].into_iter().flat_map(|fixed| {
+            [(0, 16, true, fixed), (0, 17, false, fixed), (1, 16, false, fixed)]
+        }) {
             let mut f = Function::new();
             let [entry, head, body, exit] = [(); 4].map(|_| f.dfg.make_block());
             for b in [entry, head, body, exit] {
                 f.layout.append_block(b);
             }
             let len = f.dfg.append_block_param(entry, I64);
-            let limit = f.dfg.append_block_param(head, I64);
+            let limit = if fixed { len } else { f.dfg.append_block_param(head, I64) };
             let cursor = f.dfg.append_block_param(head, I64);
             let mut pos = FuncCursor::new(&mut f);
             pos.goto_bottom(entry);
             let start = pos.ins().iconst(I64, initial);
-            pos.ins().jump(head, &[len.into(), start.into()]);
+            let args = [len.into(), start.into()];
+            pos.ins().jump(head, &args[usize::from(fixed)..]);
             pos.goto_bottom(head);
             let (left, underflow) = pos.ins().usub_overflow(limit, cursor);
             let trap = pos.ins().trapnz(underflow, TrapCode::unwrap_user(1));
@@ -1563,14 +1582,15 @@ mod tests {
             let step = pos.ins().iconst(I64, stride);
             let (next, overflow) = pos.ins().uadd_overflow(cursor, step);
             pos.ins().trapnz(overflow, TrapCode::unwrap_user(1));
-            pos.ins().jump(head, &[limit.into(), next.into()]);
+            let args = [limit.into(), next.into()];
+            pos.ins().jump(head, &args[usize::from(fixed)..]);
             pos.goto_bottom(exit);
             pos.ins().return_(&[]);
             eliminate(&mut f);
             assert_eq!(
                 f.layout.inst_block(trap).is_none(),
                 safe,
-                "{initial} {stride}"
+                "{initial} {stride} fixed={fixed}"
             );
         }
     }

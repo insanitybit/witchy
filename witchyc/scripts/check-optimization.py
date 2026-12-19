@@ -1247,6 +1247,25 @@ fn checked(x: U64, take: Bool) -> U64:
         return x + 1
     return x
 
+type Item:
+    price: U64
+    quantity: U64
+
+fn restock(rows: &[Item], index: U64, minimum: U64) -> U64:
+    return if rows[index].quantity >= minimum: rows[index].quantity else: minimum
+
+fn sample(bytes: &[U8], i: U64, low: U8) -> U8:
+    return if bytes[i] > low: bytes[i] else: low
+
+fn guarded_read(bytes: &[U8], i: U64, ok: Bool) -> U64:
+    return if ok: U8.to_u64(bytes[i]) else: 77
+
+fn adjust(stock: &mut [U64], i: U64) -> U64:
+    let old = stock[i]
+    if old > 4:
+        stock[i] = 4
+    return stock[i]
+
 fn main(console: Console<Write>):
     for i in 0..21:
         console.print_int(choose(i, 16, i > 4))
@@ -1257,14 +1276,23 @@ fn main(console: Console<Write>):
         console.print_int(step(i, 9))
         console.print_int(checked(i, true))
     console.print_int(checked(18446744073709551615, false))
+    let rows = [Item(20, 3), Item(9, 7)]
+    let bytes: [U8; 2] = [15, 2]
+    let mut stock: [U64; 2] = [3, 7]
+    for i in 0..2:
+        console.print_int(restock(rows.slice(), i, 5))
+        console.print_int(U8.to_u64(sample(bytes.slice(), i, 8)))
+        console.print_int(adjust(stock.slice_mut(), i))
+    console.print_int(guarded_read(bytes.slice(), 20, false))
 """)
     answers = []
     for i in range(21):
         answers.extend((i if i > 4 else 16, max(i, 11), 98 // i if i else 17, 21 if i > 12 else 7, 99 // i if i else 7))
         answers.extend((i + 5 if i < 9 else 9, i + 1))
     answers.append(2**64 - 1)
+    answers.extend((5, 15, 3, 7, 8, 4, 77))
     expected = "".join(f"{v}\n" for v in answers).encode()
-    for mode in ("auto", "selects", "compositional", "budget", "revisit"):
+    for mode in ("auto", "selects", "compositional", "budget", "revisit", "readreuse"):
         opts = dict(WITCHY_NATIVE_ARGUMENTS="off", WITCHY_NATIVE_INLINING="off")
         if mode == "budget":
             opts["WITCHY_NATIVE_OPT_BUDGET"] = "1"
@@ -1273,11 +1301,27 @@ fn main(console: Console<Write>):
         result = run(compiler, "build", choices, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", **opts)
         assert run(exe, "--output").stdout == expected
+        if mode in ("auto", "readreuse"):
+            def lowered_body(name):
+                return result.stderr.decode().split(f"; : {name} as lowered\n")[1].split("}", 1)[0]
+
+            # The backend already eliminates the second load, too late to
+            # expose the choice. Check both sides of that boundary.
+            for name in ("restock", "sample"):
+                code = lowered_body(name)
+                assert code.count("load.") == (1 if mode == "auto" else 2), code
+                assert code.count("trapnz") == 1, code
+                assert ("select " in code) == (mode == "auto"), code
+                optimized = result.stderr.decode().split(f"; {name} after Cranelift's mid-end\n")[1].split("}", 1)[0]
+                assert ("brif " in optimized) == (mode == "readreuse"), optimized
+            assert lowered_body("adjust").count("load.") == 2
+            guarded = lowered_body("guarded_read")
+            assert guarded.index("brif ") < guarded.index("trapnz") < guarded.index("load."), guarded
         for name in ("choose", "bias", "larger", "quotient", "guarded", "step", "checked"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
             selected = name not in ("guarded", "quotient", "checked") and (
-                mode == "auto" or (mode == "revisit" and name != "larger")
+                mode in ("auto", "readreuse") or (mode == "revisit" and name != "larger")
             )
             if name == "larger":
                 lowered = result.stderr.decode().split("; : larger as lowered\n")[1].split("}", 1)[0]
@@ -5342,16 +5386,38 @@ fn channels(end: U64, seed: U64) -> U64:
         sum += left ^ right
     return sum
 
+fn calculate(periods: U64, units: U64, price: U64) -> U64:
+    let mut amount: U64 = 0
+    for day in 0..periods:
+        for step in 0..units:
+            if step > day || step % 3 == 2:
+                amount += step
+            let daily = U64.wrapping_mul(day, price)
+            amount += daily + step
+    return amount
+
 fn main(console: Console<Write>):
     console.print_int(channels(32, 1))
     console.print_int(channels(19, 7))
+    console.print_int(calculate(8, 13, 15))
+    console.print_int(calculate(0, 40, 7))
 """)
-    loops.with_suffix(".expected").write_bytes(b"0\n0\n")
+    loops.with_suffix(".expected").write_bytes(b"0\n0\n6651\n0\n")
     report = Path(tmp) / "late-columns.tsv"
-    merged = body(loops, "channels", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
+    functions = inspected_functions(loops, loops.with_suffix(".expected").read_bytes(),
+                                    WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
     with report.open() as stream:
-        rows = [r for r in csv.DictReader(stream, delimiter="\t")
-                if r["pass"] == "columns" and r["instance_key"].startswith("channels@")]
+        columns = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "columns"]
+    # Induction simplification exposes identical arguments through a
+    # diamond. The daily price can now be computed outside the inner loop.
+    assert any(r["instance_key"].startswith("calculate@") and r["stage"] == "post-inline"
+               and "/forward=" in r["decisions"] for r in columns), columns
+    daily = functions["calculate"]
+    tests = [m.start() for m in re.finditer("icmp ult", daily)]
+    assert len(tests) >= 2 and tests[0] < daily.index(" = imul") < tests[1], daily
+
+    merged = functions["channels"]
+    rows = [r for r in columns if r["instance_key"].startswith("channels@")]
     assert [(r["stage"], r["status"]) for r in rows] == [
         ("post-inline", "no-match"), ("post-scalar", "applied")], rows
     assert "bxor" not in merged, merged
@@ -5369,76 +5435,72 @@ fn main(console: Console<Write>):
             right += 2 if i % 2 else 1
             total += left ^ right
         return total
-    loops.with_suffix(".expected").write_text(f"{oracle(32, 1)}\n{oracle(19, 7)}\n")
+    loops.with_suffix(".expected").write_text(f"{oracle(32, 1)}\n{oracle(19, 7)}\n6651\n0\n")
     body(loops, "channels", **isolated)
 
-    # Distinct diamonds compare equal header values with opposite polarity.
-    paired = """import console
-
-fn channels(end: U64, seed: U64) -> U64:
+    # These independent diamonds share the same compiler settings. Keep
+    # every positive and negative case in its own non-inlined function.
+    functions, calls, expected = [], [], []
+    cases = {}
+    for threshold, step in [(17, 3), (18, 3), (17, 2)]:
+        for early in (False, True):
+            name = f"{'after' if early else 'before'}_{threshold}_{step}"
+            before = "" if early else "        sum += left ^ right"
+            after = """        sum += left ^ right
+        if i == 23:
+            return sum""" if early else ""
+            # Distinct diamonds compare equal header values with opposite
+            # polarity. The early exit observes both values before the latch.
+            functions.append(f"""fn {name}(end: U64, seed: U64) -> U64:
     let mut left = seed
     let mut right = seed
     let mut sum: U64 = 0
     for i in 0..end:
-        sum += left ^ right
+{before}
         if left < 17:
             left += 1
         else:
             left += 3
-        if right >= 17:
-            right += 3
+        if right >= {threshold}:
+            right += {step}
         else:
             right += 1
+{after}
     return sum
-
-fn main(console: Console<Write>):
-    console.print_int(channels(32, 1))
-    console.print_int(channels(19, 7))
-"""
-    for threshold, step in [(17, 3), (18, 3), (17, 2)]:
-        loops.write_text(paired.replace("right >= 17", f"right >= {threshold}").replace(
-            "right += 3", f"right += {step}"))
-        answers = []
-        for end, seed in [(32, 1), (19, 7)]:
-            left = right = seed
-            total = 0
-            for _ in range(end):
-                total += left ^ right
-                left += 1 if left < 17 else 3
-                right += step if right >= threshold else 1
-            answers.append(total)
-        loops.with_suffix(".expected").write_text("".join(f"{value}\n" for value in answers))
-        ir = body(loops, "channels", **isolated)
-        assert ("bxor" in ir) == any(answers), ir
-        if not any(answers):
-            assert "bxor" in body(loops, "channels", WITCHY_NATIVE_OPT_DISABLE="carried", **isolated)
-
-        # Observe the joined values before the latch, including an early exit.
-        after = loops.read_text().replace("        sum += left ^ right\n", "").replace(
-            "    return sum", """        sum += left ^ right
-        if i == 23:
-            return sum
-    return sum""")
-        loops.write_text(after)
-        answers = []
-        for end, seed in [(32, 1), (19, 7)]:
-            left = right = seed
-            total = 0
-            for _ in range(min(end, 24)):
-                left += 1 if left < 17 else 3
-                right += step if right >= threshold else 1
-                total += left ^ right
-            answers.append(total)
-        loops.with_suffix(".expected").write_text("".join(f"{value}\n" for value in answers))
-        report = Path(tmp) / f"joins-{threshold}-{step}.tsv"
-        ir = body(loops, "channels", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
-        with report.open() as stream:
-            decision = next(r["decisions"] for r in csv.DictReader(stream, delimiter="\t")
-                            if r["pass"] == "induction" and r["instance_key"].startswith("channels@"))
-        assert ("joins=1" in decision) == (not any(answers)), decision
-        assert ("=latch(" in decision) == (not any(answers)), decision
-        assert ("bxor" in ir) == any(answers), ir
-
+""")
+            answers = []
+            for end, seed in [(32, 1), (19, 7)]:
+                left = right = seed
+                total = 0
+                for _ in range(min(end, 24) if early else end):
+                    if not early:
+                        total += left ^ right
+                    left += 1 if left < 17 else 3
+                    right += step if right >= threshold else 1
+                    if early:
+                        total += left ^ right
+                calls.append(f"    console.print_int({name}({end}, {seed}))")
+                answers.append(total)
+            cases[name] = early, any(answers)
+            expected.extend(answers)
+    loops.write_text("import console\n\n" + "\n".join(functions) +
+                     "\nfn main(console: Console<Write>):\n" + "\n".join(calls) + "\n")
+    output = "".join(f"{value}\n" for value in expected).encode()
+    report = Path(tmp) / "joins.tsv"
+    bodies = inspected_functions(loops, output, WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
+    separate = inspected_functions(loops, output, WITCHY_NATIVE_OPT_DISABLE="carried", **isolated)
+    with report.open() as stream:
+        decisions = {r["instance_key"].split("@")[0]: r["decisions"]
+                     for r in csv.DictReader(stream, delimiter="\t")
+                     if r["pass"] == "induction" and r["stage"] == "post-inline"}
+    for name, (early, different) in cases.items():
+        assert ("bxor" in bodies[name]) == different, bodies[name]
+        if early:
+            decision = decisions[name]
+            assert ("joins=1" in decision) == (not different), decision
+            assert ("=latch(" in decision) == (not different), decision
+        elif not different:
+            assert "bxor" in separate[name], separate[name]
 
 
 def check_record_flow():
@@ -5799,6 +5861,27 @@ type State:
     cursor: Cursor
     cells: Vec<U64>
 
+type Batch:
+    state: State
+    first: U64
+    id: U64
+    last: U64
+
+fn weight(action: &Action) -> U64:
+    match action:
+        Put:
+            return 2
+        Advance:
+            return 13
+        Back:
+            return 6
+        Inspect:
+            return 21
+        Repeat:
+            return 2
+        End:
+            return 1
+
 fn walk(mem: &Allocator, events: &[Action], s: &mut State, depth: U64):
     for step in events:
         match step:
@@ -5868,12 +5951,24 @@ fn main(out: Console<Write>, heap: Allocator):
         return
     let mut state = State(Cursor(0, 0), cells)
     let items: [Action; 13] = [Put, Inspect, Advance, Put, Put, Repeat, Inspect, Advance, End, Back, Put, Inspect, Advance]
+    for action in items.slice():
+        out.print_int(weight(action))
     walk(&heap, items.slice(), &mut state, 4)
-    out.print_int(state.cursor.pos)
-    out.print_int(state.cursor.trace)
-    out.print_int(state.cells.len())
-    out.print_int(state.cells[3])
-    state.cells.close()
+    let mut history: Vec<Batch> = Vec.new()
+    if let Err(back) = history.push_mut(&heap, Batch(state, 3, 6, 8)):
+        let Batch(previous, a, b, c) = back
+        previous.cells.close()
+        history.release_empty()
+        return
+    while let Ok(batch) = history.take_last_mut():
+        let Batch(last, first, id, finish) = batch
+        out.print_int(first + finish)
+        out.print_int(last.cursor.pos)
+        out.print_int(last.cursor.trace)
+        out.print_int(last.cells.len())
+        out.print_int(last.cells[3])
+        last.cells.close()
+    history.release_empty()
     for n in 0..19:
         let mut w = Window(Track(3, 1), n)
         out.print_int(count(&mut w, n))
@@ -5881,7 +5976,7 @@ fn main(out: Console<Write>, heap: Allocator):
         out.print_int(borrow(&mut w, n))
         out.print_int(w.current.position)
 """)
-    expected = [10, 311, 11, 12]
+    expected = [2, 21, 13, 2, 2, 2, 21, 13, 1, 6, 2, 21, 13, 11, 10, 311, 11, 12]
     for n in range(19):
         pos, total = 3, 0
         for i in range(n):
@@ -5902,17 +5997,33 @@ fn main(out: Console<Write>, heap: Allocator):
     report = src.with_suffix(".tsv")
     combined = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_REPORT=str(report))
     with report.open() as stream:
-        rows = {r["pass"]: r for r in csv.DictReader(stream, delimiter="\t")
-                if r["instance_key"].startswith("walk@")}
+        entries = list(csv.DictReader(stream, delimiter="\t"))
+    rows = {r["pass"]: r for r in entries if r["instance_key"].startswith("walk@")}
+    # A promoted temporary makes the aggregate return cheap enough to
+    # inline. Both the successful pop and the empty case supply the fields.
+    site, = (r for r in entries if r["instance_key"].startswith("main@") and r["pass"] == "specialize")
+    assert "promoted-leaf" in site["decisions"] and int(site["forwarded"]) >= 9, site
+    # Share the control build. Only main consumes the promoted leaf, and
+    # the table assertions below inspect separate functions.
+    tables = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="dispatch,promotedleaves")
+    assert combined["main"].count("call ") < tables["main"].count("call ")
+    # The first edge walk cannot thread the result until a later pass
+    # removes the other work in the test block.
+    fill = {r["pass"]: r for r in entries if r["instance_key"].startswith("Vec.filled@")}
+    assert fill["edges"]["status"] == "no-dispatch" and fill["lateedges"]["status"] == "applied", fill
     row = rows["statewords"]
     assert row["status"] == "applied" and "fields=2" in row["decisions"], row
     bounds = rows["loopbounds"]
     assert bounds["status"] == "applied" and "revalidate=2" in bounds["decisions"], bounds
-    assert combined["walk"].count("br_table ") == 2
+    assert rows["dispatch"]["branches"] == "2" and rows["dispatch"]["decisions"].count("wide=true") == 2
+    assert "br_table " not in combined["walk"] and "call " in combined["walk"]
+    assert "br_table " not in combined["weight"] and "ushr " in combined["weight"], combined["weight"]
+    assert tables["walk"].count("br_table ") == 2
+    assert tables["weight"].count("br_table ") == 1
     # Compare promotion on the original CFG. Versioning would count
     # the additional cold copy of loads and stores as well.
-    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds")
-    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="statewords,loopbounds")
+    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch")
+    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="statewords,loopbounds,dispatch")
     slow = inspected_functions(src, expected, "--allocator", **disabled)
     # Both fields survive dispatch. Reacquire their current values from
     # the record after recursive work and buffer growth.
@@ -5920,8 +6031,12 @@ fn main(out: Console<Write>, heap: Allocator):
     assert fast["walk"].count("load.i64") < slow["walk"].count("load.i64")
     assert fast["walk"].count("store") == slow["walk"].count("store")
     isolated = dict(WITCHY_NATIVE_INLINING="off")
-    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds", **isolated)
+    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch", **isolated)
     slow = inspected_functions(src, expected, "--allocator", **isolated, **disabled)
+    # Returning the eight-word owner needs no intermediate copy after
+    # updating the vector length, even when the call is retained.
+    take = fast["Vec.take_last_mut"]
+    assert "stack_addr" not in take and "explicit_slot" not in take, take
     assert fast["count"].count("load.i64") < slow["count"].count("load.i64")
     # A returned exclusive borrow can modify the field later.
     assert fast["borrow"] == slow["borrow"] and "call " in fast["borrow"]
@@ -8092,12 +8207,41 @@ def check_cell_pairs():
     source = Path(tmp) / "cells.wy"
     for ty in ("U64", "U8"):
         show = "v.code" if ty == "U64" else "U8.to_u64(v.code)"
+        item_code = "window.code" if ty == "U64" else "U8.to_u64(window.code)"
         source.write_text(f"""import arena
 import console
+import vec
 
 type Item derive(Discard):
     index: U64
     code: {ty}
+
+type Window:
+    left: U64
+    right: U64
+    index: U64
+    code: {ty}
+
+fn append(heap: &Allocator, windows: &mut Vec<Window>):
+    for i in 0..20:
+        if let Err(_) = windows.push_mut(heap, Window(i, i + 1, i + 2, 9)):
+            unreachable
+
+type Frame:
+    a: U64
+    b: U64
+    c: U64
+    d: U64
+    e: U64
+    f: U64
+    g: U64
+    h: U64
+
+fn fill(frames: &mut Vec<Frame>, n: U64):
+    frames.clear_mut()
+    for i in 0..n:
+        if let Err(_) = frames.push_spare_mut(Frame(i, i+1, i+2, i+3, i+4, i+5, i+6, i+7)):
+            unreachable
 
 fn main(out: Console<Write>, heap: Allocator):
     let arena: Arena<Item> = Arena.new()
@@ -8107,15 +8251,49 @@ fn main(out: Console<Write>, heap: Allocator):
     out.print_int(v.index)
     out.print_int({show})
     arena.discard()
+    let mut windows: Vec<Window> = Vec.new()
+    append(&heap, &mut windows)
+    let mut total: U64 = 0
+    for window in windows.as_slice():
+        total += window.left + window.right + window.index + {item_code}
+    out.print_int(total)
+    windows.close()
+    let Ok(empty): Vec<Frame> = Vec.with_capacity(&heap, 17) else Err(code):
+        unreachable
+    let mut frames = empty
+    fill(&mut frames, 17)
+    for frame in frames.as_slice():
+        total += frame.a + frame.b + frame.c + frame.d + frame.e + frame.f + frame.g + frame.h
+    fill(&mut frames, 0)
+    out.print_int(total)
+    out.print_int(frames.len())
+    frames.close()
 """)
-        for j, opts in enumerate(({}, dict(WITCHY_NATIVE_OPT_DISABLE="pairs"),
+        for j, opts in enumerate(({}, dict(WITCHY_NATIVE_OPT_DISABLE="pairs,laneleaves"),
                                   dict(WITCHY_NATIVE_CHECKED="1"))):
             report = Path(tmp) / f"{ty}-{j}.tsv"
-            bodies = inspected_functions(source, b"7654321\n123\n", "--allocator",
+            bodies = inspected_functions(source, b"7654321\n123\n810\n2374\n0\n", "--allocator",
                                          WITCHY_NATIVE_OPT_REPORT=str(report), **opts)
             paired = arm_counts and sys.byteorder == "little" and ty == "U64" and not opts
             assert ("= iconcat" in bodies["Arena.alloc"]) == paired, (ty, j, paired, bodies["Arena.alloc"])
-            assert ("initialized=1" in report.read_text()) == paired
+            with report.open() as stream:
+                entries = list(csv.DictReader(stream, delimiter="\t"))
+            for function, count in (("Arena.alloc", 1), ("Vec.push_spare_mut", 2)):
+                sites = [r["decisions"] for r in entries
+                         if r["pass"] == "pairs" and r["instance_key"].startswith(function + "@")]
+                assert sites and any(f"initialized={count}" in s for s in sites) == paired, (ty, j, function, sites)
+            if paired:
+                assert bodies["append"].count("iconcat") == 2, bodies["append"]
+                row, = (r for r in entries if r["instance_key"].startswith("append@") and r["pass"] == "specialize")
+                assert "short-return" in row["decisions"], row
+                # Pricing the transient vector adapters makes the leaf small
+                # enough. Its inlined capacity test and length update then
+                # become visible to field forwarding and loop simplification.
+                fill = [r for r in entries if r["instance_key"].startswith("fill@")]
+                assert any("forwarded-lanes" in r["decisions"] for r in fill), fill
+                assert "call " not in bodies["fill"], bodies["fill"]
+                assert any(r["pass"] == "statewords" and "fields=2" in r["decisions"] for r in fill), fill
+                assert any(r["stage"] == "post-state" and "=recurrence(" in r["decisions"] for r in fill), fill
 
 
 def check_token_reads():
@@ -11237,18 +11415,25 @@ fn main(console: Console<Write>):
     console.print_int(weak(5, 5))
     console.print_int(weak(0, 1))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"4\n5\n6\n1\n2\n2\n1\n2\n20\n3\n1\n2\n14\n3\n")
-    for settings in ({}, {"WITCHY_NATIVE_INLINING": "off"}):
+    expected = b"4\n5\n6\n1\n2\n2\n1\n2\n20\n3\n1\n2\n14\n3\n"
+    repeated.with_suffix(".expected").write_bytes(expected)
+    # These five functions share the same source, options and output.
+    # Inspect their bodies from one build with inlining disabled.
+    bodies = inspected_functions(repeated, expected, **isolated)
+    unreported = exe.read_bytes()
+    for settings, defaults in (({}, body(repeated, "classify")), (isolated, bodies["classify"])):
         # Range dispatch also resolves this comparison. Require the
         # integrated result and then isolate the guard rewrite.
-        defaults = body(repeated, "classify", **settings)
         fast = body(repeated, "classify", WITCHY_NATIVE_RANGES="no-dispatch", **settings)
         slow = body(repeated, "classify", WITCHY_NATIVE_RANGES="no-dispatch",
                     WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
         assert defaults.count("brif") == fast.count("brif") == 1, (defaults, fast)
         assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
     trace = Path(tmp) / "guard-sites.tsv"
-    cascade = body(repeated, "cascade", **isolated, WITCHY_NATIVE_OPT_REPORT=str(trace))
+    reported = inspected_functions(repeated, expected, **isolated, WITCHY_NATIVE_OPT_REPORT=str(trace))
+    assert exe.read_bytes() == unreported
+    assert reported == bodies
+    cascade = bodies["cascade"]
     with trace.open() as stream:
         guards = [row for row in csv.DictReader(stream, delimiter="\t") if row["pass"] == "guards"]
     assert any(int(row["removed"]) for row in guards)
@@ -11257,25 +11442,20 @@ fn main(console: Console<Write>):
                      if event.endswith(("=taken", "=fallthrough"))]
         assert all(event.startswith("inst") for event in committed), row
         assert len(committed) == int(row["removed"]), row
-    reported = exe.read_bytes()
-    body(repeated, "cascade", **isolated)
-    assert exe.read_bytes() == reported
     assert cascade.count("brif") == 1 and "udiv" not in cascade, cascade
     assert "udiv" in body(repeated, "cascade", WITCHY_NATIVE_OPT_DISABLE="revisit", WITCHY_NATIVE_RANGES="no-dispatch", **isolated)
-    assert "udiv" in body(repeated, "live_join", **isolated)
-    ordered = body(repeated, "ordered", **isolated)
+    assert "udiv" in bodies["live_join"]
+    ordered = bodies["ordered"]
     assert "udiv" not in ordered and ordered.count("brif") == ordered.count("select ") == 1, ordered
     assert body(repeated, "ordered", WITCHY_NATIVE_OPT_DISABLE="selects", **isolated).count("brif") == 2
     assert "udiv" in body(repeated, "ordered", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolated)
-    assert "udiv" in body(repeated, "weak", **isolated)
+    assert "udiv" in bodies["weak"]
 
-
-    # The unreachable arm still supplies a conflicting argument until
-    # the guard walk switches to executable predecessor facts.
+    # The unreachable arm supplies a conflicting argument until the guard
+    # walk consults executable predecessors. Keep the live counterexample
+    # and the value-numbering cases in the same non-inlined fixture.
     join = Path(tmp) / "refresh.wy"
-    join.write_text("""import console
-
-fn choose(x: U64, y: U64, limit: U64) -> U64:
+    branch = """fn absent(x: U64, y: U64, limit: U64) -> U64:
     if x < limit:
         let mut selected = x
         if x - x != 0:
@@ -11284,24 +11464,10 @@ fn choose(x: U64, y: U64, limit: U64) -> U64:
             return 11
         return 22
     return 33
-
-fn main(console: Console<Write>):
-    for i in 0..32:
-        console.print_int(choose(i, 32 - i, 16))
-""")
-    join.with_suffix(".expected").write_bytes(b"11\n" * 16 + b"33\n" * 16)
-    for disabled in ("", "dominators"):
-        code = body(join, "choose", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
-        assert code.count("brif") + code.count("select ") == (2 if disabled else 1), code
-    join.write_text(join.read_text().replace("x - x != 0", "y != 0"))
-    join.with_suffix(".expected").write_bytes(b"22\n" * 16 + b"33\n" * 16)
-    body(join, "choose", **isolated)
-
-    # The CFG stays intact when value numbering unifies the two inputs.
-    # A differing operand must still leave the second outcome observable.
-    join.write_text("""import console
-
-fn choose(x: U64, y: U64, limit: U64) -> U64:
+"""
+    # These two inputs become equal without any change to control flow.
+    # Checking addition also requires preserving the first overflow trap.
+    equivalent = """fn same_bits(x: U64, y: U64, limit: U64) -> U64:
     let sum = x ^ y
     if sum < limit:
         let mut selected = sum
@@ -11311,31 +11477,40 @@ fn choose(x: U64, y: U64, limit: U64) -> U64:
             return 11
         return 22
     return 33
-
-fn main(console: Console<Write>):
+"""
+    join.write_text("\n".join([
+        "import console\n",
+        branch,
+        branch.replace("absent", "present").replace("x - x != 0", "y != 0"),
+        equivalent,
+        equivalent.replace("same_bits", "same_sum").replace(" ^ ", " + "),
+        equivalent.replace("same_bits", "different").replace("selected = y ^ x", "selected = (y ^ x) ^ 32"),
+        """fn main(console: Console<Write>):
     for i in 0..32:
-        console.print_int(choose(i, 13 + i % 2, 29 + i % 3))
-""")
-    inputs = [(i, 13 + i % 2, 29 + i % 3) for i in range(32)]
-    expected = [11 if x ^ y < limit else 33 for x, y, limit in inputs]
-    join.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
-    for disabled in ("", "joined"):
-        code = body(join, "choose", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert code.count("brif") + code.count("select ") == (2 if disabled else 1), code
-    # Range analysis drops the second overflow check. The resulting
-    # ordinary add can reuse the checked sum and expose the same join.
-    checked = Path(tmp) / "checked-join.wy"
-    checked.write_text(join.read_text().replace(" ^ ", " + "))
-    expected = [11 if x + y < limit else 33 for x, y, limit in inputs]
-    checked.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
-    for disabled in ("", "joined"):
-        code = body(checked, "choose", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert code.count("brif") + code.count("select ") == (3 if disabled else 1) and "trapnz" in code, code
-    join.write_text(join.read_text().replace("selected = y ^ x", "selected = (y ^ x) ^ 32"))
-    expected = [33 if x ^ y >= limit else 22 if x < y else 11 for x, y, limit in inputs]
-    assert set(expected) == {11, 22, 33}
-    join.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
-    body(join, "choose", **isolated)
+        console.print_int(absent(i, 32 - i, 16))
+        console.print_int(present(i, 32 - i, 16))
+        console.print_int(same_bits(i, 13 + i % 2, 29 + i % 3))
+        console.print_int(same_sum(i, 13 + i % 2, 29 + i % 3))
+        console.print_int(different(i, 13 + i % 2, 29 + i % 3))
+"""]))
+    answers = []
+    for x in range(32):
+        y, limit = 13 + x % 2, 29 + x % 3
+        answers.extend((11 if x < 16 else 33, 22 if x < 16 else 33,
+                       11 if x ^ y < limit else 33, 11 if x + y < limit else 33,
+                       33 if x ^ y >= limit else 22 if x < y else 11))
+    assert set(answers[4::5]) == {11, 22, 33}
+    expected = "".join(f"{n}\n" for n in answers).encode()
+    for disabled in ("", "dominators", "joined"):
+        codes = inspected_functions(join, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        if disabled != "joined":
+            code = codes["absent"]
+            assert code.count("brif") + code.count("select ") == (2 if disabled else 1), code
+        if disabled != "dominators":
+            for name, tests in (("same_bits", 2), ("same_sum", 3)):
+                code = codes[name]
+                assert code.count("brif") + code.count("select ") == (tests if disabled else 1), code
+            assert "trapnz" in codes["same_sum"], codes["same_sum"]
 
 
 def check_ledger_calls():
@@ -12195,8 +12370,11 @@ fn main(out: Console<Write>):
     # an arbitrary assignment in the middle of otherwise valid events.
     expected = b"107\n82\n1\n1\n"
     report = source.with_suffix(".tsv")
-    fast = inspected_functions(source, expected, WITCHY_NATIVE_OPT_REPORT=str(report))
-    slow = inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE="loopbounds")
+    normal = inspected_functions(source, expected, WITCHY_NATIVE_OPT_REPORT=str(report))
+    assert "br_table " not in normal["dispatch"]
+    # The loop transformation must still work with table lowering isolated.
+    fast = inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE="dispatch")
+    slow = inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch")
     with report.open() as stream:
         row, = [r for r in csv.DictReader(stream, delimiter="\t")
                 if r["pass"] == "loopbounds" and r["instance_key"].startswith("dispatch@")]
@@ -15196,9 +15374,10 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+# Queue the multi-build dispatch fixture early so shorter checks can finish alongside it.
+CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_dispatch_state, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_loop_bounds, check_extent_guards, check_ordered_extrema, check_remainder_bounds, check_forwarded_words, check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
+CHECKS.extend([check_loop_bounds, check_extent_guards, check_ordered_extrema, check_remainder_bounds, check_forwarded_words, check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_choices])
 
 
 def run_checks(checks, jobs):

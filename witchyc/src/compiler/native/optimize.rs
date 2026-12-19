@@ -1,7 +1,7 @@
 //! Per-module work budgets and effects of finalized private functions.
 mod contracts;
 
-use super::{Diagnostic, error, inline::Candidates};
+use super::{Diagnostic, error, induction::Columns, inline::Candidates};
 use cranelift_codegen::Context;
 use cranelift_module::FuncId;
 use std::{fs::File, io::{BufWriter, Write}, time::Instant};
@@ -99,6 +99,13 @@ impl Report {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum LoopStage {
+    PostInline,
+    Revisit,
+    PostState,
+}
+
 pub(super) struct Pipeline {
     pub(super) arrays: usize,
     pub(super) array_abi: bool,
@@ -131,11 +138,13 @@ pub(super) struct Pipeline {
     strength: bool,
     checked_values: bool,
     joined: bool,
+    read_reuse: bool,
     bitfacts: bool,
     rem_bounds: bool,
     intervals: bool,
     unrestricted: bool,
     broad_reuse: bool,
+    reprice_budget: usize,
     regions: super::regions::Regions,
     regions_enabled: bool,
     callee_budget: usize,
@@ -144,6 +153,7 @@ pub(super) struct Pipeline {
     schedule_budget: Option<usize>,
     field_pairs: bool,
     field_word_budget: usize,
+    store_pairs: bool,
     pub(super) field_cycle_budget: usize,
     pub(super) state_words_budget: usize,
     word_state_budget: usize,
@@ -159,12 +169,17 @@ pub(super) struct Pipeline {
     special_clones: usize,
     special_budget: usize,
     pub(super) special_leaf_budget: usize,
+    pub(super) promoted_leaf_budget: usize,
+    pub(super) lane_leaf_budget: usize,
+    join_results: bool,
     pub(super) partial_budget: usize,
     edge_budget: usize,
+    late_edge_budget: usize,
     selects: bool,
     select_steps: bool,
     select_budget: usize,
     columns: bool,
+    forward_joins: bool,
     column_budget: usize,
     capture_budget: usize,
     fragments: bool,
@@ -232,6 +247,7 @@ pub(super) struct Pipeline {
     word_budget: Option<usize>,
     word_offsets: bool,
     loop_bounds_budget: Option<usize>,
+    dispatch_budget: Option<usize>,
     word_chains: bool,
     aggregate_budget: usize,
     calls: bool,
@@ -280,6 +296,11 @@ pub(super) struct Stats {
     pub capture_candidate: bool,
     pub takes: bool,
     pub slot_wrapper: bool,
+    pub repriced_leaf: bool,
+    pub join_results: bool,
+    pub result_slots: Vec<cranelift_codegen::ir::StackSlot>,
+    pub result_fields: usize,
+    pub fields_forwarded: bool,
     pub vector_wrapper: bool,
     pub word_pairs: bool,
     pub word_user: bool,
@@ -354,11 +375,13 @@ impl Pipeline {
         };
         let mut carried = literals;
         let mut induction = literals;
+        let mut reprice = literals;
         let mut strength = literals;
         let mut placement = literals;
         let mut linear = literals;
         let mut checked_values = literals;
         let mut joined = literals;
+        let mut read_reuse = literals;
         let mut bitfacts = literals;
         let mut rem_bounds = literals;
         let mut intervals = literals;
@@ -414,8 +437,10 @@ impl Pipeline {
         let mut late_counts = scan;
         let mut table_search = lanes;
         let mut field_words = lanes;
+        let mut store_pairs = cfg!(all(target_arch = "aarch64", target_endian = "little"));
         let mut word_loops = quotient;
         let mut loop_bounds = literals;
+        let mut dispatch = literals;
         let mut word_offsets = quotient;
         let mut word_chains = quotient && cfg!(target_arch = "aarch64");
         let mut shifts = literals;
@@ -436,14 +461,19 @@ impl Pipeline {
         let mut split_recursion = literals;
         let mut edges = literals;
         let mut columns = literals;
+        let mut forward_joins = literals;
         let mut selects = literals;
         let mut select_steps = literals;
         let mut shortcuts = literals;
         let mut relays = literals;
         let mut partial_edges = literals;
+        let mut late_edges = literals;
         let mut captures = literals;
         let mut fragments = literals;
         let mut local_fields = true;
+        let mut promoted_leaves = literals;
+        let mut lane_leaves = literals;
+        let mut join_results = literals;
         let broad_fragments = match setting("WITCHY_NATIVE_PROMOTION")?.as_str() {
             "" | "auto" => false,
             "broad" => true,
@@ -480,13 +510,18 @@ impl Pipeline {
                 "splitrecursion" => split_recursion = false,
                 "edges" => edges = false,
                 "columns" => columns = false,
+                "forwardjoins" => forward_joins = false,
                 "selects" => selects = false,
                 "selectsteps" => select_steps = false,
                 "shortcuts" => shortcuts = false,
                 "relays" => relays = false,
                 "partialedges" => partial_edges = false,
+                "lateedges" => late_edges = false,
                 "fragments" => fragments = false,
                 "localfields" => local_fields = false,
+                "promotedleaves" => promoted_leaves = false,
+                "laneleaves" => lane_leaves = false,
+                "joinresults" => join_results = false,
                 "captures" => captures = false,
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
@@ -542,14 +577,17 @@ impl Pipeline {
                 "latecounts" => late_counts = false,
                 "tablesearch" => table_search = false,
                 "fieldwords" => field_words = false,
+                "storepairs" => store_pairs = false,
                 "wordloops" => word_loops = false,
                 "loopbounds" => loop_bounds = false,
+                "dispatch" => dispatch = false,
                 "wordoffsets" => word_offsets = false,
                 "wordchains" => word_chains = false,
                 "shifts" => shifts = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
                 "joined" => joined = false,
+                "readreuse" => read_reuse = false,
                 "bitfacts" => bitfacts = false,
                 "rembounds" => rem_bounds = false,
                 "intervals" => intervals = false,
@@ -558,6 +596,7 @@ impl Pipeline {
                 "placement" => placement = false,
                 "carried" => carried = false,
                 "induction" => induction = false,
+                "repriceloops" => reprice = false,
                 "strength" => strength = false,
                 "arithmetic" => arithmetic = false,
                 "canonical" => canonical = false,
@@ -711,11 +750,13 @@ impl Pipeline {
             table_budget: bytetable.then_some(cap(1 << 17)),
             checked_values,
             joined,
+            read_reuse: joined && read_reuse,
             bitfacts,
             rem_bounds,
             intervals,
             unrestricted,
             broad_reuse,
+            reprice_budget: if reprice && induction { cap(1 << 16) } else { 0 },
             placement,
             linear: linear.then(|| cap(1 << 20)),
             carried,
@@ -741,6 +782,7 @@ impl Pipeline {
                 forward_words && loan_values
             ),
             field_pairs: field_pairs && pairs && joined,
+            store_pairs: store_pairs && compact && pairs && joined,
             field_word_budget: if field_words && pairs && compact && joined && lanes && cfg!(target_endian = "little") {
                 cap(32768)
             } else { 0 },
@@ -765,13 +807,22 @@ impl Pipeline {
             tail_budget: (tail_calls && recursion && specialize && joined).then_some(cap(1 << 16)),
             partial_budget: if specialize && partial { cap(8192) } else { 0 },
             special_leaf_budget: if specialize && relations { cap(4096) } else { 0 },
+            lane_leaf_budget: if lane_leaves && specialize && joined { cap(4096) } else { 0 },
+            join_results: join_results && specialize && captures && joined,
+            promoted_leaf_budget: if promoted_leaves && join_results && specialize && captures && revisit && joined {
+                cap(4096)
+            } else { 0 },
             special_budget: if specialize { cap(65536) } else { 0 },
             columns: columns && scalar,
+            forward_joins: forward_joins && joined,
             column_budget: cap(1 << 18),
             selects: edges && selects,
             select_steps,
             select_budget: if edges && selects { cap(1 << 18) } else { 0 },
             edge_budget: if edges { cap(1 << 20) } else { 0 },
+            late_edge_budget: if late_edges && revisit && edges && relays && partial_edges && joined {
+                cap(1 << 17)
+            } else { 0 },
             fragments: fragments && captures,
             broad_fragments,
             local_fields,
@@ -823,6 +874,7 @@ impl Pipeline {
             count_budget: (late_counts && scan && predicates && conditions).then_some(cap(1 << 17)),
             table_search_budget: if table_search && scan && lanes { cap(32768) } else { 0 },
             loop_bounds_budget: (loop_bounds && induction).then_some(cap(1 << 16)),
+            dispatch_budget: (dispatch && edges && joined).then_some(cap(1 << 16)),
             word_budget: (word_loops && unroll.is_none()).then_some(cap(1 << 17)),
             word_offsets,
             word_chains: word_chains && carries,
@@ -865,8 +917,20 @@ impl Pipeline {
 
     // Avoid extending live ranges in large call-heavy bodies. This
     // conservative cost screen is independent of the legality checks.
-    fn reuse_candidate(&self, f: &cranelift_codegen::ir::Function) -> bool {
-        self.broad_reuse || f.dfg.ext_funcs.is_empty() || f.layout.blocks().nth(16).is_none()
+    fn reuse_candidate(&mut self, f: &cranelift_codegen::ir::Function, stage: LoopStage) -> bool {
+        if stage != LoopStage::PostState
+            && (self.broad_reuse || f.dfg.ext_funcs.is_empty() || f.layout.blocks().nth(16).is_none())
+        {
+            return true;
+        }
+        // Removing a call does not remove its declaration. Keep the cost
+        // screen for large bodies and for values live across actual calls.
+        let n = f.dfg.num_insts();
+        if n > self.reprice_budget.min(640) {
+            return false;
+        }
+        self.reprice_budget -= n;
+        !f.layout.blocks().any(|b| f.layout.block_insts(b).any(|i| f.dfg.insts[i].opcode().is_call()))
     }
 
     pub(super) fn flow(&self, f: &cranelift_codegen::ir::Function, control: Option<super::alias::Flow>) -> super::alias::Flow {
@@ -881,20 +945,22 @@ impl Pipeline {
         f: &mut cranelift_codegen::ir::Function,
         flow: Option<&super::alias::Flow>,
         index: usize,
-        revisit: bool,
+        stage: LoopStage,
     ) -> super::Result<(bool, Vec<cranelift_codegen::ir::Inst>)> {
         let start = self.report.as_ref().map(|_| Instant::now());
+        let post_state = stage == LoopStage::PostState;
         let mut stats = super::induction::Counts {
-            strength: self.strength,
+            strength: self.strength && !post_state,
             sites: start.map(|_| String::new()),
             ..Default::default()
         };
-        let eligible = self.induction.is_some() && self.reuse_candidate(f);
+        let before = self.reprice_budget;
+        let eligible = self.induction.is_some() && flow.is_some() && self.reuse_candidate(f, stage);
         let status = match (&mut self.induction, flow) {
-            (Some(_), Some(_)) if !eligible => "cost",
             (None, _) => "disabled",
             (_, None) => "no-flow",
-            (Some(budget), Some(flow)) => super::induction::run(self.placement, self.carried, f, flow, budget, &mut stats),
+            (Some(_), Some(_)) if !eligible => "cost",
+            (Some(budget), Some(flow)) => super::induction::run(self.placement && !post_state, self.carried, f, flow, budget, &mut stats),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let mut decisions = if !stats.oriented.is_empty() { format!("proposed={}", stats.oriented.len()) } else { String::new() };
@@ -910,15 +976,26 @@ impl Pipeline {
                 if !decisions.is_empty() { decisions.push(','); }
                 decisions.push_str(&sites);
             }
-            report.row(contracts::INDUCTION, index, if revisit { "revisit" } else { "post-inline" }, &decisions, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            if self.reprice_budget != before {
+                if !decisions.is_empty() { decisions.push(','); }
+                decisions.push_str(if eligible { "no-live-call" } else { "has-call" });
+                stats.visits += before - self.reprice_budget;
+            }
+            let name = match stage {
+                LoopStage::PostInline => "post-inline",
+                LoopStage::Revisit => "revisit",
+                LoopStage::PostState => "post-state",
+            };
+            report.row(contracts::INDUCTION, index, name, &decisions, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged + stats.strides, stats.declined)).map_err(error)?;
         }
-        if revisit {
+        if stage != LoopStage::PostInline {
             return Ok((stats.merged + stats.strides != 0, stats.oriented));
         }
         // Induction changes arguments only. This query needs the unchanged
         // CFG and dominance order and reads all arguments from the live DFG.
-        let removed = self.merge_columns(f, flow, index, "post-inline", None, false)?;
+        let mode = if self.forward_joins && stats.forwarded != 0 { Columns::AfterInduction } else { Columns::All };
+        let removed = self.merge_columns(f, flow, index, "post-inline", None, mode)?;
         if stats.exposed_frame && self.revisit && self.fragments && self.columns
             && let Some(flow) = flow
         {
@@ -1445,12 +1522,12 @@ impl Pipeline {
         index: usize,
         stage: &str,
         candidates: Option<&[cranelift_codegen::ir::Block]>,
-        reachable: bool,
+        mode: Columns,
     ) -> super::Result<usize> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut trace = self.report.as_ref().map(|_| String::new());
         let (visits, removed) = match flow {
-            Some(flow) if self.columns => super::induction::merge_columns(f, flow, &mut self.column_budget, trace.as_mut(), candidates, reachable),
+            Some(flow) if self.columns => super::induction::merge_columns(f, flow, &mut self.column_budget, trace.as_mut(), candidates, mode),
             _ => (0, 0),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
@@ -1748,6 +1825,24 @@ impl Pipeline {
             let visits = before - self.schedule_budget.unwrap_or(0);
             report.row(contracts::PRESSURE, index, "placement", decisions.as_deref().unwrap_or_default(),
                 format_args!("{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn dispatch(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        let Some(budget) = &mut self.dispatch_budget else { return Ok(()) };
+        if f.dfg.jump_tables.is_empty() { return Ok(()) }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut detail = self.report.as_ref().map(|_| String::new());
+        let before = *budget;
+        let available = self.expansion;
+        let (status, changed) = super::dispatch::run(f, budget, &mut self.expansion, detail.as_mut());
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - *budget;
+            let growth = available - self.expansion;
+            report.row(contracts::DISPATCH, index, "pre-codegen", detail.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t{changed}\t0\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -2167,6 +2262,7 @@ impl Pipeline {
             snapshots: self.snapshots && self.pairs,
             array_moves: self.array_moves,
             compact: self.compact && self.pairs,
+            store_pairs: self.store_pairs,
             recurrences: self.recurrences,
             saved_seeds: self.saved_seeds && nodes <= 512,
             recurrence_masks: self.recurrence_masks,
@@ -2440,6 +2536,7 @@ impl Pipeline {
             sites: self.report.as_ref().map(|_| String::new()),
             sparse: self.sparse,
             joined: self.joined,
+            read_reuse: self.read_reuse,
             quotient: self.quotient,
             columns: self.columns,
             stack_reads: self.unread && self.frame_budget.is_some(),
@@ -2593,7 +2690,8 @@ impl Pipeline {
                     pending.before_columns(f, current);
                 }
                 merged = self.merge_columns(f, Some(current), index, "post-scalar",
-                    (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()), reachable)? != 0;
+                    (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()),
+                    if reachable { Columns::Reachable } else { Columns::All })? != 0;
                 pending.equivalences(merged);
             }
             // Even if guards remove nothing, they must see the new joins.
@@ -2648,7 +2746,7 @@ impl Pipeline {
                 // Initial scalar edge changes already ran the full column
                 // check. A guard edit or a later wave invalidates it again.
                 if live_columns && changed_edges && (wave > 1 || guards_changed) {
-                    let removed = self.merge_columns(f, Some(current), index, "live-edges", None, true)?;
+                    let removed = self.merge_columns(f, Some(current), index, "live-edges", None, Columns::Reachable)?;
                     pending.equivalences(removed != 0);
                     pending.before_values(f, current, true);
                 }
@@ -2679,7 +2777,7 @@ impl Pipeline {
                 // Removed arms can turn a carried update into a copy.
                 // Reuse the refreshed CFG and charge the induction budget.
                 if changed_edges && self.carried && self.induction.is_some() {
-                    let (edited, proposals) = self.induction(f, Some(current), index, true)?;
+                    let (edited, proposals) = self.induction(f, Some(current), index, LoopStage::Revisit)?;
                     for inst in proposals {
                         if !placement.contains(&inst) {
                             placement.push(inst);
@@ -2726,7 +2824,7 @@ impl Pipeline {
                 // An unchanged CFG is sufficient for another exact join
                 // check. After an edge edit defer to the next fresh flow.
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
-                    && self.merge_columns(f, Some(current), index, "revisit", Some(&next.joins), false)? != 0;
+                    && self.merge_columns(f, Some(current), index, "revisit", Some(&next.joins), Columns::All)? != 0;
                 pending.equivalences(joined);
                 if next.removed_read { read_wave = Some(wave); }
                 if next.reused != 0 || joined || changed_edges {
@@ -2805,12 +2903,36 @@ impl Pipeline {
             pending.before_values(f, current, true);
             let counts = super::regions::cycle::state::forward(f, current, &state, &self.regions, print)
                 .unwrap_or_default();
+            carried = counts.fields != 0;
             if let (Some(report), Some(start)) = (&mut self.report, start) {
                 let status = if counts.fields != 0 { "applied" } else { "no-match" };
                 let detail = format!("fields={} refreshes={}", counts.fields, counts.refreshes);
                 report.row(contracts::STATE_WORDS, index, "post-simplify", &detail, format_args!(
                     "{index}\t{status}\t{visits}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                     counts.reads, start.elapsed().as_nanos())).map_err(error)?;
+            }
+        }
+        // Carrying a field can introduce a second copy of an existing
+        // recurrence. Recheck incoming operands directly on the unchanged
+        // CFG. Do not introduce new strides or placement proposals here.
+        if carried && self.revisit && self.carried && self.reprice_budget != 0 {
+            self.induction(f, flow.as_ref(), index, LoopStage::PostState)?;
+        }
+        // Try the newly exposed pure joins once, after the last consumer
+        // of incoming-value facts and before selecting diamonds.
+        if self.late_edge_budget != 0
+            && (carried || result_wave.is_some() || values.branches + counts.removed + values.dead != 0)
+            && let Some(current) = flow
+        {
+            let start = self.report.as_ref().map(|_| Instant::now());
+            let mut decisions = self.report.as_ref().map(|_| String::new());
+            let (visits, changed) = super::edges::revisit(f, current, pending.control,
+                &mut self.late_edge_budget, decisions.as_mut());
+            if let (Some(report), Some(start)) = (&mut self.report, start) {
+                let status = if changed != 0 { "applied" } else if visits == 0 { "budget" } else { "no-dispatch" };
+                report.row(contracts::LATE_EDGES, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+                    format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
+                        start.elapsed().as_nanos())).map_err(error)?;
             }
         }
         // Consume the simplified graph after all queries using the old flow.
@@ -2865,6 +2987,7 @@ impl Pipeline {
         stats.special.relations = self.relations;
         stats.special.residual = self.residual;
         stats.special.tag_calls = self.tag_calls;
+        stats.join_results = self.join_results && candidates.selective();
         stats.special.recursion = self.recursion && candidates.selective();
         stats.special.limit = self.special_clones.min(2);
         if stats.special.limit > 0 { stats.special.budget = self.special_budget.min(1024); }
@@ -2928,11 +3051,11 @@ impl Pipeline {
         self.special_budget -= work.visits;
         self.special_clones -= work.clones;
         if let Some(report) = &mut self.report {
-            let status = if work.clones > 0 || stats.slot_wrapper || stats.vector_wrapper { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
+            let status = if work.clones > 0 || stats.slot_wrapper || stats.vector_wrapper || stats.repriced_leaf || stats.result_fields != 0 { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
                 else if work.oversized_arguments > 0 { "argument-limit" }
                 else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
-            report.row(contracts::SPECIALIZE, index, "inline", &work.decisions, format_args!("{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
-                work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts - work.clones + work.exhausted + work.oversized_arguments)).map_err(error)?;
+            report.row(contracts::SPECIALIZE, index, "inline", &work.decisions, format_args!("{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
+                work.visits, stats.result_fields, work.attempts, work.clones, work.growth, work.elapsed, work.attempts - work.clones + work.exhausted + work.oversized_arguments)).map_err(error)?;
         }
         let f = &mut context.func;
         let cost = f.dfg.num_insts();
@@ -3001,6 +3124,7 @@ impl Pipeline {
             let removed = super::inline::captures(f, fragments, false, false, decisions.as_mut());
             (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
         };
+        stats.fields_forwarded = removed != 0;
         let before = self.loan_reads.remaining;
         let carried = if before >= cost {
             self.loan_reads.carry(f, decisions.as_mut())

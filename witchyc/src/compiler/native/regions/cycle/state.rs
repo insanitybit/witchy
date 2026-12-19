@@ -136,6 +136,9 @@ impl Accesses {
             for i in f.layout.block_insts(block) {
                 let data = d.insts[i];
                 let op = data.opcode();
+                if crate::compiler::native::reads::ordered(f, i) {
+                    return None;
+                }
                 let event = match data {
                     Data::Call { opcode: Op::Call, func_ref, .. } => {
                         let ExternalName::User(r) = d.ext_funcs[func_ref].name else { return None };
@@ -184,7 +187,14 @@ impl Accesses {
                         if !store && !loans.selected(base, cell) {
                             continue;
                         }
-                        if d.mem_flags[cell.flags?].with_alias_region(None) != MemFlagsData::new() {
+                        let mode = d.mem_flags[cell.flags?].with_alias_region(None);
+                        // A proven nontrapping projection cannot change a
+                        // field. Keep its flags and site separate from
+                        // ordinary loads and stores in the same record.
+                        if !store && mode == MemFlagsData::new().with_notrap() {
+                            continue;
+                        }
+                        if mode != MemFlagsData::new() {
                             return None;
                         }
                         if in_loop && loans.selected(base, cell) {
@@ -212,13 +222,13 @@ impl Accesses {
                 events.push((block, i, event));
             }
         }
-        fields.retain(|c| c.changed && c.loads >= 2);
-        if fields.is_empty()
+        fields.retain(|c| c.loads != 0);
+        if !fields.iter().any(|c| c.changed)
             || !alias::outside_records(f, flow, loans.roots, loans.views, loans.numbers, &indirect)
         {
             return None;
         }
-        fields.sort_by_key(|c| std::cmp::Reverse(c.loads));
+        fields.sort_by_key(|c| std::cmp::Reverse((c.changed, c.loads)));
         Some(Self { fields, events })
     }
 }
@@ -238,6 +248,30 @@ enum Last {
 }
 
 impl Edits {
+    // A loop updating one field often tests another on every iteration.
+    // Exact, initialized scalar projections of the same exclusive loan
+    // are safe to read even on a zero-trip path. Avoid extending a live
+    // range through calls or lifting a read used only on the way out.
+    fn invariant(flow: &Flow, graph: &Graph, accesses: &Accesses, cell: Field) -> Option<Self> {
+        let mut edits = Self::default();
+        let mut on_cycle = false;
+        for &(b, i, ref ev) in &accesses.events {
+            match ev {
+                Event::Store(other, _) if cell.overlaps(*other) => return None,
+                Event::Call(_) => return None,
+                Event::Read(other) if *other == cell => {
+                    edits.reads.insert(i);
+                    on_cycle = on_cycle || graph.headers.iter().any(|&h| {
+                        flow.domtree.block_dominates(h, b)
+                            && flow.cfg.pred_iter(h).any(|p| flow.domtree.block_dominates(b, p.block))
+                    });
+                }
+                _ => {}
+            }
+        }
+        on_cycle.then_some(edits)
+    }
+
     fn plan(f: &Function, flow: &Flow, graph: &Graph, accesses: &Accesses, cell: Field) -> Option<Self> {
         let mut edits = Self::default();
         let mut last = BTreeMap::new();
@@ -285,8 +319,13 @@ impl Edits {
         if !edits.live.is_disjoint(&graph.table_joins)
             || !graph.headers.iter().any(|h| edits.live.contains(h))
             || edits.refresh.len() > 4
-            || edits.reads.len()
-                <= edits.refresh.len() + usize::from(edits.live.contains(&f.layout.entry_block()?))
+            // An entry read runs once. Count the refreshes on the
+            // cycle against the remaining reads after value numbering.
+            // Allow equal static size when work leaves the loop.
+            || edits.reads.len() <= edits.refresh.len()
+            // With only a single read site, require an existing
+            // definition on every path into the live range.
+            || edits.reads.len() == 1 && edits.live.contains(&f.layout.entry_block()?)
         {
             return None;
         }
@@ -304,7 +343,7 @@ impl Edits {
                 candidate.field.start as i32,
             )
         };
-        let initial = if self.live.contains(&entry) {
+        let initial = if !candidate.changed || self.live.contains(&entry) {
             load(f, f.layout.first_inst(entry).unwrap())
         } else {
             // No incoming state: the SSA builder uses only the word type.
@@ -337,10 +376,17 @@ pub(in crate::compiler::native) fn forward(
     let graph = Graph::new(f, flow)?;
     let accesses = Accesses::collect(f, flow, &graph, loans, regions, print)?;
     // Plan before editing any edge operands or changing any definitions.
-    let mut plans = vec![];
+    let mut plans: Vec<(&Candidate, Edits)> = vec![];
     let mut counts = Counts::default();
     for candidate in &accesses.fields {
-        if let Some(edits) = Edits::plan(f, flow, &graph, &accesses, candidate.field) {
+        let edits = if candidate.changed {
+            Edits::plan(f, flow, &graph, &accesses, candidate.field)
+        } else if plans.iter().any(|(c, _)| c.base == candidate.base) {
+            Edits::invariant(flow, &graph, &accesses, candidate.field)
+        } else {
+            None
+        };
+        if let Some(edits) = edits {
             counts.fields += 1;
             counts.reads += edits.reads.len();
             counts.refreshes += edits.refresh.len();
@@ -354,6 +400,78 @@ pub(in crate::compiler::native) fn forward(
         edits.apply(f, &graph, candidate);
     }
     Some(counts)
+}
+
+#[test]
+fn one_read_needs_a_definition_and_only_a_stable_live_sibling_can_move() {
+    use cranelift_codegen::{ir::AbiParam, settings};
+    for case in ["seed", "unseeded", "outside", "written", "untyped", "volatile", "fence"] {
+        let mut f = Function::new();
+        f.signature.params.resize(2, AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let [entry, head, body, exit] = std::array::from_fn(|_| {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            block
+        });
+        let record = f.dfg.append_block_param(entry, I64);
+        let n = f.dfg.append_block_param(entry, I64);
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        let flags = MemFlagsData::new();
+        let before = c.ins().load(I64, flags.with_notrap(), record, 8);
+        if case != "unseeded" {
+            c.ins().store(flags, n, record, 8);
+        }
+        if case == "written" {
+            c.ins().store(flags, n, record, 16);
+        }
+        c.ins().jump(head, &[]);
+        c.goto_bottom(head);
+        let count = c.ins().load(I64, flags, record, 8);
+        c.ins().brif(count, body, &[], exit, &[]);
+        c.goto_bottom(body);
+        if case == "fence" {
+            c.ins().fence();
+        }
+        let step = if case == "outside" {
+            n
+        } else {
+            let mode = if case == "volatile" { flags.with_volatile(true) } else { flags };
+            c.ins().load(I64, mode, record, 16)
+        };
+        let next = c.ins().isub(count, step);
+        let update = c.ins().store(flags, next, record, 8);
+        c.ins().jump(head, &[]);
+        c.goto_bottom(exit);
+        let after = c.ins().load(I64, flags, record, 16);
+        let sum = c.ins().iadd(before, after);
+        c.ins().return_(&[sum]);
+        let flow = Flow::new(&f);
+        let original = f.display().to_string();
+        let loans = Loans {
+            roots: &[(record, Root { mutable: true, owners: [0].into(), bytes: 24 })],
+            views: &[],
+            numbers: Default::default(),
+            words: &[(record, if case == "untyped" { 2 } else { 6 })],
+            synchronous: &|_| false,
+        };
+        let counts =
+            forward(&mut f, &flow, &loans, &Regions::default(), FuncId::from_u32(0)).unwrap_or_default();
+        let fields = match case {
+            "seed" => 2,
+            "unseeded" | "volatile" | "fence" => 0,
+            _ => 1,
+        };
+        assert_eq!(counts.fields, fields, "{case}");
+        let home = |v| f.layout.inst_block(f.dfg.value_def(f.dfg.resolve_aliases(v)).unwrap_inst());
+        assert_eq!(home(before), Some(entry));
+        assert_eq!(home(after), Some(if fields == 2 { entry } else { exit }));
+        assert_eq!(f.layout.inst_block(update), Some(body));
+        if fields == 0 {
+            assert_eq!(original, f.display().to_string(), "{case}");
+        }
+        cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+    }
 }
 
 #[test]

@@ -181,10 +181,15 @@ impl<'a> Walk<'a> {
 
     fn get(&self, v: Value) -> Option<Term> {
         let v = self.f.dfg.resolve_aliases(v);
-        self.terms
-            .get(&v)
-            .copied()
-            .or_else(|| constant(self.f, v).map(Term::Constant))
+        // Value numbering can leave the slot address in a dominator
+        // outside the traced path. Only recover the address itself.
+        // Its contents still require a load on the path.
+        self.terms.get(&v).copied().or_else(|| match self.f.dfg.insts[definition(self.f, v)?] {
+            Data::UnaryImm { opcode: Op::Iconst, imm } => Some(Term::Constant(imm.bits())),
+            Data::StackAddr { opcode: Op::StackAddr, stack_slot, offset } =>
+                Some(Term::Address(Field(stack_slot, i32::from(offset)))),
+            _ => None,
+        })
     }
 
     fn field(&mut self, addr: Term, offset: i32) -> Option<Field> {

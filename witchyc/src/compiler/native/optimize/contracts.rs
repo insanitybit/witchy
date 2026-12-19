@@ -88,7 +88,7 @@ pub(super) const FIELD_CYCLE: Contract = Contract {
     writes: "initial load,field arguments,forwarded loads",
     invalidates: "arguments,definitions,uses",
     charges: "reachable body,edge arguments",
-    consumers: "selects,Cranelift",
+    consumers: "induction,lateedges,selects,Cranelift",
 };
 
 pub(super) const STATE_WORDS: Contract = Contract {
@@ -98,7 +98,7 @@ pub(super) const STATE_WORDS: Contract = Contract {
     writes: "field arguments,entry loads,live refreshes,forwarded loads",
     invalidates: "arguments,definitions,uses",
     charges: "body size,fields,edges,refresh sites",
-    consumers: "selects,Cranelift",
+    consumers: "induction,lateedges,selects,Cranelift",
 };
 
 pub(super) const BYTE_OUTPUT: Contract = Contract {
@@ -268,6 +268,16 @@ pub(super) const PAIRS: Contract = Contract {
     consumers: "scalar,codegen",
 };
 
+pub(super) const DISPATCH: Contract = Contract {
+    name: "dispatch",
+    requires: "final branch targets",
+    reads: "table index,default,guard,scalar exits",
+    writes: "unsigned range branches,packed constant results",
+    invalidates: "definitions,flow,uses",
+    charges: "body visits,table entries,exit comparisons,growth",
+    consumers: "codegen",
+};
+
 pub(super) const LOOP_BOUNDS: Contract = Contract {
     name: "loopbounds",
     requires: "single entry,loop arguments",
@@ -431,8 +441,8 @@ pub(super) const LITERALS: Contract = Contract {
 pub(super) const SPECIALIZE: Contract = Contract {
     name: "specialize",
     requires: "private callee",
-    reads: "arguments,reachable blocks,result tests,recursive edges",
-    writes: "inlined residual,wrapper or recursive step",
+    reads: "arguments,reachable blocks,result tests,recursive edges,promoted fields",
+    writes: "inlined residual,wrapper or recursive step,joined return values",
     invalidates: "flow,uses,call costs,roots",
     charges: "callee visits,clones,growth",
     consumers: "captures,edges",
@@ -468,44 +478,52 @@ pub(super) const EDGES: Contract = Contract {
     consumers: "induction,columns",
 };
 
+pub(super) const LATE_EDGES: Contract = Contract {
+    name: "lateedges",
+    requires: "simplified joins,refreshed dominance",
+    charges: "instruction visits,control refreshes",
+    consumers: "selects,codegen",
+    ..EDGES
+};
+
 pub(super) const INDUCTION: Contract = Contract {
     name: "induction",
     requires: "current flow",
-    reads: "latches,updates,exits",
+    reads: "latches,updates,exits,live calls",
     writes: "arguments,definitions,proposals",
     invalidates: "equivalences,uses,loop facts",
-    charges: "loop visits",
-    consumers: "columns,scalar,guards,placement",
+    charges: "call checks,loop visits",
+    consumers: "columns,scalar,guards,placement,lateedges,Cranelift",
 };
 
 pub(super) const COLUMNS: Contract = Contract {
     name: "columns",
-    requires: "current predecessors",
-    reads: "incoming arguments,types",
+    requires: "current predecessors and dominance",
+    reads: "incoming arguments,types,dominating definitions",
     writes: "arguments,aliases",
     invalidates: "equivalences,uses",
-    charges: "instructions,column comparisons",
-    consumers: "scalar,guards",
+    charges: "instructions,column comparisons,forwarded arguments",
+    consumers: "ranges,alias,scalar,guards",
 };
 
 pub(super) const SCALAR: Contract = Contract {
     name: "scalar",
     requires: "current flow",
-    reads: "definitions,joins,ranges,loads,plain loan and stack extents",
+    reads: "definitions,joins,ranges,loads,intervening effects,alias regions,plain loan and stack extents",
     writes: "definitions,arguments,successors",
     invalidates: "uses,flow,ranges,forwarding,read sets",
-    charges: "instruction visits",
-    consumers: "columns,guards,revisit,regions",
+    charges: "instruction visits,read paths",
+    consumers: "columns,guards,revisit,regions,selects",
 };
 
 pub(super) const REVISIT: Contract = Contract {
     name: "revisit",
     requires: "changed facts",
-    reads: "definitions,joins,ranges,loads,plain loan and stack extents",
+    reads: "definitions,joins,ranges,loads,intervening effects,alias regions,plain loan and stack extents",
     writes: "definitions,arguments,successors",
     invalidates: "uses,flow,ranges,forwarding,read sets",
-    charges: "instruction visits,waves",
-    consumers: "columns,guards,revisit,regions",
+    charges: "instruction visits,read paths,waves",
+    consumers: "columns,guards,revisit,regions,selects",
 };
 
 pub(super) const CONTENTS: Contract = Contract {

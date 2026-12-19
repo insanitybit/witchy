@@ -636,6 +636,72 @@ pub(super) fn run(
     (spent, changed, None)
 }
 
+// Scalar cleanup and field forwarding can turn a result handler into a
+// pure test. Look only for short joins with a known incoming argument.
+// Consume the old flow here so no caller reuses it after redirecting edges.
+pub(super) fn revisit(
+    f: &mut ir::Function,
+    mut flow: Flow,
+    mut stale: bool,
+    budget: &mut usize,
+    mut trace: Option<&mut String>,
+) -> (usize, usize) {
+    let size = f.dfg.num_insts();
+    if !(5..=2048).contains(&size) || *budget < size * 2 {
+        return (0, 0);
+    }
+    let before = *budget;
+    *budget -= size;
+    let mut attempts = 0;
+    let mut changed = 0;
+    let mut next = f.layout.entry_block();
+    while let Some(b) = next {
+        next = f.layout.next_block(b);
+        if attempts == 6 || *budget < size {
+            break;
+        }
+        let d = &f.dfg;
+        if !(1..=8).contains(&d.block_params(b).len())
+            || !f.layout.last_inst(b).is_some_and(|i| d.insts[i].opcode() == Op::Brif)
+            || f.layout.block_insts(b).take(5).count() > 4
+        {
+            continue;
+        }
+        if stale {
+            *budget -= size;
+            flow.refresh_control(f);
+            stale = false;
+            if *budget < size {
+                break;
+            }
+        }
+        let known = |p: cranelift_codegen::flowgraph::BlockPredecessor| {
+            let data = &d.insts[p.inst];
+            matches!(data.opcode(), Op::Jump | Op::Brif)
+                && data.branch_destination(&d.jump_tables, &d.exception_tables).iter().any(|edge| {
+                    edge.block(&d.value_lists) == b && edge.args(&d.value_lists)
+                        .any(|arg| arg.as_value().and_then(|v| constant(f, v)).is_some())
+                })
+        };
+        if flow.cfg.pred_iter(b).nth(1).is_none() || !flow.cfg.pred_iter(b).any(known) {
+            continue;
+        }
+        attempts += 1;
+        *budget -= size;
+        stale = thread(f, b, &flow.cfg, &flow.domtree, Threading::Partial).is_some();
+        changed += usize::from(stale);
+        if let Some(log) = trace.as_deref_mut() {
+            use std::fmt::Write as _;
+            if !log.is_empty() {
+                log.push(',');
+            }
+            let outcome = if stale { "thread" } else { "no-thread" };
+            let _ = write!(log, "{b}={outcome}");
+        }
+    }
+    (before - *budget, changed)
+}
+
 #[test]
 fn thread_only_proven_inputs_and_local_uses() {
     use cranelift_codegen::cursor::{Cursor, FuncCursor};
@@ -839,6 +905,61 @@ fn conditional_inputs_skip_only_the_proven_dispatch() {
         assert_eq!(blocks[edge].len(pool), if payload { 2 } else { 0 });
         let Data::Brif { blocks, .. } = f.dfg.insts[dispatch] else { panic!() };
         assert_eq!(blocks.map(|dest| dest.block(pool)), [yes, no]);
+    }
+}
+
+#[test]
+fn scalar_cleanup_can_expose_a_dispatch_without_changing_control() {
+    use cranelift_codegen::{cursor::{Cursor, FuncCursor}, settings};
+    use ir::{AbiParam, InstBuilder, TrapCode, types::I64};
+    let flags = settings::Flags::new(settings::builder());
+    for must_check in [false, true] {
+        let mut f = ir::Function::new();
+        f.signature.params.resize(2, AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let [entry, slow, join, yes, no] = [(); 5].map(|_| {
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            b
+        });
+        let take = f.dfg.append_block_param(entry, I64);
+        let unknown = f.dfg.append_block_param(entry, I64);
+        let tag = f.dfg.append_block_param(join, I64);
+        let payload = f.dfg.append_block_param(join, I64);
+        let mut pos = FuncCursor::new(&mut f);
+        pos.goto_bottom(entry);
+        let zero = pos.ins().iconst(I64, 0);
+        let fast = pos.ins().brif(take, join, &[zero.into(), take.into()], slow, &[]);
+        pos.goto_bottom(slow);
+        let fallback = pos.ins().jump(join, &[unknown.into(), unknown.into()]);
+        pos.goto_bottom(join);
+        if must_check {
+            pos.ins().trapnz(payload, TrapCode::INTEGER_OVERFLOW);
+        }
+        let copied = pos.ins().iadd(tag, zero);
+        let ok = pos.ins().icmp(IntCC::Equal, copied, zero);
+        pos.ins().brif(ok, yes, &[], no, &[]);
+        pos.goto_bottom(yes);
+        pos.ins().return_(&[payload]);
+        pos.goto_bottom(no);
+        pos.ins().return_(&[tag]);
+        let mut budget = 4096;
+        assert_eq!(run(&mut f, &mut budget, true, Threading::Partial, None).1, 0);
+        let flow = Flow::new(&f);
+        let mut counts = super::scalar::Counts { joined: true, ..Default::default() };
+        super::scalar::run(&mut f, &flow, &mut counts, &mut budget, true, true);
+        assert_eq!(f.dfg.resolve_aliases(copied), tag);
+        let before = f.display().to_string();
+        let empty = Flow::control_only(&f);
+        assert_eq!(revisit(&mut f, empty, false, &mut 1, None), (0, 0));
+        assert_eq!(before, f.display().to_string());
+        assert_eq!(revisit(&mut f, flow, true, &mut budget, None).1, usize::from(!must_check));
+        cranelift_codegen::verify_function(&f, &flags).unwrap();
+        let pool = &f.dfg.value_lists;
+        let Data::Brif { blocks, .. } = f.dfg.insts[fast] else { panic!() };
+        assert_eq!(blocks[0].block(pool), if must_check { join } else { yes });
+        let Data::Jump { destination, .. } = f.dfg.insts[fallback] else { panic!() };
+        assert_eq!(destination.block(pool), join);
     }
 }
 

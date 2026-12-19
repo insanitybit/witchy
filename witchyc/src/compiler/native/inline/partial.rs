@@ -12,10 +12,12 @@ pub(super) struct Path {
 }
 
 // Packing and immediately unpacking scalar carriers is common after
-// projecting a result. Count every instruction against expansion limits,
-// but allow up to sixteen of these adapters in a short straight-line arm.
+// projecting a result. Integer pairs for adjacent memory operations
+// likewise name the same two registers on the target. Count every
+// instruction against expansion limits, but allow up to sixteen of
+// these adapters in a short straight-line arm.
 fn carrier(op: Op) -> bool {
-    matches!(op, Op::Splat | Op::Insertlane | Op::Extractlane)
+    matches!(op, Op::Splat | Op::Insertlane | Op::Extractlane | Op::Iconcat)
 }
 
 fn total(op: Op) -> bool {

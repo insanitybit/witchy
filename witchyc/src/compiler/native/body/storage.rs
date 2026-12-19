@@ -564,7 +564,11 @@ impl Body<'_, '_> {
                 let mode = if op == InitUnchecked { 0 } else { 2 };
                 let address = self.allocation_range(base, index, one, stride, mode)?;
                 let previous = if op == ReplaceUnchecked { self.load_typed(address, element)? } else { Vec::new() };
-                self.store_typed(address, element, &payload)?;
+                if op == InitUnchecked && self.pairs.store_pairs {
+                    self.initialize_cell(address, element, &payload)?;
+                } else {
+                    self.store_typed(address, element, &payload)?;
+                }
                 return Ok(previous);
             }
             SliceUnchecked => {

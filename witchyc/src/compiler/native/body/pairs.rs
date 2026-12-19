@@ -19,6 +19,7 @@ pub(in crate::compiler::native) struct Pairs {
     pub array_moves: bool,
     pub word_pairs: bool,
     pub compact: bool,
+    pub store_pairs: bool,
     pub(in crate::compiler::native) words: Vec<Word>,
     pub copied: usize,
     pub initialized: usize,

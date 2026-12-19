@@ -382,6 +382,13 @@ pub(super) fn dead_cycles(
     removed
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Columns {
+    All,
+    AfterInduction,
+    Reachable,
+}
+
 // Coalesce columns that agree on every incoming edge. No transitive
 // loop assumption is needed. Even different inputs on successive
 // iterations are fine if both columns carry the same value each time.
@@ -391,7 +398,7 @@ pub(super) fn merge_columns(
     remaining: &mut usize,
     mut log: Option<&mut String>,
     candidates: Option<&[Block]>,
-    reachable: bool,
+    mode: Columns,
 ) -> (usize, usize) {
     let n = f.dfg.num_insts();
     if !(3..=2048).contains(&n) || n > *remaining {
@@ -403,19 +410,22 @@ pub(super) fn merge_columns(
     let mut removed = 0;
     let order = flow.domtree.cfg_postorder();
     let blocks = candidates.unwrap_or(order);
+    let reachable = mode == Columns::Reachable;
+    let forward = mode == Columns::AfterInduction;
+    let minimum = if forward { 1 } else { 2 };
     // When consulting incoming equivalences, finish every query against
     // one argument revision before detaching any column.
     let mut deferred = Vec::new();
     for i in 0..blocks.len() {
         let block = blocks[if candidates.is_some() { i } else { blocks.len() - 1 - i }];
         let width = f.dfg.block_params(block).len();
-        if !(2..=12).contains(&width) || Some(block) == f.layout.entry_block() {
+        if !(minimum..=12).contains(&width) || Some(block) == f.layout.entry_block() {
             continue;
         }
         let Some(mut join) = Header::incoming(f, flow, block, |_| false) else {
             continue;
         };
-        let cost = width * (width - 1) / 2 * join.inputs.len();
+        let cost = (width * (width - 1) / 2 + usize::from(forward) * width) * join.inputs.len();
         if cost > fuel {
             break;
         }
@@ -438,7 +448,27 @@ pub(super) fn merge_columns(
         }
         let params = f.dfg.block_params(block);
         let mut edits = Vec::new();
-        for b in 1..width {
+        let mut forwarded = 0;
+        for b in 0..width {
+            // A header edit can leave an invariant threaded through
+            // every arm of an inner branch. Work in reverse postorder so
+            // each replacement immediately exposes the next join. Require
+            // the same SSA value on every arm, including dead predecessors.
+            if forward {
+                let value = join.inputs[0].values[b];
+                let owner = match f.dfg.value_def(value) {
+                    ValueDef::Result(i, _) => f.layout.inst_block(i),
+                    ValueDef::Param(owner, _) => Some(owner),
+                    ValueDef::Union(..) => None,
+                };
+                if owner.is_some_and(|p| p != block && flow.domtree.block_dominates(p, block))
+                    && join.inputs.iter().all(|edge| edge.values[b] == value)
+                {
+                    edits.push((b, value));
+                    forwarded += 1;
+                    continue;
+                }
+            }
             for a in 0..b {
                 if f.dfg.value_type(params[a]) == f.dfg.value_type(params[b])
                     && join
@@ -458,6 +488,9 @@ pub(super) fn merge_columns(
                     trace.push(',');
                 }
                 let _ = write!(trace, "{block}={}", edits.len());
+                if forwarded != 0 {
+                    let _ = write!(trace, "/forward={forwarded}");
+                }
             }
             removed += edits.len();
             if reachable {
@@ -1351,6 +1384,49 @@ mod tests {
     }
 
     #[test]
+    fn forward_dominating_definitions_through_a_chain_of_joins() {
+        let flags = settings::Flags::new(settings::builder());
+        for case in ["same", "different", "budget", "ordinary"] {
+            let mut f = Function::new();
+            f.signature.params.resize(2, AbiParam::new(I64));
+            f.signature.returns.push(AbiParam::new(I64));
+            let [entry, first, arm, join] = std::array::from_fn(|_| {
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                b
+            });
+            let x = f.dfg.append_block_param(entry, I64);
+            let y = f.dfg.append_block_param(entry, I64);
+            let a = f.dfg.append_block_param(first, I64);
+            let b = f.dfg.append_block_param(join, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let other = if case == "different" { y } else { x };
+            pos.ins().brif(y, first, &[x.into()], first, &[other.into()]);
+            pos.goto_bottom(first);
+            pos.ins().brif(x, join, &[a.into()], arm, &[]);
+            pos.goto_bottom(arm);
+            let check = pos.ins().trapnz(y, cranelift_codegen::ir::TrapCode::INTEGER_OVERFLOW);
+            pos.ins().jump(join, &[x.into()]);
+            pos.goto_bottom(join);
+            pos.ins().return_(&[b]);
+            let initial = f.display().to_string();
+            let flow = Flow::new(&f);
+            let mut fuel = if case == "budget" { f.dfg.num_insts() + 1 } else { 128 };
+            let mode = if case == "ordinary" { Columns::All } else { Columns::AfterInduction };
+            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None, mode);
+            assert_eq!(removed, if case == "same" { 2 } else { 0 }, "{case}");
+            assert_eq!(f.layout.inst_block(check), Some(arm));
+            if removed != 0 {
+                assert_eq!(f.dfg.resolve_aliases(a), x);
+                assert_eq!(f.dfg.resolve_aliases(b), x);
+            } else {
+                assert_eq!(f.display().to_string(), initial);
+            }
+            cranelift_codegen::verify_function(&f, &flags).unwrap();
+        }
+    }
+
+    #[test]
     fn columns_check_both_destinations_and_charge_before_editing() {
         for mode in ["equal", "different", "budget", "unused"] {
             let mut sig = Signature::new(CallConv::SystemV);
@@ -1411,7 +1487,7 @@ mod tests {
                 cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
                 continue;
             }
-            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None, false);
+            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None, Columns::All);
             match mode {
                 "budget" => {
                     assert_eq!(removed, 0);

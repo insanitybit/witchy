@@ -1,6 +1,6 @@
 //! Simplify branches and redundant conditional traps after range and alias analysis. All flow facts expire
 //! when pending edits commit. No instruction preceding a branch is moved.
-use super::{alias::Flow, regions::clobber};
+use super::{alias::Flow, reads};
 use cranelift_codegen::ir::{
     Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::{CondCode, IntCC},
 };
@@ -59,35 +59,6 @@ impl Counts {
             let _ = write!(sites, "{i}={outcome}");
         }
     }
-}
-
-// Two plain loads of the same address can be equal even in a function
-// that writes on another path. Walk back only through a unique chain of
-// predecessors. A merge, an intervening effect or a long path ends the
-// proof. The first load must belong to this execution of the chain.
-fn stable_between(
-    f: &Function, flow: &Flow, from: Value, to: Value,
-    counts: &mut Counts, remaining: &mut usize,
-) -> Option<bool> {
-    let [ValueDef::Result(start, 0), ValueDef::Result(mut at, 0)] =
-        [from, to].map(|v| f.dfg.value_def(v)) else { return Some(false) };
-    let Some(origin) = f.layout.inst_block(start) else { return Some(false) };
-    for _ in 0..32 {
-        if !counts.charge(remaining, at) { return None }
-        if let Some(prev) = f.layout.prev_inst(at) {
-            at = prev;
-        } else {
-            let Some(block) = f.layout.inst_block(at) else { return Some(false) };
-            if block == origin || Some(block) == f.layout.entry_block() { return Some(false) }
-            let mut predecessors = flow.cfg.pred_iter(block);
-            let Some(edge) = predecessors.next() else { return Some(false) };
-            if predecessors.next().is_some() { return Some(false) }
-            at = edge.inst;
-        }
-        if at == start { return Some(true) }
-        if clobber(f.dfg.insts[at].opcode()) { return Some(false) }
-    }
-    Some(false)
 }
 
 // Prove just the operand used in a comparison. A loop may have many
@@ -169,17 +140,13 @@ pub(super) fn simplify(
                 return "budget";
             }
             let op = f.dfg.insts[i].opcode();
-            if clobber(op) {
+            if reads::barrier(f, i) {
                 read_only = false;
                 // Only plain writes with a trusted disjoint region can be
                 // ignored. All unknown effects fence every region.
                 if bound_inputs && written != u64::MAX {
-                    written |= match f.dfg.insts[i] {
-                        Data::Store { opcode: Op::Store, flags, .. } =>
-                            f.dfg.mem_flags[flags].alias_region()
-                                .and_then(|r| 1u64.checked_shl(r.as_u32())).unwrap_or(u64::MAX),
-                        _ => u64::MAX,
-                    };
+                    written |= reads::written_region(f, i)
+                        .and_then(|r| 1u64.checked_shl(r.as_u32())).unwrap_or(u64::MAX);
                 }
             }
             if op == Op::Brif {
@@ -218,31 +185,10 @@ pub(super) fn simplify(
             _ => None,
         }
     };
-    let address = |v| {
-        let Data::Load {
-            opcode: Op::Load,
-            arg,
-            offset,
-            flags,
-        } = def(v)?
-        else {
-            return None;
-        };
-        let mut base = canonical(*arg);
-        let mut delta = i64::from(i32::from(*offset));
-        if let Some(Data::Binary {
-            opcode: Op::Iadd,
-            args: [a, b],
-        }) = def(base)
-            && let Some(Data::UnaryImm {
-                opcode: Op::Iconst,
-                imm,
-            }) = def(*b)
-        {
-            base = canonical(*a);
-            delta = delta.checked_add(imm.bits())?;
-        }
-        Some((base, delta, *flags))
+    let load = |v| match f.dfg.value_def(v) {
+        ValueDef::Result(i, 0) if f.dfg.insts[i].opcode() == Op::Load =>
+            reads::Read::at(f, flow, i).map(|place| (i, place)),
+        _ => None,
     };
     let literal = |v| match def(v)? {
         Data::UnaryImm {
@@ -271,16 +217,17 @@ pub(super) fn simplify(
                 }
                 _ => {}
             }
-            let Some(place) = address(x) else { return false };
-            if Some(place) != address(y) { return false }
+            let (Some((start, place)), Some((end, other))) = (load(x), load(y)) else { return false };
+            if place != other { return false }
             if read_only { return true }
-            if bound_inputs && f.dfg.mem_flags[place.2].alias_region()
+            let region = if bound_inputs { f.dfg.mem_flags[place.flags].alias_region() } else { None };
+            if region
                 .and_then(|r| 1u64.checked_shl(r.as_u32())).is_some_and(|mask| mask & written == 0)
             {
                 return true;
             }
             if !across_joins || exhausted { return false }
-            match stable_between(f, flow, x, y, counts, remaining) {
+            match reads::stable_between(f, flow, start, end, region, |i| counts.charge(remaining, i)) {
                 Some(same) => same,
                 None => { exhausted = true; false }
             }

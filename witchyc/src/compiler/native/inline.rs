@@ -65,11 +65,54 @@ pub(super) struct Candidates {
 #[derive(Default)]
 pub(super) struct Hints {
     pub lane_count: bool,
+    pub forwards_lanes: bool,
     pub verified: bool,
     pub word_pairs: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeafPrice {
+    Original,
+    Promoted,
+    ForwardedLanes,
+}
+
+// The backend's vector rules recover an existing scalar from precisely
+// these producers. Price only the extracts known to disappear. Never
+// discount the packing instructions or skip evaluating their inputs.
+pub(super) fn small_after_forwarding(body: &ir::Function, budget: &mut usize) -> bool {
+    use ir::{InstructionData as Data, Opcode as Op, ValueDef};
+    let d = &body.dfg;
+    let size = d.num_insts();
+    if size <= SMALL_LEAF || size > (*budget).min(SMALL_LEAF + EXPOSURE_ALLOWANCE)
+        || !d.ext_funcs.is_empty() || !body.global_values.is_empty()
+    {
+        return false;
+    }
+    *budget -= size;
+    let producer = |v| match d.value_def(d.resolve_aliases(v)) {
+        ValueDef::Result(i, 0) => Some(d.insts[i]),
+        _ => None,
+    };
+    let splat = |v| matches!(producer(v), Some(Data::Unary { opcode: Op::Splat, .. }));
+    let mut need = size - SMALL_LEAF;
+    for i in body.layout.blocks().flat_map(|b| body.layout.block_insts(b)) {
+        let Data::BinaryImm8 { opcode: Op::Extractlane, arg, imm } = d.insts[i] else { continue };
+        let known = match producer(arg) {
+            Some(Data::Unary { opcode: Op::Splat, .. }) => true,
+            Some(Data::TernaryImm8 { opcode: Op::Insertlane, args: [base, _], imm: n }) => n == imm || splat(base),
+            _ => false,
+        };
+        if known {
+            need -= 1;
+            if need == 0 { return true; }
+        }
+    }
+    false
+}
+
 struct Candidate {
+    price: LeafPrice,
     word_pairs: bool,
     body: ir::Function,
     generated: bool,
@@ -107,6 +150,7 @@ impl Candidates {
     /// inliner remaps that symbol and the refill import at each site.
     pub(super) fn input_reader(&mut self, id: FuncId, body: &ir::Function) {
         self.bodies.insert(id, Candidate {
+            price: LeafPrice::Original,
             word_pairs: false, body: body.clone(), generated: true, frame: 0, limit: 32, min_budget: (0, 0), indirect_result: false,
         });
         self.registered(id);
@@ -295,6 +339,7 @@ impl Candidates {
         }
         if symbols_only {
             let mut candidate = Candidate {
+                price: if hints.forwards_lanes { LeafPrice::ForwardedLanes } else { LeafPrice::Original },
                 word_pairs: hints.word_pairs, body: body.clone(), generated: false, frame, limit, min_budget, indirect_result,
             };
             if candidate.static_dispatch() {
@@ -304,6 +349,33 @@ impl Candidates {
             self.bodies.insert(id, candidate);
             self.registered(id);
         }
+    }
+
+    // A private aggregate can shrink by two instructions per field when
+    // its temporary slot is forwarded. Count the surviving instructions
+    // for admission. Still charge the full original size and logical frame
+    // at every call. Keep any earlier specialization choices intact.
+    pub(super) fn consider_promoted(
+        &mut self, id: FuncId, body: &ir::Function, frame: u32, budget: &mut usize,
+    ) {
+        let size = body.dfg.num_insts();
+        if !self.selective() || size > (*budget).min(128) || self.bodies.contains_key(&id)
+            || !body.dfg.ext_funcs.is_empty() || !body.global_values.is_empty()
+            || body.sized_stack_slots.len() > 4 || body.dfg.num_values() > 256
+            || body.dfg.alias_regions.len() != 0
+        {
+            return;
+        }
+        *budget -= size;
+        let live = body.layout.blocks().flat_map(|b| body.layout.block_insts(b)).count();
+        if live > SMALL_LEAF + EXPOSURE_ALLOWANCE {
+            return;
+        }
+        self.bodies.insert(id, Candidate {
+            price: LeafPrice::Promoted, word_pairs: false, body: body.clone(), generated: false, frame,
+            limit: SMALL_LEAF + (size - live), min_budget: (0, 0), indirect_result: true,
+        });
+        self.registered(id);
     }
 
     /// Note which candidates the new one `id` puts on a cycle. Only a candidate that an
@@ -379,7 +451,11 @@ impl Candidates {
                 .map_err(error)?;
             merge_global_values(&mut context.func);
             if exposed_stack {
-                forward_stack_loads(&mut context.func);
+                let work = &mut stats.special;
+                let limit = work.budget.saturating_sub(work.visits);
+                let mut remaining = limit;
+                stats.result_fields = forward_stack_loads(&mut context.func, &stats.result_slots, &mut remaining);
+                work.visits += limit - remaining;
                 remove_unobserved_stack_stores(&mut context.func, false);
             }
         }
@@ -462,6 +538,7 @@ impl Inline for Caller<'_> {
             return InlineCommand::KeepCall;
         }
         let Some(candidate @ Candidate {
+            price,
             body,
             generated,
             frame,
@@ -473,6 +550,15 @@ impl Inline for Caller<'_> {
         else {
             return self.partial(callee, caller, site, arguments);
         };
+        let private_slot = if *indirect_result && self.stats.join_results && self.stats.result_slots.len() < 4
+            && let Some((slot, 0)) = arguments.first().and_then(|&v| stack_address(&caller.dfg, v))
+            && caller.sized_stack_slots[slot].key.is_none()
+        {
+            Some(slot)
+        } else { None };
+        if *price == LeafPrice::Promoted && (private_slot.is_none() || self.stats.special.visits >= self.stats.special.budget) {
+            return InlineCommand::KeepCall;
+        }
         // The generated reader has a single private cursor. Other calls
         // can introduce new symbols only when a known argument selects
         // static data in a prepared leaf.
@@ -518,7 +604,8 @@ impl Inline for Caller<'_> {
         // Allow the same small expansion for an exposed literal as for a stack slot.
         // The caller still pays for every instruction before folding.
         let allow_extra = exposes_stack || (self.candidates.selective && known_literal.is_some());
-        let chosen = if cost > *limit && (!allow_extra || cost > *limit + EXPOSURE_ALLOWANCE) {
+        let lanes = *price == LeafPrice::ForwardedLanes && !allow_extra && cost > *limit;
+        let chosen = if cost > *limit && (!(allow_extra || lanes) || cost > *limit + EXPOSURE_ALLOWANCE) {
             let offer = specialize::Offer {
                 body, candidate, candidates: self.candidates,
                 instructions: self.instructions, frame_left: self.frame - *frame,
@@ -541,6 +628,13 @@ impl Inline for Caller<'_> {
         *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER;
         self.stats.capture_candidate |= exposes_stack;
         self.stats.word_pairs |= *word_pairs;
+        if let Some(slot) = private_slot {
+            self.stats.result_slots.push(slot);
+        }
+        if *price == LeafPrice::Promoted || lanes {
+            self.stats.repriced_leaf = true;
+            self.stats.special.record(site, if lanes { "forwarded-lanes" } else { "promoted-leaf" });
+        }
         if self.stats.special.measure && min_budget.0 > 0 && !*indirect_result
             && self.candidates.vector_wrapper(body)
         {
@@ -604,6 +698,46 @@ mod tests {
     use cranelift_codegen::ir::{self, AbiParam, ExtFuncData, InstBuilder, Signature, UserExternalName, UserFuncName, types::I64};
     use cranelift_codegen::cursor::Cursor;
     use cranelift_codegen::isa::CallConv;
+
+    #[test]
+    fn leaf_pricing_requires_enough_forwardable_lanes_and_fuel() {
+        use ir::types::I64X2;
+        for example in ["inserted", "splat", "other", "unknown", "short", "oversized"] {
+            let mut f = ir::Function::new();
+            f.signature.params.push(AbiParam::new(I64X2));
+            f.signature.returns.push(AbiParam::new(I64));
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            let input = f.dfg.append_block_param(b, I64X2);
+            let mut c = cranelift_codegen::cursor::FuncCursor::new(&mut f).at_bottom(b);
+            let x = c.ins().iconst(I64, 5);
+            let mut pair = if example == "other" || example == "splat" {
+                c.ins().splat(I64X2, x)
+            } else {
+                input
+            };
+            if example != "unknown" && example != "splat" {
+                pair = c.ins().insertlane(pair, x, 1);
+            }
+            let mut sum = c.ins().extractlane(pair, u8::from(example != "other"));
+            let size = SMALL_LEAF + match example {
+                "oversized" => EXPOSURE_ALLOWANCE + 1,
+                "short" => 2,
+                _ => 1,
+            };
+            while c.func.dfg.num_insts() + 1 < size {
+                sum = c.ins().iadd(sum, x);
+            }
+            c.ins().return_(&[sum]);
+            let mut fuel = size - 1;
+            assert!(!small_after_forwarding(&f, &mut fuel));
+            assert_eq!(fuel, size - 1);
+            fuel = size;
+            assert_eq!(small_after_forwarding(&f, &mut fuel),
+                matches!(example, "inserted" | "splat" | "other"), "{example}");
+            assert_eq!(fuel, if example == "oversized" { size } else { 0 });
+        }
+    }
 
     /// A small function `id` that calls each of `calls` once.
     fn body(id: u32, calls: &[u32]) -> ir::Function {

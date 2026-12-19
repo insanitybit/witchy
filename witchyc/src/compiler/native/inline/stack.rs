@@ -45,10 +45,72 @@ fn reassembled(dfg: &ir::DataFlowGraph, inst: ir::Inst) -> Option<ir::Value> {
     (source(high, 1)? == v).then_some(v)
 }
 
+// When several returns feed one continuation, the last store on each
+// incoming edge may define the field read there. Only inspect a bounded
+// suffix of ordinary stores and pure operations. Resolve every edge
+// before adding any argument. The escape scan separately decides
+// whether the original stores are still observable.
+fn incoming_field(
+    d: &mut ir::DataFlowGraph,
+    layout: &ir::Layout,
+    cfg: &ControlFlowGraph,
+    block: ir::Block,
+    field: (ir::StackSlot, u32, u32),
+    ty: ir::Type,
+    left: &mut usize,
+) -> Option<ir::Value> {
+    use ir::{InstructionData as Data, MemFlagsData, Opcode as Op};
+    if Some(block) == layout.entry_block() || d.block_params(block).len() >= 16 {
+        return None;
+    }
+    let (slot, start, end) = field;
+    let mut inputs = [None; 4];
+    for (n, p) in cfg.pred_iter(block).enumerate() {
+        if n == inputs.len() || p.block == block || !matches!(d.insts[p.inst], Data::Jump { .. }) {
+            return None;
+        }
+        let mut i = p.inst;
+        for _ in 0..24 {
+            *left = left.checked_sub(1)?;
+            i = layout.prev_inst(i)?;
+            match d.insts[i] {
+                Data::Store { opcode: Op::Store, flags, offset, args: [value, address] }
+                    if d.mem_flags[flags] == MemFlagsData::new() =>
+                {
+                    let (other, base) = stack_address(d, address)?;
+                    if slot != other { return None; }
+                    let at = u32::try_from(base.checked_add(i64::from(i32::from(offset)))?).ok()?;
+                    let stop = at.checked_add(d.value_type(value).bytes())?;
+                    if stop <= start || end <= at {
+                        continue;
+                    }
+                    if at != start || stop != end || d.value_type(value) != ty {
+                        return None;
+                    }
+                    inputs[n] = Some((p.inst, value));
+                    break;
+                }
+                data if matches!(data.opcode(), Op::Iconst | Op::StackAddr | Op::Iadd | Op::Uextend | Op::Ireduce) => {}
+                _ => return None,
+            }
+        }
+        inputs[n]?;
+    }
+    inputs[1]?;
+    let joined = d.append_block_param(block, ty);
+    for (edge, value) in inputs.into_iter().flatten() {
+        let Data::Jump { destination, .. } = &mut d.insts[edge] else { unreachable!() };
+        destination.append_argument(value, &mut d.value_lists);
+    }
+    Some(joined)
+}
+
 // Inlining can expose both sides of an aggregate copy. Along a linear block sequence, forward
 // an exact stack load from an earlier store. Clear the tracked stores whenever
 // an instruction can write through an address we cannot resolve.
-pub(super) fn forward_stack_loads(function: &mut ir::Function) {
+pub(super) fn forward_stack_loads(
+    function: &mut ir::Function, results: &[ir::StackSlot], left: &mut usize,
+) -> usize {
     use ir::{InstructionData, MemFlagsData, Opcode};
 
     let cfg = ControlFlowGraph::with_function(function);
@@ -58,6 +120,7 @@ pub(super) fn forward_stack_loads(function: &mut ir::Function) {
     let mut stores = BTreeMap::<(ir::StackSlot, u32), (ir::Value, u32)>::new();
     let mut block = layout.entry_block();
     let mut previous = None;
+    let mut joined = 0;
     while let Some(current) = block {
         block = layout.next_block(current);
         let mut predecessors = cfg.pred_iter(current);
@@ -68,6 +131,9 @@ pub(super) fn forward_stack_loads(function: &mut ir::Function) {
             stores.clear();
         }
         previous = Some(current);
+        // A store, call or other effect in the continuation ends the
+        // group of reloads that can use predecessor definitions.
+        let mut entering = !results.is_empty() && !linear;
         let mut instruction = layout.first_inst(current);
         while let Some(inst) = instruction {
             instruction = layout.next_inst(inst);
@@ -110,6 +176,7 @@ pub(super) fn forward_stack_loads(function: &mut ir::Function) {
             });
             if let Some((slot, start, end, value, is_store)) = resolved {
                 if is_store {
+                    entering = false;
                     stores.retain(|&(other_slot, other_start), &mut (_, other_end)| {
                         slot != other_slot || end <= other_start || other_end <= start
                     });
@@ -124,15 +191,29 @@ pub(super) fn forward_stack_loads(function: &mut ir::Function) {
                     dfg.clear_results(inst);
                     dfg.change_to_alias(value, stored);
                     layout.remove_inst(inst);
+                } else if entering && joined < 16 && *left != 0 && results.contains(&slot)
+                    && let Some(stored) = incoming_field(dfg, layout, &cfg, current,
+                        (slot, start, end), dfg.value_type(value), left)
+                {
+                    dfg.clear_results(inst);
+                    dfg.change_to_alias(value, stored);
+                    layout.remove_inst(inst);
+                    joined += 1;
                 }
             } else {
                 let opcode = data.opcode();
                 if opcode.can_store() || opcode.is_call() || opcode.other_side_effects() {
                     stores.clear();
                 }
+                if entering && !matches!(opcode,
+                    Opcode::StackAddr | Opcode::Iconst | Opcode::Iadd | Opcode::Uextend | Opcode::Ireduce)
+                {
+                    entering = false;
+                }
             }
         }
     }
+    joined
 }
 
 pub(super) fn stack_address(
@@ -231,10 +312,8 @@ pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function, typed:
             let data = stencil.dfg.insts[inst];
             // Any instruction directly naming a slot other than stack_addr
             // may observe it without going through an SSA address.
-            if let InstructionData::StackAddr {
-                opcode, stack_slot, ..
-            } = data
-                && opcode != Opcode::StackAddr
+            if let Some(stack_slot) = data.stack_slot()
+                && data.opcode() != Opcode::StackAddr
             {
                 observed.insert(stack_slot);
             }
@@ -274,8 +353,85 @@ pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function, typed:
         }
     }
     for (inst, slot) in stores {
-        if !observed.contains(&slot) {
+        if stencil.sized_stack_slots[slot].key.is_none() && !observed.contains(&slot) {
             stencil.layout.remove_inst(inst);
+        }
+    }
+}
+
+#[test]
+fn forwarding_a_result_at_a_join_requires_every_definition() {
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor},
+        ir::{AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, types::I64},
+        isa::CallConv, settings, verify_function,
+    };
+    let flags = settings::Flags::new(settings::builder());
+    for case in ["both", "observer", "missing", "partial", "unknown", "call", "fence", "unlisted", "budget"] {
+        let mut f = ir::Function::new();
+        f.signature.params.push(AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let callee = f.import_signature(Signature::new(CallConv::SystemV));
+        let [entry, left, right, joined] = std::array::from_fn(|_| {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            block
+        });
+        let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+        let arg = f.dfg.append_block_param(entry, I64);
+        let mode = MemFlagsData::new();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let base = pos.ins().stack_addr(I64, slot, 0);
+        pos.ins().brif(arg, left, &[], right, &[]);
+        let edges = [left, right].map(|b| {
+            pos.goto_bottom(b);
+            let value = pos.ins().iconst(I64, if b == left { 3 } else { 8 });
+            if b == left || case != "missing" {
+                pos.ins().store(mode, value, base, 0);
+            }
+            pos.ins().store(mode, arg, base, 8);
+            if b == right {
+                match case {
+                    "partial" => { pos.ins().istore32(mode, arg, base, 4); }
+                    "unknown" => { pos.ins().store(mode, value, arg, 0); }
+                    "call" => { pos.ins().call_indirect(callee, arg, &[]); }
+                    _ => {}
+                }
+            }
+            (pos.ins().jump(joined, &[]), value)
+        });
+        pos.goto_bottom(joined);
+        if case == "fence" {
+            pos.ins().fence();
+        }
+        let read = pos.ins().load(I64, mode, base, 0);
+        let result = if case == "observer" {
+            let other = pos.ins().stack_load(I64, I64, slot, 8);
+            pos.ins().iadd(read, other)
+        } else {
+            read
+        };
+        pos.ins().return_(&[result]);
+        verify_function(&f, &flags).unwrap();
+        let original = f.display().to_string();
+        let mut budget = if case == "budget" { 3 } else { 128 };
+        let slots = [slot];
+        let count = forward_stack_loads(&mut f, if case == "unlisted" { &[] } else { &slots }, &mut budget);
+        assert_eq!(count, usize::from(matches!(case, "both" | "observer")), "{case}");
+        verify_function(&f, &flags).unwrap();
+        if count == 1 {
+            assert_eq!(f.dfg.block_params(joined), &[f.dfg.resolve_aliases(read)]);
+            for (edge, value) in edges {
+                let ir::InstructionData::Jump { destination, .. } = f.dfg.insts[edge] else { panic!() };
+                assert!(destination.args(&f.dfg.value_lists).eq([value.into()]));
+            }
+            remove_unobserved_stack_stores(&mut f, false);
+            let stores = f.layout.blocks().flat_map(|b| f.layout.block_insts(b))
+                .filter(|&i| f.dfg.insts[i].opcode() == ir::Opcode::Store).count();
+            assert_eq!(stores, if case == "observer" { 4 } else { 0 });
+            verify_function(&f, &flags).unwrap();
+        } else {
+            assert_eq!(f.display().to_string(), original, "{case}");
         }
     }
 }
@@ -299,7 +455,7 @@ fn reconstruct_only_matching_vector_lanes() {
         let base = cursor.ins().splat(I64X2, low);
         let result = cursor.ins().insertlane(base, high, 1);
         cursor.ins().return_(&[result]);
-        forward_stack_loads(&mut f);
+        forward_stack_loads(&mut f, &[], &mut 0);
         assert_eq!(
             f.dfg.resolve_aliases(result) == a,
             same && lo == 0 && hi == 1

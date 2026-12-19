@@ -2147,6 +2147,55 @@ fields, unknown stores and calls other than synchronous console output
 block the rewrite. The compiler examines at most 384 instructions and
 96 edges in one function. Use `fieldcycle` to disable this forwarding.
 
+For more complex control flow, `statewords` can carry up to two
+initialized integer fields of an exclusive loan. The compiler derives
+eligible offsets from the checked record layout. It rejects ambiguous
+writes and owner exchanges and checks separate payload stores against
+loan provenance. A synchronous call that could write a field requires
+a fresh value before its next use. A single remaining load can be
+forwarded if existing definitions reach it on every path. The compiler
+keeps stores at their original sites and preserves separately proven
+nontrapping loads. The limits are 640 instructions, 128 blocks, 160
+edges, eight loop headers and four refresh sites per field.
+
+After selecting a modified field, the compiler can use the second
+slot for a stable field of the same loan. Its read must dominate a
+backedge and the field must have no overlapping writes. This permits
+one entry load even when a loop executes zero times. Only whole,
+initialized scalar fields qualify. Owner pointers, inactive payloads
+and padding do not qualify. Calls that can reborrow the record prevent
+this hoist.
+
+Loop optimization checks for remaining calls when inlining has left
+unused function declarations in a body of at most 640 instructions.
+Once a field becomes a loop argument, induction analysis can run once
+more on a call-free body to combine equal recurrences. It checks the
+seed and every backedge again. This step adds no new strides or branch
+placement proposals. Look for `no-live-call` and the `post-state`
+stage in the `induction` rows. The call checks share a 65,536
+instruction module budget. The recurrence analysis spends the existing
+induction budget. Use `WITCHY_NATIVE_OPT_DISABLE=repriceloops` to
+restore the earlier eligibility rule and skip the extra visit.
+
+When induction analysis forwards a loop argument, the existing
+`columns` walk in reverse postorder can forward it through a chain
+of joins. The same SSA definition must reach every incoming edge,
+including both arms of a conditional and disconnected predecessors.
+Its defining block must strictly dominate the join. This removes
+arguments without moving evaluations or traps. The walk handles up
+to eight incoming edges and twelve parameters per join, charging
+comparisons to the existing work budget. The post-inline report
+records `/forward=`. Use `WITCHY_NATIVE_OPT_DISABLE=forwardjoins` to
+disable this rule independently. Disabling `joined` also turns it off.
+
+Range analysis accepts a loop bound either as a header parameter or
+as its original value defined in a strict dominator. For a checked
+unsigned subtraction such as `limit - index`, it substitutes each
+incoming argument and retains the exact dominating operand. Every
+entry and backedge must establish that the subtraction succeeds.
+A value computed in the header, an unproved initial cursor or an
+oversized step cannot justify deleting the check by this rule.
+
 With no workers, worker pools or foreign code, an eligible byte write
 can append directly to the runtime's existing 16 KiB output buffer.
 The launcher enables that path only for buffered, nonterminal stdout
@@ -2284,6 +2333,17 @@ qualify. The pass stops at 160 pairs and 24 levels. The `pressure`
 report includes `paired=` with the number of store pairs. Disable
 packing with `WITCHY_NATIVE_OPT_DISABLE=fieldpairs`.
 
+On little-endian ARM64, initializing a verified uninitialized cell
+can use register-pair stores for two to four contiguous eight-byte
+words. The compiler checks every field offset and width and writes
+an odd last word separately. All operands are evaluated first. This
+keeps allocation checks, replacement and partial layouts on their
+existing paths. A short inlined arm can include the integer pair
+adapter, with its full cost charged to expansion. Inspect
+`initialized=` under `pairs`. Disable these additional stores with
+`WITCHY_NATIVE_OPT_DISABLE=storepairs`. The original two-word
+token initialization also responds to the broader `pairs` switch.
+
 The `frames` pass can also drop an earlier initializer of a private
 stack slot when later stores in the same block cover all its bytes
 before any observer. An overlapping read ends the fact for that
@@ -2305,14 +2365,62 @@ capture promotion. Each side is limited to 512 instructions, with up to
 128 summaries and 65,536 instructions per module. Look for `loan-read`
 under `captures` or disable the transformation with `loanreads`.
 
+The scalar pass numbers stack addresses and ordered shifts along with
+other integer operations. A later load can reuse a completed read if the
+first dominates the second and their address, offset, operation, result
+type and memory flags agree. The compiler follows forwarded arguments
+and combines constant field offsets. It checks every intervening path,
+including loop backedges. A store kills the fact unless both accesses
+have proven disjoint alias regions. Calls, synchronization and volatile
+accesses block reuse. The first read stays at its original failure site.
+
+This runs during scalar simplification and its bounded revisits, so
+guard removal and branch conversion can use the result before code
+generation. A 32-entry cache only suggests candidates. Each query checks
+at most 64 instructions and edges across at most 12 work items. The
+extra path budget per walk is at most twice the instruction count and
+comes from the remaining scalar budget after reserving range queries.
+Look for `reuse-read` in `scalar` and `revisit` rows. Disable address
+numbering and read reuse with `WITCHY_NATIVE_OPT_DISABLE=readreuse`.
+
 After scalar forwarding the guard pass checks up to sixteen conditional
-traps against dominating integer comparisons. It can match two loads of
-the same width, flags and address in a read-only function or across a
-short path with a unique predecessor and no intervening clobber. It leaves
-the loads in place and removes a trap only when the comparison proves
-success. A known failure stays at its source. The `guards` report records
-`proved-check` decisions and counts them in `folded`. Disable this step
-with `WITCHY_NATIVE_OPT_DISABLE=guardchecks`.
+traps against dominating integer comparisons. It can match equivalent
+loads in a read-only function, in a region with no writes or using the
+same path check. This pass leaves the loads in place and removes a trap
+only when the comparison proves success. A known failure stays at its
+source. The `guards` report records `proved-check` decisions and counts
+them in `folded`. Disable this step with `WITCHY_NATIVE_OPT_DISABLE=guardchecks`.
+
+The compiler first tries to redirect edges with known outcomes after
+inlining. Scalar simplification and field forwarding can then remove
+the last load or calculation before a tag test. Before converting
+branches to selects, the compiler checks short joins with an incoming
+constant again. A known input can go directly to its arm. Unknown
+inputs keep the test. Any remaining side effect, trap or use of the
+payload outside its arm can prevent the rewrite. The compiler refreshes
+dominance after an edge edit before consulting it again. This final
+walk tries up to six joins per changed function of at most 2,048
+instructions and charges up to 131,072 units per module. Inspect
+`lateedges` in the report or use `WITCHY_NATIVE_OPT_DISABLE=lateedges`.
+
+Keep jump tables through inlining, loop versioning and field promotion.
+Just before code generation, the compiler groups adjacent destinations
+that are identical or produce the same constant tuple at the same exit.
+It can pack a single varying 64-bit integer result into one word when
+the whole table fits, optionally relative to a common base. The other
+result lanes must be constant and identical. Only constants followed by
+a return or a jump to the same join may be bypassed. Otherwise, up to
+seven ranges can use direct unsigned branches to the original arms,
+preserving effects and cleanup. Larger dispatches retain the table.
+
+Both forms preserve the default edge. A full-width tag comparison can
+subsume an earlier high-bit guard only when the default destinations
+agree and the intervening block just narrows the index. Decisions accept
+2 to 32 entries per table, up to 32 tables per function and a combined
+limit of 8,192 instructions, blocks and table edges. The module budget
+is 65,536 units plus the shared code growth limit. Inspect the `dispatch`
+row for range count, packed bit width and full-width comparisons, or
+disable this last step with `WITCHY_NATIVE_OPT_DISABLE=dispatch`.
 
 On ARM64 a loop that repeatedly reverses intervals of a private fixed
 array may keep up to sixteen unsigned elements in one vector register.
@@ -2544,6 +2652,45 @@ need values at joins. `unread` tracks
 read ranges across the entire body before removing private stores.
 Address escape, unknown offsets, overlapping reads and stack metadata
 keep affected storage live.
+
+For a single private slot of up to 64 bytes, `localfields` can bypass
+an intermediate record copy even when each field is read just once.
+The compiler first checks every use for escape, overlap and exact type.
+Each load must have a matching store in the same block after the last
+call. Different branches can supply different values. This avoids new
+block arguments and keeps ownership transfers and destructor calls in
+place. The straight-line rule handles at most eight observed fields in
+bodies of up to 128 instructions. Look for `local-fields` in the
+`captures` report.
+
+After field promotion, the inliner can reconsider an oversized private
+leaf that returns through a caller-owned slot. It prices the remaining
+instructions against the same leaf and stack exposure limits and still
+charges the original body and logical frame at each call. The compiler
+retains these candidates before assigning callee-specific alias regions.
+This review is limited to 128 instructions and 256 values per leaf and
+4,096 instructions per module. A `promoted-leaf` decision in the
+`specialize` report identifies an inlined call. Disable this review with
+`WITCHY_NATIVE_OPT_DISABLE=promotedleaves`.
+
+For a direct leaf of 49 to 64 instructions, the compiler can discount
+extracts from a splat or a known inserted lane when estimating the
+remaining work. The estimate must fit the normal 48-instruction limit.
+Every instruction still counts toward expansion. This review costs
+at most 4,096 instructions per module. Look for `forwarded-lanes` in
+the same report. Use `WITCHY_NATIVE_OPT_DISABLE=laneleaves` to skip it.
+
+At an inlined return, `joinresults` can forward a field even when
+different branches supply it. Each incoming jump must end with an exact
+store of that field, allowing other nonoverlapping field stores and
+simple scalar operations. A missing definition, partial overlap,
+unknown store or call blocks forwarding. The continuation receives the
+value as a block argument. Escape analysis separately decides whether
+the stores can disappear. The walk considers up to four return slots
+and sixteen fields per caller, with at most four predecessors and
+24 instructions per predecessor per field. It spends only remaining
+specialization visits. The `forwarded` column of `specialize` counts
+these fields. Disabling `joinresults` also disables `promotedleaves`.
 
 `emptyalloc` removes a zero-byte array request only with a known allocator
 grant, supported alignment and ordinary allocation mode. It produces

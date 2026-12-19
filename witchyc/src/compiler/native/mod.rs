@@ -1,9 +1,11 @@
 //! Native lowering starts from selected logical instances after source admission.
 mod alias;
+mod reads;
 mod regions;
 mod induction;
 mod effects;
 mod demand;
+mod dispatch;
 mod ranges;
 mod byte_table;
 mod code_cache;
@@ -964,6 +966,8 @@ fn object(
             };
             let hints = inline::Hints {
                 lane_count,
+                forwards_lanes: !function.indirect_result() && candidates.selective()
+                    && inline::small_after_forwarding(&context.func, &mut optimizer.lane_leaf_budget),
                 verified: instance.function.nopanic.is_some() && function.proved_arithmetic
                     && function.proved_array_bounds && function.proved_slice_bounds,
                 word_pairs: pairs.word_pairs,
@@ -979,6 +983,13 @@ fn object(
         let phase = Instant::now();
         let before_inline = context.func.dfg.num_insts();
         let mut control = optimizer.inline(&candidates, &mut context, frame, function.id, &mut calls, i)?;
+        if calls.fields_forwarded && optimizer.promoted_leaf_budget != 0 && demanded.reuse_stack
+            && i != plan.main as usize && function.indirect_result() && !instance.function.suspends
+        {
+            // The private result slot can disappear in the caller. Use
+            // the smaller body before annotating any callee-local regions.
+            candidates.consider_promoted(function.id, &context.func, frame, &mut optimizer.promoted_leaf_budget);
+        }
         pairs.word_pairs |= calls.word_pairs;
         let expanded = context.func.dfg.num_insts() > before_inline;
         if let input::Input::Buffered(_, state) = input
@@ -1003,7 +1014,7 @@ fn object(
         {
             flow.refresh(&context.func, true, false);
         }
-        let (merged, mut placement) = optimizer.induction(&mut context.func, flow.as_ref(), i, false)?;
+        let (merged, mut placement) = optimizer.induction(&mut context.func, flow.as_ref(), i, optimize::LoopStage::PostInline)?;
         if merged {
             // Edges remain, but the header argument equivalences changed.
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
@@ -1093,6 +1104,8 @@ fn object(
         if continuation.is_none() {
             optimizer.loop_bounds(&mut context.func, i)?;
         }
+        // Loop versioning and field promotion still need the table.
+        optimizer.dispatch(&mut context.func, i)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = dump_clif.as_deref().filter(|&want| instance.function.name.contains(want)) {

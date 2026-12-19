@@ -130,7 +130,9 @@ pub(super) fn promote_selected(
     // A single load can pay for promotion when it controls dispatch.
     // Find the tested load cheaply before tracing private addresses.
     let dfg = &f.dfg;
-    let local_candidate = reuse && local_fields && f.sized_stack_slots.len() == 1 && dfg.num_insts() <= 128;
+    let local_candidate = reuse && local_fields && dfg.num_insts() <= 128
+        && f.sized_stack_slots.len() == 1
+        && f.sized_stack_slots.values().all(|slot| slot.size <= 64 && slot.key.is_none());
     let mut tests = BTreeSet::new();
     if reuse {
         let mut narrow = false;
@@ -170,9 +172,17 @@ pub(super) fn promote_selected(
     let mut repeated_entry = false;
     let mut loads = Vec::new();
     let mut updates = BTreeMap::<_, BTreeMap<_, _>>::new();
+    // For a single small slot track the starting byte of each field
+    // assigned in this block since the last call. The full slot check
+    // below must still establish privacy, exact types and disjointness.
+    let mut local = local_candidate;
     for b in f.layout.blocks() {
+        let mut assigned = 0u64;
         for i in f.layout.block_insts(b) {
             let data = dfg.insts[i];
+            if local && data.opcode().is_call() {
+                assigned = 0;
+            }
             if let Some(slot) = data.stack_slot()
                 && data.opcode() != Op::StackAddr
             {
@@ -228,6 +238,9 @@ pub(super) fn promote_selected(
                         args,
                     } if j == 1 && dfg.mem_flags[flags] == ir::MemFlagsData::new() => {
                         if let Some(key) = field(offset, dfg.value_type(args[0])) {
+                            if local {
+                                assigned |= 1u64 << key.1;
+                            }
                             if let Some((initial, latest)) = stores.get_mut(&key) {
                                 if max_bytes > 8 && (b != entry || local_candidate || max_bytes > 64)
                                     && dfg.value_type(*initial) == dfg.value_type(args[0])
@@ -258,6 +271,9 @@ pub(super) fn promote_selected(
                             && let Some(&(_, value)) = stores.get(&key)
                             && dfg.value_type(value) == ty
                         {
+                            if local && assigned & (1u64 << key.1) == 0 {
+                                local = false;
+                            }
                             loads.push((key, i, value));
                             continue;
                         }
@@ -307,9 +323,8 @@ pub(super) fn promote_selected(
     if max_bytes > 64 {
         updates.retain(|key, _| loads.iter().any(|(read, _, _)| read == key));
     }
-    // A single read of each freshly constructed field is usually just
-    // transport. For newly admitted frames require multiple reads
-    // per observed field to justify the extra liveness.
+    // Moving a field across an edge needs a stronger benefit than
+    // bypassing a temporary in a single straight-line sequence.
     if reuse {
         let reads = loads
             .iter()
@@ -324,31 +339,11 @@ pub(super) fn promote_selected(
         // narrow values. Keep the ordinary capture path independent.
         let repeated = reads >= 4 && reads >= 2 * fields.len()
             && fields.iter().any(|key| dfg.value_type(stores[key].0).bytes() < 8);
-        // Repeated full-word reads can pay for promotion when each
-        // field is initialized, exchanged and consumed in one block.
-        // No live value then needs a new edge argument. Limit the extra
-        // checks to small frames and at most four observed fields.
-        let local = local_candidate && (!repeated || repeated_entry) && reads >= 4
-            && reads >= 2 * fields.len() && fields.len() <= 4
-            && fields.iter().all(|key| {
-                let Some(writes) = updates.get(key) else { return false };
-                let block = if late.contains(key) {
-                    if writes.len() < 2 { return false; }
-                    f.layout.inst_block(*writes.keys().next().unwrap())
-                } else {
-                    Some(entry)
-                };
-                let mut count = 0;
-                writes.keys().all(|&i| f.layout.inst_block(i) == block)
-                    && loads.iter().filter(|(k, _, _)| k == key).all(|&(_, i, _)| {
-                        count += 1;
-                        f.layout.inst_block(i) == block
-                    }) && count >= 2
-            });
-        if local {
-            // The sole slot survived the complete escape and overlap scan.
-            // Loads were collected in layout order after a matching store.
-            // No predecessor traversal or new block parameters are needed.
+        if local && refused.is_empty() && reads != 0 && fields.len() <= 8 {
+            // Every read has a local definition, even if different arms
+            // assign the same field. The layout walk saved the most recent
+            // value at each read. No edge arguments or new live-through
+            // values across calls are needed.
             record!("local-fields={}", fields.len());
             for ((slot, offset), i, value) in loads {
                 record!("{slot}+{offset}/{i}=forward");
@@ -526,6 +521,14 @@ pub(in crate::compiler::native) fn carry_field(
     reads: &BTreeSet<ir::Inst>,
     live: Option<&BTreeSet<ir::Block>>,
 ) {
+    // An invariant already dominates every reachable use. Do not thread
+    // redundant parameters around the loop or through a jump table.
+    if writes.is_empty() {
+        for &i in reads {
+            replace_read(f, i, initial);
+        }
+        return;
+    }
     let mut known = BTreeMap::from([(entry, initial)]);
     let mut parameters = BTreeSet::new();
     let mut branches = Vec::new();
@@ -700,6 +703,70 @@ fn promotion_requires_exact_private_field_accesses() {
             "{case}"
         );
         assert_eq!(f.dfg.resolve_aliases(read) == value, expected, "{case}");
+    }
+}
+
+#[test]
+fn local_definitions_cover_each_read_including_the_last_byte() {
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor}, isa::CallConv, settings, verify_function,
+    };
+    use ir::{AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, types::I8};
+    for case in ["arms", "call", "escape", "missing", "overlap", "disabled"] {
+        let mut f = ir::Function::new();
+        f.signature.params.push(AbiParam::new(I64));
+        f.signature.returns.resize(2, AbiParam::new(I8));
+        let callee = f.import_signature(Signature::new(CallConv::SystemV));
+        let [entry, left, right] = std::array::from_fn(|_| {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            block
+        });
+        let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 64, 3));
+        let ptr = f.dfg.append_block_param(entry, I64);
+        let flags = MemFlagsData::new();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let tmp = pos.ins().stack_addr(I64, slot, 0);
+        pos.ins().brif(ptr, left, &[], right, &[]);
+        let mut pairs = Vec::new();
+        for (block, n) in [(left, 2), (right, 7)] {
+            pos.goto_bottom(block);
+            let byte = pos.ins().iconst(I8, n);
+            if block == left || case != "missing" {
+                pos.ins().store(flags, byte, tmp, 63);
+            }
+            pos.ins().store(flags, byte, ptr, 0);
+            if block == right {
+                match case {
+                    "call" => { pos.ins().call_indirect(callee, ptr, &[]); }
+                    "escape" => { pos.ins().store(flags, tmp, ptr, 0); }
+                    "overlap" => { pos.ins().store(flags, ptr, tmp, 56); }
+                    _ => {}
+                }
+            }
+            let first = pos.ins().load(I8, flags, tmp, 63);
+            let second = if block == left {
+                pos.ins().store(flags, first, tmp, 0);
+                pos.ins().load(I8, flags, tmp, 0)
+            } else {
+                first
+            };
+            pos.ins().return_(&[first, second]);
+            pairs.push((byte, first, second));
+        }
+        let settings = settings::Flags::new(settings::builder());
+        verify_function(&f, &settings).unwrap();
+        let count = promote_fields(&mut f, 64, true, true, case != "disabled", None);
+        verify_function(&f, &settings).unwrap();
+        if case == "arms" {
+            assert_eq!(count, 3);
+            for (byte, first, second) in pairs {
+                assert_eq!(f.dfg.resolve_aliases(first), byte);
+                assert_eq!(f.dfg.resolve_aliases(second), byte);
+            }
+        } else {
+            assert_eq!(count, 0, "{case}");
+        }
     }
 }
 

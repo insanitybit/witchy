@@ -1,7 +1,8 @@
 //! Value numbering over admitted scalar operations. Only total integer
-//! expressions are candidates. A checked operation stays checked whenever
+//! expressions can be discarded freely. A repeated load requires a
+//! completed, still valid read. A checked operation stays checked whenever
 //! its overflow flag is observed, including by a trap or block argument.
-use super::alias::Flow;
+use super::{alias::Flow, reads};
 use cranelift_codegen::ir::{
     self, Function, Inst, InstructionData as Data, Opcode as Op, Type, Value,
 };
@@ -18,6 +19,7 @@ pub(super) struct Counts {
     pub folded: usize,
     pub dead: usize,
     pub removed_read: bool,
+    pub read_reuse: bool,
     pub stack_reads: bool,
     pub branches: usize,
     pub repeated_checks: usize,
@@ -45,6 +47,8 @@ pub(super) struct Counts {
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Key {
     Constant(Type, i64),
+    Stack(Type, ir::StackSlot, i32),
+    Shift(Op, Value, Value),
     Passed(Op, Value),
     Convert(Op, Type, Value),
     Binary(Op, Value, Value),
@@ -90,13 +94,29 @@ fn forwarded_key(f: &Function, flow: &Flow, key: Key) -> Key {
             Key::Binary(op, x, y)
         }
         Key::Convert(op, ty, v) => Key::Convert(op, ty, root(v)),
+        Key::Shift(op, value, amount) => Key::Shift(op, root(value), root(amount)),
         Key::Compare(cc, a, b) => {
             use ir::condcodes::CondCode;
             let (x, y) = (root(a), root(b));
             if x > y { Key::Compare(cc.swap_args(), y, x) } else { Key::Compare(cc, x, y) }
         }
         Key::Passed(op, v) => Key::Passed(op, root(v)),
-        Key::Constant(..) => key,
+        Key::Constant(..) | Key::Stack(..) => key,
+    }
+}
+
+// Number address arithmetic before its users. A shift count has its
+// own width and cannot trade places with the value, even across a join.
+fn address_key(f: &Function, i: Inst) -> Option<Key> {
+    let d = &f.dfg;
+    let ty = d.value_type(d.first_result(i));
+    match d.insts[i] {
+        Data::StackAddr { opcode: Op::StackAddr, stack_slot, offset } =>
+            Some(Key::Stack(ty, stack_slot, offset.into())),
+        Data::Binary { opcode: op @ (Op::Ishl | Op::Ushr | Op::Sshr), args: [x, n] }
+            if ty.is_int() && ty.bits() <= 64 =>
+            Some(Key::Shift(op, d.resolve_aliases(x), d.resolve_aliases(n))),
+        _ => None,
     }
 }
 
@@ -571,6 +591,9 @@ pub(super) fn preview(f: &Function, i: Inst, known: &mut [Option<i64>]) {
 // Return an existing operand only when the low result is identical
 // and any overflow flag is false. Operand evaluation stays in place.
 fn identity(f: &Function, k: Key, known: &[Option<i64>], mut fuel: Option<&mut usize>) -> Option<Value> {
+    if let Key::Shift(_, value, amount) = k {
+        return (integer(f, known, amount)? == 0).then_some(value);
+    }
     if let Key::Convert(Op::Ireduce, ty, wide) = k {
         let ir::ValueDef::Result(i, 0) = f.dfg.value_def(wide) else { return None };
         if let Data::Unary { opcode: Op::Uextend | Op::Sextend, arg } = f.dfg.insts[i]
@@ -618,6 +641,26 @@ fn remove_inputs(f: &Function, i: Inst, uses: &mut [u16]) {
     for v in f.dfg.inst_values(i) {
         uses[f.dfg.resolve_aliases(v).as_u32() as usize] -= 1;
     }
+}
+
+// Existing uses now resolve to the dominating definition. Keep demand
+// on that definition until all consumers (including traps) are known.
+fn reuse(f: &mut Function, i: Inst, old: Inst, uses: &mut [u16]) {
+    remove_inputs(f, i, uses);
+    for (&replaced, &kept) in f.dfg.inst_results(i).iter().zip(f.dfg.inst_results(old)) {
+        let transferred = std::mem::take(&mut uses[replaced.as_u32() as usize]);
+        uses[kept.as_u32() as usize] += transferred;
+    }
+    // A plain result can reuse just the low word of checked arithmetic.
+    if f.dfg.inst_results(i).len() == 1 && f.dfg.inst_results(old).len() == 2 {
+        let low = f.dfg.first_result(i);
+        f.dfg.clear_results(i);
+        let kept = f.dfg.first_result(old);
+        f.dfg.change_to_alias(low, kept);
+    } else {
+        f.dfg.replace_with_aliases(i, old);
+    }
+    f.layout.remove_inst(i);
 }
 
 // A value is in [lo,hi], has every bit in ones set, and has no
@@ -1122,6 +1165,11 @@ pub(super) fn run_with_loans(
         0
     };
     let mut fuel = allowance;
+    // Query memory only for repeated addresses. Reuse the existing
+    // preflight and reverse postorder. Never borrow range-query fuel.
+    let mut loads = reads::Available::default();
+    let read_limit = if counts.read_reuse { (*left - allowance).min(2 * n) } else { 0 };
+    let mut read_fuel = read_limit;
     let mut proven_flags = Vec::new();
     let mut shifts = Vec::new();
     let mut seen = HashMap::with_capacity((n / 3).min(256));
@@ -1150,10 +1198,31 @@ pub(super) fn run_with_loans(
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
             counts.visits += 1;
-            // Forming an address has no observable effect. A discarded
-            // fixed-view base can otherwise keep an empty branch alive.
-            if matches!(f.dfg.insts[i].opcode(), Op::StackAddr | Op::Ishl | Op::Ushr | Op::Sshr)
-                || (counts.stack_reads && (super::frames::plain_read(f, i)
+            // Earlier scalar replacements can unify two addresses. Make
+            // the read available immediately for comparisons, join facts,
+            // guard removal and the later conversion of branches to selects.
+            if read_fuel != 0 && matches!(f.dfg.insts[i], Data::Load { .. })
+                && let Some(old) = loads.previous(f, flow, i, &mut read_fuel)
+            {
+                reuse(f, i, old, &mut uses);
+                counts.reused += 1;
+                counts.removed_read = true;
+                record!("{i}=reuse-read({old})");
+                continue;
+            }
+            // Keep unused address arithmetic eligible for deletion even
+            // when it isn't admitted to value numbering.
+            let mut address = None;
+            if matches!(f.dfg.insts[i].opcode(), Op::StackAddr | Op::Ishl | Op::Ushr | Op::Sshr) {
+                if counts.read_reuse {
+                    address = address_key(f, i);
+                }
+                if address.is_none() {
+                    pure.push(i);
+                    continue;
+                }
+            }
+            if (counts.stack_reads && (super::frames::plain_read(f, i)
                     || matches!(f.dfg.insts[i], Data::Load { opcode: Op::Load, flags, .. }
                         if f.dfg.mem_flags[flags].with_alias_region(None) == ir::MemFlagsData::new().with_notrap())))
                 || (!loans.is_empty() && super::regions::plain_read(f, flow, loans, i))
@@ -1267,7 +1336,7 @@ pub(super) fn run_with_loans(
                 // value-indexed tables for this walk are no longer used.
                 shifts.push((i, bits));
             }
-            let Some(mut k) = key(f, i, checked, counts.joined) else { continue };
+            let Some(mut k) = address.or_else(|| key(f, i, checked, counts.joined)) else { continue };
             if counts.joined
                 && let Some(source) = identity(f, k, &known, counts.bitfacts.then_some(&mut fuel))
             {
@@ -1358,24 +1427,7 @@ pub(super) fn run_with_loans(
                 k = forwarded_key(f, flow, k);
             }
             if let Some(old) = lookup_or_record(&mut seen, flow, k, block, i) {
-                // Existing uses now resolve to the dominating definition.
-                // A folded instruction has already lost its inputs.
-                remove_inputs(f, i, &mut uses);
-                // Overflow arithmetic carries both the low word and a flag.
-                // A plain operation can also reuse just the low word.
-                for (&replaced, &kept) in f.dfg.inst_results(i).iter().zip(f.dfg.inst_results(old)) {
-                    let transferred = std::mem::take(&mut uses[replaced.as_u32() as usize]);
-                    uses[kept.as_u32() as usize] += transferred;
-                }
-                if f.dfg.inst_results(i).len() == 1 && f.dfg.inst_results(old).len() == 2 {
-                    let low = f.dfg.first_result(i);
-                    f.dfg.clear_results(i);
-                    let kept = f.dfg.first_result(old);
-                    f.dfg.change_to_alias(low, kept);
-                } else {
-                    f.dfg.replace_with_aliases(i, old);
-                }
-                f.layout.remove_inst(i);
+                reuse(f, i, old, &mut uses);
                 record!("{i}=reuse({old})");
                 counts.reused += 1;
             } else {
@@ -1422,7 +1474,8 @@ pub(super) fn run_with_loans(
         assert_eq!(uses, expected);
     }
     counts.queries = allowance - fuel;
-    *left -= counts.queries;
+    counts.visits += read_limit - read_fuel;
+    *left -= counts.queries + (read_limit - read_fuel);
     // Changing the producer earlier would invalidate expression keys.
     for i in proven_flags {
         if discard_unused_flag(f, i, &uses) {
