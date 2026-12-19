@@ -1,0 +1,19 @@
+// Refused: the same on `self`.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+impl<'a> W<'a>:
+    fn tie(self: &'a mut W<'a>):
+        let r = &(*self).n
+        (*self).f = r
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    w.tie()
+    w.n = 5
+    let f = w.f
+    console.print_int(*f)

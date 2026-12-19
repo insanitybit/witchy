@@ -19,11 +19,11 @@ type V<'a>:
 type W<'a>:
     f: &'a V<'a>
 
-type H<'a>:
-    m: &'a mut W<'a>
+type H<'m, 'a>:
+    m: &'m mut W<'a>
 
-impl<'a> H<'a>:
-    fn set(self: H<'a>, u: &'a V<'a>):
+impl<'m, 'a> H<'m, 'a>:
+    fn set(self: H<'m, 'a>, u: &'a V<'a>):
         let m = self.m
         (*m).f = u
 

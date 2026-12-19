@@ -45,7 +45,7 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"sealed type|a type with an invariant|a type invariant over elements|named by a shared view invariant|of a sealed type|inside a sealed type", "sealed types and invariants"),
         (r"proofs, assertions and guards|loop invariants require|a function with a contract|contract speaks of memory|memory contract|`requires`|`ensures`|needs a proof that the value there", "proofs and contracts"),
         (r"is not a type argument|it is a type argument for a type parameter declared", "type arguments"),
-        (r"duplicate or shadowed local|duplicate match arm|function can fall through|a function is at most", "program form"),
+        (r"duplicate or shadowed local|duplicate match arm|function can fall through|a function is at most|evaluated in alphabetical label order", "program form"),
         (r"capability", "capabilities"),
         (r"assignment requires a mutable root|declared with `let mut`|bound without `mut`", "mutability"),
         (r"a value with no name owns something|makes a value with no name that owns something", "disposal of a value with no name"),

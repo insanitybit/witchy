@@ -20,10 +20,10 @@ type V<'a>:
 type W<'a>:
     f: &'a V<'a>
 
-type H<'a>:
-    m: &'a mut Vec<&'a V<'a>>
+type H<'m, 'a>:
+    m: &'m mut Vec<&'a V<'a>>
 
-fn add<'a>(h: H<'a>, allocator: &Allocator, u: &'a V<'a>):
+fn add<'m, 'a>(h: H<'m, 'a>, allocator: &Allocator, u: &'a V<'a>):
     let m = h.m
     let _ = m.push_mut(allocator, u)
 

@@ -20,10 +20,10 @@ type V<'a>:
 type W<'a>:
     f: &'a V<'a>
 
-type H<'a>:
-    m: &'a mut W<'a>
+type H<'m, 'a>:
+    m: &'m mut W<'a>
 
-fn set<'a>(h: Option<H<'a>>, u: &'a V<'a>):
+fn set<'m, 'a>(h: Option<H<'m, 'a>>, u: &'a V<'a>):
     match h:
         Some(hh):
             let m = hh.m

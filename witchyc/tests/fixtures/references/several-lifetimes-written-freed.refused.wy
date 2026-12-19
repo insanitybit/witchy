@@ -1,0 +1,23 @@
+// Refused: `w.f` borrows `v` after the write, and `v` is closed.
+import console
+import vec
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type Keep<'m, 'a>:
+    m: &'m mut W<'a>
+    other: &'a U64
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    let mut v: Vec<U64> = Vec.with_capacity(&allocator, 1)?
+    v.put_back(41)
+    let mut k = Keep(&mut w, &x)
+    (*k.m).f = &v[0]
+    console.print_int(*k.other)
+    v.close()
+    console.print_int(*w.f)
+    return Ok(())

@@ -1,0 +1,16 @@
+// The same beside a live `&mut` to another field.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let y: U64 = 9
+    let mut w = W(1, &x)
+    let m = &mut w
+    let r = &mut (*m).n
+    (*m).f = &y
+    *r = 5
+    console.print_int(*w.f)

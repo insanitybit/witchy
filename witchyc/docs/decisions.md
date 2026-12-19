@@ -8624,3 +8624,22 @@ The [Cores guide](cores.md) describes the public operations.
   translation lowers that. A slice, a `Box` or an `Allocation` whose elements hold references
   has their lifetimes as its own. The fixtures inside the model went from 55.2% to 62%. What
   stays outside is named in borrowck/README.md ("What is left out").
+- **`&'a mut W<'a>` is refused** (2026-12-19). The compiler ended a call's loans when the call
+  returned nothing that borrows, which is right for every signature but one: `fn tie<'a>(m: &'a
+  mut W<'a>)` may store in the value a reference into the value, and the value was then written,
+  closed and read through the stored reference (`references/self-loan*.refused.wy`). Rust keeps
+  such a value lent for good, so it can never be used again. The type is refused where it is
+  written instead: the error is then at the cause and names the fix (`'m` beside `'a`), and no
+  function in the libraries wrote one. This closed a difference from the model that had been
+  listed as the model being strict.
+- **A constructor ties what its type ties** (2026-12-19). A record with `m: &'m mut W<'a>` and
+  `u: &'a U64` lets any holder store `u` through `m`. Calls checked that and construction did
+  not. The constructor is now read as the signature of a function of its fields and held to the
+  rule a call is (`Shapes::constructor`, `check/calls/places.rs`), and not to one written for it.
+- **The model asks nothing of a value that holds no `&mut`** (2026-12-19). Its rule at an
+  invariant position wanted exact loans even of `Err(1)` or `None`. The exception is stated of
+  the loans and not of the variant, so it needs no pattern of its own, and it is proved: the
+  reference would need a witness in an empty set.
+- **A library's type parameter and a program's type may share a name** (2026-12-19). `type V<'a>`
+  beside `import hashmap` was asked for lifetimes inside `Entry<K, V>`. Such a type is made its
+  file's own, as two types of one name already were.

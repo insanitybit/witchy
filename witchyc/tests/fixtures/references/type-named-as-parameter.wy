@@ -1,0 +1,20 @@
+// `V` and `E` are this file's types; `hashmap` and `result` have type parameters of those names.
+import console
+import hashmap
+
+type V<'a>:
+    r: &'a U64
+
+type E:
+    n: U64
+
+fn f(n: U64) -> Result<U64, E>:
+    if n > 3:
+        return Err(E(n))
+    return Ok(n)
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let v = V(&x)
+    console.print_int(*v.r)
+    console.print_int(f(2).unwrap_or(9))

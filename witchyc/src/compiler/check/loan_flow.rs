@@ -617,9 +617,10 @@ impl Checker<'_> {
     /// what was put there. Where a target is what a parameter points at, its caller holds it,
     /// so what is written must be what that place may hold by the signature (`places_all`), and
     /// nothing of this function's own. A place whose declared type is known is held to that
-    /// type instead, position by position (`Checker::fits`).
-    pub(super) fn write_into(&mut self, place: &Place, value: &Expr, written: &[u32]) -> Result<()> {
-        if written.is_empty() { return Ok(()); }
+    /// type instead, position by position (`Checker::fits`). Gives whether it is written through a
+    /// reference into a local of this function.
+    pub(super) fn write_into(&mut self, place: &Place, value: &Expr, written: &[u32]) -> Result<bool> {
+        if written.is_empty() { return Ok(false); }
         super::core_emit::record_loan(super::core_emit::Counted::Write);
         let _loan_time = crate::compiler::loan_time::span();
         let start: Vec<u32> = if place.pointer && self.holds.contains_key(&place.root) { self.holds[&place.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect() } else { vec![place.root] };
@@ -651,11 +652,10 @@ impl Checker<'_> {
         if holders.is_empty() && parameters.is_empty() {
             return Err(error("a value that holds a reference is written here through a reference whose place is not known: write it through a reference to a local, or a parameter, or in a function whose signature names the place's lifetimes"));
         }
-        if holders.iter().any(|local| self.holds.get(local).is_some_and(|held| held.positions.is_some())) {
-            return Err(error("a record with several lifetime parameters is assigned only a value that borrows, at each of them, from what it already borrows there: bind the new value with `let`"));
-        }
+        // A holder with several lifetimes takes each loan on at all of them: which one the place
+        // is at is not followed, and holding more is only stricter.
         for local in holders { for loan in written { self.join_held(local, *loan); } }
-        Ok(())
+        Ok(place.pointer && targets.iter().any(|t| *t >= self.parameters))
     }
     /// The values a write through a reference into one of `start` may land in: each, and what
     /// each holds a loan on, transitively (a `GhostCell` reached through a reference read out of

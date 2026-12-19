@@ -1,0 +1,16 @@
+// The same through a reborrow.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let y: U64 = 9
+    let mut w = W(1, &x)
+    let m = &mut w
+    let q = &mut *m
+    (*q).f = &y
+    (*m).n = 3
+    console.print_int(*w.f)

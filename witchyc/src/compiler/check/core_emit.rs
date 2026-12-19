@@ -224,6 +224,10 @@ fn lifetimes_text(lts: &[String], outlives: &[(String, String)]) -> String {
     text
 }
 
+/// What is given its arguments, as its signature in the core: a function, or a constructor, whose
+/// parameters are its fields.
+struct Asked { name: String, id: String, lts: Vec<String>, outlives: Vec<(String, String)>, params: Vec<String> }
+
 /// What a type is in the core.
 #[derive(Clone, Debug, PartialEq)]
 enum Shape {
@@ -452,6 +456,28 @@ impl<'p> Emitter<'p> {
             let within = vec![vec![lts.clone(); variants[0].1.len()]];
             return Ok(Adt { name, nlts: lts.len(), record: true, variants, within, lts });
         }
+        // A tuple or a record with no name ties nothing: each field has lifetimes of its own.
+        if self.layouts.nominal(t).is_none() && let Some(fields) = self.layouts.get(t).map(|a| a.fields.clone()) {
+            let (mut made, mut within, mut lts) = (Vec::new(), Vec::new(), Vec::new());
+            let name = self.fresh_name("Tuple");
+            let mut decl = String::new();
+            for field in fields {
+                let seen = match self.shape(field.ty)? {
+                    Shape::Int => matches!(field.ty, Ty::Unit | Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool),
+                    Shape::Adt(..) if self.layouts.holds_token(field.ty) => return out("permission token", format!("{} in a field", self.show(field.ty))),
+                    _ => true,
+                };
+                let names: Vec<String> = (0..self.slots(field.ty)?).map(|k| format!("p{}_{k}", made.len())).collect();
+                let leaf = self.with_names(field.ty, &names);
+                let leaf = if self.held(field.ty)? { format!("(& static {leaf})") } else { leaf };
+                let _ = write!(decl, " ({} {leaf})", atom(&field.name));
+                made.push((field.name, field.ty, seen));
+                lts.extend(names.iter().cloned());
+                within.push(names);
+            }
+            self.adt_text.push(format!("(struct {name}{}{decl})", if lts.is_empty() { String::new() } else { format!(" (lt {})", lts.join(" ")) }));
+            return Ok(Adt { name: name.clone(), nlts: lts.len(), record: true, variants: vec![(name, made)], within: vec![within], lts });
+        }
         let shown = self.show(t);
         let Some(nominal) = self.layouts.nominal(t).map(str::to_string) else { return out("anonymous record or sum", shown) };
         let args = self.layouts.arguments(t);
@@ -499,6 +525,15 @@ impl<'p> Emitter<'p> {
                 match ast {
                     None => {}
                     Some(_) if *arm == Ty::Unit => {}
+                    // `Both(&'m mut W<'a>, &'a U64)`: a variant of the core has the fields itself.
+                    Some(a::Type::Record(several)) if self.layouts.nominal(*arm).is_none() && let Some(payload) = self.layouts.get(*arm).map(|a| a.fields.clone()) => {
+                        for (label, ast) in several {
+                            let Some(field) = payload.iter().find(|f| f.name == *label) else { return out("type without a declaration", format!("{shown}.{name}.{label}")) };
+                            let (leaf, seen, names) = self.leaf(ast, field.ty, &mut env)?;
+                            fields.push((label.clone(), field.ty, seen, leaf));
+                            inner.push(names);
+                        }
+                    }
                     Some(ast) => { let (leaf, seen, names) = self.leaf(ast, *arm, &mut env)?; fields.push(("0".to_string(), *arm, seen, leaf)); inner.push(names); }
                 }
                 within.push(inner);
@@ -586,6 +621,13 @@ impl<'p> Emitter<'p> {
                     return out("type written another way", ast.render());
                 }
                 for (ast_arg, sem) in type_args.into_iter().zip(sem_args) { self.walk(ast_arg, sem, env, names)?; }
+                Ok(())
+            }
+            (a::Type::Record(written), Shape::Adt(..)) if self.layouts.nominal(t).is_none() && let Some(fields) = self.layouts.get(t).map(|a| a.fields.clone()) => {
+                for field in fields {
+                    let Some((_, ast)) = written.iter().find(|(label, _)| *label == field.name) else { return out("type written another way", ast.render()) };
+                    self.walk(ast, field.ty, env, names)?;
+                }
                 Ok(())
             }
             (a::Type::Slice(inner), Shape::Adt(..)) if let Some(element) = self.stored(t) => self.walk(inner, element, env, names),
@@ -767,13 +809,19 @@ impl<'p> Emitter<'p> {
         self.signature_with(f, &params, result, &generics)
     }
 
+    /// What a call of this function asks of its arguments (`Asked`).
+    fn asked(&mut self, key: &str, targs: &[Ty]) -> R<Asked> {
+        let shown: Vec<String> = targs.iter().map(|t| self.show(*t)).collect();
+        let (lts, outlives, params, _) = self.callee_signature(key, targs)?;
+        Ok(Asked { name: key.to_string(), id: format!("{key}<{}>", shown.join(",")), lts, outlives, params })
+    }
+
     /// The identity function that lets the local passed `&mut` at `place` live as short as the
     /// callee's signature needs (`Body::grow`): it takes the local's value and, beside it, each
     /// other argument that may borrow, and gives the value back. It has a body, which the model
     /// checks, so it is no assumption. Gives its name and the arguments it takes.
-    fn grower(&mut self, key: &str, targs: &[Ty], place: usize) -> R<Option<(String, Vec<usize>)>> {
-        let shown: Vec<String> = targs.iter().map(|t| self.show(*t)).collect();
-        let (mut lts, outlives, ptys, _) = self.callee_signature(key, targs)?;
+    fn grower(&mut self, to: &Asked, place: usize) -> R<Option<(String, Vec<usize>)>> {
+        let (key, mut lts, outlives, ptys) = (&to.name, to.lts.clone(), to.outlives.clone(), to.params.clone());
         // `(& L T)` or `(&mut L T)`, as its lifetime and `T`.
         let parts = |text: &str| text.strip_prefix("(&mut ").or_else(|| text.strip_prefix("(& ")).and_then(|t| t.strip_suffix(')')).and_then(|t| t.split_once(' ')).map(|(l, t)| (l.to_string(), t.to_string()));
         let Some((_, held)) = ptys.get(place).filter(|t| t.starts_with("(&mut ")).and_then(|t| parts(t)) else { return Ok(None) };
@@ -794,7 +842,7 @@ impl<'p> Emitter<'p> {
             let _ = write!(params, " (x{i} {lent})");
             taken.push(i);
         }
-        let id = format!("{key}<{}> grows {place}", shown.join(","));
+        let id = format!("{} grows {place}", to.id);
         if let Some((name, _)) = self.externs.get(&id) { return Ok(Some((name.clone(), taken))); }
         let name = self.fresh_name(&format!("grow-{key}"));
         let decl = format!("(fn {name}{} (params {params}) (result {held}) (locals ) (body (return (move x))))", lifetimes_text(&lts, &outlives));
@@ -805,14 +853,13 @@ impl<'p> Emitter<'p> {
     /// The same for an argument that is a `&mut` the callee may store in the place: a function
     /// takes the local's value and the reference and gives both back, in a record whose lifetimes
     /// they share. Gives its name, the record's, and the two types.
-    fn packer(&mut self, key: &str, targs: &[Ty], place: usize, given: usize) -> R<Option<(String, String, Vec<String>, String)>> {
-        let (known, _, ptys, _) = self.callee_signature(key, targs)?;
+    fn packer(&mut self, to: &Asked, place: usize, given: usize) -> R<Option<(String, String, Vec<String>, String)>> {
+        let (key, known, ptys) = (&to.name, &to.lts, &to.params);
         let Some(held) = ptys.get(place).and_then(|t| t.strip_prefix("(&mut ")).and_then(|t| t.strip_suffix(')')).and_then(|t| t.split_once(' ')).map(|(_, t)| t.to_string()) else { return Ok(None) };
-        let Some(ty) = ptys.get(given).filter(|t| stored_whole(t, &held, &known)).cloned() else { return Ok(None) };
+        let Some(ty) = ptys.get(given).filter(|t| stored_whole(t, &held, known)).cloned() else { return Ok(None) };
         let mut lts: Vec<String> = Vec::new();
-        for l in lifetimes_in(&held, &known).into_iter().chain(lifetimes_in(&ty, &known)) { if !lts.contains(&l) { lts.push(l); } }
-        let shown: Vec<String> = targs.iter().map(|t| self.show(*t)).collect();
-        let id = format!("{key}<{}> packs {place} {given}", shown.join(","));
+        for l in lifetimes_in(&held, known).into_iter().chain(lifetimes_in(&ty, known)) { if !lts.contains(&l) { lts.push(l); } }
+        let id = format!("{} packs {place} {given}", to.id);
         let take = format!("{id} take");
         let names = lts.join(" ");
         if !self.externs.contains_key(&id) {
@@ -951,11 +998,22 @@ struct Body<'e, 'p> {
     tried: Vec<usize>,
     /// Locals whose whole value was moved somewhere before this point in the text.
     gone: BTreeSet<usize>,
+    /// What each `let m = &mut w` or `let m = &mut *n` points at: the local, or the reference.
+    origins: BTreeMap<usize, usize>,
+    /// The references some part of what they point at is lent through, by name.
+    parted: BTreeSet<usize>,
+    /// Where the body names each local, and the last name read as a place.
+    mentions: std::cell::OnceCell<BTreeMap<String, Vec<usize>>>,
+    named: Option<(usize, usize)>,
+    /// The references taken again so far (`grow`).
+    widened: Vec<usize>,
+    /// Inside the statements a `for` was read as, which name things the source names once.
+    rewritten: usize,
 }
 
 impl<'e, 'p> Body<'e, 'p> {
     fn new(e: &'e mut Emitter<'p>, f: &'e a::Function, sig: &Signature) -> Self {
-        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new() }
+        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, widened: Vec::new(), rewritten: 0 }
     }
     fn unique(&mut self, wanted: &str) -> String {
         let base = atom(wanted);
@@ -1106,20 +1164,22 @@ impl<'e, 'p> Body<'e, 'p> {
                 let c = self.expr(condition, Some(Ty::Bool))?;
                 let c = self.operand(c, Use::Pass)?;
                 self.flush_stored();
-                let before = (self.gone.clone(), self.locals.len());
+                let (before, widened) = ((self.gone.clone(), self.locals.len()), self.widened.len());
                 let (y, yl) = self.branch(yes)?;
                 let after = std::mem::replace(&mut self.gone, before.0.clone());
                 let (n, nl) = self.branch(no)?;
                 let mut paths = [(y, yl, after), (n, nl, self.gone.clone())];
-                self.joined(&before, &mut paths)?;
+                let again = self.joined(&before, widened, &mut paths)?;
                 leaves = yl && nl;
                 let [(y, ..), (n, ..)] = paths;
                 self.pending.push(format!("(if {c} (then {}) (else {}))", text_or_skip(&y), text_or_skip(&n)));
+                self.pending.extend(again);
             }
             a::Statement::While { condition, body, .. } => {
                 let saved = std::mem::take(&mut self.pending);
                 let saved_stored = std::mem::take(&mut self.stored);
                 self.loops.push(self.scope.len());
+                let (made, widened) = (self.locals.len(), self.widened.len());
                 let lowered = (|| -> R<Vec<String>> {
                     let c = self.expr(condition, Some(Ty::Bool))?;
                     let c = self.operand(c, Use::Pass)?;
@@ -1133,7 +1193,11 @@ impl<'e, 'p> Body<'e, 'p> {
                 let inner = lowered?;
                 self.pending = saved;
                 self.stored = saved_stored;
-                self.pending.push(format!("(loop {})", inner.join(" ")));
+                // What a write in the body made grow is lent anew on each round, and after the loop.
+                let again: Vec<String> = self.widened[widened..].iter().copied().filter(|m| *m < made && !self.gone.contains(m)).collect::<BTreeSet<_>>()
+                    .into_iter().map(|m| self.retaken(m)).collect();
+                self.pending.push(format!("(loop {})", again.iter().chain(&inner).map(String::as_str).collect::<Vec<_>>().join(" ")));
+                self.pending.extend(again);
             }
             a::Statement::Match { value, arms } => leaves = self.matching(value, arms)?,
             a::Statement::Choose { mutable: _, name, ty, inner } => {
@@ -1177,7 +1241,10 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Statement::Assert(e) => { let _ = self.expr(e, Some(Ty::Bool))?; }
             a::Statement::For { start, .. } => {
                 let Some(Some(read)) = self.e.settled.loops.get(&(start.span.start, start.span.end)).cloned() else { return out("for loop", "") };
-                let (mut lines, left) = self.block(&read)?;
+                self.rewritten += 1;
+                let block = self.block(&read);
+                self.rewritten -= 1;
+                let (mut lines, left) = block?;
                 self.pending.append(&mut lines);
                 leaves = left;
             }
@@ -1230,12 +1297,54 @@ impl<'e, 'p> Body<'e, 'p> {
         Ok(self.place_text(p))
     }
 
+    /// The local a `&mut` local points at, whole, and the references on the way to it, from this
+    /// one: `m` of `let m = &mut w`. None for one given to this function, or made another way.
+    fn chain(&self, reference: usize) -> Option<(usize, Vec<usize>)> {
+        let mut refs = vec![reference];
+        loop {
+            let last = *refs.last().expect("one");
+            if self.parted.contains(&last) { return None; }
+            let next = *self.origins.get(&last)?;
+            if !matches!(self.locals[next].2, Ty::Borrow { .. }) { return Some((next, refs)); }
+            if refs.contains(&next) { return None; }
+            refs.push(next);
+        }
+    }
+    /// Whether what this reference points at was given to this function.
+    fn given(&self, reference: usize) -> bool {
+        let mut at = reference;
+        while let Some(next) = self.origins.get(&at) { if *next == at { return false; } at = *next; }
+        self.f.parameters.iter().any(|(n, _)| self.scope.first().is_some_and(|s| s.iter().any(|(name, l)| name == n && *l == at)))
+    }
+    /// Whether this is the last the body says of a local: `x` of `all.put_back(x)` is handed on
+    /// for good, as nothing later could tell. Not in a loop the local was declared outside of.
+    fn last_named(&self, l: usize) -> bool {
+        let Some((named, at)) = self.named else { return false };
+        if named != l || self.rewritten > 0 { return false; }
+        let Some(depth) = self.scope.iter().position(|s| s.iter().any(|(_, k)| *k == l)) else { return false };
+        if self.loops.last().is_some_and(|inside| depth < *inside) { return false; }
+        let Some(name) = self.scope[depth].iter().find(|(_, k)| *k == l).map(|(n, _)| n) else { return false };
+        let mentions = self.mentions.get_or_init(|| {
+            let found = std::cell::RefCell::new(BTreeMap::<String, Vec<usize>>::new());
+            for s in &self.f.body { s.any_expr(&|e| { if let a::Expression::Name(n) = &e.kind { found.borrow_mut().entry(n.clone()).or_default().push(e.span.start); } false }); }
+            found.into_inner()
+        });
+        mentions.get(name).is_some_and(|all| all.iter().filter(|start| **start >= at).count() == 1 && all.contains(&at))
+    }
+
     /// `let name = value`: a new local holding the value.
     fn into_new(&mut self, name: &str, value: &a::Expr, expected: Option<Ty>) -> R<usize> {
         let (rv, given) = self.rvalue_typed(value, expected)?;
         let t = expected.unwrap_or(given);
         if self.e.local_ty(given)? != self.e.local_ty(t)? { return out("type read from a literal", self.e.show(t)); }
         let local = self.new_local(name, t)?;
+        if let Some(lent) = rv.strip_prefix("(&mut ").or_else(|| rv.strip_prefix("(& ")).and_then(|rv| rv.strip_suffix(')')) {
+            let whole = if rv.starts_with("(&mut ") { Some(lent.strip_prefix("(* ").and_then(|l| l.strip_suffix(')')).unwrap_or(lent)).filter(|l| !l.contains(['(', ' '])) } else { None };
+            match whole {
+                Some(name) => if let Some(at) = self.locals.iter().position(|l| l.0 == name) { self.origins.insert(local, at); },
+                None => if let Some((_, rest)) = lent.split_once("(* ") && let Some(at) = rest.split(')').next().and_then(|name| self.locals.iter().position(|l| l.0 == name)) { self.parted.insert(at); },
+            }
+        }
         self.pending.push(format!("(let {} {rv})", self.lname(local)));
         if self.slot_names.contains(name) && matches!(t, Ty::Borrow { .. } | Ty::Param { .. }) {
             return self.wrap_slot(name, local, t);
@@ -1286,6 +1395,30 @@ impl<'e, 'p> Body<'e, 'p> {
     /// The type in the second arm of a `Result`.
     fn layout_error(&mut self, t: Ty) -> R<Ty> {
         match self.e.layouts.sum(t).map(|sum| sum.arms.clone()).as_deref() { Some([_, error]) => Ok(*error), _ => out("compiler operation", self.e.show(t)) }
+    }
+
+    /// `&(*p).x` of a `p: &'a Point`: what it borrows is what `p` does, for as long, whatever
+    /// becomes of `p`. The core takes every borrow as a loan of its own place, which the place it is
+    /// put in may not hold; so it is written as a call of `fn (x: &'s Point) -> &'s U64`, whose
+    /// body, the same borrow, the model checks.
+    fn read_past(&mut self, p: &CPlace, t: Ty) -> R<Option<String>> {
+        let Ty::Borrow { mutable: false, pointee: whole } = self.locals[p.root].2 else { return Ok(None) };
+        let (true, None, Some(field), None) = (p.deref, &p.pf, &p.qf, matches!(t, Ty::Borrow { .. } | Ty::Param { .. }).then_some(())) else { return Ok(None) };
+        let adt = self.e.adt(whole.ty())?;
+        let Some(at) = adt.variants[0].1.iter().position(|(n, _, _)| atom(n) == *field).filter(|_| adt.record) else { return Ok(None) };
+        let Some(part) = Pointee::from_ty(t) else { return Ok(None) };
+        let names = |inner: &[String]| -> Vec<String> { std::iter::once("s".to_string()).chain(inner.iter().cloned()).collect() };
+        let (input, output) = (self.e.with_names(Ty::Borrow { mutable: false, pointee: whole }, &names(&adt.lts)), self.e.with_names(Ty::Borrow { mutable: false, pointee: part }, &names(&adt.within[0][at])));
+        let id = format!("{} reads {field}", adt.name);
+        if !self.e.externs.contains_key(&id) {
+            let name = self.e.fresh_name("read-field");
+            let local = self.e.local_ty(Ty::Borrow { mutable: false, pointee: part })?;
+            let outlives: Vec<(String, String)> = adt.lts.iter().map(|l| (l.clone(), "s".to_string())).collect();
+            let decl = format!("(fn {name}{} (params (x {input})) (result {output}) (locals (y {local})) (body (let y (& (. (* x) {field}))) (return (move y))))", lifetimes_text(&names(&adt.lts), &outlives));
+            self.e.externs.insert(id.clone(), (name, decl));
+        }
+        let reference = self.place_text(&CPlace { root: p.root, pf: None, deref: false, qf: None });
+        Ok(Some(format!("(call {} (copy {reference}))", self.e.externs[&id].0)))
     }
 
     fn reborrow_slot(&mut self, l: usize, mutable: bool) -> R<Option<(String, Ty)>> {
@@ -1367,6 +1500,7 @@ impl<'e, 'p> Body<'e, 'p> {
             && let Some((p, t)) = self.lent_place(inner, *op == "&mut")? {
             let mutable = *op == "&mut";
             let ty = self.borrow_ty(mutable, t)?;
+            if !mutable && let Some(read) = self.read_past(&p, t)? { return Ok((read, ty)); }
             return Ok((format!("({op} {})", self.borrow_place(&p, t)?), ty));
         }
         let v = self.expr(value, expected)?;
@@ -1394,7 +1528,7 @@ impl<'e, 'p> Body<'e, 'p> {
                     return Ok(format!("(copy {})", self.place_text(&p)));
                 }
                 let whole = !self.slots.contains(&p.root) && p.pf.is_none() && !p.deref && p.qf.is_none();
-                if let Ty::Borrow { mutable: true, .. } = t && how == Use::Pass {
+                if let Ty::Borrow { mutable: true, .. } = t && how == Use::Pass && !(whole && self.last_named(p.root)) {
                     // Lent on: a reborrow of what it points at.
                     if p.deref { return out("place too deep", "a `&mut` reached through a reference, lent on"); }
                     let tmp = self.new_local("t", t)?;
@@ -1412,7 +1546,15 @@ impl<'e, 'p> Body<'e, 'p> {
     /// After the paths of an `if` or a `match`, each with its statements, whether it leaves and
     /// what it moved: a value that some path moved, and whose end does something, is disposed of at
     /// the end of each path that still has it.
-    fn joined(&mut self, before: &(BTreeSet<usize>, usize), paths: &mut [(Vec<String>, bool, BTreeSet<usize>)]) -> R<()> {
+    /// A reference some path took again (`grow`) is taken again after them all: gives those lines.
+    fn joined(&mut self, before: &(BTreeSet<usize>, usize), widened: usize, paths: &mut [(Vec<String>, bool, BTreeSet<usize>)]) -> R<Vec<String>> {
+        let mut again = Vec::new();
+        for m in self.widened[widened..].iter().copied().filter(|m| *m < before.1).collect::<BTreeSet<_>>() {
+            if paths.iter().any(|p| !p.1 && p.2.contains(&m)) { continue; }
+            // Those made of it are later locals, so each comes after what it points at.
+            for (text, leaves, _) in paths.iter_mut() { if !*leaves { let end = format!("(end {})", self.lname(m)); let at = text.len() - again.len(); text.insert(at, end); } }
+            again.push(self.retaken(m));
+        }
         let moved: BTreeSet<usize> = paths.iter().filter(|p| !p.1).flat_map(|p| p.2.iter().copied()).filter(|l| *l < before.1).collect();
         for (text, leaves, gone) in paths.iter_mut() {
             if *leaves { continue; }
@@ -1426,7 +1568,13 @@ impl<'e, 'p> Body<'e, 'p> {
             }
         }
         self.gone = before.0.union(&moved).copied().collect();
-        Ok(())
+        Ok(again)
+    }
+
+    /// The `&mut` local made again of what it points at, which grew since.
+    fn retaken(&self, m: usize) -> String {
+        let at = self.origins[&m];
+        format!("(let {} (&mut {}))", self.lname(m), if matches!(self.locals[at].2, Ty::Borrow { .. }) { format!("(* {})", self.lname(at)) } else { self.lname(at).to_string() })
     }
 
     /// What `discard` does with the local's value: takes it over.
@@ -1530,7 +1678,7 @@ impl<'e, 'p> Body<'e, 'p> {
         visit(&e.span);
         let whole_field = std::mem::take(&mut self.whole_field);
         match &e.kind {
-            a::Expression::Name(n) => Ok(self.lookup(n).map(|l| (CPlace { root: l, pf: None, deref: false, qf: None }, self.locals[l].2))),
+            a::Expression::Name(n) => Ok(self.lookup(n).map(|l| { self.named = Some((l, e.span.start)); (CPlace { root: l, pf: None, deref: false, qf: None }, self.locals[l].2) })),
             a::Expression::Unary("*", inner) => {
                 if let Some(lent) = self.lent_element(inner)? { return Ok(Some(lent)); }
                 let Some((p, t)) = self.try_place(inner)? else {
@@ -1614,7 +1762,11 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Unary(op @ ("&" | "&mut"), inner) => {
                 let mutable = *op == "&mut";
                 match self.lent_place(inner, mutable)? {
-                    Some((p, t)) => { let ty = self.borrow_ty(mutable, t)?; self.temp(format!("({op} {})", self.borrow_place(&p, t)?), ty) }
+                    Some((p, t)) => {
+                        let ty = self.borrow_ty(mutable, t)?;
+                        let lent = match self.read_past(&p, t)? { Some(read) if !mutable => read, _ => format!("({op} {})", self.borrow_place(&p, t)?) };
+                        self.temp(lent, ty)
+                    }
                     None if matches!(inner.kind, a::Expression::Index(..)) && let Some(call) = self.read_as(e, true) => self.expr(&call, expected),
                     None => {
                         if mutable { return out("borrow of a value with no name", "&mut of a temporary"); }
@@ -1669,7 +1821,23 @@ impl<'e, 'p> Body<'e, 'p> {
                 Some(call) if !matches!(call.kind, a::Expression::Index(..)) => self.expr(&call, expected),
                 _ => out("index", ""),
             },
-            a::Expression::Record(_) | a::Expression::Inject(..) => out("anonymous record or sum", "value"),
+            a::Expression::Record(values) => {
+                let known = expected.filter(|t| self.e.layouts.nominal(*t).is_none()).and_then(|t| self.e.layouts.get(t)).map(|a| a.fields.clone());
+                let mut given = Vec::new();
+                for (label, value) in values {
+                    let wanted = known.as_ref().and_then(|fields| fields.iter().find(|f| f.name == *label)).map(|f| f.ty);
+                    let value = self.expr(value, wanted)?;
+                    let ty = wanted.unwrap_or(self.val_ty(&value));
+                    given.push((label.clone(), ty, self.store(value, ty)?));
+                }
+                let t = self.e.layouts.anonymous(given.iter().map(|(n, t, _)| (n.clone(), *t)).collect()).map_err(|e| Out { reason: "type", detail: e.message.to_string() })?;
+                let adt = self.e.adt(t)?;
+                let fields = adt.variants[0].1.clone();
+                self.folded(&fields)?;
+                let operands: Vec<String> = fields.iter().filter_map(|(n, ..)| given.iter().find(|(label, ..)| label == n).map(|(_, _, o)| o.clone())).collect();
+                self.temp(format!("(con {} {})", adt.name, operands.join(" ")), t)
+            }
+            a::Expression::Inject(..) => out("anonymous record or sum", "value"),
             a::Expression::Array(items) => {
                 let mut made = Vec::new();
                 let t = match expected {
@@ -1761,10 +1929,38 @@ impl<'e, 'p> Body<'e, 'p> {
             else { return out("variant holding a record", name.to_string()); }
         }
         self.folded(&fields)?;
+        // `H(&mut w, &y)`: the checker had `w` hold what `y` is lent for (`Checker::built_places`).
+        let grown = self.calls.last().filter(|_| !args.is_empty()).and_then(|at| self.e.grown.get(at)).cloned().unwrap_or_default();
+        let base = self.pending.len();
         let mut ops = Vec::new();
         for ((_, ft, _), arg) in fields.iter().zip(args) {
             let v = self.expr(arg, Some(*ft))?;
             ops.push(self.store(v, *ft)?);
+        }
+        let at = adt.variants.iter().position(|(n, _)| *n == vname || atom(n) == vname).unwrap_or_default();
+        // Fields of one lifetime where something in one may be written through (`Two(None, &y)`).
+        let ties = fields.iter().any(|(_, ft, _)| self.e.layouts.lends_unique(*ft))
+            && adt.within[at].iter().enumerate().any(|(i, names)| adt.within[at][i + 1..].iter().flatten().any(|l| names.contains(l)));
+        if !grown.is_empty() || ties {
+            let params = fields.iter().zip(&adt.within[at]).map(|((_, ft, kept), names)| if *kept { self.e.with_names(*ft, names) } else { "int".to_string() }).collect();
+            let to = Asked { name: vname.clone(), id: format!("{} {vname} constructor", adt.name), lts: adt.lts.clone(), outlives: Vec::new(), params };
+            self.grow(&to, &grown, base, &ops)?;
+            // What each field holds where they share a lifetime is told apart by the core's `con`,
+            // and not by a call: so it is built by a function of the fields, which the model checks.
+            let mut params = Vec::new();
+            for ((_, ft, kept), text) in fields.iter().zip(&to.params) { params.push(if *kept && self.e.held(*ft)? { format!("(& static {text})") } else { text.clone() }); }
+            let id = format!("{} builds", to.id);
+            if !self.e.externs.contains_key(&id) {
+                let name = self.e.fresh_name(&format!("build-{vname}"));
+                let names = adt.lts.join(" ");
+                let typed: Vec<String> = params.iter().enumerate().map(|(i, t)| format!("(x{i} {t})")).collect();
+                let moved: Vec<String> = params.iter().enumerate().map(|(i, t)| if t == "int" { format!("(copy x{i})") } else { format!("(move x{i})") }).collect();
+                let local = self.e.local_ty(t)?;
+                let decl = format!("(fn {name} (lt {names}) (params {}) (result ({} {names})) (locals (h {local})) (body (let h (con {} {})) (return (move h))))", typed.join(" "), adt.name, atom(&vname), moved.join(" "));
+                self.e.externs.insert(id.clone(), (name, decl));
+            }
+            let name = self.e.externs[&id].0.clone();
+            return self.temp(format!("(call {name} {})", ops.join(" ")), t);
         }
         self.temp(format!("(con {} {})", atom(&vname), ops.join(" ")), t)
     }
@@ -2106,7 +2302,7 @@ impl<'e, 'p> Body<'e, 'p> {
         if given_types.iter().any(|t| matches!(t, Ty::Param { .. })) {
             for (i, p) in sig.params.iter().enumerate() { if matches!(p, Ty::Borrow { mutable: true, .. }) { grown.insert(i); } }
         }
-        self.grow(key, &targs, &grown, base, &ops)?;
+        if !grown.is_empty() { let to = self.e.asked(key, &targs)?; self.grow(&to, &grown, base, &ops)?; }
         // A `&mut` within a value given by value (`set(Some(&mut w), &u)`): the callee may write
         // loans into what it points at, and the step that says so needs the local's own name.
         for place in &grown {
@@ -2132,27 +2328,37 @@ impl<'e, 'p> Body<'e, 'p> {
     /// &x)` with an identity `grow` (`Emitter::grower`), just before `&mut s` is taken. The program
     /// does what it did before: taking a local's address has no effect and gives one address
     /// wherever it is taken, so it is taken after the other arguments.
-    fn grow(&mut self, key: &str, targs: &[Ty], grown: &BTreeSet<usize>, base: usize, ops: &[String]) -> R<()> {
+    fn grow(&mut self, to: &Asked, grown: &BTreeSet<usize>, base: usize, ops: &[String]) -> R<()> {
         // The arguments that are `&mut` of a whole local, written in this call: the temporary the
         // reference is in, and the local.
         let mut whole: BTreeMap<usize, (String, String)> = BTreeMap::new();
+        let mut through: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, op) in ops.iter().enumerate() {
             let Some(temp) = op.strip_prefix("(move ").and_then(|t| t.strip_suffix(')')) else { continue };
             let made = self.pending[base..].iter().find_map(|line| line.strip_prefix(&format!("(let {temp} (&mut ")).and_then(|t| t.strip_suffix("))")));
-            if let Some(local) = made.filter(|l| !l.contains(['(', ' '])) { whole.insert(i, (temp.to_string(), local.to_string())); }
+            let Some(made) = made else { continue };
+            if !made.contains(['(', ' ']) { whole.insert(i, (temp.to_string(), made.to_string())); continue; }
+            // Through a reference to the local (`let m = &mut w`, `put(m, &y)`): `m` is ended, `w`
+            // widened, and `m` taken again, which is the same address.
+            let Some(m) = made.strip_prefix("(* ").and_then(|t| t.strip_suffix(')')).and_then(|m| self.locals.iter().position(|l| l.0 == m)).filter(|_| grown.contains(&i)) else { continue };
+            match self.chain(m) {
+                Some((local, refs)) => { self.widened.extend(refs.iter().copied()); whole.insert(i, (temp.to_string(), self.lname(local).to_string())); through.insert(i, refs); }
+                None if self.parted.contains(&m) && !self.given(m) => return out("value written through a reference in use beside another", to.name.clone()),
+                None => {}
+            }
         }
         let mut steps = Vec::new();
         // A `&mut` the callee may store there is made before the step, which is given it.
         let mut stored = BTreeSet::new();
         for place in grown.iter().filter(|place| whole.contains_key(place)) {
-            for i in (0..ops.len()).filter(|i| i != place) { if self.e.packer(key, targs, *place, i)?.is_some() { stored.insert(i); } }
+            for i in (0..ops.len()).filter(|i| i != place) { if self.e.packer(to, *place, i)?.is_some() { stored.insert(i); } }
         }
         whole.retain(|i, _| !stored.contains(i));
         for place in grown {
             let Some((_, local)) = whole.get(place).cloned() else { continue };
             for (i, op) in ops.iter().enumerate() {
                 let Some(value) = op.strip_prefix("(move ").and_then(|t| t.strip_suffix(')')).filter(|_| i != *place && !whole.contains_key(&i)) else { continue };
-                let Some((name, record, lts, take)) = self.e.packer(key, targs, *place, i)? else { continue };
+                let Some((name, record, lts, take)) = self.e.packer(to, *place, i)? else { continue };
                 let (both, kept) = (self.unique("both"), self.unique("k"));
                 let held = self.locals.iter().find(|(n, ..)| *n == local).map(|(_, text, _)| text.clone()).unwrap_or_default();
                 self.locals.push((both.clone(), format!("({record} {})", (0..lts.len()).map(|k| format!("l{k}")).collect::<Vec<_>>().join(" ")), Ty::Unit));
@@ -2163,11 +2369,11 @@ impl<'e, 'p> Body<'e, 'p> {
                 self.locals.push((given.clone(), text, Ty::Unit));
                 steps.push(format!("(match {both} (Both ({kept} {given}) (let {local} (call {take} (move {kept}))) (let {value} (move {given}))))"));
             }
-            let Some((name, taken)) = self.e.grower(key, targs, *place)? else { continue };
+            let Some((name, taken)) = self.e.grower(to, *place)? else { continue };
             let mut given = vec![format!("(move {local})")];
             for i in taken {
                 let value = ops[i].strip_prefix("(move ").or_else(|| ops[i].strip_prefix("(copy ")).and_then(|t| t.strip_suffix(')')).unwrap_or(&ops[i]).to_string();
-                let Some(t) = self.e.callee_signature(key, targs)?.2.get(i).cloned() else { continue };
+                let Some(t) = to.params.get(i).cloned() else { continue };
                 if t.starts_with("(& ") { given.push(format!("(copy {value})")); continue; }
                 let target = match whole.get(&i) { Some((_, other)) => other.clone(), None if t.starts_with("(&mut ") => format!("(* {value})"), None => value };
                 let temp = self.unique("w");
@@ -2184,9 +2390,20 @@ impl<'e, 'p> Body<'e, 'p> {
             steps.push(format!("(let {local} (call {name} {}))", given.join(" ")));
         }
         if steps.is_empty() { return Ok(()); }
-        let taken: Vec<String> = whole.values().map(|(temp, local)| format!("(let {temp} (&mut {local}))")).collect();
+        let (mut taken, mut ended) = (Vec::new(), Vec::new());
+        for (i, (temp, local)) in &whole {
+            let mut from = local.clone();
+            for m in through.get(i).into_iter().flatten().rev() {
+                let name = self.lname(*m).to_string();
+                ended.insert(0, format!("(end {name})"));
+                taken.push(format!("(let {name} (&mut {from}))"));
+                from = format!("(* {name})");
+            }
+            taken.push(format!("(let {temp} (&mut {from}))"));
+        }
         let early: Vec<String> = self.pending.split_off(base).into_iter().filter(|line| !taken.contains(line)).collect();
         self.pending.extend(early);
+        self.pending.extend(ended);
         self.pending.extend(steps);
         self.pending.extend(taken);
         Ok(())
@@ -2254,6 +2471,31 @@ impl<'e, 'p> Body<'e, 'p> {
             let tmp = self.temp(format!("(call {f} (copy {}) {o})", self.place_text(&p)), t)?;
             self.operand(tmp, Use::Pass)?
         };
+        let widens = p.deref && self.e.grown.contains_key(&(target.span.start, target.span.end));
+        if widens && (p.pf.is_some() || self.slots.contains(&p.root)) && !self.given(p.root) {
+            return out("value written through a reference in a record", "");
+        }
+        if widens && p.pf.is_none() && !self.slots.contains(&p.root) {
+            // The value is written through a reference into a local, which holds its loans from here.
+            let reference = self.locals[p.root].2;
+            let Ty::Borrow { pointee, .. } = reference else { unreachable!("read through it") };
+            let names: Vec<String> = match self.e.shape(pointee.ty())? { Shape::Adt(..) => self.e.adt(pointee.ty())?.lts, _ => (0..self.e.slots(pointee.ty())?).map(|i| format!("a{i}")).collect() };
+            let within = match &p.qf {
+                Some(field) => { let adt = self.e.adt(pointee.ty())?; let at = adt.variants[0].1.iter().position(|(n, _, _)| atom(n) == *field).unwrap_or_default(); adt.within[0][at].clone() }
+                None => names.clone(),
+            };
+            let lts: Vec<String> = std::iter::once("s".to_string()).chain(names).collect();
+            let params = vec![self.e.with_names(reference, &lts), self.e.with_names(t, &within)];
+            let id = format!("{} of {} written", p.qf.as_deref().unwrap_or("all"), params[0]);
+            let outlives = lts[1..].iter().map(|l| (l.clone(), "s".to_string())).collect();
+            let to = Asked { name: "write".into(), id, lts, outlives, params };
+            let base = self.pending.len();
+            let temp = self.new_local("t", reference)?;
+            self.pending.push(format!("(let {} (&mut (* {})))", self.lname(temp), self.lname(p.root)));
+            self.grow(&to, &BTreeSet::from([0]), base, &[format!("(move {})", self.lname(temp)), rhs.clone()])?;
+            self.pending.push(format!("(<- {} {rhs})", self.place_text(&CPlace { root: temp, ..p })));
+            return Ok(());
+        }
         if whole { self.gone.remove(&p.root); self.pending.push(format!("(:= {} {rhs})", self.lname(p.root))); }
         else { self.pending.push(format!("(<- {} {rhs})", self.place_text(&p))); }
         Ok(())
@@ -2305,7 +2547,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let held = std::mem::take(&mut self.stored);
         let mut text = format!("(match {}", self.lname(local));
         let mut all_leave = true;
-        let before = (self.gone.clone(), self.locals.len());
+        let (before, widened) = ((self.gone.clone(), self.locals.len()), self.widened.len());
         let (mut paths, mut heads) = (Vec::new(), Vec::new());
         for (vname, fields) in &adt.variants {
             self.folded(fields)?;
@@ -2349,11 +2591,12 @@ impl<'e, 'p> Body<'e, 'p> {
             heads.push(format!("{} ({})", atom(vname), binders.join(" ")));
             paths.push((body, leaves, self.gone.clone()));
         }
-        self.joined(&before, &mut paths)?;
+        let again = self.joined(&before, widened, &mut paths)?;
         for (head, (body, ..)) in heads.iter().zip(&paths) { let _ = write!(text, " ({head} {})", text_or_skip(body)); }
         if arms.iter().any(|a| !adt.variants.iter().any(|(v, _)| *v == a.variant)) { return out("match arms", "an arm the type does not have"); }
         text.push(')');
         self.pending.push(text);
+        self.pending.extend(again);
         self.stored = held;
         Ok(all_leave)
     }
@@ -2369,7 +2612,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let through = self.place_text(&CPlace { root: local, pf: None, deref: true, qf: None });
         let held = std::mem::take(&mut self.stored);
         let (mut open, mut all_leave) = (String::new(), true);
-        let before_arms = (self.gone.clone(), self.locals.len());
+        let (before_arms, widened) = ((self.gone.clone(), self.locals.len()), self.widened.len());
         let (mut paths, mut heads) = (Vec::new(), Vec::new());
         for (at, (vname, fields)) in adt.variants.iter().enumerate() {
             self.folded(fields)?;
@@ -2396,7 +2639,19 @@ impl<'e, 'p> Body<'e, 'p> {
             let saved = std::mem::take(&mut self.pending);
             self.scope.push(Vec::new());
             let lowered = (|| -> R<(Vec<String>, bool)> {
-                if let [(_, ft, _)] = fields.as_slice() && name != "_" {
+                // Each part lent of its own is read through a `&`; two `&mut` into one variant are
+                // not two loans the core can tell apart.
+                if fields.len() > 1 {
+                    if arm.open.len() != fields.len() { return out("variant holding a record", vname.clone()); }
+                    if mutable && arm.open.iter().filter(|n| *n != "_").count() > 1 { return out("match through a reference", "several parts of a variant"); }
+                    for (i, ((_, ft, _), name)) in fields.iter().zip(&arm.open).enumerate() {
+                        if name == "_" { continue; }
+                        let (projection, _, to) = self.projection("payload", sum, *ft, &adt.within[at][i], mutable)?;
+                        let l = self.new_local(name, to)?;
+                        self.pending.push(format!("(let {} (call {projection} ({} {})))", self.lname(l), if mutable { "move" } else { "copy" }, self.lname(local)));
+                        self.bind(name, l);
+                    }
+                } else if let [(_, ft, _)] = fields.as_slice() && name != "_" {
                     let (projection, _, to) = self.projection("payload", sum, *ft, &adt.within[at][0], mutable)?;
                     let l = self.new_local(name, to)?;
                     self.pending.push(format!("(let {} (call {projection} (move {})))", self.lname(l), self.lname(local)));
@@ -2415,10 +2670,11 @@ impl<'e, 'p> Body<'e, 'p> {
             heads.push((head, if last { "" } else { ") (else" }));
             paths.push((body, leaves, self.gone.clone()));
         }
-        self.joined(&before_arms, &mut paths)?;
+        let again = self.joined(&before_arms, widened, &mut paths)?;
         for ((head, tail), (body, ..)) in heads.iter().zip(&paths) { let _ = write!(open, "{head} {}{tail}", text_or_skip(body)); }
         open.push_str(&"))".repeat(adt.variants.len() - 1));
         self.pending.push(open.trim_start().to_string());
+        self.pending.extend(again);
         self.stored = held;
         Ok(all_leave)
     }

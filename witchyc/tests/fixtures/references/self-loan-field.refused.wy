@@ -1,0 +1,17 @@
+// Refused: a record declared to hold `&'a mut W<'a>`.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type H<'a>:
+    m: &'a mut W<'a>
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    let h = H(&mut w)
+    w.n = 5
+    let f = w.f
+    console.print_int(*f)

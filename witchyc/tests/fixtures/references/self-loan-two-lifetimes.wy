@@ -1,0 +1,16 @@
+// `&'m mut W<'a>` lends the value for `'m` only: `w` is read again after the call.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn go<'m, 'a>(m: &'m mut W<'a>, u: &'a U64):
+    (*m).f = u
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let y: U64 = 9
+    let mut w = W(1, &x)
+    go(&mut w, &y)
+    console.print_int(*w.f)

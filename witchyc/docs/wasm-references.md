@@ -910,6 +910,20 @@ place (`variance-recursive-read.wy`). A function type's own `call` is not read s
 arguments' lifetimes are each call's, and an implementation that would write one into another
 is refused where it is chosen.
 
+A `&'a mut W<'a>`, where the value borrows for the same `'a` it is lent for, is refused where it
+is written: in a parameter, a result, a declared type's field, or a generic type's argument, and
+where the two are one by a bound (`'a: 'b` with `&'a mut W<'b>`). Whoever holds one may keep in
+`w` a reference into `w`, so `w` would stay lent for as long as it is used at all. Give the
+`&mut` a lifetime of its own, `&'m mut W<'a>` (`references/self-loan*.refused.wy`,
+`self-loan-two-lifetimes.wy`).
+
+Building a record or a variant is held to the same rule as a call, with its fields as the
+parameters: `H(&mut w, &y)` of `type H<'m, 'a>` with `m: &'m mut W<'a>` and `u: &'a U64` says
+that `u` may be written through `m`, so `w` borrows `y` from there on, whether or not anything is
+written (`references/tie-*.wy`). A tuple's type says no such thing. Opened, matched or read field
+by field, each part keeps the lifetime the type declares for it, so what `H` ties may be stored
+and what it keeps apart may not (`references/holder-*.wy`).
+
 A `&mut` the function returns is invariant in what it points at too. Returned into what a
 parameter points at (`return x`, `&mut (*x).field`, a call given `x`), the lifetimes in the
 type there must be the result's, not ones that outlive them: `x: &'r mut Slot<&'c U64>` is

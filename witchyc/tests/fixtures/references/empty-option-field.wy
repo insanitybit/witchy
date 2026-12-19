@@ -1,0 +1,16 @@
+// The same of a record's field.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type Two<'m, 'a>:
+    o: Option<&'m mut W<'a>>
+    u: &'a U64
+
+fn main(console: Console<Write>):
+    let y: U64 = 9
+    let x: U64 = 7
+    let t = Two(None, &y)
+    console.print_int(*t.u)

@@ -1,0 +1,22 @@
+// Refused: `w.f` reads `v` after it closes; the record's parts were stored one through the other.
+import console
+import vec
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type H<'m, 'a>:
+    m: &'m mut W<'a>
+    u: &'a U64
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    let mut v: Vec<U64> = Vec.with_capacity(&allocator, 1)?
+    v.put_back(41)
+    let mut k = H(&mut w, &v[0])
+    (*k.m).f = k.u
+    v.close()
+    console.print_int(*w.f)
+    return Ok(())

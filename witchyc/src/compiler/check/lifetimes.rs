@@ -222,6 +222,8 @@ const CAPTURED: &str = "'#captured";
 /// Every declared type's shape, by the name the checker knows it by.
 #[derive(Default)]
 pub(super) struct Shapes { types: BTreeMap<String, Shape>, positional: std::cell::OnceCell<std::sync::Arc<BTreeMap<String, crate::compiler::semantic_types::Positional>>>, ties: BTreeMap<String, Ties>,
+    /// The constructors read so far: most types hold nothing that is written through.
+    constructors: std::cell::RefCell<BTreeMap<(String, Option<usize>), Option<std::rc::Rc<Constructor>>>>,
     /// Each type's variance in its lifetime parameters, then its type parameters (`read_variance`).
     variance: BTreeMap<String, Vec<Var>>,
     /// Each type's implied bounds: `(longer, shorter)` among its parameters (lifetimes, then type
@@ -252,6 +254,15 @@ impl Remembered {
 }
 impl Drop for Remembered {
     fn drop(&mut self) { let before = self.0.take(); MEMO.with(|m| *m.borrow_mut() = before); }
+}
+
+/// A record's or a variant's constructor, as a function of its fields (`Shapes::constructor`).
+#[derive(Debug)]
+pub(super) struct Constructor {
+    pub(super) names: Vec<String>,
+    /// Which fields are written as references.
+    pub(super) lent: Vec<bool>,
+    pub(super) reading: Reading,
 }
 
 impl Shapes {
@@ -329,6 +340,11 @@ impl Shapes {
             let span = if span == (0..1) { 0..0 } else { span };
             let mut used = BTreeSet::new();
             for part in shape.parts() { shapes.declared_in(&part, name, shape, &span, &mut used)?; }
+            for part in shape.parts().iter().filter(|_| !shape.lifetimes.is_empty()) {
+                if shapes.has_invariant(part, Var::Co, &[], &|_| false, 0) && let Some(held) = lends_itself(part, &shapes, &|_, _| false) {
+                    return Err(refuse_itself(&span, &format!("`{}` holds", shown(name)), &held));
+                }
+            }
             if !shape.lifetimes.is_empty() && shape.parts().iter().any(|t| !t.self_owners().is_empty()) {
                 return Err(refuse(&span, format!("`{}` has a field that borrows a sibling's heap contents (`'self.field`), and lifetime parameters: such a record holds no lifetime of its caller's yet", shown(name))));
             }
@@ -535,6 +551,31 @@ impl Shapes {
         if shape.made && !shape.lifetimes.is_empty() || shape.parts().iter().any(|t| !t.self_owners().is_empty()) { return None; }
         Some(self.applied(name, arguments, &mut || ELIDED.to_string())?.0)
     }
+    /// What building a value of the type `name` asks of its fields (or of `variant`'s payload):
+    /// read as the signature of a function given them, with the type's own parameters. None for
+    /// a type the compiler wrote, or one with a field that borrows a sibling.
+    pub(super) fn constructor(&self, name: &str, variant: Option<usize>, layouts: &Types) -> Option<std::rc::Rc<Constructor>> {
+        let key = (name.to_string(), variant);
+        if let Some(known) = self.constructors.borrow().get(&key) { return known.clone(); }
+        let read = || -> Option<std::rc::Rc<Constructor>> {
+            let shape = self.types.get(name)?;
+            if shape.made || shape.parts().iter().any(|t| !t.self_owners().is_empty()) { return None; }
+            let parameters: Vec<(String, a::Type)> = match (&shape.body, variant) {
+                (Body::Fields(fields), None) => fields.clone(),
+                (Body::Variants(variants), Some(tag)) => vec![(variants.get(tag)?.0.clone(), variants.get(tag)?.1.clone()?)],
+                _ => return None,
+            };
+            let f = a::Function { name: format!("{name}#constructor"), generics: shape.generics.clone(), any: vec![true; shape.generics.len()], bounds: vec![Vec::new(); shape.generics.len()],
+                nosuspend: vec![false; shape.generics.len()], lifetimes: a::Lifetimes { names: shape.lifetimes.clone(), ..Default::default() }, defaults: vec![None; parameters.len()], parameters, const_fn: false, inherited: 0, required: false, module: 0, public: false, sealed: false, pure: false, nopanic: None, span: 0..0,
+                suspends: false, quiet: Vec::new(), result: a::Type::Unit, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), made: None };
+            let reading = read_once(&f, &vec![Ty::Unit; f.parameters.len()], Ty::Unit, self, layouts, false).ok()?;
+            let lent = f.parameters.iter().enumerate().map(|(p, (_, t))| match reading.declared.as_ref().and_then(|d| d.params.get(p)) { Some(t) => matches!(t, a::Type::Borrow { .. }), None => matches!(t, a::Type::Borrow { .. }) }).collect();
+            Some(std::rc::Rc::new(Constructor { names: f.parameters.into_iter().map(|(n, _)| n).collect(), lent, reading }))
+        };
+        let made = read();
+        self.constructors.borrow_mut().insert(key, made.clone());
+        made
+    }
     /// A type with its lifetime and type parameters given these arguments.
     fn applied(&self, name: &str, arguments: &[a::Type], fresh: &mut dyn FnMut() -> String) -> Option<(Body, Vec<String>)> {
         let shape = self.types.get(name)?;
@@ -574,7 +615,15 @@ impl Shapes {
                         }
                         _ => None,
                     };
-                    PositionPart { named, inner }
+                    let lent = match t {
+                        a::Type::Borrow { lifetime: Some(l), inner, .. } if !opaque => shape.lifetimes.iter().position(|own| own == l).map(|own| {
+                            let mut inside = BTreeSet::new();
+                            self.named_positions(inner, shape, &mut inside, &mut false, 0);
+                            (own, inside.into_iter().collect())
+                        }),
+                        _ => None,
+                    };
+                    PositionPart { named, inner, lent }
                 };
                 let parts = match &shape.body {
                     Body::Fields(fields) => fields.iter().map(|(_, t)| part(Some(t))).collect(),
@@ -1105,6 +1154,16 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         false
     }
     let reaches = |from: &String, to: &String| reaches_by(&edges, from, to);
+    // Two of one lifetime are written: an elided one is the parameter's alone.
+    let names_one = !f.lifetimes.names.is_empty();
+    if place && names_one {
+        for (t, (name, _)) in explicit.iter().zip(&f.parameters) {
+            if let Some(held) = lends_itself(t, shapes, &reaches) { return Err(refuse_itself(&at, &format!("`{name}` is, or holds,"), &held)); }
+        }
+    }
+    if names_one && shapes.has_invariant(&f.result, Var::Co, &[], &|_| false, 0) && let Some(held) = lends_itself(&f.result, shapes, &reaches) {
+        return Err(refuse_itself(&at, "the result is, or holds,", &held));
+    }
     // Per parameter, the lifetimes it holds as one set: a position can lose it only where there
     // are two or more, and where none has, `body` is `positions` and nothing is read through.
     let unsplit: Vec<Vec<&String>> = named.iter().map(|out| {
@@ -1302,51 +1361,69 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
     Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied, declared })
 }
 
+/// The `&mut`s of a type that point at what borrows, each its lifetime and what it points at, at
+/// any depth, in the fields and variants of a declared type too (`R<'r, 'b>`'s `Has(&'r
+/// mut Slot<&'b U64>)`, review of 2026-12-11).
+fn unique(t: &a::Type, shapes: &Shapes, out: &mut Vec<(Option<String>, a::Type)>, depth: usize) {
+    if depth > 16 { return; }
+    match t {
+        a::Type::Borrow { mutable, inner, lifetime } => { if *mutable && shapes.borrows(inner) { out.push((lifetime.clone(), (**inner).clone())); } unique(inner, shapes, out, depth + 1); }
+        a::Type::Named(name, arguments) => {
+            for argument in arguments { unique(argument, shapes, out, depth + 1); }
+            if shapes.types.get(name).is_some_and(|shape| !shape.made) && shapes.has_invariant(t, Var::Co, &[], &|_| false, 0)
+                && let Some((body, _)) = shapes.applied(name, arguments, &mut || ELIDED.to_string()) {
+                let parts = match body { Body::Fields(fields) => fields.into_iter().map(|(_, t)| t).collect(), Body::Variants(variants) => variants.into_iter().filter_map(|(_, t)| t).collect(), Body::Alias(t) => vec![t] };
+                for part in &parts { unique(part, shapes, out, depth + 1); }
+            }
+        }
+        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique(inner, shapes, out, depth + 1),
+        a::Type::Record(fields) => for (_, t) in fields { unique(t, shapes, out, depth + 1); },
+        a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { unique(t, shapes, out, depth + 1); },
+        a::Type::Unit | a::Type::Lifetime(_) => {}
+    }
+}
+/// Every lifetime of a type, in order; `'_` and none written (a reference's, or a declared
+/// type's written without its lifetimes), elided.
+fn lifetimes(t: &a::Type, shapes: &Shapes, out: &mut Vec<Option<String>>, depth: usize) {
+    if depth > 16 { return; }
+    match t {
+        a::Type::Borrow { inner, lifetime, .. } => { out.push(lifetime.clone().filter(|l| l != "'_")); lifetimes(inner, shapes, out, depth + 1); }
+        a::Type::Named(name, arguments) => {
+            let written = arguments.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).count();
+            if written == 0 && let Some(shape) = shapes.types.get(name) { out.extend(std::iter::repeat_n(None, shape.lifetimes.len())); }
+            for argument in arguments { lifetimes(argument, shapes, out, depth + 1); }
+        }
+        a::Type::Lifetime(l) => out.push(Some(l.clone()).filter(|l| l != "'_")),
+        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => lifetimes(inner, shapes, out, depth + 1),
+        a::Type::Record(fields) => for (_, t) in fields { lifetimes(t, shapes, out, depth + 1); },
+        a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { lifetimes(t, shapes, out, depth + 1); },
+        a::Type::Unit => {}
+    }
+}
+/// A `&'a mut X` in this type where `X` borrows for `'a` itself, or for a lifetime `'a` outlives:
+/// what it points at. Whoever holds one may keep in the value a reference into the value, so the
+/// value would stay lent for as long as it is used, and no caller could use it again.
+fn lends_itself(t: &a::Type, shapes: &Shapes, outlives: &dyn Fn(&String, &String) -> bool) -> Option<a::Type> {
+    let mut held = Vec::new();
+    unique(t, shapes, &mut held, 0);
+    held.into_iter().find(|(own, inner)| {
+        let mut inside = Vec::new();
+        lifetimes(inner, shapes, &mut inside, 0);
+        own.as_ref().is_some_and(|own| own != "'static" && own != ELIDED && inside.iter().flatten().any(|l| l == own || outlives(own, l)))
+    }).map(|(_, inner)| inner)
+}
+fn refuse_itself(span: &std::ops::Range<usize>, whose: &str, held: &a::Type) -> Diagnostic {
+    refuse(span, format!("{whose} a `&'a mut {0}` where `{0}` borrows for that same lifetime: a reference into the value could be kept in the value, so it would stay lent for good; give the `&mut` a lifetime of its own (`<'m, 'a>` and `&'m mut T<'a>`)", shown(&held.render())))
+}
+
 /// The result's invariance (`Tied`): `None` where no `&mut` of the result points at a value that
 /// names a lifetime. `same`: whether two lifetimes are one, named alike or each outliving the other.
 fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String], same: &dyn Fn(&String, &String) -> bool) -> Option<std::rc::Rc<Tied>> {
-    // The result's `&mut`s, each the type it points at, an elided lifetime the one elision gives;
-    // at any depth, in the fields and variants of a declared type too (`R<'r, 'b>`'s `Has(&'r
-    // mut Slot<&'b U64>)`, review of 2026-12-11).
-    fn unique(t: &a::Type, shapes: &Shapes, out: &mut Vec<a::Type>, depth: usize) {
-        if depth > 16 { return; }
-        match t {
-            a::Type::Borrow { mutable, inner, .. } => { if *mutable && shapes.borrows(inner) { out.push((**inner).clone()); } unique(inner, shapes, out, depth + 1); }
-            a::Type::Named(name, arguments) => {
-                for argument in arguments { unique(argument, shapes, out, depth + 1); }
-                if shapes.types.get(name).is_some_and(|shape| !shape.made) && shapes.has_invariant(t, Var::Co, &[], &|_| false, 0)
-                    && let Some((body, _)) = shapes.applied(name, arguments, &mut || ELIDED.to_string()) {
-                    let parts = match body { Body::Fields(fields) => fields.into_iter().map(|(_, t)| t).collect(), Body::Variants(variants) => variants.into_iter().filter_map(|(_, t)| t).collect(), Body::Alias(t) => vec![t] };
-                    for part in &parts { unique(part, shapes, out, depth + 1); }
-                }
-            }
-            a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique(inner, shapes, out, depth + 1),
-            a::Type::Record(fields) => for (_, t) in fields { unique(t, shapes, out, depth + 1); },
-            a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { unique(t, shapes, out, depth + 1); },
-            a::Type::Unit | a::Type::Lifetime(_) => {}
-        }
-    }
     let mut pointees = Vec::new();
     unique(&f.result, shapes, &mut pointees, 0);
+    // An elided lifetime is the one elision gives.
+    let pointees: Vec<a::Type> = pointees.into_iter().map(|(_, t)| t).collect();
     if pointees.is_empty() { return None; }
-    // Every lifetime of a type, in order; `'_` and none written (a reference's, or a declared
-    // type's written without its lifetimes), elided.
-    fn lifetimes(t: &a::Type, shapes: &Shapes, out: &mut Vec<Option<String>>, depth: usize) {
-        if depth > 16 { return; }
-        match t {
-            a::Type::Borrow { inner, lifetime, .. } => { out.push(lifetime.clone().filter(|l| l != "'_")); lifetimes(inner, shapes, out, depth + 1); }
-            a::Type::Named(name, arguments) => {
-                let written = arguments.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).count();
-                if written == 0 && let Some(shape) = shapes.types.get(name) { out.extend(std::iter::repeat_n(None, shape.lifetimes.len())); }
-                for argument in arguments { lifetimes(argument, shapes, out, depth + 1); }
-            }
-            a::Type::Lifetime(l) => out.push(Some(l.clone()).filter(|l| l != "'_")),
-            a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => lifetimes(inner, shapes, out, depth + 1),
-            a::Type::Record(fields) => for (_, t) in fields { lifetimes(t, shapes, out, depth + 1); },
-            a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { lifetimes(t, shapes, out, depth + 1); },
-            a::Type::Unit => {}
-        }
-    }
     // In the result, an elided lifetime is the one elision gives; one elided in a parameter is
     // its own, the same as no other.
     let resolved = |t: &a::Type, result: bool| -> Vec<String> {

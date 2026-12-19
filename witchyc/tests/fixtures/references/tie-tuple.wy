@@ -1,0 +1,18 @@
+// A tuple's type ties nothing: its parts borrow apart, so `w` does not borrow `v`.
+import console
+import vec
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    let mut v: Vec<U64> = Vec.with_capacity(&allocator, 1)?
+    v.put_back(41)
+    let k = (&mut w, &v[0])
+    console.print_int(*k.1)
+    v.close()
+    console.print_int(*w.f)
+    return Ok(())

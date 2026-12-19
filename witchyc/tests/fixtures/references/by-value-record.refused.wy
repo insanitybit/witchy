@@ -21,10 +21,10 @@ type V<'a>:
 type W<'a>:
     f: &'a V<'a>
 
-type H<'a>:
-    m: &'a mut W<'a>
+type H<'m, 'a>:
+    m: &'m mut W<'a>
 
-fn set<'a>(h: H<'a>, u: &'a V<'a>):
+fn set<'m, 'a>(h: H<'m, 'a>, u: &'a V<'a>):
     let m = h.m
     (*m).f = u
 

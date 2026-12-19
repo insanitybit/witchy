@@ -1,0 +1,23 @@
+// Refused: a variant's fields are tied by its type as a record's are.
+import console
+import vec
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type Pick<'m, 'a>:
+    Both(&'m mut W<'a>, &'a U64)
+    Neither
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    let mut v: Vec<U64> = Vec.with_capacity(&allocator, 1)?
+    v.put_back(41)
+    let k: Pick = Both(&mut w, &v[0])
+    if let Both(m, u) = k:
+        (*m).f = u
+    v.close()
+    console.print_int(*w.f)
+    return Ok(())

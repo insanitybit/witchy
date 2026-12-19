@@ -337,10 +337,24 @@ impl Checker<'_> {
         }
         Some(t)
     }
+    /// The declared type of what a match arm names: the value of variant `tag` of a sum of the
+    /// declared type `t`, or a reference to it where the sum is matched through one.
+    pub(super) fn declared_payload(&self, t: &a::Type, tag: usize) -> Option<a::Type> {
+        let part = |variants: &[(String, Option<a::Type>)]| variants.get(tag)?.1.clone();
+        match t {
+            a::Type::Borrow { mutable, lifetime, inner } if !matches!(**inner, a::Type::Borrow { .. }) => Some(a::Type::Borrow { mutable: *mutable, lifetime: lifetime.clone(), inner: Box::new(self.declared_payload(inner, tag)?) }),
+            a::Type::Union(variants) => part(variants),
+            a::Type::Named(name, arguments) => match self.shapes.parts_of(name, arguments)? {
+                Body::Variants(variants) => Some(explicit(&part(&variants)?, &self.shapes, &mut { 1 << 20 }, 0)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     /// The declared type of a value, where it has one.
     pub(super) fn declared_value(&self, value: &Expr) -> Option<a::Type> {
         match &value.kind {
-            Value::ReadPlace(place) => self.declared_place(place),
+            Value::ReadPlace(place) | Value::Move { place, .. } => self.declared_place(place),
             Value::Address(place) if place.pointer => {
                 let Ty::Borrow { mutable, .. } = value.ty else { return None };
                 let own = self.own.declared.as_ref()?;

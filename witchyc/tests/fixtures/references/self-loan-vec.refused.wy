@@ -1,0 +1,21 @@
+// Refused: the same through a `Vec` the value holds.
+import console
+import vec
+
+type Slot<'a>:
+    n: U64
+    seen: Vec<&'a U64>
+
+fn tie<'a>(m: &'a mut Slot<'a>, allocator: &Allocator):
+    let r = &(*m).n
+    (*m).seen.put_back(r)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut v: Vec<&U64> = Vec.with_capacity(&allocator, 3)?
+    let mut w = Slot(1, v)
+    tie(&mut w, &allocator)
+    w.n = 5
+    console.print_int(w.n)
+    let Slot(n, seen) = w
+    seen.discard()
+    return Ok(())

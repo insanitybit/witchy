@@ -1,0 +1,58 @@
+; A position behind `&mut` in a value that holds no `&mut` asks nothing: there is no place a
+; caller could write through it.
+(struct Peek (lt a) (item (& a int)))
+(type Found (lt p a) (Ok (&mut p (Peek a))) (Err int))
+
+(fn none (lt p a) (outlives (a p)) (params (v (&mut p (Peek a)))) (result (Found p a))
+  (locals (r (Found l m)))
+  (body
+    (let r (con Err 1))
+    (return (move r))))
+
+(fn some (lt p a) (outlives (a p)) (params (v (&mut p (Peek a)))) (result (Found p a))
+  (locals (r (Found l m)))
+  (body
+    (let r (con Ok (move v)))
+    (return (move r))))
+
+; The `&mut` is there, and what it points at holds a lifetime longer than the caller is told.
+(fn longer (lt p a b) (outlives (a p) (b a)) (params (v (&mut p (Peek b)))) (result (Found p a))
+  (locals (r (Found l m)))
+  (body
+    (let r (con Ok (move v)))
+    (return (move r))))
+
+; The same of a place that borrows nothing at all.
+(fn nothing (lt p a) (params (v (&mut p (Peek static))) (u (& a int))) (result (Found p a))
+  (locals (r (Found l m)))
+  (body
+    (let r (con Ok (move v)))
+    (return (move r))))
+
+; The same at a call: `Err` beside a borrow of another local.
+(fn both (lt p a) (outlives (a p)) (params (f (Found p a)) (x (& a int))) (result int)
+  (body (return (copy (* x)))))
+
+(fn give_none (params) (result int)
+  (locals (y int) (ry (& n int)) (r (Found l m)) (u int))
+  (body
+    (let y 2)
+    (let r (con Err 1))
+    (let ry (& y))
+    (let u (call both (move r) (copy ry)))
+    (return (copy u))))
+
+; With a `&mut` there, the callee could store the borrow of `y` in `w`, which is read after.
+(fn give_some (params) (result int)
+  (locals (x int) (y int) (rx (& i int)) (ry (& n int)) (w (Peek k)) (rw (&mut q (Peek s))) (r (Found l m)) (u int) (v int))
+  (body
+    (let x 1)
+    (let y 2)
+    (let rx (& x))
+    (let w (con Peek (copy rx)))
+    (let rw (&mut w))
+    (let r (con Ok (move rw)))
+    (let ry (& y))
+    (let u (call both (move r) (copy ry)))
+    (let v (copy (* (. w item))))
+    (return (copy v))))

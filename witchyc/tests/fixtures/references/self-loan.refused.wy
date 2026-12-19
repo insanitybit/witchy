@@ -1,0 +1,19 @@
+// Refused: `&'a mut W<'a>` lends the value for as long as what it borrows lasts. `tie` stores
+// a reference to `w.n` in `w.f`, so `w.n = 5` would write what `w.f` reads.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn tie<'a>(m: &'a mut W<'a>):
+    let r = &(*m).n
+    (*m).f = r
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    tie(&mut w)
+    w.n = 5
+    let f = w.f
+    console.print_int(*f)

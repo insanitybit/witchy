@@ -1,0 +1,21 @@
+// Refused: a generic record that holds `&'a mut T` is given `W<'a>` for `T`.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type Keep<'a, T>:
+    m: &'a mut T
+
+fn tie<'a>(h: Keep<'a, W<'a>>):
+    let Keep(m) = h
+    let r = &(*m).n
+    (*m).f = r
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    tie(Keep(&mut w))
+    w.n = 5
+    console.print_int(*w.f)

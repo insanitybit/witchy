@@ -124,6 +124,9 @@ pub struct Positional {
 pub struct PositionPart {
     pub named: Vec<usize>,
     pub inner: Option<Vec<Vec<usize>>>,
+    /// Where it is a reference with its own lifetime written: the position of that, and those
+    /// the type it points at names.
+    pub lent: Option<(usize, Vec<usize>)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]

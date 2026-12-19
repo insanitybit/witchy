@@ -21,7 +21,7 @@ type V<'a>:
 type W<'a>:
     f: &'a V<'a>
 
-fn set<'a>(h: Option<&'a mut W<'a>>, u: &'a V<'a>):
+fn set<'m, 'a>(h: Option<&'m mut W<'a>>, u: &'a V<'a>):
     match h:
         Some(m):
             (*m).f = u

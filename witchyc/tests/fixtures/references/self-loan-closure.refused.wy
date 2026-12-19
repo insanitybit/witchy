@@ -1,0 +1,20 @@
+// Refused: a closure given for `fn(&'a mut W<'a>) -> U64` is checked on its own: its `m` is lent
+// for the call alone, so it can keep no reference into the value.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn run<'a, F: fn(&'a mut W<'a>) -> U64>(x: &'a U64, f: F) -> U64:
+    let mut w = W(1, x)
+    let _ = f(&mut w)
+    w.n = 5
+    return *w.f
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let tie = fn(m: &mut W) -> U64:
+        (*m).f = &(*m).n
+        return 1
+    console.print_int(run(&x, tie))

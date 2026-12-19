@@ -18,6 +18,8 @@ impl Checker<'_> {
         let ty = value.ty;
         let fields = self.layouts.get(ty).unwrap().fields.clone();
         let whole = self.new_local(ty, false, span)?;
+        // Each name is of the type its field was declared with (declared.rs).
+        if lends && let Some(declared) = self.declared_value(&value) { self.declared_locals.insert(whole.id, declared); }
         out.push(Stmt::Set(whole.id, value));
         if !self.layouts.properties(ty).copy { self.flow.consume(whole.id)?; if self.at.start > 0 { self.moved_at.insert(whole.id, self.at.start); } }
         let mut bound: Vec<(u32, u32, String)> = Vec::new();
@@ -32,6 +34,7 @@ impl Checker<'_> {
             if lends && name != "_" && self.layouts.carries(field.ty) {
                 self.lend_again(&carried);
                 self.holds.insert(local.id, Held::whole(carried.clone()));
+                if let Some(declared) = self.declared_place(&place) { self.declared_locals.insert(local.id, declared); }
                 self.opened_views.push((name.clone(), local.id));
             }
             self.scope.insert(if name == "_" { format!("_#{}", local.id) } else { name }, local);

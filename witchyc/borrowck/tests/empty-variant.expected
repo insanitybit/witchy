@@ -1,0 +1,7 @@
+none: accepted
+some: accepted
+longer: refused: lifetime may not live long enough: a position behind `&mut` in the result must borrow exactly its own lifetime: the caller may write through it a value that borrows only that lifetime
+nothing: refused: lifetime may not live long enough: a position behind `&mut` in the result must borrow exactly its own lifetime: the caller may write through it a value that borrows only that lifetime
+both: accepted
+give_none: accepted
+give_some: refused: lifetime may not live long enough: an argument of `both` borrows a loan that the place passed as `&mut` does not already borrow; a value written through `&mut` must borrow only what is already there
