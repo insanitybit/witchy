@@ -5718,6 +5718,66 @@ fn main(console: Console<Write>):
     assert max(reused, inferred) < neither, (reused, inferred, neither)
 
 
+def check_frame_inputs():
+    # The inlined loop and a join both forward the address of the record.
+    # Keep dynamic indexing, checked addition and the early return intact.
+    source = Path(tmp) / "readings.wy"
+    program = """import console
+
+type Summary:
+    last: U64
+    total: U64
+
+fn consume(s: &mut Summary, readings: &[U64], limit: U64) -> U64:
+    for i in 0..readings.len():
+        let sample = readings[i]
+        if sample < limit:
+            s.total += sample
+            s.last = sample
+            if s.total > 4500:
+                return i + 1
+    return readings.len()
+
+fn main(console: Console<Write>):
+    INPUT
+    let mut s = Summary(0, 15)
+    for step in 0..100:
+        console.print_int(consume(&mut s, first.slice(), step * 2))
+        console.print_int(s.total)
+        console.print_int(s.last)
+"""
+
+    def client(width):
+        init = f"let mut first: [U64; {width}] = [6; {width}]"
+        prefix = (200, 50, 15, 730, 2, 6, 7, 1)
+        for i, value in enumerate(prefix):
+            init += f"\n    first[{i}] = {value}"
+        source.write_text(program.replace("INPUT", init))
+        data = prefix + (6,) * (width - len(prefix))
+        last, total = 0, 15
+        output = []
+        for step in range(100):
+            for count, sample in enumerate(data, 1):
+                if sample < step * 2:
+                    total += sample
+                    last = sample
+                    if total > 4500:
+                        break
+            output.extend((count, total, last))
+        source.with_suffix(".expected").write_text("".join(f"{n}\n" for n in output))
+
+    client(64)
+    code, sites = reported_body(source, "main", "captures", "post-induction")
+    previous = body(source, "main", WITCHY_NATIVE_OPT_DISABLE="fragments")
+    assert sites.count("=carry(") == 2, sites
+    assert code.count("load.i64") == 1 and "trapnz" in code, code
+    assert previous.count("load.i64") > code.count("load.i64"), previous
+
+    client(8)
+    small, _ = reported_body(source, "main", "induction", "post-inline", decision="frame-pressure")
+    assert small == body(source, "main", WITCHY_NATIVE_OPT_DISABLE="fragments"), small
+
+
 def check_field_cycle():
     source = Path(tmp) / "field.wy"
     source.write_text("""import console
@@ -5960,10 +6020,21 @@ fn main(console: Console<Write>):
     console.print_int(b.debit)
 """)
     ledger.with_suffix(".expected").write_bytes(b'8399\n683\n36\n')
-    for name, opts in [("post", {"WITCHY_NATIVE_INLINING": "off"}), ("main", {})]:
-        compact = body(ledger, name, **opts)
-        original = body(ledger, name, WITCHY_NATIVE_OPT_DISABLE="fields", **opts)
-        assert compact.count("load.i64") < original.count("load.i64"), (name, compact, original)
+    compact = body(ledger, "post", **isolated)
+    original = body(ledger, "post", WITCHY_NATIVE_OPT_DISABLE="fields", **isolated)
+    assert compact.count("load.i64") < original.count("load.i64"), (compact, original)
+
+    # Once inlined, the ledger also qualifies for private frame promotion.
+    # Test both routes independently and require the combined result to
+    # retain at least as much of the saving as either one alone.
+    def reloads(disabled):
+        return body(ledger, "main", WITCHY_NATIVE_OPT_DISABLE=disabled).count("load.i64")
+    neither = reloads("fields,fragments")
+    fields = reloads("fragments")
+    promoted = reloads("fields")
+    both = reloads("")
+    assert max(fields, promoted) < neither, (neither, fields, promoted)
+    assert both <= min(fields, promoted), (fields, promoted, both)
 
 
 def check_captured_authority():
@@ -14247,7 +14318,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand])
+CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs])
 
 
 def run_checks(checks, jobs):

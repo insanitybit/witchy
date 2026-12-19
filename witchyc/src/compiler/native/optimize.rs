@@ -869,7 +869,36 @@ impl Pipeline {
         // Induction changes arguments only. This query needs the unchanged
         // CFG and dominance order and reads all arguments from the live DFG.
         let removed = self.merge_columns(f, flow, index, "post-inline", None, false)?;
+        if stats.exposed_frame && self.revisit && self.fragments && self.columns
+            && let Some(flow) = flow
+        {
+            self.promote_exposed_frame(f, flow, index)?;
+        }
         Ok((stats.merged + stats.strides + removed != 0, stats.oriented))
+    }
+
+    // Recheck every use, including unrelated pointers, partial writes and
+    // unreachable paths. The scan consumes the current instructions directly.
+    // The nonempty header edit above already requires fresh argument facts
+    // before range and alias queries. Promotion adds no control-flow edges.
+    fn promote_exposed_frame(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: &super::alias::Flow,
+        index: usize,
+    ) -> super::Result<()> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let Some((visits, pruned)) = super::induction::prune_forwarded(f, flow, &mut self.fragment_budget)
+            else { return Ok(()) };
+        let mut sites = self.report.as_ref().map(|_| format!("dead-arguments={pruned}"));
+        let removed = super::inline::captures(f, true, false, false, sites.as_mut());
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if removed != 0 { "applied" } else { "no-private-field" };
+            report.row(contracts::CAPTURES, index, "post-induction", sites.as_deref().unwrap_or_default(), format_args!(
+                "{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn summarize_arithmetic(

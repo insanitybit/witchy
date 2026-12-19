@@ -18,6 +18,7 @@ pub(super) struct Counts {
     pub sites: Option<String>,
     pub merged: usize,
     pub forwarded: usize,
+    pub exposed_frame: bool,
     pub strength: bool,
     pub strides: usize,
     pub joins: usize,
@@ -82,6 +83,40 @@ impl Header {
             }
         }
         (!inputs.is_empty()).then_some(Self { block, inputs })
+    }
+
+    // Inner loops can trade a load for several moves at each entry
+    // and exit. Price one move per incoming argument before compaction.
+    // Require a visible unsigned upper bound with enough room to repay
+    // that cost. This is a preference only, never used to prove safety.
+    fn room_for_fields(&self, f: &Function, loops: &LoopAnalysis, lp: Loop) -> bool {
+        use cranelift_codegen::ir::condcodes::IntCC;
+        if loops.loop_parent(lp).is_none() {
+            return true;
+        }
+        let d = &f.dfg;
+        let Some(term) = f.layout.last_inst(self.block) else { return false };
+        let Data::Brif { arg, blocks, .. } = d.insts[term] else { return false };
+        if !loops.is_in_loop(blocks[0].block(&d.value_lists), lp)
+            || loops.is_in_loop(blocks[1].block(&d.value_lists), lp)
+        {
+            return false;
+        }
+        let ValueDef::Result(mut test, 0) = d.value_def(d.resolve_aliases(arg)) else { return false };
+        if d.insts[test].opcode() == Op::Uextend {
+            let ValueDef::Result(cmp, 0) = d.value_def(d.resolve_aliases(d.inst_args(test)[0]))
+                else { return false };
+            test = cmp;
+        }
+        let Data::IntCompare { cond, args: [x, y], .. } = d.insts[test] else { return false };
+        let (cursor, end) = match cond {
+            IntCC::UnsignedLessThan => (x, y),
+            IntCC::UnsignedGreaterThan => (y, x),
+            _ => return false,
+        };
+        let cost = self.inputs.iter().map(|edge| edge.values.len()).sum::<usize>();
+        d.block_params(self.block).contains(&d.resolve_aliases(cursor))
+            && literal(f, end).is_some_and(|bound| bound > cost as u64)
     }
 
     // Every path into this set of block parameters must carry the same
@@ -241,6 +276,40 @@ pub(super) fn prune(f: &mut Function, flow: &Flow, block: Block, uses: &mut [u16
         removed += 1;
     }
     removed
+}
+
+// A forwarded stack address can still appear in an unused latch argument.
+// Compute fresh use counts after removing the invariant columns. Charge the
+// scan, edges and the caller's follow-up promotion to the same module limit.
+pub(super) fn prune_forwarded(
+    f: &mut Function, flow: &Flow, budget: &mut usize,
+) -> Option<(usize, usize)> {
+    let n = f.dfg.num_insts();
+    if n > 256 || f.dfg.num_blocks() > 32 || f.dfg.num_values() > 512 || 2 * n > *budget
+        || f.sized_stack_slots.values().any(|slot| slot.key.is_some())
+    {
+        return None;
+    }
+    *budget -= 2 * n;
+    let mut uses = [0u16; 512];
+    let mut operands = 0;
+    for block in f.layout.blocks() {
+        for i in f.layout.block_insts(block) {
+            for v in f.dfg.inst_values(i) {
+                if operands == 1024 || *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                operands += 1;
+                uses[f.dfg.resolve_aliases(v).as_u32() as usize] += 1;
+            }
+        }
+    }
+    let mut removed = 0;
+    for &block in flow.domtree.cfg_postorder() {
+        removed += prune(f, flow, block, &mut uses);
+    }
+    Some((2 * n + operands, removed))
 }
 
 // Removing a final consumer can leave a loop-carried computation alive
@@ -951,6 +1020,7 @@ pub(super) fn run(
     let mut loops = LoopAnalysis::new();
     loops.compute(f, &flow.cfg, &flow.domtree);
     let mut fuel = 2048.min(*remaining);
+    let mut check_frame = (1..=4).contains(&f.sized_stack_slots.len());
     for lp in loops.loops().take(32) {
         stats.headers += 1;
         let Some(header) = Header::discover(f, flow, &loops, lp) else {
@@ -994,6 +1064,7 @@ pub(super) fn run(
         fuel -= spent;
         *remaining -= spent;
         stats.visits += spent;
+        let mut exposes_frame = false;
         if carried {
             let start = fuel.min(256);
             let mut available = start;
@@ -1004,6 +1075,16 @@ pub(super) fn run(
                 }
                 if let Some(seed) = header.invariant(f, flow, slot, &mut available) {
                     record!("{}:{}=invariant({seed})", header.block, params[slot]);
+                    // An address carried unchanged around a loop looked like
+                    // an escape to the earlier frame scan. After the edit its
+                    // actual uses are visible. This only permits a fresh scan.
+                    if check_frame && !exposes_frame
+                        && let ValueDef::Result(i, 0) = f.dfg.value_def(seed)
+                        && let Data::StackAddr { opcode: Op::StackAddr, stack_slot, .. } = f.dfg.insts[i]
+                    {
+                        let slot = &f.sized_stack_slots[stack_slot];
+                        exposes_frame = slot.key.is_none() && slot.size <= 64;
+                    }
                     edits.push((slot, seed));
                 }
             }
@@ -1037,6 +1118,17 @@ pub(super) fn run(
         }
         stats.merged += edits.len();
         header.apply(f, &edits);
+        if exposes_frame {
+            if header.room_for_fields(f, &loops, lp) {
+                stats.exposed_frame = true;
+            } else {
+                // Promotion scans the whole frame. An unrelated outer
+                // header must not override a short inner loop's refusal.
+                stats.exposed_frame = false;
+                check_frame = false;
+                record!("{}=frame-pressure", header.block);
+            }
+        }
         // Only argument lists changed. Read current parameter indices on
         // every attempt and share the remaining comparison allowance.
         let start = fuel.min(tree_fuel);
@@ -1293,6 +1385,15 @@ mod tests {
             };
             let before = f.display().to_string();
             if mode == "unused" {
+                // Running out of fuel partway through a branch cannot
+                // detach the argument from only one of its two arms.
+                let mut short = 2 * f.dfg.num_insts() + 1;
+                assert_eq!(prune_forwarded(&mut f, &flow, &mut short), None);
+                assert_eq!(short, 0);
+                assert_eq!(f.display().to_string(), before);
+                let mut copy = f.clone();
+                let (charged, pruned) = prune_forwarded(&mut copy, &flow, &mut fuel).unwrap();
+                assert_eq!((fuel + charged, pruned), (256, 1));
                 let mut uses = vec![0u16; f.dfg.num_values()];
                 for block in f.layout.blocks() {
                     for inst in f.layout.block_insts(block) {
@@ -1306,6 +1407,7 @@ mod tests {
                 assert_eq!(f.dfg.block_params(join), &[b, c]);
                 assert_eq!(uses[x.as_u32() as usize], 3);
                 assert_eq!(uses[zero.as_u32() as usize], 2);
+                assert_eq!(copy.display().to_string(), f.display().to_string());
                 cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
                 continue;
             }
