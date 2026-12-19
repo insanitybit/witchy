@@ -4,7 +4,7 @@ mod contracts;
 use super::{Diagnostic, error, inline::Candidates};
 use cranelift_codegen::Context;
 use cranelift_module::FuncId;
-use std::{fs::File, io::Write, time::Instant};
+use std::{fs::File, io::{BufWriter, Write}, time::Instant};
 
 // Pending invalidations within a scalar wave. Changed successors invalidate
 // both control and incoming values. Column edits invalidate only the latter.
@@ -61,7 +61,9 @@ impl PendingFlow {
 // Allocate names and format site decisions only for a requested report.
 // Keep the numeric instance column for direct joins with existing tools.
 struct Report {
-    file: File,
+    // Formatting emits many small writes. Buffer a row, then surface
+    // any write error to the pass that produced it, even on the last row.
+    file: BufWriter<File>,
     names: Vec<(String, String)>,
 }
 
@@ -78,7 +80,7 @@ impl Report {
                 instance.definition.0, instance.arguments);
             (key, symbol)
         }).collect();
-        Self { file, names }
+        Self { file: BufWriter::new(file), names }
     }
 
     fn region_refresh(&mut self, index: usize, wave: usize, kind: &str, outcome: &str,
@@ -92,7 +94,8 @@ impl Report {
     fn row(&mut self, pass: contracts::Contract, index: usize, stage: &str, decisions: &str, row: std::fmt::Arguments<'_>) -> std::io::Result<()> {
         let (key, symbol) = &self.names[index];
         let contracts::Contract { name, requires, reads, writes, invalidates, charges, consumers } = pass;
-        writeln!(self.file, "{name}\t{row}\t{stage}\t{key}\t{symbol}\t{decisions}\t{requires}\t{reads}\t{writes}\t{invalidates}\t{charges}\t{consumers}")
+        writeln!(self.file, "{name}\t{row}\t{stage}\t{key}\t{symbol}\t{decisions}\t{requires}\t{reads}\t{writes}\t{invalidates}\t{charges}\t{consumers}")?;
+        self.file.flush()
     }
 }
 
@@ -2931,7 +2934,6 @@ impl Pipeline {
             report.row(contracts::SPECIALIZE, index, "inline", &work.decisions, format_args!("{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
                 work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts - work.clones + work.exhausted + work.oversized_arguments)).map_err(error)?;
         }
-        let start = self.report.as_ref().map(|_| Instant::now());
         let f = &mut context.func;
         let cost = f.dfg.num_insts();
         let token_fields = stats.takes && self.fragments && cost <= self.fragment_budget
@@ -2949,6 +2951,8 @@ impl Pipeline {
             // a destructor. Otherwise leave loop continuations intact.
             self.linear(f, index, "post-inline", !token_fields)?;
         }
+        // Linear cleanup has its own row. Exclude its work and report I/O.
+        let start = self.report.as_ref().map(|_| Instant::now());
         // A borrowed word can be initialized after entry. Check the
         // incoming definitions on every path before promoting it.
         let promote_word = stats.word_user && cost <= 512 && f.sized_stack_slots.len() <= 16;

@@ -2185,6 +2185,11 @@ decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
 helper calls), `bytetable` (ordinary byte classification) and
 `descending` (omit the countdown proof).
 
+The optional report formats and flushes each row together so that
+a write failure reaches the pass that produced it. The post-inline
+`captures` timer starts after `linear` finishes its own report.
+Leave reporting off when measuring compilation speed.
+
 #### Private returns, temporary pointers and conditional counts
 
 The private signature plan can return a three- or four-word sum in integer
