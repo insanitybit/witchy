@@ -50,7 +50,8 @@ fn connect_and_exchange(console: &Console<Write>, net: &Net, random: &Rand, cloc
 fn exchange(console: &Console<Write>, session: SecureSession, allocator: &Allocator, head: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), U64>:
     let mut body: [U8; 256] = [0; 256]
     let mut stream = session
-    let result = https.get(&mut stream, allocator, "localhost:19473", "/", head, body.slice_mut(), plaintext, wire)
+    let mut carried = TlsStream(&mut stream, plaintext, wire)
+    let result = https.get(&mut carried, allocator, "localhost:19473", "/", head, body.slice_mut())
     stream.close()
     let Ok(reply): Reply = result else Err(reason):
         return Err(4)

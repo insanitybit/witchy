@@ -118,7 +118,7 @@ native compiler and socket runtime.
 For a HEAD exchange over a connected socket, encode the request with
 `HeadRequest` and use `http_framing.read_head_response(&socket, head, input)`.
 For an authenticated TLS session, use
-`https.head(&mut session, allocator, authority, path, head, plaintext, wire)`.
+`https.head(&mut TlsStream(&mut session, plaintext, wire), allocator, authority, path, head)`.
 Pass the authority and target as borrowed spans, for example the authority
 returned by `HttpOrigin.authority()`. Close the connection after the exchange.
 The returned body length is zero.

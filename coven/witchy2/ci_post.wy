@@ -103,11 +103,12 @@ fn run_post(request: &Json, head: &String, body: &[U8], output: &Console<Write>,
 fn exchange(request: &Json, head: &String, body: &[U8], output: &Console<Write>, net: &Net, rng: &Rand, clock: &Clock, endpoint: HttpOrigin, anchors: &[U8], allocator: &Allocator, buffer: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), U64>:
     let connected = connect_https(net, endpoint, anchors, rng, clock, allocator, buffer, plaintext, wire)?
     let mut stream = connected
-    let result = send_post(&mut stream, head, body, plaintext, wire)
+    let mut carried = TlsStream(&mut stream, plaintext, wire)
+    let result = send_post(&mut carried, head, body)
     if let Err(code) = result:
         stream.close()
         return Err(code)
-    let fetched = receive_post(&mut stream, buffer, plaintext, wire)
+    let fetched = receive_post(&mut carried, buffer)
     stream.close()
     let reply = fetched?
     if reply.status != 200:

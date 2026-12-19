@@ -78,22 +78,22 @@ fn url_alphabet(wire: Span) -> Bool:
             return false
     return true
 
-pub fn send_post(stream: &mut SecureSession, head: &String, body: &[U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<(), U64>:
-    if let Err(code) = stream.write(head.as_bytes(), plaintext, wire):
+pub fn send_post(stream: &mut TlsStream, head: &String, body: &[U8]) -> Result<(), U64>:
+    if let Err(code) = stream.write(head.as_bytes()):
         return Err(2)
-    if let Err(code) = stream.write(body, plaintext, wire):
+    if let Err(code) = stream.write(body):
         return Err(2)
     return Ok(())
 
-pub fn receive_post(stream: &mut SecureSession, buffer: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<http_response.Response, U64>:
-    let Ok(prefix): IdentityPrefix = https.read_identity_prefix(stream, buffer, plaintext, wire) else Err(reason):
+pub fn receive_post(stream: &mut TlsStream, buffer: &mut [U8]) -> Result<http_response.Response, U64>:
+    let Ok(prefix): IdentityPrefix = https.read_identity_prefix(stream, buffer) else Err(reason):
         if let PrefixTransportError(code) = reason:
             return Err(2)
         return Err(3)
     let reply = response(Span.of(buffer.part(0, prefix.received)), prefix.fence)?
-    return finish_response(stream, buffer, prefix.received, reply, plaintext, wire)
+    return finish_response(stream, buffer, prefix.received, reply)
 
-fn finish_response(stream: &mut SecureSession, buffer: &mut [U8], used: U64, reply: http_response.Response, plaintext: &mut [U8], wire: &mut [U8]) -> Result<http_response.Response, U64>:
+fn finish_response(stream: &mut TlsStream, buffer: &mut [U8], used: U64, reply: http_response.Response) -> Result<http_response.Response, U64>:
     if reply.body_at + reply.length > buffer.len():
         return Err(3)
     let Ok(state): IdentityBody = https.identity_body(FixedLength(reply.length), used - reply.body_at,
@@ -102,13 +102,13 @@ fn finish_response(stream: &mut SecureSession, buffer: &mut [U8], used: U64, rep
     let mut body = state
     let mut received = used
     while true:
-        let Ok(count): U64 = https.read_identity_chunk(&mut body, stream, plaintext, wire) else Err(reason):
+        let Ok(count): U64 = https.read_identity_chunk(&mut body, stream) else Err(reason):
             if let BodyTransportError(code) = reason:
                 return Err(2)
             return Err(3)
         if count == 0:
             break
-        copy_into(buffer.part(received, received + count), plaintext, count)
+        copy_into(buffer.part(received, received + count), stream.plaintext, count)
         received += count
     return Ok(reply)
 

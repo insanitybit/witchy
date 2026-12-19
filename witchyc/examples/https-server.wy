@@ -50,43 +50,44 @@ fn serve(socket: Socket, allocator: &Allocator, random: &Rand, issuer: &TlsSigne
     let authority = Span.of(host.slice())
     if let Ok(session) = tls_server_socket.accept_named(socket, allocator, random, issuer, chain, authority, hello.as_mut_slice(), flight.as_mut_slice(), plaintext.as_mut_slice(), wire.as_mut_slice()):
         let mut stream = session
-        reply(&mut stream, allocator, authority, plaintext.as_mut_slice(), wire.as_mut_slice())
+        let mut carried = TlsStream(&mut stream, plaintext.as_mut_slice(), wire.as_mut_slice())
+        reply(&mut carried, allocator, authority)
         stream.close()
     hello.close()
     flight.close()
     plaintext.close()
     wire.close()
 
-fn reply(stream: &mut SecureSession, allocator: &Allocator, authority: Span, plaintext: &mut [U8], wire: &mut [U8]):
+fn reply(stream: &mut TlsStream, allocator: &Allocator, authority: Span):
     let mut head: [U8; 256] = [0; 256]
     let mut body: [U8; 256] = [0; 256]
     let mut line: [U8; 128] = [0; 128]
-    let received = https.read_request(stream, authority, head.slice_mut(), body.slice_mut(), line.slice_mut(), plaintext, wire)
+    let received = https.read_request(stream, authority, head.slice_mut(), body.slice_mut(), line.slice_mut())
     match received:
         Ok(accepted):
             let Ok(parts): RequestHead = http.request(Span.of(head.slice().part(0, accepted.head_len))) else Err(reason):
                 return
             if parts.method.equals_text("POST") && parts.target.equals_text("/echo"):
-                send(stream, allocator, 200, body.slice().part(0, accepted.body_len), plaintext, wire)
+                send(stream, allocator, 200, body.slice().part(0, accepted.body_len))
             else:
-                send(stream, allocator, 404, body.slice().part(0, 0), plaintext, wire)
+                send(stream, allocator, 404, body.slice().part(0, 0))
         Err(RequestFramingError(WrongAuthority)):
-            send(stream, allocator, 421, body.slice().part(0, 0), plaintext, wire)
+            send(stream, allocator, 421, body.slice().part(0, 0))
         Err(RequestFramingError(BodyLimit)):
-            send(stream, allocator, 413, body.slice().part(0, 0), plaintext, wire)
+            send(stream, allocator, 413, body.slice().part(0, 0))
         Err(RequestFramingError(UnsupportedExpectation)):
-            send(stream, allocator, 417, body.slice().part(0, 0), plaintext, wire)
+            send(stream, allocator, 417, body.slice().part(0, 0))
         Err(RequestFramingError(_)):
-            send(stream, allocator, 400, body.slice().part(0, 0), plaintext, wire)
+            send(stream, allocator, 400, body.slice().part(0, 0))
         Err(RequestTransportError(_)):
             return
 
-fn send(stream: &mut SecureSession, allocator: &Allocator, status: U64, payload: &[U8], plaintext: &mut [U8], wire: &mut [U8]):
+fn send(stream: &mut TlsStream, allocator: &Allocator, status: U64, payload: &[U8]):
     let Ok(initial): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return
     let mut headers = initial
     let name: [U8; 13] = ['C', 'a', 'c', 'h', 'e', '-', 'C', 'o', 'n', 't', 'r', 'o', 'l']
     let value: [U8; 8] = ['n', 'o', '-', 's', 't', 'o', 'r', 'e']
     if headers.add(allocator, Span.of(name.slice()), Span.of(value.slice())).is_ok():
-        let sent = https.write_response_with_headers(stream, allocator, status, "application/octet-stream", &headers, payload, plaintext, wire)
+        let sent = https.write_response_with_headers(stream, allocator, status, "application/octet-stream", &headers, payload)
     headers.close()

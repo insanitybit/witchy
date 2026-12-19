@@ -5,7 +5,7 @@ import http
 import span
 import tls
 
-pub fn review_response(stream: &mut SecureSession, status: U64, route: ReviewRoute, body: Span, policy: PagePolicy, plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator) -> Result<(), SessionError>:
+pub fn review_response(stream: &mut TlsStream, status: U64, route: ReviewRoute, body: Span, policy: PagePolicy, allocator: &Allocator) -> Result<(), SessionError>:
     let code = review_status(status)
     let Ok(empty): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return Err(SessionNoRoom)
@@ -14,6 +14,6 @@ pub fn review_response(stream: &mut SecureSession, status: U64, route: ReviewRou
     if let Err(reason) = added:
         fields.close()
         return Err(SessionWriteFailed)
-    let sent = send_reply_with_fields(stream, code, content_type(code, route), &fields, body, plaintext, wire, allocator)
+    let sent = send_reply_with_fields(stream, code, content_type(code, route), &fields, body, allocator)
     fields.close()
     return sent

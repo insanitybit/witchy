@@ -11,7 +11,7 @@ pub fn request_challenge(service: &LocalService, reply: &mut [U8]) -> Result<U64
     let request: [U8; 1] = ['C']
     return transaction_reply(service.exchange(request.slice(), reply), reply)
 
-pub fn transact(service: &LocalService, stream: &mut SecureSession, request: CiRequest, reply: &mut [U8], plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator) -> Result<U64, U64>:
+pub fn transact(service: &LocalService, stream: &mut TlsStream, request: CiRequest, reply: &mut [U8], allocator: &Allocator) -> Result<U64, U64>:
     let prefix = transaction_header(request.route, request.headers, allocator)?
     let prepared = packet(&prefix, request.length, allocator)
     let prefix_length = prefix.byte_len()
@@ -19,7 +19,7 @@ pub fn transact(service: &LocalService, stream: &mut SecureSession, request: CiR
     let Ok(buffer): Vec<U8> = prepared else Err(status):
         return Err(status)
     let mut payload = buffer
-    let read = receive_ci_body(stream, request.initial, payload.as_mut_slice().part(prefix_length, prefix_length + request.length), plaintext, wire)
+    let read = receive_ci_body(stream, request.initial, payload.as_mut_slice().part(prefix_length, prefix_length + request.length))
     if let Err(status) = read:
         payload.close()
         return Err(status)

@@ -5,7 +5,7 @@ import span
 import string
 import tls
 
-pub fn send_ci_response(stream: &mut SecureSession, status: U64, body: Span, plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator) -> Result<(), SessionError>:
+pub fn send_ci_response(stream: &mut TlsStream, status: U64, body: Span, allocator: &Allocator) -> Result<(), SessionError>:
     let code = ci_status(status)
     let Ok(empty): ResponseHeaders = http.response_headers(allocator) else Err(reason):
         return Err(SessionNoRoom)
@@ -14,7 +14,7 @@ pub fn send_ci_response(stream: &mut SecureSession, status: U64, body: Span, pla
     if let Err(reason) = added:
         headers.close()
         return Err(SessionWriteFailed)
-    let sent = send_reply_with_fields(stream, code, "application/json", &headers, body, plaintext, wire, allocator)
+    let sent = send_reply_with_fields(stream, code, "application/json", &headers, body, allocator)
     headers.close()
     return sent
 

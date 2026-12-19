@@ -90,6 +90,7 @@ fn exchange(head: &String, net: &Net, file: &File<Write>, clock: &Clock, rng: &R
     if let Err(reason) = stream.write(head.as_bytes(), plaintext, wire):
         stream.close()
         return Err(2)
-    let result = receive_get(&mut stream, file, bounds, buffer, plaintext, wire)
+    let mut carried = TlsStream(&mut stream, plaintext, wire)
+    let result = receive_get(&mut carried, file, bounds, buffer)
     stream.close()
     return result

@@ -131,6 +131,23 @@ fn fatal(socket: &Socket, writer: &mut WriteEpoch, description: U8, workspace: &
     let alert: [U8; 2] = [2, description]
     let sent = tls_transport.write_protected(socket, writer, Alert, alert.slice(), workspace, frame)
 
+// A session with the two buffers its records are read into and written from, for a caller that
+// keeps one set for an exchange. `plaintext` holds what `read` gave until the next call.
+pub type TlsStream<'a>:
+    session: &'a mut SecureSession
+    plaintext: &'a mut [U8]
+    wire: &'a mut [U8]
+
+impl TlsStream:
+    pub fn read(self: &mut TlsStream) -> Result<U64, SessionError>:
+        return self.session.read(self.plaintext, self.wire)
+
+    pub fn write(self: &mut TlsStream, content: &[U8]) -> Result<(), SessionError>:
+        return self.session.write(content, self.plaintext, self.wire)
+
+    pub fn shutdown(self: &mut TlsStream) -> Result<(), SessionError>:
+        return self.session.shutdown(self.plaintext, self.wire)
+
 impl SecureSession:
     // Read one record of application data. Zero signifies a protected
     // close_notify. A bare transport EOF is an error.

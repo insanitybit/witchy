@@ -4,8 +4,8 @@ import span
 import tls
 
 // Keep the listener's TLS errors while the standard writer owns the response and close alert.
-pub fn send_reply_with_fields(stream: &mut SecureSession, status: U64, media_type: Text, fields: &ResponseHeaders, body: Span, plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator) -> Result<(), SessionError>:
-    match https.write_response_with_headers(stream, allocator, status, media_type, fields, body.as_bytes(), plaintext, wire):
+pub fn send_reply_with_fields(stream: &mut TlsStream, status: U64, media_type: Text, fields: &ResponseHeaders, body: Span, allocator: &Allocator) -> Result<(), SessionError>:
+    match https.write_response_with_headers(stream, allocator, status, media_type, fields, body.as_bytes()):
         Ok:
             return Ok(())
         Err(ResponseHeadError(OutOfMemory)):

@@ -47,34 +47,35 @@ fn serve_origin(connection: Socket, root: &Dir<Read>, origin: &String, allocator
     let Ok(session): SecureSession = accepted else Err(reason):
         return
     let mut stream = session
-    serve(&mut stream, origin, allocator, transactions, data, hello.part(0, 16384), plaintext, wire)
+    let mut carried = TlsStream(&mut stream, plaintext, wire)
+    serve(&mut carried, origin, allocator, transactions, data, hello.part(0, 16384))
     stream.close()
 
-fn serve(stream: &mut SecureSession, origin: &String, allocator: &Allocator, transactions: &LocalService, data: &mut [U8], reply: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]):
-    let Ok(size): U64 = receive_ci_head(stream, data, plaintext, wire) else Err(status):
-        send_empty(stream, status, plaintext, wire, allocator)
+fn serve(stream: &mut TlsStream, origin: &String, allocator: &Allocator, transactions: &LocalService, data: &mut [U8], reply: &mut [U8]):
+    let Ok(size): U64 = receive_ci_head(stream, data) else Err(status):
+        send_empty(stream, status, allocator)
         return
     let authority = origin.span().part(8, origin.byte_len())
     let Ok(request): CiRequest = ci_request(Span.of(data.part(0, size)), authority) else Err(status):
-        send_empty(stream, status, plaintext, wire, allocator)
+        send_empty(stream, status, allocator)
         return
     match request.route:
         Challenge:
             match request_challenge(transactions, reply):
                 Ok(length):
-                    send_reply(stream, 200, reply.part(1, length), plaintext, wire, allocator)
+                    send_reply(stream, 200, reply.part(1, length), allocator)
                 Err(status):
-                    send_empty(stream, status, plaintext, wire, allocator)
+                    send_empty(stream, status, allocator)
         _:
-            match transact(transactions, stream, request, reply, plaintext, wire, allocator):
+            match transact(transactions, stream, request, reply, allocator):
                 Ok(length):
-                    send_reply(stream, 200, reply.part(1, length), plaintext, wire, allocator)
+                    send_reply(stream, 200, reply.part(1, length), allocator)
                 Err(status):
-                    send_empty(stream, status, plaintext, wire, allocator)
+                    send_empty(stream, status, allocator)
 
-fn send_reply(stream: &mut SecureSession, status: U64, reply: &[U8], plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator):
-    let sent = send_ci_response(stream, status, Span.of(reply), plaintext, wire, allocator)
+fn send_reply(stream: &mut TlsStream, status: U64, reply: &[U8], allocator: &Allocator):
+    let sent = send_ci_response(stream, status, Span.of(reply), allocator)
 
-fn send_empty(stream: &mut SecureSession, status: U64, plaintext: &mut [U8], wire: &mut [U8], allocator: &Allocator):
+fn send_empty(stream: &mut TlsStream, status: U64, allocator: &Allocator):
     let empty: [U8; 1] = [0]
-    let sent = send_ci_response(stream, status, Span.of(empty.slice().part(0, 0)), plaintext, wire, allocator)
+    let sent = send_ci_response(stream, status, Span.of(empty.slice().part(0, 0)), allocator)

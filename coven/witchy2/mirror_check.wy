@@ -87,17 +87,18 @@ fn connect(net: &Net, endpoint: HttpOrigin, catalog: Bool, roots: &[U8], rng: &R
     let Ok(session): SecureSession = connected else Err(reason):
         return Err(3)
     let mut secure = session
-    let result = inspect(&mut secure, allocator, endpoint.authority(), catalog, plaintext, wire)
+    let mut carried = TlsStream(&mut secure, plaintext, wire)
+    let result = inspect(&mut carried, allocator, endpoint.authority(), catalog)
     secure.close()
     return result
 
-fn inspect(session: &mut SecureSession, allocator: &Allocator, authority: Span, catalog: Bool, plaintext: &mut [U8], wire: &mut [U8]) -> Result<U64, U64>:
+fn inspect(session: &mut TlsStream, allocator: &Allocator, authority: Span, catalog: Bool) -> Result<U64, U64>:
     let catalog_path: Text = "/"
     let timestamp_path: Text = "/metadata/timestamp.json"
     let path = if catalog: catalog_path else: timestamp_path
     let storage: Vec<U8> = Vec.filled(allocator, 4096, 0)?
     let mut head = storage
-    let received = https.head(session, allocator, authority, Span.of(path.as_str().as_bytes()), head.as_mut_slice(), plaintext, wire)
+    let received = https.head(session, allocator, authority, Span.of(path.as_str().as_bytes()), head.as_mut_slice())
     let result = read_length(received, head.as_slice(), catalog)
     head.close()
     return result
