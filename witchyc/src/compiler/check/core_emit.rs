@@ -2004,6 +2004,18 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Name(n) if self.lookup(n).is_some() => out("call of a function value", n.clone()),
             // `#static_utf8_literal(i)`: the bytes of a text literal, which last the whole run and
             // borrow nothing (calls.rs). It is the text literal the core already has.
+            // `#static_allocator()`: the allocator a constant's initializer is given, which borrows
+            // nothing (calls.rs).
+            a::Expression::Name(n) if n == "#static_allocator" && args.is_empty() => Ok(Val::Const(0, Ty::Allocator)),
+            // `discard(value)`: a value that holds no owner, taken and left (calls.rs).
+            a::Expression::Name(n) if n == "discard" => {
+                let [arg] = args else { return out("call arguments", n.clone()) };
+                let v = self.expr(arg, None)?;
+                let t = self.val_ty(&v);
+                let taken = self.operand(v, Use::Pass)?;
+                self.temp(taken, t)?;
+                Ok(Val::Const(0, Ty::Unit))
+            }
             a::Expression::Name(n) if n == "#static_utf8_literal" => {
                 let t = self.e.layouts.str_borrow();
                 let f = self.e.op("text");
@@ -2073,11 +2085,11 @@ impl<'e, 'p> Body<'e, 'p> {
                 }
                 if let Ty::Borrow { mutable, pointee: Pointee::Slice(id) } = rt { return self.slice_method(rv, mutable, id, method, args); }
                 let owner_ty = match rt { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
-                // `clock.now_ms()`, `random.next_u64()`: a number read from a host handle, which is
-                // lent for the call and not kept (calls.rs, the raw host operations).
-                if args.is_empty() && matches!((method.as_str(), owner_ty), ("now_ms", Ty::Host(crate::compiler::host::Host::Clock)) | ("next_u64", Ty::Host(crate::compiler::host::Host::Rand))) {
+                // `clock.now_ms()`, `random.next_u64()`, `input.next_byte()`, `input.next_run()`: a
+                // number read from a handle, which is lent for the call and not kept (calls.rs).
+                if args.is_empty() && matches!((method.as_str(), owner_ty), ("now_ms", Ty::Host(crate::compiler::host::Host::Clock)) | ("next_u64", Ty::Host(crate::compiler::host::Host::Rand)) | ("next_byte" | "next_run", Ty::Input)) {
                     let lent = match (&rv, rt) {
-                        (Val::Place(p, _), Ty::Host(_)) => { let ty = self.borrow_ty(false, rt)?; let s = format!("(& {})", self.place_text(p)); self.temp(s, ty)? }
+                        (Val::Place(p, _), Ty::Host(_) | Ty::Input) => { let ty = self.borrow_ty(false, rt)?; let s = format!("(& {})", self.place_text(p)); self.temp(s, ty)? }
                         (Val::Place(..), Ty::Borrow { mutable: false, .. }) => rv,
                         _ => return out("receiver", format!("{method} on {}", self.e.show(rt))),
                     };

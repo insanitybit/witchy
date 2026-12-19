@@ -528,8 +528,10 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   of the field's referent, which is stricter than the compiler, never looser;
 - a value's disposal at its scope's end is a call of its `discard`, where the checker put it;
 - the bytes of a text literal (`#static_utf8_literal`) are the core's text literal, which borrows
-  nothing; `clock.now_ms()` and `random.next_u64()` lend the handle for the call and give a
-  number, as the checker's rule for them says (`host-read`);
+  nothing; `clock.now_ms()`, `random.next_u64()`, `input.next_byte()` and `input.next_run()`
+  lend the handle for the call and give a number, as the checker's rule for them says
+  (`host-read`); `discard(value)` takes a value that holds no owner and leaves it; the
+  allocator a constant's initializer is given (`#static_allocator`) borrows nothing;
 - a closure's record (`Closure#N`), which the compiler makes and which declares no lifetimes,
   has one lifetime for each reference it captured. The closure's body was checked where the
   references were captured, with what was known there of how their lifetimes compare, and the
@@ -669,10 +671,10 @@ fails a run: `t/test borrowck` writes it beside its cache, prints the summary, a
 changed since the report that was there. The numbers below are of 2026-12-19, with the text
 literal's bytes, the host's clock and random reads, and closure and generator records lowered.
 
-- **Functions inside.** Of the 17474 functions the compiler judged, 11771 are inside the model
-  (67.4%); 778 more it never reached. The headline above counts those 778 too.
-- **Outside, by kind of reason.** 4044 for reading a callee or a signature (a trait's method on
-  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1276 for a
+- **Functions inside.** Of the 17474 functions the compiler judged, 11787 are inside the model
+  (67.5%); 778 more it never reached. The headline above counts those 778 too.
+- **Outside, by kind of reason.** 4026 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1278 for a
   place or where a value is kept (an index, a pattern), 174 for another lowering, 209 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
@@ -681,7 +683,7 @@ literal's bytes, the host's clock and random reads, and closure and generator re
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 2339 of the functions inside (19.9%) call an operation that
+- **Inside by an assumption.** 2348 of the functions inside (19.9%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
@@ -696,14 +698,14 @@ literal's bytes, the host's clock and random reads, and closure and generator re
   references it judges written through a place (`write_into`) in each function, and `emit-core`
   writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
   receiver are loans too, so this is every function that lends anything. Of the 10191 that do,
-  5849 are inside the model (57.4%): less than of all functions, as the functions outside are
+  5860 are inside the model (57.5%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
 - **Functions that move or dispose of an owner.** A use after a move and a container closed
   under a reference are refusals too, and a function may risk them without lending anything.
   The checker counts the owners it moves away (where it marks one consumed) and those it
   disposes of at a scope's end, the last two numbers of the line. Of the 4910 functions that do
-  either, 3086 are inside the model (62.9%).
+  either, 3095 are inside the model (63.0%).
 
 **The assumed operations, each with what it is assumed to do and a refusal that leans on it.**
 The fixture named is a refused one where the model confirms the refusal in a function that
