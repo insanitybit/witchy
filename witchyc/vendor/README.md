@@ -72,3 +72,12 @@ Keep the loop and lane regressions in
   original integer reduction when a wide result is already available
   in this block and recomputing a narrow arithmetic expression would
   duplicate work. Both choices must belong to the same union.
+- In `src/context.rs` keep the fresh control-flow graph and dominator
+  tree computed by `src/verifier/mod.rs` for an unchanged input. Check
+  cached graphs against the function, compare the complete edge sets
+  before building diagnostic sets and recheck after edits. Preserve
+  pruning of unreachable blocks and unused tables. The constant phi
+  pass reports whether it edited the function. In `src/ir/dfg.rs`
+  use the bounded alias walker for nonrecursive definition lookup.
+  Keep the stale graph, bad return, table and phi regressions in
+  `../src/compiler/native/cranelift_tests.rs` when upgrading.

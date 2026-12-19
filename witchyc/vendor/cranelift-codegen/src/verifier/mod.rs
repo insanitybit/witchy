@@ -261,13 +261,22 @@ pub fn verify_function<'a, FOI: Into<FlagsOrIsa<'a>>>(
     func: &Function,
     fisa: FOI,
 ) -> VerifierResult<()> {
+    verified_flowgraph(func, fisa.into()).map(drop)
+}
+
+/// Return the verifier's own freshly computed graph on success. A caller
+/// that already has a graph must use verify_context to check it as well.
+pub(crate) fn verified_flowgraph(
+    func: &Function,
+    fisa: FlagsOrIsa<'_>,
+) -> VerifierResult<(ControlFlowGraph, DominatorTree)> {
     let _tt = timing::verifier();
     let mut errors = VerifierErrors::default();
-    let verifier = Verifier::new(func, fisa.into());
+    let verifier = Verifier::new(func, fisa);
     let result = verifier.run(&mut errors);
     if errors.is_empty() {
         result.unwrap();
-        Ok(())
+        Ok((verifier.expected_cfg, verifier.expected_domtree))
     } else {
         Err(errors)
     }
@@ -1803,12 +1812,19 @@ impl<'a> Verifier<'a> {
         cfg: &ControlFlowGraph,
         errors: &mut VerifierErrors,
     ) -> VerifierStepResult {
-        let mut expected_succs = BTreeSet::<Block>::new();
-        let mut got_succs = BTreeSet::<Block>::new();
-        let mut expected_preds = BTreeSet::<Inst>::new();
-        let mut got_preds = BTreeSet::<Inst>::new();
-
         for block in self.func.layout.blocks() {
+            // Both CFGs expose ordered edge sets. Exact iterator equality
+            // proves both set differences empty. Allocate diagnostic sets
+            // only for a mismatch, separately for each failing block.
+            if self.expected_cfg.succ_iter(block).eq(cfg.succ_iter(block))
+                && self.expected_cfg.pred_iter(block).eq(cfg.pred_iter(block))
+            {
+                continue;
+            }
+            let mut expected_succs = BTreeSet::<Block>::new();
+            let mut got_succs = BTreeSet::<Block>::new();
+            let mut expected_preds = BTreeSet::<Inst>::new();
+            let mut got_preds = BTreeSet::<Inst>::new();
             expected_succs.extend(self.expected_cfg.succ_iter(block));
             got_succs.extend(cfg.succ_iter(block));
 
@@ -1858,11 +1874,6 @@ impl<'a> Verifier<'a> {
                 ));
                 continue;
             }
-
-            expected_succs.clear();
-            got_succs.clear();
-            expected_preds.clear();
-            got_preds.clear();
         }
         errors.as_result()
     }

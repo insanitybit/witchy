@@ -138,7 +138,6 @@ impl Context {
         {
             let _tt = timing::compile();
 
-            self.verify_if(isa)?;
             self.optimize(isa, ctrl_plane)?;
             result = isa.compile_function(
                 &self.func,
@@ -162,6 +161,18 @@ impl Context {
         isa: &dyn TargetIsa,
         ctrl_plane: &mut ControlPlane,
     ) -> CodegenResult<()> {
+        // This is also the first step of compile_stencil. A fresh context
+        // has no cached graph to check. Keep the graph that the verifier
+        // just built from this input only if no rewrite intervenes.
+        let verified_graph = isa.flags().enable_verifier()
+            && !isa.flags().enable_nan_canonicalization()
+            && !self.cfg.is_valid()
+            && !self.domtree.is_valid();
+        if verified_graph {
+            (self.cfg, self.domtree) = crate::verifier::verified_flowgraph(&self.func, isa.into())?;
+        } else {
+            self.verify_if(isa)?;
+        }
         log::debug!(
             "Number of CLIF instructions to optimize: {}",
             self.func.dfg.num_insts()
@@ -182,12 +193,23 @@ impl Context {
             self.canonicalize_nans(isa)?;
         }
 
-        self.verify_if(isa)?;
-
-        self.compute_cfg();
-        self.compute_domtree();
-        self.eliminate_unreachable_code(isa)?;
-        self.remove_constant_phis(isa)?;
+        if !verified_graph {
+            self.flowgraph();
+        }
+        // Reachability also prunes unused tables. Only skip the pass on
+        // a verified graph with no tables and no unreachable blocks.
+        if !verified_graph
+            || !self.func.dfg.jump_tables.is_empty()
+            || !self.func.dfg.exception_tables.is_empty()
+            || self.func.layout.blocks().any(|b| !self.domtree.is_reachable(b))
+        {
+            self.eliminate_unreachable_code(isa)?;
+        }
+        // Check the exact function and its control data after any edit.
+        // The standalone remove_constant_phis entry checks unconditionally.
+        if do_remove_constant_phis(&mut self.func, &self.domtree) {
+            self.verify_if(isa)?;
+        }
 
         self.func.dfg.resolve_all_aliases();
 
@@ -283,7 +305,7 @@ impl Context {
         &mut self,
         fisa: FOI,
     ) -> CodegenResult<()> {
-        do_remove_constant_phis(&mut self.func, &mut self.domtree);
+        do_remove_constant_phis(&mut self.func, &self.domtree);
         self.verify_if(fisa)?;
         Ok(())
     }

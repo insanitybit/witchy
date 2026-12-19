@@ -854,3 +854,90 @@ fn a_narrow_store_reuses_the_arithmetic_already_checked_in_its_block() {
         assert_eq!(ops(Opcode::Ireduce), 1, "{}", f.display());
     }
 }
+
+#[test]
+fn native_verifier_checks_input_stale_edges_and_phi_edits() {
+    let mut flags = settings::builder();
+    flags.set("enable_verifier", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    let branch = |left: bool| {
+        let mut f = Function::new();
+        let [entry, a, b] = [(); 3].map(|_| f.dfg.make_block());
+        for block in [entry, a, b] {
+            f.layout.append_block(block);
+        }
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        c.ins().jump(if left { a } else { b }, &[]);
+        for block in [a, b] {
+            c.goto_bottom(block);
+            c.ins().return_(&[]);
+        }
+        f
+    };
+    let mut ctx = Context::for_function(branch(true));
+    ctx.compute_cfg();
+    ctx.verify(&*isa).unwrap();
+    ctx.func = branch(false);
+    let errors = ctx.verify(&*isa).unwrap_err().to_string();
+    assert!(errors.contains("successor") && errors.contains("predecessor"), "{errors}");
+    assert!(ctx.compile(&*isa, &mut Default::default()).is_err());
+
+    let mut malformed = branch(true);
+    malformed.signature.returns.push(AbiParam::new(I64));
+    let mut ctx = Context::for_function(malformed);
+    assert!(ctx.optimize(&*isa, &mut Default::default()).is_err());
+    ctx.flowgraph();
+    assert!(ctx.remove_constant_phis(&*isa).is_err());
+
+    let mut f = Function::new();
+    f.signature.returns.push(AbiParam::new(I64));
+    let [entry, exit] = [(); 2].map(|_| f.dfg.make_block());
+    f.layout.append_block(entry);
+    f.layout.append_block(exit);
+    let carried = f.dfg.append_block_param(exit, I64);
+    let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+    let v = c.ins().iconst(I64, 42);
+    c.ins().jump(exit, &[v.into()]);
+    c.goto_bottom(exit);
+    c.ins().return_(&[carried]);
+    let mut rebuilt = Context::for_function(f.clone());
+    rebuilt.flowgraph();
+    rebuilt.optimize(&*isa, &mut Default::default()).unwrap();
+    let mut ctx = Context::for_function(f);
+    ctx.optimize(&*isa, &mut Default::default()).unwrap();
+    assert!(ctx.func.dfg.block_params(exit).is_empty());
+    ctx.verify(&*isa).unwrap();
+    assert_eq!(rebuilt.func.display().to_string(), ctx.func.display().to_string());
+}
+
+#[test]
+fn fresh_graph_preserves_reachability_and_clears_orphan_tables() {
+    use cranelift_codegen::ir::{BlockCall, JumpTableData};
+    for dead in [false, true] {
+        let mut f = Function::new();
+        let [entry, exit] = [(); 2].map(|_| f.dfg.make_block());
+        f.layout.append_block(entry);
+        f.layout.append_block(exit);
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        c.ins().jump(exit, &[]);
+        c.goto_bottom(exit);
+        c.ins().return_(&[]);
+        let call = BlockCall::new(exit, [], &mut f.dfg.value_lists);
+        let orphan = if dead {
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            FuncCursor::new(&mut f).at_bottom(b).ins().return_(&[]);
+            None
+        } else {
+            Some(f.create_jump_table(JumpTableData::new(call, &[call])))
+        };
+        let f = optimize(f);
+        assert_eq!(f.layout.blocks().count(), 2);
+        if let Some(table) = orphan {
+            assert!(f.dfg.jump_tables[table].as_slice().is_empty());
+        }
+    }
+}

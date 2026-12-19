@@ -403,14 +403,13 @@ impl DataFlowGraph {
     /// parameter.
     #[inline]
     pub fn value_def(&self, v: Value) -> ValueDef {
-        match ValueData::from(self.values[v]) {
+        // Keep the common definition lookup nonrecursive. The bounded
+        // alias walker also diagnoses cycles for aliases of aliases.
+        let root = self.resolve_aliases(v);
+        match ValueData::from(self.values[root]) {
             ValueData::Inst { inst, num, .. } => ValueDef::Result(inst, num as usize),
             ValueData::Param { block, num, .. } => ValueDef::Param(block, num as usize),
-            ValueData::Alias { original, .. } => {
-                // Make sure we only recurse one level. `resolve_aliases` has safeguards to
-                // detect alias loops without overrunning the stack.
-                self.value_def(self.resolve_aliases(original))
-            }
+            ValueData::Alias { .. } => unreachable!("resolved value is an alias"),
             ValueData::Union { x, y, .. } => ValueDef::Union(x, y),
         }
     }
@@ -876,6 +875,7 @@ impl DataFlowGraph {
     }
 
     /// Construct a read-only visitor context for the values of this instruction.
+    #[inline]
     pub fn inst_values<'dfg>(
         &'dfg self,
         inst: Inst,

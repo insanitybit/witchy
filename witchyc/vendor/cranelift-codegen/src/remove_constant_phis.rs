@@ -217,11 +217,22 @@ impl SolverState {
 }
 
 /// Detect phis in `func` that will only ever produce one value, using a
-/// classic forward dataflow analysis.  Then remove them.
+/// classic forward dataflow analysis. Return true if any edits were made.
 #[inline(never)]
-pub fn do_remove_constant_phis(func: &mut Function, domtree: &mut DominatorTree) {
+pub fn do_remove_constant_phis(func: &mut Function, domtree: &DominatorTree) -> bool {
     let _tt = timing::remove_constant_phis();
     debug_assert!(domtree.is_valid());
+
+    // Only parameters outside the entry can be removed. With none, no
+    // outgoing argument lists need to be inspected or copied.
+    if !func
+        .layout
+        .blocks()
+        .skip(1)
+        .any(|b| !func.dfg.block_params(b).is_empty())
+    {
+        return false;
+    }
 
     // Phase 1 of 3: for each block, make a summary containing all relevant
     // info.  The solver will iterate over the summaries, rather than having
@@ -334,6 +345,10 @@ pub fn do_remove_constant_phis(func: &mut Function, domtree: &mut DominatorTree)
         }
     }
 
+    if n_consts == 0 {
+        return false;
+    }
+
     // Phase 3 of 3: edit the function to remove constant formals, using the
     // summaries and the final solver state as a guide.
 
@@ -417,4 +432,5 @@ pub fn do_remove_constant_phis(func: &mut Function, domtree: &mut DominatorTree)
         state.absvals.len(),
         n_consts
     );
+    true
 }
