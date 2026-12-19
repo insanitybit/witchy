@@ -7386,6 +7386,66 @@ fn main(console: Console<Write>):
         "--profile=release", reject=b"a shift by as many bits")
 
 
+def check_local_tables():
+    source = Path(tmp) / "local-tables.wy"
+    source.write_text("""import console
+
+fn rank(index: U64, values: &[U64; 4]) -> U64:
+    let order: [U8; 5] = [2, 0, 3, 1, 3]
+    return values[U8.to_u64(order[index])]
+
+fn code(index: U64) -> U64:
+    let parts: [U16; 5] = [258, 4660, 0, 65535, 128]
+    let extra: [U32; 5] = [3, 0, 1, 65536, 123456789]
+    let tags: [U64; 5] = [9, 0, 7, 0, 10000000000]
+    return U16.to_u64(parts[index]) + U32.to_u64(extra[index]) + tags[index]
+
+fn lookup(values: &[U64; 4], index: U64) -> U64:
+    return values[index]
+
+fn loan(index: U64) -> U64:
+    let values: [U64; 4] = [3, 5, 7, 9]
+    return values[index] + lookup(&values, index)
+
+fn change(index: U64) -> U64:
+    let mut values: [U64; 4] = [0, 1, 2, 3]
+    values[index] += 10
+    return values[index]
+
+fn mark(out: &Console<Write>) -> U64:
+    out.print_int(91)
+    return 92
+
+fn observe(index: U64, out: &Console<Write>) -> U64:
+    let values: [U64; 4] = [mark(out), 2, 3, 4]
+    return values[index]
+
+fn main(out: Console<Write>):
+    let payloads: [U64; 4] = [5, 6, 7, 8]
+    for i in 0..5:
+        out.print_int(rank(i, &payloads))
+        out.print_int(code(i))
+    out.print_int(loan(2))
+    out.print_int(change(3))
+    out.print_int(observe(1, &out))
+""")
+    expected = b"7\n270\n5\n4660\n8\n8\n6\n131071\n8\n10123456917\n14\n13\n91\n2\n"
+    fast = inspected_functions(source, expected, **isolated)
+    old = inspected_functions(source, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE="aggregates")
+    for name in ("rank", "code"):
+        assert "explicit_slot" not in fast[name] and "symbol_value" in fast[name], fast[name]
+        assert "explicit_slot" in old[name], old[name]
+    for name in ("loan", "change", "observe"):
+        assert "symbol_value" not in fast[name], fast[name]
+    assert fast["rank"].count("trapnz") == 1, fast["rank"]
+    # Fail at the original index check before any attempt to use its value.
+    source.write_text(source.read_text().replace("rank(i, &payloads)", "rank(i + 5, &payloads)"))
+    for options in ({}, {"WITCHY_NATIVE_OPT": "off"}):
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release", **options)
+        failed = subprocess.run([exe, "--output"], env=env, capture_output=True, timeout=10)
+        assert failed.returncode and not failed.stdout, failed
+
+
 def check_table_bounds():
     source = Path(tmp) / "lookup.wy"
     source.write_text("""import console
@@ -9492,6 +9552,54 @@ fn main(console: Console<Write>):
         assert body(snapshot, "trial", **isolated).count("load.i8x16") == 5
         snapshot.write_text(records.replace("y: U64", "y: U8"))
         assert "load.i8x16" not in body(snapshot, "trial", **isolated)
+
+
+def check_word_stores():
+    if not arm_counts:
+        return
+    dynamic = dict(isolated, WITCHY_NATIVE_ARGUMENTS="off")
+    src = Path(tmp) / "store-words.wy"
+    src.write_text("""import console
+
+fn bytes(a: U64, b: U64, i: U64) -> U64:
+    let data: [U8; 16] = [
+        U8.truncate(a), U8.truncate(a >> 8), U8.truncate(a >> 16), U8.truncate(a >> 24),
+        U8.truncate(a >> 32), U8.truncate(a >> 40), U8.truncate(a >> 48), U8.truncate(a >> 56),
+        U8.truncate(b), U8.truncate(b >> 8), U8.truncate(b >> 16), U8.truncate(b >> 24),
+        U8.truncate(b >> 32), U8.truncate(b >> 40), U8.truncate(b >> 48), U8.truncate(b >> 56)]
+    return U8.to_u64(data[i])
+
+fn halves(a: U64, i: U64) -> U64:
+    let data: [U16; 4] = [U16.truncate(a), U16.truncate(a >> 16), U16.truncate(a >> 32), U16.truncate(a >> 48)]
+    return U16.to_u64(data[i])
+
+fn swapped(a: U64, b: U64, i: U64) -> U64:
+    let data: [U32; 2] = [U32.truncate(a), U32.truncate(b >> 32)]
+    return U32.to_u64(data[i])
+
+fn main(out: Console<Write>):
+    let a: U64 = 18364758544493064720
+    let b: U64 = 81985529216486895
+    for i in 0..16:
+        out.print_int(bytes(a, b, i))
+        out.print_int(halves(a, i % 4))
+        out.print_int(swapped(a, b, i % 2))
+""")
+    a, b = 18364758544493064720, 81985529216486895
+    data = a.to_bytes(8, "little") + b.to_bytes(8, "little")
+    expected = "".join(f"{d}\n{a >> (16 * (i % 4)) & 65535}\n{b >> 32 if i % 2 else a & 4294967295}\n"
+                       for i, d in enumerate(data)).encode()
+    before = inspected_functions(src, expected, **dynamic, WITCHY_NATIVE_OPT_DISABLE="arraymoves")
+    after = inspected_functions(src, expected, **dynamic)
+    assert before["bytes"].count("store ") == 16 and after["bytes"].count("store ") == 2, after
+    assert after["halves"].count("store ") == 1, after
+    assert after["swapped"].count("store ") == 2, after
+    # One lane out of order must keep its specified byte.
+    src.write_text(src.read_text().replace("a >> 24", "a >> 23"))
+    ordered = expected.splitlines(keepends=True)
+    ordered[9] = f"{a >> 23 & 255}\n".encode()
+    altered = inspected_functions(src, b"".join(ordered), **dynamic)
+    assert altered["bytes"].count("store ") == 16, altered
 
 
 def check_array_moves():
@@ -14137,9 +14245,9 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_vector_helpers, check_array_moves, check_tag_demand])
+CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand])
 
 
 def run_checks(checks, jobs):

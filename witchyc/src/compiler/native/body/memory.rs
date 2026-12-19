@@ -1,6 +1,65 @@
 use super::{Body, I64, InstBuilder, MemFlagsData, Result, Ty, Value};
 
 impl Body<'_, '_> {
+    // A complete array initializer may split words into little-endian
+    // unsigned lanes. Inspect their emitted values after all expressions
+    // ran, so a call, a shift check or a changed source is never skipped.
+    pub(super) fn store_words(&mut self, dest: u32, lanes: &[Value]) -> Result<bool> {
+        use crate::compiler::semantic_types::Kind;
+        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
+
+        if !cfg!(target_endian = "little") || !self.choices.bulk(dest) || !(2..=64).contains(&lanes.len()) {
+            return Ok(false);
+        }
+        let super::Local::Stack(_, ty @ Ty::Aggregate(_)) = self.locals[dest as usize] else {
+            return Ok(false);
+        };
+        let Kind::Array(Ty::Unsigned(scalar), n) = self.layout.aggregate(ty)?.kind else {
+            return Ok(false);
+        };
+        let width = usize::from(scalar.layout().size);
+        if !matches!(width, 1 | 2 | 4) || n as usize != lanes.len() || !(lanes.len() * width).is_multiple_of(8)
+            || self.layout.storage(ty)?.size as usize != lanes.len() * width
+            || self.pairs.visits + lanes.len() * 2 > self.pairs.limit
+        {
+            return Ok(false);
+        }
+        self.pairs.visits += lanes.len() * 2;
+        let dfg = &self.fb.func.dfg;
+        let binary = |v: Value, op, constant| {
+            let ValueDef::Result(inst, 0) = dfg.value_def(dfg.resolve_aliases(v)) else { return None };
+            let InstructionData::Binary { opcode, args: [a, b] } = dfg.insts[inst] else { return None };
+            (opcode == op && self.literal_word(b) == Some(constant)).then(|| dfg.resolve_aliases(a))
+        };
+        // At most 64 lanes, with at least two lanes per word.
+        let mut buffer = [lanes[0]; 32];
+        let words = &mut buffer[..lanes.len() * width / 8];
+        for (output, group) in words.iter_mut().zip(lanes.chunks_exact(8 / width)) {
+            let low = |v| binary(v, Opcode::Band, scalar.layout().maximum()).unwrap_or_else(|| dfg.resolve_aliases(v));
+            let word = low(group[0]);
+            if dfg.value_type(word) != I64 { return Ok(false); }
+            for (i, &v) in group.iter().enumerate().skip(1) {
+                if binary(low(v), Opcode::Ushr, (i * width * 8) as u64) != Some(word) {
+                    return Ok(false);
+                }
+            }
+            *output = word;
+        }
+
+        let start = self.loops.measure.then(std::time::Instant::now);
+        self.forget_local(dest);
+        let to = self.local_address(dest)?;
+        for (i, word) in words.iter().enumerate() {
+            self.fb.ins().store(MemFlagsData::new(), *word, to, (8 * i) as i32);
+        }
+        self.pairs.packed += 1;
+        if let Some(t) = start {
+            self.pairs.elapsed += t.elapsed().as_nanos();
+            self.pairs.record(format_args!("local{dest}:words({},{width})", words.len()));
+        }
+        Ok(true)
+    }
+
     // Whole local arrays only. These places require no evaluation, loan
     // traversal, or bounds check. The layout of a numeric scalar is dense
     // and its alignment divides its size. Check the array extent as well.

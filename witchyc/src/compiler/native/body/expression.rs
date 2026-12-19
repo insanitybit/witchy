@@ -49,6 +49,25 @@ impl Body<'_, '_> {
         Ok(self.fb.ins().symbol_value(I64, global))
     }
 
+    pub(super) fn frozen_global(
+        &mut self,
+        object: &std::sync::Arc<crate::compiler::logical_body::Frozen>,
+    ) -> Result<cranelift_codegen::ir::GlobalValue> {
+        let id = if let Some(&id) = self.frozen.get(object) {
+            id
+        } else {
+            let id = self.module.declare_anonymous_data(false, false).map_err(error)?;
+            let mut data = cranelift_module::DataDescription::new();
+            data.set_align(8);
+            data.define(if object.bytes.is_empty() { Box::new([0]) } else { object.bytes.as_slice().into() });
+            self.module.define_data(id, &data).map_err(error)?;
+            self.tables.record(id, &object.bytes, object.length);
+            self.frozen.insert(object.clone(), id);
+            id
+        };
+        Ok(self.module.declare_data_in_func(id, self.fb.func))
+    }
+
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Vec<Value>> {
         if (self.reuse.offset.is_some() || self.reuse.invariant.is_some())
             && let Some(op) = super::unroll::Operation::of(expr)
@@ -140,19 +159,7 @@ impl Body<'_, '_> {
             }
             Logical::Compile(..) => return Err(error("unevaluated static operation")),
             Logical::Frozen(object) => {
-                let id = if let Some(&id) = self.frozen.get(object) {
-                    id
-                } else {
-                    let id = self.module.declare_anonymous_data(false, false).map_err(error)?;
-                    let mut data = cranelift_module::DataDescription::new();
-                    data.set_align(8);
-                    data.define(if object.bytes.is_empty() { Box::new([0]) } else { object.bytes.as_slice().into() });
-                    self.module.define_data(id, &data).map_err(error)?;
-                    self.tables.record(id, &object.bytes, object.length);
-                    self.frozen.insert(object.clone(), id);
-                    id
-                };
-                let global = self.module.declare_data_in_func(id, self.fb.func);
+                let global = self.frozen_global(object)?;
                 let address = self.fb.ins().symbol_value(I64, global);
                 return Ok(vec![address, self.constant(object.length)]);
             }

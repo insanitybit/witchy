@@ -3,7 +3,7 @@
 //! unit, so two values used in the same loop always interfere.
 use super::{Layout, Logical, LogicalFunction, Place, Projection, Result, Stmt, Ty};
 use crate::compiler::{
-    logical_body::{Expr, InstanceCall},
+    logical_body::{Expr, Frozen, InstanceCall},
     logical_visit::Visit,
     semantic_types::Kind,
 };
@@ -16,6 +16,9 @@ struct Range {
     fixed_index: bool,
     fixed_store: bool,
     exposed: bool,
+    definitions: u32,
+    places: u32,
+    index_reads: u32,
 }
 
 #[derive(Default)]
@@ -28,6 +31,7 @@ pub(in crate::compiler::native) struct Plan {
     pub reused: usize,
     pub refused: usize,
     choices: Vec<LocalPlan>,
+    pub(super) tables: Vec<std::sync::Arc<Frozen>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -43,6 +47,7 @@ pub(super) enum Choice {
     Words,
     Nested,
     Share(usize),
+    Table(usize),
 }
 
 impl Plan {
@@ -76,7 +81,7 @@ impl Visit for Survey {
     fn statement(&mut self, s: &Stmt) {
         match s {
             Stmt::Set(id, _) => {
-                self.touch(*id);
+                self.touch(*id).definitions += 1;
             }
             Stmt::StorePlace(_, p, _, _) | Stmt::Replace(_, p, _)
                 if matches!(p.projections.as_slice(), [Projection::Index { value, .. }]
@@ -94,6 +99,11 @@ impl Visit for Survey {
     }
     fn operation(&mut self, e: &Expr) {
         match &e.kind {
+            Logical::ReadPlace(p) if !p.pointer
+                && matches!(p.projections.as_slice(), [Projection::Index { .. }]) =>
+            {
+                self.touch(p.root).index_reads += 1;
+            }
             Logical::Address(p) | Logical::SliceOf(p, _) | Logical::Stored(p, _) => {
                 self.touch(p.root).exposed = true;
             }
@@ -103,6 +113,7 @@ impl Visit for Survey {
     fn root(&mut self, p: &Place) {
         let nested = self.nested;
         let range = self.touch(p.root);
+        range.places += 1;
         match p.projections.as_slice() {
             [] | [Projection::Field { .. }] if !p.pointer => {}
             [Projection::Index { value, length, .. }] if !p.pointer => {
@@ -123,6 +134,35 @@ impl Visit for Survey {
             self.expr(e);
         }
     }
+}
+
+// The first touch must be a top-level definition. Count every occurrence
+// of the root, including destinations, loans and whole-value reads. Only
+// exact indexed reads may observe this storage. Keep index evaluation,
+// the original check sites and the full logical frame charge.
+fn literal_table(
+    f: &LogicalFunction, id: u32, ty: Ty, range: Range, layout: &Layout<'_>,
+) -> Option<Frozen> {
+    if !cfg!(target_endian = "little") || range.definitions != 1
+        || range.places == 0 || range.places != range.index_reads
+    {
+        return None;
+    }
+    let Stmt::Set(dest, value) = f.body.get(range.first.checked_sub(1)?)? else { return None };
+    if *dest != id || value.ty != ty { return None; }
+    let Kind::Array(element @ Ty::Unsigned(scalar), n @ 4..=256) = layout.types.get(ty)?.kind else {
+        return None;
+    };
+    let Logical::Aggregate(fields) = &value.kind else { return None };
+    if fields.len() != n as usize { return None; }
+    let width = usize::from(scalar.layout().size);
+    let mut bytes = Vec::with_capacity(width * fields.len());
+    for field in fields {
+        let Logical::U64(word) = field.kind else { return None };
+        if field.ty != element || word > scalar.layout().maximum() { return None; }
+        bytes.extend_from_slice(&word.to_le_bytes()[..width]);
+    }
+    Some(Frozen { bytes, length: u64::from(n), name: String::new() })
 }
 
 // Check the entire tree, including unused subobjects. Never represent
@@ -236,6 +276,15 @@ pub(in crate::compiler::native) fn analyze(
         }
         if r.exposed || f.addressed.contains(&l.id) {
             record!("local{id}=exposed");
+            continue;
+        }
+        if id >= f.params.len() && !l.mutable && r.indexed
+            && let Some(table) = literal_table(f, l.id, l.ty, r, layout)
+        {
+            record!("local{id}=table({})", table.length);
+            plan.choices[id].storage = Choice::Table(plan.tables.len());
+            plan.tables.push(std::sync::Arc::new(table));
+            plan.split += 1;
             continue;
         }
         let lanes = layout.lanes(l.ty)?;

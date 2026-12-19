@@ -49,6 +49,7 @@ enum Local {
     Nested(usize, usize),
     Bundle(usize, usize, Type),
     Stack(StackSlot, Ty),
+    Table(cranelift_codegen::ir::GlobalValue),
     Scalar(Variable, Type),
     VectorPair(Variable, Type),
     Words(usize, usize),
@@ -206,6 +207,9 @@ pub(super) fn lower(
         let count = layout.lanes(local.ty)?;
         let storage = if count == 0 {
             Local::Unit
+        } else if let aggregates::Choice::Table(index) = choices.choice(local.id) {
+            body.charge_frame(count)?;
+            Local::Table(body.frozen_global(&choices.tables[index])?)
         } else if count == 1
             && (matches!(
                 local.ty,
@@ -563,7 +567,8 @@ impl Body<'_, '_> {
             // A local that takes no bytes (a tuple or record of permission tokens alone): no
             // access reads through its address, so any word stands for it.
             Local::Unit => return Ok(self.fb.ins().iconst(I64, 0)),
-            Local::Scalar(..)
+            Local::Table(..)
+            | Local::Scalar(..)
             | Local::VectorPair(..)
             | Local::Words(..)
             | Local::Nested(..)
@@ -645,6 +650,7 @@ impl Body<'_, '_> {
         self.forget_local(local);
         let location = match self.locals[local as usize] {
             Local::Unit => return Ok(()),
+            Local::Table(_) => return Err(error("unexpected assignment to a constant table")),
             Local::Stack(_, ty) => Location::Address(self.local_address(local)?, ty),
             Local::Bundle(start, end, ty) => Location::Bundle(start, end, ty),
             Local::Scalar(var, ty) => Location::Scalar(var, ty),
@@ -741,6 +747,8 @@ impl Body<'_, '_> {
                 let slot = self.local_address(place.root)?;
                 self.load_word(slot)
             }
+            (false, Local::Table(global)) if matches!(place.projections.as_slice(), [Projection::Index { .. }]) =>
+                self.fb.ins().symbol_value(I64, global),
             (false, _) => self.local_address(place.root)?,
         };
         let mut ty = place.root_ty;
@@ -935,6 +943,10 @@ impl Body<'_, '_> {
             if pos < consumed { continue; }
             match statement {
                 Stmt::Set(local, value) => {
+                    // The sole, effect-free initializer was emitted as read-only module data.
+                    if matches!(self.locals[*local as usize], Local::Table(_)) {
+                        continue;
+                    }
                     if self.entry_grants.is_some() && matches!(value.kind, Logical::EntryAllocator)
                         && self.abi.inputs[*local as usize] == super::demand::Input::Omit {
                         continue;
@@ -959,6 +971,11 @@ impl Body<'_, '_> {
                         continue;
                     }
                     let values = self.expr(value)?;
+                    if self.pairs.array_moves && matches!(value.kind, Logical::Aggregate(_))
+                        && self.store_words(*local, &values)?
+                    {
+                        continue;
+                    }
                     self.set(*local, &values)?;
                 }
                 Stmt::StorePlace(_, place, _, value) | Stmt::Replace(_, place, value) => {
