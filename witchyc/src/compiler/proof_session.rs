@@ -1,5 +1,5 @@
 //! Bounded native checker; production use requires an explicit trusted builder record.
-use super::{proof_digest as digest, proof_measure::Measurements};
+use super::{proof_deadline::Deadline, proof_digest as digest, proof_measure::Measurements};
 use crate::diagnostic::Diagnostic;
 use std::{collections::BTreeMap, fs, io::{Read, Write}, os::unix::process::CommandExt,
     path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc, thread::JoinHandle, time::{Duration, Instant}};
@@ -284,7 +284,7 @@ impl Native {
             let result = input.write_all(&bytes).and_then(|_| input.flush());
             let _ = send.send((input, result));
         }));
-        let start = Instant::now();
+        let deadline = Deadline::start(self.child.id());
         let base = self.offset;
         let mut output = String::new();
         let payload = matches!(op, "CHECK_DIAG" | "CHECK" | "INSTALL_BODY");
@@ -303,7 +303,7 @@ impl Native {
                     Err(mpsc::TryRecvError::Empty) => (),
                 }
             }
-            if start.elapsed() > Duration::from_secs(10) { return Err(error("native diagnostic deadline")); }
+            if deadline.expired().is_some() { return Err(error("native diagnostic deadline")); }
             if io(fs::metadata(self.path.join("stderr")))?.len() != 0 { return Err(error("native diagnostic stderr refused")); }
             let length = io(fs::metadata(self.path.join("stdout")))?.len() as usize;
             if length < self.offset || length.saturating_sub(base) > 65536 { return Err(error("native diagnostic output bound")); }

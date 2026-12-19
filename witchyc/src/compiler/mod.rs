@@ -147,6 +147,7 @@ mod proof_cache;
 mod proof_session;
 mod proof_wire2;
 mod proof_measure;
+mod proof_deadline;
 mod proof_digest;
 mod scalar;
 

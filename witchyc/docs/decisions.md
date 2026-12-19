@@ -8679,3 +8679,8 @@ self calls that makes a record for another function in each pass is still a loop
 
 A copy that stays is done 16 bytes at a time without its padding, and a record literal is built
 where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` turns both off.
+- **A proof request is limited by CPU time** (2026-12-19). The checker's 10 seconds were elapsed
+  time, so on a machine running several builds a 3-second proof could be refused for waiting for a
+  core. A request may now use 10 seconds of CPU time, and is stopped after 60 elapsed seconds in
+  case the checker hangs (`proof_deadline.rs`). Both the standalone and the resident checker
+  follow it.
