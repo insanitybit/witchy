@@ -318,6 +318,38 @@ pub(super) fn annotate_with(
     Ok(tagged.len())
 }
 
+/// Verify the stores that were not direct projections of known records.
+/// The field pass preserves each store. It needs only separation from
+/// the incoming record bytes, never disjointness between payloads. Reuse
+/// the address walk and its limits even if some unrelated read prevented
+/// whole-function region tagging.
+pub(super) fn outside_records(
+    function: &ir::Function,
+    flow: &Flow,
+    roots: &[(Value, Root)],
+    views: &[(Value, Root)],
+    numbers: NumericInputs,
+    stores: &[(ir::Inst, Value)],
+) -> bool {
+    if stores.is_empty() { return true }
+    if roots.len() + views.len() > 32 { return false }
+    let roots = roots.iter().enumerate().map(|(i, (v, root))| (*v, (i as u32, root))).collect();
+    let analysis = Analysis {
+        steps: std::cell::Cell::new(0), function, cfg: &flow.cfg, domtree: &flow.domtree,
+        same: &flow.same, roots: &roots, numbers, tested: Default::default(),
+    };
+    for &(inst, address) in stores {
+        let Some(block) = function.layout.inst_block(inst) else { return false };
+        let Some(place) = analysis.pointer(address, block, 0) else { return false };
+        match analysis.base(place.base, place.at, 0) {
+            Base::Frame(_) | Base::Allocation(Group::Unique(_)) => {}
+            Base::Param(input) if views.iter().any(|(v, view)| *v == input && view.mutable) => {}
+            _ => return false,
+        }
+    }
+    analysis.steps.get() <= MAX_STEPS
+}
+
 /// An address: a base, a constant added to it, and whether anything else was added.
 struct Place {
     base: Value,

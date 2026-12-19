@@ -71,6 +71,16 @@ pub(super) const FIELD_CYCLE: Contract = Contract {
     consumers: "selects,Cranelift",
 };
 
+pub(super) const STATE_WORDS: Contract = Contract {
+    name: "statewords",
+    requires: "initialized exclusive scalar fields,known store roots,synchronous calls",
+    reads: "post-inline control,loan projections,call effects,liveness",
+    writes: "field arguments,entry loads,live refreshes,forwarded loads",
+    invalidates: "arguments,definitions,uses",
+    charges: "body size,fields,edges,refresh sites",
+    consumers: "selects,Cranelift",
+};
+
 pub(super) const BYTE_OUTPUT: Contract = Contract {
     name: "byteoutput",
     requires: "no workers or foreign code,stdout grant",

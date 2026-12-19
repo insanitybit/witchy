@@ -1,0 +1,419 @@
+//! Keep initialized fields of an exclusive loan in SSA across dispatch
+//! and nested loops. Stores stay visible at their original sites. At a
+//! call that could modify the field, end the old value's lifetime. Keep
+//! the first subsequent read or refresh on a live outgoing edge.
+use super::super::Regions;
+use super::{Field, Flow, Root, carry_field, clobber, field};
+use crate::compiler::native::alias::{self, NumericInputs};
+use cranelift_codegen::{
+    cursor::{Cursor, FuncCursor},
+    ir::{
+        Block, ExternalName, Function, Inst, InstBuilder, InstructionData as Data, MemFlagsData, Opcode as Op,
+        Value, types::I64,
+    },
+};
+use cranelift_module::FuncId;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(in crate::compiler::native) struct Loans<'a> {
+    pub roots: &'a [(Value, Root)],
+    pub views: &'a [(Value, Root)],
+    pub numbers: NumericInputs,
+    pub words: &'a [(Value, u64)],
+    pub synchronous: &'a dyn Fn(FuncId) -> bool,
+}
+
+impl Loans<'_> {
+    pub(in crate::compiler::native) fn eligible(&self, f: &Function, budget: usize) -> bool {
+        !self.words.is_empty()
+            && self.roots.len() <= 16
+            && (10..=640).contains(&f.dfg.num_insts())
+            && f.dfg.num_insts() <= budget
+    }
+
+    fn selected(&self, base: Value, cell: Field) -> bool {
+        cell.ty == I64
+            && cell.start % 8 == 0
+            && cell.end <= 512
+            && self.words.iter().any(|&(v, mask)| v == base && mask & (1 << (cell.start / 8)) != 0)
+    }
+}
+
+#[derive(Default)]
+struct Graph {
+    incoming: BTreeMap<Block, usize>,
+    // A jump table can pass a dominating SSA value to a forward
+    // single-predecessor arm, but cannot supply a new block argument.
+    table_joins: BTreeSet<Block>,
+    headers: Vec<Block>,
+}
+
+impl Graph {
+    fn new(f: &Function, flow: &Flow) -> Option<Self> {
+        let d = &f.dfg;
+        let mut graph = Self::default();
+        let mut seen = BTreeSet::new();
+        let mut tables = BTreeSet::new();
+        let mut edges = 0;
+        for block in f.layout.blocks() {
+            if seen.len() == 128 {
+                return None;
+            }
+            seen.insert(block);
+            let term = d.insts[f.layout.last_inst(block)?];
+            let targets = term.branch_destination(&d.jump_tables, &d.exception_tables);
+            if targets.is_empty() {
+                continue;
+            }
+            if !matches!(term.opcode(), Op::Jump | Op::Brif | Op::BrTable) {
+                return None;
+            }
+            edges += targets.len();
+            if edges > 160 {
+                return None;
+            }
+            for target in targets {
+                let dest = target.block(&d.value_lists);
+                *graph.incoming.entry(dest).or_default() += 1;
+                if term.opcode() == Op::BrTable {
+                    tables.insert(dest);
+                    if seen.contains(&dest) {
+                        graph.table_joins.insert(dest);
+                    }
+                }
+                if flow.domtree.is_reachable(block)
+                    && flow.domtree.block_dominates(dest, block)
+                    && !graph.headers.contains(&dest)
+                {
+                    if graph.headers.len() == 8 {
+                        return None;
+                    }
+                    graph.headers.push(dest);
+                }
+            }
+        }
+        if graph.headers.is_empty() || graph.incoming.contains_key(&f.layout.entry_block()?) {
+            return None;
+        }
+        graph.table_joins.extend(tables.into_iter().filter(|b| graph.incoming[b] != 1));
+        Some(graph)
+    }
+}
+
+struct Candidate {
+    base: Value,
+    field: Field,
+    loads: usize,
+    changed: bool,
+}
+
+enum Event {
+    Read(Field),
+    Store(Field, Value),
+    Call(Option<super::super::Writes>),
+}
+
+struct Accesses {
+    fields: Vec<Candidate>,
+    events: Vec<(Block, Inst, Event)>,
+}
+
+impl Accesses {
+    fn collect(
+        f: &Function,
+        flow: &Flow,
+        graph: &Graph,
+        loans: &Loans,
+        regions: &Regions,
+        print: FuncId,
+    ) -> Option<Self> {
+        let d = &f.dfg;
+        let mut fields: Vec<Candidate> = vec![];
+        let mut indirect = vec![];
+        let mut events = vec![];
+        for block in f.layout.blocks().filter(|&b| flow.domtree.is_reachable(b)) {
+            let in_loop = graph.headers.iter().any(|&h| flow.domtree.block_dominates(h, block));
+            for i in f.layout.block_insts(block) {
+                let data = d.insts[i];
+                let op = data.opcode();
+                let event = match data {
+                    Data::Call { opcode: Op::Call, func_ref, .. } => {
+                        let ExternalName::User(r) = d.ext_funcs[func_ref].name else { return None };
+                        let name = &f.params.user_named_funcs()[r];
+                        if name.namespace != 0 {
+                            return None;
+                        }
+                        let id = FuncId::from_u32(name.index);
+                        if id == print {
+                            continue;
+                        }
+                        if !(loans.synchronous)(id) {
+                            return None;
+                        }
+                        Event::Call(regions.call_writes(f, Some(flow), loans.roots, i))
+                    }
+                    Data::Load { opcode: Op::Load, .. } | Data::Store { .. } => {
+                        let store = matches!(data, Data::Store { .. });
+                        let known = field(f, flow, i).and_then(|(base, cell)| {
+                            let (_, root) = loans.roots.iter().find(|(v, _)| *v == base)?;
+                            Some((base, cell, root))
+                        });
+                        let Some((base, cell, root)) = known else {
+                            if let Data::Store { args: [_, addr], flags, .. } = data {
+                                if indirect.len() == 32
+                                    || d.mem_flags[flags].with_alias_region(None) != MemFlagsData::new()
+                                {
+                                    return None;
+                                }
+                                indirect.push((i, addr));
+                            }
+                            continue;
+                        };
+                        if store {
+                            // Do not classify payloads across a possible owner exchange.
+                            if !root.mutable
+                                || cell.end > i64::from(root.bytes)
+                                || root
+                                    .owners
+                                    .iter()
+                                    .any(|&offset| offset < cell.end && cell.start < offset + 8)
+                            {
+                                return None;
+                            }
+                        }
+                        if !store && !loans.selected(base, cell) {
+                            continue;
+                        }
+                        if d.mem_flags[cell.flags?].with_alias_region(None) != MemFlagsData::new() {
+                            return None;
+                        }
+                        if in_loop && loans.selected(base, cell) {
+                            if let Some(c) = fields.iter_mut().find(|c| c.field == cell) {
+                                c.loads += usize::from(!store);
+                                c.changed |= store;
+                            } else if fields.len() < 8 {
+                                fields.push(Candidate {
+                                    base,
+                                    field: cell,
+                                    loads: usize::from(!store),
+                                    changed: store,
+                                });
+                            }
+                        }
+                        if let Data::Store { args: [value, _], .. } = data {
+                            Event::Store(cell, value)
+                        } else {
+                            Event::Read(cell)
+                        }
+                    }
+                    _ if clobber(op) => return None,
+                    _ => continue,
+                };
+                events.push((block, i, event));
+            }
+        }
+        fields.retain(|c| c.changed && c.loads >= 2);
+        if fields.is_empty()
+            || !alias::outside_records(f, flow, loans.roots, loans.views, loans.numbers, &indirect)
+        {
+            return None;
+        }
+        fields.sort_by_key(|c| std::cmp::Reverse(c.loads));
+        Some(Self { fields, events })
+    }
+}
+
+#[derive(Default)]
+struct Edits {
+    live: BTreeSet<Block>,
+    refresh: BTreeSet<Block>,
+    writes: BTreeMap<Inst, Value>,
+    reads: BTreeSet<Inst>,
+}
+
+#[derive(Clone, Copy)]
+enum Last {
+    Written,
+    Clobbered,
+}
+
+impl Edits {
+    fn plan(f: &Function, flow: &Flow, graph: &Graph, accesses: &Accesses, cell: Field) -> Option<Self> {
+        let mut edits = Self::default();
+        let mut last = BTreeMap::new();
+        for &(b, i, ref ev) in &accesses.events {
+            match ev {
+                Event::Read(other) if *other == cell => match last.get(&b) {
+                    Some(Last::Clobbered) => {
+                        // Reuse this original load, avoiding a speculative refresh.
+                        edits.writes.insert(i, f.dfg.first_result(i));
+                        last.insert(b, Last::Written);
+                    }
+                    state => {
+                        if state.is_none() {
+                            edits.live.insert(b);
+                        }
+                        edits.reads.insert(i);
+                    }
+                },
+                Event::Store(other, value) if *other == cell => {
+                    edits.writes.insert(i, *value);
+                    last.insert(b, Last::Written);
+                }
+                Event::Store(other, _) if cell.overlaps(*other) => return None,
+                Event::Call(writes) if writes.as_ref().is_none_or(|w| w.clobbers(cell)) => {
+                    last.insert(b, Last::Clobbered);
+                }
+                _ => {}
+            }
+        }
+        // Include dead predecessors of live joins so every edge has the
+        // right arity even before unreachable blocks are removed.
+        let mut stack = edits.live.iter().copied().collect::<Vec<_>>();
+        while let Some(b) = stack.pop() {
+            for pred in flow.cfg.pred_iter(b) {
+                match last.get(&pred.block) {
+                    Some(Last::Written) => {}
+                    Some(Last::Clobbered) => {
+                        edits.refresh.insert(pred.block);
+                    }
+                    None if edits.live.insert(pred.block) => stack.push(pred.block),
+                    None => {}
+                }
+            }
+        }
+        if !edits.live.is_disjoint(&graph.table_joins)
+            || !graph.headers.iter().any(|h| edits.live.contains(h))
+            || edits.refresh.len() > 4
+            || edits.reads.len()
+                <= edits.refresh.len() + usize::from(edits.live.contains(&f.layout.entry_block()?))
+        {
+            return None;
+        }
+        Some(edits)
+    }
+
+    fn apply(mut self, f: &mut Function, graph: &Graph, candidate: &Candidate) {
+        let entry = f.layout.entry_block().unwrap();
+        let flags = f.dfg.mem_flags[candidate.field.flags.unwrap()];
+        let load = |f: &mut Function, before| {
+            FuncCursor::new(f).at_inst(before).ins().load(
+                I64,
+                flags,
+                candidate.base,
+                candidate.field.start as i32,
+            )
+        };
+        let initial = if self.live.contains(&entry) {
+            load(f, f.layout.first_inst(entry).unwrap())
+        } else {
+            // No incoming state: the SSA builder uses only the word type.
+            *self.writes.values().next().unwrap()
+        };
+        for b in self.refresh {
+            let before = f.layout.last_inst(b).unwrap();
+            let value = load(f, before);
+            let inst = f.dfg.value_def(value).unwrap_inst();
+            self.writes.insert(inst, value);
+        }
+        carry_field(f, entry, initial, &graph.incoming, &self.writes, &self.reads, Some(&self.live));
+    }
+}
+
+#[derive(Default)]
+pub(in crate::compiler::native) struct Counts {
+    pub fields: usize,
+    pub reads: usize,
+    pub refreshes: usize,
+}
+
+pub(in crate::compiler::native) fn forward(
+    f: &mut Function,
+    flow: &Flow,
+    loans: &Loans,
+    regions: &Regions,
+    print: FuncId,
+) -> Option<Counts> {
+    let graph = Graph::new(f, flow)?;
+    let accesses = Accesses::collect(f, flow, &graph, loans, regions, print)?;
+    // Plan before editing any edge operands or changing any definitions.
+    let mut plans = vec![];
+    let mut counts = Counts::default();
+    for candidate in &accesses.fields {
+        if let Some(edits) = Edits::plan(f, flow, &graph, &accesses, candidate.field) {
+            counts.fields += 1;
+            counts.reads += edits.reads.len();
+            counts.refreshes += edits.refresh.len();
+            plans.push((candidate, edits));
+            if plans.len() == 2 {
+                break;
+            }
+        }
+    }
+    for (candidate, edits) in plans {
+        edits.apply(f, &graph, candidate);
+    }
+    Some(counts)
+}
+
+#[test]
+fn private_state_keeps_all_stores_and_requires_independent_destinations() {
+    use cranelift_codegen::ir::AbiParam;
+    use cranelift_codegen::settings;
+    for case in ["payload", "view", "unknown", "exchange", "partial", "fence", "shared"] {
+        let mut f = Function::new();
+        f.signature.params.resize(2, AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let [entry, header, body, exit] = std::array::from_fn(|_| {
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            b
+        });
+        let record = f.dfg.append_block_param(entry, I64);
+        let input = f.dfg.append_block_param(entry, I64);
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        let flags = MemFlagsData::new();
+        c.ins().jump(header, &[]);
+        c.goto_bottom(header);
+        let n = c.ins().load(I64, flags, record, 8);
+        c.ins().brif(n, body, &[], exit, &[]);
+        c.goto_bottom(body);
+        let old = c.ins().load(I64, flags, record, 8);
+        let ptr = c.ins().load(I64, flags, record, 0);
+        let side = match case {
+            "payload" => c.ins().store(flags, old, ptr, 0),
+            "exchange" => c.ins().store(flags, input, record, 0),
+            "partial" => c.ins().istore8(flags, old, record, 9),
+            "fence" => c.ins().fence(),
+            _ => c.ins().store(flags, old, input, 0),
+        };
+        let next = c.ins().iadd_imm_s(old, -1);
+        let update = c.ins().store(flags, next, record, 8);
+        c.ins().jump(header, &[]);
+        c.goto_bottom(exit);
+        c.ins().return_(&[n]);
+        let flow = Flow::new(&f);
+        let before = f.display().to_string();
+        let mut views = Vec::new();
+        if matches!(case, "view" | "shared") {
+            views.push((input, Root { mutable: case == "view", owners: Default::default(), bytes: 0 }));
+        }
+        let loans = Loans {
+            roots: &[(record, Root { mutable: true, owners: [0].into(), bytes: 16 })],
+            views: &views,
+            numbers: Default::default(),
+            words: &[(record, 2)],
+            synchronous: &|_| false,
+        };
+        let counts =
+            forward(&mut f, &flow, &loans, &Regions::default(), FuncId::from_u32(0)).unwrap_or_default();
+        if matches!(case, "payload" | "view") {
+            assert_eq!(counts.reads, 2, "{case}");
+            assert_eq!(f.layout.inst_block(side), Some(body));
+            assert_eq!(f.layout.inst_block(update), Some(body));
+        } else {
+            assert_eq!(before, f.display().to_string(), "{case}");
+        }
+        cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+    }
+}

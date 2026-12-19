@@ -3,6 +3,8 @@
 //! An unconditional first load or an exact typed field establishes
 //! initialization. A plain scalar loan establishes it for a single word,
 //! including when the first use is conditional or in a nested loop.
+pub(in crate::compiler::native) mod state;
+
 use super::{Field, Flow, Root, clobber, direct_place};
 use crate::compiler::native::inline::carry_field;
 use cranelift_codegen::{

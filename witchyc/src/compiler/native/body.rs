@@ -121,6 +121,8 @@ pub(super) struct Lowered {
     /// Direct, initialized integer fields of exclusive record loans.
     /// Bit n names the word at byte offset 8 * n.
     pub mutable_words: Vec<(Value, u64)>,
+    /// Including fields of nested records and direct buffer descriptors.
+    pub state_words: Vec<(Value, u64)>,
     /// Data views partition storage. Only an initialized plain word
     /// records a nonzero extent here. A slice may be empty.
     pub views: Vec<(Value, super::alias::Root)>,
@@ -145,6 +147,7 @@ pub(super) fn lower(
     check_allocations: bool,
     price_guards: bool,
     promote_fields: bool,
+    carry_state: bool,
     choices: &aggregates::Plan,
     contents: &contents::Bounds,
     constraints: &[super::demand::Bound],
@@ -273,6 +276,8 @@ pub(super) fn lower(
     let mut roots = Vec::new();
     let mut entry_words = Vec::new();
     let mut mutable_words = Vec::new();
+    let mut state_words = Vec::new();
+    let mut fields_left = 64usize;
     let mut views = Vec::new();
     let mut numbers = super::alias::NumericInputs::default();
     let mut bounds = Vec::new();
@@ -366,6 +371,12 @@ pub(super) fn lower(
                 }
                 if mask != 0 { mutable_words.push((*value, mask)); }
             }
+            if carry_state && root.mutable && fields_left > 0 && state_words.len() < 8
+                && let Ty::Borrow { pointee, .. } = *ty
+            {
+                let mask = record_words(layout, pointee.ty(), 0, 0, &mut fields_left)?;
+                if mask != 0 { state_words.push((*value, mask)); }
+            }
             roots.push((*value, root));
         } else if let Ty::Borrow { mutable, pointee } = *ty {
             // A shared record can contain interior-mutable cells. It
@@ -448,11 +459,38 @@ pub(super) fn lower(
         roots,
         entry_words,
         mutable_words,
+        state_words,
         views,
         numbers,
         bounds,
         lookups: body.lookups,
     })
+}
+
+// Only fixed, initialized scalar projections qualify for an extra read.
+// Do not include padding, hidden allocation handles or inactive arms.
+fn record_words(
+    layout: &Layout, ty: Ty, base: u64, depth: usize, left: &mut usize,
+) -> Result<u64> {
+    use crate::compiler::{scalar::Scalar, semantic_types::Kind};
+    let Some(record) = layout.types.get(ty) else { return Ok(0) };
+    if depth >= 4 || !matches!(record.kind, Kind::Record(_)) { return Ok(0) }
+    let mut mask = 0;
+    for i in 0..record.fields.len() {
+        if *left == 0 { break }
+        *left -= 1;
+        let field = layout.field(ty, i as u32)?;
+        let offset = base + u64::from(field.byte_offset);
+        if offset >= 512 { continue }
+        match field.ty {
+            Ty::I64 | Ty::U64 | Ty::Unsigned(Scalar::Size64) if offset % 8 == 0 => {
+                mask |= 1 << (offset / 8);
+            }
+            Ty::Aggregate(_) => mask |= record_words(layout, field.ty, offset, depth + 1, left)?,
+            _ => {}
+        }
+    }
+    Ok(mask)
 }
 
 /// A record or array whose storage the loan rule separates. For a shared

@@ -5778,6 +5778,150 @@ fn main(console: Console<Write>):
     assert small == body(source, "main", WITCHY_NATIVE_OPT_DISABLE="fragments"), small
 
 
+def check_dispatch_state():
+    src = Path(tmp) / "dispatch.wy"
+    src.write_text("""import console
+import vec
+
+type Action:
+    Put
+    Advance
+    Back
+    Inspect
+    Repeat
+    End
+
+type Cursor:
+    pos: U64
+    trace: U64
+
+type State:
+    cursor: Cursor
+    cells: Vec<U64>
+
+fn walk(mem: &Allocator, events: &[Action], s: &mut State, depth: U64):
+    for step in events:
+        match step:
+            Advance:
+                s.cursor.pos += 1
+                if s.cursor.pos >= s.cells.len():
+                    if let Err(back) = s.cells.push_mut(mem, 0):
+                        return
+            Back:
+                if s.cursor.pos != 0:
+                    s.cursor.pos -= 1
+            Put:
+                let i = s.cursor.pos
+                s.cells[i] = s.cells[i] + i + 1
+            Inspect:
+                let value = s.cells[s.cursor.pos]
+                s.cursor.trace = (s.cursor.trace * 7 + value) % 1009
+            Repeat:
+                if depth > 0:
+                    walk(mem, events, s, depth - 1)
+            End:
+                if depth == 0:
+                    return
+
+type Track:
+    position: U64
+    side: U64
+
+type Window:
+    current: Track
+    initial: U64
+
+fn replace(w: &mut Window, n: U64):
+    w.current.position = n * 4 + 3
+
+fn turn(w: &mut Window) -> &mut U64:
+    return &mut w.current.position
+
+fn count(w: &mut Window, n: U64) -> U64:
+    if n == 0:
+        return w.current.position
+    let mut sum: U64 = 0
+    for i in 0..n:
+        w.current.position += 5
+        if i % 2 == 1:
+            replace(w, i)
+            sum += w.current.position
+        sum += w.current.position
+        if i % 3 == 1:
+            replace(w, i * 2)
+    return sum + w.current.position
+
+fn borrow(w: &mut Window, n: U64) -> U64:
+    if n == 0:
+        return w.current.position
+    let mut sum: U64 = 0
+    for i in 0..n:
+        w.current.position += 5
+        if i % 2 == 1:
+            let item = turn(w)
+            *item = 50 + i
+        sum += w.current.position
+    return sum + w.current.position
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(cells): Vec<U64> = Vec.filled(&heap, 1, 5) else Err(code):
+        return
+    let mut state = State(Cursor(0, 0), cells)
+    let items: [Action; 13] = [Put, Inspect, Advance, Put, Put, Repeat, Inspect, Advance, End, Back, Put, Inspect, Advance]
+    walk(&heap, items.slice(), &mut state, 4)
+    out.print_int(state.cursor.pos)
+    out.print_int(state.cursor.trace)
+    out.print_int(state.cells.len())
+    out.print_int(state.cells[3])
+    state.cells.close()
+    for n in 0..19:
+        let mut w = Window(Track(3, 1), n)
+        out.print_int(count(&mut w, n))
+        out.print_int(w.current.position)
+        out.print_int(borrow(&mut w, n))
+        out.print_int(w.current.position)
+""")
+    expected = [10, 311, 11, 12]
+    for n in range(19):
+        pos, total = 3, 0
+        for i in range(n):
+            pos += 5
+            if i % 2:
+                pos = i * 4 + 3
+                total += pos
+            total += pos
+            if i % 3 == 1:
+                pos = i * 8 + 3
+        expected.extend([total + pos, pos])
+        total = 0
+        for i in range(n):
+            pos = 50 + i if i % 2 else pos + 5
+            total += pos
+        expected.extend([total + pos, pos])
+    expected = "".join(f"{x}\n" for x in expected).encode()
+    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="statewords")
+    report = src.with_suffix(".tsv")
+    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_REPORT=str(report))
+    slow = inspected_functions(src, expected, "--allocator", **disabled)
+    with report.open() as stream:
+        row, = [r for r in csv.DictReader(stream, delimiter="\t")
+                if r["pass"] == "statewords" and r["instance_key"].startswith("walk@")]
+    assert row["status"] == "applied" and "fields=2" in row["decisions"], row
+    # Both fields survive dispatch. Reacquire their current values from
+    # the record after recursive work and buffer growth.
+    assert "br_table " in fast["walk"] and "call " in fast["walk"], fast["walk"]
+    assert fast["walk"].count("load.i64") < slow["walk"].count("load.i64")
+    assert fast["walk"].count("store") == slow["walk"].count("store")
+    isolated = dict(WITCHY_NATIVE_INLINING="off")
+    fast = inspected_functions(src, expected, "--allocator", **isolated)
+    slow = inspected_functions(src, expected, "--allocator", **isolated, **disabled)
+    assert fast["count"].count("load.i64") < slow["count"].count("load.i64")
+    # A returned exclusive borrow can modify the field later.
+    assert fast["borrow"] == slow["borrow"] and "call " in fast["borrow"]
+    inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_BUDGET="1")
+    inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_CHECKED="1")
+
+
 def check_field_cycle():
     source = Path(tmp) / "field.wy"
     source.write_text("""import console
@@ -14510,7 +14654,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents])
+CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_dispatch_state])
 
 
 def run_checks(checks, jobs):

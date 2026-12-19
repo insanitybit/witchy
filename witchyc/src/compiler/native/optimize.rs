@@ -137,6 +137,7 @@ pub(super) struct Pipeline {
     field_pairs: bool,
     field_word_budget: usize,
     pub(super) field_cycle_budget: usize,
+    pub(super) state_words_budget: usize,
     word_state_budget: usize,
     threshold_budget: usize,
     motion_budget: usize,
@@ -357,6 +358,7 @@ impl Pipeline {
         let mut overwrites = literals;
         let mut regions = literals && super::alias::enabled();
         let mut field_cycle = literals;
+        let mut state_words = literals;
         let mut word_state = literals;
         let mut thresholds = literals;
         let mut field_motion = literals;
@@ -610,6 +612,7 @@ impl Pipeline {
                 "overwrites" => overwrites = false,
                 "regions" => regions = false,
                 "fieldcycle" => field_cycle = false,
+                "statewords" => state_words = false,
                 "wordstate" => word_state = false,
                 "thresholds" => thresholds = false,
                 "fieldmotion" => field_motion = false,
@@ -710,6 +713,7 @@ impl Pipeline {
             field_motion,
             pre,
             field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
+            state_words_budget: if regions && field_cycle && state_words && joined { cap(65536) } else { 0 },
             word_state_budget: if regions && word_state { cap(32768) } else { 0 },
             threshold_budget: if thresholds && scalar { cap(32768) } else { 0 },
             unroll,
@@ -2393,10 +2397,11 @@ impl Pipeline {
         projected_result: bool,
         placement: &mut Vec<cranelift_codegen::ir::Inst>,
         id: FuncId,
-        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
         mutable_words: &[(cranelift_codegen::ir::Value, u64)],
         print: FuncId,
+        state: super::regions::cycle::state::Loans<'_>,
     ) -> Result<(), Diagnostic> {
+        let roots = state.roots;
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = self.scalar_settings();
         values.projected_result = projected_result;
@@ -2655,6 +2660,7 @@ impl Pipeline {
                 report.region_refresh(index, wave, "returned-field", outcome, cost, start).map_err(error)?;
             }
         }
+        let mut carried = false;
         if let Some(current) = &mut flow
             && super::regions::cycle::candidate(f, roots, self.field_cycle_budget)
         {
@@ -2663,11 +2669,29 @@ impl Pipeline {
             self.field_cycle_budget -= visits;
             pending.before_values(f, current, true);
             let count = super::regions::cycle::forward(f, current, roots, mutable_words, &self.regions, print).unwrap_or(0);
+            carried = count != 0;
             if let (Some(report), Some(start)) = (&mut self.report, start) {
                 let status = if count != 0 { "applied" } else { "no-match" };
                 report.row(contracts::FIELD_CYCLE, index, "post-simplify", "", format_args!(
                     "{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
+            }
+        }
+        if !carried && state.eligible(f, self.state_words_budget)
+            && let Some(current) = &mut flow
+        {
+            let start = self.report.as_ref().map(|_| Instant::now());
+            let visits = f.dfg.num_insts();
+            self.state_words_budget -= visits;
+            pending.before_values(f, current, true);
+            let counts = super::regions::cycle::state::forward(f, current, &state, &self.regions, print)
+                .unwrap_or_default();
+            if let (Some(report), Some(start)) = (&mut self.report, start) {
+                let status = if counts.fields != 0 { "applied" } else { "no-match" };
+                let detail = format!("fields={} refreshes={}", counts.fields, counts.refreshes);
+                report.row(contracts::STATE_WORDS, index, "post-simplify", &detail, format_args!(
+                    "{index}\t{status}\t{visits}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    counts.reads, start.elapsed().as_nanos())).map_err(error)?;
             }
         }
         // Consume the simplified graph after all queries using the old flow.

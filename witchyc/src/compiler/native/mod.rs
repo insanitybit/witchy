@@ -897,6 +897,7 @@ fn object(
             check_allocations,
             price_guards,
             optimizer.field_cycle_budget != 0 && !source.suspends,
+            optimizer.state_words_budget != 0 && !source.suspends,
             &choices,
             &contents,
             demanded.bounds.get(&i).map(Vec::as_slice).unwrap_or_default(),
@@ -1013,7 +1014,15 @@ fn object(
             flow.refresh_arguments(&context.func);
         }
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
-            &mut placement, function.id, &lowered.roots, &lowered.mutable_words, print)?;
+            &mut placement, function.id, &lowered.mutable_words, print, regions::cycle::state::Loans {
+                roots: &lowered.roots, views: &lowered.views, numbers: lowered.numbers,
+                words: &lowered.state_words,
+                // Only a checked synchronous call returning plain data can
+                // end an exclusive reborrow and permit an immediate refresh.
+                synchronous: &|id| functions.binary_search_by_key(&id, |func| func.id)
+                    .is_ok_and(|j| !plan.instances[j].function.suspends
+                        && layout.is_plain_data(functions[j].result)),
+            })?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i, "post-simplify", false)?;
         if let Some(site) = lowered.filtered {
