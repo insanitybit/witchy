@@ -176,19 +176,22 @@ fn sighted(regex: &Regex, dfa: &mut Dfa, rear: &mut Rear, text: &[U8], from: U64
     (*dfa).skipped = (*dfa).skipped + next - from
     return if next == to: NONE else: next
 
-// Whether there is no match for sure, found out with the least to do. Only asked of whole texts.
-fn dismissed(regex: &Regex, cache: &mut Cache, which: U64, input: Input) -> Bool:
-    if input.from != 0 || input.to != input.text.len() || input.anchored || (*cache).apart || ((*regex).tailed && !(*regex).rooted):
-        return false
+// Whether a whole text has a match, if that can be told with little to do: ABSENT or UNSURE, or with
+// `soon` PRESENT too.
+fn dismissed(regex: &Regex, cache: &mut Cache, which: U64, input: Input, soon: Bool) -> U64:
+    if input.from != 0 || input.to != input.text.len() || input.anchored || (*cache).apart:
+        return UNSURE
     if input.to < (*regex).least:
-        return true
+        return ABSENT
+    if (*regex).tailed && !(*regex).rooted:
+        return dismiss_end((*cache).rear.cell(0), input.text, soon)
     let dfa = (*cache).dfas.cell_mut(which)
     if !(*dfa).skips:
-        return dismiss((*regex).program.cell(0), dfa, input.text, 0, (*regex).rooted)
+        return dismiss((*regex).program.cell(0), dfa, input.text, 0, (*regex).rooted, soon)
     if !is_absent((*regex).filter.cell(0), input.text):
-        return false
+        return UNSURE
     (*dfa).skipped = (*dfa).skipped + input.to
-    return true
+    return ABSENT
 
 // Search with the automaton, or the PikeVM when that gives up.
 // `seen`: whether `sighted` has been asked already.
@@ -349,8 +352,9 @@ impl Regex:
         return self.is_match_in(cache, Input.of(text))
 
     pub fn is_match_in(self: &Regex, cache: &mut Cache, given: Input) -> Bool:
-        if dismissed(self, cache, 0, given):
-            return false
+        let told = dismissed(self, cache, 0, given, true)
+        if told != UNSURE:
+            return told == PRESENT
         let input = if (*self).utf8: given.whole() else: given
         if input.from > input.to:
             return false
@@ -361,7 +365,7 @@ impl Regex:
         return self.find_in(cache, Input.of(text))
 
     pub fn find_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
-        if dismissed(self, cache, 0, given):
+        if dismissed(self, cache, 0, given, false) == ABSENT:
             return None
         let input = if (*self).utf8: given.whole() else: given
         return self.find_whole(cache, input)
@@ -382,7 +386,7 @@ impl Regex:
 
     pub fn captures_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
         let which = (*cache).dfas.len() - 1
-        if dismissed(self, cache, which, given):
+        if dismissed(self, cache, which, given, false) == ABSENT:
             return None
         let input = if (*self).utf8: given.whole() else: given
         return self.captures_whole(cache, input)
