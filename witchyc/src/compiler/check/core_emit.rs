@@ -633,7 +633,7 @@ impl<'p> Emitter<'p> {
                 // A closure's or generator's record: after its type arguments' lifetimes, one for
                 // each reference it holds (`make_adt`).
                 let (made, start) = (self.compiler_made(name), names.len());
-                let mut rest = |names: &mut Vec<String>, env: &mut LtEnv| -> R<()> { if made { while names.len() < start + n { names.push(env.lt(None)?); } } Ok(()) };
+                let rest = |names: &mut Vec<String>, env: &mut LtEnv| -> R<()> { if made { while names.len() < start + n { names.push(env.lt(None)?); } } Ok(()) };
                 let declared = self.records.get(name.as_str()).map(|r| r.0.len()).or_else(|| self.sums.get(name.as_str()).map(|s| s.0.len())).unwrap_or(0);
                 let written: Vec<&a::Type> = args.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).collect();
                 if written.is_empty() { for _ in 0..declared { names.push(env.lt(None)?); } }
@@ -2081,6 +2081,12 @@ impl<'e, 'p> Body<'e, 'p> {
                         self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name}{lts} (params (b {input})) (result {output}))")));
                         return self.temp(format!("(call {name} {owner})"), item);
                     }
+                    // `memory.first_word()`, `memory.in_task()`: a number about the task this runs in,
+                    // read from nothing the program holds (calls/memory.rs).
+                    if n == "memory" && matches!(method.as_str(), "first_word" | "in_task") && args.is_empty() {
+                        let f = self.e.op("task-word");
+                        return self.temp(format!("(call {f})"), if method == "in_task" { Ty::Bool } else { Ty::U64 });
+                    }
                     if matches!(n.as_str(), "memory" | "provider") { return out("compiler operation", format!("{n}.{method}")); }
                     let key = format!("{n}.{method}");
                     if self.resolve(&key, module).is_none() && self.e.layouts.unsigned(n).is_some() || matches!(n.as_str(), "I64" | "F64") && self.resolve(&key, module).is_none() {
@@ -2123,7 +2129,10 @@ impl<'e, 'p> Body<'e, 'p> {
                 let Some(owner) = self.e.layouts.impl_owner(owner_ty).map(|c| c.into_owned()) else { return out("method", format!("on {}", self.e.show(rt))) };
                 let key = format!("{owner}.{method}");
                 if matches!(rt, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool) && self.resolve(&key, module).is_none() { return self.number_op(method, Some(rv), args); }
-                let key = self.resolve(&key, module).ok_or_else(|| Out { reason: "callee without a signature", detail: key.clone() })?;
+                // A method with one implementation under another key (a closure's `call_once#0`): the
+                // one the checker takes (`method_named`).
+                let only = || { let mut found = crate::compiler::methods::implementations(&self.e.signatures, &owner, method); let first = found.next()?; found.next().is_none().then(|| first.0.clone()) };
+                let key = self.resolve(&key, module).or_else(only).ok_or_else(|| Out { reason: "callee without a signature", detail: key.clone() })?;
                 self.receiver = Some(((**receiver).clone(), began));
                 self.invoke(&key, Some(rv), args, expected)
             }
@@ -2755,6 +2764,7 @@ impl Emitter<'_> {
             "neg" => ("op-unary", "(params (x int))", "int"),
             "text" => ("text-literal", "(params)", "(& static int)"),
             "host-read" => ("host-read", "(lt a) (params (h (& a int)))", "int"),
+            "task-word" => ("task-word", "(params)", "int"),
             "print-bytes" => ("console-print-bytes", "(lt a b) (params (console (& a int)) (bytes (& b int)))", "int"),
             "print" => ("console-print", "(lt a) (params (console (& a int)) (x int))", "int"),
             // A slice's own operations (calls.rs): what is lent is lent from the slice.
