@@ -1,0 +1,11 @@
+// Refused: the same through a callee.
+import console
+fn put<'a>(a: &mut [&'a U64; 2], n: &'a U64):
+    a[0] = n
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&x, &x]
+    put(&mut a, &y)
+    y = 9
+    console.print_int(*a[0])

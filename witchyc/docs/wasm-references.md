@@ -37,9 +37,8 @@ written, moved, closed or lent with `&mut`: "this value is lent: a reference
 into it is still in use".
 
 A record may hold `&` references (it is then a view, and keeps their loans while it is
-used). A reference cannot be stored in a `Buffer` or an array, and a plain reference
-variable cannot be assigned again. A reference may point at a view record, but not at a
-sum that itself contains references. The checker tracks
+used). A `Vec`, a box and [an array](#arrays-of-references-and-the-slots-of-references)
+hold them too; a `Buffer` does not. The checker tracks
 loans on bindings and match payloads; a record that holds references declares their
 lifetimes ([Lifetimes](#lifetimes)), and a value of it keeps what they name lent.
 
@@ -315,6 +314,35 @@ Three forms still take a `let`:
 
 In a function with a proof the value read is an unknown number, and no clause may name it.
 
+## Arrays of references, and the slots of references
+
+```
+let mut best = [&a, &b]
+best[0] = &c
+for r in &best:
+    total += **r
+```
+
+An array holds `&` references and values that hold them, as a `Vec` does. It keeps lent what
+any of its elements borrows, until its last use (`references/array-*.wy`): an index is in
+general known only as the program runs, so the elements' loans are one set. What it still
+refuses:
+
+- A `&mut` element. An implementation limit, shared with `Vec`: two indexes would have to be
+  proved different before two elements could be used at once.
+- A reference to a capability, at any depth. A choice, shared with `Vec`: containers store data,
+  so authority stays visible in the types of records and parameters.
+- `for r in [&a, &b]`, an array written in the loop's header: give it a name first. An
+  implementation limit.
+
+The slot of a reference, a field or an element, is lent like any place: `&rec.r` is a
+`&&'a T` and `&mut rec.r` a `&mut &'a T`, which a callee may retarget
+(`references/reference-slot*.wy`). The slot is storage of the frame that holds the record, so
+`return &rec.r` is refused even where the reference in it may be returned. A function with a
+contract lends none: a proof reads no record that holds a reference.
+
+`f(...).size` reads a field through the reference a call gives.
+
 ## `match` through `&mut`
 
 ```
@@ -401,9 +429,8 @@ whose own file changes it through `&self` with a memory primitive (`cell_set`, `
 [Nested references](reference-dispatch.md) distinguish a slot loan from the
 reference stored in it. A move-only function parameter (`T: Any`) can take a unique
 loan. Storage restrictions still apply to unique container elements, a field holding
-a sum with a unique loan, a reference in an
-array (a tuple holds references as a record does, which is how `split_at_mut` gives two unique
-slices); `memory.exchange` of values that hold references; a `&mut` field reassigned (it is
+a sum with a unique loan (a tuple holds unique references as a record does, which is how
+`split_at_mut` gives two unique slices); `memory.exchange` of values that hold references; a `&mut` field reassigned (it is
 bound once); a reference field assigned in a function with a contract (a proof reads a
 reference as the value it points at). A walk over a `Vec<&T>` lends each slot as `&&T`
 (`reference-slots/vector.wy`). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a

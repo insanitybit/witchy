@@ -266,12 +266,15 @@ impl Checker<'_> {
         let plain_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && !self.layouts.lends(place.ty);
         // A part that holds references itself, not behind one (`&mut w.s` of `w: Wr<&U64>`,
         // stage 5): lent on its path, and what it carries is what the whole holds (review of
-        // stage 4, `q1`). A part behind a reference field is reached through that field.
+        // stage 4, `q1`). A field or element that is a `&` itself is such a part: what is lent is
+        // its slot. What it points at is reached through it.
         let view_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && self.layouts.lends(place.ty)
-            && !matches!(place.ty, Ty::Borrow { .. }) && self.layouts.holds_loans_itself(place.ty) && !self.layouts.lends_unique(place.root_ty);
+            && self.layouts.holds_loans_itself(place.ty) && !self.layouts.lends_unique(place.root_ty);
         if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part && !view_part {
             return Err(error("a part of a value that holds a reference is read, not borrowed: bind it with `let` first"));
         }
+        // No proof reads a view: the slot of a reference in one is not lent there either.
+        if self.contracted && view_part && matches!(place.ty, Ty::Borrow { .. }) { return Err(error("a function with a contract cannot use a record that holds a reference yet")); }
         // Granting mutable access delegates the same write authority as a store.
         // Whole-value reborrows still reach public APIs; projections must have
         // permission from every enclosing sealed/invariant-bearing record.
@@ -496,7 +499,11 @@ impl Checker<'_> {
             self.expr(&at(a::Expression::Unary("&", Box::new(whole))))
         } else { self.expr(reference) };
         if given.is_err() { self.loans = saved.loans.clone(); }
-        let given = given?;
+        self.read_given(given?, fields, saved, mark)
+    }
+    /// The copy `read_through` makes of what a reference, already made, points at. `saved` and
+    /// `mark` are from before the reference was made.
+    pub(super) fn read_given(&mut self, given: Expr, fields: &[&str], saved: Lent, mark: usize) -> Result<(Ty, Value)> {
         let Ty::Borrow { pointee, .. } = given.ty else { return Err(error("`*` reads through a reference, and this value is none")) };
         let (ty, path) = self.field_path(pointee.ty(), fields)?;
         if matches!(ty, Ty::Slice(_)) || !self.layouts.properties(ty).copy {

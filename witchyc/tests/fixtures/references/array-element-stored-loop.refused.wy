@@ -1,0 +1,10 @@
+// Refused: the same, the next time round the loop.
+import console
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&x, &x]
+    for i in 0..2:
+        y += 1
+        a[i] = &y
+    console.print_int(*a[0])

@@ -1,0 +1,10 @@
+// Refused: the array may hold what either path gave it.
+import console
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&x, &x]
+    if x == 1:
+        a = [&y, &x]
+    y = 9
+    console.print_int(*a[0])

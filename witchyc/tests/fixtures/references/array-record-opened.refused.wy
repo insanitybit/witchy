@@ -1,0 +1,12 @@
+// Refused: `b` still borrows `x`.
+import console
+type P<'a, 'b>:
+    a: &'a U64
+    b: &'b U64
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let y: U64 = 2
+    let ps = [P(&y, &x), P(&y, &y)]
+    let P(a, b) = ps[0]
+    x = 9
+    console.print_int(*b)

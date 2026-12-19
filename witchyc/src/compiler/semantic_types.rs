@@ -1580,8 +1580,13 @@ impl Types {
         if self.element_layouts.iter().skip(elements).any(|b| self.lends_unique(b.element)) {
             return Err(error("stored values cannot contain references, including inside nested sums: a Vec, a box or an allocation stores `&` references and values that hold them, not a `&mut` reference or a value that holds one"));
         }
-        if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty))) {
-            return Err(error("stored values cannot contain references, including inside nested sums: an array or a tuple holds no reference yet (a Vec or a record does)"));
+        if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends_unique(f.ty))) {
+            return Err(error("stored values cannot contain references, including inside nested sums: an array holds `&` references and values that hold them, not a `&mut` reference or a value that holds one"));
+        }
+        // Stored data, never authority: what an allocation refuses (`element_layout_id`), through a
+        // reference too.
+        if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty) && self.authority_in(f.ty, 0))) {
+            return Err(error("an array does not hold a capability, or a value that reaches one"));
         }
         if self.aggregates.iter().skip(aggregates).any(|a| matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| invalid_field(&f.ty))) {
             return Err(error("stored values cannot contain references, including inside nested sums"));

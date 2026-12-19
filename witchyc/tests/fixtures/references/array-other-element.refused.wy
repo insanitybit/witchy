@@ -1,0 +1,9 @@
+// Refused: an array keeps lent what any of its elements borrows.
+import console
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let y: U64 = 2
+    let a = [&x, &y]
+    let r = a[1]
+    x = 9
+    console.print_int(*r)

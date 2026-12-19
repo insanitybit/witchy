@@ -1,0 +1,7 @@
+// Refused: `x` is no `'static` value.
+import console
+fn keep(a: &[&'static U64; 2]) -> &'static U64:
+    return a[0]
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    console.print_int(*keep(&[&x, &x]))

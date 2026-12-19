@@ -1,0 +1,8 @@
+// Refused: an element points into this frame.
+import console
+fn bad<'a>(x: &'a U64) -> [&'a U64; 2]:
+    let y: U64 = 3
+    return [x, &y]
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    console.print_int(*bad(&x)[1])

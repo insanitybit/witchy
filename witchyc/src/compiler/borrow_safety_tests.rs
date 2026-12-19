@@ -217,14 +217,15 @@ fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
         "type Keep<T>:\n    value: T\n\nfn store(value: Keep<Result<Result<&U64, U64>, U64>>):\n    return\n",
         "fn store(value: .{held: Result<Result<&U64, U64>, U64>}):\n    return\n",
         "fn read(value: &Result<Result<&U64, U64>, U64>):\n    return\n",
+        "fn store(value: [Result<Result<&U64, U64>, U64>; 2]):\n    return\n",
         "fn write(value: &mut Result<Result<&U64, U64>, U64>):\n    return\n",
         "type Tree<'a>:\n    Fork(Allocation<Node<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n\ntype Node<'a>:\n    tree: Tree<'a>\n",
     ] {
         checked(&format!("{source}{MAIN}")).unwrap();
     }
     for source in [
-        // An array or tuple holds no reference yet.
-        "fn store(value: [Result<Result<&U64, U64>, U64>; 2]):\n    return\n",
+        // An array holds no `&mut`.
+        "fn store(value: [Result<&mut U64, U64>; 2]):\n    return\n",
         // The Allocation sees an incomplete recursive sum before Seen is built.
         "type Tree<'a>:\n    Fork(Allocation<Tree<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n",
         // A sum that holds a `&mut` is no record field.

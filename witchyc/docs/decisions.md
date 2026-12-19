@@ -8527,3 +8527,9 @@ The [Cores guide](cores.md) describes the public operations.
   into the dead frame (`references/part-returned*.refused.wy`). The loan on such a part now
   ends in the marker a whole view's loan has (`storage_loan`). A call whose result keeps only
   what the part holds ends the loan on the part itself, as it does for a whole view.
+- **An array holds `&` references, and a reference's slot is lent** (2026-12-18). Arrays were
+  left out when `Vec`s and boxes took references, for no reason but order of work: the loans of
+  a record's fields already followed an array's elements. The rule is now the `Vec`'s, its
+  refusal of `&mut` elements and of capabilities included. A bare `[&console]` would have been
+  the one container to hide authority, so the capability check was added with it. `&rec.r` and
+  `&a[i]` of a reference lend its slot, and `lent(&w).size` reads through a call's reference.

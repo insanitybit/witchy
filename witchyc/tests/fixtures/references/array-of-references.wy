@@ -1,0 +1,37 @@
+// An array holds references and records that hold them: read, written, walked, sliced and made by generic code.
+import console
+type Span2<'a>:
+    r: &'a U64
+    n: U64
+fn total(a: &[Span2; 2]) -> U64:
+    return *a[0].r + a[1].n
+fn pick<'a>(a: &[&'a U64; 2], i: U64) -> &'a U64:
+    return a[i]
+fn sum(s: &[&U64]) -> U64:
+    let mut t: U64 = 0
+    for r in s:
+        t += **r
+    return t
+fn held<T>(x: T, y: T, first: Bool) -> T:
+    let both: [T; 2] = [x, y]
+    if first:
+        return both[0]
+    return both[1]
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let y: U64 = 20
+    let mut a = [&x, &y]
+    console.print_int(*a[0] + *a[1])
+    console.print_int(*pick(&a, 1))
+    console.print_int(sum(a.slice()))
+    a[0] = &y
+    console.print_int(*a[0])
+    for r in a:
+        console.print_int(**r)
+    console.print_int(total(&[Span2(&x, 5), Span2(&y, 6)]))
+    console.print_int(*held(&x, &y, false))
+    let many: [&U64; 4] = [&x; 4]
+    let mut t: U64 = 0
+    for i in 0..4:
+        t += *many[i]
+    console.print_int(t)

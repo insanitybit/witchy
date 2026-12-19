@@ -1,0 +1,22 @@
+// Refused: the same through a slot held in a local.
+import console
+type R<'a>:
+    r: &'a U64
+    n: U64
+type P<'a, 'b>:
+    a: &'a U64
+    b: &'b U64
+fn set<'a>(slot: &mut &'a U64, n: &'a U64):
+    *slot = n
+fn get<'a>(slot: &&'a U64) -> &'a U64:
+    return *slot
+fn short<'s, 'a>(slot: &'s &'a U64) -> &'s U64:
+    return *slot
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let mut rec = R(&x, 3)
+    let slot = &mut rec.r
+    *slot = &y
+    y = 9
+    console.print_int(*rec.r)

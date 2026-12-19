@@ -1,0 +1,5 @@
+// Refused: the same inside a record.
+type R<'a>:
+    c: &'a Console<Write>
+fn main(c: Console<Write>):
+    let values = [R(&c)]

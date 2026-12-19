@@ -1,5 +1,4 @@
-// Refused: a value of a type parameter is an array element, so it is given no view.
-// Arrays store no reference yet (stage 5 stores them in Vecs, records and boxes).
+// A value of a type parameter is an array element, and the parameter is given a view.
 import console
 import vec
 

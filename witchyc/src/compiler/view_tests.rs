@@ -79,7 +79,10 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     refused("fn run(point: &Point) -> U64:\n    let pair = (2, Seen(point, 1))\n    let mut (count, seen) = pair\n    return count\n", "opened with `let`, not `let mut`");
     // A box holds one since stage 5, and its result is read as the view's.
     checked("fn run(items: Box<Seen>) -> Box<Seen>:\n    return items\n").unwrap();
-    assert!(checked("fn run(point: &Point) -> U64:\n    let pair: [Seen; 2] = [Seen(point, 1), Seen(point, 2)]\n    return 0\n").is_err());
+    // An array holds them as a Vec does; what one element borrows, the array keeps lent.
+    checked("fn run(point: &Point) -> U64:\n    let pair: [Seen; 2] = [Seen(point, 1), Seen(point, 2)]\n    return pair[1].n\n").unwrap();
+    refused("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let pair: [Seen; 2] = [Seen(&point, 1), Seen(&point, 2)]\n    bump(&mut point)\n    return sum(pair[0])\n", "this value is lent");
+    refused("fn run(a: U64) -> U64:\n    let mut b = a\n    let pair = [&mut b]\n    return 0\n", "a `&mut` reference, or a value that holds one, is not stored in a container");
     // A record may hold a reference to a value that holds references, its own type too
     // (docs/decisions.md, 2026-12-11); reading through both levels keeps both lent.
     checked("type Loop<'a>:\n    next: &'a Loop<'a>\n    n: U64\n\nfn run() -> U64:\n    return 0\n").unwrap();
@@ -200,7 +203,7 @@ fn any_type_parameter_may_be_given_a_view() {
     refused("fn drop_it<T: Any>(value: T) -> U64:\n    return 0\n", "still holds an owner");
     // Stored in a box (stage 5): the box carries the view's loan, and is an owner to hand on.
     refused("fn keep<T>(value: T) -> Box<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let kept = keep(Seen(point, 1))\n    return 0\n", "still holds an owner");
-    refused("fn keep<T>(value: T) -> U64:\n    let pair: [T; 2] = [value, value]\n    return 0\n\nfn run(point: &Point) -> U64:\n    return keep(Seen(point, 1))\n", "an array or a tuple holds no reference yet");
+    checked("fn keep<T>(value: T) -> U64:\n    let pair: [T; 2] = [value, value]\n    return 0\n\nfn run(point: &Point) -> U64:\n    return keep(Seen(point, 1))\n").unwrap();
     // Assigned: the result borrows what either argument does.
     checked("fn pick<T>(a: T, b: T) -> T:\n    let mut held = a\n    held = b\n    return held\n").unwrap();
     refused("fn pick<T>(a: T, b: T) -> T:\n    let mut held = a\n    held = b\n    return held\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let other = Point(3, 4)\n    let seen = pick(Seen(&other, 1), Seen(&point, 2))\n    bump(&mut point)\n    return seen.n\n", LENT);

@@ -1,6 +1,5 @@
-// Refused: an impl for every type whose method stores its value in an array is no impl
-// for a view: called as a method, and asked for by a bound.
-// Arrays store no reference yet (stage 5 stores them in Vecs, records and boxes).
+// An impl for every type whose method stores its value in an array is one for a view too: called as
+// a method, and asked for by a bound.
 import console
 import vec
 

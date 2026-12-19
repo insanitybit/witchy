@@ -28,7 +28,7 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
 - A view whose other fields are copied is copied. It is passed and returned by
   value and has methods that take `self` by value. One that owns something
   beside its references is moved and ended as an owner is.
-- It is held in locals, records, sums, boxes and `Vec`s, never in an array or a
+- It is held in locals, records, sums, arrays, boxes and `Vec`s, never in a
   `Buffer`. A whole view is lent with `&` and `&mut`
   ([design-references-to-views.md](design-references-to-views.md)), and a
   reference to one is a value like any other: a record field (`&'a Seen<'a>`), a
@@ -178,10 +178,9 @@ every call (`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
   `x.conv()`, an out-parameter `&mut T`) from an argument holds that argument to what `T` may
   carry by the signature, whatever the argument's type names
   (`lifetimes/made-into-*.refused.wy`).
-- **Stored.** Generic code may keep a value of its type parameter in a `Vec`, `Box`, record
-  or allocation when it is given a view: the container carries the view's loans
-  (`borrowed/stored-*.wy`, `stored-vec-outlived.refused.wy`). An array or tuple of one is
-  refused where the instance is made. A copyable parameter excludes unique loans.
+- **Stored.** Generic code may keep a value of its type parameter in a `Vec`, `Box`, array,
+  record or allocation when it is given a view: the container carries the view's loans
+  (`borrowed/stored-*.wy`, `stored-vec-outlived.refused.wy`). A copyable parameter excludes unique loans.
 - **Lent.** With `T = &U`, `&T` points at the reference slot. The caller can read
   the inner shared reference through it (`borrowed/reference-lent.wy`). See
   [nested references](reference-dispatch.md) for the difference between copying a
@@ -238,8 +237,8 @@ and records to any depth with a cycle check, and every path uses it: bindings,
 calls, matches, returns. Views use those paths unchanged. What was added:
 
 - the type layer admits `&T` fields and refuses `&mut T` ones;
-- the finished type graph is checked: no Buffer element or array holds a
-  reference, and nothing a reference points at does, including through a
+- the finished type graph is checked: no `Buffer` element holds a
+  reference, and no element of any container a `&mut` one, including through a
   record that names itself;
 - a view's layout is marked as having no stored form, so a frame slot for one
   cannot be planned;

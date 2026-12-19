@@ -664,7 +664,7 @@ impl Checker<'_> {
             a::Expression::Unary("*",v)=>self.borrowed(v).ok().and_then(|l|if let Ty::Borrow{pointee,..}=l.ty{Some(pointee.ty())}else{None}),
             a::Expression::Unary(op @ ("&"|"&mut"),v)=>self.infer_hint(v,None,depth+1,visits)?.and_then(Pointee::from_ty).map(|pointee|Ty::Borrow{mutable:*op=="&mut",pointee}),
             a::Expression::Unary("!",_)=>Some(Ty::Bool),
-            a::Expression::Field(v,n)=>{let t=self.infer_hint(v,None,depth+1,visits)?.map(|t|match t{Ty::Borrow{pointee,..} if matches!(v.kind,a::Expression::Field(..))=>pointee.ty(),t=>t});t.and_then(|t|self.layouts.get(t)).and_then(|r|r.fields.iter().find(|f|f.name==*n)).map(|f|f.ty)},
+            a::Expression::Field(v,n)=>{let t=self.infer_hint(v,None,depth+1,visits)?.map(|t|match t{Ty::Borrow{pointee,..} if matches!(v.kind,a::Expression::Field(..)|a::Expression::Call(..))=>pointee.ty(),t=>t});t.and_then(|t|self.layouts.get(t)).and_then(|r|r.fields.iter().find(|f|f.name==*n)).map(|f|f.ty)},
             a::Expression::Index(v,_)=>{let t=self.infer_hint(v,None,depth+1,visits)?;t.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_)=a.kind{Some(t)}else{None})},
             a::Expression::Binary(op,a,b)=>if matches!(*op,"+"|"-"|"*"|"/"|"%"|"&"|"|"|"^"){
                 // With nothing expected these are the two types `method_call` read just now.

@@ -1,0 +1,18 @@
+// Refused: the slot is this frame's, though the reference in it is the caller's.
+import console
+type R<'a>:
+    r: &'a U64
+    n: U64
+fn short<'s, 'a>(slot: &'s &'a U64) -> &'s U64:
+    return *slot
+fn into<'s, 'a>(rec: &'s R<'a>) -> &'s U64:
+    return &rec.n
+fn slot_of<'s, 'a>(rec: &'s R<'a>) -> &'s &'a U64:
+    return &rec.r
+fn nothing(console: Console<Write>):
+    return
+fn bad<'a>(x: &'a U64) -> &'a &'a U64:
+    let rec = R(x, 1)
+    return &rec.r
+fn main(console: Console<Write>):
+    return

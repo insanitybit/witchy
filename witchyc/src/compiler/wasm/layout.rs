@@ -324,7 +324,6 @@ impl Layouts {
             // References inside addressable views use wasm32 words in the frame.
             let inner = self.get(ty).filter(|inner| inner.view).map(|inner| (inner.size, inner.alignment));
             let reference = matches!(ty, Ty::Borrow { .. });
-            if (reference || inner.is_some()) && !matches!(kind, Kind::Record(_)) { return Err(error("an array holds stored values, not references")); }
             view |= reference || inner.is_some();
             let slice = matches!(ty, Ty::Borrow { pointee: super::borrow::Pointee::Slice(_), .. });
             let (size, align) = if slice { (8, 4) } else if reference { (4, 4) } else if let Some(extent) = inner { extent } else { self.storage(ty)? };

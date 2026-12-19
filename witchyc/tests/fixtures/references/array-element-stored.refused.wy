@@ -1,0 +1,9 @@
+// Refused: a stored element brings its loans into the array.
+import console
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&x, &x]
+    a[1] = &y
+    y = 9
+    console.print_int(*a[1])

@@ -1,0 +1,8 @@
+// Refused: the walk holds every element's loan.
+import console
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let y: U64 = 2
+    for r in [&x, &y]:
+        x += 1
+        console.print_int(*r)

@@ -1,0 +1,32 @@
+// The slot of a reference, a field or an element, is lent like any place: read through `&`, written through `&mut`.
+import console
+type R<'a>:
+    r: &'a U64
+    n: U64
+type P<'a, 'b>:
+    a: &'a U64
+    b: &'b U64
+fn set<'a>(slot: &mut &'a U64, n: &'a U64):
+    *slot = n
+fn get<'a>(slot: &&'a U64) -> &'a U64:
+    return *slot
+fn short<'s, 'a>(slot: &'s &'a U64) -> &'s U64:
+    return *slot
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let y: U64 = 20
+    let mut rec = R(&x, 3)
+    console.print_int(*get(&rec.r))
+    set(&mut rec.r, &x)
+    let mut a = [&x, &y]
+    console.print_int(*get(&a[1]))
+    set(&mut a[0], &y)
+    console.print_int(*a[0] + *a[1])
+    let mut rs = [R(&x, 1), R(&y, 2)]
+    rs[0].n = 9
+    rs[1] = R(&x, 7)
+    console.print_int(rs[0].n + rs[1].n + *rs[1].r)
+    for r in rs:
+        console.print_int(*r.r + r.n)
+    for r in &rs:
+        console.print_int(r.n)

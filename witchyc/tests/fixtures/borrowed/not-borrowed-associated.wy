@@ -1,6 +1,5 @@
-// Refused: an associated type is given a view, and generic code that stores a value of a type
-// parameter bound to it (`Seq<Item = T>`) in an array is given none.
-// Arrays store no reference yet (stage 5 stores them in Vecs, records and boxes).
+// An associated type is given a view, and generic code stores a value of a type parameter bound
+// to it (`Seq<Item = T>`) in an array.
 import console
 import vec
 

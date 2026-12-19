@@ -26,8 +26,9 @@ A reference to a view is allowed, with these meanings:
    (`*r = other`, `(*r).point = q`): what is written must be what the place may hold, so
    a callee can never store a reference that lives shorter than the caller's view (below,
    "Any depth"). `memory.exchange` keeps refusing views.
-3. **Still refused.** A view in a Buffer or an array, a reference to a reference (`&&T`), a
-   function with a contract over a view.
+3. **Still refused.** A view in a `Buffer`, and a function with a contract over a view. (An
+   array of views and a reference to a reference were refused at first:
+   [wasm-references.md](wasm-references.md#arrays-of-references-and-the-slots-of-references).)
 
 ## What changes where
 

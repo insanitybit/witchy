@@ -1,0 +1,21 @@
+// What a part holds stays lent after the loan on the part ends, and a field is read through the reference a call gives.
+import console
+type R<'a>:
+    r: &'a U64
+    n: U64
+type W<'a>:
+    s: R<'a>
+    k: U64
+fn get<'a>(slot: &R<'a>) -> &'a U64:
+    return slot.r
+fn out<'a>(x: &'a U64) -> &'a U64:
+    let w = W(R(x, 3), 4)
+    return get(&w.s)
+fn lent<'a>(w: &'a W<'a>) -> &'a R<'a>:
+    return &w.s
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let mut w = W(R(&x, 41), 1)
+    let g = get(&w.s)
+    w.s.n = 5
+    console.print_int(*g + w.s.n + *out(&x) + lent(&w).n)

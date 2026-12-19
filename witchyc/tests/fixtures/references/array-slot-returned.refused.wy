@@ -1,0 +1,6 @@
+// Refused: the slot itself is this frame's, at an index known only as it runs too.
+fn part<'a>(x: &'a U64, i: U64) -> &'a &'a U64:
+    let a = [x, x]
+    return &a[i]
+fn main():
+    return

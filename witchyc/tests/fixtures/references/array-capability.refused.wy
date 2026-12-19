@@ -1,0 +1,3 @@
+// Refused: an array stores data, never a way to a capability, as a Vec does not.
+fn main(c: Console<Write>):
+    let values = [&c]

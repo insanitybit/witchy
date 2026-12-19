@@ -506,7 +506,13 @@ impl Checker<'_> {
                 (ty, Value::Repeat(Box::new(value), *count as u32))
             }
             a::Expression::Field(value, name) => {
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let value = self.expr(value)?;
+                // `lent(&w).size`: a field of what the reference a call gives points at.
+                if let Ty::Borrow { pointee, .. } = value.ty && self.layouts.get(pointee.ty()).is_some_and(|layout| matches!(layout.kind, Kind::Record(_))) {
+                    let (t, kind) = self.read_given(value, &[name.as_str()], saved, mark)?;
+                    return self.finish_expression(t, kind);
+                }
                 if !self.layouts.properties(value.ty).copy {
                     return Err(error("owned record projection requires an available bound place"));
                 }

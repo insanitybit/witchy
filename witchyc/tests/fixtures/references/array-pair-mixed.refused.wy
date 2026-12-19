@@ -1,0 +1,23 @@
+// Refused: the callee moves a value between two lifetimes.
+import console
+type R<'a>:
+    r: &'a U64
+    n: U64
+type P<'a, 'b>:
+    a: &'a U64
+    b: &'b U64
+fn set<'a>(slot: &mut &'a U64, n: &'a U64):
+    *slot = n
+fn get<'a>(slot: &&'a U64) -> &'a U64:
+    return *slot
+fn short<'s, 'a>(slot: &'s &'a U64) -> &'s U64:
+    return *slot
+fn mix<'a>(p: &mut [P<'a, 'a>; 1]):
+    p[0].a = p[0].b
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let mut ps = [P(&x, &y)]
+    mix(&mut ps)
+    y = 9
+    console.print_int(*ps[0].a)
