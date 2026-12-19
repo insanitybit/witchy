@@ -56,7 +56,10 @@ const DROPPED_AT: U64 = 204
 const PRUNED: U64 = 205
 // How often the states to go back by were dropped for the starts that registers would have told.
 const REFILLS: U64 = 206
-const TAKEN: U64 = 207
+// Where `dismiss` got to, for `run` to go on from: the row, or 0, and the place.
+const GOT_ROW: U64 = 207
+const GOT_TO: U64 = 208
+const TAKEN: U64 = 209
 const MOST_STATES: U64 = 32768
 const HASHES: U64 = 65536
 
@@ -191,6 +194,7 @@ impl Dfa:
         registers[DROPPED_AT] = 0
         registers[PRUNED] = 0
         registers[REFILLS] = 0
+        registers[GOT_ROW] = 0
         if limited:
             registers[LEFT] = START_LEFT
         let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: FAR_BASE + 1, 0)?
@@ -1162,6 +1166,31 @@ pub fn next_candidate(filter: &Prefilter, program: &Program, rear: &mut Rear, te
         found = next_sequence(filter, text, found + 1).at
     return found
 
+// Whether the table alone says that there is no match at or after `from`, which is the start of the
+// text or a place whose left side nothing asks about. Most short texts have none, and to set up a
+// search takes longer than to go through one. If it cannot tell, the next `run` goes on from where
+// it got to.
+pub fn dismiss(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored: Bool) -> Bool:
+    let said = if from == 0: IS_EDGE & (*dfa).care else: 0
+    let key = said + (if anchored: 128 else: 0)
+    let first = U32.to_u64((*dfa).starts[key])
+    if first == 0 || (*dfa).skips || !(*dfa).usable:
+        return false
+    let table = (*dfa).table.as_slice()
+    let stop = U64.min(text.len(), from + MOST_DISMISSED)
+    let far = ride((*program).tables.as_slice(), table, text.part(0, stop), from, first)
+    let mut entry = far.entry
+    if entry == 0 && far.at == text.len():
+        entry = U32.to_u64(table[far.row + (*program).classes])
+    if entry == DEAD:
+        return true
+    (*dfa).registers[GOT_ROW] = far.row
+    (*dfa).registers[GOT_TO] = far.at
+    return false
+
+// In a longer text it pays to see how the search is getting on.
+const MOST_DISMISSED: U64 = 256
+
 // As the PikeVM's search, with slots[0] and slots[1] the match and the rest its groups when
 // the automaton has tags for them. GAVE_UP when the PikeVM should do it.
 pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], from: U64, to: U64, anchored: Bool, soon: Bool, slots: &mut [U64]) -> U64:
@@ -1175,6 +1204,11 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
     let mut row: U64 = 0
     let mut idle = true
     (*dfa).registers[ACCEPT] = 0
+    if (*dfa).registers[GOT_ROW] != 0:
+        row = (*dfa).registers[GOT_ROW]
+        at = (*dfa).registers[GOT_TO]
+        (*dfa).registers[GOT_ROW] = 0
+        idle = false
     while true:
         if idle:
             idle = false

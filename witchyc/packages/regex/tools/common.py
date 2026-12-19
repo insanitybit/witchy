@@ -15,5 +15,5 @@ share = [0.0] * 128
 for counts in kinds.values():
     total = sum(counts.values())
     for b in range(128): share[b] += counts[b] / total / len(kinds)
-print("".join(f"{min(999, max(2, round(s * 10000))):03}" for s in share), file=sys.stdout)
+print(", ".join(str(min(999, max(2, round(s * 10000)))) for s in share))
 print({k: sum(v.values()) for k, v in kinds.items()}, file=sys.stderr)

@@ -554,6 +554,8 @@ test fn many_words_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
     let near = repeated(allocator, "abababababab", 90, "c")?
     finds(allocator, "(?:abad|abae|abaf|abag|abah|abai|abaj|abak|abal|abam|aban|abao|abap|abaq|abar)x*|bc", "ababababababababababababababababababababababababababababababababababababababc", "75-77;")?
     agrees(allocator, "(?:abad|abae|abaf|abag|abah|abai|abaj|abak|abal|abam|aban|abao|abap|abaq|abar)x*|bc", near.as_slice())?
+    // Where what is found is the match, none of those places may be given for one.
+    find_bytes(allocator, "abad|abae|abaf|abag|abah|abai|abaj|abak|abal|abam", near.as_slice(), Options.new(), "")?
     // The end of a short text is not taken for what the pattern looks for.
     finds(allocator, "(?i)ababш|\\x00\\x00", "abab", "")?
     for size in 1..14:
@@ -589,3 +591,35 @@ test fn words_are_told_apart_by_bytes(allocator: &Allocator) -> Result<(), Failu
         testing.set_up(pattern.push_format(allocator, "\\z"))?
         agrees(allocator, pattern.as_str(), text.as_slice(), false)?
     return agrees(allocator, "\\w{3}\\b(?-u:[\\x00-\\xFF])", text.as_slice(), false)
+
+// Searches one text after another with one cache, as for lines, and then each with a new one.
+fn same_again(allocator: &Allocator, pattern: &str, site: U64 = source_site()) -> Result<(), Failure>:
+    let Ok(regex) = Regex.new(allocator, pattern) else Err(_):
+        return testing.ok(false, site)
+    let mut cache = testing.set_up(regex.cache(allocator), site)?
+    let texts: [Text; 12] = ["", "x", "no such thing here", "abc 123Z", "123Z", "12", "a line that goes on for a while, then 4567Z and more", "ab", "#key", "nothing in this one, though it is more than a block or two long", "b", "end 9Z"]
+    for round in 0..3:
+        for line in texts.slice():
+            let shown = *line
+            let text = shown.as_str().as_bytes()
+            let mut other = testing.set_up(regex.cache(allocator), site)?
+            testing.eq_bool(regex.is_match(&mut cache, text), regex.is_match(&mut other, text), site)?
+            let found = regex.find(&mut cache, text)
+            let again = regex.captures(&mut cache, text)
+            let want = regex.captures(&mut other, text)
+            let end = if let Some(m) = want: m.start * 1000 + m.end else: 999999
+            let first = if let Some(m) = found: m.start * 1000 + m.end else: 999999
+            let second = if let Some(m) = again: m.start * 1000 + m.end else: 999999
+            testing.eq_u64(first, end, site)?
+            testing.eq_u64(second, end, site)?
+    return Ok(())
+
+test fn a_short_text_is_put_aside_only_if_it_has_no_match(allocator: &Allocator) -> Result<(), Failure>:
+    same_again(allocator, "[0-9]+[A-Z]")?
+    same_again(allocator, "[0-9]+Z")?
+    same_again(allocator, "([0-9]+)([A-Z])|b$")?
+    same_again(allocator, "^([a-z]+)$")?
+    same_again(allocator, "#|thing|block")?
+    same_again(allocator, "\\b[a-z]{2}\\b")?
+    same_again(allocator, "[a-z]*")?
+    return same_again(allocator, "(?:[a-z]+ ){3}[a-z]+")

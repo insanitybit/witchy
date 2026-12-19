@@ -176,6 +176,20 @@ fn sighted(regex: &Regex, dfa: &mut Dfa, rear: &mut Rear, text: &[U8], from: U64
     (*dfa).skipped = (*dfa).skipped + next - from
     return if next == to: NONE else: next
 
+// Whether there is no match for sure, found out with the least to do. Only asked of whole texts.
+fn dismissed(regex: &Regex, cache: &mut Cache, which: U64, input: Input) -> Bool:
+    if input.from != 0 || input.to != input.text.len() || input.anchored || (*cache).apart || ((*regex).tailed && !(*regex).rooted):
+        return false
+    if input.to < (*regex).least:
+        return true
+    let dfa = (*cache).dfas.cell_mut(which)
+    if !(*dfa).skips:
+        return dismiss((*regex).program.cell(0), dfa, input.text, 0, (*regex).rooted)
+    if !is_absent((*regex).filter.cell(0), input.text):
+        return false
+    (*dfa).skipped = (*dfa).skipped + input.to
+    return true
+
 // Search with the automaton, or the PikeVM when that gives up.
 // `seen`: whether `sighted` has been asked already.
 fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, soon: Bool, slots: &mut [U64]) -> U64:
@@ -335,6 +349,8 @@ impl Regex:
         return self.is_match_in(cache, Input.of(text))
 
     pub fn is_match_in(self: &Regex, cache: &mut Cache, given: Input) -> Bool:
+        if dismissed(self, cache, 0, given):
+            return false
         let input = if (*self).utf8: given.whole() else: given
         if input.from > input.to:
             return false
@@ -345,6 +361,8 @@ impl Regex:
         return self.find_in(cache, Input.of(text))
 
     pub fn find_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
+        if dismissed(self, cache, 0, given):
+            return None
         let input = if (*self).utf8: given.whole() else: given
         return self.find_whole(cache, input)
 
@@ -363,6 +381,9 @@ impl Regex:
         return self.captures_in(cache, Input.of(text))
 
     pub fn captures_in(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
+        let which = (*cache).dfas.len() - 1
+        if dismissed(self, cache, which, given):
+            return None
         let input = if (*self).utf8: given.whole() else: given
         return self.captures_whole(cache, input)
 

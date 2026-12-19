@@ -42,6 +42,8 @@ pub type Prefilter derive(Discard):
     // The size of the shortest sequence. A place tested may be past its end, and then any byte passes
     // there as far as it is concerned.
     least: U64
+    // The last of all the places tested.
+    far: U64
     // What it is expected to take for a block, in tenths of a cycle.
     cost: F64
     // What may be at each place, in any sequence, is a byte or two that differ in a bit.
@@ -274,25 +276,30 @@ fn extend(tree: &Tree, at: U64, before: &Sequences, allocator: &Allocator) -> Re
         return cut(before, allocator)
     return Ok(made)
 
-// How often a byte is met, in ten-thousandths: an ASCII one by tools/common.py. One of a longer
-// sequence is taken to be as common as in a text of its own script. There the first bytes are
-// nearly all alike, and those between the first and the last often are.
-fn common(byte: U64, last: Bool) -> U64:
-    if byte < 128:
-        let often = "002002002002002002002002002168284002002002002002002002002002002002002002002002002002002002002002999005138023013003010016104098033017144095117116126117092071068055067045059041057035035042035002002068036054047062030032017052005011042038035056054011076081072022044014030013009016043015002090012344101238219584170126145355008046217122340338146011316335469146057040052078013027039027002002".as_bytes()
-        let at = byte * 3
-        return (U8.to_u64(often[at]) - '0') * 100 + (U8.to_u64(often[at + 1]) - '0') * 10 + U8.to_u64(often[at + 2]) - '0'
-    if byte < 192:
-        return if last: 200 else: 1000
-    return if byte < 194 || byte > 244: 2 else: 2500
+// How often each ASCII byte is met, in ten-thousandths, by tools/common.py.
+fn often_met() -> [U64; 128]:
+    return [
+        2, 2, 2, 2, 2, 2, 2, 2, 2, 168, 284, 2, 2, 2, 2, 2,
+        2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+        999, 5, 138, 23, 13, 3, 10, 16, 104, 98, 33, 17, 144, 95, 117, 116,
+        126, 117, 92, 71, 68, 55, 67, 45, 59, 41, 57, 35, 35, 42, 35, 2,
+        2, 68, 36, 54, 47, 62, 30, 32, 17, 52, 5, 11, 42, 38, 35, 56,
+        54, 11, 76, 81, 72, 22, 44, 14, 30, 13, 9, 16, 43, 15, 2, 90,
+        12, 344, 101, 238, 219, 584, 170, 126, 145, 355, 8, 46, 217, 122, 340, 338,
+        146, 11, 316, 335, 469, 146, 57, 40, 52, 78, 13, 27, 39, 27, 2, 2]
 
-// How many of all places a set lets pass. `last`: no byte of the same scalar follows.
-fn weigh(sets: &Vec<U64>, at: U64, last: Bool) -> F64:
-    let mut sum: U64 = 0
-    for w in 0..4:
-        let mut bits = sets[at * 4 + w]
-        while bits != 0:
-            sum += common(w * 64 + U64.trailing_zeros(bits), last)
+// How many of all places a set lets pass. `last`: no byte of the same scalar follows. A byte of a
+// longer sequence is taken to be as common as in a text of its own script. There the first bytes are
+// nearly all alike, and those between the first and the last often are.
+fn weigh(often: &[U64; 128], sets: &Vec<U64>, at: U64, last: Bool) -> F64:
+    let high = (*sets)[at * 4 + 3]
+    // Two bytes below the leads of two and all above those of four lead nothing.
+    let leads = high & 9007199254740988
+    let mut sum = U64.count_ones((*sets)[at * 4 + 2]) * (if last: 200 else: 1000) + U64.count_ones(leads) * 2500 + U64.count_ones(high ^ leads) * 2
+    for w in 0..2:
+        let mut bits = (*sets)[at * 4 + w]
+        while bits != 0 && sum < 10000:
+            sum += (*often)[w * 64 + U64.trailing_zeros(bits)]
             bits = bits & (bits - 1)
     return F64.from_u64(U64.min(sum, 10000)) / 10000.0
 
@@ -323,7 +330,7 @@ pub fn is_useful(p: &Prefilter) -> Bool:
     return (*p).places > 0
 
 pub fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 0, 1.0, false, 0, Vec.new(), 0, NONE, false, false, false, Vec.new())
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 0, 0, 1.0, false, 0, Vec.new(), 0, NONE, false, false, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
 fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
@@ -442,19 +449,23 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         shortest = U64.min(shortest, size)
     if count == 0 || shortest == 0:
         return Ok(none_useful())
+    // Three places are tested at most, so past the shortest there is no need to look far for them.
+    longest = U64.min(longest, U64.max(shortest, 4))
 
+    let often = often_met()
     // What every place that passes costs, for a block.
     let mut a_hit = F64.from_u64((after + TO_CHECK + (if count > 1: TO_CHECK_ONE * count else: 0)) * 16)
     // Texts are mostly of one script. One that is not Latin is all over a text or not in it at all,
     // so when a pattern asks for others too, as `\d` does, those for it are taken to matter little.
     let mut foreign: U64 = 0
+    let mut rates: Vec<F64> = Vec.filled(allocator, count, 1.0)?
     for i in 0..count:
-        foreign += if is_foreign(&found, i): 1 else: 0
-    let mixed = foreign > 0 && foreign < count
-    let mut rates: Vec<F64> = Vec.with_capacity(allocator, count)?
-    for i in 0..count:
-        if let Err(_) = rates.push_spare_mut(if mixed && is_foreign(&found, i): 0.02 else: 1.0):
-            return Err(MEMORY)
+        if is_foreign(&found, i):
+            foreign += 1
+            rates[i] = 0.02
+    if foreign == count:
+        for i in 0..count:
+            rates[i] = 1.0
     let mut weights: Vec<F64> = Vec.with_capacity(allocator, count * longest)?
     // Sequences may have much in common, and then not each adds its own to what passes.
     let mut either: Vec<U64> = Vec.filled(allocator, longest * 4, 0)?
@@ -463,14 +474,14 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         let end = end_of(&found, i)
         for place in 0..longest:
             // Past its end a sequence says nothing.
-            let weight = if from + place < end: weigh(&found.sets, from + place, ends_scalar(&found.sets, from + place, end)) else: 1.0
+            let weight = if from + place < end: weigh(&often, &found.sets, from + place, ends_scalar(&found.sets, from + place, end)) else: 1.0
             if let Err(_) = weights.push_spare_mut(weight):
                 return Err(MEMORY)
             for word in 0..4:
                 either[place * 4 + word] = either[place * 4 + word] | word_of(&found, i, place, word)
     let mut unions: Vec<F64> = Vec.with_capacity(allocator, longest)?
     for place in 0..longest:
-        if let Err(_) = unions.push_spare_mut(weigh(&either, place, ends_scalar(&either, place, longest))):
+        if let Err(_) = unions.push_spare_mut(weigh(&often, &either, place, ends_scalar(&either, place, longest))):
             return Err(MEMORY)
     // Take the place that leaves the least, up to three times, while that lowers the cost.
     let mut chosen: [U64; 3] = [0; 3]
@@ -506,11 +517,15 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         let mut deep: U64 = 0
         for t in 0..places:
             deep = U64.max(deep, chosen[t] + 1)
-        let fewest = heads_of(&found, deep)
+        let mut alike: Vec<U64> = Vec.with_capacity(allocator, count)?
+        for i in 0..count:
+            if let Err(_) = alike.push_spare_mut(as_before(&found, i, longest)):
+                return Err(MEMORY)
+        let fewest = heads_of(&alike, deep)
         if fewest < count:
-            while deep < longest && heads_of(&found, deep + 1) == fewest:
+            while deep < longest && heads_of(&alike, deep + 1) == fewest:
                 deep += 1
-            let mut less = cut_to(&found, deep, allocator)?
+            let mut less = cut_to(&found, &alike, deep, allocator)?
             memory.exchange(&mut found, &mut less)
             count = found.ends.len()
             shortest = U64.min(shortest, deep)
@@ -559,10 +574,10 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         for t in 0..3:
             let place = if t == 0: made.first else: if t == 1: made.second else: made.third
             let bit = U8.truncate(1 << bucket)
-            for b in 0..256:
-                if (word_of(&found, i, place, b / 64) >> (b % 64)) & 1 != 0:
-                    tables[t * 32 + b % 16] = tables[t * 32 + b % 16] | bit
-                    tables[t * 32 + 16 + b / 16] = tables[t * 32 + 16 + b / 16] | bit
+            let shape = halves(&found, i, place)
+            for half in 0..32:
+                if (shape >> half) & 1 != 0:
+                    tables[t * 32 + half] = tables[t * 32 + half] | bit
     // Where the sequences of each bucket begin, and then they, the better first.
     for b in 0..9:
         if let Err(_) = made.bucket.push_mut(allocator, 0):
@@ -576,9 +591,10 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
     let mut spared = (rate - hope) * a_hit
     if count > 8:
         // What buckets let through beside their own is of any script, so it counts in full.
-        made.cost = passes(&tables, made.places) * a_hit + F64.from_u64(BY_TABLE * made.places)
+        made.cost = passes(&often, &tables, made.places) * a_hit + F64.from_u64(BY_TABLE * made.places)
         spared = 0.0
     find_pair(&either, &unions, shortest, a_hit, &mut made)
+    made.far = U64.max(U64.max(made.first, U64.max(made.second, made.third)), U64.max((made.masks >> 32) & 255, (made.masks >> 40) & 255))
     if made.cost - spared > limit:
         return Ok(none_useful())
     if longest == 1 && !made.pair:
@@ -653,30 +669,33 @@ fn is_foreign(found: &Sequences, i: U64) -> Bool:
             return true
     return false
 
-// Whether a sequence begins as the one before it does, up to `deep`.
-fn goes_on(found: &Sequences, i: U64, deep: U64) -> Bool:
+// How far a sequence is as the one before it. If that is all there is of both, NONE.
+fn as_before(found: &Sequences, i: U64, most: U64) -> U64:
     if i == 0:
-        return false
-    let size = U64.min(end_of(found, i) - start_of(found, i), deep)
-    if U64.min(end_of(found, i - 1) - start_of(found, i - 1), deep) != size:
-        return false
-    for word in 0..size * 4:
-        if (*found).sets[start_of(found, i) * 4 + word] != (*found).sets[start_of(found, i - 1) * 4 + word]:
-            return false
-    return true
+        return 0
+    let from = start_of(found, i)
+    let other = start_of(found, i - 1)
+    let size = end_of(found, i) - from
+    for at in 0..most:
+        if at == size || at == from - other:
+            return if size == from - other: NONE else: at
+        for word in 0..4:
+            if (*found).sets[(from + at) * 4 + word] != (*found).sets[(other + at) * 4 + word]:
+                return at
+    return most
 
 // How many sequences are left when they are cut to a size, and those alike next to each other are
 // one. Those with the same beginning were mostly made next to each other.
-fn heads_of(found: &Sequences, deep: U64) -> U64:
+fn heads_of(alike: &Vec<U64>, deep: U64) -> U64:
     let mut count: U64 = 0
-    for i in 0..(*found).ends.len():
-        count += if goes_on(found, i, deep): 0 else: 1
+    for same in alike:
+        count += if *same >= deep: 0 else: 1
     return count
 
-fn cut_to(found: &Sequences, deep: U64, allocator: &Allocator) -> Result<Sequences, U64>:
+fn cut_to(found: &Sequences, alike: &Vec<U64>, deep: U64, allocator: &Allocator) -> Result<Sequences, U64>:
     let mut made = new_sequences()
     for i in 0..(*found).ends.len():
-        if goes_on(found, i, deep):
+        if (*alike)[i] >= deep:
             continue
         let from = start_of(found, i)
         for word in from * 4..U64.min(end_of(found, i), from + deep) * 4:
@@ -694,11 +713,13 @@ fn word_of(found: &Sequences, i: U64, place: U64, word: U64) -> U64:
 fn halves(found: &Sequences, i: U64, place: U64) -> U64:
     let mut shape: U64 = 0
     for w in 0..4:
-        let mut bits = word_of(found, i, place, w)
-        while bits != 0:
-            let b = w * 64 + U64.trailing_zeros(bits)
-            shape = shape | (1 << (b & 15)) | (65536 << (b >> 4))
-            bits = bits & (bits - 1)
+        let bits = word_of(found, i, place, w)
+        if bits == 0:
+            continue
+        for high in 0..4:
+            let low = (bits >> (high * 16)) & 65535
+            if low != 0:
+                shape = shape | low | (65536 << (w * 4 + high))
     return shape
 
 // A bucket lets a byte pass when any of its sequences has the low half of it and any has the high
@@ -724,14 +745,16 @@ fn closest(found: &Sequences, i: U64, made: &Prefilter, shapes: &mut [U64; 24]) 
     return best
 
 // How many of all places the tables let pass, going by how common bytes are.
-fn passes(tables: &Vec<U8>, places: U64) -> F64:
+fn passes(often: &[U64; 128], tables: &Vec<U8>, places: U64) -> F64:
     let mut sums: [U64; 24] = [0; 24]
     for t in 0..places:
         for b in 0..256:
+            // Bytes past ASCII as `weigh` has them.
+            let met: U64 = if b < 128: (*often)[b] else: if b < 192: 1000 else: if b < 194 || b > 244: 2 else: 2500
             let mut bits = U8.to_u64((*tables)[t * 32 + b % 16] & (*tables)[t * 32 + 16 + b / 16])
             while bits != 0:
                 let at = t * 8 + U64.trailing_zeros(bits)
-                sums[at] = sums[at] + common(b, false)
+                sums[at] = sums[at] + met
                 bits = bits & (bits - 1)
     let mut rate = 0.0
     for bucket in 0..8:
@@ -842,7 +865,7 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     if (*p).sure:
         let at = find_byte_of((*p).tables.as_slice(), text, from)
         return Found(at, if at < text.len(): 1 else: 0)
-    let far = U64.max(U64.max((*p).first, U64.max((*p).second, (*p).third)), U64.max(((*p).masks >> 32) & 255, ((*p).masks >> 40) & 255))
+    let far = (*p).far
     let least = (*p).least
     let mut at = from
     if text.len() >= far + 16:
@@ -851,12 +874,7 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
         let mut any = true
         // Lines are short and mostly hold nothing, so find that out at little cost.
         if last < U64.min(from, last) + 64:
-            let start = U64.min(from, last)
-            let first = if (*p).pair: ((*p).masks >> 32) & 255 else: (*p).first
-            let second = if (*p).pair: ((*p).masks >> 40) & 255 else: (*p).second
-            let text0 = text.part(start + first, last + first + 16)
-            let text1 = text.part(start + second, last + second + 16)
-            any = if (*p).pair: glance_pair(text0, text1, (*p).masks) else: glance((*p).tables.as_slice(), text0, text1)
+            any = may_have(p, text, U64.min(from, last), last)
         if any:
             let found = if (*p).pair: pairs(p, text, from, last, text.len()) else: blocks(p, text, from, last, text.len())
             if found.size != 0:
@@ -875,6 +893,25 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     tail.slice_mut().part(0, rest).copy_from(text.part(at, text.len()))
     let found = blocks(p, tail.slice(), 0, rest - U64.min(least, far + 1), rest)
     return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
+
+// Whether the first two places tested leave any candidate in the blocks that start at start ..= last.
+fn may_have(p: &Prefilter, text: &[U8], start: U64, last: U64) -> Bool:
+    if (*p).pair:
+        let first = ((*p).masks >> 32) & 255
+        let second = ((*p).masks >> 40) & 255
+        return glance_pair(text.part(start + first, last + first + 16), text.part(start + second, last + second + 16), (*p).masks)
+    return glance((*p).tables.as_slice(), text.part(start + (*p).first, last + (*p).first + 16), text.part(start + (*p).second, last + (*p).second + 16))
+
+// Whether a text surely holds nothing of what is looked for. It is only asked of a short one, as lines
+// are, where to set up a search takes longer than this.
+pub fn is_absent(p: &Prefilter, text: &[U8]) -> Bool:
+    let size = text.len()
+    let far = (*p).far
+    if (*p).sure || (*p).least <= far:
+        return false
+    if size < far + 16:
+        return size <= far || !peek((*p).tables.as_slice(), text, 0, (*p).first, (*p).second)
+    return size < far + 80 && !may_have(p, text, 0, size - far - 16)
 
 // Whether so many places in so few bytes passed the tests but were none of the sequences, that the
 // automaton may as well look at the next. It then finds that the prefilter is of little use.
