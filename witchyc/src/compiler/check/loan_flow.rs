@@ -79,6 +79,44 @@ impl Checker<'_> {
         }
         self.inherit(place.root);
     }
+    /// What a value read out of the reference just checked carries, where that is known: the
+    /// reference is the one written at `at`, of type `ty` (a rewriting may give two expressions
+    /// one place).
+    pub(super) fn reread_of(&mut self, at: &std::ops::Range<usize>, ty: Ty) -> Option<Vec<u32>> {
+        self.reread.take().filter(|(span, t, _)| span == at && *t == ty).map(|(_, _, inner)| inner)
+    }
+    /// Record it. Only of a shared reference to something that holds references: what is written
+    /// through a `&mut` is the holder's from then on.
+    pub(super) fn note_reread(&mut self, at: &std::ops::Range<usize>, ty: Ty, inner: Option<Vec<u32>>) {
+        self.reread = inner.filter(|_| self.rereads(ty)).map(|inner| (at.clone(), ty, inner));
+    }
+    fn rereads(&self, ty: Ty) -> bool {
+        let one = |t: Ty| matches!(t, Ty::Borrow { mutable: false, pointee } if match pointee.ty() { Ty::Slice(id) => self.layouts.lends(self.layouts.slice_element(id)), t => self.layouts.lends(t) && !self.layouts.lends_unique(t) });
+        one(ty) || self.layouts.sum(ty).is_some_and(|sum| sum.arms.iter().any(|t| one(*t)))
+    }
+    /// Those of `inner` a holder of `loans` still has, and the caller's own, which a loan on a
+    /// parameter never ends.
+    pub(super) fn known_inner(&self, loans: &[u32], inner: Vec<u32>) -> Vec<u32> {
+        inner.into_iter().filter(|loan| loans.contains(loan) || self.callers(*loan)).collect()
+    }
+    /// A loan on what a parameter's referent borrows: the caller's data.
+    fn callers(&self, loan: u32) -> bool {
+        let (id, path) = self.decode(loan);
+        loan & UNIQUE == 0 && id < self.parameters && path.first() == Some(&THROUGH)
+    }
+    /// What a value read out of the referent of a reference held in this local carries.
+    pub(super) fn inner_of(&mut self, local: u32) -> Option<Vec<u32>> {
+        if let Some(held) = self.holds.get(&local) { return held.through.clone(); }
+        (local < self.parameters && matches!(self.locals[local as usize].ty, Ty::Borrow { .. })).then(|| vec![self.path_loan(local, vec![THROUGH])])
+    }
+    /// What the statement carries past `mark` becomes `inner`: a reference read out of a slot,
+    /// in place of the loan on the slot.
+    pub(super) fn carry_inner(&mut self, mark: usize, inner: &[u32]) {
+        let taken = self.carried.split_off(mark.min(self.carried.len()));
+        self.lend_again(inner);
+        self.release(&taken);
+        self.carried.extend_from_slice(inner);
+    }
     /// The lifetime of this function's a loan on a parameter stands for: what the argument
     /// itself is (`Own`), or what the value given borrows (`Inner`): a reference read out of
     /// the referent (`THROUGH`), or any loan of a parameter given whole. None for a loan on
@@ -556,6 +594,9 @@ impl Checker<'_> {
             // Held already, but at some position or variant only: what was written may be at any.
             let mut grown = false;
             for at in held.positions.iter_mut().flatten().chain(held.variants.iter_mut().flatten()) { if !at.contains(&loan) { at.push(loan); grown = true; } }
+            // As what is read out of its referent does: a cell that comes to point at the value
+            // it is in (`r.next.set(r)`) holds the loan `r` had on that value.
+            if held.through.as_ref().is_some_and(|through| !through.contains(&loan)) { held.through = None; grown = true; }
             if grown { held.through = None; self.joins += 1; }
             return;
         }
@@ -650,7 +691,7 @@ impl Checker<'_> {
                 // A holder a branch gave its loans at other positions (`r = Pair(&b, &a)` in
                 // place of `Pair(&a, &b)`, a weak update) holds them at every position after the
                 // join (review of stage B1, `o4`).
-                if blurs(before, held) && let Some(now) = self.holds.get_mut(local) { now.positions = None; now.variants = None; }
+                if blurs(before, held) && let Some(now) = self.holds.get_mut(local) { now.positions = None; now.variants = None; now.through = None; }
                 for loan in &held.loans { if !before.loans.contains(loan) { *added.entry((*local, *loan)).or_default() += 1; } }
             }
         }
@@ -720,7 +761,7 @@ impl Checker<'_> {
                 _ => Held::whole(rest),
             };
             let mut held = held;
-            if let Some((bound, inner)) = self.pending_through.take() && bound == local { held.through = Some(inner.into_iter().filter(|loan| held.loans.contains(loan)).collect()); }
+            if let Some((bound, inner)) = self.pending_through.take() && bound == local { held.through = Some(self.known_inner(&held.loans, inner)); }
             self.holds.insert(local, held);
             match self.last_use(body, index + 1, &name, local) {
                 Some(last) => watch.push((last, local)),
@@ -962,13 +1003,18 @@ pub(super) fn merge_grown(mut into: Vec<(u32, Vec<u32>, bool)>, from: Vec<(u32, 
     into
 }
 
-/// Whether `after` holds a loan at a position or variant where `before` did not, or holds it
-/// whole where `before` held it part by part.
+/// Whether `after` holds a loan at a position or variant, or in its referent, where `before` did
+/// not, or holds it whole where `before` held it part by part.
 fn blurs(before: &Held, after: &Held) -> bool {
     let apart = |b: &Option<Vec<Vec<u32>>>, a: &Option<Vec<Vec<u32>>>| match (b, a) {
         (None, _) => false,
         (Some(_), None) => true,
         (Some(b), Some(a)) => a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.iter().any(|loan| !b.contains(loan))),
     };
-    apart(&before.positions, &after.positions) || apart(&before.variants, &after.variants)
+    let read = match (&before.through, &after.through) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(before), Some(after)) => after.iter().any(|loan| !before.contains(loan)),
+    };
+    read || apart(&before.positions, &after.positions) || apart(&before.variants, &after.variants)
 }

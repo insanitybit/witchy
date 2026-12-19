@@ -1,0 +1,12 @@
+// Refused: `&p.n` points into `v`, whatever else `v` borrows.
+import console
+type V<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut v = V(&a, 2)
+    let p = &v
+    let q = &p.n
+    v.n = 5
+    console.print_int(*q)

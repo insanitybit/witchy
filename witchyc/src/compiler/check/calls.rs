@@ -255,6 +255,8 @@ impl Checker<'_> {
                 let Value::Address(place) = borrowed.kind else { return Err(error("`slice()` is taken of a named array: bind it with `let` first")) };
                 let Some(Kind::Array(element, length)) = self.layouts.get(place.ty).map(|a| a.kind.clone()) else { unreachable!("checked above") };
                 let Ty::Slice(id) = self.layouts.slice_of(element)? else { unreachable!() };
+                let inner = self.reread_of(&receiver.span, borrowed.ty);
+                self.note_reread(&expr.span, Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, inner);
                 (Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, Value::SliceOf(place, length))
             }
             a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "split_at" | "split_at_mut" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
@@ -262,6 +264,7 @@ impl Checker<'_> {
                 // reading the slice took, so `s[0] + s[1]` reads a unique slice twice.
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let slice = self.expr(receiver)?;
+                let inner = self.reread_of(&receiver.span, slice.ty);
                 let Ty::Borrow { pointee: Pointee::Slice(id), mutable } = slice.ty else { unreachable!("checked above") };
                 let utf8 = self.layouts.is_str(id);
                 if utf8 && !matches!(method.as_str(), "len" | "as_bytes" | "part" | "part_proved") {
@@ -366,6 +369,12 @@ impl Checker<'_> {
                     _ => return Err(error("a slice has `len()`, `at(index)`, `cell(index)`, `s[index]`, `part(from, to)`, `split_at(at)` and, a unique one, `split_at_mut(at)` and `copy_from(source)`")),
                 };
                 self.keep(saved, mark, ty);
+                // An element read out (`s[i]`) carries what the elements do, not the slice's own
+                // loan; a reference to one gives that when it is read through.
+                if let Value::SliceIndex(..) = value {
+                    if let Some(inner) = &inner && self.layouts.lends(ty) { self.carry_inner(mark, inner); }
+                    self.reread = None;
+                } else { self.note_reread(&expr.span, ty, inner); }
                 (ty, value)
             }
             a::Expression::Field(receiver, method)

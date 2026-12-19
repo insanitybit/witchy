@@ -1,0 +1,73 @@
+// A reference read out of a slot keeps what the slot's value borrowed and lets the slot go:
+// through a local reference, a slice, a Vec's `at`, a walk, a variant and a reassigned reference.
+import console
+import vec
+
+type View<'a>:
+    at: &'a U64
+    n: U64
+
+fn local<'a>(x: &[&'a U64]) -> &'a U64:
+    let r = &x[0]
+    return *r
+
+fn element<'a>(x: &[&'a U64]) -> &'a U64:
+    return x[0]
+
+fn viewed<'a>(x: &[View<'a>]) -> &'a U64:
+    return x[0].at
+
+fn walked<'a>(x: &[&'a U64], least: U64) -> Option<&'a U64>:
+    for r in x:
+        if **r > least:
+            return Some(*r)
+    return None
+
+fn asked<'a>(x: &Vec<&'a U64>) -> &'a U64:
+    let Ok(r) = x.at(0) else Err(_):
+        unreachable
+    return *r
+
+fn held<'a>(x: &'a U64) -> &'a U64:
+    let all = [x]
+    let s = all.slice()
+    let q = s.part(0, 1)
+    match q.at(0):
+        Ok(r):
+            return *r
+        Err(_):
+            unreachable
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let b: U64 = 2
+    let mut all = [&a, &b]
+    console.print_int(*local(all.slice()) + *element(all.slice()) * 10)
+    match walked(all.slice(), 1):
+        Some(found):
+            console.print_int(*found)
+        None:
+            return
+    let s = all.slice()
+    let first = s[0]
+    all[0] = &b
+    console.print_int(*first * 10 + *all[0])
+    let mut v: Vec<&U64> = Vec.new()
+    let _ = v.push_mut(&allocator, &a)
+    let kept = asked(&v)
+    v.clear_mut()
+    console.print_int(*kept + *held(&b))
+    v.close()
+    let mut view = View(&a, 5)
+    let p = &view
+    let at = p.at
+    view.n = 6
+    let views = [View(&b, 0)]
+    console.print_int(*at * 100 + *viewed(views.slice()) * 10 + view.n)
+    let mut other = [&a]
+    let mut r = &all[1]
+    let before = *r
+    r = &other[0]
+    let after = *r
+    other[0] = &b
+    console.print_int(*before * 10 + *after)

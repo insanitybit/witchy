@@ -1,0 +1,29 @@
+// What was read out of the cell keeps `v` lent and not the cell, which is then written.
+import console
+import ghost
+import shared
+import arena
+import interior
+type V<'a>:
+    r: &'a U64
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+fn go<G: Brand>(console: &Console<Write>, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let y: U64 = 4
+    let v = V(&x)
+    let u = V(&y)
+    let cell: GhostCell<G, O> = GhostCell.new(token, O(Some(&v)))
+    let c = &cell
+    let p = c.borrow(token)
+    let q = (*p).o
+    let m = c.borrow_mut(token)
+    *m = O(Some(&u))
+    match q:
+        Some(w):
+            console.print_int(*w.r)
+        None:
+            return
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        go(&console, &mut token)

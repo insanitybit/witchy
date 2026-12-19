@@ -1,0 +1,20 @@
+// Refused: what the Vec held borrows a local of the block that ends.
+import console
+import vec
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<&U64> = Vec.new()
+    let mut keep: Option<&U64> = None
+    let z: U64 = 0
+    if z == 0:
+        let a: U64 = 1
+        let _ = v.push_mut(&allocator, &a)
+        let Ok(r) = v.at(0) else Err(_):
+            unreachable
+        keep = Some(*r)
+        v.clear_mut()
+    match keep:
+        Some(q):
+            console.print_int(*q)
+        None:
+            console.print_int(0)
+    v.close()

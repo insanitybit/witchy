@@ -8554,3 +8554,10 @@ The [Cores guide](cores.md) describes the public operations.
   after the write, and its `discard` read `n` through a loan the compiler had checked `n` against
   before the value was worked out. A call's arguments were held to it already. Now refused
   (`flow/last-use-temporary*.refused.wy`).
+- **What is read out of a slot borrows what the slot held, not the slot** (2026-12-19). A
+  generic `fn first<T>(x: &[T]) -> T: return x[0]` was accepted and the same function written
+  for `&[&'a U64]` refused, as were `*r` of `let r = &x[0]`, `Ok(r)` of `x.at(0)`, and `for r
+  in x`; an array or a Vec indexed by value was accepted. `Held::through` already said this for
+  some call results. It is now recorded for every shared reference whose referent is known. A
+  holder given a loan it already has forgets it too: a cell that comes to point at the value
+  it is in has a loan on that value both as the place lent and as what is read out.

@@ -147,7 +147,8 @@ impl Checker<'_> {
             a::Expression::Name(name) if self.scope.get(name).is_some_and(|local| matches!(local.ty, Ty::Borrow { mutable: false, .. })) => {
                 // A shared reference is a value: a parameter's is lent on, a local's carries its loans.
                 let local = self.scope[name];
-                if local.id < self.parameters {
+                let inner = self.inner_of(local.id);
+                let read = if local.id < self.parameters {
                     self.loan(local.id, false)?;
                     self.carried.push(local.id);
                     // A slice is two words, address and count: read whole, not as a pointer.
@@ -158,7 +159,9 @@ impl Checker<'_> {
                     self.inherit(local.id);
                     (local.ty, Value::ReadPlace(Place { root: local.id, identity: local.id, root_ty: local.ty, ty: local.ty,
                         pointer: false, mutable: false, projections: Vec::new() }))
-                }
+                };
+                self.note_reread(&expr.span, local.ty, inner);
+                read
             }
             a::Expression::Name(name) if self.scope.get(name).is_some_and(|local| matches!(local.ty, Ty::Borrow { mutable: true, .. })) => {
                 // A unique reference passed on as a value is lent, not copied: the name cannot be
@@ -260,6 +263,8 @@ impl Checker<'_> {
                 // Read out of a record's `'self` field, it points into the record's own heap
                 // contents (standing.rs).
                 self.standing_read(&place);
+                let inner = if place.projections.is_empty() && !place.pointer { self.inner_of(place.root) } else { None };
+                self.note_reread(&expr.span, place.ty, inner);
                 (place.ty, Value::ReadPlace(place))
             }
             a::Expression::Record(fields) => {

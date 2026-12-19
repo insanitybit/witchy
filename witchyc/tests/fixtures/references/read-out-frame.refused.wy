@@ -1,0 +1,7 @@
+// Refused: the slot is this function's, though what it holds is the caller's.
+fn f<'a>(x: &'a U64) -> &'a &'a U64:
+    let t = [x]
+    let r = &t[0]
+    return r
+fn main():
+    return

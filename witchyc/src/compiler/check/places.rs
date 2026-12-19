@@ -281,6 +281,9 @@ impl Checker<'_> {
         if mutable { self.unsealed_lend(&place, true, brief)?; }
         if !place.pointer { self.addressed.insert(place.root); }
         self.available(&place)?;
+        // What is read out of the reference, apart from the loan on what it points at.
+        let mut inner = None;
+        if place.pointer && self.standing_loans(&place).is_empty() { inner = self.inner_of(place.root); }
         if place.pointer && place.root >= self.parameters {
             // A reference held in a local lends what the local already borrows. A `&mut` local
             // is itself lent meanwhile, so it cannot be handed on twice or used beside the loan.
@@ -297,7 +300,9 @@ impl Checker<'_> {
             } else { vec![VIEW_ITSELF] });
             let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
             self.loan(FIELD_LOAN + index as u32, mutable)?;
+            let mark = self.carried.len();
             self.inherit(place.root);
+            if place.root >= self.parameters && self.layouts.standing(place.root_ty).is_empty() { inner = Some(self.carried[mark..].to_vec()); }
             // Of a record with several lifetimes, what it holds at each is known (review of
             // stage 3, `e9`: `right(&pair)` giving `&'l U64` kept what `'r` borrows too).
             if !mutable && let Some(held) = self.holds.get(&place.root).filter(|held| held.positions.is_some()) {
@@ -311,8 +316,11 @@ impl Checker<'_> {
             // (`THROUGH`), kept apart so a result may hold one and not the other (review of
             // stage 3, `l15`: `it.peek()` of `it: I` gave a `Holder<'z>` that carried nothing).
             if !place.pointer && !self.layouts.lends(place.root_ty) && self.layouts.carries(place.ty) && self.holds.contains_key(&place.root) { self.inherit(place.root); }
+            let mark = self.carried.len();
             if view_part { self.inherit_place(&place, &expr.span); }
+            if view_part && place.root >= self.parameters && self.standing_loans(&place).is_empty() { inner = Some(self.carried[mark..].to_vec()); }
         }
+        self.note_reread(&expr.span, expected, inner);
         Ok(Expr { ty: expected, kind: Value::Address(place) })
     }
     /// A `&mut` reference held in a record field, written as the field (`cursor.buffer`,
@@ -499,7 +507,11 @@ impl Checker<'_> {
             self.expr(&at(a::Expression::Unary("&", Box::new(whole))))
         } else { self.expr(reference) };
         if given.is_err() { self.loans = saved.loans.clone(); }
-        self.read_given(given?, fields, saved, mark)
+        let given = given?;
+        let inner = self.reread_of(&reference.span, given.ty);
+        let read = self.read_given(given, fields, saved, mark)?;
+        if let Some(inner) = inner && self.layouts.lends(read.0) { self.carry_inner(mark, &inner); }
+        Ok(read)
     }
     /// The copy `read_through` makes of what a reference, already made, points at. `saved` and
     /// `mark` are from before the reference was made.

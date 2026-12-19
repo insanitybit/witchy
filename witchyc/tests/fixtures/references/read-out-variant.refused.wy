@@ -1,0 +1,16 @@
+// Refused: the other variant's reference is to `n` itself.
+import console
+fn pick<'s, 'a>(t: &'s [&'a U64; 1], n: &'s U64) -> Result<&'s &'a U64, &'s U64>:
+    if *n == 0:
+        return Ok(&t[0])
+    return Err(n)
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut n: U64 = 3
+    let t = [&a]
+    match pick(&t, &n):
+        Ok(r):
+            console.print_int(**r)
+        Err(e):
+            n = 4
+            console.print_int(*e)

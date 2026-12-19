@@ -1,0 +1,12 @@
+// Refused: what is read out of `v` still borrows `a`.
+import console
+type V<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let v = V(&a, 2)
+    let p = &v
+    let q = p.r
+    a = 5
+    console.print_int(*q)

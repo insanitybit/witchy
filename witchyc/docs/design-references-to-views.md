@@ -76,8 +76,8 @@ A reference to a view is allowed, with these meanings:
   carries) points into this frame, so a
   result may not keep it (check.rs `external_origin`). Round 15 found `return &s` of a view
   parameter accepted and reading a later call's frame; fixed,
-  `references/view-reference-escape-*.refused.wy`. Over-strict meanwhile: `let r = &s;
-  return (*r).point` is refused though the point is the caller's (write `return s.point`).
+  `references/view-reference-escape-*.refused.wy`. `let r = &s; return (*r).point` is
+  accepted: the point is the caller's (2026-12-19, below).
 
 Fixtures: `references/view-reference*.wy`, `view-borrowed-generic*.wy`.
 
@@ -89,9 +89,18 @@ values that hold references: `&'a W<'a>` where `W<'a>` holds `&'a V<'a>`, a reco
 needs no new depth of loans for this: a holder's loans are a flat set, and each rule below
 reads a value through any number of levels as carrying all of them.
 
-- **Reading.** What is read through a reference carries the reference's loans, at every level
-  (`inherit_place`). Read through the result of a call `-> &'r T`, it carries only what the
-  arguments lend at the lifetimes `T` names (`Held::through`), so the `&mut GhostToken` that
+- **Reading.** What is read through a shared reference carries what the place it points at
+  holds, and not the loan on that place (`Held::through`, 2026-12-19): `let r = &all[0]; let q
+  = *r` lends what `all[0]` borrows, and `all` may change while `q` is in use
+  (`references/read-out.wy`). This is known of a reference made here, one made from a
+  parameter (the caller's data), an element, part or walk of a slice, a `Result` or `Option`
+  with a reference in a variant, and a reference assigned again. It is forgotten when a value
+  is written into what the reference reaches, on any path (`read-out-ghost-*.refused.wy`), and
+  then, or where it was never known (a `&mut`, a record that holds one, a record with a
+  `'self` field, a reference held in a record's field), what is read carries every loan of the
+  reference (`inherit_place`). Of a record with several lifetimes it is one set for all of
+  them. Read through the result of a call `-> &'r T`, it carries only what the
+  arguments lend at the lifetimes `T` names, so the `&mut GhostToken` that
   `borrow_mut` takes is not kept by a node read through it. The callee is held to that: a
   value returned there may borrow, from what a parameter holds, only at those lifetimes
   (`returned_referent`, `references/referent-widened.refused.wy`).

@@ -143,8 +143,9 @@ pub(super) struct Reading {
     /// loans and is left out. Used for a write through a reference read out of the parameter
     /// (`Checker::write_into`): which part of the referent it lands in is not known.
     pub(super) places_all: Vec<Vec<Lifetime>>,
-    /// Of a result that is a reference (`&'r T`), what its referent may carry: the lifetimes
-    /// and type parameters named inside `T`. None for any other result.
+    /// Of a result that is a reference (`&'r T`), or a sum with one in a variant (`Result<&'r
+    /// T, U64>`), what that reference's referent may carry: the lifetimes and type parameters
+    /// named inside `T`. None for any other result.
     pub(super) referent: Option<Vec<Lifetime>>,
     /// Where the result holds a `&mut` to a value that names lifetimes (`-> &'r mut Slot<&'b
     /// U64>`): what a value returned there that points into a parameter must be (`Tied`).
@@ -1050,10 +1051,12 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         }
     }
     // A result that is a reference: what its referent may carry.
-    let referent = match &f.result {
-        a::Type::Borrow { inner, .. } if !by_lifetime && sum.is_none() => {
+    // Or a sum with one in a variant (`Result<&T, U64>` of `at`): what that reference's may.
+    let referents: Vec<&a::Type> = if by_lifetime { Vec::new() } else { written.iter().flatten().filter_map(|t| match t { a::Type::Borrow { inner, .. } => Some(&**inner), _ => None }).collect() };
+    let referent = match referents.as_slice() {
+        [_, ..] => {
             let mut out = Named::default();
-            walk.walk(inner, false, &mut out, 0);
+            for inner in referents { walk.walk(inner, false, &mut out, 0); }
             let mut set: BTreeSet<Lifetime> = BTreeSet::new();
             let mut unknown = false;
             for (l, _) in &out.lifetimes {
@@ -1894,8 +1897,10 @@ pub(super) struct Held {
     /// Of a reference, what a value read out of its referent carries, where that is known to be
     /// less than `loans`: the result of a call `-> &'r T` carries at `'r` the loans of every
     /// argument `'r` names (the `&mut GhostToken<G>` of `borrow_mut`), and its referent only
-    /// those of the lifetimes `T` names. None where not known; a holder given a loan later
-    /// forgets it (each loan stays in `loans`, so this is never more than they are).
+    /// those of the lifetimes `T` names. A reference made here (`&w.slot`) carries the loan of
+    /// the slot too, and one into a parameter's referent that parameter's own: what is read
+    /// out carries neither. None where not known; a holder given a loan later forgets it. Each
+    /// loan here is in `loans`, but for the caller's own (`THROUGH` of a parameter).
     pub(super) through: Option<Vec<u32>>,
 }
 impl Held {

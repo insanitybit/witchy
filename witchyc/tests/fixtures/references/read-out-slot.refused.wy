@@ -1,0 +1,5 @@
+// Refused: the slot itself is lent for `x`'s lifetime, not for what it holds.
+fn f<'a>(x: &[&'a U64]) -> &'a &'a U64:
+    return &x[0]
+fn main():
+    return

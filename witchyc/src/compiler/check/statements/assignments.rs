@@ -234,8 +234,10 @@ impl Checker<'_> {
         let mark = self.carried.len();
         let written = value.span.clone();
         self.parted = None;
+        self.reread = None;
         let temporaries = self.temporaries.len();
         let value = self.expect(value, local.ty)?;
+        let inner = if reference { self.reread_of(&written, value.ty) } else { None };
         let id = self.loan_id(&place);
         self.unread_after_write(id, temporaries)?;
         let mark = mark.min(self.carried.len());
@@ -243,15 +245,17 @@ impl Checker<'_> {
         let mark = mark.min(self.carried.len());
         let given: Vec<u32> = self.carried[mark..].to_vec();
         let positions = match self.parted.take() { Some((at, held)) if at == written && same_loans(&held.loans, &given) => held.positions, _ => None };
+        let through = inner.map(|inner| self.known_inner(&given, inner));
         let alive = self.holds.contains_key(&local.id);
         if own && !alive {
             // Not in use since its last read: bound afresh, as a `let` is.
             self.bound = Some((name.to_string(), local.id));
             if positions.is_some() { self.pending_parts = Some((local.id, Held { loans: given, variants: None, positions, through: None })); }
+            if let Some(through) = through { self.pending_through = Some((local.id, through)); }
         } else if own {
             self.drop_holder(local.id);
             self.lend_again(&given);
-            self.holds.insert(local.id, Held { loans: given, variants: None, positions, through: None });
+            self.holds.insert(local.id, Held { loans: given, variants: None, positions, through });
         } else {
             let held = self.holds.entry(local.id).or_default();
             let added: Vec<u32> = given.into_iter().filter(|loan| !held.loans.contains(loan)).collect();

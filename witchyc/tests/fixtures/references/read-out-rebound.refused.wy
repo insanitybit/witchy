@@ -1,0 +1,12 @@
+// Refused: `q` was read while `r` pointed at `t`, and borrows `a` still.
+import console
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let b: U64 = 2
+    let t = [&a]
+    let u = [&b]
+    let mut r = &t[0]
+    let q = *r
+    r = &u[0]
+    a = 9
+    console.print_int(*q + **r)

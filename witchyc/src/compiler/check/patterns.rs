@@ -16,7 +16,7 @@ impl Checker<'_> {
     pub(super) fn unnamed(&self, ty: Ty) -> bool {
         ty == Ty::Unit || matches!(ty, Ty::Borrow { mutable: false, .. }) || self.discardable(ty).is_ok()
     }
-    pub(super) fn match_arm(&mut self, arm: &a::MatchArm, payload: Ty, lent: &[u32], rest: bool) -> Result<(Arm, bool)> {
+    pub(super) fn match_arm(&mut self, arm: &a::MatchArm, payload: Ty, lent: &[u32], inner: Option<&Vec<u32>>, rest: bool) -> Result<(Arm, bool)> {
         self.count()?;
         // An owner the arm does not name (`Variant(_)`, or the `_` arm) is disposed of as the
         // arm begins: it is held under a name nobody can write.
@@ -50,7 +50,10 @@ impl Checker<'_> {
             // `GhostCell`, a `Shared`) joins it there (`write_readers`, review of the integration).
             if self.layouts.carries(payload) {
                 self.lend_again(lent);
-                self.holds.insert(local.id, Held::whole(lent.to_vec()));
+                let mut held = Held::whole(lent.to_vec());
+                // `Ok(at)` of `v.at(i)`: what `*at` gives is what the Vec holds.
+                if matches!(payload, Ty::Borrow { .. }) { held.through = inner.map(|inner| self.known_inner(lent, inner.clone())); }
+                self.holds.insert(local.id, held);
                 self.adopt.push((name.clone(), local.id));
             }
             Some(local.id)

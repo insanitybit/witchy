@@ -1,0 +1,27 @@
+// Refused: the cell in `a` points at `a`, so what is read out of it borrows `a` itself.
+import console
+import ghost
+import shared
+import arena
+import interior
+type N<'a, G>:
+    n: U64
+    next: GhostCell<G, L<'a, G>>
+type L<'a, G> derive(Discard):
+    at: Option<&'a N<'a, G>>
+fn go<G: Brand>(console: &Console<Write>, token: &mut GhostToken<G>):
+    let mut a: N<G> = N(1, GhostCell.new(token, L(None)))
+    let r = &a
+    let m = r.next.borrow_mut(token)
+    *m = L(Some(r))
+    let p = r.next.borrow(token)
+    let q = (*p).at
+    a.n = 7
+    match q:
+        Some(w):
+            console.print_int(w.n)
+        None:
+            return
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        go(&console, &mut token)

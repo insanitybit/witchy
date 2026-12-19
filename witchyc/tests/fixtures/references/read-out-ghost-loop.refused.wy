@@ -1,0 +1,33 @@
+// Refused: the same, written on the pass before.
+import console
+import ghost
+import shared
+import arena
+import interior
+type V<'a>:
+    r: &'a U64
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+fn go<G: Brand>(console: &Console<Write>, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let y: U64 = 4
+    let v = V(&x)
+    let mut u = V(&y)
+    let cell: GhostCell<G, O> = GhostCell.new(token, O(Some(&v)))
+    let c = &cell
+    let mut i: U64 = 0
+    while i < 2:
+        let p = c.borrow(token)
+        let q = (*p).o
+        u.r = &x
+        match q:
+            Some(w):
+                console.print_int(*w.r)
+            None:
+                return
+        let m = c.borrow_mut(token)
+        *m = O(Some(&u))
+        i += 1
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        go(&console, &mut token)

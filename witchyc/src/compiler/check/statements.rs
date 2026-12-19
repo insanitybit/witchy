@@ -557,7 +557,7 @@ impl Checker<'_> {
                         && at == written && call.definition == definition { self.pending_parts = Some((local.id, held)); }
                     // `let pair = Pair(&a, &b)`: what it holds at each lifetime position.
                     if let Some((at, held)) = self.parted.take() && at == written && held.positions.is_some() && value.ty == local.ty { self.pending_parts = Some((local.id, held)); }
-                    if let Some((at, inner)) = self.reread.take() && at == written && value.ty == local.ty { self.pending_through = Some((local.id, inner)); }
+                    if let Some(inner) = self.reread_of(&written, value.ty) && matches!(value.ty, Ty::Borrow { .. }) { self.pending_through = Some((local.id, inner)); }
                     self.declare_local(&local, &value, &written);
                     out.push(Stmt::Set(local.id, value));
                     }

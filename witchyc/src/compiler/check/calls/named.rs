@@ -103,6 +103,8 @@ impl Checker<'_> {
         let mut borrowed: Vec<Vec<u32>> = args.iter().map(|_| Vec::new()).collect();
         // What an argument of a type with several lifetimes carries at each, where known.
         let mut arg_parts: Vec<Option<Vec<Vec<u32>>>> = args.iter().map(|_| None).collect();
+        // What is read out of an argument that is a shared reference carries, where known.
+        let mut arg_inner: Vec<Option<Vec<u32>>> = args.iter().map(|_| None).collect();
         // Whether a `&mut` lent to this call ends with it, judged on the signature as
         // written and as given types here.
         let brief = self.ends_at_return(&sig.params, sig.result) && self.ends_at_return(&params, result);
@@ -124,7 +126,9 @@ impl Checker<'_> {
             this.brief_lend = brief;
             let was = std::mem::replace(&mut this.kept_sink, index == 0 && sink);
             this.parted = None;
+            this.reread = None;
             let value = this.argument(arg, t);
+            arg_inner[index] = this.reread_of(&arg.span, t);
             if let Some((at, Held { positions: Some(parts), loans, .. })) = this.parted.take() && at == arg.span {
                 arg_parts[index] = Some(parts).filter(|_| !loans.is_empty());
             }
@@ -447,11 +451,16 @@ impl Checker<'_> {
             .and_then(|theirs| self.declared_result(theirs, &args)).map(|t| (call_span.clone(), t));
         // A result `&'r T`: what its referent carries is what the arguments give at the lifetimes
         // `T` names, not what they give at `'r` alone (`borrow_mut`'s token).
-        if let (Ty::Borrow { .. }, Some(referent)) = (result, &reading.referent) {
+        // Where `T` names what an argument's referent holds and not the argument's own lifetime
+        // (`at(self: &Self, ..) -> Result<&T, U64>`), only what is read out of that argument.
+        if let Some(referent) = &reading.referent {
             let kept = &self.carried[mark..];
-            let inner: Vec<u32> = kept.iter().copied().filter(|root| !borrowed.iter().any(|taken| taken.contains(root))
-                || borrowed.iter().enumerate().any(|(index, taken)| taken.contains(root) && referent.iter().any(|l| l.parameter() == index))).collect();
-            if inner.len() < kept.len() { self.reread = Some((call_span.clone(), inner)); }
+            let own = |index: usize| arg_inner[index].as_ref().filter(|_| !referent.contains(&Lifetime::Own(index)));
+            let mut inner: Vec<u32> = kept.iter().copied().filter(|root| !borrowed.iter().any(|taken| taken.contains(root))
+                || borrowed.iter().enumerate().any(|(index, taken)| taken.contains(root) && referent.iter().any(|l| l.parameter() == index) && own(index).is_none_or(|read| read.contains(root)))).collect();
+            let callers: Vec<u32> = (0..borrowed.len()).filter(|index| referent.iter().any(|l| l.parameter() == *index)).filter_map(own).flatten().copied().filter(|loan| !inner.contains(loan)).collect();
+            inner.extend(self.known_inner(&[], callers));
+            if inner.len() < kept.len() || inner.iter().any(|loan| !kept.contains(loan)) { self.reread = Some((call_span.clone(), result, inner)); }
         }
         if (reading.by_variant && self.layouts.sum(result).is_some()) || (reading.by_lifetime && self.positional(result) == Some(reading.positions.len())) {
             let kept = self.carried[mark..].to_vec();
