@@ -297,6 +297,12 @@ impl Parser {
             operations += 1;
             // Each pass but the last puts one more operator above what is read so far.
             if operations > 1 { self.deeper(&left.span)?; }
+            // Most expressions end here: at a word, the line's end, or a symbol no operator starts
+            // with. Seen by one byte, not by comparing the token with each operator in turn.
+            match self.token().kind {
+                Kind::Symbol(next) if !matches!(next.as_bytes().first(), Some(b')' | b',' | b':' | b']' | b'{' | b'}')) => {}
+                _ => break,
+            }
             // `zero<U64>()`, `value.map<Bool>(f)`: the call's type arguments, kept in the name
             // (`zero<U64>`) for the checker, which reads them as it reads a bound's.
             if minimum <= 19 && self.type_arguments_ahead(&left) {

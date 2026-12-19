@@ -822,7 +822,10 @@ impl Parser {
         }
     }
     fn symbol(&mut self, s: &'static str) -> bool {
-        self.eat(&Kind::Symbol(s))
+        // One to three bytes: compared here, with no call.
+        let here = matches!(self.token().kind, Kind::Symbol(at) if at.len() == s.len() && at.bytes().eq(s.bytes()));
+        if here { self.take(); }
+        here
     }
     fn expect(&mut self, kind: Kind) -> Result<(), Diagnostic> {
         if self.eat(&kind) {
