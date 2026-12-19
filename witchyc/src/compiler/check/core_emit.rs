@@ -3142,3 +3142,45 @@ mod visited_tests {
         assert!(!recording());
     }
 }
+
+#[cfg(test)]
+mod bound_tests {
+    use super::{function_bound, trait_bound};
+
+    fn generics() -> Vec<String> { ["T", "R", "F"].map(String::from).to_vec() }
+
+    #[test]
+    fn a_function_bound_names_what_its_call_may_write_into_or_give_back() {
+        let g = generics();
+        assert_eq!(function_bound("WitchyFn1<&mut T, R>", &g), Some(Some(vec!["R".to_string(), "T".to_string()])));
+        assert_eq!(function_bound("WitchyOnce0<R>", &g), Some(Some(vec!["R".to_string()])));
+        assert_eq!(function_bound("WitchyOnce0<()>", &g), Some(Some(Vec::new())));
+        assert_eq!(function_bound("WitchyFn2<&T, U64, Bool>", &g), Some(Some(Vec::new())));
+        assert_eq!(function_bound("WitchyFn1<&mut U64, U64>", &g), Some(Some(Vec::new())));
+    }
+
+    #[test]
+    fn a_function_bound_of_another_form_is_not_read() {
+        let g = generics();
+        // A declared type, a reference given back, a nested type: each may tie what is not said.
+        assert_eq!(function_bound("WitchyFn1<&mut Holder, U64>", &g), Some(None));
+        assert_eq!(function_bound("WitchyFn1<&T, &U64>", &g), Some(None));
+        assert_eq!(function_bound("WitchyOnce1<&mut Spawner<R>, R>", &g), Some(None));
+        assert_eq!(function_bound("WitchyFn0", &g), Some(None));
+        assert_eq!(function_bound("From<T>", &g), None);
+        assert_eq!(function_bound("Any", &g), None);
+    }
+
+    #[test]
+    fn a_trait_bound_names_the_type_parameters_among_its_arguments() {
+        let g = generics();
+        assert_eq!(trait_bound("From<T>", &g), Some(vec!["T".to_string()]));
+        assert_eq!(trait_bound("Convert<T, U64>", &g), Some(vec!["T".to_string()]));
+        assert_eq!(trait_bound("Equivalent<U64>", &g), Some(Vec::new()));
+        assert_eq!(trait_bound("From<Holder>", &g), None);
+        assert_eq!(trait_bound("From<&T>", &g), None);
+        assert_eq!(trait_bound("Peek<Item = T>", &g), None);
+        assert_eq!(trait_bound("From<Vec<T>>", &g), None);
+        assert_eq!(trait_bound("Any", &g), None);
+    }
+}
