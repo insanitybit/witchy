@@ -370,8 +370,11 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
         copy_all(&mut found, &part, allocator, false)?
         if crowded(&found):
             return Ok(none_useful())
+    let found_count = found.ends.len()
     let mut made = choose(found, 0.02, allocator)?
-    made.exact = is_useful(&made) && exact
+    // Each place that passes is compared with all of them. When that keeps failing only the automaton
+    // can take over, and it does not where the answer is exact.
+    made.exact = is_useful(&made) && exact && found_count <= MOST_EXACT
     if made.exact || (*tree).roots.len() != 1 || (is_useful(&made) && made.rate * 10000.0 < F64.from_u64(SELDOM)):
         return Ok(made)
     // Perhaps something later in the pattern is better to look for. To go back from that costs
@@ -472,19 +475,19 @@ fn choose(given: Sequences, limit: F64, allocator: &Allocator) -> Result<Prefilt
     // Sequences alike at the first place tested go together.
     let mut tables: Vec<U8> = Vec.filled(allocator, 96, 0)?
     let mut heads: Vec<U64> = Vec.new()
+    let mut shapes: [U64; 24] = [0; 24]
     for i in 0..count:
         let head = (start_of(&found, i) + made.first) * 4
         let mut bucket = heads.len() / 4
+        if count > 8:
+            bucket = closest(&found, i, &made, &mut shapes)
         for b in 0..heads.len() / 4:
             if heads[b * 4] == found.sets[head] && heads[b * 4 + 1] == found.sets[head + 1] && heads[b * 4 + 2] == found.sets[head + 2] && heads[b * 4 + 3] == found.sets[head + 3]:
                 bucket = b
                 break
-        if bucket == heads.len() / 4:
-            if bucket < 8:
-                for w in 0..4:
-                    push(&mut heads, allocator, found.sets[head + w])?
-            else:
-                bucket = i % 8
+        if count <= 8 && bucket == heads.len() / 4:
+            for w in 0..4:
+                push(&mut heads, allocator, found.sets[head + w])?
         let from = start_of(&found, i)
         let size = end_of(&found, i) - from
         let mut all = true
@@ -507,13 +510,74 @@ fn choose(given: Sequences, limit: F64, allocator: &Allocator) -> Result<Prefilt
                 if (found.sets[set + b / 64] >> (b % 64)) & 1 != 0:
                     tables[t * 32 + b % 16] = tables[t * 32 + b % 16] | bit
                     tables[t * 32 + 16 + b / 16] = tables[t * 32 + 16 + b / 16] | bit
+    if count > 8 && !made.pair:
+        made.rate = passes(&tables, made.places)
+        let check_cost = F64.from_u64((TO_CHECK + 50 * count) * 16)
+        if made.rate * check_cost + F64.from_u64(BY_TABLE * made.places) > F64.from_u64(BY_AUTOMATON):
+            return Ok(none_useful())
     memory.exchange(&mut made.tables, &mut tables)
     memory.exchange(&mut made.sequences, &mut found)
     return Ok(made)
 
+// Which low and which high halves a set of bytes has: 16 bits of each.
+fn halves(sets: &Vec<U64>, at: U64) -> U64:
+    let mut shape: U64 = 0
+    for w in 0..4:
+        let mut bits = sets[at * 4 + w]
+        while bits != 0:
+            let b = w * 64 + U64.trailing_zeros(bits)
+            shape = shape | (1 << (b & 15)) | (65536 << (b >> 4))
+            bits = bits & (bits - 1)
+    return shape
+
+// A bucket lets a byte pass when any of its sequences has the low half of it and any has the high
+// half. So put each sequence where that lets the fewest more through. `shapes` has the halves of
+// each bucket at each place.
+fn closest(found: &Sequences, i: U64, made: &Prefilter, shapes: &mut [U64; 24]) -> U64:
+    let from = start_of(found, i)
+    let own: [U64; 3] = [halves(&(*found).sets, from + (*made).first), halves(&(*found).sets, from + (*made).second), halves(&(*found).sets, from + (*made).third)]
+    let mut best: U64 = 0
+    let mut least = NONE
+    for b in 0..8:
+        let mut now: U64 = 1
+        let mut then: U64 = 1
+        for t in 0..3:
+            let old = (*shapes)[b * 3 + t]
+            let new = old | own[t]
+            now = now * U64.count_ones(old & 65535) * U64.count_ones(old >> 16)
+            then = then * U64.count_ones(new & 65535) * U64.count_ones(new >> 16)
+        if then - now < least:
+            least = then - now
+            best = b
+    for t in 0..3:
+        (*shapes)[best * 3 + t] = (*shapes)[best * 3 + t] | own[t]
+    return best
+
+// How many of all places the tables let pass, going by how common bytes are.
+fn passes(tables: &Vec<U8>, places: U64) -> F64:
+    let mut sums: [U64; 24] = [0; 24]
+    for t in 0..places:
+        for b in 0..256:
+            let mut bits = U8.to_u64((*tables)[t * 32 + b % 16] & (*tables)[t * 32 + 16 + b / 16])
+            while bits != 0:
+                let at = t * 8 + U64.trailing_zeros(bits)
+                sums[at] = sums[at] + common(b)
+                bits = bits & (bits - 1)
+    let mut rate = 0.0
+    for bucket in 0..8:
+        let mut all = 1.0
+        for t in 0..places:
+            all = all * F64.from_u64(U64.min(sums[t * 8 + bucket], 10000)) / 10000.0
+        rate += all
+    return rate
+
 // What it costs to test a block by tables for each place, to compare one byte of each, and to look
 // at a place that passed, in tenths of a cycle. The last grows with the sequences there are.
 const BY_TABLE: U64 = 22
+// What the automaton takes for a block, and how many sequences are few enough to compare with
+// wherever they seem to be.
+const BY_AUTOMATON: U64 = 640
+const MOST_EXACT: U64 = 16
 const BY_BYTE: U64 = 10
 const TO_CHECK: U64 = 300
 
@@ -653,6 +717,11 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     let found = blocks(p, tail.slice(), 0, rest - 1 - far, rest)
     return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
 
+// Whether so many places in so few bytes passed the tests but were none of the sequences, that the
+// automaton may as well look at the next. It then finds that the prefilter is of little use.
+fn in_vain(p: &Prefilter, failed: U64, gone: U64) -> Bool:
+    return failed >= 16 && gone < failed * 24 && !(*p).exact
+
 // Blocks that start at from ..= last, of which the last may have places in it already tested.
 // A size of 0 when there is no candidate.
 //
@@ -672,6 +741,7 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
     let masks = if one: U8x16.load(cards, 0) else: U8x16.splat(0)
     let bytes = if one: U8x16.load(cards, 16) else: U8x16.splat(0)
     let short = one && cards[32] == 1 && size <= 16
+    let mut failed: U64 = 0
     let mut at = from
     while at < last + 16:
         let place = near_pair(text, at, last, first, second, mask0, byte0, mask1, byte1, masks, bytes)
@@ -679,8 +749,9 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
             if short && place + 16 <= text.len():
                 return Found(place, size)
             let checked = check(p, text, place, 255)
-            if checked > 0:
-                return Found(place, checked)
+            failed += 1
+            if checked > 0 || in_vain(p, failed, place - from):
+                return Found(place, U64.max(checked, 1))
             at = place + 1
             continue
         at += NEAR_BYTES
@@ -730,14 +801,17 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
     let first = (*p).first
     let second = (*p).second
     let third = (*p).third
+    let mut failed: U64 = 0
     let mut at = from
     while at < last + 16:
         let near = near_block(text, at, last, first, second, third, low0, high0, low1, high1, low2, high2)
         if near != NONE_NEAR:
             let place = near & ((1 << 56) - 1)
             let size = check(p, text.part(0, room), place, near >> 56)
-            if size > 0:
-                return Found(place, size)
+            failed += 1
+            // A short text has zeros after it here, and those are no place to go on from.
+            if size > 0 || (place < room && in_vain(p, failed, place - from)):
+                return Found(place, U64.max(size, 1))
             at = place + 1
             continue
         at += NEAR_BYTES

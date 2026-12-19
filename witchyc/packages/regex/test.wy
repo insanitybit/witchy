@@ -463,3 +463,80 @@ test fn words_that_begin_alike_are_told_apart(allocator: &Allocator) -> Result<(
     agrees(allocator, "(?i)sherlock|(?i)street", text.as_slice())?
     agrees(allocator, "(?i)жизнь", text.as_slice())?
     return agrees(allocator, "Stranger|Strand|Street,", text.as_slice())
+
+// Which patterns match, as a digit each.
+fn set_finds(set: &RegexSet, cache: &mut Cache, text: &[U8], expected: &str) -> Result<(), Failure>:
+    let mut hits: [Bool; 8] = [true; 8]
+    let some = set.matches(cache, text, hits.slice_mut())
+    let mut any = false
+    let mut seen: [U8; 8] = [48; 8]
+    for i in 0..set.len():
+        any = any || hits[i]
+        if hits[i]:
+            seen[i] = 49
+    testing.eq_bytes(seen.slice().part(0, set.len()), expected.as_bytes())?
+    testing.eq_bool(some, any)?
+    return testing.eq_bool(set.is_match(cache, text), any)
+
+test fn a_set_leaves_out_what_it_has_found(allocator: &Allocator) -> Result<(), Failure>:
+    // Long enough that words already found are left out, and a pattern first met after that.
+    let long = repeated(allocator, "some words, and 12 more; ", 2000, "xQ")?
+    let short = repeated(allocator, "some words, and 12 more; ", 2000, "x")?
+    let patterns: [Text; 4] = ["\\w+", "[0-9]+", "x(?:Q|R)$", "^no"]
+    for size in [262144, 4000, 0]:
+        let mut options = Options.new()
+        options.cache_size = *size
+        let Ok(set) = RegexSet.new(allocator, patterns.slice(), options) else Err(_):
+            return testing.ok(false)
+        let Ok(made) = set.cache(allocator) else Err(_):
+            return testing.ok(false)
+        let mut cache = made
+        set_finds(&set, &mut cache, long.as_slice(), "1110")?
+        // The next search looks for all of them again.
+        set_finds(&set, &mut cache, "no 1".as_bytes(), "1101")?
+        set_finds(&set, &mut cache, short.as_slice(), "1100")?
+        set_finds(&set, &mut cache, "--".as_bytes(), "0000")?
+        set_finds(&set, &mut cache, "".as_bytes(), "0000")?
+    return Ok(())
+
+test fn a_set_tells_patterns_that_accept_in_one_state_apart(allocator: &Allocator) -> Result<(), Failure>:
+    // Long runs that stay in one state, with each pattern accepted somewhere else.
+    let text = repeated(allocator, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 6, "b")?
+    let patterns: [Text; 3] = ["(?s:.)*a", "(?s:.)*b", "c"]
+    let Ok(set) = RegexSet.new(allocator, patterns.slice(), Options.new()) else Err(_):
+        return testing.ok(false)
+    let Ok(made) = set.cache(allocator) else Err(_):
+        return testing.ok(false)
+    let mut cache = made
+    set_finds(&set, &mut cache, text.as_slice(), "110")?
+    set_finds(&set, &mut cache, "b".as_bytes(), "010")?
+    return set_finds(&set, &mut cache, "ac".as_bytes(), "101")
+
+test fn a_set_of_words_shares_them(allocator: &Allocator) -> Result<(), Failure>:
+    let patterns: [Text; 5] = ["street", "strand", "stranger", "rang", "str"]
+    let Ok(set) = RegexSet.new(allocator, patterns.slice(), Options.new()) else Err(_):
+        return testing.ok(false)
+    let Ok(made) = set.cache(allocator) else Err(_):
+        return testing.ok(false)
+    let mut cache = made
+    let text = repeated(allocator, "a strand, str; ", 6000, "stranger")?
+    set_finds(&set, &mut cache, text.as_slice(), "01111")?
+    return set_finds(&set, &mut cache, "streets".as_bytes(), "10001")
+
+test fn many_words_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
+    // More than have a bucket of their own, some of which begin as others do.
+    let words = "apple|apricot|banana|cherry|currant|damson|elder|fig|grape|lemon|lime|mango|melon|olive|peach|pear|plum|quince"
+    finds(allocator, words, "a pearl, some plums, a grapefruit; no lim, melo or figs", "2-6;14-18;23-28;51-54;")?
+    let text = repeated(allocator, "pea plu appl apri chery limo me lon ban quin ", 60, "a pear, a plum")?
+    agrees(allocator, words, text.as_slice())?
+    // Nearly every place passes the tests of the prefilter, and none is a match.
+    let near = repeated(allocator, "abababababab", 90, "c")?
+    finds(allocator, "(?:abad|abae|abaf|abag|abah|abai|abaj|abak|abal|abam|aban|abao|abap|abaq|abar)x*|bc", "ababababababababababababababababababababababababababababababababababababababc", "75-77;")?
+    agrees(allocator, "(?:abad|abae|abaf|abag|abah|abai|abaj|abak|abal|abam|aban|abao|abap|abaq|abar)x*|bc", near.as_slice())?
+    // The end of a short text is not taken for what the pattern looks for.
+    finds(allocator, "(?i)ababш|\\x00\\x00", "abab", "")?
+    for size in 1..14:
+        agrees(allocator, "(?i)ababш|\\x00\\x00", "ababababababab".as_bytes().part(0, size))?
+        agrees(allocator, "(?i)(ababш)|\\x00(\\x00)", "ababababababab".as_bytes().part(0, size))?
+    finds(allocator, "(?i)ababш|\\x00\\x00x*", "abab\0\0", "4-6;")?
+    return agrees(allocator, "abad|abae|abaf|abag|abah|abai|abaj|abak|abal|abam|aban|abao|abap|abaq|abar|abas|abat|bc", near.as_slice())

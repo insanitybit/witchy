@@ -722,6 +722,10 @@ fn names_of(tree: &Tree, allocator: &Allocator) -> Result<Vec<U8>, U64>:
 // Several patterns searched for at once.
 pub type RegexSet derive(Discard):
     program: Vec<Program>
+    filter: Vec<Prefilter>
+    // Only the start of the text can start a match of any.
+    rooted: Bool
+    cache_size: U64
 
 impl RegexSet:
     pub fn new(allocator: &Allocator, patterns: &[Text], options: Options) -> Result<RegexSet, Error>:
@@ -731,9 +735,14 @@ impl RegexSet:
             return RegexSet.finish(allocator, &tree, options)
 
     pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<RegexSet, Error>:
+        let mut rooted = true
+        for root in &(*tree).roots:
+            rooted = rooted && starts_rooted(tree, U32.to_u64(*root))
+        let filter = if rooted: none_useful() else: prefilter(tree, allocator)?
         let program = compile(tree, allocator, !options.utf8, U8.to_u64(options.line_terminator), options.size_limit, NONE)?
         let held = boxed(allocator, program)?
-        return Ok(RegexSet(held))
+        let filters = boxed(allocator, filter)?
+        return Ok(RegexSet(held, filters, rooted, options.cache_size))
 
     pub fn len(self: &RegexSet) -> U64:
         let program = (*self).program.cell(0)
@@ -741,18 +750,29 @@ impl RegexSet:
 
     pub fn cache(self: &RegexSet, allocator: &Allocator) -> Result<Cache, U64>:
         let program = (*self).program.cell(0)
-        return new_cache(program, false, allocator, Vec.new(), 0, 0, 0, false)
+        let filter = (*self).filter.cell(0)
+        return new_cache(program, false, allocator, Vec.new(), (*self).cache_size, 0, 0, is_useful(filter))
 
     pub fn is_match(self: &RegexSet, cache: &mut Cache, text: &[U8]) -> Bool:
-        let mut none: [U64; 1] = [0]
-        let program = (*self).program.cell(0)
-        let pike = (*cache).pike.cell_mut(0)
-        return search(program, pike, text, 0, text.len(), false, true, none.slice_mut().part(0, 0)) != NONE
+        let mut none: [Bool; 1] = [false]
+        return self.look(cache, text, true, none.slice_mut().part(0, 0))
 
     // Sets `hits[i]` for each pattern i that matches anywhere, of at least `len()`.
     pub fn matches(self: &RegexSet, cache: &mut Cache, text: &[U8], hits: &mut [Bool]) -> Bool:
+        for i in 0..self.len():
+            hits[i] = false
+        return self.look(cache, text, false, hits)
+
+    fn look(self: &RegexSet, cache: &mut Cache, text: &[U8], soon: Bool, hits: &mut [Bool]) -> Bool:
         let program = (*self).program.cell(0)
+        let filter = (*self).filter.cell(0)
+        let found = run_all(program, filter, (*cache).rear.cell_mut(0), (*cache).dfas.cell_mut(0), (*cache).makers.cell_mut(0), text, (*self).rooted, soon, hits)
+        if found != GAVE_UP:
+            return found == 1
         let pike = (*cache).pike.cell_mut(0)
+        if soon:
+            let mut none: [U64; 1] = [0]
+            return search(program, pike, text, 0, text.len(), false, true, none.slice_mut().part(0, 0)) != NONE
         return search_all(program, pike, text, 0, text.len(), false, false, hits)
 
 fn explain(code: U64) -> &'static str:
