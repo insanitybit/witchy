@@ -2404,6 +2404,24 @@ order is retained above 4096 instances or 32768 combined instances and
 call sites, or on budget exhaustion. A small tagged wrapper can also
 be made available by `tagcalls`. Disable both to isolate discovery order.
 
+The private word convention can propagate up a chain of readers.
+With `forwardwords`, the compiler revisits uses of a shared U64 or I64
+address after inlining, before saving any fallback template. A callee
+that now takes a word exposes an ordinary read at its caller. Stores
+in the callee's private frame are permitted. A store within a distinct
+exclusive plain loan can also preserve the key, but the function then
+cannot supply a local-writes-only summary to its callers. Unknown
+effects, observable addresses, incompatible adapters, recursive callers
+already lowered or uncertain provenance keep the address convention.
+The `loanvalues` report shows each decision.
+
+The scalar pass can recover `r < n` for `r = x % n` after load forwarding.
+`rembounds` requires the same unsigned divisor, matched arguments at
+each incoming edge, or identical ordinary reads along a bounded path
+without an intervening clobber. The original remainder still runs,
+including its zero-divisor failure. This fact says nothing about
+whether the selected slot has an initialized payload.
+
 **Small values.** Before choosing storage, `arrays` recognizes complete
 counted maps over two, four, six or eight U64 or F64 elements. The same
 lane operations apply to homogeneous copyable records of four, six or
@@ -2430,7 +2448,52 @@ accessible at the original read. Unused fields can disappear after
 inlining. The loads remain conditional on the original bounds and
 initialization guarantees. This gives no permission to speculate a read
 or to reuse one across a write. The report counts cells marked at
-lowering. Inspect the final body to count surviving loads.
+lowering. Inspect the final assembly to count surviving loads.
+
+After private call planning the compiler can mark direct reads in the
+first 32 entry instructions with the same permission. The entry proof
+covers a fixed interval of the loan or an admitted descriptor word.
+It ends at the first possible clobber and never follows a pointer into
+the underlying allocation. The `fieldloads` entry report counts these
+permissions separately. Final instruction selection can omit a read
+that still appears in optimized CLIF.
+
+**Checked loops.** `extentguards` can version a bounded tree of U64
+loops with a common scalar extent. It tests the extent against the U32
+maximum. A square in the loop condition also needs a bounded starting
+index. Nested square tests require a dominating literal initialization.
+The analysis bounds each index on the taken edge and verifies the next
+test at every step. It proves individual products, sums and ordered
+differences, including products of related indices inside an ordered
+branch. A successful guard removes checks only at the established sites.
+Other operations, calls and writes remain in order. Unknown steps,
+escaping counters and writes to protected variables disqualify the plan.
+A failed guard starts the unchanged checked loop at its first test.
+
+`loopbounds` tracks a strict unsigned comparison between a cursor and a
+fixed or carried limit after inlining and field promotion. Unchanged
+pairs, a completed checked decrement and a successful range test can
+preserve the relation. A validated cursor can also increase by one
+without overflowing. Every unproved incoming pair goes through a
+nontrapping comparison, including new values after a call. An invalid
+pair enters a cold copy of the iteration. That copy can exit without
+accessing the cursor, repair it, or fail at the original check after
+executing the preceding effects. It returns to validation with all
+current loop arguments. If every entry and latch is already proved,
+the compiler needs no copy. Otherwise the copy costs at most 64 IR
+instructions per repeated check and 192 in total, subject to the
+module growth budget.
+
+**Ordered byte extrema.** `extrema` uses sixteen-byte groups for strict
+unsigned minima and maxima that also keep the winning index. Equal
+values keep the earlier index. The output must be a private scalar or
+one fixed slot of a local array. The compiler checks the extents before
+reading a group. For a monotone stopping condition it finds the first
+lane that improves the previous best and meets the condition, then
+resumes the original scalar loop at that lane. Otherwise it reduces the
+group and selects the earliest winning lane. Short inputs, failed
+extent checks and tails use the scalar loop. See the `argmin` and
+`argmax` entries under `scan`.
 
 **Slice loops.** `numeric` builds a bounded expression for an element
 from at most two input streams, constants, local scalars and small total
