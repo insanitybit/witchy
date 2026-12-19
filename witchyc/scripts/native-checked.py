@@ -110,9 +110,10 @@ for number, line in enumerate(a.list.read_text().splitlines() if a.list.exists()
 def name(fixture):
     return str(fixture.resolve().relative_to(repo / 'tests/fixtures'))
 
-# The Wasm host's metering, which the native launcher has no counterpart for: a run is given
-# the rest of its `run:` flags.
-METERING = ('--unmetered', '--fuel=', '--memory-pages=', '--module-bytes=')
+# The native launcher takes the fixture's input path, but only the Wasm
+# host accepts these resource limits.
+METERING = ('--unmetered', '--fuel=', '--memory-pages=', '--module-bytes=',
+            '--input-bytes=', '--output-bytes=')
 
 def run_flags(fixture, scratch):
     words = []
