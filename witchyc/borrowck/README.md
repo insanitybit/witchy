@@ -701,19 +701,19 @@ fails a run: `t/test borrowck` writes it beside its cache, prints the summary, a
 changed since the report that was there. The numbers below are of 2026-12-19, with the text
 literal's bytes, the host's clock and random reads, and closure and generator records lowered.
 
-- **Functions inside.** Of the 17804 functions the compiler judged, 12377 are inside the model
-  (69.5%); 778 more it never reached. The headline above counts those 778 too.
-- **Outside, by kind of reason.** 3437 for reading a callee or a signature (a trait's method on
-  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1559 for a
-  place or where a value is kept (an index, a pattern), 212 for another lowering, 219 for something that is not about loans. A reason the tool does not know is
+- **Functions inside.** Of the 17804 functions the compiler judged, 12735 are inside the model
+  (71.5%); 778 more it never reached. The headline above counts those 778 too.
+- **Outside, by kind of reason.** 2950 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1655 for a
+  place or where a value is kept (an index, a pattern), 226 for another lowering, 238 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 549 of 2294 (23.9%). In 604 the function
+  hole a review found. The model confirms the refusal in 573 of 2294 (25.0%). In 579 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 2656 of the functions inside (21.5%) call an operation that
+- **Inside by an assumption.** 2832 of the functions inside (22.2%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
@@ -727,15 +727,15 @@ literal's bytes, the host's clock and random reads, and closure and generator re
 - **Functions that take loans.** The checker counts the loans it takes (`Checker::loan`) and the
   references it judges written through a place (`write_into`) in each function, and `emit-core`
   writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
-  receiver are loans too, so this is every function that lends anything. Of the 10234 that do,
-  5943 are inside the model (58.1%): less than of all functions, as the functions outside are
+  receiver are loans too, so this is every function that lends anything. Of the 10394 that do,
+  6544 are inside the model (63.0%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
 - **Functions that move or dispose of an owner.** A use after a move and a container closed
   under a reference are refusals too, and a function may risk them without lending anything.
   The checker counts the owners it moves away (where it marks one consumed) and those it
-  disposes of at a scope's end, the last two numbers of the line. Of the 4913 functions that do
-  either, 3236 are inside the model (65.9%).
+  disposes of at a scope's end, the last two numbers of the line. Of the 4946 functions that do
+  either, 3474 are inside the model (70.2%).
 
 **The assumed operations, each with what it is assumed to do and a refusal that leans on it.**
 The fixture named is a refused one where the model confirms the refusal in a function that
