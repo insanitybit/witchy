@@ -130,7 +130,7 @@ pub(super) fn simplify(
             }
         }
     }
-    if counts.branches == 0 || (counts.branches < 2 && traps.is_empty()) {
+    if counts.branches + traps.len() < 2 {
         return "few-branches";
     }
     let canonical = |v| flow.resolved(f, v);
@@ -186,6 +186,30 @@ pub(super) fn simplify(
         } => Some(imm.bits()),
         _ => None,
     };
+    let align = |(cc, a, b): (IntCC, Value, Value), test: (IntCC, Value, Value),
+                 counts: &mut Counts, remaining: &mut usize| {
+        let mut exhausted = false;
+        let mut equal = |x, y| {
+            if x == y { return true }
+            if f.dfg.value_type(x) != f.dfg.value_type(y) { return false }
+            if let Some(c) = literal(x) { return Some(c) == literal(y) }
+            if !address(x).is_some_and(|place| Some(place) == address(y)) { return false }
+            if read_only { return true }
+            if !across_joins || exhausted { return false }
+            match stable_between(f, flow, x, y, counts, remaining) {
+                Some(same) => same,
+                None => { exhausted = true; false }
+            }
+        };
+        let cc = if equal(a, test.1) && equal(b, test.2) {
+            Some(cc)
+        } else if equal(a, test.2) && equal(b, test.1) {
+            Some(cc.swap_args())
+        } else {
+            None
+        };
+        if exhausted { Err(()) } else { Ok(cc) }
+    };
     // Keep the existing branch walk first. An identical pair of length
     // reads may be visible only after the scalar pass unified two addresses.
     // Check traps against the very same pre-edit CFG and value versions.
@@ -197,7 +221,7 @@ pub(super) fn simplify(
         let Data::Brif { arg, .. } = f.dfg.insts[i] else { return None };
         Some((block, i, arg))
     });
-    for (block, i, arg) in branches.chain(traps) {
+    for (block, i, arg) in branches.chain(traps.iter().copied()) {
         let Some(test) = comparison(arg) else {
             counts.site(i, "unsupported-test");
             continue;
@@ -251,27 +275,7 @@ pub(super) fn simplify(
                         break;
                     }
                     if let Some((cc, a, b)) = comparison(arg) {
-                        let mut exhausted = false;
-                        let mut equal = |x, y| {
-                            if x == y { return true }
-                            if f.dfg.value_type(x) != f.dfg.value_type(y) { return false }
-                            if let Some(c) = literal(x) { return Some(c) == literal(y) }
-                            if !address(x).is_some_and(|place| Some(place) == address(y)) { return false }
-                            if read_only { return true }
-                            if !across_joins || exhausted { return false }
-                            match stable_between(f, flow, x, y, counts, remaining) {
-                                Some(same) => same,
-                                None => { exhausted = true; false }
-                            }
-                        };
-                        let cc = if equal(a, test.1) && equal(b, test.2) {
-                            Some(cc)
-                        } else if equal(a, test.2) && equal(b, test.1) {
-                            Some(cc.swap_args())
-                        } else {
-                            None
-                        };
-                        if exhausted { return "budget" }
+                        let Ok(cc) = align((cc, a, b), test, counts, remaining) else { return "budget" };
                         if let Some(cc) = cc {
                             let known = if child == yes { cc } else { cc.complement() };
                             if across_joins {
@@ -293,6 +297,27 @@ pub(super) fn simplify(
                     child = pred.block;
                 }
                 _ => break,
+            }
+        }
+        // A conditional trap that dominates this instruction has already
+        // succeeded. Use instruction dominance even within a single block.
+        // Keep the first fault, and never turn a predicted failure into an
+        // unconditional trap. Intersect all available success conditions.
+        if pending.len() == before && possible != 0 && !traps.is_empty() {
+            for &(_, prior, condition) in &traps {
+                if !counts.charge(remaining, i) { return "budget" }
+                if prior == i || !flow.domtree.dominates(prior, i, &f.layout) { continue }
+                let Some(premise) = comparison(condition) else { continue };
+                let Ok(cc) = align(premise, test, counts, remaining) else { return "budget" };
+                if let Some(cc) = cc {
+                    let success = if f.dfg.insts[prior].opcode() == Op::Trapz { cc } else { cc.complement() };
+                    possible &= orders(success);
+                    if possible == 0 { break }
+                }
+            }
+            let accepted = possible & orders(test.0);
+            if possible != 0 && (accepted == 0 || accepted == possible) {
+                pending.push((i, accepted != 0));
             }
         }
         if pending.len() == before {
@@ -522,6 +547,60 @@ mod tests {
             simplify(&mut f, &flow, &mut Counts::default(), &mut 4096, true, true);
             let expected = if canonical && !changed { Op::Jump } else { Op::Brif };
             assert_eq!(f.dfg.insts[branch].opcode(), expected);
+        }
+    }
+
+    #[test]
+    fn successful_traps_constrain_later_tests_only_on_the_same_path_and_version() {
+        for case in ["same", "across", "side", "clobber", "disabled", "budget", "signed"] {
+            let mut f = Function::new();
+            let [entry, checked, join, yes, no] = [(); 5].map(|_| f.dfg.make_block());
+            for b in [entry, checked, join, yes, no] { f.layout.append_block(b) }
+            let [index, base] = [(); 2].map(|_| f.dfg.append_block_param(entry, I64));
+            let code = cranelift_codegen::ir::TrapCode::unwrap_user(1);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            if case == "side" {
+                pos.ins().brif(index, checked, &[], join, &[]);
+            } else {
+                pos.ins().jump(checked, &[]);
+            }
+            pos.goto_bottom(checked);
+            let length = pos.ins().load(I64, MemFlagsData::new(), base, 8);
+            let outside = pos.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
+            let first = pos.ins().trapnz(outside, code);
+            let (_, overflow) = pos.ins().uadd_overflow(index, length);
+            let flag = pos.ins().trapnz(overflow, code);
+            if case == "clobber" { pos.ins().store(MemFlagsData::new(), index, base, 8); }
+            if case != "same" {
+                pos.ins().jump(join, &[]);
+                pos.goto_bottom(join);
+            }
+            let again = pos.ins().load(I64, MemFlagsData::new(), base, 8);
+            let cc = if case == "signed" { IntCC::SignedGreaterThan } else { IntCC::UnsignedGreaterThan };
+            let inside = pos.ins().icmp(cc, again, index);
+            let redundant = pos.ins().trapz(inside, code);
+            let next = pos.ins().icmp(IntCC::Equal, index, again);
+            let branch = pos.ins().brif(next, yes, &[], no, &[]);
+            if case == "same" {
+                pos.goto_bottom(join);
+                pos.ins().return_(&[]);
+            }
+            for b in [yes, no] { pos.goto_bottom(b); pos.ins().return_(&[]); }
+            let flow = Flow::new(&f);
+            let mut count = Counts::default();
+            let mut budget = if case == "budget" { f.dfg.num_insts() + 4 } else { 512 };
+            let status = simplify(&mut f, &flow, &mut count, &mut budget, true, case != "disabled");
+            assert_eq!(status == "budget", case == "budget", "{case}");
+            for inst in [first, flag] { assert!(f.layout.inst_block(inst).is_some()); }
+            assert_eq!(f.layout.inst_block(redundant).is_none(), matches!(case, "same" | "across"), "{case}");
+            // Either signed or unsigned strict comparison excludes equality,
+            // including the paths where only the second check dominates.
+            let folded = !matches!(case, "disabled" | "budget");
+            assert_eq!(count.removed, usize::from(folded), "{case}");
+            if folded {
+                let Data::Jump { destination, .. } = f.dfg.insts[branch] else { panic!("{case}") };
+                assert_eq!(destination.block(&f.dfg.value_lists), no);
+            }
         }
     }
 

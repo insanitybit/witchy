@@ -41,6 +41,7 @@ impl Body<'_, '_> {
                 text.as_bytes().into()
             });
             self.module.define_data(data, &description).map_err(error)?;
+            self.tables.record(data, text.as_bytes(), text.len() as u64);
             self.literals.insert(text.clone(), data);
             data
         };
@@ -147,6 +148,7 @@ impl Body<'_, '_> {
                     data.set_align(8);
                     data.define(if object.bytes.is_empty() { Box::new([0]) } else { object.bytes.as_slice().into() });
                     self.module.define_data(id, &data).map_err(error)?;
+                    self.tables.record(id, &object.bytes, object.length);
                     self.frozen.insert(object.clone(), id);
                     id
                 };

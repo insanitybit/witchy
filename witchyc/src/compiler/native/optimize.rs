@@ -113,6 +113,7 @@ pub(super) struct Pipeline {
     output_copies: bool,
     pub(super) descending_budget: usize,
     pub(super) choice_budget: usize,
+    pub(super) lookup_budget: usize,
     table_budget: Option<usize>,
     interleaved: bool,
     effects: Option<super::effects::Queries>,
@@ -134,7 +135,7 @@ pub(super) struct Pipeline {
     schedule_budget: Option<usize>,
     field_pairs: bool,
     field_word_budget: usize,
-    field_cycle_budget: usize,
+    pub(super) field_cycle_budget: usize,
     word_state_budget: usize,
     threshold_budget: usize,
     motion_budget: usize,
@@ -309,6 +310,7 @@ impl Pipeline {
         let mut output_copies = literals;
         let mut descending = literals;
         let mut choice_bounds = literals;
+        let mut table_bounds = literals;
         let mut bytetable = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
@@ -482,6 +484,7 @@ impl Pipeline {
                 "outputpairs" => output_pairs = false,
                 "descending" => descending = false,
                 "choicebounds" => choice_bounds = false,
+                "tablebounds" => table_bounds = false,
                 "bytetable" => bytetable = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
@@ -662,6 +665,7 @@ impl Pipeline {
             output_budget: if byte_output { cap(32768) } else { 0 },
             descending_budget: if descending { cap(1 << 16) } else { 0 },
             choice_budget: if choice_bounds { cap(1 << 16) } else { 0 },
+            lookup_budget: if choice_bounds && table_bounds { cap(1 << 16) } else { 0 },
             table_budget: bytetable.then_some(cap(1 << 17)),
             checked_values,
             joined,
@@ -2325,6 +2329,7 @@ impl Pipeline {
         placement: &mut Vec<cranelift_codegen::ir::Inst>,
         id: FuncId,
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+        mutable_words: &[(cranelift_codegen::ir::Value, u64)],
         print: FuncId,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
@@ -2592,7 +2597,7 @@ impl Pipeline {
             let visits = f.dfg.num_insts();
             self.field_cycle_budget -= visits;
             pending.before_values(f, current, true);
-            let count = super::regions::cycle::forward(f, current, roots, print).unwrap_or(0);
+            let count = super::regions::cycle::forward(f, current, roots, mutable_words, &self.regions, print).unwrap_or(0);
             if let (Some(report), Some(start)) = (&mut self.report, start) {
                 let status = if count != 0 { "applied" } else { "no-match" };
                 report.row(contracts::FIELD_CYCLE, index, "post-simplify", "", format_args!(

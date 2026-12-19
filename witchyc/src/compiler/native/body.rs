@@ -73,6 +73,7 @@ struct Body<'a, 'b> {
     comparisons: super::thresholds::Inputs,
     module: &'b mut ObjectModule,
     literals: &'b mut BTreeMap<std::sync::Arc<str>, DataId>,
+    tables: &'b mut super::ranges::Tables,
     frozen: &'b mut BTreeMap<std::sync::Arc<crate::compiler::logical_body::Frozen>, DataId>,
     functions: &'b [Function],
     plan: &'b crate::compiler::instances::Plan,
@@ -113,6 +114,9 @@ pub(super) struct Lowered {
     /// Individual descriptor words that may be reread in an effect-free
     /// entry guard. No disjointness or stability beyond that guard.
     pub entry_words: Vec<(Value, u64)>,
+    /// Direct, initialized integer fields of exclusive record loans.
+    /// Bit n names the word at byte offset 8 * n.
+    pub mutable_words: Vec<(Value, u64)>,
     /// Data views partition storage. Only an initialized plain word
     /// records a nonzero extent here. A slice may be empty.
     pub views: Vec<(Value, super::alias::Root)>,
@@ -125,6 +129,7 @@ pub(super) fn lower(
     module: &mut ObjectModule,
     literals: &mut BTreeMap<std::sync::Arc<str>, DataId>,
     frozen: &mut BTreeMap<std::sync::Arc<crate::compiler::logical_body::Frozen>, DataId>,
+    tables: &mut super::ranges::Tables,
     functions: &[Function],
     print: FuncId,
     layout: &Layout<'_>,
@@ -134,6 +139,7 @@ pub(super) fn lower(
     entry_function: bool,
     check_allocations: bool,
     price_guards: bool,
+    promote_fields: bool,
     choices: &aggregates::Plan,
     constraints: &[super::demand::Bound],
     pairs: &mut pairs::Pairs,
@@ -159,6 +165,7 @@ pub(super) fn lower(
         module,
         literals,
         frozen,
+        tables,
         functions,
         plan,
         abi,
@@ -254,6 +261,7 @@ pub(super) fn lower(
     }
     let mut roots = Vec::new();
     let mut entry_words = Vec::new();
+    let mut mutable_words = Vec::new();
     let mut views = Vec::new();
     let mut numbers = super::alias::NumericInputs::default();
     let mut bounds = Vec::new();
@@ -328,6 +336,25 @@ pub(super) fn lower(
             _ => {}
         }
         if let ([value], Some(root)) = (values.as_slice(), alias_root(layout, *ty, &mut alias_fields)?) {
+            if promote_fields && root.mutable && root.owners.is_empty() && mutable_words.len() < 8
+                && let Ty::Borrow { pointee, .. } = *ty
+                && let Some(a) = layout.types.get(pointee.ty())
+                && matches!(a.kind, crate::compiler::semantic_types::Kind::Record(_))
+                && a.fields.len() <= 16
+            {
+                // Restrict speculative reads to whole, non-overlapping
+                // scalar fields. A physical word alone could include
+                // padding, an inactive payload or an owner descriptor.
+                let mut mask = 0u64;
+                for (i, field) in a.fields.iter().enumerate() {
+                    if !matches!(field.ty, Ty::U64 | Ty::I64) { continue }
+                    let offset = layout.field(pointee.ty(), i as u32)?.byte_offset;
+                    if offset % 8 == 0 && offset < 512 && offset + 8 <= root.bytes {
+                        mask |= 1 << (offset / 8);
+                    }
+                }
+                if mask != 0 { mutable_words.push((*value, mask)); }
+            }
             roots.push((*value, root));
         } else if let Ty::Borrow { mutable, pointee } = *ty {
             // A shared record can contain interior-mutable cells. It
@@ -409,6 +436,7 @@ pub(super) fn lower(
         foreign: body.foreign,
         roots,
         entry_words,
+        mutable_words,
         views,
         numbers,
         bounds,

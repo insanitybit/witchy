@@ -68,7 +68,7 @@ impl Body<'_, '_> {
             let argument = self.one(arg)?;
             let byte = self.fb.ins().ireduce(I8, argument);
             let index = self.fb.ins().uextend(I64, byte);
-            let data = table.data(self.module)?;
+            let data = table.data(self.module, self.tables)?;
             let global = self.module.declare_data_in_func(data, self.fb.func);
             let base = self.fb.ins().symbol_value(I64, global);
             let address = self.fb.ins().iadd(base, index);

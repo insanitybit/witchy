@@ -1829,10 +1829,12 @@ fn main(console: Console<Write>):
     stable_loop.with_suffix(".expected").write_bytes(b"7\n37\n9\n")
     # Both paths consume the incoming rate. The continue edge carries
     # the updated value, while tick only changes hits on the other path.
-    for disabled in ("", "diamonds"):
+    # Either propagation pass suffices. Keep the original full fallback
+    # when both are disabled.
+    for disabled in ("", "diamonds", "fieldcycle", "diamonds,fieldcycle"):
         ir = body(stable_loop, "accumulate", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert "store " in ir and "call fn" in ir and "trapnz" in ir, ir
-        assert ir.count("load.i64") == (3 if disabled else 1), ir
+        assert ir.count("load.i64") == (3 if disabled == "diamonds,fieldcycle" else 1), ir
 
 
 def check_cursor():
@@ -1858,16 +1860,16 @@ fn main(console: Console<Write>):
     console.print_int(row.count)
 """)
     cursor.with_suffix(".expected").write_bytes(b"7\n7\n7\n22\n")
-    for disabled in ("", "diamonds"):
+    for disabled in ("", "diamonds", "diamonds,fieldcycle"):
         ir = body(cursor, "advance", WITCHY_NATIVE_INLINING="off",
                   WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert ir.count("load.i64") == (2 if disabled else 1), ir
+        assert ir.count("load.i64") == (2 if disabled == "diamonds,fieldcycle" else 1), ir
         assert "store " in ir and "uadd_overflow" in ir, ir
     original = cursor.read_text()
     cursor.write_text(original.replace("row.count +=", "row.other = i\n        row.count +="))
-    for disabled in ("", "diamonds"):
+    for disabled in ("", "diamonds", "diamonds,fieldcycle"):
         ir = body(cursor, "advance", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert ir.count("load.i64") == (2 if disabled else 1), ir
+        assert ir.count("load.i64") == (2 if disabled == "diamonds,fieldcycle" else 1), ir
         assert len(re.findall(r"^ +store(?:\.i64)? ", ir, re.M)) == 2, ir
     # Exchange the two carried fields simultaneously on every latch.
     cursor.write_text(original.replace("let before = row.count", "let before = row.count + row.other")
@@ -5704,6 +5706,15 @@ fn mixed(r: &mut Record, n: U64) -> U64:
         r.value -= 1
     return r.tag
 
+fn conditional(r: &mut Record, n: U64) -> U64:
+    for i in 0..n:
+        if i % 2 == 0:
+            r.tag = (r.tag + i) % 127
+            r.value = r.tag
+            if r.tag == 33:
+                return 42
+    return r.tag
+
 fn generate(word: &mut U64, n: U64) -> U64:
     let mut row: [U64; 5] = [0; 5]
     for j in 0..n:
@@ -5743,6 +5754,10 @@ fn main(out: Console<Write>):
         out.print_int(r.value)
         out.print_int(mixed(&mut r, 30 + i))
         out.print_int(r.value)
+    for i in 0..27:
+        out.print_int(conditional(&mut r, i))
+        out.print_int(r.tag)
+        out.print_int(r.value)
     let mut word: U64 = 7
     for n in 0..21:
         out.print_int(generate(&mut word, n))
@@ -5776,6 +5791,15 @@ fn main(out: Console<Write>):
         tag += sum(range(stop + 1, value + 1))
         value = stop
         expected.extend([tag, value])
+    for n in range(27):
+        for i in range(0, n, 2):
+            value = tag = (tag + i) % 127
+            if tag == 33:
+                expected.append(42)
+                break
+        else:
+            expected.append(tag)
+        expected.extend([tag, value])
     word = 7
     for n in range(21):
         row = [0] * 5
@@ -5803,7 +5827,11 @@ fn main(out: Console<Write>):
         status = {r["instance_key"].split("@")[0]: r["status"] for r in csv.DictReader(stream, delimiter="\t")
                   if r["pass"] == "fieldcycle"}
     assert status["countdown"] == status["step"] == "applied", status
-    assert status["indirect"] == status["mixed"] == "no-match", status
+    assert status["indirect"] == "no-match", status
+    assert status["mixed"] == status["conditional"] == "applied", status
+    seeded = body(source, "conditional", **isolated)
+    assert seeded.index("load.i64") < seeded.index("jump ") < seeded.index("store "), seeded
+    assert "load.i64" not in seeded[seeded.index("jump "):], seeded
     with report.open() as stream:
         status = {r["instance_key"].split("@")[0]: r["status"] for r in csv.DictReader(stream, delimiter="\t")
                   if r["pass"] == "wordstate"}
@@ -7304,6 +7332,65 @@ fn main(console: Console<Write>):
     source.write_text(source.read_text().replace("requires n < 64", "requires n <= 64"))
     run(compiler, "build", source, "-o", Path(tmp) / "invalid", "--target=native",
         "--profile=release", reject=b"a shift by as many bits")
+
+
+def check_table_bounds():
+    source = Path(tmp) / "lookup.wy"
+    source.write_text("""import console
+import vec
+
+const CODES: &'static [U8] = static(allocator):
+    let mut codes: Vec<U8> = Vec.new()
+    for i in 0..256:
+        if let Err(item) = codes.push_mut(&allocator, U8.truncate((i * 13) % 5)):
+            static error "codes"
+    return codes.freeze()
+
+const OFFSETS: &'static [U64] = static(allocator):
+    let mut offsets: Vec<U64> = Vec.new()
+    for i in 0..16:
+        if let Err(item) = offsets.push_mut(&allocator, (i + 7) % 5):
+            static error "offset"
+    return offsets.freeze()
+
+fn read(values: &[U64; 5], x: U64) -> U64:
+    let n = CODES[x]
+    return values[U8.to_u64(n)]
+
+fn pick(values: &[U64; 5], x: U64) -> U64:
+    let n = OFFSETS[x]
+    return values[n]
+
+fn classify(x: U64) -> U64:
+    let index = OFFSETS[x]
+    if index < 5:
+        return index
+    return 13
+
+fn main(out: Console<Write>):
+    let data: [U64; 5] = [10, 20, 30, 40, 50]
+    for i in 0..16:
+        out.print_int(read(&data, i))
+        out.print_int(pick(&data, i))
+        out.print_int(classify(i))
+""")
+    expected = "".join(f"{((i * 13) % 5 + 1) * 10}\n{((i + 7) % 5 + 1) * 10}\n{(i + 7) % 5}\n"
+                       for i in range(16)).encode()
+    fast = inspected_functions(source, expected, **isolated)
+    slow = inspected_functions(source, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE="tablebounds")
+    for name in ("read", "pick"):
+        # Keep the check on the input. Only the payload index is proven.
+        assert fast[name].count("trapnz") == 1 and slow[name].count("trapnz") == 2, (fast, slow)
+    assert "icmp ult" not in fast["classify"] and "icmp ult" in slow["classify"], (fast, slow)
+    # A single outlier anywhere, even beyond the observed index range,
+    # invalidates the bound on this table and leaves the other one alone.
+    original = source.read_text()
+    source.write_text(original.replace("U8.truncate((i * 13) % 5)", "U8.truncate((i * 13) % 5 + i / 64)"))
+    wider = inspected_functions(source, expected, **isolated)
+    assert wider["read"].count("trapnz") == 2 and wider["pick"].count("trapnz") == 1, wider
+    source.write_text(original.replace("0..16:", "0..17:", 1).replace("(i + 7) % 5", "(i + 7) % 5 + i / 16 * 5"))
+    wider = inspected_functions(source, expected, **isolated)
+    assert wider["pick"].count("trapnz") == 2 and "icmp ult" in wider["classify"], wider
 
 
 def check_choice_bounds():
@@ -10753,8 +10840,13 @@ fn main(console: Console<Write>):
 """)
     repeated.with_suffix(".expected").write_bytes(b"4\n5\n6\n1\n2\n2\n1\n2\n20\n3\n1\n2\n14\n3\n")
     for settings in ({}, {"WITCHY_NATIVE_INLINING": "off"}):
-        fast = body(repeated, "classify", **settings)
-        slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
+        # Range dispatch also resolves this comparison. Require the
+        # integrated result and then isolate the guard rewrite.
+        defaults = body(repeated, "classify", **settings)
+        fast = body(repeated, "classify", WITCHY_NATIVE_RANGES="no-dispatch", **settings)
+        slow = body(repeated, "classify", WITCHY_NATIVE_RANGES="no-dispatch",
+                    WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
+        assert defaults.count("brif") == fast.count("brif") == 1, (defaults, fast)
         assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
     trace = Path(tmp) / "guard-sites.tsv"
     cascade = body(repeated, "cascade", **isolated, WITCHY_NATIVE_OPT_REPORT=str(trace))
@@ -10770,7 +10862,7 @@ fn main(console: Console<Write>):
     body(repeated, "cascade", **isolated)
     assert exe.read_bytes() == reported
     assert cascade.count("brif") == 1 and "udiv" not in cascade, cascade
-    assert "udiv" in body(repeated, "cascade", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
+    assert "udiv" in body(repeated, "cascade", WITCHY_NATIVE_OPT_DISABLE="revisit", WITCHY_NATIVE_RANGES="no-dispatch", **isolated)
     assert "udiv" in body(repeated, "live_join", **isolated)
     ordered = body(repeated, "ordered", **isolated)
     assert "udiv" not in ordered and ordered.count("brif") == ordered.count("select ") == 1, ordered
@@ -13975,7 +14067,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 CHECKS.extend([check_vector_helpers, check_array_moves, check_tag_demand])
 

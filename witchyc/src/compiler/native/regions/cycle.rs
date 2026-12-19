@@ -1,7 +1,7 @@
 //! Forward a borrowed record field around an entry loop. Keep each
 //! original store, including those visible on an early or failing exit.
-//! A record's first load still executes on its original entry edge.
-//! A plain scalar loan establishes initialization for a single word,
+//! An unconditional first load or an exact typed field establishes
+//! initialization. A plain scalar loan establishes it for a single word,
 //! including when the first use is conditional or in a nested loop.
 use super::{Field, Flow, Root, clobber, direct_place};
 use crate::compiler::native::inline::carry_field;
@@ -59,6 +59,8 @@ pub(in crate::compiler::native) fn forward(
     f: &mut Function,
     flow: &Flow,
     roots: &[(Value, Root)],
+    mutable_words: &[(Value, u64)],
+    regions: &super::Regions,
     print: FuncId,
 ) -> Option<usize> {
     let entry = f.layout.entry_block()?;
@@ -74,6 +76,40 @@ pub(in crate::compiler::native) fn forward(
         .any(|p| flow.domtree.block_dominates(header, p.block))
     {
         return None;
+    }
+    if !mutable_words.is_empty() {
+        // Select an actual loop update, not a read-only control field.
+        // Track up to four destinations and carry just one word, choosing
+        // the one with the largest number of reusable reads.
+        let mut choices = Vec::with_capacity(4);
+        for b in f.layout.blocks().filter(|&b| flow.domtree.block_dominates(header, b)) {
+            for i in f.layout.block_insts(b) {
+                if !matches!(d.insts[i].opcode(), Op::Load | Op::Store) { continue }
+                let Some((base, cell)) = field(f, flow, i) else { continue };
+                if cell.ty != cranelift_codegen::ir::types::I64 || cell.start % 8 != 0
+                    || cell.start >= 512 || !mutable_words.iter().any(|&(v, mask)|
+                        base == v && mask & (1 << (cell.start / 8)) != 0)
+                    || d.mem_flags[cell.flags?].with_alias_region(None) != MemFlagsData::new()
+                {
+                    continue;
+                }
+                let read = d.insts[i].opcode() == Op::Load;
+                if let Some((_, _, loads, stored)) = choices.iter_mut()
+                    .find(|(v, c, _, _)| *v == base && *c == cell)
+                {
+                    *loads += usize::from(read);
+                    *stored |= !read;
+                } else if choices.len() < 4 {
+                    choices.push((base, cell, usize::from(read), !read));
+                }
+            }
+        }
+        if let Some((base, cell, _, _)) = choices.into_iter()
+            .filter(|&(_, _, loads, stored)| loads > 0 && stored)
+            .max_by_key(|choice| choice.2)
+        {
+            return carry(f, flow, print, base, cell, true, Some((roots, regions)));
+        }
     }
     // An inlined getter may put its load behind one or more jumps.
     // The first memory operation must always run on this path. Only
@@ -111,7 +147,7 @@ pub(in crate::compiler::native) fn forward(
     {
         return None;
     }
-    carry(f, flow, print, base, cell, false)
+    carry(f, flow, print, base, cell, false, None)
 }
 
 // Private stack storage cannot overlap an incoming borrow. Only follow
@@ -174,7 +210,7 @@ pub(in crate::compiler::native) fn word(
         return None;
     }
     let (base, cell) = seed?;
-    carry(f, flow, print, base, cell, true)
+    carry(f, flow, print, base, cell, true, None)
 }
 
 fn carry(
@@ -184,6 +220,7 @@ fn carry(
     base: Value,
     cell: Field,
     allow_frame: bool,
+    record: Option<(&[(Value, Root)], &super::Regions)>,
 ) -> Option<usize> {
     let entry = f.layout.entry_block()?;
     let d = &f.dfg;
@@ -225,7 +262,15 @@ fn carry(
                     if allow_frame && in_frame(f, flow, address) {
                         continue;
                     }
-                    if field(f, flow, i)? != (base, cell) {
+                    let (other_base, other_cell) = field(f, flow, i)?;
+                    if (other_base, other_cell) != (base, cell) {
+                        if let Some((roots, _)) = record
+                            && !cell.overlaps(other_cell)
+                            && other_cell.within_loan(f, roots)
+                            && super::plain_place(f, Some(flow), roots, address, true).is_some()
+                        {
+                            continue;
+                        }
                         return None;
                     }
                     writes.insert(i, value);
@@ -237,6 +282,12 @@ fn carry(
                     func_ref,
                     ..
                 } => {
+                    if let Some((roots, regions)) = record
+                        && regions.call_writes(f, Some(flow), roots, i)
+                            .is_some_and(|writes| !writes.clobbers(cell))
+                    {
+                        continue;
+                    }
                     let ExternalName::User(r) = d.ext_funcs[func_ref].name else {
                         return None;
                     };

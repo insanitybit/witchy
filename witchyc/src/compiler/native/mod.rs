@@ -756,6 +756,8 @@ fn object(
     let alias_report = std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some();
     let dump_clif = std::env::var("WITCHY_NATIVE_CLIF").ok();
     optimizer.guard_checks &= infer_ranges;
+    let mut tables = ranges::Tables::default();
+    if infer_ranges && range_mode != "no-guards" { tables.remaining = optimizer.lookup_budget; }
     let (first, rest): (Vec<_>, Vec<_>) = plan.instances
         .iter()
         .enumerate()
@@ -871,6 +873,7 @@ fn object(
             &mut module,
             &mut literals,
             &mut frozen,
+            &mut tables,
             &functions,
             print,
             &layout,
@@ -880,6 +883,7 @@ fn object(
             i == plan.main as usize,
             check_allocations,
             price_guards,
+            optimizer.field_cycle_budget != 0 && !source.suspends,
             &choices,
             demanded.bounds.get(&i).map(Vec::as_slice).unwrap_or_default(),
             &mut pairs,
@@ -976,9 +980,9 @@ fn object(
         }
         // Removing a conditional trap preserves the CFG and block arguments.
         if infer_ranges {
-            ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap(), &range_mode,
+            ranges::eliminate_with_tables(&mut context.func, flow.as_ref().unwrap(), &range_mode,
                 &mut optimizer.descending_budget, &mut optimizer.choice_budget,
-                &lowered.bounds, optimizer.call_ranges);
+                &lowered.bounds, optimizer.call_ranges, &tables);
         }
         if alias_enabled {
             let outcome = alias::annotate_with(&mut context.func, &lowered.roots, &lowered.views, lowered.numbers, flow.as_ref().unwrap());
@@ -995,7 +999,7 @@ fn object(
             flow.refresh_arguments(&context.func);
         }
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
-            &mut placement, function.id, &lowered.roots, print)?;
+            &mut placement, function.id, &lowered.roots, &lowered.mutable_words, print)?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i, "post-simplify")?;
         if let Some(site) = lowered.filtered {

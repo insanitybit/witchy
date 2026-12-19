@@ -4,6 +4,8 @@
 //! only facts from the immediate dominator survive. New facts about block
 //! parameters require a separate proof covering every incoming edge.
 mod choices;
+mod tables;
+pub(super) use tables::Tables;
 use cranelift_codegen::ir::{
     Block, Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
 };
@@ -565,15 +567,25 @@ fn eliminate(f: &mut Function) {
     eliminate_with(f, &flow, "", &mut 65536, &mut 65536, &[], false);
 }
 
-pub(super) fn eliminate_with(
+#[cfg(test)]
+fn eliminate_with(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
     choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool,
 ) {
+    eliminate_with_tables(f, flow, mode, descending_budget, choice_budget, bounds, call_ranges,
+        &Tables::default());
+}
+
+pub(super) fn eliminate_with_tables(
+    f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
+    choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool, tables: &Tables,
+) {
     let dfg = &f.dfg;
+    let lookup = *choice_budget > 0 && tables.available(f);
     if !f.layout.blocks().any(|b| {
         f.layout
             .block_insts(b)
-            .any(|i| dfg.insts[i].opcode() == Op::Trapnz || (!bounds.is_empty() && dfg.insts[i].opcode() == Op::Brif))
+            .any(|i| dfg.insts[i].opcode() == Op::Trapnz || ((lookup || !bounds.is_empty()) && dfg.insts[i].opcode() == Op::Brif))
     }) {
         return;
     }
@@ -699,6 +711,13 @@ pub(super) fn eliminate_with(
             match data.opcode() {
                 Op::UaddOverflow | Op::UsubOverflow | Op::Isub | Op::Iadd => {
                     facts.arithmetic(f, i, false)
+                }
+                Op::Load | Op::Uextend if lookup && choices.remaining > 0 && facts.bounds.len() <= 22 => {
+                    choices.remaining -= 1;
+                    if let Some((low, high)) = tables.lookup(f, &facts, i) {
+                        facts.interval(dfg.first_result(i), low, high);
+                        if explain { eprintln!("{} {i} immutable table range {low}..={high}", f.name); }
+                    }
                 }
                 Op::UmulOverflow if call_ranges => facts.product(f, i),
                 Op::Ctz if mode != "no-masks" => facts.trailing(f, i, flow),

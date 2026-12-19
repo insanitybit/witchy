@@ -23,7 +23,7 @@ pub(super) struct Table {
 
 impl Table {
     // Only an actual caller needs object data. Each module owns its tables.
-    pub(super) fn data(&self, module: &mut impl Module) -> Result<DataId, Diagnostic> {
+    pub(super) fn data(&self, module: &mut impl Module, tables: &mut super::ranges::Tables) -> Result<DataId, Diagnostic> {
         if let Some(id) = self.id.get() {
             return Ok(id);
         }
@@ -31,6 +31,7 @@ impl Table {
         let mut data = DataDescription::new();
         data.define(Box::new(self.bytes));
         module.define_data(id, &data).map_err(error)?;
+        tables.record(id, &self.bytes, 256);
         self.id.set(Some(id));
         Ok(id)
     }
