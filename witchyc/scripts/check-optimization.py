@@ -469,8 +469,12 @@ fn main(out: Console<Write>):
 """
     live.write_text(example)
     live.with_suffix(".expected").write_bytes(b"0\n" * 32)
+    # Range dispatch can also remove the unreachable predecessor. Keep
+    # the normal build and isolate the contribution of each earlier pass.
+    assert "usub_overflow" not in body(live, "distance", **isolated)
     for disabled in ("", "revisit", "columns", "guards"):
-        code = body(live, "distance", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        code = body(live, "distance", **isolated, WITCHY_NATIVE_RANGES="no-dispatch",
+                    WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert ("usub_overflow" in code) == bool(disabled), code
     live.write_text(example.replace("if a >= b:", "if a < 8:"))
     expected = [(16 if i % 2 == 0 else i) if i < 8 else 0 for i in range(32)]
@@ -5207,6 +5211,21 @@ fn main(console: Console<Write>):
     console.print_int(select_count(8, 1))
 """)
     proof.with_suffix(".expected").write_bytes(b"0\n5\n0\n")
+    # These callers establish n > 0. The amount guard must still precede
+    # the shift, even when range dispatch folds the first loop test.
+    code = body(proof, "select_count", **isolated)
+    assert "ushr" in code and code[:code.index("ushr")].count("brif") == 1, code
+    assert re.search(r"(\bv\d+) = iconst\.i64 64\n\s+(v\d+) = icmp(?:\.i64)? ult v1, \1\b"
+                     r"[\s\S]*?brif \2, (block\d+), [^\n]+\n\s*\3:\s+v\d+ = ushr", code), code
+
+    # With zero-trip calls both guards are necessary again.
+    proof.write_text(proof.read_text() + """    console.print_int(select_count(0, 64))
+    console.print_int(select_count(0, 0))
+    console.print_int(select_count(1, 0))
+    console.print_int(select_count(1, 65))
+    console.print_int(select_count(0, 18446744073709551615))
+""")
+    proof.with_suffix(".expected").write_bytes(b"0\n5\n0\n0\n0\n1\n0\n0\n")
     for disabled in ("", "entryguards", "shifts"):
         report = Path(tmp) / f"entry-{disabled}.tsv"
         code = body(proof, "select_count", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled,
@@ -11141,8 +11160,13 @@ fn main(console: Console<Write>):
     console.print_int(choose(7, 8, false))
 """)
     route.with_suffix(".expected").write_bytes(b"19\n0\n7\n")
-    fast = body(route, "choose", **isolated)
-    slow = body(route, "choose", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolated)
+    # Range dispatch independently proves the repeated condition.
+    default = body(route, "choose", **isolated)
+    fast = body(route, "choose", WITCHY_NATIVE_RANGES="no-dispatch", **isolated)
+    slow = body(route, "choose", WITCHY_NATIVE_RANGES="no-dispatch",
+                WITCHY_NATIVE_OPT_DISABLE="dominators", **isolated)
+    for op in ("brif", "select ", "icmp"):
+        assert default.count(op) == fast.count(op), (default, fast)
     assert fast.count("brif") == slow.count("brif") == 1, (fast, slow)
     assert fast.count("select ") == 1 and slow.count("select ") == 2, (fast, slow)
     assert fast.count("icmp") + 1 == slow.count("icmp"), (fast, slow)
