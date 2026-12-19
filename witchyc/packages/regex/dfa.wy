@@ -171,15 +171,16 @@ fn right_care(looks: U64) -> U64:
         care = care | IS_WORD
     if looks & (sides << ASCII_WORD) != 0:
         care = care | IS_ASCII_WORD
+    // No such assertion holds inside a scalar.
+    if looks & (sides | WORD_START_HALF) != 0:
+        care = care | IS_INSIDE
     return care
 
 impl Dfa:
     // `tags`: 1 to learn where a match starts, or two less one for every group. 0 for a set.
     pub fn new(program: &Program, allocator: &Allocator, tags: U64, room: U64, skips: Bool, limited: Bool, backward: Bool) -> Result<Dfa, U64>:
         let stride = (*program).classes + 1
-        let unicode_word = WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF | WORD_END_HALF
-        // In byte mode what is a word takes several symbols to say.
-        let usable = !((*program).bytes && (*program).looks & unicode_word != 0) && room >= stride * 8
+        let usable = tells_all(program) && room >= stride * 8
         let some = if usable: room else: 0
         let table: Vec<U32> = Vec.with_capacity(allocator, some)?
         let acts: Vec<U32> = Vec.with_capacity(allocator, some / 2)?
@@ -298,6 +299,9 @@ fn begin(program: &Program, dfa: &mut Dfa, maker: &mut Maker, left: U64, anchore
 
 const PUT_BACK: U64 = 4294967296
 
+// Above what was said to a state's left, the kind of the byte it is about to read. See `tell`.
+const KIND_SHIFT: U64 = 8
+
 const ON: U64 = 0
 const ACCEPTED: U64 = 1
 const NO_ROOM: U64 = 2
@@ -308,7 +312,9 @@ const NO_ROOM: U64 = 2
 fn walk(program: &Program, dfa: &mut Dfa, maker: &mut Maker, left: U64, class: U64, step: U64, try: Bool) -> U64:
     let tags = (*dfa).tags
     let count = (*program).insts.len()
-    let right = U8.to_u64((*program).tables[ABOUT + class])
+    let kind = left >> KIND_SHIFT
+    let more = if (*program).backward: to_right(kind) else: to_left(kind)
+    let right = U8.to_u64((*program).tables[ABOUT + class]) | more
     let mut result = ON
     while let Ok(entry) = (*maker).work.take_last_mut():
         if entry >= PUT_BACK:
@@ -413,7 +419,10 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
     let from = U32.to_u64((*maker).state_at[state])
     let to = U32.to_u64((*maker).state_at[state + 1])
     let left = U32.to_u64((*maker).states[from])
-    let right = U8.to_u64((*program).tables[ABOUT + class])
+    // What this symbol says to an assertion on its other side.
+    let kind = left >> KIND_SHIFT
+    let more = if (*program).backward: to_left(kind) else: to_right(kind)
+    let right = U8.to_u64((*program).tables[ABOUT + class]) | more
     let count = (*program).insts.len()
     (*maker).made.clear_mut()
     (*maker).work.clear_mut()
@@ -472,6 +481,31 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
         let _ = add(&mut (*dfa).acts, end)
     (*dfa).table[row + class] = U32.truncate(entry)
     return entry
+
+// The row of a state once it is told of what kind the byte at a place is that it reads next, if that
+// is past ASCII and an assertion may ask. NONE when there is no room for it.
+fn tell(program: &Program, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], at: U64, row: U64) -> U64:
+    if (*program).kinds == 0 || text[at] < 128:
+        return row
+    let kind = kind(program, text, at)
+    if kind == 0:
+        return row
+    let place = row + (*program).kinds + kind - 1
+    let known = U32.to_u64((*dfa).table[place])
+    if known != UNKNOWN:
+        return known
+    let state = row / (*dfa).stride
+    let from = U32.to_u64((*maker).state_at[state])
+    let left = U32.to_u64((*maker).states[from])
+    (*maker).made.clear_mut()
+    let _ = add(&mut (*maker).made, left | (kind << KIND_SHIFT))
+    for i in from + 1..U32.to_u64((*maker).state_at[state + 1]):
+        let word = U32.to_u64((*maker).states[i])
+        let _ = add(&mut (*maker).made, word)
+    let next = intern(dfa, maker)
+    if next != NONE:
+        (*dfa).table[place] = U32.truncate(next)
+    return next
 
 // Put the threads of a state in order, as none is better than another in a set. Two states of the
 // same threads are then one. The thread that looks for a start stays last.
@@ -660,6 +694,34 @@ fn wade(classes: &[U8], table: &[U32], block: &[U16], pages: &[U8], text: &[U8],
         calm = at + CALM_AFTER
     return Glide(at, row, 0)
 
+// As `wade`, in byte mode: over bytes past ASCII that the state is told the kind of first.
+fn wade_bytes(program: &Program, dfa: &Dfa, text: &[U8], from: U64, first: U64) -> Glide:
+    let classes = (*program).tables.as_slice()
+    let table = (*dfa).table.as_slice()
+    let mut at = from
+    let mut row = first
+    let mut calm = from + CALM_AFTER
+    while at < text.len():
+        let byte = U8.to_u64(text[at])
+        let mut told = row
+        let mut class = U8.to_u64(classes[byte])
+        if class == UNDECODED:
+            class = U8.to_u64(classes[PLAIN + byte])
+            let kind = kind(program, text, at)
+            if kind != 0:
+                told = U32.to_u64(table[row + (*program).kinds + kind - 1])
+                if told == UNKNOWN:
+                    return Glide(at, row, DECODE)
+            calm = at + 1 + CALM_AFTER
+        let entry = U32.to_u64(table[told + class])
+        if entry >= SPECIAL:
+            return Glide(at, told, entry)
+        row = entry
+        at += 1
+        if at == calm:
+            return Glide(at, row, CALM)
+    return Glide(at, row, 0)
+
 // Few arguments, and an inner loop that does nothing but go along, so that all the loop uses
 // stays in registers.
 fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, soon: Bool) -> Glide:
@@ -687,7 +749,7 @@ fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, s
             return Glide(at, row, if at == calm: CALM else: 0)
         let mut size: U64 = 1
         if entry == DECODE:
-            let far = wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, at, row)
+            let far = if (*program).bytes: wade_bytes(program, dfa, text, at, row) else: wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, at, row)
             at = far.at
             row = far.row
             entry = far.entry
@@ -696,7 +758,7 @@ fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, s
             if entry >= ACTION:
                 // Whether it was a byte or a sequence that did it.
                 let byte = U8.to_u64(text[at])
-                if U32.to_u64(table[row + U8.to_u64(classes[byte])]) == DECODE:
+                if !(*program).bytes && U32.to_u64(table[row + U8.to_u64(classes[byte])]) == DECODE:
                     size = if byte < 224: 2 else: if byte < 240: 3 else: 4
         if entry < ACTION:
             return Glide(at, row, entry)
@@ -933,6 +995,9 @@ fn ebb(classes: &[U8], table: &[U32], acts: &[U32], block: &[U16], pages: &[U8],
         let byte = U8.to_u64(text[at - 1])
         let mut entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[byte]))])
         let mut size: U64 = 1
+        // In byte mode there are no blocks, and `earliest` sees to each such byte.
+        if entry == DECODE && block.len() == 0:
+            return Ebb(at, row, DECODE, best)
         if entry == DECODE && at - from > 2 && byte < 192:
             let lead = U8.to_u64(text[at - 2])
             let mut key = lead & 31
@@ -1001,6 +1066,16 @@ fn earliest(program: &Program, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], fr
             size = read.size
             if stop.entry == DECODE:
                 fill(program, dfa, text, at - size, size)
+            if stop.entry == DECODE || stop.entry == 0:
+                let mut told = tell(program, dfa, maker, text, at - 1, row)
+                if told == NONE:
+                    if dropped || !restart(dfa, maker, row, at):
+                        return GAVE_UP
+                    dropped = true
+                    told = tell(program, dfa, maker, text, at - 1, (*dfa).stride)
+                    if told == NONE:
+                        return GAVE_UP
+                row = told
         let mut entry = U32.to_u64((*dfa).table[row + class])
         if entry == UNKNOWN:
             entry = make(program, dfa, maker, row, class)
@@ -1144,6 +1219,16 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
             size = read.size
             if stop.entry == DECODE:
                 fill(program, dfa, window, at, size)
+            if stop.entry == DECODE || stop.entry == 0:
+                let mut told = tell(program, dfa, maker, text, at, row)
+                if told == NONE:
+                    found = settle(dfa, found, slots)
+                    if !restart(dfa, maker, row, at):
+                        return GAVE_UP
+                    told = tell(program, dfa, maker, text, at, (*dfa).stride)
+                    if told == NONE:
+                        return GAVE_UP
+                row = told
         let mut entry = U32.to_u64((*dfa).table[row + class])
         if entry == UNKNOWN:
             entry = make(program, dfa, maker, row, class)
@@ -1202,6 +1287,8 @@ fn travel(program: &Program, dfa: &Dfa, text: &[U8], from: U64, first: U64) -> G
     let stop = U64.min(from + CALM_AFTER, text.len())
     let near = ride(classes, table, text.part(0, stop), from, first)
     if near.entry == DECODE:
+        if (*program).bytes:
+            return wade_bytes(program, dfa, text, near.at, near.row)
         return wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, near.at, near.row)
     if near.entry == 0 && near.at == from + CALM_AFTER:
         return Glide(near.at, near.row, CALM)
@@ -1319,6 +1406,15 @@ pub fn run_all(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut
             size = read.size
             if stop.entry == DECODE:
                 fill(program, dfa, text, at, size)
+            if stop.entry == DECODE || stop.entry == 0:
+                let mut told = tell(program, dfa, maker, text, at, row)
+                if told == NONE:
+                    if !restart(dfa, maker, row, at):
+                        return GAVE_UP
+                    told = tell(program, dfa, maker, text, at, (*dfa).stride)
+                    if told == NONE:
+                        return GAVE_UP
+                row = told
         let mut entry = U32.to_u64((*dfa).table[row + class])
         if entry == UNKNOWN:
             entry = make(program, dfa, maker, row, class)

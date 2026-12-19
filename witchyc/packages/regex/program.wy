@@ -41,6 +41,8 @@ pub const SCALAR: U64 = 2097151
 pub const ABOUT: U64 = 256
 pub const SAMPLE: U64 = 512
 pub const SIZE: U64 = 768
+pub const PLAIN: U64 = 1024
+const TABLES: U64 = 1280
 
 pub type Inst derive(Discard):
     op: U32
@@ -60,11 +62,16 @@ pub type Program derive(Discard):
     looks: U64
     terminator: U64
     // The class of each byte, then ABOUT: what each class says, then SAMPLE: a byte of each
-    // class, for ROUTES, then SIZE: how many bytes a symbol of each class has.
+    // class, for ROUTES, then SIZE: how many bytes a symbol of each class has. Where `kinds` is not
+    // 0, the first table has UNDECODED for a byte past ASCII, and PLAIN has its class.
     tables: Vec<U8>
     // Intervals of scalars in order: where each starts, with its class above CLASS_SHIFT.
     // In byte mode they only say which scalars are in words: class 1 is.
     from: Vec<U32>
+    // Where an assertion asks what is a word in byte mode, what a byte past ASCII says to it depends
+    // on those around it. The automaton is told that first, as if it were a symbol of its own: one
+    // of the three classes from here on, less one by what `kind` gives. Else 0.
+    kinds: U64
     // Classes, 0 and INVALID included. The number itself stands for the end of the text.
     classes: U64
     // Four words a set: which classes are in it.
@@ -581,9 +588,8 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
             classes += 1
         class[i] = number[old]
     (*program).classes = classes
-    for i in 0..1024:
-        if let Err(_) = (*program).tables.push_mut(allocator, 0):
-            return Err(MEMORY)
+    let mut tables: Vec<U8> = Vec.filled(allocator, TABLES, 0)?
+    memory.exchange(&mut (*program).tables, &mut tables)
     let mut at: U64 = 0
     for b in 0..(if bytes: 256 else: 128):
         while at + 1 < edges.len() && edges[at + 1] <= b:
@@ -622,7 +628,9 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
         if looks >= WORD:
             if in_set(&sets, &set_at, tells, edges[i]):
                 about = IS_ASCII_WORD
-            if unicode_word != 0 && !bytes && in_set(&sets, &set_at, tells + 1, edges[i]):
+            // By itself a byte can only be in a word if it is ASCII.
+            let word = if bytes: about != 0 else: unicode_word != 0 && in_set(&sets, &set_at, tells + 1, edges[i])
+            if unicode_word != 0 && word:
                 about = about | IS_WORD
         if looks & (LINE_START | LINE_END | CRLF_START | CRLF_END) != 0:
             if edges[i] == 10:
@@ -638,12 +646,47 @@ fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result
             let c = U32.to_u64(old.arg)
             let made = if bytes || c < 128: U8.to_u64((*program).tables[c]) else: class_of(program, c)
             patch(program, i, U32.to_u64(old.out), made)
+    if bytes && unicode_word != 0 && classes + 3 < 255:
+        for b in 128..256:
+            (*program).tables[PLAIN + b] = (*program).tables[b]
+            (*program).tables[b] = U8.truncate(UNDECODED)
+        (*program).tables[ABOUT + classes] = 0
+        (*program).kinds = classes
+        (*program).classes = classes + 3
+        (*program).tables[ABOUT + classes + 3] = U8.truncate(IS_EDGE)
     if !bytes:
         for i in 0..(*program).routes.len():
             let route = (*program).routes[i]
             let c = class_of(program, route & SCALAR)
             (*program).routes[i] = route_of(c, c, route >> 42)
     return Ok(true)
+
+// Whether a class and a kind say all that an assertion could ask about a symbol.
+pub fn tells_all(program: &Program) -> Bool:
+    return !(*program).bytes || !wants_scalars(program) || (*program).kinds != 0
+
+// What a byte past ASCII is to a word, in byte mode: 0 for nothing.
+pub const WORD_FIRST: U64 = 1  // the first byte of a word's scalar
+pub const WITHIN: U64 = 2      // any after the first
+pub const WORD_LAST: U64 = 3   // the last of a word's
+pub fn kind(program: &Program, text: &[U8], at: U64) -> U64:
+    if text[at] < 192:
+        for k in 1..4:
+            if k > at:
+                break
+            let scalar = decode_utf8(text, at - k)
+            if scalar.size > k:
+                return if k + 1 == scalar.size && class_of(program, scalar.value) == 1: WORD_LAST else: WITHIN
+        return 0
+    let scalar = decode_utf8(text, at)
+    return if scalar.value != INVALID_SCALAR && class_of(program, scalar.value) == 1: WORD_FIRST else: 0
+
+// What a byte of a kind says to an assertion before it, and after it.
+pub fn to_left(kind: U64) -> U64:
+    return if kind >= WITHIN: IS_INSIDE else: if kind == WORD_FIRST: IS_WORD else: 0
+
+pub fn to_right(kind: U64) -> U64:
+    return if kind == WORD_LAST: IS_WORD else: 0
 
 fn in_set(sets: &Vec<U64>, set_at: &Vec<U32>, s: U64, c: U64) -> Bool:
     return set.contains(sets.as_slice().part(U32.to_u64(set_at[s]), U32.to_u64(set_at[s + 1])), c)
@@ -673,6 +716,8 @@ pub fn symbol(program: &Program, text: &[U8], at: U64) -> Symbol:
     let class = U8.to_u64((*program).tables[U8.to_u64(text[at])])
     if class != UNDECODED:
         return Symbol(class, 1)
+    if (*program).bytes:
+        return Symbol(U8.to_u64((*program).tables[PLAIN + U8.to_u64(text[at])]), 1)
     let scalar = decode_utf8(text, at)
     if scalar.value == INVALID_SCALAR:
         return Symbol(INVALID, 1)
@@ -735,7 +780,7 @@ pub fn holds(look: U64, before: U64, after: U64) -> Bool:
     return !right
 
 fn empty_program(bytes: Bool, terminator: U64) -> Program:
-    return Program(Vec.new(), 0, 0, bytes, 0, 0, 0, terminator, Vec.new(), Vec.new(), 0, Vec.new(), Vec.new(), Vec.new(), false, NONE, NONE, false)
+    return Program(Vec.new(), 0, 0, bytes, 0, 0, 0, terminator, Vec.new(), Vec.new(), 0, 0, Vec.new(), Vec.new(), Vec.new(), false, NONE, NONE, false)
 
 fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, limit: U64, inner: U64) -> Result<Program, U64>:
     using mut program: Program = empty_program(bytes, terminator):
@@ -917,6 +962,7 @@ pub fn reverse(program: &Program, room: &mut Reverse):
     (*made).patterns = (*program).patterns
     (*made).looks = (*program).looks
     (*made).classes = (*program).classes
+    (*made).kinds = (*program).kinds
     for byte in &(*program).tables:
         if let Err(_) = (*made).tables.push_spare_mut(*byte):
             unreachable
@@ -975,6 +1021,8 @@ pub fn symbol_before(program: &Program, text: &[U8], at: U64, from: U64) -> Symb
     let class = U8.to_u64((*program).tables[U8.to_u64(text[at - 1])])
     if class != UNDECODED:
         return Symbol(class, 1)
+    if (*program).bytes:
+        return Symbol(U8.to_u64((*program).tables[PLAIN + U8.to_u64(text[at - 1])]), 1)
     let start = previous_utf8(text, at)
     let scalar = decode_utf8(text, start)
     if start < from || scalar.value == INVALID_SCALAR || scalar.size != at - start:
@@ -1005,13 +1053,22 @@ pub fn inside(text: &[U8], at: U64) -> Bool:
 pub fn wants_scalars(program: &Program) -> Bool:
     return (*program).looks & (WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF | WORD_END_HALF) != 0
 
+// What a byte says by itself.
+fn about_byte(program: &Program, byte: U64) -> U64:
+    let mut class = U8.to_u64((*program).tables[byte])
+    if class == UNDECODED:
+        if !(*program).bytes:
+            return 0
+        class = U8.to_u64((*program).tables[PLAIN + byte])
+    return U8.to_u64((*program).tables[ABOUT + class])
+
 // What the assertions are told about the symbol after a place in the text, and before it.
 pub fn after(program: &Program, text: &[U8], at: U64) -> U64:
     if at >= text.len():
         return IS_EDGE
-    let class = U8.to_u64((*program).tables[U8.to_u64(text[at])])
-    let about = if class == UNDECODED: 0 else: U8.to_u64((*program).tables[ABOUT + class])
-    if class != UNDECODED && (!(*program).bytes || !wants_scalars(program)):
+    let byte = U8.to_u64(text[at])
+    let about = about_byte(program, byte)
+    if byte < 128 || ((*program).bytes && !wants_scalars(program)):
         return about
     if inside(text, at):
         return about | IS_INSIDE
@@ -1020,9 +1077,9 @@ pub fn after(program: &Program, text: &[U8], at: U64) -> U64:
 pub fn before(program: &Program, text: &[U8], at: U64) -> U64:
     if at == 0:
         return IS_EDGE
-    let class = U8.to_u64((*program).tables[U8.to_u64(text[at - 1])])
-    let about = if class == UNDECODED: 0 else: U8.to_u64((*program).tables[ABOUT + class])
-    if class != UNDECODED && (!(*program).bytes || !wants_scalars(program)):
+    let byte = U8.to_u64(text[at - 1])
+    let about = about_byte(program, byte)
+    if byte < 128 || ((*program).bytes && !wants_scalars(program)):
         return about
     let start = previous_utf8(text, at)
     return about | says(program, text, start, at - start)

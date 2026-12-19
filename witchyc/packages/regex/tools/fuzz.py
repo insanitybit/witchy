@@ -8,6 +8,8 @@ words = ["foo", "bar", "Sam", "Samwise", "ab", "abc", "#", "x=", "é", "ш", "�
 atoms = list("aabbcxyz01 ._-#=\"'") + ["é", "ш", "日", "K", "ſ"]
 sets = [r"\w", r"\d", r"\s", r"\W", r"\D", r"\S", ".", "[a-c]", "[^a]", "[^\"]", "[a-zA-Z0-9]", "[а-я]", r"[\w-]", r"\pL", r"\p{Lu}", "[[:alpha:]]", "(?s:.)", "[ab#]", r"[^\s]", "(?-u:\\w)", "(?-u:[a-f])"]
 looks = ["^", "$", r"\b", r"\B", "(?m:^)", "(?m:$)", r"\A", r"\z", r"(?-u:\b)", r"\b{start}", r"\b{end}", r"\b{start-half}", r"\b{end-half}", "(?Rm:^)", "(?Rm:$)"]
+# Bytes that are no scalar, which are refused where a match must be of UTF-8.
+raw = [r"(?-u:[^a])", r"(?-u:\xFF)", "(?s-u:.)", r"(?-u:[\x80-\xFF])", r"(?-u:\W)", r"(?-u:\xD1)", r"(?-u:[\x00-\xBF])"]
 def quote(c): return "\\" + c if c in "._-#=\"'^$[](){}|*+?" and not c.isalnum() and c != "_" else c
 def node(d):
     r = rnd.random()
@@ -17,7 +19,7 @@ def node(d):
     if r < .56:
         a, b = rnd.choice(ranges)
         return rnd.choice([scalar(), f"[{chr(a)}-{chr(b)}]", f"[^{scalar()}{scalar()}]", r"\p{Greek}", r"\p{Han}", r"\p{L}", r"\p{Lu}"])
-    if r < .62: return rnd.choice(looks)
+    if r < .62: return rnd.choice(raw if not utf8 and r < .585 else looks)
     if r < .76: return "".join(node(d - 1) for _ in range(rnd.randint(2, 4)))
     if r < .86: return "(?:" + "|".join(node(d - 1) for _ in range(rnd.randint(2, 6))) + ")"
     if r < .92: return "(" + node(d - 1) + ")"
@@ -52,8 +54,8 @@ def broken(p):
     return "".join(p)
 for i in range(int(sys.argv[2])):
     plain = rnd.random() < .15
-    p = "".join(node(rnd.randint(1, 4)) for _ in range(rnd.randint(1, 3)))
     utf8 = rnd.random() < .6
+    p = "".join(node(rnd.randint(1, 4)) for _ in range(rnd.randint(1, 3)))
     t = text()
     if plain:
         # Only literals, alike and some within others, in a text full of them.

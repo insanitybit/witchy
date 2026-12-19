@@ -831,10 +831,9 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
         if near != NONE_NEAR:
             let place = near & ((1 << 56) - 1)
             let size = check(p, text.part(0, room), place, near >> 56)
+            if size > 0:
+                return Found(place, size)
             failed += 1
-            // A short text has zeros after it here, and those are no place to go on from.
-            if size > 0 || (place < room && in_vain(p, failed, place - from)):
-                return Found(place, U64.max(size, 1))
             at = place + 1
             if failed == 2:
                 return thick(p, text, at, last, room)
@@ -875,7 +874,8 @@ fn thick(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
                 return Found(place, size)
             i += 1
         failed += got.size
-        // Nothing before `got.at` is left.
+        // Nothing before `got.at` is left. A short text has zeros after it here, and those are no
+        // place to go on from.
         if got.at < room && in_vain(p, failed, got.at - from):
             return Found(got.at, 1)
         at = got.at

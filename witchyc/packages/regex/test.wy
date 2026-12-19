@@ -349,8 +349,9 @@ test fn word_boundaries_with_the_pikevm(allocator: &Allocator) -> Result<(), Fai
     return boundaries_hold(allocator, 0)
 
 // The spans and groups of all matches, by way of the automata or of the PikeVM alone.
-fn all_found(allocator: &Allocator, pattern: &str, text: &[U8], cache_size: U64, site: U64) -> Result<String, Failure>:
+fn all_found(allocator: &Allocator, pattern: &str, text: &[U8], utf8: Bool, cache_size: U64, site: U64) -> Result<String, Failure>:
     let mut options = Options.new()
+    options.utf8 = utf8
     options.cache_size = cache_size
     let mut out = testing.set_up(String.new(allocator), site)?
     let Ok(regex) = Regex.with_options(allocator, pattern, options) else Err(_):
@@ -369,10 +370,10 @@ fn all_found(allocator: &Allocator, pattern: &str, text: &[U8], cache_size: U64,
         testing.set_up(out.push_format(allocator, ";"), site)?
     return Ok(out)
 
-fn agrees(allocator: &Allocator, pattern: &str, text: &[U8], site: U64 = source_site()) -> Result<(), Failure>:
-    let slow = all_found(allocator, pattern, text, 0, site)?
-    let fast = all_found(allocator, pattern, text, 262144, site)?
-    let cramped = all_found(allocator, pattern, text, 600, site)?
+fn agrees(allocator: &Allocator, pattern: &str, text: &[U8], utf8: Bool = true, site: U64 = source_site()) -> Result<(), Failure>:
+    let slow = all_found(allocator, pattern, text, utf8, 0, site)?
+    let fast = all_found(allocator, pattern, text, utf8, 262144, site)?
+    let cramped = all_found(allocator, pattern, text, utf8, 600, site)?
     testing.eq_bytes(fast.as_bytes(), slow.as_bytes(), site)?
     return testing.eq_bytes(cramped.as_bytes(), slow.as_bytes(), site)
 
@@ -524,6 +525,8 @@ test fn a_set_of_words_shares_them(allocator: &Allocator) -> Result<(), Failure>
     return set_finds(&set, &mut cache, "streets".as_bytes(), "10001")
 
 test fn many_words_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
+    // Found by the one byte they share.
+    finds(allocator, "(?:cat|dog)@", "dog@ cat@ cow@ dog@", "0-4;5-9;15-19;")?
     // More than have a bucket of their own, some of which begin as others do.
     let words = "apple|apricot|banana|cherry|currant|damson|elder|fig|grape|lemon|lime|mango|melon|olive|peach|pear|plum|quince"
     finds(allocator, words, "a pearl, some plums, a grapefruit; no lim, melo or figs", "2-6;14-18;23-28;51-54;")?
@@ -540,3 +543,31 @@ test fn many_words_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
         agrees(allocator, "(?i)(ababш)|\\x00(\\x00)", "ababababababab".as_bytes().part(0, size))?
     finds(allocator, "(?i)ababш|\\x00\\x00x*", "abab\0\0", "4-6;")?
     return agrees(allocator, "abad|abae|abaf|abag|abah|abai|abaj|abak|abal|abam|aban|abao|abap|abaq|abar|abas|abat|bc", near.as_slice())
+
+test fn words_are_told_apart_by_bytes(allocator: &Allocator) -> Result<(), Failure>:
+    let mut options = Options.new()
+    options.utf8 = false
+    find_bytes(allocator, "(?-u:\\xFF)|\\bя\\b", "яб я".as_bytes(), options, "5-7;")?
+    // No such assertion holds inside a scalar.
+    find_bytes(allocator, "\\B(?-u:[\\x80-\\xFF])", "яб".as_bytes(), options, "2-3;")?
+    find_bytes(allocator, "(?-u:[\\x80-\\xFF])\\b", "яб я".as_bytes(), options, "3-4;6-7;")?
+    // Nor when the search goes backward from the end.
+    find_bytes(allocator, "\\B(?-u:[\\x80-\\xFF])\\z", "яб".as_bytes(), options, "")?
+    find_bytes(allocator, "(?-u:[\\x80-\\xFF])\\b{end-half}(?-u:[\\x80-\\xFF])\\z", "яб".as_bytes(), options, "")?
+    // Scalars of each length, in words and not, whole and cut short.
+    let mut text: Vec<U8> = Vec.new()
+    for i in 0..40:
+        testing.set_up(text.extend_from_slice_mut(allocator, "shop яспея 日本 — x😀y 𝐀𝐁 ".as_bytes()))?
+        let cut = "я日😀".as_bytes()
+        testing.set_up(text.extend_from_slice_mut(allocator, cut.part(i % 9, 1 + i % 9)))?
+        testing.set_up(text.extend_from_slice_mut(allocator, cut.part(0, i % 9)))?
+    let looks: [Text; 6] = ["\\b", "\\B", "\\b{start}", "\\b{end}", "\\b{start-half}", "\\b{end-half}"]
+    for look in looks.slice():
+        let mut pattern = testing.set_up(String.new(allocator))?
+        testing.set_up(pattern.push_format(allocator, "(?-u:\\xFF)|${*look}(\\w+|(?-u:[^a]))"))?
+        agrees(allocator, pattern.as_str(), text.as_slice(), false)?
+        testing.set_up(pattern.push_format(allocator, "(?-u:[\\x00-\\xFF])${*look}"))?
+        agrees(allocator, pattern.as_str(), text.as_slice(), false)?
+        testing.set_up(pattern.push_format(allocator, "\\z"))?
+        agrees(allocator, pattern.as_str(), text.as_slice(), false)?
+    return agrees(allocator, "\\w{3}\\b(?-u:[\\x00-\\xFF])", text.as_slice(), false)
