@@ -195,7 +195,8 @@ impl Body<'_, '_> {
                 self.layout.array(inner.ty, *length)?;
                 let values = self.expr(inner)?;
                 let checked = !self.abi.proved_array_bounds
-                    && !self.abi.proved_sites.contains(&CheckSite::Array(*site));
+                    && !self.abi.proved_sites.contains(&CheckSite::Array(*site))
+                    && !self.contents.covers(*site, *length);
                 // Indexing a temporary never lends its address. Both producers
                 // still run in order, including every unused element. There
                 // is no allocator capability or fallible heap request here.
@@ -233,7 +234,7 @@ impl Body<'_, '_> {
                 self.store_typed(addr, inner.ty, &values)?;
                 let index = self.one(index)?;
                 let len = checked.then(|| self.fb.ins().iconst(I64, i64::from(*length)));
-                let addr = self.index_address(addr, index, len, expr.ty)?;
+                let addr = self.index_address(addr, index, len, expr.ty, None)?;
                 return self.load_expression(addr, expr.ty);
             }
             Logical::SliceOf(place, length) => {
@@ -253,7 +254,8 @@ impl Body<'_, '_> {
                     (self.slice_word(slice, 0)?, None)
                 };
                 let index = self.one(index)?;
-                let addr = self.index_address(addr, index, length, expr.ty)?;
+                let high = tested.and_then(|site| self.contents.limit(CheckSite::Slice(site)));
+                let addr = self.index_address(addr, index, length, expr.ty, high)?;
                 return self.load_expression(addr, expr.ty);
             }
             // The vector prefix already relies on the exact byte projection.

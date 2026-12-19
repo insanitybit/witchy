@@ -2,6 +2,7 @@ use crate::compiler::scalar_vc::CheckSite;
 #[cfg(witchy_native_aws_lc)]
 mod agreement;
 pub(super) mod aggregates;
+pub(super) mod contents;
 mod calls;
 pub(super) mod lanes;
 pub(super) mod const_div;
@@ -67,6 +68,8 @@ enum Location {
 struct Body<'a, 'b> {
     fb: FunctionBuilder<'a>,
     choices: &'b aggregates::Plan,
+    contents: &'b contents::Bounds,
+    lookups: Vec<super::ranges::Lookup>,
     pairs: &'b mut pairs::Pairs,
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
@@ -123,6 +126,7 @@ pub(super) struct Lowered {
     pub views: Vec<(Value, super::alias::Root)>,
     pub numbers: super::alias::NumericInputs,
     pub bounds: Vec<(Value, u64, u64)>,
+    pub lookups: Vec<super::ranges::Lookup>,
 }
 
 pub(super) fn lower(
@@ -142,6 +146,7 @@ pub(super) fn lower(
     price_guards: bool,
     promote_fields: bool,
     choices: &aggregates::Plan,
+    contents: &contents::Bounds,
     constraints: &[super::demand::Bound],
     pairs: &mut pairs::Pairs,
     loops: &mut unroll::State,
@@ -158,6 +163,8 @@ pub(super) fn lower(
     let mut body = Body {
         fb,
         choices,
+        contents,
+        lookups: Vec::new(),
         pairs,
         loops,
         reuse: Default::default(),
@@ -444,6 +451,7 @@ pub(super) fn lower(
         views,
         numbers,
         bounds,
+        lookups: body.lookups,
     })
 }
 
@@ -761,10 +769,12 @@ impl Body<'_, '_> {
                 }
                 Projection::Index { value, length, site } => {
                     let index = self.one(value)?;
-                    let len = (!self.abi.proved_array_bounds && !self.abi.proved_sites.contains(&CheckSite::Array(*site)))
+                    let len = (!self.abi.proved_array_bounds
+                        && !self.abi.proved_sites.contains(&CheckSite::Array(*site))
+                        && !self.contents.covers(*site, *length))
                         .then(|| self.fb.ins().iconst(I64, i64::from(*length)));
                     ty = self.layout.array(ty, *length)?;
-                    addr = self.index_address(addr, index, len, ty)?;
+                    addr = self.index_address(addr, index, len, ty, None)?;
                 }
             }
         }
@@ -777,13 +787,17 @@ impl Body<'_, '_> {
         index: Value,
         checked_length: Option<Value>,
         ty: Ty,
+        high: Option<u64>,
     ) -> Result<Value> {
         if let Some(len) = checked_length {
             let past = self
                 .fb
                 .ins()
                 .icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
-            self.fb.ins().trapnz(past, TRAP);
+            let trap = self.fb.ins().trapnz(past, TRAP);
+            if let Some(high) = high && self.lookups.len() < 64 {
+                self.lookups.push(super::ranges::Lookup { trap, index, len, high });
+            }
         }
         let stride = self.layout.storage(ty)?.size;
         Ok(self.offset(addr, index, stride))

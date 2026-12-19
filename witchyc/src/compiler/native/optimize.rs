@@ -114,6 +114,7 @@ pub(super) struct Pipeline {
     pub(super) descending_budget: usize,
     pub(super) choice_budget: usize,
     pub(super) lookup_budget: usize,
+    contents_budget: usize,
     table_budget: Option<usize>,
     interleaved: bool,
     effects: Option<super::effects::Queries>,
@@ -312,6 +313,7 @@ impl Pipeline {
         let mut descending = literals;
         let mut choice_bounds = literals;
         let mut table_bounds = literals;
+        let mut contents = literals;
         let mut bytetable = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
@@ -487,6 +489,7 @@ impl Pipeline {
                 "descending" => descending = false,
                 "choicebounds" => choice_bounds = false,
                 "tablebounds" => table_bounds = false,
+                "contents" => contents = false,
                 "bytetable" => bytetable = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
@@ -668,6 +671,7 @@ impl Pipeline {
             output_budget: if byte_output { cap(32768) } else { 0 },
             descending_budget: if descending { cap(1 << 16) } else { 0 },
             choice_budget: if choice_bounds { cap(1 << 16) } else { 0 },
+            contents_budget: if contents && choice_bounds && table_bounds && joined { cap(1 << 16) } else { 0 },
             lookup_budget: if choice_bounds && table_bounds { cap(1 << 16) } else { 0 },
             table_budget: bytetable.then_some(cap(1 << 17)),
             checked_values,
@@ -1985,6 +1989,30 @@ impl Pipeline {
                 .map_err(error)?;
         }
         Ok(())
+    }
+
+    pub(super) fn contents(
+        &mut self,
+        index: usize,
+        f: &crate::compiler::logical_body::Function,
+        plan: &crate::compiler::instances::Plan,
+        layout: &super::layout::Layout<'_>,
+    ) -> super::Result<super::body::contents::Bounds> {
+        let before = self.contents_budget;
+        if before == 0 { return Ok(Default::default()) }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let bounds = super::body::contents::analyze(f, plan, layout, &mut self.contents_budget);
+        if let (Some(report), Some(start)) = (&mut self.report, start)
+            && before > self.contents_budget
+        {
+            let status = if bounds.count() == 0 { "unproved" } else { "bounded" };
+            let detail = format!("bounded-inputs={}", bounds.count());
+            report.row(contracts::CONTENTS, index, "typed", &detail, format_args!(
+                "{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                before - self.contents_budget, start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(bounds)
     }
 
     pub(super) fn aggregates(

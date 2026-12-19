@@ -458,6 +458,16 @@ pub(super) const REVISIT: Contract = Contract {
     consumers: "columns,guards,revisit,regions",
 };
 
+pub(super) const CONTENTS: Contract = Contract {
+    name: "contents",
+    requires: "verified specialized bodies,private initialized storage",
+    reads: "typed places,allocation operations,all stores,callee bodies,check sites",
+    writes: "typed input ranges at array and slice accesses",
+    invalidates: "none before lowering",
+    charges: "local slots,statements,expressions,projections",
+    consumers: "lower,ranges",
+};
+
 pub(super) const GUARDS: Contract = Contract {
     name: "guards",
     requires: "current flow",

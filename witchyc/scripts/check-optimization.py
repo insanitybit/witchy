@@ -12259,6 +12259,159 @@ fn main(out: Console<Write>):
     body(source, "shared")
 
 
+def check_table_contents():
+    src = Path(tmp) / "order.wy"
+    program = """import console
+import int
+import vec
+
+fn change(cell: &mut U16, value: U64):
+    *cell = U16.truncate(value)
+
+fn safe(out: &[U64; 32], seed: U64) -> U64:
+    let mut indexes: [U16; 12] = [31; 12]
+    for i in 0..10:
+        if i % 2 == 0:
+            change(&mut indexes[i], (i + seed) & 31)
+        else:
+            indexes[i] = U16.truncate(i % 19)
+    return (*out)[U16.to_u64(indexes[seed])]
+
+fn seed_bad(out: &[U64; 32], seed: U64) -> U64:
+    let mut indexes: [U16; 12] = [32; 12]
+    for i in 0..10:
+        indexes[i] = U16.truncate((i + seed) & 31)
+    return (*out)[U16.to_u64(indexes[seed])]
+
+fn late(out: &[U64; 32], seed: U64) -> U64:
+    let mut indexes: [U16; 12] = [31; 12]
+    for i in 0..10:
+        indexes[i] = U16.truncate((i + seed) & 31)
+    if seed > 8:
+        change(&mut indexes[seed], seed * 5)
+    return (*out)[U16.to_u64(indexes[seed])]
+
+fn update(out: &[U64; 32], seed: U64) -> U64:
+    let mut indexes: [U16; 12] = [31; 12]
+    for i in 0..10:
+        indexes[i] = U16.truncate(i & 31)
+    indexes[seed] += 1
+    return (*out)[U16.to_u64(indexes[seed])]
+
+fn direct(out: &[U64; 32], seed: U64, heap: &Allocator) -> U64:
+    let Ok(made): Vec<U16> = Vec.filled(heap, 24, 1) else Err(code):
+        return 1
+    let mut indexes = made
+    for j in 0..24:
+        let item = indexes.cell_mut(j)
+        change(item, (j + seed) & 31)
+    let x = (*out)[U16.to_u64(indexes[seed])]
+    indexes.close()
+    return x
+
+fn prior(out: &[U64; 32], seed: U64, heap: &Allocator) -> U64:
+    let Ok(made): Vec<U16> = Vec.filled(heap, 24, 1) else Err(code):
+        return 1
+    let mut indexes = made
+    for j in 0..23:
+        indexes[j] = U16.truncate((j + seed) & 31)
+    let x = (*out)[U16.to_u64(indexes[seed])]
+    indexes.close()
+    return x
+
+fn grow(allocator: &Allocator, out: &[U64; 32], seed: U64) -> U64:
+    let mut data: Vec<U16> = Vec.new()
+    for i in 0..40:
+        if let Err(back) = data.push_mut(allocator, U16.truncate((i + seed) & 31)):
+            data.close()
+            return 0
+    let mut total: U64 = 0
+    for j in 0..40:
+        total += (*out)[U16.to_u64(data[j])]
+    data.close()
+    return total
+
+fn select(values: &[U64], salt: U64, size: U64) -> U64:
+    let mut order: [U8; 19] = [7; 19]
+    for i in 0..size:
+        order[i] = U8.truncate((i + salt) & 15)
+    if values.len() < 16:
+        return 77
+    return values[U8.to_u64(order[salt])]
+
+fn short(values: &[U64], salt: U64, size: U64) -> U64:
+    let mut order: [U8; 19] = [7; 19]
+    for i in 0..size:
+        order[i] = U8.truncate((i + salt) & 15)
+    if values.len() < 15:
+        return 77
+    return values[U8.to_u64(order[salt])]
+
+fn sample(values: &[U64; 4], seed: U64, value: U64) -> U64:
+    let mut order: [U64; 12] = [2; 12]
+    let s = order.slice_mut()
+    match s.at(seed):
+        Ok(cell):
+            *cell = value
+        Err(code):
+            return 71
+    return (*values)[order[seed]]
+
+fn main(out: Console<Write>, heap: Allocator):
+    let mut row: [U64; 32] = [0; 32]
+    for i in 0..32:
+        row[i] = i * i
+    for j in 4..6:
+        out.print_int(safe(&row, j))
+        out.print_int(seed_bad(&row, j))
+        out.print_int(late(&row, j))
+        out.print_int(update(&row, j))
+        out.print_int(direct(&row, j, &heap))
+        out.print_int(prior(&row, j, &heap))
+    out.print_int(grow(&heap, &row, 15))
+    out.print_int(grow(&heap, &row, 329))
+    let Ok(made): Vec<U64> = Vec.filled(&heap, 21, 27) else Err(code):
+        return
+    out.print_int(select(made.as_slice(), 5, 8))
+    out.print_int(short(made.as_slice(), 5, 8))
+    let tiny: [U64; 14] = [55; 14]
+    out.print_int(select(tiny.slice(), 1, 3))
+    out.print_int(short(tiny.slice(), 1, 3))
+    made.close()
+    let small: [U64; 4] = [3, 5, 8, 13]
+    for i in 0..4:
+        out.print_int(sample(&small, i, i))
+    out.print_int(sample(&small, 13, 19))
+"""
+    src.write_text(program)
+    expected = b"64\n64\n64\n25\n64\n64\n25\n100\n100\n36\n100\n100\n"
+    expected += b"13196\n11708\n27\n27\n77\n77\n"
+    expected += b"3\n5\n8\n13\n71\n"
+    fast = inspected_functions(src, expected, "--allocator")
+    slow = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="contents")
+    for name in ("safe", "direct", "prior", "grow", "select"):
+        assert fast[name].count("trapnz") + 1 == slow[name].count("trapnz"), (name, fast[name], slow[name])
+    # The original initializer, a helper, a read-modify-write or a
+    # destination just one cell too short each defeat the proof. The
+    # successful arm of a fallible slice borrow still aliases the table.
+    for name in ("seed_bad", "late", "update", "short", "sample"):
+        assert fast[name].count("trapnz") and fast[name] == slow[name], (name, fast[name], slow[name])
+    for options in (dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_CHECKED="1"),
+                    dict(WITCHY_NATIVE_OPT_BUDGET="1")):
+        inspected_functions(src, expected, "--allocator", **options)
+
+    # A later write through an exclusive loan invalidates the earlier fill.
+    src.write_text(program.replace("change(item, (j + seed) & 31)", "change(item, (j + seed) + 32)"))
+    outcomes = []
+    for disabled in ("", "contents"):
+        run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=disabled)
+        stopped = subprocess.run([exe, "--output", "--allocator"], capture_output=True, timeout=10)
+        assert stopped.returncode, stopped
+        outcomes.append((stopped.returncode, stopped.stdout))
+    assert outcomes[0] == outcomes[1]
+
+
 def check_bound_inputs():
     src = Path(tmp) / "stride.wy"
     src.write_text("""import console
@@ -14357,7 +14510,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs])
+CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents])
 
 
 def run_checks(checks, jobs):

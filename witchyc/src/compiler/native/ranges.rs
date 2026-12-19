@@ -602,12 +602,38 @@ fn eliminate_with(
     choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool,
 ) {
     eliminate_with_tables(f, flow, mode, descending_budget, choice_budget, bounds, call_ranges,
-        &Tables::default());
+        &Tables::default(), &[]);
+}
+
+// Local to this lowering. Recheck both operands at the original trap
+// after inlining. In particular, a previous version of the descriptor
+// length does not establish the current destination extent.
+pub(super) struct Lookup {
+    pub trap: cranelift_codegen::ir::Inst,
+    pub index: Value,
+    pub len: Value,
+    pub high: u64,
+}
+
+impl Lookup {
+    fn safe(&self, f: &Function, facts: &Facts, flag: Value) -> bool {
+        let d = &f.dfg;
+        let ValueDef::Result(i, 0) = d.value_def(flag) else { return false };
+        let Data::IntCompare { cond: IntCC::UnsignedGreaterThanOrEqual, args: [index, len], .. } =
+            d.insts[i] else { return false };
+        if d.resolve_aliases(index) != d.resolve_aliases(self.index)
+            || d.resolve_aliases(len) != d.resolve_aliases(self.len)
+        {
+            return false;
+        }
+        let need = Form::constant(i128::from(self.high) + 1);
+        facts.form(f, len).minus(&need).is_some_and(|goal| facts.proves_range(f, &goal))
+    }
 }
 
 pub(super) fn eliminate_with_tables(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
-    choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool, tables: &Tables,
+    choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool, tables: &Tables, lookups: &[Lookup],
 ) {
     let dfg = &f.dfg;
     let lookup = *choice_budget > 0 && tables.available(f);
@@ -757,6 +783,7 @@ pub(super) fn eliminate_with_tables(
                     let flag = dfg.resolve_aliases(dfg.inst_args(i)[0]);
                     let needed = facts.condition(f, flag, false);
                     if facts.safe.contains(&flag)
+                        || !lookups.is_empty() && lookups.iter().any(|l| l.trap == i && l.safe(f, &facts, flag))
                         || needed.as_ref().is_some_and(|g| facts.proves_range(f, g))
                         || needed.is_none() && facts.equal(f, flag)
                         || choices.remaining > 0 && choices.combined_clear(f, flag, &facts)

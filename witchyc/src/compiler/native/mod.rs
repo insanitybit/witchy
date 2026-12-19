@@ -867,6 +867,13 @@ fn object(
         } else {
             &instance.function
         };
+        let contents = if infer_ranges && range_mode != "no-guards"
+            && !(function.proved_array_bounds && function.proved_slice_bounds)
+        {
+            optimizer.contents(i, source, &plan, &layout)?
+        } else {
+            Default::default()
+        };
         let mut choices = optimizer.aggregates(i, source, &layout)?;
         choices.extra = extra;
         choices.bundles |= normalized.is_some();
@@ -891,6 +898,7 @@ fn object(
             price_guards,
             optimizer.field_cycle_budget != 0 && !source.suspends,
             &choices,
+            &contents,
             demanded.bounds.get(&i).map(Vec::as_slice).unwrap_or_default(),
             &mut pairs,
             &mut loops,
@@ -988,7 +996,7 @@ fn object(
         if infer_ranges {
             ranges::eliminate_with_tables(&mut context.func, flow.as_ref().unwrap(), &range_mode,
                 &mut optimizer.descending_budget, &mut optimizer.choice_budget,
-                &lowered.bounds, optimizer.call_ranges, &tables);
+                &lowered.bounds, optimizer.call_ranges, &tables, &lowered.lookups);
         }
         if alias_enabled {
             let outcome = alias::annotate_with(&mut context.func, &lowered.roots, &lowered.views, lowered.numbers, flow.as_ref().unwrap());
