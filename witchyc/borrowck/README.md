@@ -566,6 +566,10 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
 - `brand value as name:` (`#open(value)`) is the value: the brand its `Fresh` type parameter
   gets is a type and carries no loans, and a `Brand` or `Fresh` bound ties nothing. What a
   cell and its token lend is in their methods' lifetimes (docs/library-ghost.md);
+- a trait bound whose type arguments are type parameters or numbers (`U: From<T>`) may tie one
+  parameter's loans to another's, either way. The signature says the most that can be: a `U`
+  and a `T` carry the same lifetimes. A bound with a declared type or a reference among its
+  arguments stays outside as `bound with type arguments`;
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,

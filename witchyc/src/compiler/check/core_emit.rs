@@ -330,6 +330,20 @@ fn function_bound(bound: &str, generics: &[String]) -> Option<Option<Vec<String>
     Some(Some(into))
 }
 
+/// The type parameters a trait bound with type arguments names (`From<T>`), when its arguments
+/// are type parameters or numbers. `None` for a bound of another form.
+fn trait_bound(bound: &str, generics: &[String]) -> Option<Vec<String>> {
+    let (name, rest) = bound.split_once('<')?;
+    let inside = rest.strip_suffix('>')?;
+    if !name.chars().all(|c| c.is_alphanumeric() || c == '_') || inside.contains(['<', '\'', '[', '(', '&', '=']) { return None; }
+    let mut named = Vec::new();
+    for argument in inside.split(',').map(str::trim) {
+        if generics.iter().any(|g| g == argument) { named.push(argument.to_string()); }
+        else if !matches!(argument, "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool") { return None; }
+    }
+    Some(named)
+}
+
 impl LtEnv {
     fn lt(&mut self, written: Option<&str>) -> R<String> {
         match written {
@@ -794,7 +808,7 @@ impl<'p> Emitter<'p> {
         let mut tied = !f.projections.is_empty();
         for (i, bounds) in f.bounds.iter().enumerate() {
             let carries = f.generics.get(i).and_then(|g| generics.iter().find(|(name, ..)| name == g)).is_none_or(|(_, _, names)| !names.is_empty());
-            tied |= carries && bounds.iter().any(|b| b.contains('<') && function_bound(b, &f.generics).is_none());
+            tied |= carries && bounds.iter().any(|b| b.contains('<') && function_bound(b, &f.generics).is_none() && trait_bound(b, &f.generics).is_none());
         }
         if tied {
             return out("bound with type arguments", f.name.clone());
@@ -818,6 +832,14 @@ impl<'p> Emitter<'p> {
             let l = env.lt(Some(l))?;
             if l == "static" { if !names.is_empty() { return out("static bound", format!("{g}: 'static given a value that borrows")); } continue; }
             for n in names { outlives.push((n, l.clone())); }
+        }
+        // `U: From<T>`: a `U` and a `T` carry the same loans, the most a bound can tie them.
+        for (i, bounds) in f.bounds.iter().enumerate() {
+            let Some((_, held)) = f.generics.get(i).and_then(|g| env.types.get(g)).cloned() else { continue };
+            for other in bounds.iter().filter(|b| function_bound(b, &f.generics).is_none()).filter_map(|b| trait_bound(b, &f.generics)).flatten() {
+                let Some((_, carried)) = env.types.get(&other).cloned() else { continue };
+                for x in &held { for y in &carried { for pair in [(x.clone(), y.clone()), (y.clone(), x.clone())] { if x != y && !outlives.contains(&pair) { outlives.push(pair); } } } }
+            }
         }
         // `W: fn(&mut T) -> R`: what a `W` borrows outlives what a `T` and an `R` carry.
         for (i, bounds) in f.bounds.iter().enumerate() {
