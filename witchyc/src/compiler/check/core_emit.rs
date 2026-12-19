@@ -164,6 +164,8 @@ impl LtEnv {
 
 struct Emitter<'p> {
     layouts: Types,
+    /// The checker's reading of the declared types, for the bounds their fields imply.
+    shapes: Option<std::rc::Rc<super::lifetimes::Shapes>>,
     signatures: BTreeMap<String, Signature>,
     functions: BTreeMap<&'p str, &'p a::Function>,
     records: BTreeMap<&'p str, (&'p [String], &'p [String], &'p [(String, a::Type)])>,
@@ -196,7 +198,8 @@ impl<'p> Emitter<'p> {
             }
         }
         let used = ["int", "raw", "pt", "range", "atok", "alloc", "Parts", "Halves", "CellSplit", "static"].iter().map(|s| s.to_string()).collect();
-        Emitter { layouts, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards }
+        let shapes = super::lifetimes::Shapes::of(program, &layouts.interior_names).ok();
+        Emitter { layouts, shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards }
     }
 
     fn fresh_name(&mut self, wanted: &str) -> String {
@@ -519,6 +522,18 @@ impl<'p> Emitter<'p> {
         for (names, t) in own.iter().zip(sig_params) {
             if let Ty::Borrow { .. } = t && names.len() > 1 && names[0] != "static" {
                 for inner in &names[1..] { if inner != &names[0] && inner != "static" && !outlives.contains(&(inner.clone(), names[0].clone())) { outlives.push((inner.clone(), names[0].clone())); } }
+            }
+        }
+        // And those the fields of a declared type say (`Shapes::implied`): in `Deep<'a, 'b>` with a
+        // field `&'b &'a U64`, `'a` outlives `'b`. One left out is a bound the callee is not given.
+        if let Some(shapes) = &self.shapes {
+            let mut implied = BTreeSet::new();
+            for (_, t) in &f.parameters { shapes.implied_by(t, &f.generics, &mut implied); }
+            let core = |name: &String| -> Vec<String> {
+                match name.strip_prefix('#') { Some(g) => env.types.get(g).map(|(_, names)| names.clone()).unwrap_or_default(), None => env.names.get(name).cloned().into_iter().collect() }
+            };
+            for (longer, shorter) in &implied {
+                for x in core(longer) { for y in core(shorter) { let pair = (x.clone(), y); if pair.0 != pair.1 && !outlives.contains(&pair) { outlives.push(pair); } } }
             }
         }
         // The result's elided lifetimes: the one lifetime among the parameters, or a `&self`

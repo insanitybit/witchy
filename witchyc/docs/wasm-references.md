@@ -786,6 +786,20 @@ it already borrows or what the signature lets it hold: a holder chosen from two 
 carry both sets, and a write through it reach only one ("lifetime may not live long enough (an
 invariant position)", `invariant-holder-*.refused.wy`).
 
+What a place may hold is read from its declared type, position by position
+(`check/declared.rs`). A slot of `&'a T` takes a `&'a T`, written out or with `T` given a
+reference, and a value whose lifetimes the signature says outlive the slot's
+(`declared-places/replace.wy`, `fields.wy`). Fitting one position is not fitting another: a
+value that borrows at `'a` is not written where the place holds `'b`
+(`other-position.refused.wy`), and a reference that lives long enough is refused where what it
+points at does not (`inner-*.refused.wy`). A call matches the callee's type for the place with
+the caller's, then holds every other argument to what that makes of its type. A callee that
+names one lifetime at two positions (`p: &mut Pair<'a, 'a>`), or says that one outlives the
+other, may move a value between them. A parameter whose signature keeps the two apart is not
+given there, and a local given there is no longer read position by position after the call
+(`other-position-*.refused.wy`). The fields of a type say what its parameters outlive, as in
+Rust: in `map: &'a Map<K>`, `K` outlives `'a` (`implied-position.refused.wy`).
+
 Which parameters are places is read by variance, as in Rust. Every declared type has a
 variance in each of its lifetime and type parameters (covariant, contravariant, invariant or
 unused), read from its fields and variants to a fixed point: `&'a T` is covariant in `'a` and

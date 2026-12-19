@@ -1,0 +1,9 @@
+// The reference fits the slot, and what it points at does not.
+fn put<T>(slot: &mut T, v: T):
+    *slot = v
+
+fn f<'a, 'b, 'c>(slot: &mut &'a &'b U64, next: &'a &'c U64):
+    put(slot, next)
+
+fn main():
+    return

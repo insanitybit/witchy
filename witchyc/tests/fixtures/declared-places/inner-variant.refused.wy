@@ -1,0 +1,9 @@
+// As inner-forwarded, inside a variant.
+fn put<T>(slot: &mut T, v: T):
+    *slot = v
+
+fn f<'a, 'b, 'c>(slot: &mut Option<&'a &'b U64>, next: &'a &'c U64):
+    put(slot, Some(next))
+
+fn main():
+    return

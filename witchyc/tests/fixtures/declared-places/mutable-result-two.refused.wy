@@ -1,0 +1,17 @@
+// As mutable-result, given by the other place.
+import console
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+fn each<'a, 'b>(p: &mut Pair<'a, 'b>, q: &mut Pair<'b, 'a>) -> &'b U64:
+    let l = (*q).left
+    (*p).right = l
+    return (*p).right
+fn main(console: Console<Write>):
+    let two: U64 = 2
+    let mut short: U64 = 1
+    let mut pair = Pair(&two, &two)
+    let mut other = Pair(&short, &two)
+    let right = each(&mut pair, &mut other)
+    short = 9
+    console.print_int(*right)

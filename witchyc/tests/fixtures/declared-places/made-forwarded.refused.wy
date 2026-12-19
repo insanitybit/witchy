@@ -1,0 +1,12 @@
+// What a bound makes is held to every position it may be written at.
+trait Make<R>:
+    fn make(self: Self) -> R
+fn f<T, U: Make<T>>(slot: &mut T, u: U):
+    *slot = u.make()
+type P<'a, 'b>:
+    l: &'a U64
+    r: &'b U64
+fn g<'a, 'b, U: Make<P<'a, 'a>>>(slot: &mut P<'a, 'b>, u: U):
+    f(slot, u)
+fn main():
+    return

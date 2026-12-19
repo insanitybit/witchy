@@ -473,15 +473,15 @@ def sameSym (sig : Sig) (a : Nat) : Loan → Bool
   | .site _ => false
 
 /-- At a result position that is invariant (behind `&mut`) with lifetime `'a`, the returned
-set holds `'a`, or a lifetime equal to it (`'a: 'b` and `'b: 'a`), and nothing else of the
-caller's: a lifetime that merely outlives `'a` would let the caller write through the result a
-value borrowing only `'a` into a place that records the longer lifetime. Rust refuses this too
-(`&mut T` is invariant in `T`). -/
+set holds `'a`, or a lifetime equal to it (`'a: 'b` and `'b: 'a`). A place of a lifetime that
+merely outlives `'a` does not hold `'a`: returned here, it would let the caller write through the
+result a value borrowing only `'a` into a place that records the longer lifetime. Rust refuses
+this too (`&mut T` is invariant in `T`). What else the set holds outlives `'a` (`retLoanOK`), so it
+is part of what `'a` stands for. -/
 def retInvOK (env : Env) (rty : Ty) (av : AV) (pairs : List (Lt × Lt)) : Bool :=
   (pairs.zip (rty.occ env.adts)).all fun ((rl, sl), (_, inv)) =>
     match rl, inv with
-    | .v a, true => (av.set sl).any (sameSym env.fn.sig a) &&
-        (av.set sl).all fun l => sameSym env.fn.sig a l || isHolderSite env l
+    | .v a, true => (av.set sl).any (sameSym env.fn.sig a)
     | _, _ => true
 
 /-- Check a return. The returned operand's own locals count as live while it is moved:
@@ -763,10 +763,12 @@ def collectSitesArms : Arms → List (Nat × SiteInfo)
   | .cons _ s r => collectSites s ++ collectSitesArms r
 end
 
+/-- A parameter's slot for `'a` may hold what any lifetime that outlives `'a` stands for: the
+bound says that is part of what `'a` stands for. So a write through it may give it such a value. -/
 def initialState (f : FnDecl) : AState :=
   (enumL f.locals).map fun (x, loc) =>
     if x < f.sig.params.length then
-      { init := .yes, slots := (List.range loc.nslots).map fun i => [.sym i] }
+      { init := .yes, slots := (List.range loc.nslots).map fun i => (upClosure f.sig i).map .sym }
     else
       { init := .no, slots := List.replicate loc.nslots [] }
 

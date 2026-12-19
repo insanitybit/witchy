@@ -1,0 +1,46 @@
+; A place of lifetime `'a` may be given what a lifetime that outlives `'a` borrows: the bound says
+; that is part of what `'a` stands for. Without the bound (`unbound`), or with it the other way
+; round (`reversed`), the write is refused. `forward` gives such a place to a callee that writes.
+; `narrow` hands the place back as one of the shorter lifetime and is refused: `return-widen`.
+; `attack` gives `longer` a borrow of `b` that `s` does not hold, and is refused at the call.
+(struct Slot (lt a) (item (& a int)))
+
+(fn longer (lt e a b) (outlives (b a) (a e)) (params (s (&mut e (Slot a))) (x (& b int))) (result int)
+  (body
+    (<- (. (* s) item) (copy x))))
+
+(fn unbound (lt e a b) (outlives (a e)) (params (s (&mut e (Slot a))) (x (& b int))) (result int)
+  (body
+    (<- (. (* s) item) (copy x))))
+
+(fn reversed (lt e a b) (outlives (a b) (a e)) (params (s (&mut e (Slot a))) (x (& b int))) (result int)
+  (body
+    (<- (. (* s) item) (copy x))))
+
+(fn forward (lt e a b) (outlives (b a) (a e)) (params (s (&mut e (Slot a))) (x (& b int))) (result int)
+  (locals (n int))
+  (body
+    (let n (call longer (move s) (copy x)))))
+
+(fn same (lt e a b) (outlives (b a) (a e)) (params (s (&mut e (Slot a))) (x (& b int))) (result (&mut e (Slot a)))
+  (body
+    (<- (. (* s) item) (copy x))
+    (return (move s))))
+
+(fn narrow (lt e a b) (outlives (a b) (a e)) (params (s (&mut e (Slot a))) (x (& b int))) (result (&mut e (Slot b)))
+  (body
+    (return (move s))))
+
+(fn attack (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o))) (n int) (w int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let rb (& b))
+    (let s (con Slot (copy ra)))
+    (let rs (&mut s))
+    (let n (call longer (move rs) (copy rb)))
+    (let b 5)
+    (let w (copy (* (. s item))))
+    (return (copy w))))

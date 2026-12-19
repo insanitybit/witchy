@@ -1,0 +1,27 @@
+// Two places, one callee: what one holds is written into the other at another lifetime.
+import console
+type P<'a, 'b>:
+    l: &'a U64
+    r: &'b U64
+fn put<T>(slot: &mut T, v: T):
+    *slot = v
+fn shift<'a>(p: &mut P<'a, 'a>):
+    let l = (*p).l
+    (*p).r = l
+
+fn both<'a, 'b>(p: &mut P<'a, 'b>, q: &mut P<'b, 'a>):
+    let l = (*p).l
+    (*q).r = l
+fn g<'a, 'b>(p: &mut P<'a, 'b>, q: &mut P<'a, 'b>) -> &'b U64:
+    both(p, q)
+    return (*q).r
+fn main(console: Console<Write>):
+    let mut short: U64 = 3
+    let two: U64 = 2
+    let mut p = P(&short, &two)
+
+    let mut q = P(&two, &two)
+    let r = g(&mut p, &mut q)
+    short = 99
+    console.print_int(*r)
+

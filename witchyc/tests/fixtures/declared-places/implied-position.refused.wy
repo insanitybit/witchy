@@ -1,0 +1,18 @@
+// A field of the type (`&'b &'a U64`) has one lifetime outlive the other, so a callee may move a value between them.
+import console
+type Deep<'a, 'b>:
+    l: &'a U64
+    r: &'b U64
+    d: &'b &'a U64
+fn mix<'a, 'b>(p: &mut Deep<'a, 'b>):
+    let l = (*p).l
+    (*p).r = l
+fn main(console: Console<Write>):
+    let mut short: U64 = 3
+    let two: U64 = 2
+    let s = &short
+    let mut p = Deep(&short, &two, &s)
+    mix(&mut p)
+    let r = p.r
+    short = 99
+    console.print_int(*r)

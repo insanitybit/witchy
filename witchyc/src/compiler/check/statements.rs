@@ -517,6 +517,7 @@ impl Checker<'_> {
                     self.pending_parts = None;
                     self.parted = None;
                     self.reread = None;
+                    self.declared_call = None;
                     let value = if let Some(annotation) = annotation {
                         {
                             let expected = self.layouts.ty_in(annotation,self.definition,&self.generics)?;
@@ -551,6 +552,7 @@ impl Checker<'_> {
                     // `let pair = Pair(&a, &b)`: what it holds at each lifetime position.
                     if let Some((at, held)) = self.parted.take() && at == written && held.positions.is_some() && value.ty == local.ty { self.pending_parts = Some((local.id, held)); }
                     if let Some((at, inner)) = self.reread.take() && at == written && value.ty == local.ty { self.pending_through = Some((local.id, inner)); }
+                    self.declare_local(&local, &value, &written);
                     out.push(Stmt::Set(local.id, value));
                     }
                 }

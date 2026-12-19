@@ -1,0 +1,16 @@
+// As rejoined, on one path.
+import console
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+fn put<T>(p: &mut T, v: T):
+    *p = v
+fn main(console: Console<Write>):
+    let two: U64 = 2
+    let mut short: U64 = 1
+    let mut pair = Pair(&short, &two)
+    if two == 2:
+        put(&mut pair, Pair(&two, &short))
+    let right = pair.right
+    short = 9
+    console.print_int(*right)

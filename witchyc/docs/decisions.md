@@ -8504,3 +8504,10 @@ The [Cores guide](cores.md) describes the public operations.
   receiver reads provide the convenient spelling. A concrete specialization selects
   a body after checking the generic call. A range proof may eliminate a branch.
   Neither changes impl coherence, brand identity or the authority a caller must supply.
+- **Declared types of places** (2026-12-18). A place written through `&mut` is judged by its
+  declared type and not by one set of lifetimes per parameter. The set was the intersection of
+  its positions for a write, which refused `*slot = next` of `slot: &mut &'a T` and
+  `next: &'a T`, and their union for a call, which let a callee move a value from one lifetime
+  position to another: a program could then read a changed value through a live `&`. Both now
+  follow from one subtyping rule ([references](wasm-references.md)). Programs that relied on
+  the union are refused.

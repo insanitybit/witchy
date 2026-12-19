@@ -527,14 +527,12 @@ theorem ret_W {stk L st1 m} {av : AV} {v : Val} {pairs : List (Lt × Lt)} (hI : 
       | site n => exact Or.inr ⟨n, rfl, this⟩
     | v a =>
       have ha := hlt k a hk1
-      simp only [Bool.and_eq_true, List.any_eq_true, List.all_eq_true, Bool.or_eq_true] at hinvk
-      refine ⟨hfwd a ha _ hinvk.1, back _ _ (fun b h => by cases h; exact ha) fun L hL => ?_⟩
-      rcases hinvk.2 L hL with hs | hh
-      · obtain ⟨j, rfl, -, hj, -⟩ := sameSym_spec hs
-        exact Or.inl ⟨a, rfl, j, rfl, hj⟩
-      · cases L with
-        | sym i => simp [isHolderSite] at hh
-        | site n => exact Or.inr ⟨n, rfl, hh⟩
+      simp only [List.any_eq_true] at hinvk
+      refine ⟨hfwd a ha _ hinvk, back _ _ (fun b h => by cases h; exact ha) fun L hL => ?_⟩
+      have := hallk L hL
+      cases L with
+      | sym i => exact Or.inl ⟨a, rfl, i, rfl, by simpa [retLoanOK] using this⟩
+      | site n => exact Or.inr ⟨n, rfl, this⟩
   · exact ⟨⟨fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩,
       ⟨fun L hL => by simp [AV.set] at hL, fun L hL => by simp [AV.set] at hL⟩⟩
 
@@ -569,7 +567,7 @@ theorem ret_B {stk L st1 m} {av : AV} {v : Val} {pairs : List (Lt × Lt)} (hI : 
   | v a =>
     have ha := hlt k a hk1
     simp only [Bool.and_eq_true, List.any_eq_true, List.all_eq_true, Bool.or_eq_true] at hinvk
-    obtain ⟨L0, hS, hs⟩ := hinvk.1
+    obtain ⟨L0, hS, hs⟩ := hinvk
     obtain ⟨j, rfl, hj, -, haj⟩ := sameSym_spec hs
     refine ⟨fun L hL k b pt hwt => ?_, fun L hL rp rd pos hp => ?_⟩
     · simp only [initSets, ha, ite_true, List.mem_singleton] at hL
@@ -1563,6 +1561,35 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
       have := hfresh _ hin; omega
     · exact ⟨hw.1, by simp [noFrame]⟩
     · exact ⟨hp.1, by simp [noFrame]⟩
+  -- A parameter's slot at entry holds every lifetime that outlives its own, which stands for no
+  -- more than its own does (`ExtOutl`).
+  have hent : ∀ lt : Lt,
+      WInc (sigEnv P fd) noFrame ext (initSets fd.sig lt) (mkEnv P fd body)
+        { fn := f, la := (allocLocals m vals).2 } ext (retSets fd.sig lt) ∧
+      WInc (mkEnv P fd body) { fn := f, la := (allocLocals m vals).2 } ext (retSets fd.sig lt)
+        (sigEnv P fd) noFrame ext (initSets fd.sig lt) := by
+    intro lt
+    have h1 := (hsym _ (mem_initSets (sig := fd.sig) (lt := lt))).1
+    cases lt with
+    | static => exact ⟨h1, fun L hL => by simp [retSets] at hL, fun L hL => by simp [retSets] at hL⟩
+    | v a =>
+      by_cases ha : a < fd.sig.nlts
+      · refine ⟨⟨fun L hL k b pt hw => ?_, fun L hL rp rd pos hp => ?_⟩,
+          fun L hL k b pt hw => ?_, fun L hL rp rd pos hp => ?_⟩
+        · obtain ⟨L', hL', hw'⟩ := h1.1 L hL k b pt hw
+          simp only [initSets, ha, ite_true, List.mem_singleton] at hL'; subst hL'
+          exact ⟨.sym a, by simp [retSets, ha, mem_upClosure_self], hw'⟩
+        · obtain ⟨L', hL', hp'⟩ := h1.2 L hL rp rd pos hp
+          simp only [initSets, ha, ite_true, List.mem_singleton] at hL'; subst hL'
+          exact ⟨.sym a, by simp [retSets, ha, mem_upClosure_self], hp'⟩
+        · simp only [retSets, ha, ite_true, List.mem_map] at hL
+          obtain ⟨i, hi, rfl⟩ := hL
+          exact ⟨.sym a, by simp [initSets, ha], (hpre.outl a ha i hi).1 _ _ _ hw.1, by simp [noFrame]⟩
+        · simp only [retSets, ha, ite_true, List.mem_map] at hL
+          obtain ⟨i, hi, rfl⟩ := hL
+          exact ⟨.sym a, by simp [initSets, ha], (hpre.outl a ha i hi).2 _ _ _ hp.1, by simp [noFrame]⟩
+      · exact ⟨⟨fun L hL => by simp [initSets, ha] at hL, fun L hL => by simp [initSets, ha] at hL⟩,
+          fun L hL => by simp [retSets, ha] at hL, fun L hL => by simp [retSets, ha] at hL⟩
   refine Inv.mk ⟨hM, ⟨?_, ?_⟩, ?_, ?tgt⟩ (outer_frozen hpre.outer hpre.sground hz hpre.unp.outer hM.global) ?_ hpre.ground
     hpre.sground (fun F hF => (hpre.adts F hF).trans rfl) htok hrefs hhi ?w ?b hpre.outl
   case tgt =>
@@ -1620,7 +1647,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
             simp only [List.mem_singleton] at hL
             subst hL
             refine ⟨.sym j, ?_, hpw.1, ?_⟩
-            · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj]
+            · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj, mem_upClosure_self]
             · intro hin
               have := hfresh _ hin
               have : pos.aid < m.nextA := by
@@ -1640,7 +1667,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
           subst hL
           obtain ⟨he, -⟩ := hw
           refine ⟨.sym j, ?_, he, ?_⟩
-          · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj]
+          · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj, mem_upClosure_self]
           · intro hin
             have := ground_lt hpre.ground hmlen hpre.lt he
             have := hfresh _ hin
@@ -1688,7 +1715,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
         rw [hcv] at hv; cases hv
         have hloc' : (mkEnv P fd body).local x = loc := by
           simp [Borrowck.Env.local, mkEnv, List.getD_eq_getElem?_getD, hloc]
-        have hset : ∀ lt, (getH (initialState fd) x).set lt = initSets fd.sig lt := by
+        have hset : ∀ lt, (getH (initialState fd) x).set lt = retSets fd.sig lt := by
           have hloc2 : fd.locals[x] = loc := by
             rw [List.getElem?_eq_getElem hx] at hloc; cases hloc; rfl
           intro lt
@@ -1696,19 +1723,17 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
           | static => rfl
           | v j =>
             simp only [getH, initialState, List.getD_eq_getElem?_getD, getElem?_enumL_map, hx, dite_true,
-              Option.getD_some, hxp, ite_true, Holder.set, hloc2, hns, initSets]
+              Option.getD_some, hxp, ite_true, Holder.set, hloc2, hns, retSets]
             by_cases hj : j < fd.sig.nlts
             · simp [hj, List.getElem?_range hj]
             · simp [hj]
-        have hfun : (getH (initialState fd) x).set = initSets fd.sig := funext hset
+        have hfun : (getH (initialState fd) x).set = retSets fd.sig := funext hset
         rw [hfun, hloc', hty]
         refine ValW.conv (env := sigEnv P fd) (e2 := mkEnv P fd body) (fun _ => True) rfl rfl
           (fun _ _ _ _ _ _ _ _ _ _ => trivial) (fun k dl sl hk1 hk2 _ => ?_) ?_ (hre (hpre.vw x hxv hxp))
         · rw [hk1] at hk2; cases hk2
-          have := hsym _ (mem_initSets (sig := fd.sig) (lt := dl))
-          exact ⟨this.2, this.1.on _⟩
-        · have := hsym _ (mem_initSets (sig := fd.sig) (lt := .static))
-          exact ⟨this.2, this.1.on _⟩
+          exact ⟨(hent dl).2, (hent dl).1.on _⟩
+        · exact ⟨(hent .static).2, (hent .static).1.on _⟩
       · cases hxi
     · have hmlen' := hmlen H hH
       have hxl' : x < H.fr.la.length := by rw [hmlen']; exact hx
@@ -1721,7 +1746,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
         cellAt (allocLocals m vals).1 (({ fn := f, la := (allocLocals m vals).2 } : Frame).addr x none) = some v →
         ∃ (hxp : x < fd.sig.params.length) (hxv : x < vs.length), v = vs[x] ∧
           ((mkEnv P fd body).local x).ty = fd.sig.params[x] ∧
-          (getH (initialState fd) x).set = initSets fd.sig := by
+          (getH (initialState fd) x).set = retSets fd.sig := by
       intro x hx hxi v hv
       rw [hN] at hx
       have hxi' := hxi
@@ -1751,7 +1776,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
         | static => rfl
         | v j =>
           simp only [getH, initialState, List.getD_eq_getElem?_getD, getElem?_enumL_map, hx, dite_true,
-            Option.getD_some, hxp, ite_true, Holder.set, hloc2, hns, initSets]
+            Option.getD_some, hxp, ite_true, Holder.set, hloc2, hns, retSets]
           by_cases hj : j < fd.sig.nlts
           · simp [hj, List.getElem?_range hj]
           · simp [hj]
@@ -1791,7 +1816,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
         rw [hset]
         obtain ⟨as', hpt, hw⟩ := hpre.vb x hxv hxp b as a l r hmut hr ha hra G hGs y hy hyl hyi vy hvy pt' a' q
           rq hmq hrq haq hraq hq hql
-        exact ⟨as', hpt, fun μ => (hsym _ (mem_initSets (sig := fd.sig) (lt := μ.subst as))).2.trans (hw μ)⟩
+        exact ⟨as', hpt, fun μ => (hent (μ.subst as)).2.trans (hw μ)⟩
       · rw [hstkc H hHs x hx] at hv
         exact hpre.b H hHs x hx hxl hxi v hv b as a l r hmut hr ha hra G hGs y hy hyl hyi vy hvy pt' a' q rq hmq
           hrq haq hraq hq hql
@@ -1844,7 +1869,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
               simp only [List.mem_singleton] at hL
               subst hL
               refine ⟨.sym j, ?_, hpw.1, ?_⟩
-              · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj]
+              · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj, mem_upClosure_self]
               · intro hin
                 have := hfresh _ hin
                 have : pos.aid < m.nextA := by
@@ -1864,7 +1889,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
             subst hL
             obtain ⟨he, -⟩ := hw
             refine ⟨.sym j, ?_, he, ?_⟩
-            · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj]
+            · simp [Holder.set, List.getD_eq_getElem?_getD, hj, hxp, List.getElem?_range hj, mem_upClosure_self]
             · intro hin
               have := ground_lt hpre.ground hmlen hpre.lt he
               have := hfresh _ hin

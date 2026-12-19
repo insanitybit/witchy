@@ -1,0 +1,7 @@
+// As inner-forwarded, given by a call.
+fn id<'x, T>(x: &'x T) -> &'x T:
+    return x
+fn f<'a, 'b, 'c>(slot: &mut &'a &'b U64, next: &'a &'c U64):
+    *slot = id(next)
+fn main():
+    return

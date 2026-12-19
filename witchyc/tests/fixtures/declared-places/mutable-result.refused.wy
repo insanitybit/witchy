@@ -1,0 +1,16 @@
+// A result read through `&mut` at one position keeps what the call may have moved there.
+import console
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+fn each<'a>(p: &mut Pair<'a, 'a>) -> &'a U64:
+    let l = (*p).left
+    (*p).right = l
+    return (*p).right
+fn main(console: Console<Write>):
+    let two: U64 = 2
+    let mut short: U64 = 1
+    let mut pair = Pair(&short, &two)
+    let right = each(&mut pair)
+    short = 9
+    console.print_int(*right)

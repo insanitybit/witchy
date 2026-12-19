@@ -55,7 +55,7 @@ impl Lifetime {
 pub(super) enum Var { Bi, Co, Contra, Inv }
 impl Var {
     /// A position of variance `inner` inside one of variance `self`.
-    fn then(self, inner: Var) -> Var {
+    pub(super) fn then(self, inner: Var) -> Var {
         match (self, inner) {
             (Var::Bi, _) | (_, Var::Bi) => Var::Bi,
             (Var::Inv, _) | (_, Var::Inv) => Var::Inv,
@@ -149,6 +149,9 @@ pub(super) struct Reading {
     /// Where the result holds a `&mut` to a value that names lifetimes (`-> &'r mut Slot<&'b
     /// U64>`): what a value returned there that points into a parameter must be (`Tied`).
     pub(super) tied: Option<std::rc::Rc<Tied>>,
+    /// The parameters' types as declared, where one is a place (`invariant`): what may be
+    /// written there is read from its type, position by position (declared.rs).
+    pub(super) declared: Option<std::rc::Rc<super::declared::Declared>>,
 }
 
 /// A `&mut T` is invariant in `T`: a value returned at a `&mut` of the result that points into
@@ -205,7 +208,7 @@ struct Shape {
     made: bool,
 }
 #[derive(Clone, Debug)]
-enum Body { Fields(Vec<(String, a::Type)>), Variants(Vec<(String, Option<a::Type>)>), Alias(a::Type) }
+pub(super) enum Body { Fields(Vec<(String, a::Type)>), Variants(Vec<(String, Option<a::Type>)>), Alias(a::Type) }
 
 /// The compiler's own lifetime of a type it wrote.
 const MADE: &str = "'#";
@@ -219,7 +222,11 @@ const CAPTURED: &str = "'#captured";
 #[derive(Default)]
 pub(super) struct Shapes { types: BTreeMap<String, Shape>, positional: std::cell::OnceCell<std::sync::Arc<BTreeMap<String, crate::compiler::semantic_types::Positional>>>, ties: BTreeMap<String, Ties>,
     /// Each type's variance in its lifetime parameters, then its type parameters (`read_variance`).
-    variance: BTreeMap<String, Vec<Var>> }
+    variance: BTreeMap<String, Vec<Var>>,
+    /// Each type's implied bounds: `(longer, shorter)` among its parameters (lifetimes, then type
+    /// parameters) that its fields' references say (`map: &'a Map<K>` has `K` outlive `'a`), as
+    /// Rust infers them.
+    implied: BTreeMap<String, Vec<(usize, usize)>> }
 
 /// What a trait's methods may make of what: its type parameters, in order, and pairs `(from,
 /// to)` of its names (`Self`, a type parameter, `Self.Item`) where some method is given a value
@@ -292,6 +299,7 @@ impl Shapes {
         // Variance is read from the whole shape, `'self` fields included: a type parameter
         // named only there still has the variance its use there gives it.
         shapes.read_variance(interior);
+        shapes.read_implied();
         // A field that borrows a sibling's heap contents names `'self.field` only where it is
         // read, never where it may be written (`Shared<Slot<'self.text>>`, `Arena<..>`,
         // `GhostCell<G, ..>`): the record holds no loan of its own for a value written there,
@@ -330,6 +338,26 @@ impl Shapes {
         shapes.types.extend(hidden);
         Ok(shapes)
     }
+    /// `Shapes::implied`, to a fixed point (a type may hold itself).
+    fn read_implied(&mut self) {
+        let mut implied: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+        // A bound is between two parameters, one a lifetime.
+        let types: Vec<(&String, &Shape, Vec<a::Type>)> = self.types.iter().filter(|(_, s)| !s.made && !s.lifetimes.is_empty() && s.lifetimes.len() + s.generics.len() > 1).map(|(name, s)| (name, s, s.parts())).collect();
+        for _ in 0..64 {
+            let mut grown = false;
+            for (name, shape, parts) in &types {
+                let at = |n: &str| shape.lifetimes.iter().position(|l| l == n).or_else(|| shape.generics.iter().position(|g| n.strip_prefix('#') == Some(g)).map(|k| shape.lifetimes.len() + k));
+                let mut edges = BTreeSet::new();
+                for part in parts { implied_in(part, self, &implied, &shape.generics, &mut edges, 0); }
+                let found: Vec<(usize, usize)> = edges.iter().filter_map(|(a, b)| Some((at(a)?, at(b)?))).filter(|(a, b)| a != b).collect::<BTreeSet<_>>().into_iter().collect();
+                if !found.is_empty() && implied.get(*name) != Some(&found) { implied.insert((*name).clone(), found); grown = true; }
+            }
+            if !grown { break; }
+        }
+        self.implied = implied;
+    }
+    /// The outlives a written type implies among the names in it.
+    pub(super) fn implied_by(&self, t: &a::Type, generics: &[String], out: &mut BTreeSet<(String, String)>) { implied_in(t, self, &self.implied, generics, out, 0); }
     /// Each type's variance (`Var`), read from what it is made of to a fixed point (a type may
     /// hold itself): a sealed type its own file changes through `&` (`interior`,
     /// `changed_through_shared`) is invariant in every parameter, as Rust's `UnsafeCell<T>` is.
@@ -405,7 +433,7 @@ impl Shapes {
     /// A declared type's variance in its `k`th parameter (lifetimes first): a type not declared
     /// (`Box<T>`, `Allocation<T>`, `Result<T, E>`) owns what it holds, and is covariant, unless it
     /// is one that is written through (`builtin_invariant`).
-    fn var(&self, name: &str, k: usize) -> Var {
+    pub(super) fn var(&self, name: &str, k: usize) -> Var {
         match self.variance.get(name) { Some(each) => each.get(k).copied().unwrap_or(Var::Inv), None if builtin_invariant(name) => Var::Inv, None => Var::Co }
     }
     /// Whether a written type names, at an invariant position, a lifetime (written or elided) or
@@ -487,6 +515,24 @@ impl Shapes {
         Err(refuse(span, if wanted == 0 { format!("`{}` takes no lifetime arguments, and {given} {} given", shown(name), if given == 1 { "is" } else { "are" }) }
             else { format!("`{}` takes {wanted} lifetime argument{}, and {given} {} given: give all of them, or none where they may be elided", shown(name), if wanted == 1 { "" } else { "s" }, if given == 1 { "is" } else { "are" }) }))
     }
+    /// The type an alias stands for, with its parameters given these arguments.
+    pub(super) fn alias(&self, name: &str, arguments: &[a::Type], fresh: &mut dyn FnMut() -> String) -> Option<a::Type> {
+        if !matches!(self.types.get(name)?.body, Body::Alias(_)) { return None; }
+        match self.applied(name, arguments, fresh)? { (Body::Alias(t), _) => Some(relabel(&t, fresh)), _ => None }
+    }
+    /// How many lifetimes a type written without them leaves out.
+    pub(super) fn lifetimes_of(&self, name: &str) -> usize { self.types.get(name).map_or(0, |s| s.lifetimes.len()) }
+    /// A record's fields or a sum's variants, given the type's arguments, every one written.
+    pub(super) fn parts_of(&self, name: &str, arguments: &[a::Type]) -> Option<Body> {
+        if name == "Result" && !self.types.contains_key(name) {
+            let [ok, err] = arguments else { return None };
+            return Some(Body::Variants(vec![("Ok".into(), Some(ok.clone())), ("Err".into(), Some(err.clone()))]));
+        }
+        let shape = self.types.get(name)?;
+        // The part of a record that borrows a sibling is its own: not a lifetime of the signature.
+        if shape.made && !shape.lifetimes.is_empty() || shape.parts().iter().any(|t| !t.self_owners().is_empty()) { return None; }
+        Some(self.applied(name, arguments, &mut || ELIDED.to_string())?.0)
+    }
     /// A type with its lifetime and type parameters given these arguments.
     fn applied(&self, name: &str, arguments: &[a::Type], fresh: &mut dyn FnMut() -> String) -> Option<(Body, Vec<String>)> {
         let shape = self.types.get(name)?;
@@ -564,6 +610,51 @@ impl Shapes {
             a::Type::Lifetime(l) => life(l, named),
             a::Type::Unit => {}
         }
+    }
+}
+/// `Shapes::implied_by`; what it returns through `out` is closed only over one type's names.
+fn implied_in(t: &a::Type, shapes: &Shapes, implied: &BTreeMap<String, Vec<(usize, usize)>>, generics: &[String], out: &mut BTreeSet<(String, String)>, depth: usize) {
+    fn names(t: &a::Type, generics: &[String], out: &mut BTreeSet<String>) {
+        let mut types = BTreeSet::new();
+        generics_in(t, generics, &mut types);
+        out.extend(types.into_iter().map(|g| format!("#{g}")));
+        lifetimes_in(t, out);
+    }
+    fn lifetimes_in(t: &a::Type, out: &mut BTreeSet<String>) {
+        match t {
+            a::Type::Lifetime(l) => { out.insert(l.clone()); }
+            a::Type::Borrow { inner, lifetime, .. } => { out.extend(lifetime.clone()); lifetimes_in(inner, out); }
+            a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => {}
+            a::Type::Named(_, arguments) => for t in arguments { lifetimes_in(t, out); },
+            a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => lifetimes_in(inner, out),
+            a::Type::Record(fields) => for (_, t) in fields { lifetimes_in(t, out); },
+            a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { lifetimes_in(t, out); },
+            a::Type::Unit => {}
+        }
+    }
+    if depth > 32 { return; }
+    let inner = |t: &a::Type, out: &mut BTreeSet<(String, String)>| implied_in(t, shapes, implied, generics, out, depth + 1);
+    match t {
+        a::Type::Borrow { inner: at, lifetime, .. } => {
+            if let Some(l) = lifetime { let mut named = BTreeSet::new(); names(at, generics, &mut named); out.extend(named.into_iter().filter(|n| n != l).map(|n| (n, l.clone()))); }
+            inner(at, out);
+        }
+        a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => {}
+        a::Type::Named(name, arguments) => {
+            if let Some(edges) = implied.get(name) && shapes.types.get(name).is_some_and(|s| s.lifetimes.len() + s.generics.len() == arguments.len()) {
+                for (a, b) in edges {
+                    let (mut from, mut to) = (BTreeSet::new(), BTreeSet::new());
+                    names(&arguments[*a], generics, &mut from);
+                    names(&arguments[*b], generics, &mut to);
+                    for a in &from { for b in &to { if a != b { out.insert((a.clone(), b.clone())); } } }
+                }
+            }
+            for t in arguments { inner(t, out); }
+        }
+        a::Type::Array { element: t, .. } | a::Type::Slice(t) => inner(t, out),
+        a::Type::Record(fields) => for (_, t) in fields { inner(t, out); },
+        a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { inner(t, out); },
+        a::Type::Unit | a::Type::Lifetime(_) => {}
     }
 }
 impl Shape {
@@ -658,7 +749,8 @@ impl Walk<'_> {
                     // A parameter's own value of a type with several lifetimes carries a set at each.
                     let part = |k: usize| (top && !shape.made && shape.lifetimes.len() >= 2).then_some(k);
                     if shape.made && !shape.lifetimes.is_empty() {
-                        let l = if self.result { CAPTURED.to_string() } else { self.fresh() };
+                        let given = arguments.iter().find_map(|a| match a { a::Type::Lifetime(l) => Some(l.clone()), _ => None });
+                        let l = if self.result { CAPTURED.to_string() } else { given.unwrap_or_else(|| self.fresh()) };
                         out.push(l, false, None, self.v.then(self.shapes.var(name, 0)));
                     } else if arguments.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).count() == shape.lifetimes.len() {
                         let given = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l), _ => None });
@@ -805,7 +897,10 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: false, v: Var::Co };
     // Each parameter's lifetimes.
     let mut named: Vec<Named> = Vec::new();
-    for (_, t) in &f.parameters {
+    let mut counter = 0;
+    let explicit: Vec<a::Type> = f.parameters.iter().map(|(_, t)| super::declared::explicit(t, shapes, &mut counter, 0)).collect();
+    walk.counter = counter;
+    for t in &explicit {
         let mut out = Named::default();
         walk.walk(t, true, &mut out, 0);
         named.push(out);
@@ -1142,19 +1237,46 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         for t in &out.parameters { if let Some(found) = hashed(&sets, t) { set.extend(found.iter().copied()); } }
         set.into_iter().collect()
     }).collect();
+    let bounds: Vec<(String, String)> = {
+        // Read only where a parameter is a place, as `declared` and what `places_all` is for are.
+        let mut out: BTreeSet<(String, String)> = if invariant.is_empty() { BTreeSet::new() } else { edges.iter().cloned().collect() };
+        if !invariant.is_empty() { for t in &explicit { shapes.implied_by(t, &f.generics, &mut out); } }
+        out.into_iter().collect()
+    };
     // A value written through a reference read out of the parameter lands at one of its
     // invariant positions, the only ones written through: where it has any, what every one of
     // those allows (`H2<'x, 'a>` holding `&'x mut W<'a>` is written at `'a`, not `'x`).
     let places_all = named.iter().zip(&invariant_names).map(|(out, (lifetimes, generic))| {
         let mut each: Vec<BTreeSet<Lifetime>> = Vec::new();
         let some = !lifetimes.is_empty() || !generic.is_empty();
-        for (l, top) in out.lifetimes.iter().filter(|(l, _)| !some || lifetimes.contains(l)) { if !*top || some { each.push(if static_names.contains(l) { BTreeSet::new() } else { sets.get(l).cloned().unwrap_or_default() }); } }
-        for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { each.push(hashed(&sets, t).cloned().unwrap_or_default()); }
+        // What a parameter holds under several names is there only where each outlives this one.
+        let whole = |name: &str, set: BTreeSet<Lifetime>| -> BTreeSet<Lifetime> {
+            if invariant.is_empty() { return set; }
+            set.into_iter().filter(|l| { let Lifetime::Inner(p) = l else { return true }; let Some(held) = named.get(*p) else { return true };
+                held.lifetimes.iter().filter(|(_, top)| !*top).all(|(l, _)| static_names.contains(l) || reaches_by(&bounds, l, name))
+                    && held.parameters.iter().filter(|g| !branded(f, g)).all(|g| hashed_in(&static_names, g) || reaches_by(&bounds, &format!("#{g}"), name)) }).collect()
+        };
+        for (l, top) in out.lifetimes.iter().filter(|(l, _)| !some || lifetimes.contains(l)) { if !*top || some { each.push(if static_names.contains(l) { BTreeSet::new() } else { whole(l, sets.get(l).cloned().unwrap_or_default()) }); } }
+        for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { each.push(whole(&format!("#{t}"), hashed(&sets, t).cloned().unwrap_or_default())); }
         let first = each.first().cloned().unwrap_or_default();
         each.iter().skip(1).fold(first, |all, one| all.intersection(one).copied().collect()).into_iter().collect()
     }).collect();
+    // Elided lifetimes of a `&mut` result are the one elision gives.
+    let unique_result = match &f.result {
+        a::Type::Borrow { mutable: true, .. } if !opaque && !invariant.is_empty() => {
+            let mut counter = 1 << 21;
+            let t = super::declared::explicit(&f.result, shapes, &mut counter, 0);
+            let elided: BTreeMap<String, String> = ((1 << 21) + 1..=counter).filter_map(|k| Some((format!("'#{k}"), given.first()?.clone()))).collect();
+            (given.len() == 1 || elided.is_empty() && counter == 1 << 21).then(|| substitute(&t, &elided, &BTreeMap::new(), None))
+        }
+        _ => None,
+    };
+    let declared = (!invariant.is_empty()).then(|| {
+        let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
+        std::rc::Rc::new(super::declared::declared(f, explicit, unique_result, bounds, &static_names, brands, shapes))
+    });
     let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied })
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied, declared })
 }
 
 /// The result's invariance (`Tied`): `None` where no `&mut` of the result points at a value that
@@ -1722,6 +1844,11 @@ fn conforms_once(program: &a::Program, signatures: &BTreeMap<String, Signature>,
                     return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("lifetime parameters or bounds on method `{shown_method}` do not match the trait declaration: this implementation may write what `{from}` borrows into what `{written}` points at, which {theirs} keeps apart, so a generic caller has `{from}` free again when the call returns while `{written}` still holds it: write the trait's lifetimes in this signature")));
                 }
             }
+            if let (Some(ours), Some(declared)) = (&given.declared, &wanted.declared)
+                && let Err((p, q)) = super::declared::general(ours, declared, &given.invariant, shapes) {
+                let (written, from) = (own.names.get(p).cloned().unwrap_or_default(), own.names.get(q).cloned().unwrap_or_default());
+                return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("lifetime parameters or bounds on method `{shown_method}` do not match the trait declaration: this implementation may write what `{from}` borrows into what `{written}` points at, at a lifetime where {theirs} does not let it be: write the trait's lifetimes in this signature")));
+            }
         }
     }
     Ok(())
@@ -1763,6 +1890,10 @@ pub(super) struct Held {
     pub(super) through: Option<Vec<u32>>,
 }
 impl Held {
+    /// The loans it holds at every position and variant.
+    pub(super) fn everywhere(&self) -> Vec<u32> {
+        self.loans.iter().copied().filter(|loan| self.positions.iter().flatten().chain(self.variants.iter().flatten()).all(|at| at.contains(loan))).collect()
+    }
     pub(super) fn whole(loans: Vec<u32>) -> Held { Held { loans, variants: None, positions: None, through: None } }
     /// The loans at the positions listed (each once, as many times as the whole has it).
     pub(super) fn at(&self, named: &[usize]) -> Vec<u32> {

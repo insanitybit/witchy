@@ -526,6 +526,9 @@ reason (`record field holding a record`, `reference to a reference`, `compiler o
   `extern` with the signature the compiler reads, elided lifetimes resolved by the same
   rules; arithmetic, text literals, `print_int` and a slice's `len`, `s[i]`, `cell`, `part`
   and `as_bytes` are externs that take numbers or lend from the slice;
+- a signature's `outlives` are the bounds it declares and those its types imply: in `&'a T`,
+  what `T` borrows outlives `'a`, and a declared type's fields say the same of its parameters
+  (`Shapes::implied`, which the checker reads too);
 - each value with no name is a local of its own, ended where the checker ends it: at the
   end of its statement, of the `match` it is matched by, or of the `let` a `?` or `let ...
   else` became; `let x = *call(..)` ends its temporaries after the read;
@@ -557,12 +560,18 @@ set its hidden type's do not show). A refusal of a `!Move` value's move or dispo
 `pub sealed fn` called from outside its package, is not about loans. On the review probes of
 stages B1 to S2 (2281 programs, 15736 functions) 9478 were inside (60.2%).
 
-The ten allowed disagreements on the fixtures are of four kinds:
+On 2026-12-18: 3879 programs and 17593 functions, of which 7613 are inside the model (43.3%):
+7382 agree-accept, 218 agree-refuse, 13 allowed disagreements, no emit errors, 760 not checked.
+
+The allowed disagreements on the fixtures are of four kinds:
 
 - The model is stricter where the compiler joins loans at one invariant lifetime: two
   places passed `&mut` to one `'a` each take what the other borrows in the compiler
   (`invariant-arguments-joined.wy` and its generic forms), and the model keeps each local's
-  loans apart and requires equal sets.
+  loans apart and requires equal sets. A place may be given what a lifetime that outlives its
+  own borrows: a parameter's slot for `'a` starts with every lifetime the signature says
+  outlives `'a` (`initialState`, `tests/outlives-write.core`). The proof reads the bound as one
+  on what the two stand for (`ExtOutl`), so this is no assumption of its own.
 - The model is stricter about a reborrow through a shared reference: every borrow carries a
   loan on its own site, so `&(*p).x` is not "only what the place already borrows" when it
   is written through `&mut` (`while-condition-loan-unnamed.refused.wy`'s `addp`, which the

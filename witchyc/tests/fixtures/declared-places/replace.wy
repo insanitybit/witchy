@@ -1,0 +1,51 @@
+// What a place may hold is read from its declared type: a slot of `&'a T` takes a `&'a T`,
+// written out or through a type parameter given a reference.
+import console
+
+type Name:
+    number: U64
+
+fn replace<T>(slot: &mut T, next: T):
+    *slot = next
+
+fn replace_ref<'a, T: Any>(slot: &mut &'a T, next: &'a T):
+    *slot = next
+
+fn longer<'a, 'b: 'a, T: Any>(slot: &mut &'a T, next: &'b T):
+    let kept = next
+    *slot = kept
+
+fn forward<'a, T>(slot: &mut &'a T, next: &'a T):
+    replace(slot, next)
+
+fn nested<'a, 'b>(slot: &mut &'a &'b U64, next: &'a &'b U64):
+    *slot = next
+
+fn optional<'a, T>(slot: &mut Option<&'a T>, next: &'a T):
+    *slot = Some(next)
+
+fn fill<'a, T>(slots: &mut [&'a T], next: &'a T):
+    let mut i: U64 = 0
+    while i < slots.len():
+        slots[i] = next
+        i = i + 1
+
+fn main(console: Console<Write>):
+    let one = Name(1)
+    let two = Name(2)
+    let three = Name(3)
+    let mut chosen = &one
+    replace(&mut chosen, &two)
+    console.print_int(chosen.number)
+    replace_ref(&mut chosen, &three)
+    console.print_int(chosen.number)
+    longer(&mut chosen, &one)
+    console.print_int(chosen.number)
+    forward(&mut chosen, &two)
+    console.print_int(chosen.number)
+    let (a, b): (U64, U64) = (4, 5)
+    let ra = &a
+    let rb = &b
+    let mut slot = &ra
+    nested(&mut slot, &rb)
+    console.print_int(**slot)

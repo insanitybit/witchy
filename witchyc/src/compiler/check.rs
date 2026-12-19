@@ -13,6 +13,7 @@ mod loans;
 mod traits;
 mod loan_flow;
 mod lifetimes;
+mod declared;
 pub(super) mod core_emit;
 use lifetimes::{Held, Lifetime, Nest, Reading};
 mod inference;
@@ -468,6 +469,12 @@ struct Checker<'a> {
     /// whole, a call whose signature reads the result's lifetimes apart): its loans, position
     /// by position (§4.1).
     parted: Option<(std::ops::Range<usize>, Held)>,
+    /// The program's types as written, and the declared type of each local bound to a value that
+    /// has one (declared.rs).
+    shapes: std::rc::Rc<lifetimes::Shapes>,
+    declared_locals: BTreeMap<u32, a::Type>,
+    /// The last call's `&mut` result, where it is written, with its declared type.
+    declared_call: Option<(std::ops::Range<usize>, a::Type)>,
     /// While a `return`'s value is checked, where the result's lifetimes differ part by part
     /// (`Reading::nest`): each record, literal or variant built there, and the loans each of
     /// its values took, in the order written.

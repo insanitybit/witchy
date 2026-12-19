@@ -1,0 +1,18 @@
+// The callee holds both fields at one lifetime, so it may move one to the other: the local is no longer read apart.
+import console
+type P<'a, 'b>:
+    l: &'a U64
+    r: &'b U64
+
+fn shift<'a>(p: &mut P<'a, 'a>):
+    let l = (*p).l
+    (*p).r = l
+fn main(console: Console<Write>):
+    let mut short: U64 = 3
+    let two: U64 = 2
+    let mut p = P(&short, &two)
+
+    shift(&mut p)
+    let r = p.r
+    short = 99
+    console.print_int(*r)

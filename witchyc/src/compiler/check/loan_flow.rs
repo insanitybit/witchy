@@ -550,7 +550,13 @@ impl Checker<'_> {
     pub(super) fn join_held(&mut self, local: u32, loan: u32) {
         let _loan_time = crate::compiler::loan_time::span();
         let Some(held) = self.holds.get_mut(&local) else { return };
-        if held.loans.contains(&loan) { return; }
+        if held.loans.contains(&loan) {
+            // Held already, but at some position or variant only: what was written may be at any.
+            let mut grown = false;
+            for at in held.positions.iter_mut().flatten().chain(held.variants.iter_mut().flatten()) { if !at.contains(&loan) { at.push(loan); grown = true; } }
+            if grown { held.through = None; self.joins += 1; }
+            return;
+        }
         self.joins += 1;
         self.joined.push(loan);
         held.loans.push(loan);
@@ -567,8 +573,9 @@ impl Checker<'_> {
     /// one of them takes the loans on (`join_held`): a holder that reads the place later keeps
     /// what was put there. Where a target is what a parameter points at, its caller holds it,
     /// so what is written must be what that place may hold by the signature (`places_all`), and
-    /// nothing of this function's own.
-    pub(super) fn write_into(&mut self, place: &Place, written: &[u32]) -> Result<()> {
+    /// nothing of this function's own. A place whose declared type is known is held to that
+    /// type instead, position by position (`Checker::fits`).
+    pub(super) fn write_into(&mut self, place: &Place, value: &Expr, written: &[u32]) -> Result<()> {
         if written.is_empty() { return Ok(()); }
         let _loan_time = crate::compiler::loan_time::span();
         let start: Vec<u32> = if place.pointer && self.holds.contains_key(&place.root) { self.holds[&place.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect() } else { vec![place.root] };
@@ -577,7 +584,8 @@ impl Checker<'_> {
         // reference is never what a value that holds one is written into (`token: &mut GhostToken<G>`).
         let parameters: Vec<usize> = targets.iter().copied().filter(|t| *t < self.parameters && (place.pointer || *t != place.root)).map(|t| t as usize)
             .filter(|p| match self.locals[*p].ty { Ty::Borrow { pointee, .. } => self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. }), t => self.layouts.carries(t) }).collect();
-        for loan in written {
+        let fits = self.declared_place(place).is_some_and(|wanted| self.fits(value, &wanted, written).is_ok());
+        for loan in written.iter().filter(|_| !fits) {
             match self.lifetime_of(*loan) {
                 Some(lifetime) => for p in &parameters {
                     let allowed = self.own.places_all.get(*p).map(Vec::as_slice).unwrap_or(&[]);

@@ -1,0 +1,9 @@
+// `T` outlives the place, and the reference to it does not.
+fn pick<'a, 'b, T>(slot: &mut Option<&'a T>, x: Option<&'b T>):
+    match x:
+        Some(v):
+            *slot = Some(v)
+        None:
+            return
+fn main():
+    return

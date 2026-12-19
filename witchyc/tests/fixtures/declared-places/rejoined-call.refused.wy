@@ -1,0 +1,17 @@
+// As rejoined, read by a call that reads the pair apart.
+import console
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+fn set<'a, 'b>(p: &mut Pair<'a, 'b>, x: &'b U64):
+    (*p).right = x
+fn right_of<'a, 'b>(p: &Pair<'a, 'b>) -> &'b U64:
+    return (*p).right
+fn main(console: Console<Write>):
+    let two: U64 = 2
+    let mut short: U64 = 1
+    let mut pair = Pair(&short, &two)
+    set(&mut pair, &short)
+    let right = right_of(&pair)
+    short = 9
+    console.print_int(*right)

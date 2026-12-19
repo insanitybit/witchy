@@ -1,0 +1,25 @@
+// An implementation writes an argument at a lifetime the trait's signature does not give it.
+import console
+type P<'a, 'b>:
+    l: &'a U64
+    r: &'b U64
+
+trait Put:
+    fn put<'a, 'b>(self: &Self, p: &mut P<'a, 'b>, x: &'a U64)
+type M:
+    n: U64
+impl Put for M:
+    fn put<'a, 'b>(self: &M, p: &mut P<'a, 'b>, x: &'b U64):
+        (*p).r = x
+fn g<'a, 'b, T: Put>(t: &T, p: &mut P<'a, 'b>, x: &'a U64) -> &'b U64:
+    t.put(p, x)
+    return (*p).r
+fn main(console: Console<Write>):
+    let mut short: U64 = 3
+    let two: U64 = 2
+    let mut p = P(&short, &two)
+
+    let m = M(1)
+    let r = g(&m, &mut p, &short)
+    short = 99
+    console.print_int(*r)

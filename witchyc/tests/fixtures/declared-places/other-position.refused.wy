@@ -1,0 +1,18 @@
+// The pair is read apart: what is given at one lifetime is not written at the other, or `r` would see `short` change.
+import console
+type P<'a, 'b>:
+    l: &'a U64
+    r: &'b U64
+fn put<T>(slot: &mut T, v: T):
+    *slot = v
+fn g<'a, 'b>(p: &mut P<'a, 'b>, x: &'a U64) -> &'b U64:
+    put(p, P(x, x))
+    return (*p).r
+fn main(console: Console<Write>):
+    let one: U64 = 1
+    let two: U64 = 2
+    let mut short: U64 = 3
+    let mut p = P(&one, &two)
+    let r = g(&mut p, &short)
+    short = 99
+    console.print_int(*r)

@@ -1,0 +1,46 @@
+// A record with several lifetimes is written position by position, whole or by field.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+type Holder<'a, T>:
+    map: &'a T
+    last: Option<&'a T>
+
+fn put<T>(slot: &mut T, value: T):
+    *slot = value
+
+fn set<'a, 'b>(pair: &mut Pair<'a, 'b>, left: &'a U64, right: &'b U64):
+    *pair = Pair(left, right)
+
+fn each<'a, 'b>(pair: &mut Pair<'a, 'b>, left: &'a U64, right: &'b U64) -> &'b U64:
+    set(pair, left, right)
+    put(pair, Pair(left, right))
+    (*pair).right = right
+    return (*pair).right
+
+// `Holder`'s own fields say that `T` outlives `'a`.
+fn remember<'a, T>(holder: &mut Holder<'a, T>):
+    let found: Option<&'a T> = Some((*holder).map)
+    match found:
+        Some(value):
+            (*holder).last = Some(value)
+        None:
+            return
+
+fn main(console: Console<Write>):
+    let two: U64 = 2
+    let mut short: U64 = 1
+    let mut pair = Pair(&short, &two)
+    let right = each(&mut pair, &short, &two)
+    short = 9
+    console.print_int(*right)
+    let mut holder = Holder(&two, None)
+    remember(&mut holder)
+    match holder.last:
+        Some(value):
+            console.print_int(*value)
+        None:
+            console.print_int(0)

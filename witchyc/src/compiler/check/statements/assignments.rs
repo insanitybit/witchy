@@ -111,7 +111,7 @@ impl Checker<'_> {
         let written = value.span.clone();
         self.parted = None;
         let value = self.expect(value, place.ty)?;
-        if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); self.write_into(&place, &written)?; }
+        if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); self.write_into(&place, &value, &written)?; }
         // A value of a type parameter (or a record of one) assigned another: the name keeps
         // what either borrowed. (A value that holds references has joined it in `write_into`.)
         if !rebound && !written_into && !kept && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {

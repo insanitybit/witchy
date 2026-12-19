@@ -607,6 +607,7 @@ fn check_bodies(
         let seed = recursive_seeds.remove(&slot);
         let effects_before = effects.len();
         let opaque_assertions = opaque_declaration(declaration).then(|| assertion_sites.clone());
+        let shapes = super::lifetimes::Shapes::of(program, &layouts.interior_names)?;
         let mut one = || -> Result<()> {
             let sig = &signatures[&f.name];
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
@@ -692,6 +693,9 @@ fn check_bodies(
                 reread: None,
                 pending_through: None,
                 parted: None,
+                shapes: shapes.clone(),
+                declared_locals: BTreeMap::new(),
+                declared_call: None,
                 built: None,
                 returned_at: 0..0,
                 returned_constructor: None,
