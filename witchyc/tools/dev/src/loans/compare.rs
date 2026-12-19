@@ -53,6 +53,7 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"this `Result` is dropped|`Cell<T>`|which is not copied", "use of a value's type"),
         (r"drops a value that holds no owner|a task's work gives nothing back", "what a value or a task may be given to"),
         (r"type parameter is given by an opening alone|opens a call of a function whose type parameter is", "brand openings"),
+        (r"this closure took over what it captured, so it is called once", "a once closure given as a function"),
         (r"still holds an owner when (it goes out of scope|its arm ends)|is taken over by this closure, which gives up|a `using` value is moved away on some paths|which `using` needs|the sequence this `for` takes holds an owner and has no `Discard`", "owners left at a scope's end"),
         (r"`\*` of what a call gives is read as a whole `let` value", "expression form"),
     ]

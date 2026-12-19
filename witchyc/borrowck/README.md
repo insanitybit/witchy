@@ -551,11 +551,16 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   a step lends several held `&mut`s on side by side, which the core's loan of
   the whole of `*self` does not allow (`generators/mutable-lends.wy`);
 - a bound that is a lifetime alone (`W: 'static`) is read as `T: 'a` is. A function-type bound
-  with no `&mut` and no reference in its result (`W: once fn() -> R`, `F: fn(&T) -> R`) ties
-  nothing the signature does not say: there is no `&mut` argument for a call to write what the
-  function value holds through, and no result that borrows from the value or its argument.
-  Any other function-type bound stays outside as `function type bound`, and any other bound
-  naming a lifetime as `bound naming a lifetime`;
+  whose arguments and result are type parameters or numbers (`F: fn(&mut T) -> R`,
+  `W: once fn() -> R`) is read as `outlives`: what an `F` borrows outlives what a `T` behind a
+  `&mut` argument can hold, and what the result `R` can. That says the checker's two rules for
+  a function value: its call may write what it holds through a `&mut` argument, and may give it
+  back (wasm-references.md). The fixtures written for the first
+  (`lifetimes/function-bound-writes-held*.refused.wy`,
+  `lifetimes/shared-update-closure-writes-held.refused.wy`) are refused by the model through
+  it. A function type of another form (a reference in its result, a declared type as an
+  argument) stays outside as `function type bound`, and any other bound naming a lifetime as
+  `bound naming a lifetime`;
 - `brand value as name:` (`#open(value)`) is the value: the brand its `Fresh` type parameter
   gets is a type and carries no loans, and a `Brand` or `Fresh` bound ties nothing. What a
   cell and its token lend is in their methods' lifetimes (docs/library-ghost.md);

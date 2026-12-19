@@ -304,6 +304,32 @@ struct LtEnv {
     /// Elided lifetimes take fresh names (a signature's parameters); none may be elided otherwise.
     fresh: Option<Vec<String>>,
 }
+/// A function-type bound as the parser writes it (`WitchyFn1<&mut T, R>`, `WitchyOnce0<R>`): the
+/// type parameters its call may write the function value's loans into or give them back as (those
+/// behind a `&mut` argument, and the result), when its arguments and result are type parameters or
+/// numbers. `None` for another bound, `Some(None)` for a function type not of that form.
+fn function_bound(bound: &str, generics: &[String]) -> Option<Option<Vec<String>>> {
+    let rest = bound.strip_prefix("WitchyFn").or_else(|| bound.strip_prefix("WitchyOnce"))?;
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let Some(inside) = rest.strip_prefix('<').and_then(|r| r.strip_suffix('>')) else { return Some(None) };
+    if inside.contains(['<', '\'', '[', '(']) && inside != "()" && !inside.ends_with(", ()") && !inside.ends_with(",()") { return Some(None); }
+    let number = |t: &str| matches!(t, "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool" | "()");
+    let parameter = |t: &str| generics.iter().any(|g| g == t);
+    let mut parts: Vec<&str> = inside.split(',').map(str::trim).collect();
+    let result = parts.pop()?;
+    let mut into = Vec::new();
+    if parameter(result) { into.push(result.to_string()); } else if !number(result) { return Some(None); }
+    for argument in parts {
+        if let Some(behind) = argument.strip_prefix("&mut ") {
+            if parameter(behind) { into.push(behind.to_string()); } else if !number(behind) { return Some(None); }
+        } else {
+            let plain = argument.strip_prefix('&').unwrap_or(argument).trim();
+            if !parameter(plain) && !number(plain) { return Some(None); }
+        }
+    }
+    Some(Some(into))
+}
+
 impl LtEnv {
     fn lt(&mut self, written: Option<&str>) -> R<String> {
         match written {
@@ -752,7 +778,10 @@ impl<'p> Emitter<'p> {
         // from its argument, by a rule of the checker's own. A function type with no `&mut` and
         // no reference in its result has neither: nothing to write through, nothing lent back.
         let plain = |b: &str| !b.contains("&mut") && !b.contains("for<") && !b.split_once("->").is_some_and(|(_, result)| result.contains('&'));
-        if f.bounds.iter().flatten().any(|b| b.starts_with("Witchy") || ((b.contains("fn(") || b.contains("fn (")) && !plain(b))) {
+        // A function type whose arguments and result are type parameters or numbers is read: what
+        // the function value borrows outlives what a `&mut` argument's type or the result's type
+        // can hold (`function_bound`), which is those two rules said as `outlives`.
+        if f.bounds.iter().flatten().any(|b| matches!(function_bound(b, &f.generics), Some(None)) || ((b.contains("fn(") || b.contains("fn (")) && !plain(b))) {
             return out("function type bound", f.name.clone());
         }
         // A brand (`G: Brand`, `Fresh`) is a type, not a value with loans, and ties nothing: what a
@@ -763,7 +792,7 @@ impl<'p> Emitter<'p> {
         let mut tied = !f.projections.is_empty();
         for (i, bounds) in f.bounds.iter().enumerate() {
             let carries = f.generics.get(i).and_then(|g| generics.iter().find(|(name, ..)| name == g)).is_none_or(|(_, _, names)| !names.is_empty());
-            tied |= carries && bounds.iter().any(|b| b.contains('<'));
+            tied |= carries && bounds.iter().any(|b| b.contains('<') && function_bound(b, &f.generics).is_none());
         }
         if tied {
             return out("bound with type arguments", f.name.clone());
@@ -787,6 +816,14 @@ impl<'p> Emitter<'p> {
             let l = env.lt(Some(l))?;
             if l == "static" { if !names.is_empty() { return out("static bound", format!("{g}: 'static given a value that borrows")); } continue; }
             for n in names { outlives.push((n, l.clone())); }
+        }
+        // `W: fn(&mut T) -> R`: what a `W` borrows outlives what a `T` and an `R` carry.
+        for (i, bounds) in f.bounds.iter().enumerate() {
+            let Some((_, held)) = f.generics.get(i).and_then(|g| env.types.get(g)).cloned() else { continue };
+            for into in bounds.iter().filter_map(|b| function_bound(b, &f.generics)).flatten().flatten() {
+                let Some((_, carried)) = env.types.get(&into).cloned() else { continue };
+                for x in &held { for y in &carried { let pair = (x.clone(), y.clone()); if x != y && !outlives.contains(&pair) { outlives.push(pair); } } }
+            }
         }
         let mut params = Vec::new();
         let mut own: Vec<Vec<String>> = Vec::new();
