@@ -1,0 +1,16 @@
+// Refused: the arena holds a `&mut` to it.
+import console
+import arena
+
+type Node<'a> derive(Discard):
+    at: &'a mut U64
+    n: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut x: U64 = 1
+    using arena: Arena<Node> = Arena.new():
+        let Ok(first): &mut Node = arena.alloc(&allocator, Node(&mut x, 1)) else Err(back):
+            return
+        x = 4
+        *first.at = 10
+    console.print_int(x)

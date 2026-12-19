@@ -8772,3 +8772,14 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
 - **`memory.exchange` stays a rule about two places** (2026-12-19). Of values that hold references it
   says to call a function. `replace.replace` and any `swap<T: Any>` already took them, by the rules of
   every call, and a second account of which loans go where would have had to agree with those.
+- **A holder bound without `mut` writes through its `&mut`** (2026-12-19). `let h = Slot(&mut x, 1)`
+  refused `*h.at = 5`, where `let r = &mut x` allowed `*r = 5`. What is written is not `h`, and the
+  loan is unique either way. Through a `&` of the holder it stays refused: there may be two.
+- **A part that holds a `&mut` is assigned over** (2026-12-19). `h.at = Some(&mut y)` was refused in a
+  record, an array, a slice and through a reference, since the type is not copied and the check took
+  every such type for an owner. One that may be dropped where it stands has nothing to dispose of, and
+  is stored as a `&mut` is. Its loans join what the holder borrows.
+- **References beside cells, arenas, pools, pauses, disposal and proofs, audited** (2026-12-19): a value
+  that holds a `&mut` in each, written through, given another, and five ways of using what is lent.
+  The two entries above are what it found; nothing unsound was accepted (`holder*.wy` in `ghost`,
+  `arena`, `pool`, `tasks`, `discard`). The model now reads the `_` arm that every `if let` has.

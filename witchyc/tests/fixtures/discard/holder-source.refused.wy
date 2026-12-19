@@ -1,0 +1,16 @@
+// Refused: the disposal writes it.
+import console
+
+type Guard<'a>:
+    at: &'a mut U64
+    by: U64
+
+impl Discard for Guard:
+    fn discard(self: Guard):
+        *self.at += self.by
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    using held = Guard(&mut x, 5):
+        x = 10
+    console.print_int(x)

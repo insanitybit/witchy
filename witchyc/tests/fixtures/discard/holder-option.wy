@@ -1,0 +1,25 @@
+// The same of those a record holds, each in an `Option`.
+import console
+import option
+
+type Guard<'a>:
+    at: &'a mut U64
+    by: U64
+
+type Both<'a> derive(Discard):
+    first: Option<Guard<'a>>
+    none: Option<Guard<'a>>
+    last: Option<Guard<'a>>
+
+impl Discard for Guard:
+    fn discard(self: Guard):
+        let Guard(at, by) = self
+        *at += by
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    using all = Both(Some(Guard(&mut x, 5)), None, Some(Guard(&mut y, 7))):
+        console.print_int(1)
+    console.print_int(x)
+    console.print_int(y)

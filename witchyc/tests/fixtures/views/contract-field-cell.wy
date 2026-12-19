@@ -1,0 +1,29 @@
+// A `&mut` beside a reference to a cell: the number is known, the cell is not asked about.
+import console
+import ghost
+
+type Seen<'a, G>:
+    cell: &'a GhostCell<G, U64>
+    n: &'a mut U64
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn next<'a, G: Brand>(seen: &Seen<'a, G>, token: &GhostToken<G>) -> U64:
+    requires *(*seen).n < 100
+    proof:
+        auto
+    let read = (*seen).cell.borrow(token)
+    return small(*(*seen).n) + *read / 2
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    brand GhostToken.new() as mut token:
+        let cell = GhostCell.new(&token, 8)
+        let seen = Seen(&cell, &mut x)
+        if *seen.n < 100:
+            console.print_int(next(&seen, &token))

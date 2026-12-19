@@ -1,0 +1,18 @@
+// Refused: the disposal would write a local that has ended.
+import console
+
+type Guard<'a>:
+    at: &'a mut U64
+    by: U64
+
+impl Discard for Guard:
+    fn discard(self: Guard):
+        *self.at += self.by
+
+fn main(console: Console<Write>):
+    let mut y: U64 = 2
+    using mut held = Guard(&mut y, 5):
+        if y == 2:
+            let mut z: U64 = 3
+            held.at = &mut z
+    console.print_int(y)

@@ -371,8 +371,10 @@ impl Checker<'_> {
         let Ty::Borrow { pointee: held, .. } = place.ty else { return Err(error("a reborrow reads a `&mut` held in a record")); };
         let Ty::Borrow { pointee, .. } = expected else { return Err(error("a reborrow reads a `&mut` held in a record")); };
         if held != pointee { return Err(self.borrow_mismatch(held.ty(), pointee.ty(), mutable, false)); }
-        if mutable && !place.mutable {
-            return Err(error("cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through `&`, or bound without `mut`; a `&mut` held in a record is used mutably only through a place that may be written (`let mut`, `&mut`)"));
+        // (A value held by name needs no `mut`, as a name that is a `&mut` needs none: what is
+        // written is what it points at.)
+        if mutable && place.pointer && !place.mutable {
+            return Err(error("cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through a shared reference (`&`), and nothing is written through one"));
         }
         self.available(&place)?;
         if mutable { self.unsealed_lend(&place, true, false)?; }

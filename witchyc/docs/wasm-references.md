@@ -435,7 +435,8 @@ bytes.close()                       // after the cursor's last use
   to the binding (`references/field-mut-*.wy`).
 - `&mut *c.buffer`, and a method call through the field, reborrow through the record: a child
   loan, after whose last use the record is used again. A field reached through `&` of the
-  record, or of one bound without `mut`, is not borrowed mutably.
+  record is not borrowed mutably. A record bound without `mut` lends what its `&mut` points at,
+  as a name that is a `&mut` does; its own fields are not assigned (`references/holder-let*.wy`).
 - A reference to a local never leaves the function in a record or container, and a record
   that would hold an owner and a reference into the owner itself is refused where the owner
   moves in: the record's own locals are lent while it moves
@@ -642,6 +643,8 @@ still held when a later pass closes, grows or changes what it points into
 A field or an element that is a `&mut` is assigned as one that is an `&`: `c.at = &mut b`,
 `a[i] = &mut b`, `(*c).at = r` (`references/mut-field-assigned*.wy`). The holder borrows the new
 place too, and goes on borrowing the old one, since an assignment to a part is a weak update.
+So is a part that is an `Option<&mut T>`, or any other value that holds a `&mut` and no owner
+(`references/option-mut-assign-*.wy`).
 
 What is written into what a parameter points at is read by the caller after the function returns.
 So it stays lent until then, on every path from the write: `(*d).q = v` and then `*v = 3`, or

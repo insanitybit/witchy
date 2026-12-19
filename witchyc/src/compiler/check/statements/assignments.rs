@@ -186,8 +186,11 @@ impl Checker<'_> {
             out.push(Stmt::StorePlace(self.check_site(), place, None, Expr { ty: Ty::I64, kind }));
             return Ok(());
         }
-        if !self.layouts.properties(place.ty).copy && !matches!(place.ty, Ty::Borrow { .. }) {
-            if operation == "=" && (place.pointer || !place.projections.is_empty()) && !self.layouts.properties(place.ty).implicit_discard {
+        // A value that is never copied but may be dropped where it stands (an `Option<&mut T>`) is
+        // written over in a part of a value as a `&mut` is: nothing there has to be disposed of.
+        let dropped = operation == "=" && (place.pointer || !place.projections.is_empty()) && self.layouts.properties(place.ty).implicit_discard;
+        if !self.layouts.properties(place.ty).copy && !matches!(place.ty, Ty::Borrow { .. }) && !dropped {
+            if operation == "=" && (place.pointer || !place.projections.is_empty()) {
                 out.extend(self.vacant_assign(target, &place, value)?);
                 return Ok(());
             }

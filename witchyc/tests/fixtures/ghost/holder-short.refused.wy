@@ -1,0 +1,16 @@
+// Refused: a cell holds nothing that ends before it.
+import console
+import ghost
+
+type Slot<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    brand GhostToken.new() as mut token:
+        let cell = GhostCell.new(&token, Slot(&mut x, 7))
+        if x == 1:
+            let mut z: U64 = 3
+            cell.borrow_mut(&mut token).at = &mut z
+        console.print_int(*cell.borrow(&token).at)

@@ -1,0 +1,18 @@
+// Through a `&mut` of the record.
+import console
+
+type Box2<'a>:
+    at: Option<&'a mut U64>
+    n: U64
+
+fn put<'a>(b: &mut Box2<'a>, x: &'a mut U64):
+    (*b).at = Some(x)
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut b = Box2(None, 1)
+    put(&mut b, &mut x)
+    if let Some(at) = &mut b.at:
+        **at = 6
+    console.print_int(x)

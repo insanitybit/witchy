@@ -227,11 +227,14 @@ fn sums(seed: u64) -> String {
         "match @:\n        Full(r):\n            t = t + **r\n        Empty:\n            t = 5",
         "match @:\n        Full(r):\n            t = t + **r\n        Empty:\n            t = 5",
         "t = t + look_kept(&h)", "change_kept(&mut h)", "x = 7", "t = t + x",
+        "h.item = Full(&mut y)", "h.item = Empty", "h = Kept(Full(&mut y))", "y = 6", "t = t + y",
+        "if let Full(r) = &mut h.item:\n        **r = 5", "if let Full(r) = &h.item:\n        t = t + **r",
+        "*only.at = 4", "t = t + *only.at", "let # = &mut *only.at\n    *# = 6\n    t = t + *only.at", "z = 3", "t = t + z",
     ];
     let mut random = Random::new(seed);
-    let mut body = String::from("\ntype Filling<'a>:\n    Full(&'a mut U64)\n    Empty\n\ntype Kept<'a>:\n    item: Filling<'a>\n\nfn look_kept(h: &Kept) -> U64:\n    match &h.item:\n        Full(r):\n            return **r\n        Empty:\n            return 0\n\nfn change_kept(h: &mut Kept):\n    match &mut h.item:\n        Full(r):\n            **r = 9\n        Empty:\n            return\n\nfn check_sums() -> U64:\n    let mut x: U64 = 1\n    let mut t: U64 = 0\n    let mut h = Kept(Full(&mut x))\n");
+    let mut body = String::from("\ntype Filling<'a>:\n    Full(&'a mut U64)\n    Empty\n\ntype Kept<'a>:\n    item: Filling<'a>\n\ntype Only<'a>:\n    at: &'a mut U64\n\nfn look_kept(h: &Kept) -> U64:\n    match &h.item:\n        Full(r):\n            return **r\n        Empty:\n            return 0\n\nfn change_kept(h: &mut Kept):\n    match &mut h.item:\n        Full(r):\n            **r = 9\n        Empty:\n            return\n\nfn check_sums() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut t: U64 = 0\n    let only = Only(&mut z)\n    let mut h = Kept(Full(&mut x))\n");
     let count = 3 + random.below(6);
-    draw(&mut random, &mut body, STEPS, count, "p", |text| text == "x = 7" || text.contains("t + x"));
+    draw(&mut random, &mut body, STEPS, count, "p", |text| text == "x = 7" || text.contains("t + x") || beside(text) || text.ends_with("+ y") || text.ends_with("+ z") || text.starts_with("z ="));
     if random.below(2) == 0 { body.push_str("    let Kept(last) = h\n    match last:\n        Full(r):\n            *r = 8\n        Empty:\n            return t\n"); }
     body.push_str("    return t\n");
     body

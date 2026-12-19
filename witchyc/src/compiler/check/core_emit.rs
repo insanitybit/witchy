@@ -270,6 +270,7 @@ fn lifetimes_text(lts: &[String], outlives: &[(String, String)]) -> String {
 
 /// What is given its arguments, as its signature in the core: a function, or a constructor, whose
 /// parameters are its fields.
+#[derive(Clone)]
 struct Asked { name: String, id: String, lts: Vec<String>, outlives: Vec<(String, String)>, params: Vec<String> }
 
 /// What a type is in the core.
@@ -1164,6 +1165,8 @@ struct Body<'e, 'p> {
     gone: BTreeSet<usize>,
     /// What each `let m = &mut w` or `let m = &mut *n` points at: the local, or the reference.
     origins: BTreeMap<usize, usize>,
+    /// The `&mut` locals named by an arm of a match on what a call returned.
+    returned: BTreeSet<usize>,
     /// The references some part of what they point at is lent through, by name.
     parted: BTreeSet<usize>,
     /// Where the body names each local, and the last name read as a place.
@@ -1179,7 +1182,7 @@ struct Body<'e, 'p> {
 
 impl<'e, 'p> Body<'e, 'p> {
     fn new(e: &'e mut Emitter<'p>, f: &'e a::Function, sig: &Signature) -> Self {
-        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), lent_whole: Vec::new(), holding: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, named_at: BTreeMap::new(), widened: Vec::new(), rewritten: 0 }
+        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), lent_whole: Vec::new(), holding: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), returned: BTreeSet::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, named_at: BTreeMap::new(), widened: Vec::new(), rewritten: 0 }
     }
     fn unique(&mut self, wanted: &str) -> String {
         let base = atom(wanted);
@@ -2731,11 +2734,31 @@ impl<'e, 'p> Body<'e, 'p> {
         // The arguments that are `&mut` of a whole local, written in this call: the temporary the
         // reference is in, and the local.
         let mut whole: BTreeMap<usize, (String, String)> = BTreeMap::new();
+        let (mut to, mut again) = (to.clone(), BTreeMap::new());
         let mut through: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, op) in ops.iter().enumerate() {
             let Some(temp) = op.strip_prefix("(move ").and_then(|t| t.strip_suffix(')')) else { continue };
             let made = self.pending[base..].iter().find_map(|line| line.strip_prefix(&format!("(let {temp} (&mut ")).and_then(|t| t.strip_suffix("))")));
-            let Some(made) = made else { continue };
+            let Some(made) = made else {
+                // `put(b.slice_mut(), &x)`: the reference is what a call makes of `&mut b` alone.
+                // `b` is widened before that call, whose one argument and result have a lifetime each.
+                let Some((call, given, local)) = self.pending[base..].iter().find_map(|line| {
+                    let call = line.strip_prefix(&format!("(let {temp} "))?.strip_suffix(')')?;
+                    let given = call.strip_prefix("(call ")?.strip_suffix("))")?.split_once(" (move ")?.1;
+                    let local = self.pending[base..].iter().find_map(|line| line.strip_prefix(&format!("(let {given} (&mut "))?.strip_suffix("))"))?;
+                    (!local.contains(['(', ' '])).then(|| (call.to_string(), given.to_string(), local.to_string()))
+                }).filter(|_| grown.contains(&i)) else { continue };
+                let type_of = |name: &str| self.locals.iter().find(|(n, ..)| n == name).map(|(_, text, _)| text.clone()).unwrap_or_default();
+                let held = type_of(&local);
+                let one = |text: &str| text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).and_then(|t| t.split_once(' ')).filter(|(_, l)| !l.contains(' ')).map(|(name, _)| name.to_string());
+                let Some((outer, seen)) = to.params[i].strip_prefix("(&mut ").and_then(|t| t.strip_suffix(')')).and_then(|t| t.split_once(' ')) else { continue };
+                let (Some(from), Some(into)) = (one(&held), one(seen)) else { continue };
+                to.params[i] = format!("(&mut {outer} {})", seen.replacen(&into, &from, 1));
+                to.id = format!("{} from {from}", to.id);
+                whole.insert(i, (given, local));
+                again.insert(i, format!("(let {temp} {call})"));
+                continue
+            };
             if !made.contains(['(', ' ']) { whole.insert(i, (temp.to_string(), made.to_string())); continue; }
             // Through a reference to the local (`let m = &mut w`, `put(m, &y)`): `m` is ended, `w`
             // widened, and `m` taken again, which is the same address.
@@ -2743,6 +2766,9 @@ impl<'e, 'p> Body<'e, 'p> {
             match self.chain(m) {
                 Some((local, refs)) => { self.widened.extend(refs.iter().copied()); whole.insert(i, (temp.to_string(), self.lname(local).to_string())); through.insert(i, refs); }
                 None if self.parted.contains(&m) && !self.given(m) => return out("value written through a reference in use beside another", to.name.clone()),
+                // `none(&mut w)` gave it back: which local grows is in the call's signature, and the
+                // step would have to come before that call.
+                None if self.returned.contains(&m) => return out("value written through what a call gave back", to.name.clone()),
                 None => {}
             }
         }
@@ -2750,14 +2776,14 @@ impl<'e, 'p> Body<'e, 'p> {
         // A `&mut` the callee may store there is made before the step, which is given it.
         let mut stored = BTreeSet::new();
         for place in grown.iter().filter(|place| whole.contains_key(place)) {
-            for i in (0..ops.len()).filter(|i| i != place) { if self.e.packer(to, *place, i)?.is_some() { stored.insert(i); } }
+            for i in (0..ops.len()).filter(|i| i != place) { if self.e.packer(&to, *place, i)?.is_some() { stored.insert(i); } }
         }
         whole.retain(|i, _| !stored.contains(i));
         for place in grown {
             let Some((_, local)) = whole.get(place).cloned() else { continue };
             for (i, op) in ops.iter().enumerate() {
                 let Some(value) = op.strip_prefix("(move ").and_then(|t| t.strip_suffix(')')).filter(|_| i != *place && !whole.contains_key(&i)) else { continue };
-                let Some((name, record, lts, take)) = self.e.packer(to, *place, i)? else { continue };
+                let Some((name, record, lts, take)) = self.e.packer(&to, *place, i)? else { continue };
                 let (both, kept) = (self.unique("both"), self.unique("k"));
                 let held = self.locals.iter().find(|(n, ..)| *n == local).map(|(_, text, _)| text.clone()).unwrap_or_default();
                 self.locals.push((both.clone(), format!("({record} {})", (0..lts.len()).map(|k| format!("l{k}")).collect::<Vec<_>>().join(" ")), Ty::Unit));
@@ -2768,7 +2794,7 @@ impl<'e, 'p> Body<'e, 'p> {
                 self.locals.push((given.clone(), text, Ty::Unit));
                 steps.push(format!("(match {both} (Both ({kept} {given}) (let {local} (call {take} (move {kept}))) (let {value} (move {given}))))"));
             }
-            let Some((name, taken)) = self.e.grower(to, *place)? else { continue };
+            let Some((name, taken)) = self.e.grower(&to, *place)? else { continue };
             let mut given = vec![format!("(move {local})")];
             for i in taken {
                 let value = ops[i].strip_prefix("(move ").or_else(|| ops[i].strip_prefix("(copy ")).and_then(|t| t.strip_suffix(')')).unwrap_or(&ops[i]).to_string();
@@ -2799,6 +2825,7 @@ impl<'e, 'p> Body<'e, 'p> {
                 from = format!("(* {name})");
             }
             taken.push(format!("(let {temp} (&mut {from}))"));
+            taken.extend(again.get(i).cloned());
         }
         let early: Vec<String> = self.pending.split_off(base).into_iter().filter(|line| !taken.contains(line)).collect();
         self.pending.extend(early);
@@ -2941,6 +2968,7 @@ impl<'e, 'p> Body<'e, 'p> {
     fn matching(&mut self, value: &a::Expr, arms: &[a::MatchArm]) -> R<bool> {
         let v = self.expr(value, None)?;
         let t = self.val_ty(&v);
+        let called = matches!(value.kind, a::Expression::Call(..));
         if let Ty::Borrow { mutable, pointee } = t { return self.matching_through(v, mutable, pointee.ty(), arms); }
         let adt = match self.e.shape(t)? { Shape::Adt(..) => self.e.adt(t)?, _ => return out("match on a value the core does not see into", self.e.show(t)) };
         let local = match v {
@@ -2960,12 +2988,12 @@ impl<'e, 'p> Body<'e, 'p> {
         let (mut paths, mut heads) = (Vec::new(), Vec::new());
         for (vname, fields) in &adt.variants {
             self.folded(fields)?;
-            let Some(arm) = arms.iter().find(|a| a.variant == *vname) else { return out("match arms", format!("no arm for `{vname}`")) };
+            let Some(arm) = arm_for(arms, vname) else { return out("match arms", format!("no arm for `{vname}`")) };
             if arm.nested.is_some() { return out("nested pattern", vname.clone()); }
             self.gone = before.0.clone();
             self.scope.push(Vec::new());
             let mut binders = Vec::new();
-            let names: Vec<Option<&String>> = if !arm.open.is_empty() { arm.open.iter().map(Some).collect() } else if fields.is_empty() { Vec::new() } else { vec![arm.binding.as_ref()] };
+            let names: Vec<Option<&String>> = if !arm.open.is_empty() { arm.open.iter().map(Some).collect() } else if rest_arm(arm) { vec![None; fields.len()] } else if fields.is_empty() { Vec::new() } else { vec![arm.binding.as_ref()] };
             if names.len() != fields.len() { self.scope.pop(); return out("variant holding a record", vname.clone()); }
             let saved = std::mem::take(&mut self.pending);
             let mut bound = || -> R<()> {
@@ -2982,6 +3010,7 @@ impl<'e, 'p> Body<'e, 'p> {
                         l
                     };
                     if wanted != "_" { self.bind(wanted, l); }
+                    if called && matches!(ft, Ty::Borrow { mutable: true, .. }) { self.returned.insert(l); }
                 }
                 Ok(())
             };
@@ -3002,7 +3031,7 @@ impl<'e, 'p> Body<'e, 'p> {
         }
         let again = self.joined(&before, widened, &mut paths)?;
         for (head, (body, ..)) in heads.iter().zip(&paths) { let _ = write!(text, " ({head} {})", text_or_skip(body)); }
-        if arms.iter().any(|a| !adt.variants.iter().any(|(v, _)| *v == a.variant)) { return out("match arms", "an arm the type does not have"); }
+        if arms.iter().any(|a| !rest_arm(a) && !adt.variants.iter().any(|(v, _)| *v == a.variant)) { return out("match arms", "an arm the type does not have"); }
         text.push(')');
         self.pending.push(text);
         self.pending.extend(again);
@@ -3025,7 +3054,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let (mut paths, mut heads) = (Vec::new(), Vec::new());
         for (at, (vname, fields)) in adt.variants.iter().enumerate() {
             self.folded(fields)?;
-            let Some(arm) = arms.iter().find(|a| a.variant == *vname) else { return out("match arms", format!("no arm for `{vname}`")) };
+            let Some(arm) = arm_for(arms, vname) else { return out("match arms", format!("no arm for `{vname}`")) };
             if arm.nested.is_some() || !arm.open.is_empty() && fields.len() != arm.open.len() { return out("nested pattern", vname.clone()); }
             let name = arm.open.first().or(arm.binding.as_ref()).map(String::as_str).unwrap_or("_");
             let last = at + 1 == adt.variants.len();
@@ -3050,7 +3079,8 @@ impl<'e, 'p> Body<'e, 'p> {
             let lowered = (|| -> R<(Vec<String>, bool)> {
                 // Each part lent of its own is read through a `&`; two `&mut` into one variant are
                 // not two loans the core can tell apart.
-                if fields.len() > 1 {
+                if rest_arm(arm) {
+                } else if fields.len() > 1 {
                     if arm.open.len() != fields.len() { return out("variant holding a record", vname.clone()); }
                     if mutable && arm.open.iter().filter(|n| *n != "_").count() > 1 { return out("match through a reference", "several parts of a variant"); }
                     for (i, ((_, ft, _), name)) in fields.iter().zip(&arm.open).enumerate() {
@@ -3087,6 +3117,12 @@ impl<'e, 'p> Body<'e, 'p> {
         self.stored = held;
         Ok(all_leave)
     }
+}
+
+/// The arm for every variant with none of its own, which `if let` and `while let` have too.
+fn rest_arm(arm: &a::MatchArm) -> bool { arm.variant == "_" || arm.variant == crate::compiler::nested_patterns::REST }
+fn arm_for<'a>(arms: &'a [a::MatchArm], variant: &str) -> Option<&'a a::MatchArm> {
+    arms.iter().find(|arm| arm.variant == variant).or_else(|| arms.iter().find(|arm| rest_arm(arm)))
 }
 
 impl Emitter<'_> {

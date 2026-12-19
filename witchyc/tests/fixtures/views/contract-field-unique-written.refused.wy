@@ -1,0 +1,21 @@
+// Refused: a proof does not follow a write through a `&mut` in a record.
+import console
+
+type Seen<'a>:
+    cell: U64
+    n: &'a mut U64
+
+fn count<'a>(seen: &mut Seen<'a>, by: U64):
+    requires by <= 10
+    requires *(*seen).n <= 100
+    ensures *(*seen).n <= 110
+    proof:
+        auto
+    *(*seen).n += by
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let y: U64 = 4
+    let mut seen = Seen(4, &mut x)
+    count(&mut seen, 5)
+    console.print_int(x)

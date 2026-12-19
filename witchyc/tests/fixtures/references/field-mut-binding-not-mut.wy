@@ -1,4 +1,4 @@
-// Refused: a `&mut` field of a record bound without `mut` is not borrowed mutably (stage 5).
+// A `&mut` field of a record bound without `mut` is borrowed mutably: the record is not changed.
 import console
 import vec
 
@@ -16,4 +16,5 @@ fn main(console: Console<Write>, allocator: Allocator):
     let mut v = filled(&allocator)
     let c = Cursor(&mut v, 0)
     let _ = c.buffer.push_mut(&allocator, 3)
+    console.print_int(v.len())
     v.close()

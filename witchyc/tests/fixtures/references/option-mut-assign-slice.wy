@@ -1,0 +1,18 @@
+// Through a slice.
+import console
+
+type Box2<'a>:
+    at: Option<&'a mut U64>
+    n: U64
+
+fn put<'a>(b: &mut [Option<&'a mut U64>], x: &'a mut U64):
+    b[1] = Some(x)
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut b: [Option<&mut U64>; 2] = [None, None]
+    put(b.slice_mut(), &mut x)
+    if let Some(at) = &mut b[1]:
+        **at = 6
+    console.print_int(x)
