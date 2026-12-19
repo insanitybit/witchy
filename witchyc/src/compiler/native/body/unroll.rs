@@ -54,6 +54,7 @@ pub(in crate::compiler::native) struct State {
     pub map_limits: usize,
     pub fold: bool,
     pub rangescan: bool,
+    pub extrema: bool,
     pub stream: bool,
     pub ranged: usize,
     pub streams: usize,

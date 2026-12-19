@@ -1,11 +1,12 @@
 //! Vector prefixes for read-only byte scans. Each vector reads sixteen
-//! initialized bytes and no effects other than changes to scalar SSA locals.
+//! initialized bytes. Updates are private or explicitly guarded.
 //! The ordinary scalar loop still executes the tail and all failing paths.
 pub(in crate::compiler::native) mod condition;
 pub(in crate::compiler::native) mod fold;
 pub(in crate::compiler::native) mod index;
 pub(in crate::compiler::native) mod stream;
 mod bit_run;
+mod extrema;
 mod numeric;
 mod permutation;
 use super::{
@@ -453,6 +454,9 @@ impl Body<'_, '_> {
             self.loops.rangescan,
             self.loops.canonical,
         ) else {
+            if self.loops.extrema && self.extremum_prefix(test, stmts)? {
+                return Ok(());
+            }
             if self.loops.numeric && self.numeric_prefix(test, stmts)? {
                 return Ok(());
             }

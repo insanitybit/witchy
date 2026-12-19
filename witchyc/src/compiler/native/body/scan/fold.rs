@@ -425,7 +425,7 @@ impl Kind {
         b.fb.ins().iadd(lo, hi)
     }
 
-    fn horizontal(self, b: &mut Body<'_, '_>, value: Value) -> Value {
+    pub(super) fn horizontal(self, b: &mut Body<'_, '_>, value: Value) -> Value {
         if matches!(self, Self::Max | Self::Min) {
             // Reduce within each 64-bit half, keeping the result at
             // the low byte. Shifted-in zeros never reach those two

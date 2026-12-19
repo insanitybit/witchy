@@ -194,6 +194,7 @@ pub(super) struct Pipeline {
     pub(super) late_maps: bool,
     pub(super) fold: bool,
     pub(super) rangescan: bool,
+    extrema: bool,
     pub(super) stream: bool,
     pub(super) stream_conditions: bool,
     unswitch: bool,
@@ -395,6 +396,7 @@ impl Pipeline {
         let mut mapcalls = zipmaps;
         let mut late_maps = true;
         let mut rangescan = scan;
+        let mut extrema = scan;
         let mut stream = scan;
         let mut stream_conditions = true;
         let mut frames = literals;
@@ -505,6 +507,7 @@ impl Pipeline {
                 "bytetable" => bytetable = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
+                "extrema" => extrema = false,
                 "widen" => widen = false,
                 "lanes" => lanes = false,
                 "mapcalls" => mapcalls = false,
@@ -792,6 +795,7 @@ impl Pipeline {
             mapcall_budget: if mapcalls && zipmaps && maps && scan { cap(4096) } else { 0 },
             fold,
             rangescan,
+            extrema: extrema && fold && rangescan && !original_scan,
             stream,
             stream_conditions,
             predicates: scan && predicates,
@@ -2244,6 +2248,7 @@ impl Pipeline {
             zipmaps: self.zipmaps,
             fold: self.fold,
             rangescan: self.rangescan,
+            extrema: self.extrema,
             stream: self.stream && self.conditions,
             short_slices,
             unswitch: self.unswitch,
