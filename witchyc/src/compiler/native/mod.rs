@@ -1081,6 +1081,7 @@ fn object(
         if local_output && grants & 1 != 0 {
             optimizer.output_bytes(&mut context.func, &mut module, print, i, plan.shared_streams.workers)?;
         }
+        optimizer.entry_loads(&mut context.func, i, &lowered.roots, &lowered.entry_words)?;
         if expanded && !folded && candidates.selective() && frame <= body::MAX_FRAME_BYTES / 3 {
             optimizer.branch_base(function_id, &mut context, i)?;
         }

@@ -102,6 +102,7 @@ pub(super) struct Pipeline {
     pub(super) wide_returns: bool,
     pub(super) temporaries: bool,
     field_loads: bool,
+    field_budget: usize,
     pub(super) call_ranges: bool,
     pub(super) array_inline: bool,
     pub(super) local_streams: bool,
@@ -687,6 +688,7 @@ impl Pipeline {
             array_inline: array_inline && calls,
             temporaries: temporaries && aggregates && ceiling != 0,
             field_loads: field_loads && aggregates && ceiling != 0,
+            field_budget: if field_loads && aggregates { cap(32768) } else { 0 },
             call_ranges: call_ranges && calls && ceiling != 0,
             local_streams: local_streams && ceiling != 0,
             filtered_budget: if filtered && prefix_keys && scan && lanes { cap(32768) } else { 0 },
@@ -2129,6 +2131,23 @@ impl Pipeline {
         }
         plan.field_loads = self.field_loads;
         Ok(plan)
+    }
+
+    pub(super) fn entry_loads(
+        &mut self, f: &mut cranelift_codegen::ir::Function, index: usize,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+        words: &[(cranelift_codegen::ir::Value, u64)],
+    ) -> Result<(), Diagnostic> {
+        if self.field_budget == 0 { return Ok(()); }
+        let before = self.field_budget;
+        let cells = super::regions::mark_entry_loads(f, roots, words, &mut self.field_budget);
+        if cells != 0 && let Some(report) = &mut self.report {
+            let visits = before - self.field_budget;
+            report.row(contracts::FIELD_LOADS, index, "post-simplify", "entry", format_args!(
+                "{index}\tapplied\t{visits}\t{cells}\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0"
+            )).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn field_loads(&mut self, index: usize, cells: usize) -> Result<(), Diagnostic> {

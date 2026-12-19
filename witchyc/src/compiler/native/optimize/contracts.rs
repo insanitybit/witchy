@@ -73,8 +73,8 @@ pub(super) const CALLEE_ORDER: Contract = Contract {
 
 pub(super) const FIELD_LOADS: Contract = Contract {
     name: "fieldloads",
-    requires: "initialized aggregate element after its check",
-    reads: "field byte offsets,element stride,original bounds site",
+    requires: "initialized aggregate element or admitted direct loan",
+    reads: "field byte offsets,element stride,original bounds site,loan extent",
     writes: "deletable loads at the original address",
     invalidates: "none",
     charges: "element cells",

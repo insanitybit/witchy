@@ -165,6 +165,34 @@ pub(super) fn entry_read(
         && words.iter().any(|&(v, mask)| v == base && mask & (1 << (field.start / 8)) != 0)
 }
 
+// Once private call planning is complete, the optimizer can still
+// discard an unused read of an initialized descriptor. Stay in the
+// entry prefix, stop at the first clobber, and never follow an owner
+// to the storage it manages. Retain the alias and movement policy.
+pub(super) fn mark_entry_loads(
+    f: &mut Function, roots: &[(Value, Root)], words: &[(Value, u64)], budget: &mut usize,
+) -> usize {
+    if (roots.is_empty() && words.is_empty()) || roots.len() > 16 { return 0; }
+    let Some(entry) = f.layout.entry_block() else { return 0 };
+    let mut next = f.layout.first_inst(entry);
+    let mut marked = 0;
+    for _ in 0..(*budget).min(32) {
+        let Some(i) = next else { break };
+        *budget -= 1;
+        next = f.layout.next_inst(i);
+        if clobber(f.dfg.insts[i].opcode()) { break; }
+        if entry_read(f, roots, words, i) {
+            let d = &mut f.stencil.dfg;
+            let Data::Load { flags, .. } = &mut d.insts[i] else { unreachable!() };
+            let data = d.mem_flags[*flags].with_notrap();
+            let Ok(id) = d.mem_flags.insert(data) else { break };
+            *flags = id;
+            marked += 1;
+        }
+    }
+    marked
+}
+
 // An entry argument and a half-open interval within that plain loan.
 // The physical type and flags must agree even for equal byte intervals.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1468,5 +1496,35 @@ impl Regions {
         } else {
             "barrier"
         }
+    }
+}
+
+#[test]
+fn entry_demand_stops_at_payloads_uncovered_bytes_and_writes() {
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor},
+        ir::{InstBuilder, MemFlagsData, types::I64},
+    };
+    let mut f = Function::new();
+    let entry = f.dfg.make_block();
+    f.layout.append_block(entry);
+    let record = f.dfg.append_block_param(entry, I64);
+    let flags = MemFlagsData::new();
+    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+    let ptr = pos.ins().load(I64, flags, record, 0);
+    let length = pos.ins().load(I64, flags, record, 8);
+    let past = pos.ins().load(I64, flags, record, 16);
+    let payload = pos.ins().load(I64, flags, ptr, 0);
+    pos.ins().store(flags, length, record, 8);
+    let later = pos.ins().load(I64, flags, record, 8);
+    let roots = [(record, Root { mutable: true, owners: [0].into(), bytes: 16 })];
+    let mut budget = 0;
+    assert_eq!(mark_entry_loads(&mut f, &roots, &[], &mut budget), 0);
+    budget = 32;
+    assert_eq!(mark_entry_loads(&mut f, &roots, &[], &mut budget), 2);
+    for v in [ptr, length, past, payload, later] {
+        let i = f.dfg.value_def(v).unwrap_inst();
+        let Data::Load { flags: id, .. } = f.dfg.insts[i] else { panic!() };
+        assert_eq!(f.dfg.mem_flags[id], if v == ptr || v == length { flags.with_notrap() } else { flags });
     }
 }
