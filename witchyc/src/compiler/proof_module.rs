@@ -62,13 +62,17 @@ impl Emitted {
     }
 }
 pub(super) fn emit(namespace: Namespace<'_>, goals: &[&Goal], application: Option<(usize, &BodyKey)>) -> Result<Emitted> {
+    emit_within(REQUEST_BYTES, namespace, goals, application)
+}
+/// `emit` for a request that may be `limit` bytes.
+pub(super) fn emit_within(limit: usize, namespace: Namespace<'_>, goals: &[&Goal], application: Option<(usize, &BodyKey)>) -> Result<Emitted> {
     if !goals.iter().any(|goal| goal.prover.as_deref().is_some_and(|tactic| tactic.contains(RING_START))) {
         return emit_with_support(namespace, goals, application, RingSupport::Unused);
     }
     let module = emit_with_support(namespace, goals, application, RingSupport::Include)?;
     // The fast tactic is optional. Keep the former proof when its support
     // would make a request too large, including a single unsplittable goal.
-    if module.text.len() + module.audit(&sizing_marker())?.len() > REQUEST_BYTES {
+    if module.text.len() + module.audit(&sizing_marker())?.len() > limit {
         return emit_with_support(namespace, goals, application, RingSupport::Omit);
     }
     Ok(module)

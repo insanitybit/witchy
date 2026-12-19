@@ -838,6 +838,15 @@ pub(super) const REQUEST_BYTES: usize = 65536;
 // Amortize imports and the inventory walk over a small group, without filling
 // the entire wire allowance with tactics from a large function.
 const SEQUENTS_PER_REQUEST: usize = 32;
+/// How much one request may carry.
+#[derive(Clone, Copy)]
+struct Room { bytes: usize, sequents: usize, searches: usize }
+const REQUEST: Room = Room { bytes: REQUEST_BYTES, sequents: SEQUENTS_PER_REQUEST, searches: SEARCHES_PER_REQUEST };
+/// Standalone Lean loads its imports again for every request, which is most of a small request's
+/// CPU time, and reads its module from a file, so the wire's limit is not its own. One process
+/// carries up to this many requests' work, with as many times the deadline.
+const STANDALONE_SHARE: usize = 3;
+const STANDALONE: Room = Room { bytes: REQUEST.bytes * STANDALONE_SHARE, sequents: REQUEST.sequents * STANDALONE_SHARE, searches: REQUEST.searches * STANDALONE_SHARE };
 /// The proof work a request may carry, in `searches`. Bytes alone let one request hold four
 /// Deque bodies, 59 G Lean instructions, against a per-request deadline. At this bound the
 /// library's largest request measures 18.4 G with its 6.2 G of imports (docs/decisions.md,
@@ -878,17 +887,17 @@ fn wave_len(requests: &[(String, String, usize)], split: bool) -> usize {
 /// Contiguous goal ranges whose audited modules fit one request each. One range
 /// when everything fits, so existing programs produce byte-identical requests.
 fn batches(goals: &[Goal]) -> Result<Vec<std::ops::Range<usize>>> {
-    batches_with_budget(goals, SEARCHES_PER_REQUEST)
+    batches_within(goals, REQUEST)
 }
 
-fn batches_with_budget(goals: &[Goal], search_budget: usize) -> Result<Vec<std::ops::Range<usize>>> {
+fn batches_within(goals: &[Goal], room: Room) -> Result<Vec<std::ops::Range<usize>>> {
     let size = |range: std::ops::Range<usize>| -> Result<usize> {
         let references = goals[range].iter().collect::<Vec<_>>();
         // The marker is a fixed-width hash plus a goal count; reserve its longest form.
-        Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&super::proof_module::sizing_marker())?.len())
+        Ok(super::proof_module::emit_within(room.bytes, super::proof_module::Namespace::Current, &references, None)?.audited(&super::proof_module::sizing_marker())?.len())
     };
-    if !goals.iter().any(split_sequent) && goals.iter().map(searches).sum::<usize>() <= search_budget
-        && size(0..goals.len())? <= REQUEST_BYTES { return Ok(vec![0..goals.len()]); }
+    if !goals.iter().any(split_sequent) && goals.iter().map(searches).sum::<usize>() <= room.searches
+        && size(0..goals.len())? <= room.bytes { return Ok(vec![0..goals.len()]); }
     let (mut out, mut start) = (Vec::new(), 0);
     while start < goals.len() {
         // A large conjunction was split into individually checked sequents.
@@ -899,17 +908,17 @@ fn batches_with_budget(goals: &[Goal], search_budget: usize) -> Result<Vec<std::
         while end < goals.len() {
             sequents += usize::from(split_sequent(&goals[end]));
             search += searches(&goals[end]);
-            if sequents > SEQUENTS_PER_REQUEST || search > search_budget { break; }
+            if sequents > room.sequents || search > room.searches { break; }
             end += 1;
         }
         // Module size grows as goals are appended. Test the full candidate
         // once, then find the largest fitting prefix only if necessary.
-        if end > start + 1 && size(start..end)? > REQUEST_BYTES {
+        if end > start + 1 && size(start..end)? > room.bytes {
             let mut lower = start + 1;
             let mut upper = end;
             while upper - lower > 1 {
                 let middle = lower + (upper - lower) / 2;
-                if size(start..middle)? <= REQUEST_BYTES { lower = middle; }
+                if size(start..middle)? <= room.bytes { lower = middle; }
                 else { upper = middle; }
             }
             end = lower;
@@ -1049,13 +1058,14 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         theorem_for.push(goals.len());
         goals.push(goal.clone());
     }
-    let mut batches = batches(&goals)?;
+    let room = if session.is_some() { REQUEST } else { STANDALONE };
+    let mut batches = batches_within(&goals, room)?;
     if let Some(slots) = session.as_deref().and_then(|session| session.packed_check_slots())
         && batches.len() > slots
         && batches.len() - slots <= 3
     {
         // Slightly larger batches can avoid loading a second checker generation.
-        let packed = batches_with_budget(&goals, 192)?;
+        let packed = batches_within(&goals, Room { searches: 192, ..REQUEST })?;
         if packed.len() <= slots { batches = packed; }
     }
     let mut application = None;
@@ -1110,12 +1120,20 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
             staged_ring_selected = true;
             module
         } else {
-            super::proof_module::emit(super::proof_module::Namespace::Current, &references, applied)?
+            super::proof_module::emit_within(room.bytes, super::proof_module::Namespace::Current, &references, applied)?
         };
         let request_id = io(digest::bytes(format!("{source_id}:{model_id}:{audit_id}:{}", emitted.text).as_bytes()))?;
         let marker = format!("{marker_prefix}:{request_id}:{}", references.len());
         let module = emitted.audited(&marker)?;
-        if module.len() > REQUEST_BYTES { return Err(error("one proof obligation exceeds the 64 KiB proof request size")); }
+        // The same program is accepted whichever checker proves it, so one obligation has the
+        // wire's limit here too, whatever it shares a request with.
+        let alone = |goal: &&Goal| -> Result<bool> {
+            if goal.statement.len() + goal.prover.as_ref().map_or(0, String::len) <= REQUEST_BYTES / 2 { return Ok(true); }
+            Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &[*goal], None)?.audited(&marker)?.len() <= REQUEST_BYTES)
+        };
+        let fits = module.len() <= REQUEST_BYTES
+            || module.len() <= room.bytes && references.iter().map(alone).collect::<Result<Vec<_>>>()?.into_iter().all(|fits| fits);
+        if !fits { return Err(error("one proof obligation exceeds the 64 KiB proof request size")); }
         requests.push((module, marker, references.len()));
     }
     let module_id = if let [(module, _, _)] = requests.as_slice() { io(digest::bytes(module.as_bytes()))? } else {
@@ -1213,9 +1231,12 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
             let Some(cache) = cache.as_ref().filter(|cache| same.is_some_and(|same| same.binding() == cache.binding())) else { return };
             for (request, dependencies) in passed { let _ = cache.store(&goals[batches[*request].clone()], dependencies); }
         };
+        let mut replies = installation.run(&requests, STANDALONE_SHARE as u32, true, &mut measurements).into_iter();
         for (request, (module, marker, count)) in requests.iter().enumerate() {
-            let (began, before) = (Instant::now(), refusal.failures.len());
-            let dependencies = installation.run_batch(module, marker, *count, &mut measurements, |output| {
+            let before = refusal.failures.len();
+            // Requests start in order, so one that was not started follows a failure.
+            let (reply, elapsed) = replies.next().expect("a reply to each request up to the first failure");
+            let dependencies = installation.audit(reply, marker, *count, &mut measurements, |output| {
                 // Standalone Lean reports rows of the complete file. Only a failure
                 // inside an actual theorem identifies a source obligation.
                 for (index, message) in failing(module, output, 0) {
@@ -1227,11 +1248,18 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
             let dependencies = match dependencies {
                 Ok(dependencies) => dependencies,
                 Err(error) => {
-                    let seconds = began.elapsed().as_secs();
+                    let seconds = elapsed.as_secs();
                     for failure in &mut refusal.failures[before..] { failure.seconds = Some(seconds); }
                     if refusal.failures.len() == before && DEADLINES.contains(&&*error.message) {
                         refusal.stalled = goals[batches[request].clone()].to_vec();
                         refusal.seconds = Some(seconds);
+                    }
+                    // Those that ran beside it and passed are worth keeping; the first refusal is the report.
+                    if cache.is_some() {
+                        for ((later, (_, marker, count)), (reply, _)) in requests.iter().enumerate().skip(request + 1).zip(replies) {
+                            let (audited, _) = super::compiler_session::capture_diagnostics(|| installation.audit(reply, marker, *count, &mut measurements, |_| ()));
+                            if let Ok(dependencies) = audited { passed.push((later, dependencies)); }
+                        }
                     }
                     if !passed.is_empty() && installation.confirm(&mut measurements).is_ok() { keep(&passed); }
                     if !refusal.failures.is_empty() || !refusal.stalled.is_empty() {
@@ -1451,6 +1479,19 @@ fn main():
         }
     }
     #[test]
+    fn standalone_requests_carry_several_requests_work_under_the_same_rules() {
+        let goal = |closers: usize| Goal { source_name: "f".into(), statement: "False".into(), nodes: 1, source: None,
+            prover: Some("  · first | witchy_omega | witchy_close\n".repeat(closers / 2)) };
+        let goals = (0..24).map(|_| goal(SEARCHES_PER_REQUEST / 2)).collect::<Vec<_>>();
+        let (wire, standalone) = (batches(&goals).unwrap(), batches_within(&goals, STANDALONE).unwrap());
+        assert_eq!((wire.len(), standalone.len()), (12, 4));
+        assert_eq!((standalone.first().unwrap().start, standalone.last().unwrap().end), (0, goals.len()));
+        for pair in standalone.windows(2) { assert_eq!(pair[0].end, pair[1].start); }
+        for range in standalone {
+            assert!(goals[range].iter().map(searches).sum::<usize>() <= STANDALONE.searches);
+        }
+    }
+    #[test]
     fn lean_errors_map_to_their_theorem_and_audit_errors_to_none() {
         let goal = |name: &str| Goal { source_name: name.into(), statement: "True".into(), nodes: 1, source: None, prover: None };
         let goals = [goal("first"), goal("second")];
@@ -1492,29 +1533,20 @@ fn main():
         // Each has a fresh checker, output limit, and deadline.
         let mut measurements = super::super::proof_measure::Measurements::default();
         let sdk = standalone::Sdk::snapshot(&mut measurements).unwrap();
-        let sdk = &sdk;
-        let make_module = &make_module;
-        std::thread::scope(|scope| {
-            for (declarations, expected) in cases {
-                scope.spawn(move || {
-                    let mut details = String::new();
-                    let result = sdk.check(
-                        &make_module(declarations),
-                        marker,
-                        &mut super::super::proof_measure::Measurements::default(),
-                        |output| details.push_str(output),
-                    );
-                    if let Some(expected) = expected {
-                        assert!(result.is_err() && details.contains(&format!("WASM_PROOF: {expected}")),
-                            "expected {expected}, got {result:?}: {details}");
-                    } else {
-                        let output = result.unwrap_or_else(|error| panic!("expected a valid audit, got {error:?}: {details}"));
-                        assert_eq!(audit_dependencies(&output.text, 1).unwrap(),
-                            r#"[{"theorem":"WitchyScalar.goal_0","axioms":[]}]"#);
-                    }
-                });
+        let requests = cases.iter().map(|(declarations, _)| (make_module(declarations), marker.to_owned(), 1)).collect::<Vec<_>>();
+        let replies = sdk.run(&requests, 1, false, &mut measurements);
+        assert_eq!(replies.len(), cases.len());
+        for ((_, expected), (reply, _)) in cases.into_iter().zip(replies) {
+            let mut details = String::new();
+            let result = sdk.audit(reply, marker, 1, &mut measurements, |output| details.push_str(output));
+            if let Some(expected) = expected {
+                assert!(result.is_err() && details.contains(&format!("WASM_PROOF: {expected}")),
+                    "expected {expected}, got {result:?}: {details}");
+            } else {
+                assert_eq!(result.unwrap_or_else(|error| panic!("expected a valid audit, got {error:?}: {details}")),
+                    r#"[{"theorem":"WitchyScalar.goal_0","axioms":[]}]"#);
             }
-        });
+        }
         sdk.confirm(&mut measurements).unwrap();
     }
 }

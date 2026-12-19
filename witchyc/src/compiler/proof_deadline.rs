@@ -11,27 +11,30 @@ pub(super) enum Expired { Cpu, Elapsed }
 
 /// One request's limits, from the moment it starts. A resident helper outlives its requests, so
 /// the CPU time it had already used is not counted.
-pub(super) struct Deadline { pid: u32, started: Instant, used: Option<Duration> }
+pub(super) struct Deadline { pid: u32, started: Instant, used: Option<Duration>, share: u32 }
 
 impl Deadline {
     /// `pid` must be a child the caller has not reaped.
-    pub(super) fn start(pid: u32) -> Self {
-        Self { pid, started: Instant::now(), used: cpu_time(pid) }
+    pub(super) fn start(pid: u32) -> Self { Self::sharing(pid, 1) }
+    /// For a request that carries up to `share` ordinary requests' proofs: as many times the limits.
+    pub(super) fn sharing(pid: u32, share: u32) -> Self {
+        Self { pid, started: Instant::now(), used: cpu_time(pid), share }
     }
     /// Call only while the child is unreaped. Before `CPU` has elapsed this asks the system nothing.
     pub(super) fn expired(&self) -> Option<Expired> {
         let elapsed = self.started.elapsed();
-        if elapsed <= CPU { return None; }
-        expired(elapsed, self.used.zip(cpu_time(self.pid)).map(|(before, now)| now.saturating_sub(before)))
+        if elapsed <= CPU * self.share { return None; }
+        expired(self.share, elapsed, self.used.zip(cpu_time(self.pid)).map(|(before, now)| now.saturating_sub(before)))
     }
 }
 
 /// Where CPU time cannot be read, elapsed time stands in for it. A helper checking several
 /// requests at once uses CPU time faster than one clock second a second, so the CPU limit
 /// applies only after as much time has passed: no request gets less than it would by the clock.
-fn expired(elapsed: Duration, cpu: Option<Duration>) -> Option<Expired> {
-    if elapsed > ELAPSED { return Some(Expired::Elapsed); }
-    (elapsed > CPU && cpu.unwrap_or(elapsed) > CPU).then_some(Expired::Cpu)
+fn expired(share: u32, elapsed: Duration, cpu: Option<Duration>) -> Option<Expired> {
+    if elapsed > ELAPSED * share { return Some(Expired::Elapsed); }
+    let limit = CPU * share;
+    (elapsed > limit && cpu.unwrap_or(elapsed) > limit).then_some(Expired::Cpu)
 }
 
 /// User and system time a running child has used, over all its threads.
@@ -87,14 +90,18 @@ mod tests {
 
     #[test]
     fn a_proof_waiting_for_a_core_is_not_expired() {
-        assert_eq!(expired(s(45), Some(s(3))), None);
-        assert_eq!(expired(s(45), Some(s(11))), Some(Expired::Cpu));
-        assert_eq!(expired(s(61), Some(s(0))), Some(Expired::Elapsed));
+        assert_eq!(expired(1, s(45), Some(s(3))), None);
+        assert_eq!(expired(1, s(45), Some(s(11))), Some(Expired::Cpu));
+        assert_eq!(expired(1, s(61), Some(s(0))), Some(Expired::Elapsed));
         // Several threads' CPU time never shortens a request.
-        assert_eq!(expired(s(5), Some(s(20))), None);
+        assert_eq!(expired(1, s(5), Some(s(20))), None);
         // Without a CPU reading the clock decides, as it did.
-        assert_eq!(expired(s(9), None), None);
-        assert_eq!(expired(s(11), None), Some(Expired::Cpu));
+        assert_eq!(expired(1, s(9), None), None);
+        assert_eq!(expired(1, s(11), None), Some(Expired::Cpu));
+        // A request with three requests' work has three times as long.
+        assert_eq!(expired(3, s(29), Some(s(29))), None);
+        assert_eq!(expired(3, s(31), Some(s(31))), Some(Expired::Cpu));
+        assert_eq!(expired(3, s(181), Some(s(0))), Some(Expired::Elapsed));
     }
 
     #[test]

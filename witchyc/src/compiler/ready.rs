@@ -73,9 +73,33 @@ fn shared_cache_uuid() -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 fn shared_cache_uuid() -> Option<String> { None }
 
+const VARIABLE: &str = "WITCHY_WASM_READY_BINDING";
+
+/// The checker `WITCHY_WASM_READY_BINDING` names must be usable. Otherwise an SDK this process was
+/// told to use is used as it is, and then the checker recorded at installation. That one was
+/// right when it was recorded: a system update changes the libraries its packed imports point
+/// into, and its directory can be cleaned up. Lean then checks each proof from the SDK itself,
+/// which trusts less and takes longer.
+fn select(named: Option<PathBuf>, sdk: bool, installed: impl FnOnce() -> Option<PathBuf>) -> Result<Option<Binding>> {
+    if let Some(path) = named { return Binding::load(&path).map(Some); }
+    if sdk { return Ok(None); }
+    Ok(installed().and_then(|path| Binding::load(&path).map_err(|why| super::compiler_diagnostic!(
+        "note: proofs are checked without the installed proof checker, which is slower: {}: {}", path.display(), why.message)).ok()))
+}
+
+/// The binding file `Binding::configured` would read, for a record of what a run depended on.
+pub(super) fn path() -> Option<PathBuf> {
+    match std::env::var_os(VARIABLE).filter(|path| !path.is_empty()) {
+        Some(path) => Some(path.into()),
+        None if super::lean_root::named().is_some() => None,
+        None => super::lean_root::installed("ready-binding"),
+    }
+}
+
 impl Binding {
     pub fn configured() -> Result<Option<Self>> {
-        std::env::var_os("WITCHY_WASM_READY_BINDING").map(|p| Self::load(Path::new(&p))).transpose()
+        select(std::env::var_os(VARIABLE).map(PathBuf::from), super::lean_root::named().is_some(),
+            || super::lean_root::installed("ready-binding"))
     }
     pub(super) fn load(path: &Path) -> Result<Self> {
         let text = contents(path)?;
@@ -146,6 +170,30 @@ mod tests {
         let error = session.run("", "", "", &mut measurements).unwrap_err();
         assert_eq!(error.message, "selected ready binding/root/helper changed; restart with a new generation");
         assert_eq!(measurements.installation_snapshots, 0);
+    }
+
+    #[test]
+    fn an_installed_checker_yields_to_what_is_named_and_to_the_sdk_when_stale() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("witchy-installed-binding-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Remove(PathBuf);
+        impl Drop for Remove { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        let _remove = Remove(root.clone());
+        let write = |name: &str, helper: &str| {
+            let path = root.join(name);
+            fs::write(&path, format!("witchy.ready-toolchain.v1\nhelper={helper}\nhelper_sha256={}\nsdk=/sdk\nsdk_sha256={}\nhelper_mode=body-interface-v2\nsource_sha256=3a03a52e04eff6139819aa3a189794d47418ca7afec1e1320512c07136932ea8\ntrust_policy={POLICY}\n",
+                "1".repeat(64), "2".repeat(64))).unwrap();
+            path
+        };
+        let (named, installed, missing) = (write("named", "/named"), write("installed", "/installed"), root.join("missing"));
+        let helper = |found: Result<Option<Binding>>| found.unwrap().map(|binding| binding.helper);
+        assert_eq!(helper(select(Some(named.clone()), true, || unreachable!())), Some("/named".into()));
+        assert_eq!(helper(select(None, true, || unreachable!())), None);
+        assert_eq!(helper(select(None, false, || Some(installed))), Some("/installed".into()));
+        // Only a recorded checker may be passed over; one that was asked for is an error.
+        assert_eq!(helper(select(None, false, || Some(missing.clone()))), None);
+        assert!(select(Some(missing), false, || Some(named)).is_err());
+        assert_eq!(helper(select(None, false, || None)), None);
     }
 
     #[test]

@@ -15,8 +15,8 @@ while [ "$#" -gt 0 ]; do
 done
 : "${WITCHY_WASM_LEAN_ROOT:?set WITCHY_WASM_LEAN_ROOT to the pinned Lean SDK (t/bootstrap --proofs)}"
 # Programs built here are for this run only, so they may reuse the proofs earlier test runs kept.
-# `WITCHY_PROOF_CACHE` alone does not reach them: without a ready checker the compiler reads only
-# this one, and would otherwise prove every program again.
+# `WITCHY_PROOF_CACHE` reaches them only with a reusable checker (`WITCHY_WASM_READY_BINDING`).
+# Without one the compiler reads this variable alone, and would prove every program again.
 export WITCHY_TEST_PROOF_CACHE="${WITCHY_TEST_PROOF_CACHE-${WITCHY_PROOF_CACHE:-$(t/dev-cache-dir)/proof-cache}}"
 crypto=
 for candidate in "${WITCHY_NATIVE_AWS_LC_ROOT:+$WITCHY_NATIVE_AWS_LC_ROOT/lib/}"libaws_lc_fips_*_crypto.* \
@@ -86,7 +86,8 @@ for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2
 done
 check "package $regex" regex_result
 trap 'exit 1' HUP INT TERM
-check install sh grimoire/tests/native_install_witness.sh "$compiler"
+# This one installs without the reusable checker, so each run also proves with standalone Lean.
+check install env -u WITCHY_WASM_READY_BINDING sh grimoire/tests/native_install_witness.sh "$compiler"
 grimoire_witness() {
     name=$1
     shift

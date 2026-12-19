@@ -8684,3 +8684,21 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   core. A request may now use 10 seconds of CPU time, and is stopped after 60 elapsed seconds in
   case the checker hangs (`proof_deadline.rs`). Both the standalone and the resident checker
   follow it.
+- **An installation can record the reusable checker** (2026-12-19). Only
+  `WITCHY_WASM_READY_BINDING` selected it, so every installed compiler started Lean from the SDK
+  for each build. The installer now writes `ready-binding` beside the compiler, as it does
+  `lean-root`. The order is the variable, then an SDK named by `WITCHY_WASM_LEAN_ROOT`, then the
+  recorded checker, then the recorded SDK. A checker named by the variable must be usable. A
+  recorded one that no longer is (a macOS update changes the libraries its packed imports point
+  into) is passed over with a note: standalone Lean trusts less, so this admits nothing new.
+- **Standalone Lean carries more in each process, and runs several** (2026-12-19). Loading imports
+  was about two thirds of Lean's CPU time for a program of 219 goals sent in eight requests. What
+  split them was the bound on proof work (`SEARCHES_PER_REQUEST`), which fits a request to its
+  deadline, and not the wire's 64 KiB. A standalone request may now carry three requests' work,
+  with three times their bytes and time, and up to four run at once. One obligation is still held
+  to 64 KiB, so both checkers accept the same programs. The requests start in order and none
+  starts after a failure, so the refusal reported does not depend on timing.
+- **The standalone SDK fingerprint hashes its files in parallel** (2026-12-19). It still reads every
+  byte of the installation before and after the proofs, with the identity bootstrap already used
+  (`witchy.scalar.lean-source-sdk.v1`). A receipt's `lean_installation_sha256` from a standalone
+  check therefore differs from an earlier compiler's for the same SDK.

@@ -443,7 +443,8 @@ fn a_refused_proof_keeps_those_that_passed_before_it() {
     let proved = Proved::new();
     let cache = proved.root.join("proofs");
     let function = |number: usize, name: &str| format!("\npub fn {name}() -> U64:\n    ensures result == {number}\n    proof:\n        auto\n    return {number}\n");
-    let many: String = (2..400).map(|number| function(number, &format!("n{number}"))).collect();
+    // More than one standalone request carries.
+    let many: String = (2..1200).map(|number| function(number, &format!("n{number}"))).collect();
     proved.values(&(many.clone() + &function(31337, "refused")));
     for _ in 0..2 {
         // A refusal is not kept, so it is asked again and reported again.
