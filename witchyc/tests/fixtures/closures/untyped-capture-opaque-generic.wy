@@ -1,0 +1,31 @@
+// As `untyped-capture-opaque`, made in a generic function.
+import iter
+import console
+
+gen fn count(n: U64) -> U64:
+    let mut i: U64 = 0
+    while i < n:
+        yield i
+        i += 1
+
+fn upto(n: U64) -> impl Iterator<Item = U64> + Discard:
+    count(n)
+
+fn total<I: Iterator<Item = U64> + Discard>(own: I) -> U64:
+    let mut sum: U64 = 0
+    for x in own:
+        sum += x
+    return sum
+
+fn make<T: Any + Discard>(owner: T) -> impl Iterator<Item = U64> + Discard:
+    owner.discard()
+    return count(3)
+
+fn go<T: Any + Discard>(v: T) -> U64:
+    let it = make(v)
+    let f = once fn() -> U64: total(it)
+    return f()
+
+fn main(console: Console<Write>):
+    console.print_int(go(5))
+    console.print_int(go(true))

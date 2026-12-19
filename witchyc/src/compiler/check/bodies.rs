@@ -596,7 +596,7 @@ fn check_bodies(
         let a::Declaration::Function(f) = declaration else {
             continue;
         };
-        if collecting && !f.name.contains(crate::parser::generator::BODY) { continue; }
+        if collecting && !super::generators::wanted(f, opaque_declaration(declaration)) { continue; }
         *at = (f.span != (0..0)).then(|| f.span.clone());
         let span = at.clone();
         // One function at a time: a refusal is kept and the rest are still checked, so one

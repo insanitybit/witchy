@@ -184,6 +184,7 @@ impl Checker<'_> {
                     =>
             {
                 self.visible(name, &callee.span)?;
+                if super::generators::collecting() { self.captured_types(name); }
                 let ty = match self.closure_type(name)?.map_or_else(|| self.layouts.constructor(name, expected), Ok) {
                     Ok(ty) => ty,
                     // A generic record whose type is not given: what its field values are may settle it.
@@ -191,7 +192,8 @@ impl Checker<'_> {
                         let mut visits = 0;
                         let mut fields = Vec::with_capacity(args.len());
                         for arg in args { fields.push(self.infer_hint(arg, None, 0, &mut visits)?); }
-                        self.layouts.constructed(name, &fields)?.ok_or(refusal)?
+                        let given = self.closure_given(name);
+                        self.layouts.constructed_from(name, &fields, &given)?.ok_or(refusal)?
                     }
                 };
                 // Built only as the value returned, of the result's type: the contract shows its invariant.

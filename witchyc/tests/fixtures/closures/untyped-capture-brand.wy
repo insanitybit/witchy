@@ -1,0 +1,12 @@
+// A brand cannot be written either.
+import ghost
+import console
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    brand GhostToken.new() as token:
+        let cell = GhostCell.new(&token, x)
+        let c = &cell
+        let t = &token
+        let f = fn() -> U64: *c.borrow(t)
+        console.print_int(f() + f())

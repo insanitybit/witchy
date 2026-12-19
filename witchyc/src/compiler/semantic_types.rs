@@ -139,6 +139,10 @@ pub(super) struct OpaqueBound {
     pub outputs: Vec<(String, Ty)>,
 }
 
+/// A type no source can write, as the type parameter a closure that captures it is given.
+#[derive(Clone, Debug)]
+pub(super) struct Hidden { ty: Ty, pub any: bool, pub name: String, pub bounds: Vec<String> }
+
 #[derive(Clone, Default, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Types {
@@ -2039,11 +2043,12 @@ impl Types {
     /// settle every type parameter: `Pack(data, 0)` with `data` a `allocation<U64>` is a
     /// `Pack<U64>`. `None` when a parameter is left open. The constructor's own check then
     /// holds each value to its field's type as usual.
-    pub fn constructed(&mut self,name:&str,fields:&[Option<Ty>])->Result<Option<Ty>> {
+    pub fn constructed_from(&mut self,name:&str,fields:&[Option<Ty>],given:&[Option<Ty>])->Result<Option<Ty>> {
         let Some(&id)=self.names.get(name) else { return Ok(None) };
         let d=&self.definitions[id];
         if d.parameters.is_empty()||d.fields.len()!=fields.len() { return Ok(None); }
         let mut solved=vec![None;d.parameters.len()];
+        for(slot,given)in solved.iter_mut().zip(given){*slot=*given;}
         let patterns=d.fields.iter().map(|(_,t)|t.clone()).collect::<Vec<_>>();
         for(pattern,actual)in patterns.iter().zip(fields){ if let Some(actual)=actual { self.settle(pattern,*actual,&mut solved,0); } }
         let Some(args)=solved.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
@@ -2478,6 +2483,67 @@ impl Types {
     fn name_append(out:&mut String,s:&str)->Result<()> {
         if out.len().checked_add(s.len()).is_none_or(|n|n>super::MAX_SOURCE_BYTES){return Err(error("semantic type name complexity limit"));}
         out.push_str(s);Ok(())
+    }
+    /// The type as a source would write it, its references without lifetimes: what reads back as
+    /// the same type. `generics` are the type parameters in scope. One no source can
+    /// write (a brand, the type behind an `impl Trait` result) is noted in `hidden`, under a
+    /// name it is given there and with the bounds that are known of it.
+    pub fn spelled(&self, t: Ty, generics: &[String], hidden: &mut Vec<Hidden>, depth: usize) -> Option<a::Type> {
+        if depth > 16 { return None; }
+        let mut inner = |t: Ty| self.spelled(t, generics, hidden, depth + 1);
+        let mut named = |name: &str, arguments: &[Ty]| Some(a::Type::Named(name.to_string(), arguments.iter().map(|t| inner(*t)).collect::<Option<_>>()?));
+        match t {
+            Ty::Param { index, .. } => generics.get(index as usize).map(|g| a::Type::Named(g.clone(), Vec::new())),
+            Ty::Unit => Some(a::Type::Unit),
+            Ty::OwnedBox(i) => named("Box", &[self.element_layouts[i as usize].element]),
+            Ty::Allocation(i) => named("Allocation", &[self.element_layouts[i as usize].element]),
+            Ty::Slice(i) if self.is_str(i) => named("str", &[]),
+            Ty::Slice(i) => Some(a::Type::Slice(Box::new(inner(self.slice_element(i))?))),
+            Ty::Borrow { mutable, pointee } => Some(a::Type::borrow(mutable, inner(pointee.ty())?)),
+            Ty::Aggregate(i) => {
+                let aggregate = &self.aggregates[i as usize];
+                let brand = self.brands.iter().any(|(b, _)| *b == t);
+                if brand || self.opaque_returns.contains_key(&i) { return self.hide(t, brand, generics, hidden, depth); }
+                match (&aggregate.origin, &aggregate.kind) {
+                    (Some((_, arguments)), Kind::Record(name)) => named(name, arguments),
+                    (None, Kind::Array(element, length)) => Some(a::Type::Array { element: Box::new(inner(*element)?), length: u64::from(*length) }),
+                    (None, Kind::Record(_)) => Some(a::Type::Record(aggregate.fields.iter().map(|f| Some((f.name.clone(), inner(f.ty)?))).collect::<Option<_>>()?)),
+                    _ => None,
+                }
+            }
+            Ty::Sum(i) => {
+                let sum = &self.sums[i as usize];
+                if sum.anonymous { return Some(a::Type::Union(sum.names.iter().zip(&sum.arms).map(|(n, t)| Some((n.clone(), if *t == Ty::Unit { None } else { Some(inner(*t)?) }))).collect::<Option<_>>()?)); }
+                match &sum.origin { Some((id, arguments)) => named(&self.sum_definitions[*id].name, arguments), None => named("Result", &sum.arms) }
+            }
+            Ty::Pointer(..) | Ty::Token(..) => None,
+            // A number, `Bool` or a capability, which is one name and what it may do (`Console<Write>`).
+            t => {
+                let mut name = String::new();
+                self.name_inner(t, &mut name, 0, &mut 0).ok()?;
+                let (head, rest) = name.split_once('<').map_or((name.as_str(), None), |(head, rest)| (head, rest.strip_suffix('>')));
+                Some(a::Type::Named(head.to_string(), rest.map(|r| r.split(" + ").map(|r| a::Type::Named(r.to_string(), Vec::new())).collect()).unwrap_or_default()))
+            }
+        }
+    }
+    fn hide(&self, t: Ty, brand: bool, generics: &[String], hidden: &mut Vec<Hidden>, depth: usize) -> Option<a::Type> {
+        let named = |name: &str| a::Type::Named(name.to_string(), Vec::new());
+        if let Some(known) = hidden.iter().find(|h| h.ty == t) { return Some(named(&known.name)); }
+        let mut bounds = Vec::new();
+        if brand { bounds.push("Brand".to_string()); }
+        if let Some((owner, arguments)) = self.opaque_return_parts(t).map(|(owner, arguments, _)| (owner, arguments.to_vec())) {
+            for bound in self.opaque_traits.get(&owner.0).into_iter().flatten() {
+                // A parameter of the function that gave it stands for what this call gave.
+                let given = |t: Ty| self.view_type(t, owner, &arguments.iter().copied().map(Some).collect::<Vec<_>>(), 0);
+                let mut written = Vec::new();
+                for input in &bound.inputs { written.push(self.spelled(given(*input)?, generics, hidden, depth + 1)?.render()); }
+                for (label, output) in &bound.outputs { written.push(format!("{label} = {}", self.spelled(given(*output)?, generics, hidden, depth + 1)?.render())); }
+                bounds.push(if written.is_empty() { bound.name.clone() } else { format!("{}<{}>", bound.name, written.join(", ")) });
+            }
+        }
+        let name = format!("#Captured{}{}", if brand { "Brand" } else { "" }, hidden.len());
+        hidden.push(Hidden { ty: t, any: self.lends(t), name: name.clone(), bounds });
+        Some(named(&name))
     }
     fn name_inner(&self,t:Ty,out:&mut String,depth:usize,visits:&mut usize)->Result<()> {
         *visits+=1;if depth>16||*visits>4096{return Err(error("semantic type name complexity limit"));}

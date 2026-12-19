@@ -14,6 +14,12 @@ pub(in crate::compiler) struct Collected {
     pub(in crate::compiler) facts: a::GeneratorFacts,
     pub(in crate::compiler) dependents: a::GeneratorDependents,
     pub(in crate::compiler) refused: BTreeMap<String, Diagnostic>,
+    /// What closures ask of the variables they capture (`captures`): asked for, and told. With
+    /// any asked for, the bodies that make those closures are checked, and no generator's.
+    asked: Vec<crate::parser::closure::Asked>,
+    told: Vec<(crate::parser::closure::Asked, Option<a::Type>)>,
+    /// The types told that no source can write.
+    hidden: Vec<crate::compiler::semantic_types::Hidden>,
 }
 thread_local! {
     static COLLECTING: std::cell::RefCell<Option<Collected>> = const { std::cell::RefCell::new(None) };
@@ -27,6 +33,34 @@ pub(in crate::compiler) fn collect(program: &a::Program) -> (Collected, Result<(
     let collected = COLLECTING.with(|c| c.borrow_mut().take()).unwrap_or_default();
     (collected, result)
 }
+/// The type of each captured variable a closure asked for (parser/closure.rs, `Asking`), read
+/// where the closure is made, with the type parameters that stand for what no source can write,
+/// and what checking the functions that make them found. None: the type has no spelling. One not answered is of a closure the check did not reach.
+pub(in crate::compiler) fn captures(program: &a::Program, asked: Vec<crate::parser::closure::Asked>) -> (Vec<(crate::parser::closure::Asked, Option<a::Type>)>, Vec<crate::parser::closure::Parameter>, Result<()>) {
+    COLLECTING.with(|c| *c.borrow_mut() = Some(Collected { asked, ..Collected::default() }));
+    let result = super::program(program).map(|_| ());
+    let found = COLLECTING.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    (found.told, found.hidden.into_iter().map(|h| (h.name, h.any, h.bounds)).collect(), result)
+}
+/// The closure a record is of, by where it starts.
+fn closure_at(name: &str) -> Option<usize> { name.strip_prefix("Closure#")?.parse().ok() }
+/// Whether this function's body is one being collected from. `opaque`: its result is an `impl
+/// Trait`, whose type a caller of it needs, and only its body gives.
+pub(super) fn wanted(f: &a::Function, opaque: bool) -> bool {
+    COLLECTING.with(|c| {
+        let c = c.borrow();
+        let Some(c) = c.as_ref() else { return true };
+        if c.asked.is_empty() { return f.name.contains(crate::parser::generator::BODY); }
+        let mut makes = opaque;
+        for statement in &f.body {
+            statement.clone().visit_exprs_mut(&mut |e| { e.visit_mut(&mut |e| {
+                if let a::Expression::Name(n) = &e.kind && let Some(at) = closure_at(n) && c.asked.iter().any(|a| a.closure == at) { makes = true; }
+                false
+            }); true });
+        }
+        makes
+    })
+}
 /// Whether only deferred generator bodies are being checked.
 pub(super) fn collecting() -> bool { COLLECTING.with(|c| c.borrow().is_some()) }
 /// A body's refusal, kept by its name.
@@ -35,6 +69,19 @@ pub(super) fn refused(name: &str, refusal: &Diagnostic) {
 }
 
 impl Checker<'_> {
+    /// The closure `name` is made here: tells the types of what it asked for.
+    pub(super) fn captured_types(&mut self, name: &str) {
+        let Some(at) = closure_at(name) else { return };
+        COLLECTING.with(|c| {
+            let mut c = c.borrow_mut();
+            let Some(c) = c.as_mut() else { return };
+            for asked in c.asked.clone().iter().filter(|a| a.closure == at) {
+                if c.told.iter().any(|(t, _)| t.closure == at && t.name == asked.name) { continue; }
+                let Some(local) = self.scope.get(&asked.name) else { continue };
+                c.told.push((asked.clone(), self.layouts.spelled(local.ty, &self.generics, &mut c.hidden, 0)));
+            }
+        });
+    }
     /// `MARK`: each local of the body in scope here, and whether it is held. A number is a copy:
     /// one the lowering keeps in the record as written is not asked for, but one whose type is
     /// written another way (`type Count = U64`) is kept as any other copy. A place checked more

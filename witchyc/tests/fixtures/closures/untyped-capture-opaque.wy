@@ -1,0 +1,23 @@
+// The type behind an `impl Trait` result cannot be written: the closure is generic over it.
+import iter
+import console
+
+gen fn count(n: U64) -> U64:
+    let mut i: U64 = 0
+    while i < n:
+        yield i
+        i += 1
+
+fn upto(n: U64) -> impl Iterator<Item = U64> + Discard:
+    count(n)
+
+fn total<I: Iterator<Item = U64> + Discard>(own: I) -> U64:
+    let mut sum: U64 = 0
+    for x in own:
+        sum += x
+    return sum
+
+fn main(console: Console<Write>):
+    let it = upto(4)
+    let f = once fn() -> U64: total(it)
+    console.print_int(f())

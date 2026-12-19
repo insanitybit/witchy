@@ -1,0 +1,8 @@
+// Refused for what is wrong before the closure.
+fn id<T>(x: T) -> T:
+    x
+
+fn main(console: Console<Write>):
+    let by = id(nothing)
+    let add = fn(n: U64) -> U64: n + by
+    console.print_int(add(1))

@@ -1,0 +1,9 @@
+// What a generic function gives is captured with no type written: the checker tells the closure its type.
+fn id<T>(x: T) -> T:
+    x
+
+fn main(console: Console<Write>):
+    let by = id(3)
+    let add = fn(n: U64) -> U64: n + by
+    let twice = fn(n: U64): add(n) + by
+    console.print_int(add(1))

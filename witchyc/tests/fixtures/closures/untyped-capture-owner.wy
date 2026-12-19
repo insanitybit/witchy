@@ -1,0 +1,27 @@
+// An owner with no type written is taken over, as one with is.
+import string
+import console
+
+fn id<T: Any>(x: T) -> T:
+    return x
+
+fn size(s: String) -> U64:
+    let n = s.byte_len()
+    s.close()
+    return n
+
+fn run(allocator: Allocator) -> Result<U64, U64>:
+    let mut made = String.new(&allocator)?
+    if let Err(code) = made.push_text(&allocator, "wand"):
+        made.close()
+        return Err(code)
+    let kept = id(made)
+    let f = once fn() -> U64: size(kept)
+    return Ok(f())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match run(allocator):
+        Ok(n):
+            console.print_int(n)
+        Err(e):
+            console.print_int(e)

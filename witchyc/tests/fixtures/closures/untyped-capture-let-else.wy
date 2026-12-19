@@ -1,0 +1,27 @@
+// What a `let ... else` and a `while let` bind is captured: here references.
+import console
+
+type P:
+    a: U64
+    b: U64
+
+fn find(p: &P, n: U64) -> Option<&U64>:
+    if n > 1:
+        return None
+    return Some(&(*p).b)
+
+fn go(p: &P, n: U64) -> U64:
+    let Some(found) = find(p, n) else None:
+        return 0
+    let f = fn() -> U64: *found + n
+    return f()
+
+fn main(console: Console<Write>):
+    let p = P(1, 9)
+    console.print_int(go(&p, 1))
+    console.print_int(go(&p, 2))
+    let mut i: U64 = 0
+    while let Some(x) = find(&p, i):
+        let g = fn() -> U64: *x * 2
+        console.print_int(g())
+        i += 1

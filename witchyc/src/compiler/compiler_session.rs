@@ -176,9 +176,8 @@ pub(super) fn analyze_library(
     library: Option<&super::standard::Library>,
 ) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
     let start = Instant::now();
-    let (cache, prefix) = cache.unzip();
-    let syntax = crate::parser::parse_imports(source, starts, target, prefix, library)?;
-    let syntax = super::methods::lift(super::lower_generators(syntax)?)?;
+    let (cache, mut prefix) = cache.unzip();
+    let syntax = super::parsed(|| crate::parser::parse_imports(source, starts, target, prefix.as_deref_mut(), library))?;
     let parse_ns = start.elapsed().as_nanos();
     let logical = check::with_library(&syntax, target, cache, library, Some(source))?;
     let checked = Arc::new(CheckedSource {

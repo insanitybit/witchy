@@ -1,0 +1,11 @@
+// A closure inside a closure captures from both.
+fn id<T>(x: T) -> T:
+    x
+
+fn main(console: Console<Write>):
+    let by = id(3)
+    let f = fn(n: U64) -> U64:
+        let more = id(n)
+        let g = fn(k: U64) -> U64: k * by + more
+        return g(2)
+    console.print_int(f(5))

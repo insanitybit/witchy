@@ -1,0 +1,14 @@
+// Refused: the closure keeps what it captured lent.
+type P:
+    a: U64
+    b: U64
+
+fn pick(p: &P) -> &U64:
+    &(*p).b
+
+fn main(console: Console<Write>):
+    let mut p = P(1, 9)
+    let r = pick(&p)
+    let f = fn() -> U64: *r
+    p.b = 3
+    console.print_int(f())

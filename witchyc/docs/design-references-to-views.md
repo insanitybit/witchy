@@ -53,7 +53,7 @@ A reference to a view is allowed, with these meanings:
    until 2026-12-09 this was refused where the code was made concrete, and until 2026-12-10
    it needed `T: Borrowed`, with the body never assigning a whole `T`). Fixtures: `references/view-cursor.wy`, `view-mut-*.refused.wy`.
 3. Closures capturing shared references (`call(self: &Self)` then works as is). **Built**:
-   a closure may capture a shared reference or slice declared with its type; it is copied in,
+   a closure may capture a shared reference or slice; it is copied in,
    the closure is a view keeping the loan, and it cannot outlive what it borrows
    (`closures/capture-reference*.wy`).
 

@@ -20,6 +20,7 @@
 //! generators: a closure holds no owner, reference or capability, so nothing can escape a
 //! loan through one. A captured variable is a parameter or a `let`/`let mut` with a type.
 use super::{generator::scalar, Kind, Parser};
+use std::collections::BTreeMap;
 use crate::{ast::{Declaration, Expr, Expression, Statement, Type}, diagnostic::Diagnostic};
 
 /// The type `fn(A) -> R` as parsed, before a parameter of it is made generic.
@@ -65,6 +66,50 @@ fn name_elided(t: &Type, lifetime: &str) -> Type {
         Type::Named(name, arguments) => Type::Named(name.clone(), arguments.iter().map(|a| name_elided(a, lifetime)).collect()),
         other => other.clone(),
     }
+}
+
+/// The types closures ask the checker for. A closure is written out where it is parsed, which
+/// takes the type of each variable it captures. Where that is not evident, the closure leaves the
+/// variable out and asks; the checker reads the function the closure is made in
+/// (check/generators.rs, `captures`), and the program is parsed again, told each type
+/// (compiler/mod.rs, `parsed`). Only a program with such a closure is read twice.
+#[derive(Default)]
+struct Asking { told: BTreeMap<(usize, String), Type>, parameters: Vec<Parameter>, asked: Vec<Asked> }
+/// A type parameter that stands for a captured type no source can write (a brand, the type an
+/// `impl` result hides): its name, whether it may hold a reference, and its bounds. A closure
+/// that names one is generic over it, and where the closure is made the value captured settles it.
+pub(crate) type Parameter = (String, bool, Vec<String>);
+/// A closure, by where it starts, and a variable it captures, by its name and where it is bound.
+#[derive(Clone)]
+pub(crate) struct Asked { pub(crate) closure: usize, pub(crate) name: String, pub(crate) bound: usize }
+thread_local! { static ASKING: std::cell::RefCell<Option<Asking>> = const { std::cell::RefCell::new(None) }; }
+/// Closures may ask while this is held.
+pub(crate) struct Answering(());
+impl Answering {
+    pub(crate) fn begin() -> Answering { ASKING.with(|a| *a.borrow_mut() = Some(Asking::default())); Answering(()) }
+    /// What was asked since this was last read.
+    pub(crate) fn asked(&self) -> Vec<Asked> { ASKING.with(|a| a.borrow_mut().as_mut().map(|a| std::mem::take(&mut a.asked)).unwrap_or_default()) }
+    /// Tells each variable's type, in place of what was told before. The one refused: another
+    /// type was told for what is bound there (code written out more than once from one place).
+    pub(crate) fn tell(&self, types: &[(Asked, Type)], parameters: Vec<Parameter>) -> Result<(), Asked> {
+        let mut told = BTreeMap::new();
+        for (asked, ty) in types {
+            if *told.entry((asked.bound, asked.name.clone())).or_insert_with(|| ty.clone()) != *ty { return Err(asked.clone()); }
+        }
+        ASKING.with(|a| if let Some(a) = a.borrow_mut().as_mut() { a.told = told; a.parameters = parameters; });
+        Ok(())
+    }
+}
+impl Drop for Answering { fn drop(&mut self) { ASKING.with(|a| *a.borrow_mut() = None); } }
+fn ask(closure: usize, name: &str, bound: usize) -> bool {
+    ASKING.with(|a| a.borrow_mut().as_mut().is_some_and(|a| { a.asked.push(Asked { closure, name: name.to_string(), bound }); true }))
+}
+/// The names asked for, from the `from`th on.
+fn asked_from(from: usize) -> Vec<String> { ASKING.with(|a| a.borrow().as_ref().map(|a| a.asked[from..].iter().map(|a| a.name.clone()).collect()).unwrap_or_default()) }
+/// Whether a closure read since the last answers asked for a type.
+pub(super) fn asking() -> bool { ASKING.with(|a| a.borrow().as_ref().is_some_and(|a| !a.asked.is_empty())) }
+pub(super) fn told(bound: usize, name: &str) -> Option<Type> {
+    ASKING.with(|a| a.borrow().as_ref().filter(|a| !a.told.is_empty()).and_then(|a| a.told.get(&(bound, name.to_string())).cloned()))
 }
 
 /// The type `once fn(A) -> R` as parsed, before a parameter of it is made generic.
@@ -127,10 +172,11 @@ impl Parser {
     /// function has its own instance of the closure (docs/wasm-closures.md).
     fn closure_generics_of(&self, types: &[&Type], body: &str) -> Generic {
         let shown = format!("{types:?}");
-        let variable = |name: &str| self.scope_types.iter().any(|(n, _, _)| n == name);
+        let variable = |name: &str| self.scope_types.iter().any(|(n, _, _, _)| n == name);
         let inner: Vec<&Vec<String>> = self.closure_generics.iter().filter(|(record, _)| body.contains(&format!("Name({record:?})"))).map(|(_, names)| names).collect();
-        let in_scope: Vec<&String> = self.generic_scope.iter().fold(Vec::new(), |mut seen, name| { if !seen.contains(&name) { seen.push(name); } seen });
-        let bounds = |name: &str| self.generic_bounds.iter().rev().find(|(n, _, _)| n == name).map(|(_, any, traits)| (*any, traits.as_slice())).unwrap_or((false, &[]));
+        let hidden: Vec<Parameter> = if shown.contains("\"#Captured") || inner.iter().any(|names| names.iter().any(|n| n.starts_with("#Captured"))) { ASKING.with(|a| a.borrow().as_ref().map(|a| a.parameters.clone()).unwrap_or_default()) } else { Vec::new() };
+        let in_scope: Vec<&String> = self.generic_scope.iter().chain(hidden.iter().map(|(name, ..)| name)).fold(Vec::new(), |mut seen, name| { if !seen.contains(&name) { seen.push(name); } seen });
+        let bounds = |name: &str| self.generic_bounds.iter().chain(&hidden).rev().find(|(n, _, _)| n == name).map(|(_, any, traits)| (*any, traits.as_slice())).unwrap_or((false, &[]));
         let mut named: Vec<bool> = in_scope.iter().map(|name| {
             let as_type = format!("Named({name:?}, [])");
             shown.contains(&as_type) || body.contains(&as_type) || in_type_arguments(body, name) || (body.contains(&format!("Name({name:?})")) && !variable(name)) || inner.iter().any(|names| names.contains(name))
@@ -354,6 +400,7 @@ impl Parser {
     }
     /// A closure, after the `fn` that starts it.
     pub(super) fn closure(&mut self, at: std::ops::Range<usize>, once: bool) -> Result<Expression, Diagnostic> {
+        let before = asked_from(0).len();
         self.expect(Kind::Symbol("("))?;
         let parameters = self.parameters(")", Self::typed_name)?;
         // `-> T`, or left out: then read from the body below (`inferred`).
@@ -380,7 +427,12 @@ impl Parser {
                 // A block that returns no value gives `()`.
                 Some(statements) if !returns_value(statements) => Type::Unit,
                 Some(_) => return Err(refuse(&at, "a closure whose block returns a value states its result type: `fn(n: U64) -> U64:`".into())),
-                None => self.inferred(&body, &parameters).ok_or_else(|| refuse(&at, "this closure's result type is not evident from its body (a parameter, a captured variable, a comparison or a decimal number): state it, `fn(n: U64) -> U64: ...`".into()))?,
+                None => match self.inferred(&body, &parameters) {
+                    Some(result) => result,
+                    // Shown once the types it asks for are told.
+                    None if self.asks(&body, &parameters) => Type::Unit,
+                    None => return Err(refuse(&at, "this closure's result type is not evident from its body (a parameter, a captured variable, a comparison or a decimal number): state it, `fn(n: U64) -> U64: ...`".into())),
+                },
             },
         };
         // A closure may give a reference, or a value that holds one: borrowed from an argument
@@ -390,14 +442,16 @@ impl Parser {
             return Err(refuse(&at, format!("missing lifetime specifier: this closure's result holds a reference, but its parameters have several lifetimes and it does not say which one it is borrowed from: name one lifetime on that parameter and the result (`fn({}) -> {}`, with `'a` declared by the function the closure is written in)", parameters.iter().map(|(n, t)| format!("{n}: {}", name_elided(t, "'a").render())).collect::<Vec<_>>().join(", "), name_elided(&result, "'a").render())));
         }
         // What the body names of the enclosing function's variables, latest binding first.
-        let text = match &block { Some(statements) => format!("{statements:?}"), None => format!("{body:?}") };
+        let mut text = match &block { Some(statements) => format!("{statements:?}"), None => format!("{body:?}") };
+        // A closure inside it names what it left out to ask for.
+        for name in asked_from(before) { text.push_str(&format!("Name({name:?})")); }
         let mut captures: Vec<(String, Type)> = Vec::new();
         // Capabilities the closure takes over (moved in; read through `self` in `call`).
         let mut held: Vec<(String, Type)> = Vec::new();
         // Owners the closure takes over (moved in); a closure holding one is called once.
         let mut owned: Vec<(String, Type)> = Vec::new();
         let mut seen: Vec<&str> = Vec::new();
-        for (name, ty, _) in self.scope_types.iter().rev() {
+        for (name, ty, _, bound) in self.scope_types.iter().rev() {
             if seen.contains(&name.as_str()) { continue; }
             seen.push(name);
             if parameters.iter().any(|(p, _)| p == name) || !text.contains(&format!("Name({name:?})")) { continue; }
@@ -419,6 +473,7 @@ impl Parser {
                 Some(t @ Type::Borrow { mutable: true, .. }) if once => owned.push((name.clone(), t.clone())),
                 Some(t) if capability(t) => held.push((name.clone(), t.clone())),
                 Some(_) => return Err(refuse(&at, format!("`{name}` is captured by a closure, which holds numbers, Bools, shared references and capabilities that need no finishing in this first version"))),
+                None if ask(at.start, name, *bound) => {}
                 None => return Err(refuse(&at, format!("`{name}` is captured by a closure: give it a type where it is declared (`let {name}: Type = ...`)"))),
             }
         }
@@ -430,6 +485,10 @@ impl Parser {
         if !generic.names.is_empty() { self.closure_generics.insert(record.clone(), generic.names.clone()); }
         if !owned.is_empty() || once { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned, generic); }
         self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.erased()).chain([result.erased()]).collect());
+        // One of numbers and shared references is copied, so another closure may hold it.
+        if generic.names.is_empty() && held.is_empty() {
+            self.record_fields.insert(record.clone(), if captures.is_empty() { vec![Type::Named("Bool".into(), Vec::new())] } else { captures.iter().map(|(_, t)| t.clone()).collect() });
+        }
         let arity = parameters.len();
         self.call_arities.insert(arity);
         let applied = &generic.applied;
@@ -693,8 +752,19 @@ impl Parser {
             _ => None,
         }
     }
+    /// Whether a one-line body names a variable whose type closures may ask for and none has told.
+    fn asks(&self, body: &Expr, parameters: &[(String, Type)]) -> bool {
+        if !ASKING.with(|a| a.borrow().is_some()) { return false; }
+        let text = format!("{body:?}");
+        let mut seen: Vec<&str> = parameters.iter().map(|(n, _)| n.as_str()).collect();
+        self.scope_types.iter().rev().any(|(name, ty, _, _)| {
+            if seen.contains(&name.as_str()) { return false; }
+            seen.push(name);
+            ty.is_none() && text.contains(&format!("Name({name:?})"))
+        })
+    }
     pub(super) fn evident(&self, value: &Expr) -> Option<Type> {
-        let known = |name: &str| self.scope_types.iter().rev().find(|(n, _, _)| n == name).and_then(|(_, t, _)| t.clone());
+        let known = |name: &str| self.scope_types.iter().rev().find(|(n, _, _, _)| n == name).and_then(|(_, t, _, _)| t.clone());
         match &value.kind {
             Expression::Name(name) => known(name),
             // A float literal is an F64, whatever it is used with (an integer literal is not
@@ -715,7 +785,7 @@ impl Parser {
             Expression::Unary("-" | "~", inner) => self.evident(inner),
             // A call of a plain function whose result type its signature names (`results`).
             Expression::Call(callee, _) if matches!(callee.kind, Expression::Name(_)) => match &callee.kind {
-                Expression::Name(name) if known(name).is_none() && !self.scope_types.iter().any(|(n, _, _)| n == name) => super::library::get(&self.results, name).cloned().flatten()
+                Expression::Name(name) if known(name).is_none() && !self.scope_types.iter().any(|(n, _, _, _)| n == name) => super::library::get(&self.results, name).cloned().flatten()
                     // A non-generic record built by its name (`Box(3, 4)`) is a `Box`.
                     .or_else(|| self.record_fields.contains_key(name).then(|| Type::Named(name.clone(), Vec::new()))),
                 _ => None,

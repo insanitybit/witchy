@@ -721,7 +721,7 @@ impl Checker<'_> {
                             }
                             // A format holds what a shared reference to a Copy value points at (`expr_inner`).
                             fields.push(if n.starts_with("Format#")&&self.copied_through(arg){hint.map(|t|match t{Ty::Borrow{pointee,..}=>pointee.ty(),other=>other})}else{hint});
-                        }self.layouts.constructed(n,&fields)?}
+                        }let given=self.closure_given(n);self.layouts.constructed_from(n,&fields,&given)?}
                     }}
                 },
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory"&&!self.scope.contains_key("memory")||n==crate::parser::generator::MEMORY)=>{
