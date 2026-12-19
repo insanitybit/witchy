@@ -2029,22 +2029,27 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Field(receiver, method) => {
                 if let a::Expression::Name(n) = &receiver.kind && self.lookup(n).is_none() {
                     // `Task.spawn(&allocator, bytes, work)` and `Task.spawn(&allocator, bytes, function,
-                    // input)`: the allocator lent for the call, and the work or the input, which
-                    // holds no references, moved into the task or given back (calls.rs).
-                    if n == "Task" && method == "spawn" && let [grant, bytes, .., work] = args && matches!(args.len(), 3 | 4)
-                        && let Some(made) = expected {
+                    // input)`: the allocator lent, and the work or the input, which holds no
+                    // references, moved into the task or given back (calls.rs).
+                    if n == "Task" && method == "spawn" && let [grant, bytes, .., work] = args && matches!(args.len(), 3 | 4) {
+                        // The allocator's loan ends before the other arguments are read, as the
+                        // checker ends it: the input may take the allocator itself.
                         let grant = self.expr(grant, None)?;
-                        let grant = self.operand(grant, Use::Pass)?;
+                        if let Val::Temp(l, _) = grant { let lent = self.lname(l); self.pending.push(format!("(end {lent})")); }
                         let bytes = self.expr(bytes, Some(Ty::U64))?;
                         let bytes = self.operand(bytes, Use::Pass)?;
                         let work = self.expr(work, None)?;
                         let given = self.val_ty(&work);
+                        // The task, or the work back: the type the checker makes (calls.rs). It is
+                        // not read from what the checker settled for the call, which also holds
+                        // the type of the closure's own start, written at the same place.
+                        let made = self.e.layouts.result([Ty::Host(crate::compiler::host::Host::Task), given]).map_err(|e| Out { reason: "type", detail: e.message.to_string() })?;
                         if self.e.slots(given)? != 0 || self.e.slots(made)? != 0 { return out("callee without a signature", "Task.spawn"); }
                         let work = self.operand(work, Use::Pass)?;
                         let (input, output) = (self.e.with_names(given, &[]), self.e.with_names(made, &[]));
                         let name = self.e.fresh_name("task-spawn");
-                        self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name} (lt s) (params (g (& s int)) (n int) (w {input})) (result {output}))")));
-                        return self.temp(format!("(call {name} {grant} {bytes} {work})"), made);
+                        self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name} (params (n int) (w {input})) (result {output}))")));
+                        return self.temp(format!("(call {name} {bytes} {work})"), made);
                     }
                     // `memory.try_box(&allocator, value)`: the box, or the value back.
                     if n == "memory" && method == "try_box" && let [grant, value] = args && let Some(made) = expected {
