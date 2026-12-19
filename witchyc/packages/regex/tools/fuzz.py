@@ -61,6 +61,12 @@ for i in range(int(sys.argv[2])):
         words_ = ["".join(rnd.choice(some) for _ in range(rnd.randint(1, 3))) for _ in range(rnd.randint(1, 5))]
         p = "|".join(words_)
         t = "".join(rnd.choice(words_ + some + [" ", "q", "."]) * rnd.choice([1, 1, 1, 5]) for _ in range(rnd.randint(0, 40))).encode()
+    elif rnd.random() < .06:
+        # More words than have a bucket of their own, in a text of what is nearly them.
+        letters = rnd.choice(["ab", "abcdeqst", "etaoinshrdlu", "aeшжя"])
+        words_ = ["".join(rnd.choice(letters) for _ in range(rnd.randint(2, 7))) for _ in range(rnd.randint(9, 70))]
+        p = "|".join(words_) if rnd.random() < .7 else "(?:" + "|".join(words_) + ")" + node(1)
+        t = "".join(rnd.choice([rnd.choice(words_), rnd.choice(words_)[:-1], rnd.choice(words_)[1:], rnd.choice(letters) * 3, " ", "q"]) for _ in range(rnd.randint(0, 120))).encode()
     if not utf8 and rnd.random() < .5:
         t = bytearray(t)
         for _ in range(rnd.randint(1, 4)): t.insert(rnd.randint(0, len(t)), rnd.choice([0xff, 0x80, 0xc3, 0xe2, 0xf0]))
