@@ -104,7 +104,12 @@ impl JsonWriter:
     fn raw(self: &mut JsonWriter, source: &str):
         if !(*self).room(source.byte_len()):
             return
-        if let Err(_) = (*self).text.push_text(&(*self).allocator, source):
+        // A one-byte UTF-8 string is ASCII. Use the proved single-byte
+        // append for punctuation when we already have room.
+        if source.len() == 1 && (*self).text.spare_bytes() > 0:
+            if let Err(_) = (*self).text.push(&(*self).allocator, U8.to_u64(source.as_bytes()[0])):
+                (*self).failed = 1
+        else if let Err(_) = (*self).text.push_text(&(*self).allocator, source):
             (*self).failed = 1
 
     pub fn null(self: &mut JsonWriter):

@@ -1,0 +1,49 @@
+// A mixed word stops on the first non-digit, even before several bytes
+// that would borrow from, or carry into, their neighbours.
+import console
+import float
+import json
+import string
+import text
+
+fn number(out: &Console<Write>, allocator: &Allocator, input: &str):
+    let Ok(text) = String.from_str(allocator, input) else Err(code):
+        unreachable
+    match json_number(&text, 0):
+        Ok(end):
+            out.print_int(end)
+        Err(code):
+            out.line("bad")
+    text.close()
+
+fn render(out: &Console<Write>, allocator: &Allocator, capacity: U64):
+    let Ok(made) = String.with_capacity(allocator, capacity) else Err(code):
+        unreachable
+    let mut text = made
+    if let Err(code) = text.push_f64(allocator, -1.7976931348623157e308):
+        unreachable
+    out.line(text.as_str())
+    out.print_int(text.spare_bytes())
+    text.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    number(&console, &allocator, "1234567890123456.78912345e-12345678,")
+    number(&console, &allocator, "123456789:123456789")
+    number(&console, &allocator, "1234567/123456789")
+    number(&console, &allocator, "12345678.9雪55555555")
+    number(&console, &allocator, "12345678.x999999999")
+    number(&console, &allocator, "12345678.99999999e+")
+    number(&console, &allocator, "000000001")
+    let valid = "00090123"
+    let invalid = "1234567:"
+    let Ok(word) = parse_decimal_word(valid.as_bytes().read_le64(0)) else Err(code):
+        unreachable
+    console.print_int(word)
+    if let Ok(n) = parse_decimal_word(invalid.as_bytes().read_le64(0)):
+        unreachable
+    // Two full chunks and a tail used to grow in eight-byte steps.
+    render(&console, &allocator, 0)
+    render(&console, &allocator, 8)
+    render(&console, &allocator, 23)
+    render(&console, &allocator, 24)
+    render(&console, &allocator, 40)

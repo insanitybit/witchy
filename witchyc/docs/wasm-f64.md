@@ -44,6 +44,27 @@ Python's format do, so a large value is written out in full and a negative zero 
 (`f64/print-exact.wy`: 400 values from every range against Python, `f64/print.wy`). `NaN`,
 `inf` and `-inf` are written as such.
 
+## Reading and writing decimal strings
+
+`parse_f64` reads complete groups of eight decimal digits in one little-endian
+word. It switches to individual bytes at the first mixed group. Only inputs
+with at most 19 significand digits can use the small accumulator. Longer
+inputs and uncertain rounding cases go through the exact reader.
+
+`String.push_f64` emits the shortest round-tripping decimal with the existing
+fixed or scientific notation policy. Both directions share normalized powers
+of five. For each exponent, the coarse pair is the top 128 bits of a power
+of five whose exponent is a multiple of 27. The remaining power is exact
+in 64 bits. Bit lengths from 1 through 64 give a decimal length estimate of
+`floor(bits * 1233 / 4096)`. Comparing the integer with the corresponding
+power of ten settles the last digit of the count.
+
+When the whole spelling fits in the string's spare bytes, one checked append
+writes exactly its length. Otherwise the original word-at-a-time appends
+preserve the sequence of growth requests and any partial output on failure.
+The [boundary fixture](../tests/fixtures/json/decimal-blocks.wy) covers
+a 24-byte spelling and capacities on both sides of that limit.
+
 ## Proofs
 
 No proof reads floating point: a contract does not name an F64. A function with a contract

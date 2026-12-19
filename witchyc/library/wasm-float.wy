@@ -11,6 +11,7 @@
 import "wasm-console.wy"
 import "wasm-int.wy"
 import "wasm-string.wy"
+import "wasm-text.wy"
 
 // n * factor, for a factor below 2^32.
 fn times(limbs: &mut [U64; 40], count: &mut U64, factor: U64):
@@ -374,75 +375,16 @@ type Power = .{exact: Bool, high: U64, low: U64}
 
 // 5^(27 (index - 13)), rounded down to its top 128 bits.
 fn fives(index: U64) -> .{high: U64, low: U64}:
-    if index < 13:
-        if index < 6:
-            if index < 3:
-                if index < 1:
-                    return .{high: 9244100769003082158, low: 2331608335343510136}
-                if index < 2:
-                    return .{high: 14934650266808366570, low: 5910495864778290617}
-                return .{high: 12064114410120881697, low: 12622167777931096654}
-            if index < 4:
-                return .{high: 9745314011399999080, low: 6518754469289960081}
-            if index < 5:
-                return .{high: 15744403932561434696, low: 12626303854077184414}
-            return .{high: 12718228212127407596, low: 13658706619031801779}
-        if index < 9:
-            if index < 7:
-                return .{high: 10273702932711667006, low: 6088502188546649756}
-            if index < 8:
-                return .{high: 16598062275523971834, low: 915538744049291538}
-            return .{high: 13407807929942597099, low: 10588892233814828051}
-        if index < 11:
-            if index < 10:
-                return .{high: 10830740992659433045, low: 4209185567039092847}
-            return .{high: 17498005798264095394, low: 18078137856785627587}
-        if index < 12:
-            return .{high: 14134776518227074636, low: 12292541425473992838}
-        return .{high: 11417981541647679048, low: 8601490892183123069}
-    if index < 19:
-        if index < 16:
-            if index < 14:
-                return .{high: 9223372036854775808, low: 0}
-            if index < 15:
-                return .{high: 14901161193847656250, low: 0}
-            return .{high: 12037062152420224081, low: 11065503397408397604}
-        if index < 17:
-            return .{high: 9723461371658033917, low: 7611128154919104931}
-        if index < 18:
-            return .{high: 15709099088952724969, low: 16721424822051837077}
-        return .{high: 12689709186578246116, low: 6827560182880305039}
-    if index < 22:
-        if index < 20:
-            return .{high: 10250665447337476733, low: 1466078993672598279}
-        if index < 21:
-            return .{high: 16560843210556190337, low: 10310543607939835386}
-        return .{high: 13377742608693866209, low: 7896285879677171346}
-    if index < 24:
-        if index < 23:
-            return .{high: 10806454419566533849, low: 5385653213018257806}
-        return .{high: 17458768723248864463, low: 13574758819556003052}
-    if index < 25:
-        return .{high: 14103081061443981063, low: 758345818024902856}
-    return .{high: 11392378155556871081, low: 7784369436827535057}
+    let high: [U64; 26] = [9244100769003082158, 14934650266808366570, 12064114410120881697, 9745314011399999080, 15744403932561434696, 12718228212127407596, 10273702932711667006, 16598062275523971834, 13407807929942597099, 10830740992659433045, 17498005798264095394, 14134776518227074636, 11417981541647679048, 9223372036854775808, 14901161193847656250, 12037062152420224081, 9723461371658033917, 15709099088952724969, 12689709186578246116, 10250665447337476733, 16560843210556190337, 13377742608693866209, 10806454419566533849, 17458768723248864463, 14103081061443981063, 11392378155556871081]
+    let low: [U64; 26] = [2331608335343510136, 5910495864778290617, 12622167777931096654, 6518754469289960081, 12626303854077184414, 13658706619031801779, 6088502188546649756, 915538744049291538, 10588892233814828051, 4209185567039092847, 18078137856785627587, 12292541425473992838, 8601490892183123069, 0, 0, 11065503397408397604, 7611128154919104931, 16721424822051837077, 6827560182880305039, 1466078993672598279, 10310543607939835386, 7896285879677171346, 5385653213018257806, 13574758819556003052, 758345818024902856, 7784369436827535057]
+    return .{high: high[index], low: low[index]}
 
 fn power_of_ten(at: U64) -> Power:
     let c = at / 27
-    let f = at % 27
     let coarse = fives(c)
-    let mut five: U64 = 1
-    if f % 2 == 1:
-        five = 5
-    if f / 2 % 2 == 1:
-        five = U64.wrapping_mul(five, 25)
-    if f / 4 % 2 == 1:
-        five = U64.wrapping_mul(five, 625)
-    if f / 8 % 2 == 1:
-        five = U64.wrapping_mul(five, 390625)
-    if f / 16 == 1:
-        five = U64.wrapping_mul(five, 152587890625)
-    // 5^f has floor(f log2(5)) + 1 bits; its highest goes to bit 63.
-    five = five << (63 - (f * 1217359 >> 19))
+    // 5^i for i in 0..27, with the highest bit shifted to bit 63.
+    let fine: [U64; 27] = [9223372036854775808, 11529215046068469760, 14411518807585587200, 18014398509481984000, 11258999068426240000, 14073748835532800000, 17592186044416000000, 10995116277760000000, 13743895347200000000, 17179869184000000000, 10737418240000000000, 13421772800000000000, 16777216000000000000, 10485760000000000000, 13107200000000000000, 16384000000000000000, 10240000000000000000, 12800000000000000000, 16000000000000000000, 10000000000000000000, 12500000000000000000, 15625000000000000000, 9765625000000000000, 12207031250000000000, 15258789062500000000, 9536743164062500000, 11920928955078125000]
+    let five = fine[at % 27]
     let low = U64.wrapping_mul(coarse.low, five)
     let part = U64.wrapping_mul(coarse.high, five)
     let middle = U64.wrapping_add(part, U64.mul_high(coarse.low, five))
@@ -484,6 +426,13 @@ pub fn parse_f64(bytes: &[U8]) -> Result<F64, U64>:
         at += 1
     let mut w: U64 = 0
     let digits_from = at
+    // Leave a mixed word to the scalar scan. The length check below
+    // still sends long significands to the exact reader.
+    while length - at >= 8:
+        let Ok(block) = parse_decimal_word(bytes.read_le64(at)) else Err(code):
+            break
+        w = U64.wrapping_add(U64.wrapping_mul(w, 100000000), block)
+        at += 8
     while at < length:
         let d = U64.wrapping_sub(U8.to_u64(bytes[at]), 48)
         if d > 9:
@@ -495,6 +444,11 @@ pub fn parse_f64(bytes: &[U8]) -> Result<F64, U64>:
     if at < length && bytes[at] == '.':
         at += 1
         let fraction_from = at
+        while length - at >= 8:
+            let Ok(block) = parse_decimal_word(bytes.read_le64(at)) else Err(code):
+                break
+            w = U64.wrapping_add(U64.wrapping_mul(w, 100000000), block)
+            at += 8
         while at < length:
             let d = U64.wrapping_sub(U8.to_u64(bytes[at]), 48)
             if d > 9:
@@ -973,14 +927,22 @@ fn put(out: &mut Written, byte: U64):
         (*out).words[at / 8] = (*out).words[at / 8] + (byte << (at % 8 * 8))
         (*out).length = at + 1
 
-// How many decimal digits a number above zero has.
+fn decimal_unit(n: U64) -> U64:
+    let units: [U64; 20] = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000, 10000000000000000000]
+    return units[n]
+
+// At bit lengths 1 through 64, bits * 1233 / 4096 rounds down to
+// floor(log10(2^bits)). Only one decimal boundary can be in that bin.
+// Clearing the bit below the leading one prevents the conversion to F64
+// from rounding up to the next bin.
 fn digit_count(value: U64) -> U64:
-    let mut count: U64 = 1
-    let mut past: U64 = 10
-    while count < 19 && value >= past:
-        count += 1
-        past = U64.wrapping_mul(past, 10)
-    return count
+    if value == 0:
+        return 1
+    let bits = (F64.bits(F64.from_u64(value & ~(value >> 1))) >> 52) - 1022
+    let digits = (bits * 1233) >> 12
+    if value >= decimal_unit(digits):
+        return digits + 1
+    return digits
 
 // A bound or value scaled by a power of ten, four times over: its whole part, the lowest bit
 // set as well when a fraction is left (rounding to odd keeps every comparison with a whole
@@ -1151,17 +1113,13 @@ fn written(value: F64) -> Written:
             put(&mut out, 48)
             return out
         // dd.ddd
-        let mut power: U64 = 1
-        for k in before..count:
-            power = power * 10
+        let power = decimal_unit(count - before)
         put_digits(&mut out, found.digits / power, before)
         put(&mut out, 46)
         put_digits(&mut out, found.digits % power, count - before)
         return out
     // d.ddde+XX
-    let mut power: U64 = 1
-    for k in 1..count:
-        power = power * 10
+    let power = decimal_unit(count - 1)
     put(&mut out, 48 + found.digits / power)
     if count > 1:
         put(&mut out, 46)
@@ -1185,6 +1143,21 @@ impl String:
     // it. Err(1): no room (part may have been added).
     pub fn push_f64(self: &mut String, allocator: &Allocator, value: F64) -> Result<(), U64>:
         let out = written(value)
+        // A complete representation fits in three words. Append its exact
+        // prefix in one checked copy when no growth is needed. Preserve
+        // word-by-word growth and partial writes on allocation failure.
+        if out.length <= 24 && out.length <= self.spare_bytes():
+            let a = out.words[0]
+            let b = out.words[1]
+            let c = out.words[2]
+            let bytes: [U8; 24] = [
+                U8.truncate(a), U8.truncate(a >> 8), U8.truncate(a >> 16), U8.truncate(a >> 24),
+                U8.truncate(a >> 32), U8.truncate(a >> 40), U8.truncate(a >> 48), U8.truncate(a >> 56),
+                U8.truncate(b), U8.truncate(b >> 8), U8.truncate(b >> 16), U8.truncate(b >> 24),
+                U8.truncate(b >> 32), U8.truncate(b >> 40), U8.truncate(b >> 48), U8.truncate(b >> 56),
+                U8.truncate(c), U8.truncate(c >> 8), U8.truncate(c >> 16), U8.truncate(c >> 24),
+                U8.truncate(c >> 32), U8.truncate(c >> 40), U8.truncate(c >> 48), U8.truncate(c >> 56)]
+            return self.push_utf8_slice(allocator, bytes.slice().part(0, out.length))
         for index in 0..4:
             if out.length > index * 8:
                 let mut count = out.length - index * 8

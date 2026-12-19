@@ -214,6 +214,10 @@ impl String:
             auto
         return (*value).bytes.length
 
+    // Bytes that can be appended without asking the allocator to grow the buffer.
+    pub fn spare_bytes(self: &String) -> U64:
+        return (*self).bytes.capacity() - (*self).bytes.len()
+
     // The byte at `index`. Err(1): past the end.
     pub fn byte_at(value: &String, index: U64) -> Result<U8, U64>:
         ensures memory.unchanged(value.bytes.data, old(value.bytes.data))

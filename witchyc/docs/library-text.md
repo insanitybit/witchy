@@ -24,6 +24,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `String.into_bytes` | `(input: String) -> Vec<U8>` | The bytes, as the Vec that held them. |
 | `String.word_at` | `(text: &String, from: U64, count: U64) -> U64` | Bytes `from..from + count` (at most eight) as one number, lowest byte first; a byte past `count` or past the end reads as zero. |
 | `String.byte_len` | `(value: &String) -> U64` | How many bytes the text is (not how many scalars: `scalar_count`). |
+| `String.spare_bytes` | `(self: &String) -> U64` | Bytes that can be appended without asking the allocator to grow the buffer. |
 | `String.byte_at` | `(value: &String, index: U64) -> Result<U8, U64>` | The byte at `index`. |
 | `String.push_scalar` | `(input: String, allocator: &Allocator, scalar: U64) -> Result<String, String>` | Append the UTF-8 encoding of one Unicode scalar value. |
 | `String.append` | `(input: String, allocator: &Allocator, suffix: &String) -> Result<String, String>` | Append a copy of `suffix`. |
@@ -58,6 +59,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `find_either_from` | `(bytes: &[U8], a: U8, b: U8, from: U64) -> U64` | Find either delimiter, returning the length if neither occurs. |
 | `find_three_from` | `(bytes: &[U8], a: U8, b: U8, c: U8, from: U64) -> U64` | Scan for one of three bytes, such as comma, CR or LF in a simple delimited row. |
 | `find_bytes` | `(bytes: &[U8], pattern: &[U8], from: U64) -> Result<U64, U64>` | First byte offset at or after from, or Err(1) when no match exists. |
+| `parse_decimal_word` | `(word: U64) -> Result<U64, U64>` | Parse exactly eight decimal digits, starting in the low byte of a little-endian word. |
 | `parse_decimal_bytes` | `(bytes: &[U8]) -> Result<U64, U64>` | Decimal bytes. |
 | `String.byte_or_end` | `(self: &String, index: U64) -> U64` | The byte at `index` as a number, or 256 past the end. |
 | `String.equals_text` | `(self: &String, text: &str) -> Bool` | Whether the text is exactly these bytes. |

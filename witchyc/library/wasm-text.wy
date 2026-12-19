@@ -325,6 +325,14 @@ fn eight_digits(word: U64) -> U64:
     let quads = (pairs & 1095216660735) * 100 + ((pairs >> 16) & 1095216660735)
     return (quads & 65535) * 10000 + (quads >> 32)
 
+// Parse exactly eight decimal digits, starting in the low byte of a
+// little-endian word. Err(1) if any of the bytes is not a digit.
+pub fn parse_decimal_word(word: U64) -> Result<U64, U64>:
+    let digits = eight_digits(word)
+    if digits == 100000000:
+        return Err(1)
+    return Ok(digits)
+
 // Decimal bytes. Err(1) on empty or invalid input, Err(2) on overflow.
 // Replay a mixed block from its start so the earliest error still wins.
 pub fn parse_decimal_bytes(bytes: &[U8]) -> Result<U64, U64>:
