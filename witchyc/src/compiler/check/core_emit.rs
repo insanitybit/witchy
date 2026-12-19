@@ -2028,6 +2028,24 @@ impl<'e, 'p> Body<'e, 'p> {
             }
             a::Expression::Field(receiver, method) => {
                 if let a::Expression::Name(n) = &receiver.kind && self.lookup(n).is_none() {
+                    // `Task.spawn(&allocator, bytes, work)` and `Task.spawn(&allocator, bytes, function,
+                    // input)`: the allocator lent for the call, and the work or the input, which
+                    // holds no references, moved into the task or given back (calls.rs).
+                    if n == "Task" && method == "spawn" && let [grant, bytes, .., work] = args && matches!(args.len(), 3 | 4)
+                        && let Some(made) = expected {
+                        let grant = self.expr(grant, None)?;
+                        let grant = self.operand(grant, Use::Pass)?;
+                        let bytes = self.expr(bytes, Some(Ty::U64))?;
+                        let bytes = self.operand(bytes, Use::Pass)?;
+                        let work = self.expr(work, None)?;
+                        let given = self.val_ty(&work);
+                        if self.e.slots(given)? != 0 || self.e.slots(made)? != 0 { return out("callee without a signature", "Task.spawn"); }
+                        let work = self.operand(work, Use::Pass)?;
+                        let (input, output) = (self.e.with_names(given, &[]), self.e.with_names(made, &[]));
+                        let name = self.e.fresh_name("task-spawn");
+                        self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name} (lt s) (params (g (& s int)) (n int) (w {input})) (result {output}))")));
+                        return self.temp(format!("(call {name} {grant} {bytes} {work})"), made);
+                    }
                     // `memory.try_box(&allocator, value)`: the box, or the value back.
                     if n == "memory" && method == "try_box" && let [grant, value] = args && let Some(made) = expected {
                         let grant = self.expr(grant, None)?;
