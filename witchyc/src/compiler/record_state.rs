@@ -108,7 +108,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                     m.check(&s,format!("{index} < {}",descriptor.capacity),false)?;
                     let slot=m.bind("Option α",format!("{old} {index}"))?;
                     m.check(&s,format!("{slot} ≠ none"),false)?;
-                    m.seen_unchecked(e);m.interest(&index)?;m.write_index(&index)?;
+                    m.seen_unchecked(e);m.interest(&index)?;m.split_index(&index)?;
                     let replacement = if let Some(incoming) = incoming {
                         let (payload, nonnull) = m.payload(&s, incoming, descriptor.element)?;
                         if nonnull.is_some() { return Err(error("record unchecked replace requires actual nonempty generic payload history")); }
@@ -132,7 +132,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                     m.check(&s,format!("{index} < {}",descriptor.capacity),false)?;
                     m.check(&s,format!("{} {index} = none",descriptor.cells),false)?;
                     m.check(&s,format!("{payload} ≠ none"),false)?;
-                    m.seen_unchecked(e);m.interest(&index)?;m.write_index(&index)?;
+                    m.seen_unchecked(e);m.interest(&index)?;m.split_index(&index)?;
                     let cells=m.bind("Nat → Option α",format!("(fun j : Nat => if j = {index} then {payload} else {} j)",descriptor.cells))?;
                     s.foci.get_mut(&focus).expect("focus").cells=cells;out.push((s,Symbol::Unit));
                 }
@@ -189,6 +189,51 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                 .ok_or_else(|| error("record proof exchange requires a modeled right place"))?;
             Ok(vec![(after, Symbol::Unit)])
         }
+        Value::Storage { op: StorageOp::GetUnchecked, receiver, index, .. } if !m.is_caller() => {
+            let mut out = Vec::new();
+            for (s, receiver) in value(m, s, receiver, true)? {
+                let Symbol::Allocation(id) = receiver else { return Err(error("byte read requires an allocation")); };
+                for (s, at) in value(m, s, index, true)? {
+                    let at = scalar(&at)?;
+                    let focus = m.live_focus(&s, id)?;
+                    if !m.metadata(focus.element) { return Err(error("record byte read requires byte metadata")); }
+                    // A scan grows the proved prefix by the cell just read.
+                    // Distinguish this index when proving a quantified fact.
+                    m.interest(at)?;
+                    m.split_index(at)?;
+                    m.check(&s, format!("{at} < {}", focus.capacity), false)?;
+                    m.check(&s, format!("{} {at} ≠ none", focus.cells), false)?;
+                    m.seen_unchecked(e);
+                    out.push((s, Symbol::Nat(format!("(({} {at}).getD 256)", focus.cells))));
+                }
+            }
+            Ok(out)
+        }
+        Value::Storage { op: StorageOp::FillUnchecked, receiver, index, value: Some(payload), .. } if !m.is_caller() => {
+            let mut out = Vec::new();
+            for (s, receiver) in value(m, s, receiver, true)? {
+                let Symbol::Allocation(id) = receiver else { return Err(error("byte fill requires an allocation")); };
+                for (mut s, count) in value(m, s, index, true)? {
+                    let count = scalar(&count)?;
+                    let focus = m.live_focus(&s, id)?;
+                    if !m.metadata(focus.element) || payload.ty != focus.element {
+                        return Err(error("record byte fill requires byte metadata"));
+                    }
+                    let Value::U64(byte @ 0..=255) = payload.kind else {
+                        return Err(error("record byte fill requires a U8 literal"));
+                    };
+                    m.check(&s, format!("{count} ≤ {}", focus.capacity), false)?;
+                    m.check(&s, format!("∀ j : Nat, j < {count} → {} j = none", focus.cells), true)?;
+                    let filled = m.bind(m.cells_ty(focus.element), format!(
+                        "(fun j : Nat => if j < {count} then some ({byte} : Nat) else {} j)", focus.cells,
+                    ))?;
+                    m.seen_unchecked(e);
+                    s.foci.get_mut(&id).expect("live allocation").cells = filled;
+                    out.push((s, Symbol::Unit));
+                }
+            }
+            Ok(out)
+        }
         Value::Storage { op: StorageOp::TakePrefixUnchecked, receiver, index, .. } if !m.is_caller() => {
             let mut out = Vec::new();
             for (s, receiver) in value(m, s, receiver, true)? {
@@ -200,7 +245,7 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
                     let focus = m.live_focus(&s, id)?;
                     m.check(&s, format!("{count} ≤ {}", focus.capacity), false)?;
                     m.check(&s, format!("∀ j : Nat, j < {count} → {} j ≠ none", focus.cells), true)?;
-                    let emptied = m.bind("Nat → Option α", format!(
+                    let emptied = m.bind(m.cells_ty(focus.element), format!(
                         "(fun j : Nat => if j < {count} then none else {} j)", focus.cells,
                     ))?;
                     m.seen_unchecked(e);

@@ -1,0 +1,26 @@
+pub sealed type Slots<T>:
+    data: Allocation<T>
+    tags: Allocation<U8>
+    capacity: Usize
+    invariant capacity == memory.capacity(data)
+    invariant capacity == memory.capacity(tags)
+    invariant forall j in (0, capacity): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+
+impl<T: Any> Slots<T>:
+    pub fn shared(table: &Slots<T>, index: U64) -> Result<&T, U64>:
+        ensures match result:
+            Ok(item):
+                index < table.capacity
+                memory.cell(table.data, index, item)
+            Err(code):
+                code == 1
+        proof:
+            auto
+        if index < (*table).capacity:
+            let tag = memory.ref_unchecked(&(*table).tags, index)
+            if *tag != 0:
+                return Ok(memory.ref_unchecked(&(*table).data, index))
+        return Err(1)
+
+fn main():
+    return

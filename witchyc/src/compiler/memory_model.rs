@@ -52,7 +52,12 @@ impl Inventory{
     }}}
 }
 #[derive(Clone)]
-struct Focus {key:String,cap:String,entry:String,mutable:bool}
+struct Focus {key:String,cap:String,entry:String,mutable:bool,metadata:bool}
+impl Focus {
+    fn cells_ty(&self) -> &'static str {
+        if self.metadata { "Nat → Option Nat" } else { "Nat → Option α" }
+    }
+}
 /// What reduces an occupancy clause once a cell's contents and the written index are decided.
 /// Only equations: a lemma stated with `↔` makes `simp` add an auxiliary theorem, which the
 /// proof audit refuses.
@@ -101,8 +106,21 @@ impl Model<'_>{
             };
             Symbol::Slice(length, contents)
         },
-        Ty::Allocation(_)=>{let id=self.foci.len() as u32;let suffix=if id==0{String::new()}else{id.to_string()};self.foci.push(Focus{key:format!("key{suffix}"),cap:format!("cap{suffix}"),entry:format!("cells{suffix}"),mutable});Symbol::Allocation(id)},
-        Ty::Unsigned(s) if s.is_size() => {
+        Ty::Allocation(buffer)=>{
+            let stored = self.program.types.element_layouts()[buffer as usize].element;
+            let metadata = super::memory_contract::byte_metadata(self.contract.element, stored);
+            let id = self.foci.len() as u32;
+            let suffix = if id == 0 { String::new() } else { id.to_string() };
+            self.foci.push(Focus {
+                key: format!("key{suffix}"),
+                cap: format!("cap{suffix}"),
+                entry: format!("cells{suffix}"),
+                mutable,
+                metadata,
+            });
+            Symbol::Allocation(id)
+        }
+        Ty::Unsigned(s) if s.is_size() || super::memory_contract::byte_metadata(self.contract.element, t) => {
             let n = self.ghost("Nat")?;
             self.requires.push(format!("{n} ≤ {}", s.layout().maximum()));
             Symbol::Nat(n)
@@ -161,9 +179,30 @@ impl Model<'_>{
         Predicate::Initialized(p,i)=>{let cap=self.foci[self.buffer(p,locals,before)? as usize].cap.clone();let i=self.number(i,locals,before)?;if i!="j"{self.indices.insert(i.clone());}let c=self.cells(p,locals,cells,before,old_cells)?;format!("({i} < {cap} ∧ {c} {i} ≠ none)")},Predicate::Empty(p,i)=>{let c=self.cells(p,locals,cells,before,old_cells)?;let i=self.number(i,locals,before)?;
             // A cell a clause names is one the quantified premises are put to use at.
             if i!="j"{self.indices.insert(i.clone());}format!("({c} {i} = none)")},
-        Predicate::Cell(p,i,v)=>{let c=self.cells(p,locals,cells,before,old_cells)?;let i=self.number(i,locals,before)?;let v=match v{Element::Result=>result.ok_or_else(||error("memory proof result unavailable in requires"))?,Element::Path(p)=>self.path(p,locals,before)?};let slot=match v{Symbol::Slot(slot)=>slot.clone(),
-            // A fixed element type is a number; its stored form is `some` of it.
-            Symbol::Nat(n) if !opaque_element(self.contract.element)=>format!("some {n}"),_=>return Err(error("memory proof cell payload must be actual generic slot"))};format!("(({slot}) ≠ none ∧ {c} {i} = ({slot}))")},
+        Predicate::Cell(p, i, Element::Byte(value)) => {
+            let cells = self.cells(p, locals, cells, before, old_cells)?;
+            let index = self.number(i, locals, before)?;
+            if index != "j" { self.indices.insert(index.clone()); }
+            // The sentinel is outside every admitted byte literal, so
+            // equality here is equivalent to a present cell of that value.
+            format!("(({cells} {index}).getD 256 = ({value} : Nat))")
+        }
+        Predicate::Cell(p, i, item) => {
+            let c = self.cells(p, locals, cells, before, old_cells)?;
+            let i = self.number(i, locals, before)?;
+            let value = match item {
+                Element::Result => result.ok_or_else(|| error("memory proof result unavailable in requires"))?,
+                Element::Path(p) => self.path(p, locals, before)?,
+                Element::Byte(_) => unreachable!(),
+            };
+            let focus = &self.foci[self.buffer(p, locals, before)? as usize];
+            let slot = match value {
+                Symbol::Slot(slot) => slot.clone(),
+                Symbol::Nat(n) if focus.metadata || !opaque_element(self.contract.element) => format!("some {n}"),
+                _ => return Err(error("memory proof cell payload must be actual generic slot")),
+            };
+            format!("(({slot}) ≠ none ∧ {c} {i} = ({slot}))")
+        }
         Predicate::Utf8Boundary(p,index)=>{
             let cells=self.cells(p,locals,cells,before,old_cells)?;
             let index=self.number(index,locals,before)?;
@@ -211,7 +250,7 @@ impl Model<'_>{
         {
             self.value(s, source)?
         }
-        Value::Widen(source) if e.ty == Ty::U64 && source.ty == self.contract.element
+        Value::Widen(source) if e.ty == Ty::U64 && (source.ty == self.contract.element || super::memory_contract::byte_metadata(self.contract.element, source.ty))
             && matches!(source.ty, Ty::Unsigned(Scalar::U8 | Scalar::U16 | Scalar::U32)) =>
         {
             match self.value(s, source)? {
@@ -284,7 +323,13 @@ impl Model<'_>{
             self.seen.insert(e as *const Expr as usize);
             self.check(s,format!("{i} < {cap}"))?;
             self.check(s,format!("{cells} {i} ≠ none"))?;
-            Symbol::Slot(format!("{cells} {i}"))
+            if self.foci[id as usize].metadata {
+                // The nonempty obligation above is mandatory. The default
+                // simply makes the projection a total Lean expression.
+                Symbol::Nat(self.bind("Nat", format!("({cells} {i}).getD 256"))?)
+            } else {
+                Symbol::Slot(format!("{cells} {i}"))
+            }
         },
         // A slice of cells `from..to`: in order, within the allocation, and each holding a value
         // (docs/design-slices.md). The slice itself is not followed further by this model.
@@ -312,8 +357,8 @@ impl Model<'_>{
             if self.in_loop{return Err(error("memory proof takes a `&mut` cell reference outside loops only"));}
             let i=nat(&self.value(s,index)?)?.to_owned();let old=s.cells[&id].clone();let cap=self.foci[id as usize].cap.clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(i.clone());self.check(s,format!("{i} < {cap}"))?;self.check(s,format!("{old} {i} ≠ none"))?;
-            let any=self.ghost("α")?;
-            let updated=self.bind("Nat → Option α",format!("(fun j : Nat => if j = {i} then some {any} else {old} j)"))?;
+            let any = self.ghost(if self.foci[id as usize].metadata { "Nat" } else { "α" })?;
+            let updated=self.bind(self.foci[id as usize].cells_ty(),format!("(fun j : Nat => if j = {i} then some {any} else {old} j)"))?;
             self.cell_updates.insert(updated.clone(), CellUpdate { previous: old, index: i, kind: CellUpdateKind::Replace });
             s.cells.insert(id,updated);Symbol::Slot(format!("some {any}"))
         },
@@ -332,8 +377,8 @@ impl Model<'_>{
             self.check(s,format!("{n} ≤ {cap_from}"))?;self.check(s,format!("{n} ≤ {cap_to}"))?;
             self.check(s,format!("∀ j : Nat, (0 ≤ j ∧ j < {n}) → {source} j ≠ none"))?;
             self.check(s,format!("∀ j : Nat, (0 ≤ j ∧ j < {n}) → {dest} j = none"))?;
-            let moved=self.bind("Nat → Option α",format!("(fun j : Nat => if j < {n} then {source} j else {dest} j)"))?;
-            let emptied=self.bind("Nat → Option α",format!("(fun j : Nat => if j < {n} then none else {source} j)"))?;
+            let moved=self.bind(self.foci[to as usize].cells_ty(),format!("(fun j : Nat => if j < {n} then {source} j else {dest} j)"))?;
+            let emptied=self.bind(self.foci[from as usize].cells_ty(),format!("(fun j : Nat => if j < {n} then none else {source} j)"))?;
             s.cells.insert(to,moved);s.cells.insert(from,emptied);Symbol::Unit
         },
         // Clear an initialized Copy range without reading its payload.
@@ -355,7 +400,7 @@ impl Model<'_>{
             self.check(s, format!("{to} ≤ {cap}"))?;
             self.check_index(s, format!("∀ j : Nat, ({from} ≤ j ∧ j < {to}) → {cells} j ≠ none"), value.is_some())?;
             let range = if value.is_some() { format!("{from} ≤ j ∧ j < {to}") } else { format!("j < {to}") };
-            let emptied = self.bind("Nat → Option α", format!("(fun j : Nat => if {range} then none else {cells} j)"))?;
+            let emptied = self.bind(self.foci[b as usize].cells_ty(), format!("(fun j : Nat => if {range} then none else {cells} j)"))?;
             s.cells.insert(b, emptied);
             Symbol::Unit
         },
@@ -363,7 +408,7 @@ impl Model<'_>{
         // holding values. The word is a number nothing here knows; nothing changes.
         Value::Storage{op:StorageOp::ReadWordUnchecked,receiver,index,value:Some(count),..}=>{
             let Symbol::Allocation(b)=self.value(s,receiver)? else{return Err(error("memory proof word read requires a buffer"));};
-            if opaque_element(self.contract.element){return Err(error("memory proof word read requires a byte buffer"));}
+            if opaque_element(self.contract.element) && !self.foci[b as usize].metadata {return Err(error("memory proof word read requires a byte buffer"));}
             let a=nat(&self.value(s,index)?)?.to_string();let n=nat(&self.value(s,count)?)?.to_string();
             let cells=s.cells[&b].clone();let cap=self.foci[b as usize].cap.clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(a.clone());self.indices.insert(n.clone());
@@ -380,7 +425,7 @@ impl Model<'_>{
             let [word,count]=parts.as_slice() else{return Err(error("memory proof word write requires word and count"));};
             let Symbol::Allocation(b)=self.value(s,receiver)? else{return Err(error("memory proof word write requires a buffer"));};
             if !self.foci[b as usize].mutable{return Err(error("memory proof word write requires an exclusive borrowed focus"));}
-            if opaque_element(self.contract.element){return Err(error("memory proof word write requires a byte buffer"));}
+            if opaque_element(self.contract.element) && !self.foci[b as usize].metadata {return Err(error("memory proof word write requires a byte buffer"));}
             let a=nat(&self.value(s,index)?)?.to_string();self.value(s,word)?;let n=nat(&self.value(s,count)?)?.to_string();
             let cells=s.cells[&b].clone();let cap=self.foci[b as usize].cap.clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(a.clone());self.indices.insert(n.clone());
@@ -388,7 +433,7 @@ impl Model<'_>{
             self.check(s,format!("{a} + {n} ≤ {cap}"))?;
             self.check_index(s,format!("∀ j : Nat, ({a} ≤ j ∧ j < {a} + {n}) → {cells} j = none"),true)?;
             let bytes=self.ghost("Nat → Nat")?;
-            let written=self.bind("Nat → Option α",format!("(fun j : Nat => if j < {a} then {cells} j else if j < {a} + {n} then some ({bytes} j) else {cells} j)"))?;
+            let written=self.bind(self.foci[b as usize].cells_ty(),format!("(fun j : Nat => if j < {a} then {cells} j else if j < {a} + {n} then some ({bytes} j) else {cells} j)"))?;
             s.cells.insert(b,written);Symbol::Unit
         },
         // Preserve the source values when the slice's backing cells are visible.
@@ -412,7 +457,7 @@ impl Model<'_>{
                     format!("(fun k : Nat => some ({values} k))")
                 }
             };
-            let written = self.bind("Nat → Option α", format!("(fun j : Nat => if j < {at} then {cells} j else if j < {at} + {count} then {contents} (j - {at}) else {cells} j)"))?;
+            let written = self.bind(self.foci[target as usize].cells_ty(), format!("(fun j : Nat => if j < {at} then {cells} j else if j < {at} + {count} then {contents} (j - {at}) else {cells} j)"))?;
             s.cells.insert(target, written);
             Symbol::Unit
         },
@@ -424,7 +469,7 @@ impl Model<'_>{
             let n=nat(&self.value(s,index)?)?.to_string();
             let slot = match self.value(s, payload)? {
                 Symbol::Slot(slot) => slot,
-                Symbol::Nat(value) if !opaque_element(self.contract.element) => format!("some {value}"),
+                Symbol::Nat(value) if !opaque_element(self.contract.element) || self.foci[b as usize].metadata => format!("some {value}"),
                 _ => return Err(error("memory proof range fill requires a modeled element")),
             };
             let cells=s.cells[&b].clone();let cap=self.foci[b as usize].cap.clone();
@@ -432,7 +477,7 @@ impl Model<'_>{
             self.check(s,format!("{n} ≤ {cap}"))?;
             self.check_index(s,format!("∀ j : Nat, (0 ≤ j ∧ j < {n}) → {cells} j = none"),true)?;
             self.check(s,format!("({slot}) ≠ none"))?;
-            let filled=self.bind("Nat → Option α",format!("(fun j : Nat => if j < {n} then ({slot}) else {cells} j)"))?;
+            let filled=self.bind(self.foci[b as usize].cells_ty(),format!("(fun j : Nat => if j < {n} then ({slot}) else {cells} j)"))?;
             s.cells.insert(b,filled);Symbol::Unit
         },
         // The proved range copy: the source's cells `0..n` hold values, the target's `at..at+n`
@@ -459,7 +504,7 @@ impl Model<'_>{
             // or plain `omega`'s abstracted proof) is refused by the proof audit.
             let by=format!("intro j hj\n    apply_assumption\n    refine ⟨Nat.zero_le _, ?_⟩\n    witchy_inline_omega");
             self.check_by(s,shifted.clone(),&by)?;s.path.push(shifted);
-            let copied=self.bind("Nat → Option α",format!("(fun j : Nat => if {a} ≤ j ∧ j < {a} + {n} then {source} (j - {a}) else {dest} j)"))?;
+            let copied=self.bind(self.foci[to as usize].cells_ty(),format!("(fun j : Nat => if {a} ≤ j ∧ j < {a} + {n} then {source} (j - {a}) else {dest} j)"))?;
             // What the copy keeps of a prefix-shaped target (a Vec's), each shown by a fixed case
             // split on `j < at` and then known on this path: full cells below `at` stay full and
             // the run joins them; empty cells from `at` stay empty past the run. Both hold for any
@@ -478,27 +523,34 @@ impl Model<'_>{
             if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked take or replace requires exclusive borrowed focus"));}
             let i=nat(&self.value(s,index)?)?.to_string();
             let replacement = if let Some(incoming) = incoming {
-                let Symbol::Slot(slot) = self.value(s, incoming)? else { return Err(error("memory proof replacement requires actual generic item")); };
+                let slot = match self.value(s, incoming)? {
+                    Symbol::Nat(value) if self.foci[id as usize].metadata => format!("some {value}"),
+                    Symbol::Slot(slot) if !self.foci[id as usize].metadata => slot,
+                    _ => return Err(error("memory proof replacement requires actual generic item")),
+                };
                 self.check(s, format!("({slot}) ≠ none"))?;
                 format!("({slot})")
             } else { "none".into() };
             let old=s.cells[&id].clone();let cap=self.foci[id as usize].cap.clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(i.clone());self.check(s,format!("{i} < {cap}"))?;self.check(s,format!("{old} {i} ≠ none"))?;
-            let updated=self.bind("Nat → Option α",format!("(fun j : Nat => if j = {i} then {replacement} else {old} j)"))?;
+            let updated=self.bind(self.foci[id as usize].cells_ty(),format!("(fun j : Nat => if j = {i} then {replacement} else {old} j)"))?;
             if incoming.is_none() {
                 self.cell_updates.insert(updated.clone(), CellUpdate { previous: old.clone(), index: i.clone(), kind: CellUpdateKind::Remove });
             }
-            s.cells.insert(id,updated);Symbol::Slot(format!("{old} {i}"))
+            s.cells.insert(id,updated);
+            if self.foci[id as usize].metadata {
+                Symbol::Nat(self.bind("Nat", format!("({old} {i}).getD 256"))?)
+            } else { Symbol::Slot(format!("{old} {i}")) }
         },
         Value::Storage{op:StorageOp::InitUnchecked,receiver,index,value:Some(payload),..}=>{
             let Symbol::Allocation(id)=self.value(s,receiver)? else{return Err(error("memory proof initialization requires buffer"));};if !self.foci[id as usize].mutable{return Err(error("memory proof unchecked write requires exclusive borrowed focus"));}
             let i=nat(&self.value(s,index)?)?.to_string();let payload=self.value(s,payload)?;let slot=match payload {
                 Symbol::Slot(slot) => slot,
-                Symbol::Nat(value) if !opaque_element(self.contract.element) => format!("some {value}"),
+                Symbol::Nat(value) if !opaque_element(self.contract.element) || self.foci[id as usize].metadata => format!("some {value}"),
                 _ => return Err(error("memory proof initialization requires a modeled element")),
             };let old=s.cells[&id].clone();let cap=self.foci[id as usize].cap.clone();
             self.seen.insert(e as *const Expr as usize);self.indices.insert(i.clone());self.check(s,format!("{i} < {cap}"))?;self.check(s,format!("{old} {i} = none"))?;self.check(s,format!("({slot}) ≠ none"))?;
-            let updated=self.bind("Nat → Option α",format!("(fun j : Nat => if j = {i} then ({slot}) else {old} j)"))?;
+            let updated=self.bind(self.foci[id as usize].cells_ty(),format!("(fun j : Nat => if j = {i} then ({slot}) else {old} j)"))?;
             if slot.starts_with("some ") {
                 self.cell_updates.insert(updated.clone(), CellUpdate { previous: old, index: i, kind: CellUpdateKind::Append });
             }
@@ -530,7 +582,7 @@ impl Model<'_>{
         for (id,v) in &mut s.locals{let local=&self.function.locals[*id as usize];if local.mutable{if !matches!(local.ty,Ty::Unsigned(_))||!matches!(v,Symbol::Nat(_)){return Err(error("memory proof loop mutable head locals must be U64"));}let n=self.ghost("Nat")?;self.ranges.push(n.clone());*v=Symbol::Nat(n);}}
         // The cells may have changed, but not past the capacity: every write in the body is
         // shown to be below it.
-        for id in 0..self.foci.len(){if self.foci[id].mutable{let n=self.ghost("Nat → Option α")?;s.path.push(format!("∀ j : Nat, {} ≤ j → {n} j = none",self.foci[id].cap));s.cells.insert(id as u32,n);}}
+        for id in 0..self.foci.len(){if self.foci[id].mutable{let n=self.ghost(self.foci[id].cells_ty())?;s.path.push(format!("∀ j : Nat, {} ≤ j → {n} j = none",self.foci[id].cap));s.cells.insert(id as u32,n);}}
         Ok(s)
     }
     fn loop_body(&mut self,condition:&Expr,body:&[Stmt],invariants:&[Predicate],s:State)->Result<State>{
@@ -552,7 +604,7 @@ impl Model<'_>{
                 if !self.foci[*id as usize].mutable {
                     return Err(error("memory proof mutable record contains a shared focus"));
                 }
-                let cells = self.ghost("Nat → Option α")?;
+                let cells = self.ghost(self.foci[*id as usize].cells_ty())?;
                 s.cells.insert(*id, cells);
                 Symbol::Allocation(*id)
             }
@@ -615,7 +667,7 @@ impl Model<'_>{
         // (review: a helper writing two buffers left the other's old cells beside the callee's
         // ensures about them, and what followed was proved from the contradiction).
         let written:Vec<u32>=self.program.functions[c.definition.0 as usize].params.iter().enumerate().filter(|(_,t)|matches!(t,Ty::Borrow{mutable:true,..})).filter_map(|(i,_)|match bindings.get(&(i as u32)){Some(Symbol::Allocation(id))=>Some(*id),_=>None}).collect();
-        for id in written{if !self.foci[id as usize].mutable{return Err(error("memory proof callee writes a buffer this function holds only shared"));}if contract.mutable&&matches!(bindings.get(&contract.borrow),Some(Symbol::Allocation(focus)) if *focus==id){continue;}let fresh=self.ghost("Nat → Option α")?;s.cells.insert(id,fresh);}
+        for id in written{if !self.foci[id as usize].mutable{return Err(error("memory proof callee writes a buffer this function holds only shared"));}if contract.mutable&&matches!(bindings.get(&contract.borrow),Some(Symbol::Allocation(focus)) if *focus==id){continue;}let fresh=self.ghost(self.foci[id as usize].cells_ty())?;s.cells.insert(id,fresh);}
         let arms:Vec<(Option<u8>,Ty)>=match self.program.types.result_sum(contract.result){Some(sum)=>sum.arms.iter().enumerate().map(|(i,t)|(Some(i as u8),*t)).collect(),None=>vec![(None,contract.result)]};
         let mut out=vec![];
         for(arm,ty)in arms{self.count()?;let mut facts=vec![];
@@ -720,7 +772,7 @@ impl Model<'_>{
     }
     fn render(&mut self,checks:&[Check],identity:SourceIdentity)->Result<Goal>{
         let mut statement="∀ (α Key : Type) ".to_string();let mut intros="α Key".to_string();
-        for f in &self.foci{append(&mut statement,&format!("({} : Key) ({} : Nat) ({} : Nat → Option α) ",f.key,f.cap,f.entry))?;intros.push_str(&format!(" {} {} {}",f.key,f.cap,f.entry));}for(n,t)in &self.ghosts{append(&mut statement,&format!("({n} : {t}) "))?;intros.push_str(&format!(" {n}"));}
+        for f in &self.foci{append(&mut statement,&format!("({} : Key) ({} : Nat) ({} : {}) ",f.key,f.cap,f.entry,f.cells_ty()))?;intros.push_str(&format!(" {} {} {}",f.key,f.cap,f.entry));}for(n,t)in &self.ghosts{append(&mut statement,&format!("({n} : {t}) "))?;intros.push_str(&format!(" {n}"));}
         append(&mut statement,", ")?;for(i,f)in self.foci.iter().enumerate(){append(&mut statement,&format!("{} ≤ {} → (∀ j : Nat, {} ≤ j → {} j = none) → ",f.cap,u64::MAX,f.cap,f.entry))?;intros.push_str(&format!(" hcap{i} hout{i}"));}for(i,n)in self.ranges.iter().enumerate(){append(&mut statement,&format!("{n} ≤ {} → ",u64::MAX))?;intros.push_str(&format!(" hb{i}"));}for(i,p)in self.requires.iter().enumerate(){append(&mut statement,&format!("({p}) → "))?;intros.push_str(&format!(" hr{i}"));}for(n,t,v,_)in &self.terms{append(&mut statement,&format!("let {n} : {t} := {v}; "))?;intros.push_str(&format!(" {n}"));}
         // Factor only equal complete paths. A repeated check under the same
         // premises needs one conjunct. Each access is still covered by the typed walk.

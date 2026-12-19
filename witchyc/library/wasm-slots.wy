@@ -1,0 +1,189 @@
+// A sparse, fixed extent. A zero byte denotes a vacant payload cell.
+// The two arrays have independent lifetimes and element types.
+pub sealed type Slots<T>:
+    data: Allocation<T>
+    tags: Allocation<U8>
+    capacity: Usize
+    invariant capacity == memory.capacity(data)
+    invariant capacity == memory.capacity(tags)
+    invariant forall j in (0, capacity): memory.initialized(tags, j)
+    invariant forall j in (0, capacity): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+
+impl<T: Any> Slots<T>:
+    // Only control bytes are initialized. Failure leaves no live allocation.
+    pub fn with_capacity(allocator: &Allocator, requested: U64) -> Result<Slots<T>, U64>:
+        ensures match result:
+            Ok(output):
+                output.capacity == requested
+                memory.empty_all(output.data)
+            Err(code):
+                true
+        proof:
+            auto
+        let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
+        match allocation:
+            Ok(payload):
+                let metadata: Result<Allocation<U8>, U64> = memory.try_allocate(allocator, requested)
+                match metadata:
+                    Ok(raw):
+                        let mut tags = raw
+                        memory.fill_unchecked(&mut tags, requested, 0)
+                        return Ok(Slots(payload, tags, Usize.checked(requested)))
+                    Err(code):
+                        memory.release_allocation(payload, requested)
+                        return Err(code)
+            Err(code):
+                return Err(code)
+
+    // On failure the caller gets every element and both buffers back.
+    pub fn try_release(input: Slots<T>) -> Result<(), Slots<T>>:
+        ensures match result:
+            Ok:
+                memory.released(old(input.data))
+                memory.released(old(input.tags))
+            Err(back):
+                memory.unchanged(back.data, old(input.data))
+                memory.unchanged(back.tags, old(input.tags))
+                back.capacity == old(input.capacity)
+        proof:
+            auto
+        let capacity = input.capacity
+        let mut i: U64 = 0
+        while i < capacity:
+            invariant i <= capacity
+            invariant forall j in (0, i): memory.empty(input.data, j)
+            let tag = memory.get_unchecked(&input.tags, i)
+            if tag != 0:
+                return Err(input)
+            i += 1
+        let Slots(data, bytes, extent) = input
+        let mut tags = bytes
+        memory.take_prefix_unchecked(&mut tags, capacity)
+        memory.release_allocation(tags, capacity)
+        memory.release_allocation(data, capacity)
+        return Ok(())
+
+    // Number of addressable slots.
+    pub fn capacity(table: &Slots<T>) -> U64:
+        return (*table).capacity
+
+    // The bytes may be searched or loaded in groups under this shared loan.
+    pub fn controls(table: &Slots<T>) -> &[U8]:
+        ensures result.len() == table.capacity
+        proof:
+            auto
+        return memory.slice_unchecked(&(*table).tags, 0, (*table).capacity)
+
+    // Borrow an occupied slot. Err(1) for vacancy or an invalid index.
+    pub fn shared(table: &Slots<T>, index: U64) -> Result<&T, U64>:
+        ensures match result:
+            Ok(item):
+                index < table.capacity
+                memory.cell(table.data, index, item)
+            Err(code):
+                code == 1
+        proof:
+            auto
+        if index < (*table).capacity:
+            let tag = memory.ref_unchecked(&(*table).tags, index)
+            if *tag != 0:
+                return Ok(memory.ref_unchecked(&(*table).data, index))
+        return Err(1)
+
+    // An occupied or out-of-range index returns the item to the caller.
+    pub fn insert(self: &mut Slots<T>, index: U64, value: T) -> Result<(), T>:
+        return self.insert_tagged(index, 1, value)
+
+    // A nonzero control can carry a fingerprint. Zero is reserved for vacancy.
+    pub fn insert_tagged(self: &mut Slots<T>, index: U64, mark: U8, value: T) -> Result<(), T>:
+        ensures match result:
+            Ok:
+                index < self.capacity
+                memory.cell(self.data, index, value)
+                memory.cell(self.tags, index, mark)
+                memory.unchanged_except(self.data, old(self.data), index)
+                memory.unchanged_except(self.tags, old(self.tags), index)
+            Err(back):
+                memory.unchanged(self.data, old(self.data))
+                memory.unchanged(self.tags, old(self.tags))
+        proof:
+            auto
+        if mark == 0:
+            return Err(value)
+        if index < (*self).capacity:
+            let tag = memory.ref_unchecked(&(*self).tags, index)
+            if *tag == 0:
+                memory.init_unchecked(&mut (*self).data, index, value)
+                let previous = memory.replace_unchecked(&mut (*self).tags, index, mark)
+                return Ok(())
+        return Err(value)
+
+    // Move the item out and clear the control. Err(1) for vacancy or an invalid index.
+    pub fn take(self: &mut Slots<T>, index: U64) -> Result<T, U64>:
+        ensures match result:
+            Ok(value):
+                memory.cell(old(self.data), index, value)
+                memory.unchanged_except(self.data, old(self.data), index)
+                memory.unchanged_except(self.tags, old(self.tags), index)
+                memory.empty(self.data, index)
+                memory.cell(self.tags, index, 0)
+            Err(code):
+                code == 1
+                memory.unchanged(self.tags, old(self.tags))
+                memory.unchanged(self.data, old(self.data))
+        proof:
+            auto
+        if index < (*self).capacity:
+            let tag = memory.ref_unchecked(&(*self).tags, index)
+            if *tag != 0:
+                let value = memory.take_unchecked(&mut (*self).data, index)
+                let previous = memory.replace_unchecked(&mut (*self).tags, index, 0)
+                return Ok(value)
+        return Err(1)
+
+    // Replace an occupied value, keeping its control byte. Failure returns the incoming item.
+    pub fn replace(self: &mut Slots<T>, index: U64, value: T) -> Result<T, T>:
+        ensures memory.unchanged(self.tags, old(self.tags))
+        ensures match result:
+            Ok(prior):
+                memory.cell(old(self.data), index, prior)
+                memory.unchanged_except(self.data, old(self.data), index)
+                memory.cell(self.data, index, value)
+            Err(back):
+                memory.unchanged(self.data, old(self.data))
+        proof:
+            auto
+        if index < (*self).capacity:
+            let tag = memory.ref_unchecked(&(*self).tags, index)
+            if *tag != 0:
+                return Ok(memory.replace_unchecked(&mut (*self).data, index, value))
+        return Err(value)
+
+    // Borrow an occupied value exclusively. Err(1) for vacancy or an invalid index.
+    pub fn borrow_mut(self: &mut Slots<T>, index: U64) -> Result<&mut T, U64>:
+        ensures match result:
+            Ok(item):
+                index < self.capacity
+                memory.initialized(self.data, index)
+            Err(code):
+                code == 1
+        proof:
+            auto
+        if index < (*self).capacity:
+            let tag = memory.ref_unchecked(&(*self).tags, index)
+            if *tag != 0:
+                return Ok(memory.mut_unchecked(&mut (*self).data, index))
+        return Err(1)
+
+// Dispose of the occupied cells from low index to high, then release both arrays.
+impl<T: Any + Discard> Discard for Slots<T>:
+    fn discard(self: Slots<T>):
+        let mut table = self
+        for index in 0..table.capacity():
+            if let Ok(value) = table.take(index):
+                value.discard()
+        match table.try_release():
+            Ok:
+                return
+            Err(still_live):
+                unreachable

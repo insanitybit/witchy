@@ -12,7 +12,7 @@ struct Prefix {cells:String,length:String,full:String,empty:String}
 pub(super) struct Model<'a> {
     pub(super) types:&'a Types,pub(super) contract:Option<&'a RecordContract>,pub(super) entry:BTreeMap<u32,Symbol>,
     ghosts:Vec<(String,String)>,ranges:Vec<String>,validity:Vec<String>,pub caller:Option<Caller<'a>>,pub(super) next_focus:u32,requires:Vec<String>,prefixes:Vec<Prefix>,
-    terms:Vec<(String,String,String,usize)>,checks:Vec<Check>,indexes:BTreeSet<String>,writes:BTreeSet<String>,nodes:usize,bytes:usize,expanded:usize,
+    terms:Vec<(String,String,String,usize)>,checks:Vec<Check>,indexes:BTreeSet<String>,split_indexes:BTreeSet<String>,nodes:usize,bytes:usize,expanded:usize,
     pub(super) checked_traps:BTreeSet<usize>,
     /// The `+` and `-` nodes (and `x += n` statements) a check of this body's proof shows in range.
     pub(super) shown_arithmetic:BTreeSet<usize>,
@@ -42,12 +42,18 @@ impl Model<'_> {
     }
     pub fn ghost(&mut self,ty:&str)->Result<String>{self.count()?;let name=format!("g{}",self.ghosts.len());self.ghosts.push((name.clone(),ty.into()));Ok(name)}
     pub fn interest(&mut self,i:&str)->Result<()> {self.count()?;self.indexes.insert(i.into());Ok(())}
-    pub fn write_index(&mut self,i:&str)->Result<()> {self.count()?;self.writes.insert(i.into());Ok(())}
+    pub fn split_index(&mut self,i:&str)->Result<()> {self.count()?;self.split_indexes.insert(i.into());Ok(())}
     pub fn check(&mut self,s:&State,text:String,index:bool)->Result<()> {
         for _ in 0..=s.path.len(){self.count()?;}let text=self.bounded(text)?;self.checks.push(Check{path:s.path.clone(),text,index});Ok(())
     }
     pub fn is_caller(&self)->bool{self.caller.is_some()}
     pub(super) fn element(&self)->Option<Ty>{self.contract.map(|c|c.element)}
+    pub fn metadata(&self, element: Ty) -> bool {
+        self.contract.is_some_and(|c| super::memory_contract::byte_metadata(c.element, element))
+    }
+    pub fn cells_ty(&self, element: Ty) -> &'static str {
+        if self.metadata(element) { "Nat → Option Nat" } else { "Nat → Option α" }
+    }
     fn is_element(&self,ty:Ty)->bool{matches!(ty,Ty::Param{..})||self.contract.is_some_and(|c|c.element==ty)}
     pub fn seen_unchecked(&mut self,e:&Expr){self.seen_unchecked.insert(e as *const Expr as usize);}
     pub fn ranged_ghost(&mut self)->Result<String>{let n=self.ghost("Nat")?;self.ranges.push(n.clone());Ok(n)}
@@ -57,13 +63,24 @@ impl Model<'_> {
     pub fn needs_value(&self,e:&Expr)->bool{self.caller.as_ref().is_some_and(|c|super::contract_sites::has_record(e,c.functions))}
     pub fn record_call(&self,call:&InstanceCall)->bool{self.caller.as_ref().is_some_and(|c|c.functions[call.definition.0 as usize].contract.as_ref().is_some_and(|c|c.record.is_some()))}
     pub fn allocation(&mut self, s: &mut State, buffer: u32, capacity: String, prefix: Option<String>) -> Result<u32> {
-        self.count()?;if !self.is_caller()&&self.contract.is_some_and(|c|self.types.element_layouts()[buffer as usize].element!=c.element){return Err(error("record allocation requires actual generic element"));}let id=self.next_focus;self.next_focus+=1;let key=self.ghost("Key")?;
+        self.count()?;
+        let element = self.types.element_layouts()[buffer as usize].element;
+        if !self.is_caller() && self.contract.is_some_and(|c| c.element != element) && !self.metadata(element) {
+            return Err(error("record allocation requires actual generic element"));
+        }
+        let id = self.next_focus;
+        self.next_focus += 1;
+        let key = self.ghost("Key")?;
         for other in s.foci.values(){s.path.push((format!("{} → {key} ≠ {}",other.live,other.key),true));}
         let cells = match prefix {
             Some(cells) => cells,
+            None if self.metadata(element) => self.bind("Nat → Option Nat", "(fun _ : Nat => (none : Option Nat))".into())?,
             None => self.bind("Nat → Option α", "(fun _ : Nat => (none : Option α))".into())?,
         };
-        s.foci.insert(id,Focus{element:self.types.element_layouts()[buffer as usize].element,key,capacity,cells,provenance:"allocation",known:true,live:"True".into(),moved:None});Ok(id)
+        s.foci.insert(id, Focus {
+            element, key, capacity, cells, provenance: "allocation", known: true, live: "True".into(), moved: None,
+        });
+        Ok(id)
     }
     pub fn element_option(&self,s:&State,value:&Symbol)->Result<String>{
         match value {
@@ -195,7 +212,17 @@ impl Model<'_> {
         Ty::Allocation(i)=>{let id=self.next_focus;self.next_focus+=1;let element=self.types.element_layouts()[i as usize].element;
             // Every additional owned buffer has its own entry state. Sharing the
             // first key and contents would identify distinct live allocations.
-            let(key,capacity,cells)=if self.is_caller()||self.importing||id != 0{let k=self.ghost("Key")?;let c=self.ranged_ghost()?;let v=self.ghost("Nat → Option α")?;self.validity.push(format!("∀ j : Nat, {c} ≤ j → {v} j = none"));(k,c,v)}else{("key".into(),"cap".into(),"cells".into())};
+            // The distinguished first entry has opaque payload cells. A
+            // leading byte buffer still needs a fresh, numeric cell function.
+            let (key, capacity, cells) = if self.is_caller() || self.importing || id != 0 || self.metadata(element) {
+                let k = self.ghost("Key")?;
+                let c = self.ranged_ghost()?;
+                let v = self.ghost(self.cells_ty(element))?;
+                self.validity.push(format!("∀ j : Nat, {c} ≤ j → {v} j = none"));
+                (k, c, v)
+            } else {
+                ("key".into(), "cap".into(), "cells".into())
+            };
             s.foci.insert(id,Focus{element,key,capacity,cells,provenance:"entry",known:true,live:"True".into(),moved:None});Symbol::Allocation(id)},
         Ty::Aggregate(_)=>{let fields=self.types.get(t).expect("record").fields.iter().map(|f|f.ty).collect::<Vec<_>>();let mut values=vec![];for t in fields{values.push(self.entry_value(t,s)?);}Symbol::Record(values)},
         _=>return Err(error("record caller unsupported entry type")),
@@ -256,6 +283,12 @@ impl Model<'_> {
             Predicate::Not(p)=>format!("(¬ {})",self.predicate(p,s,result)?),
             Predicate::Binary(op,a,b)=>format!("({} {op} {})",self.predicate(a,s,result)?,self.predicate(b,s,result)?),
             Predicate::Empty(p,i)=>{let i=self.term(i,s,result)?;if i!="j"{self.interest(&i)?;}format!("({} {i} = none)",self.cells(p,s,result)?)},
+            Predicate::Cell(p, i, Term::Literal(byte)) => {
+                let i = self.term(i, s, result)?;
+                if i != "j" { self.interest(&i)?; }
+                let cells = self.cells(p, s, result)?;
+                format!("(({cells} {i}).getD 256 = ({byte} : Nat))")
+            }
             Predicate::Cell(p,i,item)=>{let i=self.term(i,s,result)?;if i!="j"{self.interest(&i)?;}let slot=self.element_term(item,s,result)?;format!("({slot} ≠ none ∧ {} {i} = {slot})",self.cells(p,s,result)?)},
             Predicate::Utf8Boundary(p,index)=>{
                 let cells=self.cells(p,s,result)?;
@@ -294,7 +327,7 @@ impl Model<'_> {
         Symbol::Unit=>Symbol::Unit,Symbol::Permission=>Symbol::Permission,
         Symbol::Nat(_)=>Symbol::Nat(self.ranged_ghost()?),Symbol::Prop(_)=>Symbol::Prop(self.ghost("Prop")?),Symbol::Element(_)=>Symbol::Element(self.ghost("α")?),
         Symbol::Record(fields)=>{let mut values=vec![];for field in fields{values.push(self.arbitrary(field,s)?);}Symbol::Record(values)},
-        Symbol::Allocation(id)=>{let key=self.ghost("Key")?;let capacity=self.ranged_ghost()?;let cells=self.ghost("Nat → Option α")?;self.validity.push(format!("∀ j : Nat, {capacity} ≤ j → {cells} j = none"));
+        Symbol::Allocation(id)=>{let key=self.ghost("Key")?;let capacity=self.ranged_ghost()?;let cells=self.ghost(self.cells_ty(self.focus(s,*id)?.element))?;self.validity.push(format!("∀ j : Nat, {capacity} ≤ j → {cells} j = none"));
             let focus=s.foci.get_mut(id).ok_or_else(||error("record loop owner missing allocation focus"))?;focus.key=key;focus.capacity=capacity;focus.cells=cells;focus.live="True".into();focus.moved=None;Symbol::Allocation(*id)},
         _=>return Err(error("record loops cannot reassign this kind of value")),
     })}
@@ -483,7 +516,7 @@ fn build_body<'a>(f:&Function,c:&'a RecordContract,types:&'a Types,functions:Opt
 }
 pub(super) fn body(f:&Function,c:&RecordContract,types:&Types)->Result<(Goal,super::record_post::OwnedPost)>{let(goal,sealed,_,_)=build_body(f,c,types,None)?;Ok((goal,sealed))}
 impl<'a> Model<'a>{
-    pub fn new(types:&'a Types,contract:Option<&'a RecordContract>,caller:Option<Caller<'a>>,nodes:usize)->Self{Self{types,contract,entry:BTreeMap::new(),ghosts:vec![],ranges:vec![],validity:vec![],caller,next_focus:0,requires:vec![],prefixes:vec![],terms:vec![],checks:vec![],indexes:BTreeSet::new(),writes:BTreeSet::new(),nodes,bytes:0,expanded:0,checked_traps:BTreeSet::new(),shown_arithmetic:BTreeSet::new(),seen_unchecked:BTreeSet::new(),before:None,sealed:Default::default(),local_prefixes:BTreeMap::new(),occupancy:BTreeMap::new(),owned_paths:vec![],functions:None,function:None,imports:BTreeSet::new(),modular:false,importing:false,call_before:None,written:vec![],locals:None,result_type:None}}
+    pub fn new(types:&'a Types,contract:Option<&'a RecordContract>,caller:Option<Caller<'a>>,nodes:usize)->Self{Self{types,contract,entry:BTreeMap::new(),ghosts:vec![],ranges:vec![],validity:vec![],caller,next_focus:0,requires:vec![],prefixes:vec![],terms:vec![],checks:vec![],indexes:BTreeSet::new(),split_indexes:BTreeSet::new(),nodes,bytes:0,expanded:0,checked_traps:BTreeSet::new(),shown_arithmetic:BTreeSet::new(),seen_unchecked:BTreeSet::new(),before:None,sealed:Default::default(),local_prefixes:BTreeMap::new(),occupancy:BTreeMap::new(),owned_paths:vec![],functions:None,function:None,imports:BTreeSet::new(),modular:false,importing:false,call_before:None,written:vec![],locals:None,result_type:None}}
     pub fn enter(&mut self,f:&Function,state:&mut State)->Result<()>{for(id,t)in f.params.iter().enumerate(){let v=self.entry_value(*t,state)?;self.entry.insert(id as u32,v);}state.locals=self.entry.clone();self.before=Some(state.clone());Ok(())}
     pub fn take_checks(&mut self,checks:Vec<Check>){self.checks=checks;}
     pub fn finish(&mut self,f:&Function,identity:SourceIdentity)->Result<Goal>{
@@ -583,7 +616,7 @@ impl<'a> Model<'a>{
             .map(|(_, name)| name).collect::<Vec<_>>();
         let point_rewrites = names.join(", ");
         let quantified_rewrites = names.iter().cloned()
-            .chain((0..m.writes.len()).map(|i| format!("hj{i}")))
+            .chain((0..m.split_indexes.len()).map(|i| format!("hj{i}")))
             .collect::<Vec<_>>().join(", ");
         for check in &remaining{let mut step=String::new();
         // What is to be shown is often a premise word for word: a type invariant carried through unchanged.
@@ -605,7 +638,7 @@ impl<'a> Model<'a>{
         }
         let mut cases=vec![];
         if check.index {
-            for(i,index)in m.writes.iter().enumerate(){cases.push(format!("by_cases hj{i} : j = {index}"));}
+            for(i,index)in m.split_indexes.iter().enumerate(){cases.push(format!("by_cases hj{i} : j = {index}"));}
             for(i,prefix)in m.prefixes.iter().enumerate(){cases.push(format!("by_cases hs{i} : j < {}",prefix.length));}
             for(i,(guard,_))in check.path.iter().enumerate(){if let Some(length)=m.local_prefixes.get(guard){cases.push(format!("by_cases hp{i} : j < {length}"));}}
             let mut occupied=occupancy_requires.iter().flat_map(|(_,c)|c.iter().cloned()).collect::<BTreeSet<_>>();

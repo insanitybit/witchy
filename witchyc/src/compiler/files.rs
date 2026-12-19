@@ -191,6 +191,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-local-service.wy", include_str!("../../library/wasm-local-service.wy")),
     ("wasm-mldsa-signer.wy", include_str!("../../library/wasm-mldsa-signer.wy")),
     ("wasm-secret.wy", include_str!("../../library/wasm-secret.wy")),
+    ("wasm-slots.wy", include_str!("../../library/wasm-slots.wy")),
     ("wasm-sort.wy", include_str!("../../library/wasm-sort.wy")),
     ("wasm-ops.wy", include_str!("../../library/wasm-ops.wy")),
     ("wasm-order.wy", include_str!("../../library/wasm-order.wy")),

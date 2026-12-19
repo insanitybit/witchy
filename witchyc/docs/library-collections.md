@@ -64,6 +64,21 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Vec<U8>.append_spare_slice` | `(vector: &mut Vec<U8>, source: &[U8]) -> Result<(), U64>` | Append into vacant cells without allocating. |
 | `Vec<U8>.extend_from_slice_mut` | `(vector: &mut Vec<U8>, allocator: &Allocator, source: &[U8]) -> Result<(), U64>` | Append the bytes of source in order. |
 
+## `import slots` (library/wasm-slots.wy)
+
+| Function | Signature | What it does |
+| --- | --- | --- |
+| `Slots<T>.with_capacity` | `(allocator: &Allocator, requested: U64) -> Result<Slots<T>, U64>` | Only control bytes are initialized. |
+| `Slots<T>.try_release` | `(input: Slots<T>) -> Result<(), Slots<T>>` | On failure the caller gets every element and both buffers back. |
+| `Slots<T>.capacity` | `(table: &Slots<T>) -> U64` | Number of addressable slots. |
+| `Slots<T>.controls` | `(table: &Slots<T>) -> &[U8]` | The bytes may be searched or loaded in groups under this shared loan. |
+| `Slots<T>.shared` | `(table: &Slots<T>, index: U64) -> Result<&T, U64>` | Borrow an occupied slot. |
+| `Slots<T>.insert` | `(self: &mut Slots<T>, index: U64, value: T) -> Result<(), T>` | An occupied or out-of-range index returns the item to the caller. |
+| `Slots<T>.insert_tagged` | `(self: &mut Slots<T>, index: U64, mark: U8, value: T) -> Result<(), T>` | A nonzero control can carry a fingerprint. |
+| `Slots<T>.take` | `(self: &mut Slots<T>, index: U64) -> Result<T, U64>` | Move the item out and clear the control. |
+| `Slots<T>.replace` | `(self: &mut Slots<T>, index: U64, value: T) -> Result<T, T>` | Replace an occupied value, keeping its control byte. |
+| `Slots<T>.borrow_mut` | `(self: &mut Slots<T>, index: U64) -> Result<&mut T, U64>` | Borrow an occupied value exclusively. |
+
 ## `import hashmap` (library/wasm-hashmap.wy)
 
 | Function | Signature | What it does |

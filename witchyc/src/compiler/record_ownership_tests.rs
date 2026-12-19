@@ -270,3 +270,31 @@ fn a_fixed_element_type_gets_the_same_ownership_proofs_as_a_generic_one(){
     assert!(body(&prepared(&narrow, &narrow_starts).unwrap(),"open").source.as_ref().unwrap().record);
     let failure=prepared(&narrow.replace("U16","U64"), &narrow_starts).err().unwrap();assert!(failure.message.contains("function contracts"),"{}",failure.message);
 }
+
+#[test]
+fn controls_and_payload_have_distinct_cell_types_in_either_field_order() {
+    let source = format!("{}\nfn main():\n    return\n", include_str!("../../library/wasm-slots.wy"));
+    let reversed = source
+        .replace("    data: Allocation<T>\n    tags: Allocation<U8>", "    tags: Allocation<U8>\n    data: Allocation<T>")
+        .replace("Slots(payload, tags,", "Slots(tags, payload,")
+        .replace("Slots(data, bytes,", "Slots(bytes, data,");
+    assert_ne!(source, reversed);
+    for text in [source, reversed] {
+        let goals = prepared(&text).unwrap();
+        for name in ["Slots.insert_tagged", "Slots.shared", "Slots.take", "Slots.try_release"] {
+            let goal = goals.iter().find(|g| g.source.as_ref().is_some_and(|s| s.function == name))
+                .unwrap_or_else(|| panic!("missing proof of {name}"));
+            assert!(goal.statement.contains("Nat → Option α"), "{name}");
+            assert!(goal.statement.contains("Nat → Option Nat"), "{name}");
+            assert!(goal.statement.contains(".getD 256"), "{name}");
+        }
+        // The checked release must still be justified for both allocations.
+        let bad = text.replace("memory.release_allocation(data, capacity)", "memory.release_allocation(data, 0)");
+        let changed = prepared(&bad).unwrap();
+        fn release(goals: &[Goal]) -> &str {
+            &goals.iter().find(|g| g.source.as_ref().is_some_and(|s| s.function == "Slots.try_release"))
+                .unwrap().statement
+        }
+        assert_ne!(release(&goals), release(&changed));
+    }
+}

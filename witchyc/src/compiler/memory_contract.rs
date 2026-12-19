@@ -21,7 +21,7 @@ pub(super) enum Number{Literal(u64),Path(Path),Capacity(Path),Add(Box<Self>,Box<
     Bound}
 #[derive(Clone,Debug)]
 #[derive(witchy_library_image::Image)]
-pub(super) enum Element{Result,Path(Path)}
+pub(super) enum Element { Result, Path(Path), Byte(u8) }
 #[derive(Clone,Debug)]
 #[derive(witchy_library_image::Image)]
 pub(super) enum Predicate{Bool(bool),Compare(&'static str,Number,Number),Not(Box<Self>),Binary(&'static str,Box<Self>,Box<Self>),Initialized(Path,Number),Empty(Path,Number),Cell(Path,Number,Element),Same(Path,Path),Except(Path,Path,Number),Unchanged(Path,Path),From(Path,Path,Number),SamePrefix(Path,Path,Number),EmptyRange(Path,Number,Number),EmptyFrom(Path,Number),EmptyAll(Path),
@@ -70,18 +70,50 @@ impl MemoryContract {
         !self.requires.is_empty() && self.requires.iter().all(|value| predicate(value, params))
     }
 }
+// A sealed record may have auxiliary byte storage in addition to
+// generic elements. The two allocations retain distinct cell types.
+pub(super) fn byte_metadata(element: Ty, stored: Ty) -> bool {
+    matches!(element, Ty::Param { .. }) && stored == Ty::Unsigned(super::scalar::Scalar::U8)
+}
+
+pub(super) fn storage_element(types: &Types, ty: Ty, element: Ty) -> Option<Ty> {
+    let Ty::Allocation(id) = ty else { return None };
+    let stored = types.element_layouts().get(id as usize)?.element;
+    (stored == element || byte_metadata(element, stored)).then_some(stored)
+}
+
 fn shape(t:Ty,element:Ty,types:&Types,depth:usize,visits:&mut usize)->Option<usize>{
     *visits+=1;if depth>16||*visits>4096{return None;}match t{
-        Ty::Bool=>Some(0),ty if ty.is_count()=>Some(0),t if t==element=>Some(0),Ty::Allocation(i) if types.element_layouts()[i as usize].element==element=>Some(1),
+        Ty::Bool=>Some(0),ty if ty.is_count()=>Some(0),t if t==element=>Some(0),
+        Ty::Allocation(i) if types.element_layouts()[i as usize].element == element
+            || depth > 0 && byte_metadata(element, types.element_layouts()[i as usize].element) => Some(1),
         Ty::Aggregate(_)=>{let r=types.get(t)?;if !matches!(r.kind,Kind::Record(_)){return None;}let mut owners=0;for f in &r.fields{owners+=shape(f.ty,element,types,depth+1,visits)?;}Some(owners)},_=>None,
     }
 }
 pub(super) fn eligible(owner:FunctionId,generics:usize,params:&[Ty],result:Ty,types:&Types)->bool{
     let Some(element)=super::record_contract::element(owner,generics,params,result,types) else{return false;};
     let mut borrows=0;let mut direct=true;let mut mutable=0;
-    for t in params{match *t{t if t==Ty::U64||t==element=>{},Ty::Borrow{pointee:super::logical_body::Pointee::Slice(id),mutable:false} if types.slice_element(id)==element=>{},Ty::Borrow{pointee,mutable:m}=>{borrows+=1;mutable+=usize::from(m);direct&=matches!(pointee.ty(),Ty::Allocation(_));if !matches!(shape(pointee.ty(),element,types,0,&mut 0),Some(1..)){return false;}},_=>return false,}}
+    for t in params {
+        match *t {
+            t if t == Ty::U64 || t == element || byte_metadata(element, t) => {}
+            Ty::Borrow { pointee: super::logical_body::Pointee::Slice(id), mutable: false }
+                if types.slice_element(id) == element => {}
+            Ty::Borrow { pointee, mutable: m } => {
+                borrows += 1;
+                mutable += usize::from(m);
+                direct &= matches!(pointee.ty(), Ty::Allocation(_));
+                if !matches!(shape(pointee.ty(), element, types, 0, &mut 0), Some(1..)) { return false; }
+            }
+            _ => return false,
+        }
+    }
     // A slice of the elements (`Vec.as_slice`) is a result like a reference to one.
-    let ordinary=matches!(result,Ty::Slice(i) if types.slice_element(i)==element)||result==element||result==Ty::Unit||result==Ty::Bool||result==Ty::U64||types.result_sum(result).is_some_and(|s|s.arms==[element,Ty::U64]||s.arms==[Ty::Unit,element]||s.arms==[element,element]);
+    let ordinary = matches!(result, Ty::Slice(i) if types.slice_element(i) == element
+        || byte_metadata(element, types.slice_element(i)))
+        || result == element || matches!(result, Ty::Unit | Ty::Bool | Ty::U64)
+        || types.result_sum(result).is_some_and(|s| {
+            s.arms == [element, Ty::U64] || s.arms == [Ty::Unit, element] || s.arms == [element, element]
+        });
     let unit_code_result=types.result_sum(result).is_some_and(|s|s.arms==[Ty::Unit,Ty::U64])&&!params.contains(&element);
     // Two direct buffers: one read and one written (a copy), or both written (a move). Or two
     // values holding buffers, one written and one read (`Vec.extend_copy_mut`): each borrowed
@@ -122,7 +154,19 @@ impl Resolve<'_>{
         a::Expression::Field(v,n)=>{let mut p=self.path(v,depth+1)?;let r=self.types.get(p.ty).ok_or_else(||error("memory contracts field requires typed record"))?;let(i,f)=r.fields.iter().enumerate().find(|(_,f)|f.name==*n).ok_or_else(||error("memory contracts unknown field"))?;p.fields.push(i);p.ty=f.ty;Ok(p)},
         _=>Err(error("memory contracts require borrowed parameter/field paths")),
     }}
-    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("memory contracts require the generic borrowed Allocation leaf"));}Ok(p)}
+    fn buffer(&mut self, e: &a::Expr, d: usize) -> Result<Path> {
+        let p = self.path(e, d)?;
+        storage_element(self.types, p.ty, self.element)
+            .ok_or_else(|| error("memory contracts require the generic borrowed Allocation leaf"))?;
+        Ok(p)
+    }
+    fn pair(&mut self, a: &a::Expr, b: &a::Expr, d: usize) -> Result<(Path, Path)> {
+        let (a, b) = (self.buffer(a, d)?, self.buffer(b, d)?);
+        if storage_element(self.types, a.ty, self.element) != storage_element(self.types, b.ty, self.element) {
+            return Err(error("memory contracts cannot compare buffers with different element types"));
+        }
+        Ok((a, b))
+    }
     fn number(&mut self,e:&a::Expr,d:usize)->Result<Number>{self.count(d)?;Ok(match &e.kind{
         a::Expression::Integer(n)=>Number::Literal(*n),a::Expression::Name(n) if self.bound.as_deref()==Some(n.as_str())=>Number::Bound,
         // `result.len()` of a returned slice: how many cells it holds (memory_model `Symbol::Slice`).
@@ -157,7 +201,21 @@ impl Resolve<'_>{
             Predicate::Forall(lo,hi,Box::new(body))
         },
         a::Expression::Binary(op@("=="|"!="|"<"|"<="|">"|">="),a,b)=>Predicate::Compare(match *op{"=="=>"=","!="=>"≠","<"=>"<","<="=>"≤",">"=>">",_=>"≥"},self.number(a,d+1)?,self.number(b,d+1)?),
-        _=>match method(e){Some(("initialized",[b,i]))=>Predicate::Initialized(self.buffer(b,d+1)?,self.number(i,d+1)?),Some(("empty",[b,i]))=>Predicate::Empty(self.buffer(b,d+1)?,self.number(i,d+1)?),Some(("cell",[b,i,v]))=>Predicate::Cell(self.buffer(b,d+1)?,self.number(i,d+1)?,self.element(v,d+1)?),Some(("same_allocation",[a,b]))=>Predicate::Same(self.buffer(a,d+1)?,self.buffer(b,d+1)?),Some(("unchanged_except",[a,b,i]))=>Predicate::Except(self.buffer(a,d+1)?,self.buffer(b,d+1)?,self.number(i,d+1)?),Some(("unchanged",[a,b]))=>Predicate::Unchanged(self.buffer(a,d+1)?,self.buffer(b,d+1)?),Some(("unchanged_from",[a,b,i]))=>Predicate::From(self.buffer(a,d+1)?,self.buffer(b,d+1)?,self.number(i,d+1)?),Some(("same_prefix",[a,b,i]))=>Predicate::SamePrefix(self.buffer(a,d+1)?,self.buffer(b,d+1)?,self.number(i,d+1)?),Some(("initialized_range",[b,lo,hi]))=>Predicate::FullRange(self.buffer(b,d+1)?,self.number(lo,d+1)?,self.number(hi,d+1)?),Some(("utf8_boundary",[b,index]))=>{
+        _=>match method(e){Some(("initialized",[b,i]))=>Predicate::Initialized(self.buffer(b,d+1)?,self.number(i,d+1)?),Some(("empty",[b,i]))=>Predicate::Empty(self.buffer(b,d+1)?,self.number(i,d+1)?),Some(("cell",[b,i,v])) => {
+            let buffer = self.buffer(b, d + 1)?;
+            let stored = storage_element(self.types, buffer.ty, self.element).expect("checked buffer");
+            let value = match (&v.kind, stored) {
+                (a::Expression::Integer(n), Ty::Unsigned(super::scalar::Scalar::U8)) =>
+                    Element::Byte(u8::try_from(*n).map_err(|_| error("a byte cell literal must fit U8"))?),
+                _ if stored == self.element => self.element(v, d + 1)?,
+                _ => {
+                    let path = self.path(v, d + 1)?;
+                    if path.ty != stored { return Err(error("a byte metadata cell needs a U8 value")); }
+                    Element::Path(path)
+                }
+            };
+            Predicate::Cell(buffer, self.number(i, d + 1)?, value)
+        },Some(("same_allocation",[a,b]))=>{let (a,b) = self.pair(a,b,d+1)?; Predicate::Same(a,b)},Some(("unchanged_except",[a,b,i]))=>{let (a,b) = self.pair(a,b,d+1)?; Predicate::Except(a,b,self.number(i,d+1)?)},Some(("unchanged",[a,b]))=>{let (a,b) = self.pair(a,b,d+1)?; Predicate::Unchanged(a,b)},Some(("unchanged_from",[a,b,i]))=>{let (a,b) = self.pair(a,b,d+1)?; Predicate::From(a,b,self.number(i,d+1)?)},Some(("same_prefix",[a,b,i]))=>{let (a,b) = self.pair(a,b,d+1)?; Predicate::SamePrefix(a,b,self.number(i,d+1)?)},Some(("initialized_range",[b,lo,hi]))=>Predicate::FullRange(self.buffer(b,d+1)?,self.number(lo,d+1)?,self.number(hi,d+1)?),Some(("utf8_boundary",[b,index]))=>{
             if self.element != Ty::Unsigned(super::scalar::Scalar::U8) {
                 return Err(error("memory.utf8_boundary requires a U8 buffer"));
             }

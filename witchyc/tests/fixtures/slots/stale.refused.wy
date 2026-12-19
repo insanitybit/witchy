@@ -1,0 +1,22 @@
+pub sealed type Slots<T>:
+    data: Allocation<T>
+    tags: Allocation<U8>
+    capacity: Usize
+    invariant capacity == memory.capacity(data)
+    invariant capacity == memory.capacity(tags)
+    invariant forall j in (0, capacity): memory.initialized(tags, j)
+    invariant forall j in (0, capacity): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+
+impl<T: Any> Slots<T>:
+    pub fn remove(table: &mut Slots<T>, index: U64) -> Result<T, U64>:
+        ensures true
+        proof:
+            auto
+        if index < (*table).capacity:
+            let mark = memory.get_unchecked(&(*table).tags, index)
+            if mark != 0:
+                return Ok(memory.take_unchecked(&mut (*table).data, index))
+        return Err(1)
+
+fn main():
+    return

@@ -1,5 +1,5 @@
 //! Typed clauses for generic records with zero or one entry allocation owner. No source body reconstruction.
-use super::{logical_body::{FunctionId,Ty},semantic_types::{Types,Kind},memory_contract::error};
+use super::{logical_body::{FunctionId,Ty},semantic_types::{Types,Kind},memory_contract::{error, storage_element, byte_metadata}};
 use crate::{ast as a,diagnostic::Diagnostic};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T,Diagnostic>;
@@ -38,14 +38,15 @@ pub(super) struct RecordContract {pub requires:Vec<Predicate>,pub ensures:Vec<(O
     pub maintains:Vec<(Option<u8>,u32,Predicate)>,
     /// The file the function was written in.
     pub module:u32,
-    /// What the one allocation holds: the generic parameter, or a fixed narrow unsigned type.
+    /// The primary element. A generic owner can also contain byte metadata.
     pub element:Ty,
     pub mutable_owner: Option<u32>}
 fn shape(t:Ty,element:Ty,types:&Types,depth:usize,visits:&mut usize)->Option<usize> {
     *visits+=1;if depth>16||*visits>4096{return None;}
     match t {
         ty if ty.is_count()=>Some(0),t if t==element=>Some(0),
-        Ty::Allocation(i) if types.element_layouts()[i as usize].element==element=>Some(1),
+        Ty::Allocation(i) if types.element_layouts()[i as usize].element == element
+            || depth > 0 && byte_metadata(element, types.element_layouts()[i as usize].element) => Some(1),
         Ty::Aggregate(_)=>{let r=types.get(t)?;if !matches!(r.kind,Kind::Record(_)){return None;}
             // A record of any number of allocations is one owner here: it is moved whole.
             let mut owners=0;for f in &r.fields{owners+=shape(f.ty,element,types,depth+1,visits)?;}if owners>=1{Some(1)}else{None}},
@@ -186,7 +187,19 @@ impl Resolve<'_> {
             if self.scope.values().any(|(i,t)|*i==id&&matches!(t,Ty::Aggregate(_)|Ty::Allocation(_))){return Err(error("record contracts consumed record parameters require old snapshots"));}
         }}Ok(p)
     }
-    fn buffer(&mut self,e:&a::Expr,d:usize)->Result<Path>{let p=self.path(e,d)?;if !matches!(p.ty,Ty::Allocation(i) if self.types.element_layouts()[i as usize].element==self.element){return Err(error("record contracts view requires the generic Allocation leaf"));}Ok(p)}
+    fn buffer(&mut self, e: &a::Expr, d: usize) -> Result<Path> {
+        let p = self.path(e, d)?;
+        storage_element(self.types, p.ty, self.element)
+            .ok_or_else(|| error("record contracts view requires the generic Allocation leaf"))?;
+        Ok(p)
+    }
+    fn pair(&mut self, a: &a::Expr, b: &a::Expr, d: usize) -> Result<(Path, Path)> {
+        let (a, b) = (self.buffer(a, d)?, self.buffer(b, d)?);
+        if storage_element(self.types, a.ty, self.element) != storage_element(self.types, b.ty, self.element) {
+            return Err(error("record contracts cannot compare buffers with different element types"));
+        }
+        Ok((a, b))
+    }
     fn term(&mut self,e:&a::Expr,d:usize)->Result<(Term,Ty)> {
         self.count(d)?;Ok(match &e.kind {
             a::Expression::Integer(n)=>(Term::Literal(*n),Ty::U64),
@@ -239,11 +252,23 @@ impl Resolve<'_> {
                 },
                 Some(("empty",[v,i]))=>Predicate::Empty(self.buffer(v,d+1)?,self.number(i,d+1)?),
                 Some(("initialized",[v,i]))=>Predicate::Not(Box::new(Predicate::Empty(self.buffer(v,d+1)?,self.number(i,d+1)?))),
-                Some(("cell",[v,i,item]))=>{let(item,t)=self.term(item,d+1)?;if t!=self.element{return Err(error("record contracts cell payload requires the generic element"));}Predicate::Cell(self.buffer(v,d+1)?,self.number(i,d+1)?,item)},
-                Some(("same_allocation",[a,b]))=>Predicate::Same(self.buffer(a,d+1)?,self.buffer(b,d+1)?),
-                Some(("unchanged",[a,b]))=>Predicate::Unchanged(self.buffer(a,d+1)?,self.buffer(b,d+1)?),
-                Some(("unchanged_except",[a,b,i]))=>Predicate::Except(self.buffer(a,d+1)?,self.buffer(b,d+1)?,self.number(i,d+1)?),
-                Some(("equal_prefix",[a,b,n]))=>Predicate::EqualPrefix(self.buffer(a,d+1)?,self.buffer(b,d+1)?,self.number(n,d+1)?),
+                Some(("cell", [v, i, item])) => {
+                    let buffer = self.buffer(v, d + 1)?;
+                    let stored = storage_element(self.types, buffer.ty, self.element).expect("checked buffer");
+                    let (term, ty) = self.term(item, d + 1)?;
+                    if byte_metadata(self.element, stored) {
+                        if !matches!(term, Term::Literal(0..=255)) {
+                            return Err(error("a byte cell requires a literal that fits U8"));
+                        }
+                    } else if ty != stored {
+                        return Err(error("record contracts cell payload requires the generic element"));
+                    }
+                    Predicate::Cell(buffer, self.number(i, d + 1)?, term)
+                }
+                Some(("same_allocation", [a, b])) => { let (a, b) = self.pair(a, b, d + 1)?; Predicate::Same(a, b) }
+                Some(("unchanged", [a, b])) => { let (a, b) = self.pair(a, b, d + 1)?; Predicate::Unchanged(a, b) }
+                Some(("unchanged_except", [a, b, i])) => { let (a, b) = self.pair(a, b, d + 1)?; Predicate::Except(a, b, self.number(i, d + 1)?) }
+                Some(("equal_prefix", [a, b, n])) => { let (a, b) = self.pair(a, b, d + 1)?; Predicate::EqualPrefix(a, b, self.number(n, d + 1)?) }
                 // Nothing stored anywhere: an empty prefix that spans the allocation.
                 Some(("empty_all",[v]))=>{let p=self.buffer(v,d+1)?;Predicate::Prefix(p.clone(),Term::Literal(0),Term::Capacity(p))},
                 Some(("released",[v]))=>{let p=self.buffer(v,d+1)?;if !self.ensures||!p.before{return Err(error("record contracts released requires old entry allocation in ensures"));}Predicate::Released(p)},

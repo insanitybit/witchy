@@ -25,6 +25,44 @@ The sealed `Vec<T>` invariant relates length and capacity to the initialized
 prefix. `memory.release_allocation` consumes an owner and requires the
 original capacity and an entirely uninitialized extent.
 
+## Sparse storage with byte controls
+
+`import slots` provides [`Slots<T>`](../library/wasm-slots.wy), a fixed
+extent with one separately allocated control byte for each payload cell.
+A zero byte means vacant. Any other byte marks an initialized cell.
+`insert_tagged` can store a fingerprint and `controls` returns a shared
+slice suitable for group reads. A fingerprint match is only a candidate.
+A map must still check the key. [The reference](library-collections.md)
+lists the operations.
+
+The proof applies to any sealed generic record with payload and byte
+allocations. Each allocation has its own identity, capacity, and state.
+For example, `Slots` proves the following clauses.
+
+```witchy
+invariant capacity == memory.capacity(data)
+invariant capacity == memory.capacity(tags)
+invariant forall j in (0, capacity): memory.initialized(tags, j)
+invariant forall j in (0, capacity): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+```
+
+The compiler models payloads as optional values of the opaque element
+type. Control cells contain optional natural numbers. A byte literal in
+`memory.cell` must fit `U8`. The internal projection of an empty byte
+cell has value 256, distinct from every admitted byte. Reading a byte
+still requires proofs of bounds and initialization. The same index and
+allocation state must justify the payload access. Taking an item clears
+its control before returning. An exclusive payload loan permits any
+replacement of that item while retaining its initialized state.
+
+Construction fills just the controls. If their allocation fails, it
+releases the still empty payload buffer. `try_release` scans the controls
+and returns the intact table on the first occupied slot. Successful
+release proves that all payload cells are empty, removes the initialized
+control prefix and releases both buffers. `Discard` disposes of occupied
+items in increasing index order. [An example](../tests/fixtures/slots/owned.wy)
+uses owned vectors and exercises failed insertion, replacement and removal.
+
 ## Fallible growth
 
 `memory.try_grow(allocator, data, capacity, length, requested)` takes an

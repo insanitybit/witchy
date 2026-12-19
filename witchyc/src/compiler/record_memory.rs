@@ -84,7 +84,19 @@ impl Model<'_>{
             mc::Predicate::Binary(op,a,b)=>format!("({} {op} {})",self.memory_predicate(a,bindings,s,old,result)?,self.memory_predicate(b,bindings,s,old,result)?),
             mc::Predicate::Initialized(p,n)=>{let f=self.memory_focus(p,bindings,s,old)?;let n=self.memory_number(n,bindings,s,old)?;format!("({n} < {} ∧ {} {n} ≠ none)",f.capacity,f.cells)},
             mc::Predicate::Empty(p,n)=>{let f=self.memory_focus(p,bindings,s,old)?;let n=self.memory_number(n,bindings,s,old)?;format!("({} {n} = none)",f.cells)},
-            mc::Predicate::Cell(p,n,item)=>{let f=self.memory_focus(p,bindings,s,old)?;let n=self.memory_number(n,bindings,s,old)?;let item=match item{mc::Element::Result=>result,mc::Element::Path(p)=>path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))?};let slot=self.element_option(s,item)?;format!("({slot} ≠ none ∧ {} {n} = {slot})",f.cells)},
+            mc::Predicate::Cell(p, n, mc::Element::Byte(value)) => {
+                let focus = self.memory_focus(p, bindings, s, old)?;
+                let index = self.memory_number(n, bindings, s, old)?;
+                format!("(({} {index}).getD 256 = ({value} : Nat))", focus.cells)
+            }
+            mc::Predicate::Cell(p, n, mc::Element::Path(item)) if self.metadata(item.ty) => {
+                let focus = self.memory_focus(p, bindings, s, old)?;
+                let index = self.memory_number(n, bindings, s, old)?;
+                let value = path(item, bindings, self.call_before.as_ref().unwrap_or(bindings))?;
+                let Symbol::Nat(byte) = value else { return Err(error("expected a byte value")); };
+                format!("({} {index} = some {byte})", focus.cells)
+            }
+            mc::Predicate::Cell(p,n,item)=>{let f=self.memory_focus(p,bindings,s,old)?;let n=self.memory_number(n,bindings,s,old)?;let item=match item{mc::Element::Byte(_) => unreachable!(), mc::Element::Result=>result,mc::Element::Path(p)=>path(p,bindings,self.call_before.as_ref().unwrap_or(bindings))?};let slot=self.element_option(s,item)?;format!("({slot} ≠ none ∧ {} {n} = {slot})",f.cells)},
             mc::Predicate::Utf8Boundary(p,index)=>{
                 let f=self.memory_focus(p,bindings,s,old)?;
                 let index=self.memory_number(index,bindings,s,old)?;
@@ -187,8 +199,13 @@ impl Model<'_>{
                 // mutable borrow reaches comes back with cells only the callee's clauses describe.
                 let owned=super::record_post::owners(&actual);if owned.is_empty(){return Err(error("owned memory import missing actual buffer"));}
                 for(id,_)in owned{if !actual_ids.insert(id){return Err(error("owned memory imports require nonoverlapping actual foci"));}let focus=self.live_focus(&snapshot,id)?;
-                    if focus.element!=element{return Err(error("owned memory import actual buffer element mismatch"));}
-                    if *mutable{after.foci.get_mut(&id).expect("focus").cells=self.ghost("Nat → Option α")?;}}
+                    if focus.element != element && !self.metadata(focus.element) {
+                        return Err(error("owned memory import actual buffer element mismatch"));
+                    }
+                    if *mutable {
+                        after.foci.get_mut(&id).expect("focus").cells = self.ghost(self.cells_ty(focus.element))?;
+                    }
+                }
                 if *mutable{
                     // A borrowed record comes back with numbers the callee chose; its clauses say which.
                     if !matches!(actual,Symbol::Allocation(_)){let changed=self.changed_numbers(&actual)?;bindings.insert(i as u32,changed.clone());written.push((i,changed));}}
