@@ -82,6 +82,17 @@ impl Body<'_, '_> {
         self.load_expression(addr, ty)
     }
 
+    // A bound on a table's contents applies only to the result of this
+    // successful read. It cannot discharge the check on the read itself.
+    fn note_element(&mut self, site: CheckSite, ty: Ty, values: &[Value]) {
+        if let [value] = values && matches!(ty, Ty::Unsigned(_))
+            && self.relations.elements.len() < 64
+            && let Some(high) = self.contents.element(site)
+        {
+            self.relations.elements.push((*value, high));
+        }
+    }
+
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Vec<Value>> {
         if (self.reuse.offset.is_some() || self.reuse.invariant.is_some())
             && let Some(op) = super::unroll::Operation::of(expr)
@@ -157,7 +168,13 @@ impl Body<'_, '_> {
                     return Ok(vec![value]);
                 }
                 let location = self.locate(place)?;
-                return self.read_location(location);
+                let values = self.read_location(location)?;
+                if !self.relations.fields.is_empty()
+                    && let Some(super::Projection::Index { site, .. }) = place.projections.last()
+                {
+                    self.note_element(CheckSite::Array(*site), expr.ty, &values);
+                }
+                return Ok(values);
             }
             Logical::Address(place) if lanes == 1 => self.place(place)?,
             Logical::Stored(place, inner) if lanes == 1 => {
@@ -249,7 +266,11 @@ impl Body<'_, '_> {
                 let index = self.one(index)?;
                 let len = checked.then(|| self.fb.ins().iconst(I64, i64::from(*length)));
                 let addr = self.index_address(addr, index, len, expr.ty, None)?;
-                return self.load_element(addr, expr.ty, lanes);
+                let values = self.load_element(addr, expr.ty, lanes)?;
+                if !self.relations.fields.is_empty() {
+                    self.note_element(CheckSite::Array(*site), expr.ty, &values);
+                }
+                return Ok(values);
             }
             Logical::SliceOf(place, length) => {
                 self.layout.array(place.ty, *length)?;
@@ -282,7 +303,11 @@ impl Body<'_, '_> {
                 let index = self.one(index)?;
                 let high = tested.and_then(|site| self.contents.limit(CheckSite::Slice(site)));
                 let addr = self.index_address(addr, index, length, expr.ty, high)?;
-                return self.load_element(addr, expr.ty, lanes);
+                let values = self.load_element(addr, expr.ty, lanes)?;
+                if !self.relations.fields.is_empty() && let Some(site) = tested {
+                    self.note_element(CheckSite::Slice(*site), expr.ty, &values);
+                }
+                return Ok(values);
             }
             // The vector prefix already relies on the exact byte projection.
             // Keep evaluation of the scalar argument, including its bounds

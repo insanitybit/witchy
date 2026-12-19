@@ -75,6 +75,18 @@ control prefix and releases both buffers. `Discard` disposes of occupied
 items in increasing index order. [An example](../tests/fixtures/slots/owned.wy)
 uses owned vectors and exercises failed insertion, replacement and removal.
 
+Consuming a table transfers both allocations to a private `SlotDrain`.
+Its cursor `at` separates an empty prefix from a suffix whose controls
+still describe occupancy. For each payload index `j`, the invariant is
+`memory.initialized(data, j) == (at <= j && !memory.cell(tags, j, 0))`.
+Taking a live item advances the cursor and transfers that item once.
+Vacancies also advance the cursor. Previous control bytes need no writes
+because the original table is no longer available. When `at == capacity`,
+the entire payload is empty. The drain can remove the initialized control
+prefix of length `extent` and release each allocation at its own size
+without another vacancy scan. The public `try_release` still checks
+occupancy and returns the complete table on failure.
+
 ## Fallible growth
 
 `memory.try_grow(allocator, data, capacity, length, requested)` takes an

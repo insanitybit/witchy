@@ -266,25 +266,38 @@ impl Body<'_, '_> {
     // been evaluated. Write consecutive full words together without
     // touching padding or assuming extra alignment.
     pub(super) fn initialize_cell(&mut self, addr: Value, ty: Ty, lanes: &[Value]) -> Result<()> {
+        let limit = if self.pairs.wide_pairs { 16 } else { 4 };
         if cfg!(all(target_arch = "aarch64", target_endian = "little"))
             && self.pairs.compact && !self.check_allocations
-            && (lanes.len() == 2 || self.pairs.store_pairs && matches!(lanes.len(), 3 | 4))
+            && (lanes.len() == 2 || self.pairs.store_pairs && (3..=limit).contains(&lanes.len()))
             && self.pairs.visits + lanes.len() / 2 <= self.pairs.limit
         {
             self.pairs.visits += lanes.len() / 2;
             let storage = self.layout.storage(ty)?;
-            if storage.size as usize == 8 * lanes.len() && storage.cells.len() == lanes.len()
-                && storage.cells.iter().enumerate().all(|(i, c)| c.bytes == 8 && c.offset as usize == i * 8)
+            let cells = &storage.cells;
+            let adjacent = |i: usize| cells[i].bytes == 8 && cells[i].offset.is_multiple_of(8)
+                && cells.get(i + 1).is_some_and(|c| c.bytes == 8 && c.offset == cells[i].offset + 8);
+            if cells.len() == lanes.len()
+                && (self.pairs.wide_pairs || storage.size as usize == 8 * lanes.len()
+                    && cells.iter().enumerate().all(|(i, c)| c.bytes == 8 && c.offset as usize == 8 * i))
+                && (0..cells.len()).any(adjacent)
             {
-                for (i, words) in lanes.chunks(2).enumerate() {
-                    let value = if let [lo, hi] = *words {
+                // A narrow field or gap ends one run. The next pair can
+                // still be initialized together at its own layout offset.
+                let mut i = 0;
+                while i < cells.len() {
+                    let cell = &cells[i];
+                    let (value, n) = if adjacent(i) {
                         self.pairs.packed += 1;
                         self.pairs.initialized += 1;
-                        self.fb.ins().iconcat(lo, hi)
+                        (self.fb.ins().iconcat(lanes[i], lanes[i + 1]), 2)
+                    } else if cell.integer_type() == I64 {
+                        (lanes[i], 1)
                     } else {
-                        words[0]
+                        (self.fb.ins().ireduce(cell.integer_type(), lanes[i]), 1)
                     };
-                    self.fb.ins().store(MemFlagsData::new(), value, addr, i as i32 * 16);
+                    self.fb.ins().store(MemFlagsData::new(), value, addr, cell.offset as i32);
+                    i += n;
                 }
                 return Ok(());
             }

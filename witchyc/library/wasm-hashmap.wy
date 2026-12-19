@@ -906,20 +906,8 @@ impl<K: Any + Discard, V: Any + Discard> Discard for Entry<K, V>:
         key.discard()
         value.discard()
 
-// Empties each cell once, in order, and discards the key and value it held.
-fn hashmap_discard_entries<K: Any + Hash + Eq + Discard, V: Any + Discard>(map: &mut HashMap<K, V>):
-    let capacity = (*map).cells.capacity()
-    for index in 0..capacity:
-        match (*map).cells.take(index):
-            Ok(entry):
-                entry.discard()
-            Err(code):
-                continue
-    (*map).count = 0
-
 impl<K: Any + Hash + Eq + Discard, V: Any + Discard> Discard for HashMap<K, V>:
     fn discard(self: HashMap<K, V>):
-        let mut rest = self
-        if rest.len() != 0:
-            hashmap_discard_entries(&mut rest)
-        rest.release()
+        // Slots disposes of entries in ascending order, key before value.
+        let HashMap(buffer, count, controls) = self
+        buffer.discard()

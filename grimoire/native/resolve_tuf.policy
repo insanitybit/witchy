@@ -9,8 +9,8 @@
 <standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:7418dc835d36ec74f4477eeb427e2225b96c91a182fe810d63fe4f45e824d001918a3b8daa8ea7aa88c452c90b40b6d3
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:f4a46d24496747f99ebf37d51958a8632d1a06ddd8dc7a521af9e86c4ae24deeb6f349dac28fe6f49bc29fbeab5a97db
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
-<standard>/wasm-slots.wy: Allocator ; digest sha384:731b710111bf065a8bf3c86e9adaa24d3629ce98f8da95005e6b4a5d1ad7ea68ef661d02fa24ca5a19454510fd2ad752
-<standard>/wasm-hashmap.wy: Allocator ; no unchecked ; digest sha384:25fdbaee17e2941f8b7a4131df2f780a663725cd45555ae49fe64d8351b53c5bec9b85b17d2b1a42b20f2919ce29dfb9
+<standard>/wasm-slots.wy: Allocator ; digest sha384:3fdaa9c83dfe213d187bad8e941a6d0b6e35e6ec1995bbc666d71c62151b37ee2dc92a7b828776c439a29336d0ab7f34
+<standard>/wasm-hashmap.wy: Allocator ; no unchecked ; digest sha384:a16c6324a64b8f6e5b80fc504d3c9987a24a57ce845c462e3ddd53a07acc25d55851cffebeddd4f42c5c6cc38be5b333
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:a31f8f67916be6da82d52d098d2a91c54091bb54238dfd591e742eb422b40d7e7583e446ac734ec9396577f7bfc215b8
 <standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0
 @package-paths: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14

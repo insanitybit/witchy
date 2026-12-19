@@ -112,6 +112,8 @@ pub(super) struct Pipeline {
     pub(super) wide_returns: bool,
     pub(super) temporaries: bool,
     field_loads: bool,
+    payload_budget: usize,
+    traversal_budget: usize,
     field_budget: usize,
     pub(super) call_ranges: bool,
     pub(super) array_inline: bool,
@@ -128,6 +130,7 @@ pub(super) struct Pipeline {
     pub(super) lookup_budget: usize,
     contents_budget: usize,
     pub(super) shared_tables: usize,
+    pub(super) linked_tables: bool,
     table_budget: Option<usize>,
     interleaved: bool,
     effects: Option<super::effects::Queries>,
@@ -154,15 +157,18 @@ pub(super) struct Pipeline {
     field_pairs: bool,
     field_word_budget: usize,
     store_pairs: bool,
+    wide_pairs: bool,
     pub(super) field_cycle_budget: usize,
     pub(super) state_words_budget: usize,
+    pub(super) descriptors: bool,
+    pub(super) publish: bool,
     word_state_budget: usize,
     threshold_budget: usize,
     motion_budget: usize,
     field_motion: bool,
     pre: bool,
     unroll: Option<usize>,
-    expansion: usize,
+    pub(super) expansion: usize,
     loop_visits: usize,
     fixed_budget: usize,
     double: bool,
@@ -173,6 +179,7 @@ pub(super) struct Pipeline {
     pub(super) lane_leaf_budget: usize,
     join_results: bool,
     pub(super) partial_budget: usize,
+    pub(super) resume: bool,
     edge_budget: usize,
     late_edge_budget: usize,
     selects: bool,
@@ -267,6 +274,7 @@ pub(super) struct Pipeline {
     captures: bool,
     specialize: bool,
     pub(super) tag_calls: bool,
+    trap_tags: bool,
     recursion: bool,
     tail_budget: Option<usize>,
     split_recursion: bool,
@@ -296,6 +304,8 @@ pub(super) struct Stats {
     pub visits: usize,
     pub special: super::inline::specialize::Work,
     pub capture_candidate: bool,
+    pub projected: bool,
+    pub moved_input: bool,
     pub takes: bool,
     pub slot_wrapper: bool,
     pub repriced_leaf: bool,
@@ -350,6 +360,7 @@ impl Pipeline {
         let mut table_bounds = literals;
         let mut contents = literals;
         let mut shared_tables = literals;
+        let mut linked_tables = literals;
         let mut bytetable = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
@@ -365,6 +376,8 @@ impl Pipeline {
         let mut arrays = scan;
         let mut temporaries = literals;
         let mut field_loads = literals;
+        let mut payloads = literals;
+        let mut traversals = literals;
         let mut array_abi = scan;
         let mut wide_returns = literals && cfg!(target_arch = "aarch64");
         let mut array_inline = scan;
@@ -401,6 +414,8 @@ impl Pipeline {
         let mut regions = literals && super::alias::enabled();
         let mut field_cycle = literals;
         let mut state_words = literals;
+        let mut descriptors = literals;
+        let mut publish = literals;
         let mut word_state = literals;
         let mut thresholds = literals;
         let mut field_motion = literals;
@@ -440,6 +455,7 @@ impl Pipeline {
         let mut table_search = lanes;
         let mut field_words = lanes;
         let mut store_pairs = cfg!(all(target_arch = "aarch64", target_endian = "little"));
+        let mut wide_pairs = store_pairs;
         let mut word_loops = quotient;
         let mut loop_bounds = literals;
         let mut dispatch = literals;
@@ -457,7 +473,9 @@ impl Pipeline {
         let mut residual = literals;
         let mut specialize = literals;
         let mut partial = literals;
+        let mut resume = literals;
         let mut tag_calls = literals;
+        let mut trap_tags = literals;
         let mut recursion = literals;
         let mut tail_calls = literals;
         let mut split_recursion = literals;
@@ -508,7 +526,9 @@ impl Pipeline {
                 "" => (),
                 "specialize" => specialize = false,
                 "partial" => partial = false,
+                "resume" => resume = false,
                 "tagcalls" => tag_calls = false,
+                "traptags" => trap_tags = false,
                 "recursion" => recursion = false,
                 "tailcalls" => tail_calls = false,
                 "splitrecursion" => split_recursion = false,
@@ -553,6 +573,7 @@ impl Pipeline {
                 "tablebounds" => table_bounds = false,
                 "contents" => contents = false,
                 "sharedtables" => shared_tables = false,
+                "linkedtables" => linked_tables = false,
                 "bytetable" => bytetable = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
@@ -584,6 +605,7 @@ impl Pipeline {
                 "tablesearch" => table_search = false,
                 "fieldwords" => field_words = false,
                 "storepairs" => store_pairs = false,
+                "widepairs" => wide_pairs = false,
                 "wordloops" => word_loops = false,
                 "loopbounds" => loop_bounds = false,
                 "dispatch" => dispatch = false,
@@ -609,6 +631,8 @@ impl Pipeline {
                 "arrays" => arrays = false,
                 "temporaries" => temporaries = false,
                 "fieldloads" => field_loads = false,
+                "payloads" => payloads = false,
+                "traversals" => traversals = false,
                 "arrayabi" => array_abi = false,
                 "widereturns" => wide_returns = false,
                 "arrayinline" => array_inline = false,
@@ -685,6 +709,8 @@ impl Pipeline {
                 "regions" => regions = false,
                 "fieldcycle" => field_cycle = false,
                 "statewords" => state_words = false,
+                "descriptors" => descriptors = false,
+                "publish" => publish = false,
                 "wordstate" => word_state = false,
                 "thresholds" => thresholds = false,
                 "fieldmotion" => field_motion = false,
@@ -736,6 +762,8 @@ impl Pipeline {
             array_inline: array_inline && calls,
             temporaries: temporaries && aggregates && ceiling != 0,
             field_loads: field_loads && aggregates && ceiling != 0,
+            payload_budget: if payloads && field_loads && aggregates { cap(65536) } else { 0 },
+            traversal_budget: if traversals && induction && joined { cap(32768) } else { 0 },
             field_budget: if field_loads && aggregates { cap(32768) } else { 0 },
             call_ranges: call_ranges && calls && ceiling != 0,
             local_streams: local_streams && ceiling != 0,
@@ -748,6 +776,7 @@ impl Pipeline {
             output_budget: if byte_output { cap(32768) } else { 0 },
             descending_budget: if descending { cap(1 << 16) } else { 0 },
             choice_budget: if choice_bounds { cap(1 << 16) } else { 0 },
+            linked_tables,
             shared_tables: if shared_tables && contents && choice_bounds && table_bounds && joined && calls && call_ranges {
                 cap(32768)
             } else { 0 },
@@ -789,6 +818,7 @@ impl Pipeline {
             ),
             field_pairs: field_pairs && pairs && joined,
             store_pairs: store_pairs && compact && pairs && joined,
+            wide_pairs,
             field_word_budget: if field_words && pairs && compact && joined && lanes && cfg!(target_endian = "little") {
                 cap(32768)
             } else { 0 },
@@ -798,6 +828,8 @@ impl Pipeline {
             pre,
             field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
             state_words_budget: if regions && field_cycle && state_words && joined { cap(65536) } else { 0 },
+            descriptors,
+            publish: descriptors && publish,
             word_state_budget: if regions && word_state { cap(32768) } else { 0 },
             threshold_budget: if thresholds && scalar { cap(32768) } else { 0 },
             unroll,
@@ -807,11 +839,13 @@ impl Pipeline {
             fixed_budget: if fixed && canonical && unroll.is_none() { cap(1 << 16) } else { 0 },
             special_clones: cap(128),
             tag_calls: tag_calls && specialize && edges && joined,
+            trap_tags,
             residual: residual && relations && specialize,
             recursion: recursion && specialize && joined,
             split_recursion,
             tail_budget: (tail_calls && recursion && specialize && joined).then_some(cap(1 << 16)),
             partial_budget: if specialize && partial { cap(8192) } else { 0 },
+            resume,
             special_leaf_budget: if specialize && relations { cap(4096) } else { 0 },
             lane_leaf_budget: if lane_leaves && specialize && joined { cap(4096) } else { 0 },
             join_results: join_results && specialize && captures && joined,
@@ -2077,7 +2111,7 @@ impl Pipeline {
         let choose = |trace| inputs(
             plan, marker, layout, self.calls, self.local_budget, self.expression_budget,
             self.returns, self.result_budget, self.scan && (self.fold || self.rangescan),
-            self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.compact && self.expression_budget != 0,
+            self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.trap_tags, self.compact && self.expression_budget != 0,
             if self.loan_values && self.calls && selective { self.loan_reads.remaining.min(128) } else { 0 },
             if selective { self.callee_budget } else { 0 }, trace,
         );
@@ -2089,7 +2123,7 @@ impl Pipeline {
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, 0, 0, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, false, 0, 0, None)?)
         } else {
             None
         };
@@ -2195,8 +2229,9 @@ impl Pipeline {
         if let (Some(report), Some(start)) = (&mut self.report, start)
             && before > self.contents_budget
         {
-            let status = if bounds.count() == 0 { "unproved" } else { "bounded" };
-            let detail = format!("bounded-inputs={} shared={}", bounds.count(), inputs.len());
+            let (elements, fields) = bounds.linked();
+            let status = if bounds.count() + elements + fields == 0 { "unproved" } else { "bounded" };
+            let detail = format!("bounded-inputs={} shared={} elements={elements} fields={fields}", bounds.count(), inputs.len());
             report.row(contracts::CONTENTS, index, "typed", &detail, format_args!(
                 "{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 before - self.contents_budget, start.elapsed().as_nanos()
@@ -2210,6 +2245,7 @@ impl Pipeline {
         index: usize,
         function: &crate::compiler::logical_body::Function,
         layout: &super::layout::Layout<'_>,
+        direct_result: bool,
     ) -> Result<super::body::aggregates::Plan, Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.aggregate_budget;
@@ -2221,6 +2257,8 @@ impl Pipeline {
             self.nested,
             self.arrays != 0,
             self.array_moves,
+            self.payload_budget != 0,
+            direct_result,
             sites.as_mut(),
         )?;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
@@ -2238,6 +2276,7 @@ impl Pipeline {
                 plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused)).map_err(error)?;
         }
         plan.field_loads = self.field_loads;
+        plan.payloads = self.payload_budget != 0;
         Ok(plan)
     }
 
@@ -2258,6 +2297,46 @@ impl Pipeline {
         Ok(())
     }
 
+    pub(super) fn traversals(&mut self, index: usize, f: &mut cranelift_codegen::ir::Function) -> Result<(), Diagnostic> {
+        let before = self.traversal_budget;
+        if before == 0 || f.dfg.mem_flags.get(cranelift_codegen::ir::MemFlagsData::new().with_notrap()).is_none() {
+            return Ok(());
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let changed = super::induction::unused::bypass(f, &mut self.traversal_budget);
+        let visits = before - self.traversal_budget;
+        if visits != 0 && let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if changed != 0 { "applied" } else { "no-match" };
+            report.row(contracts::TRAVERSALS, index, "post-simplify", "", format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{changed}\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn payloads(
+        &mut self,
+        index: usize,
+        f: &mut cranelift_codegen::ir::Function,
+        takes: Option<&[super::regions::payload::Take]>,
+    ) -> Result<(), Diagnostic> {
+        let before = self.payload_budget;
+        if before == 0 || takes.is_some_and(|t| t.is_empty()) { return Ok(()) }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let (phase, changed) = match takes {
+            Some(takes) => ("lower", super::regions::payload::prepare(f, takes, &mut self.payload_budget)),
+            None => ("placement", super::regions::payload::place(f, &mut self.payload_budget)),
+        };
+        let visits = before - self.payload_budget;
+        if visits != 0 && let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if changed != 0 { "applied" } else { "no-match" };
+            report.row(contracts::PAYLOADS, index, phase, "cells", format_args!(
+                "{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn field_loads(&mut self, index: usize, cells: usize) -> Result<(), Diagnostic> {
         if cells != 0 && let Some(report) = &mut self.report {
             report.row(contracts::FIELD_LOADS, index, "lower", "cells", format_args!(
@@ -2274,6 +2353,7 @@ impl Pipeline {
             records: self.record_copies,
             compact: self.compact && self.pairs,
             store_pairs: self.store_pairs,
+            wide_pairs: self.wide_pairs && self.store_pairs,
             recurrences: self.recurrences,
             saved_seeds: self.saved_seeds && nodes <= 512,
             recurrence_masks: self.recurrence_masks,
@@ -2915,9 +2995,13 @@ impl Pipeline {
             let counts = super::regions::cycle::state::forward(f, current, &state, &self.regions, print)
                 .unwrap_or_default();
             carried = counts.fields != 0;
+            if counts.exits != 0 {
+                current.refresh(f, true, true);
+            }
             if let (Some(report), Some(start)) = (&mut self.report, start) {
                 let status = if counts.fields != 0 { "applied" } else { "no-match" };
-                let detail = format!("fields={} refreshes={}", counts.fields, counts.refreshes);
+                let detail = format!("fields={} refreshes={} deferred={} exits={}",
+                    counts.fields, counts.refreshes, counts.deferred, counts.exits);
                 report.row(contracts::STATE_WORDS, index, "post-simplify", &detail, format_args!(
                     "{index}\t{status}\t{visits}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                     counts.reads, start.elapsed().as_nanos())).map_err(error)?;
@@ -3070,8 +3154,24 @@ impl Pipeline {
         }
         let f = &mut context.func;
         let cost = f.dfg.num_insts();
-        let token_fields = stats.takes && self.fragments && cost <= self.fragment_budget
-            && cost <= 128 && (1..=8).contains(&f.sized_stack_slots.len());
+        // A verified array take may arrive through an inlined helper.
+        // Join its straight-line setup before deciding that a private
+        // cursor lacks an entry definition.
+        let private_cursor = self.payload_budget != 0 && stats.capture_candidate
+            && cost <= 256 && (4..=48).contains(&f.dfg.num_blocks())
+            && f.dfg.mem_flags.get(cranelift_codegen::ir::MemFlagsData::new().with_notrap()).is_some();
+        // Unpacking a moved argument can introduce private copies even
+        // when each input word is read only once. Forward those copies
+        // in a straight line if no load must be kept live across a call.
+        let transfer = stats.moved_input && cost <= 128 && f.sized_stack_slots.len() <= 4
+            && f.layout.blocks().nth(1).is_none()
+            && f.layout.entry_block().is_some_and(|b| {
+                f.layout.block_insts(b).skip_while(|&i| !f.dfg.insts[i].opcode().is_call())
+                    .all(|i| !f.dfg.insts[i].opcode().can_load())
+            });
+        let token_fields = (stats.takes && cost <= 128 && f.sized_stack_slots.len() <= 8 || private_cursor || transfer)
+            && self.fragments && cost <= self.fragment_budget
+            && (1..=16).contains(&f.sized_stack_slots.len());
         // An inlined constructor can split a single straight-line setup into
         // several blocks before the first branch. Expose those stores to
         // entry-field promotion while the ordinary scan budgets allow it.
@@ -3089,7 +3189,8 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         // A borrowed word can be initialized after entry. Check the
         // incoming definitions on every path before promoting it.
-        let promote_word = stats.word_user && cost <= 512 && f.sized_stack_slots.len() <= 16;
+        let promote_word = (stats.word_user || self.trap_tags && stats.projected)
+            && cost <= 512 && f.sized_stack_slots.len() <= 16;
         stats.capture_candidate |= promote_word;
         // Avoid expanding lifetimes in large frames or revisiting
         // one-word carriers with no subword or aggregate fields.

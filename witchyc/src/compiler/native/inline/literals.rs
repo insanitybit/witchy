@@ -437,6 +437,7 @@ pub(super) fn promote_selected(
                 writes,
                 &reads,
                 live.as_ref(),
+                None,
             );
             count += reads.len();
         }
@@ -520,6 +521,7 @@ pub(in crate::compiler::native) fn carry_field(
     writes: &BTreeMap<ir::Inst, ir::Value>,
     reads: &BTreeSet<ir::Inst>,
     live: Option<&BTreeSet<ir::Block>>,
+    mut observers: Option<&mut BTreeMap<ir::Inst, Option<ir::Value>>>,
 ) {
     // An invariant already dominates every reachable use. Do not thread
     // redundant parameters around the loop or through a jump table.
@@ -542,6 +544,9 @@ pub(in crate::compiler::native) fn carry_field(
             })
         });
         for i in f.stencil.layout.block_insts(block) {
+            if let Some(place) = observers.as_mut().and_then(|uses| uses.get_mut(&i)) {
+                *place = current;
+            }
             if let Some(&value) = writes.get(&i) {
                 current = Some(value);
             } else if reads.contains(&i) {

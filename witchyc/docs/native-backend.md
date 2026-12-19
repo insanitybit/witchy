@@ -116,6 +116,50 @@ spawn site cannot establish agreement. Caller evaluation order, result
 storage, logical frame limits, and grant checks are independent of these
 choices. Descriptor values are never inferred from their types.
 
+An expanded callee can have a short return and a long alternative.
+The native compiler can keep the guard and short arm in the caller and
+enter a private continuation on the other edge. This path can carry up
+to three scalar words already read by the guard. The continuation starts
+on the selected edge, with the original argument order and the values
+observed before any mutation. The compiler charges the original logical
+frame. It declines a shortcut that reads a descriptor just to return a
+constant on equality with a single literal. A private owned sum can use
+a tag-only result when every caller immediately matches it and every arm
+with a payload traps before doing any work. Recovery, cleanup, forwarding
+and task entry all preclude this shortcut.
+
+Loop promotion can carry up to three fields of an exclusive record,
+including a direct allocation handle for plain elements. A refill edge
+reloads the state it could have changed. Deferring a scalar store requires
+an unconditional initial store, complete alias classification and a
+known value on every path to an observer. The current value is written
+before calls and returns and on the failing edge of each conditional
+trap. Stores of ownership handles stay in place.
+
+An initialized element with a tag can have its data loads delayed until
+the branch that consumes them. Moving a load past an update to the owner
+requires a distinct field of the owning record. Other stores, calls and
+ordered operations stop the motion. A small function that takes a record
+by value and passes its fields on can forward private copies even when
+each field is read once. The compiler requires a straight-line handoff
+with no loads after the first call. If a consuming traversal becomes a
+finite walk over accessible cells with no observable body, the final
+cursor is the greater of the start and limit. Every path must advance it
+by one. The allocation releases and any observable destructors remain.
+
+For a private shared table, the compiler can combine the upper bound on
+all values written to a row with the minimum proven extent of a second
+table. It ties each fact to a particular load, field offset and shared
+argument. Every reaching producer must support the fact. An unknown
+caller, mutable access to the descriptor or a possible owner exchange
+can invalidate it. The initial access still requires its own bounds check.
+
+For diagnosis, `WITCHY_NATIVE_OPT_DISABLE` accepts the comma-separated
+names `resume`, `traptags`, `descriptors`, `publish`, `payloads`,
+`traversals`, `widepairs` and `linkedtables`. The per-instance report
+includes the inlining decisions, deferred stores and refreshes, moved
+loads, removed traversals and the number of linked fields and elements.
+
 Set `WITCHY_NATIVE_ARGUMENTS=off` during compilation to compare the original
 private signatures. Use `WITCHY_NATIVE_INLINING=off` to inspect calls in
 isolation. Wasm keeps its full parameter list and suspension frames.
@@ -2147,24 +2191,31 @@ fields, unknown stores and calls other than synchronous console output
 block the rewrite. The compiler examines at most 384 instructions and
 96 edges in one function. Use `fieldcycle` to disable this forwarding.
 
-For more complex control flow, `statewords` can carry up to two
-initialized integer fields of an exclusive loan. The compiler derives
-eligible offsets from the checked record layout. It rejects ambiguous
-writes and owner exchanges and checks separate payload stores against
-loan provenance. A synchronous call that could write a field requires
-a fresh value before its next use. A single remaining load can be
-forwarded if existing definitions reach it on every path. The compiler
-keeps stores at their original sites and preserves separately proven
-nontrapping loads. The limits are 640 instructions, 128 blocks, 160
-edges, eight loop headers and four refresh sites per field.
+For more complex control flow, `statewords` can carry two initialized
+words, plus a third for a collection descriptor on the same exclusive
+loan. The compiler derives eligible offsets from the checked record
+layout. It rejects ambiguous writes and owner exchanges and checks
+separate payload stores against loan provenance. It preserves separately
+proven nontrapping loads. The limits are 640 instructions, 128 blocks,
+160 edges, eight loop headers and four refresh sites per field.
 
-After selecting a modified field, the compiler can use the second
-slot for a stable field of the same loan. Its read must dominate a
-backedge and the field must have no overlapping writes. This permits
-one entry load even when a loop executes zero times. Only whole,
-initialized scalar fields qualify. Owner pointers, inactive payloads
-and padding do not qualify. Calls that can reborrow the record prevent
-this hoist.
+After selecting a modified field, the compiler can carry a stable field
+of the same loan. Hoisting its read to entry requires that the read
+dominate a backedge, with no overlapping writes or reborrows. The field
+must be initialized even on a zero-trip path. For a descriptor this can
+include the direct allocation handle of plain elements. A synchronous
+call that may change the handle requires a fresh value before its next
+use. The compiler can refresh related words together on the refill edge
+when the loop has a path around the call. Inactive payloads and padding
+remain ineligible.
+
+The `publish` step can defer writes to one initialized scalar on this
+path. It requires a dominating store, proof that other memory accesses
+are disjoint and a known value at each observer. It writes the scalar before
+calls and returns and on the failing edge of conditional traps. The
+limits are two refresh sites, twelve conditional traps and eight other
+observers. Other stores stay in place. Disable this step with
+`WITCHY_NATIVE_OPT_DISABLE=publish` or the broader `descriptors` switch.
 
 Loop optimization checks for remaining calls when inlining has left
 unused function declarations in a body of at most 640 instructions.
@@ -2333,16 +2384,17 @@ qualify. The pass stops at 160 pairs and 24 levels. The `pressure`
 report includes `paired=` with the number of store pairs. Disable
 packing with `WITCHY_NATIVE_OPT_DISABLE=fieldpairs`.
 
-On little-endian ARM64, initializing a verified uninitialized cell
-can use register-pair stores for two to four contiguous eight-byte
-words. The compiler checks every field offset and width and writes
-an odd last word separately. All operands are evaluated first. This
-keeps allocation checks, replacement and partial layouts on their
+On little-endian ARM64, a verified uninitialized cell of up to sixteen
+fields can use register-pair stores for adjacent eight-byte words.
+The compiler checks each offset and width. It leaves padding untouched
+and writes narrow fields and unpaired words separately. All operands
+are evaluated first. Allocation checks and replacement keep their
 existing paths. A short inlined arm can include the integer pair
 adapter, with its full cost charged to expansion. Inspect
-`initialized=` under `pairs`. Disable these additional stores with
-`WITCHY_NATIVE_OPT_DISABLE=storepairs`. The original two-word
-token initialization also responds to the broader `pairs` switch.
+`initialized=` under `pairs`. Set `WITCHY_NATIVE_OPT_DISABLE=widepairs`
+to restore the original limit of two to four contiguous words.
+The `storepairs` switch disables paired allocation initialization.
+The original two-word token initialization responds to `pairs`.
 
 The `frames` pass can also drop an earlier initializer of a private
 stack slot when later stores in the same block cover all its bytes

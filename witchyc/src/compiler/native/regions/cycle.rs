@@ -311,6 +311,6 @@ fn carry(
     let before = f.layout.last_inst(entry)?;
     let mut c = FuncCursor::new(f).at_inst(before);
     let initial = c.ins().load(cell.ty, flags, base, cell.start as i32);
-    carry_field(f, entry, initial, &incoming, &writes, &reads, None);
+    carry_field(f, entry, initial, &incoming, &writes, &reads, None, None);
     Some(reads.len())
 }

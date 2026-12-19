@@ -203,7 +203,7 @@ impl Candidates {
                     let id = FuncId::from_u32(n.index);
                     calls += 1;
                     if slot && let Some(path) = self.paths.get(&id) {
-                        if guarded { return None; }
+                        if guarded || path.decline { return None; }
                         guarded = true;
                         size += path.body.dfg.num_insts();
                         bytes = bytes.checked_add(path.frame)?;
@@ -477,8 +477,8 @@ struct Caller<'a> {
 impl<'a> Caller<'a> {
     fn partial(&mut self, callee: FuncId, caller: &ir::Function, site: ir::Inst,
                arguments: &[ir::Value]) -> InlineCommand<'a> {
-        // A partial copy has exactly one call back to the original
-        // function. Do not visit that call again.
+        // The fallback targets the original or its private continuation.
+        // Do not visit that call a second time.
         let work = &mut self.stats.special;
         if let Some(path) = self.candidates.paths.get(&callee)
             && work.clones < work.limit && path.frame <= self.frame
@@ -488,9 +488,13 @@ impl<'a> Caller<'a> {
             let cost = path.body.dfg.num_insts();
             work.attempts += 1;
             work.visits += cost;
+            if path.decline {
+                work.record(site, "guard-cost");
+                return InlineCommand::KeepCall;
+            }
             work.clones += 1;
             work.growth += cost;
-            work.record(site, "short-return");
+            work.record(site, path.decision);
             self.frame -= path.frame;
             self.instructions -= cost;
             let stack = arguments.iter().any(|&v| stack_address(&caller.dfg, v).is_some());

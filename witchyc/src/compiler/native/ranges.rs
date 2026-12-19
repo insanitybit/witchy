@@ -602,7 +602,36 @@ fn eliminate_with(
     choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool,
 ) {
     eliminate_with_tables(f, flow, mode, descending_budget, choice_budget, bounds, call_ranges,
-        &Tables::default(), &[]);
+        &Tables::default(), &[], &Relations::default());
+}
+
+// Two independent guarantees meet after a checked accessor is inlined.
+// The index originated at one particular load. The other word must still
+// be a direct, full-width read of the same shared entry descriptor.
+#[derive(Default)]
+pub(super) struct Relations {
+    pub elements: Vec<(Value, u64)>,
+    pub fields: Vec<(Value, u32, u64, u64)>,
+}
+
+impl Relations {
+    fn interval(&self, f: &Function, flow: &super::alias::Flow, i: cranelift_codegen::ir::Inst) -> Option<(u64, u64)> {
+        let d = &f.dfg;
+        let value = d.first_result(i);
+        if self.fields.is_empty() || d.value_type(value) != I64 { return None }
+        if let Some(&(_, high)) = self.elements.iter().find(|(v, _)| *v == value) {
+            return Some((0, high));
+        }
+        let Data::Load { opcode: Op::Load, arg, offset, flags } = d.insts[i] else { return None };
+        let mode = d.mem_flags[flags].with_alias_region(None);
+        if mode != cranelift_codegen::ir::MemFlagsData::new()
+            && mode != cranelift_codegen::ir::MemFlagsData::new().with_notrap() { return None }
+        let (base, _, delta) = super::regions::direct_place(f, Some(flow), arg)?;
+        let position = u32::try_from(delta.checked_add(offset.into())?).ok()?;
+        self.fields.iter().find_map(|&(v, field, low, high)| {
+            (base == v && field == position).then_some((low, high))
+        })
+    }
 }
 
 // Local to this lowering. Recheck both operands at the original trap
@@ -634,9 +663,10 @@ impl Lookup {
 pub(super) fn eliminate_with_tables(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
     choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool, tables: &Tables, lookups: &[Lookup],
+    relations: &Relations,
 ) {
     let dfg = &f.dfg;
-    let lookup = *choice_budget > 0 && tables.available(f);
+    let lookup = *choice_budget > 0 && (tables.available(f) || !relations.fields.is_empty());
     if !f.layout.blocks().any(|b| {
         f.layout
             .block_insts(b)
@@ -783,7 +813,10 @@ pub(super) fn eliminate_with_tables(
                 }
                 Op::Load | Op::Uextend if lookup && choices.remaining > 0 && facts.bounds.len() <= 22 => {
                     choices.remaining -= 1;
-                    if let Some((low, high)) = tables.lookup(f, &facts, i) {
+                    if let Some((low, high)) = relations.interval(f, flow, i) {
+                        facts.interval(dfg.first_result(i), low, high);
+                        if explain { eprintln!("{} {i} shared table range {low}..={high}", f.name); }
+                    } else if let Some((low, high)) = tables.lookup(f, &facts, i) {
                         facts.interval(dfg.first_result(i), low, high);
                         if explain { eprintln!("{} {i} immutable table range {low}..={high}", f.name); }
                     }

@@ -81,6 +81,26 @@ pub(super) const FIELD_LOADS: Contract = Contract {
     consumers: "inline,regions,Cranelift",
 };
 
+pub(super) const TRAVERSALS: Contract = Contract {
+    name: "traversals",
+    requires: "finite unsigned induction,acyclic interior,one advancing cursor",
+    reads: "reachable joins,step,all path effects,load flags",
+    writes: "exit edge,final cursor",
+    invalidates: "flow,uses,loops",
+    charges: "instructions,interior blocks",
+    consumers: "Cranelift",
+};
+
+pub(super) const PAYLOADS: Contract = Contract {
+    name: "payloads",
+    requires: "accessible ordinary loads,one consuming arm,no intervening observer or clobber",
+    reads: "typed take,descriptor projection,uses,unique incoming edges",
+    writes: "load placement",
+    invalidates: "instruction order",
+    charges: "take groups,instructions,edge operands,placement walks",
+    consumers: "inline,Cranelift",
+};
+
 pub(super) const FIELD_CYCLE: Contract = Contract {
     name: "fieldcycle",
     requires: "direct mutable loan,unchanged field address,complete write set",
@@ -93,11 +113,11 @@ pub(super) const FIELD_CYCLE: Contract = Contract {
 
 pub(super) const STATE_WORDS: Contract = Contract {
     name: "statewords",
-    requires: "initialized exclusive scalar fields,known store roots,synchronous calls",
-    reads: "post-inline control,loan projections,call effects,liveness",
-    writes: "field arguments,entry loads,live refreshes,forwarded loads",
-    invalidates: "arguments,definitions,uses",
-    charges: "body size,fields,edges,refresh sites",
+    requires: "initialized exclusive fields,known store roots,synchronous calls",
+    reads: "post-inline control,loan projections,owner offsets,call effects,liveness",
+    writes: "field arguments,entry loads,live refreshes,forwarded loads,stores at observers",
+    invalidates: "arguments,definitions,uses,control after trap splitting",
+    charges: "body size,fields,edges,refresh sites,conditional exits",
     consumers: "induction,lateedges,selects,Cranelift",
 };
 
@@ -442,7 +462,7 @@ pub(super) const SPECIALIZE: Contract = Contract {
     name: "specialize",
     requires: "private callee",
     reads: "arguments,reachable blocks,result tests,recursive edges,promoted fields",
-    writes: "inlined residual,wrapper or recursive step,joined return values",
+    writes: "inlined residual,entry continuation,wrapper or recursive step,joined return values",
     invalidates: "flow,uses,call costs,roots",
     charges: "callee visits,clones,growth",
     consumers: "captures,edges",

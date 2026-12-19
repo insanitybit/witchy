@@ -74,7 +74,9 @@ struct Body<'a, 'b> {
     choices: &'b aggregates::Plan,
     contents: &'b contents::Bounds,
     lookups: Vec<super::ranges::Lookup>,
+    relations: super::ranges::Relations,
     accessible_cells: usize,
+    takes: Vec<super::regions::payload::Take>,
     pairs: &'b mut pairs::Pairs,
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
@@ -139,7 +141,9 @@ pub(super) struct Lowered {
     pub numbers: super::alias::NumericInputs,
     pub bounds: Vec<(Value, u64, u64)>,
     pub lookups: Vec<super::ranges::Lookup>,
+    pub relations: super::ranges::Relations,
     pub accessible_cells: usize,
+    pub takes: Vec<super::regions::payload::Take>,
 }
 
 pub(super) fn lower(
@@ -157,6 +161,7 @@ pub(super) fn lower(
     entry_function: bool,
     check_allocations: bool,
     price_guards: bool,
+    resume_guards: bool,
     promote_fields: bool,
     carry_state: bool,
     choices: &aggregates::Plan,
@@ -179,7 +184,9 @@ pub(super) fn lower(
         choices,
         contents,
         lookups: Vec::new(),
+        relations: Default::default(),
         accessible_cells: 0,
+        takes: Vec::new(),
         pairs,
         loops,
         reuse: Default::default(),
@@ -296,6 +303,7 @@ pub(super) fn lower(
     let mut mutable_words = Vec::new();
     let mut state_words = Vec::new();
     let mut fields_left = 64usize;
+    let mut guard_fields = 32usize;
     let mut views = Vec::new();
     let mut numbers = super::alias::NumericInputs::default();
     let mut bounds = Vec::new();
@@ -370,6 +378,9 @@ pub(super) fn lower(
         match (values.as_slice(), *ty) {
             ([value], Ty::U64) => numbers.insert(*value),
             ([value], Ty::Borrow { mutable: false, pointee }) => {
+                for &(slot, offset, low, high) in &contents.fields {
+                    if slot == i { body.relations.fields.push((*value, offset, low, high)) }
+                }
                 if let Some(a) = layout.types.get(pointee.ty())
                     && let crate::compiler::semantic_types::Kind::Array(element, n) = a.kind
                 {
@@ -411,6 +422,16 @@ pub(super) fn lower(
             }
             roots.push((*value, root));
         } else if let Ty::Borrow { mutable, pointee } = *ty {
+            // An exclusive record can own elements containing other
+            // owners. Its direct scalar fields are still initialized.
+            // Passing such a guard to a continuation grants no alias
+            // region for the record and no access through the owner.
+            if resume_guards && mutable && entry_words.len() < 8
+                && let [base] = values.as_slice()
+            {
+                let mask = record_words(layout, pointee.ty(), 0, 0, &mut guard_fields)?;
+                if mask != 0 { entry_words.push((*base, mask)); }
+            }
             // A shared record can contain interior-mutable cells. It
             // need not qualify for an alias region. Only record exact
             // physical words, excluding all padding and indirect data.
@@ -497,7 +518,9 @@ pub(super) fn lower(
         numbers,
         bounds,
         lookups: body.lookups,
+        relations: body.relations,
         accessible_cells: body.accessible_cells,
+        takes: body.takes,
     })
 }
 

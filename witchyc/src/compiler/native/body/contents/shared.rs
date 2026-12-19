@@ -8,11 +8,70 @@ use crate::compiler::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy)]
+struct Word {
+    ordinal: u32,
+    low: u64,
+    high: u64,
+}
+
+#[derive(Clone)]
 struct Column {
     member: Option<u32>,
     pointer: u32,
     high: u64,
+    words: Vec<Word>,
+}
+
+impl Column {
+    // All producers must describe the same storage projection. Each
+    // scalar survives independently, over the union of possible values.
+    // In particular a length check must hold for the shortest producer.
+    fn join(&mut self, other: &Self) -> bool {
+        if (self.member, self.pointer) != (other.member, other.pointer) {
+            return false;
+        }
+        self.high = self.high.max(other.high);
+        self.words.retain_mut(|word| {
+            let Ok(i) = other.words.binary_search_by_key(&word.ordinal, |w| w.ordinal) else {
+                return false;
+            };
+            word.low = word.low.min(other.words[i].low);
+            word.high = word.high.max(other.words[i].high);
+            true
+        });
+        true
+    }
+}
+
+// Element writes through a loan need not change the surrounding
+// descriptor. Rewrapping the allocation, exchanging owners, or losing
+// track of a descriptor write invalidates all of its scalar fields.
+#[derive(Default)]
+pub(super) struct Descriptors {
+    fixed: Vec<(usize, Vec<(u32, u64)>)>,
+    invalid: u16,
+}
+
+impl Descriptors {
+    pub(super) fn invalidate(&mut self, id: usize) {
+        self.invalid |= 1 << id;
+    }
+
+    pub(super) fn record(&mut self, id: usize, words: Vec<(u32, u64)>) {
+        if self.fixed.iter().any(|(owner, _)| *owner == id) || words.is_empty() {
+            self.invalidate(id);
+        } else if self.invalid & (1 << id) == 0 {
+            self.fixed.push((id, words));
+        }
+    }
+
+    fn words(&self, id: usize) -> Vec<Word> {
+        if self.invalid & (1 << id) != 0 { return vec![] }
+        let Some((_, words)) = self.fixed.iter().find(|(i, _)| *i == id) else { return vec![] };
+        // Constructor fields are recorded in source ordinal order.
+        words.iter().map(|&(ordinal, n)| Word { ordinal, low: n, high: n }).collect()
+    }
 }
 
 pub(in crate::compiler::native) struct Argument {
@@ -21,6 +80,33 @@ pub(in crate::compiler::native) struct Argument {
 }
 
 pub(in crate::compiler::native) type Inputs = BTreeMap<usize, Vec<Argument>>;
+
+impl Argument {
+    // Translate source ordinals with the concrete specialization's
+    // physical layout. Parameter projection is handled at ABI binding.
+    pub(super) fn fields(&self, f: &Function, layout: &Layout, out: &mut Vec<(usize, u32, u64, u64)>) {
+        let Ty::Borrow { mutable: false, pointee } = f.params[self.slot] else { return };
+        for col in &self.columns {
+            if col.words.is_empty() { continue }
+            let (owner, base) = match col.member {
+                Some(member) => {
+                    let Ok(field) = layout.field(pointee.ty(), member) else { continue };
+                    (field.ty, field.byte_offset)
+                }
+                None => (pointee.ty(), 0),
+            };
+            for &Word { ordinal, low, high } in &col.words {
+                if out.len() == 16 { return }
+                if let Ok(field) = layout.field(owner, ordinal)
+                    && matches!(field.ty, Ty::Unsigned(s) if s.layout().size == 8)
+                    && let Some(offset) = base.checked_add(field.byte_offset)
+                {
+                    out.push((self.slot, offset, low, high));
+                }
+            }
+        }
+    }
+}
 
 impl Scan<'_> {
     // A fresh root for each incoming field. A source field can be
@@ -48,15 +134,16 @@ impl Scan<'_> {
     fn exported(&mut self, f: &Function) -> Option<Vec<Column>> {
         let Object(id, view) = self.function(f, &[], 0)? else { return None };
         let high = |i| self.high(i).filter(|&n| n < u64::MAX);
+        let words = |i| self.descriptors.as_ref().map(|d| d.words(i)).unwrap_or_default();
         match view {
-            Owner(pointer) => Some(vec![Column { member: None, pointer, high: high(id)? }]),
+            Owner(pointer) => Some(vec![Column { member: None, pointer, high: high(id)?, words: words(id) }]),
             Record => {
                 let mut columns = Vec::new();
                 for &(parent, member, child, pointer) in &self.members {
                     if parent == id
                         && let Some(high) = high(child)
                     {
-                        columns.push(Column { member: Some(member), pointer, high });
+                        columns.push(Column { member: Some(member), pointer, high, words: words(child) });
                     }
                 }
                 (!columns.is_empty()).then_some(columns)
@@ -421,6 +508,7 @@ fn selection(
     layout: &Layout,
     private: &Private,
     budget: usize,
+    linked: bool,
 ) -> Option<(Calls, BTreeMap<usize, Vec<Column>>)> {
     let tasks = private.adapters.as_ref()?;
     if plan.instances.len() > 256 || budget < 64 {
@@ -477,6 +565,7 @@ fn selection(
         }
         let limit = calls.left.min(4096);
         let mut scan = Scan::new(plan, layout, limit);
+        scan.descriptors = linked.then(Descriptors::default);
         if let Some(cols) = scan.exported(f) {
             exports.insert(i, cols);
         }
@@ -533,9 +622,10 @@ pub(in crate::compiler::native) fn incoming(
     layout: &Layout,
     private: &mut Private,
     budget: usize,
+    linked: bool,
 ) -> Inputs {
     let mut inputs = Inputs::new();
-    let Some((calls, exports)) = selection(plan, layout, private, budget) else { return inputs };
+    let Some((calls, exports)) = selection(plan, layout, private, budget, linked) else { return inputs };
     let mut left = calls.left;
     let mut sites = vec![];
     for &(i, slot) in calls.uses.keys() {
@@ -548,7 +638,7 @@ pub(in crate::compiler::native) fn incoming(
         if calls.sources(plan, (i, slot), 0, &mut left, &mut sites).is_none() {
             continue;
         }
-        let mut agreed = None;
+        let mut agreed: Option<Vec<Column>> = None;
         let valid = sites.iter().all(|s| {
             let Actual::Local((caller, id)) = *s else { return false };
             let src = &plan.instances[caller].function;
@@ -560,10 +650,21 @@ pub(in crate::compiler::native) fn incoming(
             let Some(cols) = call.instance.and_then(|target| exports.get(&(target as usize))) else {
                 return false;
             };
-            agreed.get_or_insert(cols) == &cols
+            if linked {
+                let cost: usize = cols.iter().map(|c| 1 + c.words.len()).sum();
+                let Some(remaining) = left.checked_sub(cost) else { return false };
+                left = remaining;
+            }
+            let Some(first) = &mut agreed else {
+                agreed = Some(cols.clone());
+                return true;
+            };
+            first.len() == cols.len() && first.iter_mut().zip(cols).all(|(a, b)| {
+                (linked || a.high == b.high) && a.join(b)
+            })
         });
-        if valid && let Some(cols) = agreed {
-            inputs.entry(i).or_default().push(Argument { slot, columns: cols.clone() });
+        if valid && let Some(columns) = agreed {
+            inputs.entry(i).or_default().push(Argument { slot, columns });
         }
     }
     for &i in inputs.keys() {

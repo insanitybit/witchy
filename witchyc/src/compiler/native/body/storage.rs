@@ -556,6 +556,21 @@ impl Body<'_, '_> {
             GetUnchecked | TakeUnchecked => {
                 let mode = if op == TakeUnchecked { 1 } else { 2 };
                 let address = self.allocation_range(base, index, one, stride, mode)?;
+                // The checked operation establishes an initialized
+                // element at this address. A consumer may need just
+                // its tag. Keep the take and range effects in place.
+                if self.choices.payloads && !self.check_allocations {
+                    let values = self.load_cells(address, element, super::MemFlagsData::new().with_notrap())?;
+                    if self.loops.measure {
+                        self.accessible_cells += values.len();
+                    }
+                    if values.len() > 1 && op == TakeUnchecked && self.takes.len() < 8 {
+                        self.takes.push(super::super::regions::payload::Take {
+                            handle: base, address, last: *values.last().unwrap(),
+                        });
+                    }
+                    return Ok(values);
+                }
                 return self.load_typed(address, element);
             }
             RefUnchecked | MutUnchecked => return Ok(vec![self.allocation_range(base, index, one, stride, 2)?]),

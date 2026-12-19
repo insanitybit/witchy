@@ -277,29 +277,38 @@ fn controls_and_payload_have_distinct_cell_types_in_either_field_order() {
     let reversed = source
         .replace("    data: Allocation<T>\n    tags: Allocation<U8>", "    tags: Allocation<U8>\n    data: Allocation<T>")
         .replace("Slots(payload, tags,", "Slots(tags, payload,")
-        .replace("Slots(data, bytes,", "Slots(bytes, data,");
+        .replace("Slots(data, bytes,", "Slots(bytes, data,")
+        .replace("Slots(data, tags,", "Slots(tags, data,")
+        .replace("SlotDrain(data, tags,", "SlotDrain(tags, data,")
+        .replace("SlotDrain(data, bytes,", "SlotDrain(bytes, data,");
     assert_ne!(source, reversed);
     for text in [source, reversed] {
         let goals = prepared(&text).unwrap();
-        for name in ["Slots.insert_tagged", "Slots.shared", "Slots.take", "Slots.try_release"] {
+        for name in ["Slots.insert_tagged", "Slots.shared", "Slots.take", "Slots.try_release",
+                     "SlotDrain.step", "SlotDrain.finish"] {
             let goal = goals.iter().find(|g| g.source.as_ref().is_some_and(|s| s.function == name))
                 .unwrap_or_else(|| panic!("missing proof of {name}"));
             assert!(goal.statement.contains("Nat → Option α"), "{name}");
             assert!(goal.statement.contains("Nat → Option Nat"), "{name}");
             assert!(goal.statement.contains(".getD 256"), "{name}");
         }
-        fn release(goals: &[Goal]) -> &str {
-            &goals.iter().find(|g| g.source.as_ref().is_some_and(|s| s.function == "Slots.try_release"))
+        fn release<'a>(goals: &'a [Goal], name: &str) -> &'a str {
+            &goals.iter().find(|g| g.source.as_ref().is_some_and(|s| s.function == name))
                 .unwrap().statement
         }
         // Only the control allocation includes padding. Changing either
         // release to use the other allocation's length must change its proof.
-        for (buffer, length, wrong) in [("data", "count", "extent"), ("tags", "extent", "count")] {
+        for (name, buffer, length, wrong) in [
+            ("Slots.try_release", "data", "count", "extent"),
+            ("Slots.try_release", "tags", "extent", "count"),
+            ("SlotDrain.finish", "data", "capacity", "extent"),
+            ("SlotDrain.finish", "controls", "extent", "capacity"),
+        ] {
             let call = format!("memory.release_allocation({buffer}, {length})");
             assert_eq!(text.matches(&call).count(), 1, "expected one {call}");
             let bad = text.replace(&call, &format!("memory.release_allocation({buffer}, {wrong})"));
             let changed = prepared(&bad).unwrap();
-            assert_ne!(release(&goals), release(&changed), "{buffer} release length");
+            assert_ne!(release(&goals, name), release(&changed, name), "{name} {buffer} release length");
         }
     }
 }
