@@ -1,4 +1,4 @@
-// Each replacement traverses a 256-key cluster, repairs the hole, and inserts a new key.
+// Keep a 256-key cluster live while replacing its oldest key.
 import console
 import hashmap
 

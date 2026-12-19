@@ -17,10 +17,19 @@ fn run(console: &Console<Write>, allocator: &Allocator, cells: U64, keys: U64):
     let mut seen: U64 = 0
     let mut sum: U64 = 0
     let mut lost: U64 = 0
-    let mut cursor: U64 = 0
+    // Starting past the last slot wraps the first search back to zero.
+    let mut cursor = map.capacity()
     while true:
+        let before = cursor
         match map.take_next(&mut cursor):
             Ok(entry):
+                // Every successful call advances beyond the cleared cell.
+                if cursor == 0 || cursor > map.capacity():
+                    unreachable
+                if before < map.capacity() && cursor <= before:
+                    unreachable
+                if let Ok(live) = map.entry(cursor - 1):
+                    unreachable
                 let Entry(key, value) = entry
                 seen += 1
                 sum += value
@@ -32,6 +41,8 @@ fn run(console: &Console<Write>, allocator: &Allocator, cells: U64, keys: U64):
                 if left != keys - seen:
                     lost += 1
             Err(done):
+                if cursor != before || done != 1:
+                    unreachable
                 break
     console.print("${cells} cells, ${keys} keys: took ${seen}, sum ${sum}, ${map.len()} left, ${lost} lost")
     map.release()

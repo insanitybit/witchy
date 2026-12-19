@@ -3,31 +3,36 @@ import console
 import hashmap
 import grouped_hashmap
 
-fn exercise(allocator: &Allocator, capacity: U64, filled: U64) -> U64:
+fn exercise(allocator: &Allocator, capacity: U64, filled: U64, hole: Bool) -> U64:
     let Ok(made): HashMap<U64, U64> = HashMap.new(allocator, capacity) else Err(code):
         return 1
     let mut map = made
+    let base: U64 = if hole: 0 else: 3
     for i in 0..filled:
-        let key = capacity * i + 3
+        let key = capacity * i + base
         match map.insert(key, i):
             Ok:
                 continue
             Err(back):
                 unreachable
+    let mut size = filled
+    if hole:
+        let Ok(removed) = map.remove(&base) else Err(slot):
+            unreachable
+        removed.discard()
+        size -= 1
     let mut expected: [U64; 96] = [0; 96]
     for i in 0..96:
-        let key = capacity * i + 3
+        let key = capacity * i + base
         match map.get(&key):
             Ok(hit):
                 expected[i] = 100 + *hit
             Err(slot):
                 expected[i] = slot
-    let Ok(index) = map.into_grouped(allocator) else Err(rest):
-        rest.discard()
-        return 1
+    let index = map.into_grouped()
     let mut errors: U64 = 0
     for i in 0..96:
-        let key = capacity * i + 3
+        let key = capacity * i + base
         match index.get(&key):
             Ok(hit):
                 if expected[i] != 100 + *hit:
@@ -35,15 +40,55 @@ fn exercise(allocator: &Allocator, capacity: U64, filled: U64) -> U64:
             Err(slot):
                 if expected[i] != slot:
                     errors += 1
-    let mut restored = index.into_map()
-    if restored.len() != filled:
+    let restored = index.into_map()
+    if restored.len() != size:
         errors += 1
+    for i in 0..96:
+        let key = capacity * i + base
+        match restored.get(&key):
+            Ok(hit):
+                if i >= filled || hole && i == 0 || *hit != i || expected[i] != 100 + i:
+                    errors += 1
+            Err(slot):
+                if i < filled && !(hole && i == 0) || expected[i] != slot:
+                    errors += 1
     restored.discard()
     return errors
 
 fn main(console: Console<Write>, allocator: Allocator):
     let mut errors: U64 = 0
+    // Rounding up the last group must not overflow before Slots can reject the size.
+    let huge: Result<HashMap<U64, U64>, U64> = HashMap.new(&allocator, 18446744073709551615)
+    let Err(size_error) = huge else Ok(table):
+        unreachable
+    if size_error != 1:
+        errors += 1
     for capacity in 0..35:
-        errors += exercise(&allocator, capacity, capacity)
-        errors += exercise(&allocator, capacity, capacity / 2)
+        errors += exercise(&allocator, capacity, capacity, false)
+        errors += exercise(&allocator, capacity, capacity / 2, false)
+    // More than 255 keys cross the first boundary. Removing all but
+    // the last one must keep that key reachable across the empty groups.
+    let Ok(made): HashMap<U64, U64> = HashMap.new(&allocator, 289) else Err(code):
+        unreachable
+    let mut saturated = made
+    for i in 0..289:
+        if let Err(back) = saturated.insert(i * 289, i):
+            unreachable
+    for i in 0..288:
+        let key = i * 289
+        let Ok(removed) = saturated.remove(&key) else Err(code):
+            unreachable
+        if removed.value != i:
+            errors += 1
+        removed.discard()
+    let last = 288 * 289
+    let index = saturated.into_grouped()
+    let Ok(found) = index.get(&last) else Err(code):
+        unreachable
+    if *found != 288:
+        errors += 1
+    index.into_map().discard()
+    // A vacancy at slot zero precedes 16 live keys, one in the next group.
+    // A read-only index that stops at the hole would lose all 16 of them.
+    errors += exercise(&allocator, 32, 17, true)
     console.print_int(errors)

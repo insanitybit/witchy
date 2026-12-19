@@ -1,117 +1,22 @@
 import "wasm-hash.wy"
 import "wasm-hashmap.wy"
-import "wasm-simd.wy"
-import "wasm-vec.wy"
 
-// A read-only index over an existing map. Moving the map in keeps its slots stable.
-// into_map returns the original keys and values for further mutation.
+// A read-only owner of a map. Reuse its controls, including the path
+// counts that keep displaced keys reachable across holes after removal.
 pub sealed type GroupedHashMap<K, V>:
     table: HashMap<K, V>
-    controls: Vec<U8x16>
-    indexed: Bool
 
 impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
-    // Sample evenly spaced slots. A long displacement is evidence that skipping a
-    // fingerprint group can pay for the extra memory access. Sampling only chooses
-    // the lookup implementation, so missing a cluster cannot change a result.
-    fn benefits_from_groups(map: &HashMap<K, V>, capacity: U64) -> Bool:
-        let mut stride = capacity / 64
-        if stride == 0:
-            stride = 1
-        let mut index: U64 = 0
-        while index < capacity:
-            match map.entry(index):
-                Ok(entry):
-                    let home = (*entry).key.hash() % capacity
-                    let mut distance: U64 = 0
-                    if index >= home:
-                        distance = index - home
-                    else:
-                        distance = capacity - (home - index)
-                    if distance >= 16:
-                        return true
-                Err(empty):
-                    ()
-            index += stride
-        return false
-
-    pub fn into_grouped(input: HashMap<K, V>, allocator: &Allocator) -> Result<GroupedHashMap<K, V>, HashMap<K, V>>:
-        let capacity = input.capacity()
-        let indexed = input.benefits_from_groups(capacity)
-        let mut groups: U64 = 0
-        if indexed:
-            groups = capacity / 16 + (capacity % 16 + 15) / 16
-        let allocation: Result<Vec<U8x16>, U64> = Vec.with_capacity(allocator, groups)
-        match allocation:
-            Err(code):
-                return Err(input)
-            Ok(storage):
-                let mut controls = storage
-                for g in 0..groups:
-                    let mut low: U64 = 0
-                    let mut high: U64 = 0
-                    for lane in 0..16:
-                        let index = g * 16 + lane
-                        if index >= capacity:
-                            break
-                        match input.entry(index):
-                            Ok(entry):
-                                let tag = 1 + (((*entry).key.hash() >> 17) & 127)
-                                let bits = tag << ((lane % 8) * 8)
-                                if lane < 8:
-                                    low = low | bits
-                                else:
-                                    high = high | bits
-                            Err(empty):
-                                continue
-                    match controls.push_spare_mut(U8x16(low, high)):
-                        Ok:
-                            continue
-                        Err(back):
-                            unreachable
-                return Ok(GroupedHashMap(input, controls, indexed))
+    // Suspend mutation without allocating, scanning or moving entries.
+    pub fn into_grouped(input: HashMap<K, V>) -> GroupedHashMap<K, V>:
+        return GroupedHashMap(input)
 
 impl<K: Any + Hash + Eq, V: Any> GroupedHashMap<K, V>:
+    // Use the map's probe order for both matches and insertion slots.
     pub fn get<'m, Q: Any + Hash + Equivalent<K>>(map: &'m GroupedHashMap<K, V>, key: &Q) -> Result<&'m V, U64>:
-        if !(*map).indexed:
-            return (*map).table.get(key)
-        let capacity = (*map).table.capacity()
-        if capacity == 0:
-            return Err(0)
-        let hash = key.hash()
-        let wanted = U8x16.splat(U8.truncate(1 + ((hash >> 17) & 127)))
-        let mut index = hash % capacity
-        let mut remaining = capacity
-        while remaining > 0:
-            match (*map).controls.at(index / 16):
-                Ok(group):
-                    let lanes = U8x16((*group).low, (*group).high)
-                    let mut matches = lanes.cmp_eq(wanted).bitmask() >> (index % 16)
-                    let mut empty = lanes.cmp_eq(U8x16(0, 0)).bitmask() >> (index % 16)
-                    let mut count = 16 - index % 16
-                    if count > remaining:
-                        count = remaining
-                    if count > capacity - index:
-                        count = capacity - index
-                    if (matches | empty) != 0:
-                        for offset in 0..count:
-                            if (empty & 1) != 0:
-                                return Err(index + offset)
-                            if (matches & 1) != 0:
-                                let entry = (*map).table.entry(index + offset)?
-                                if key.equivalent(&(*entry).key):
-                                    return Ok(&(*entry).value)
-                            matches = matches >> 1
-                            empty = empty >> 1
-                    remaining -= count
-                    index += count
-                    if index == capacity:
-                        index = 0
-                Err(code):
-                    unreachable
-        return Err(capacity)
+        return (*map).table.get(key)
 
+    // Resume mutation with the same keys, values and slot numbers.
     pub fn into_map(input: GroupedHashMap<K, V>) -> HashMap<K, V>:
-        let GroupedHashMap(table, storage, indexed) = input
-        storage.close()
+        let GroupedHashMap(table) = input
         return table

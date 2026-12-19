@@ -1,7 +1,6 @@
-// Random inserts and removals in small tables whose keys' homes crowd the last cells, so probe
-// runs and the hole closing of `remove` wrap at the end; after each step every key's presence is
-// checked against a shadow set, then the table is drained with `take_next` (review of the
-// division-free probe steps, 2026-11-19). Per capacity: mismatches (0), entries left, drained.
+// Cluster keys near the end of a small table so probes wrap past the last cell.
+// After each insertion or removal compare membership with a shadow set, then
+// drain the table with `take_next`. Report mismatches, entries left and entries drained.
 import console
 import hashmap
 import hash

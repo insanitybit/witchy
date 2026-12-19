@@ -19,16 +19,12 @@ fn check(allocator: &Allocator, remaining: U64) -> U64:
             ()
         Err(back):
             unreachable
-    match map.into_grouped(allocator):
-        Ok(index):
-            let mut result: U64 = 0
-            if let Ok(value) = index.get(&9):
-                result = *value
-            index.into_map().discard()
-            return result
-        Err(original):
-            original.discard()
-            return 0
+    let index = map.into_grouped()
+    let mut result: U64 = 0
+    if let Ok(value) = index.get(&9):
+        result = *value
+    index.into_map().discard()
+    return result
 
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(check(&allocator, 63))

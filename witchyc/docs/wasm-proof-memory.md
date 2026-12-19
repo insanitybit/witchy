@@ -35,11 +35,15 @@ identifies a candidate. A map must still check the key.
 
 `with_capacity(allocator, n)` gives the control and payload buffers the
 same length. `with_control_padding(allocator, n, k)` reserves another
-`k` zero bytes at the end of the controls for group reads. It returns
+`k` initially zero bytes at the end of the controls. It returns
 `Err(1)` if the sum overflows. Both constructors make exactly `n`
 addressable slots. `controls()` borrows the first `n` bytes and
 `padded_controls()` borrows the whole buffer. Neither view permits
-mutation. [The reference](library-collections.md) lists the operations.
+mutation. To change one byte in the suffix, call
+`set_suffix_byte(index, value)` with its absolute index in `padded_controls()`.
+For `n <= index < n + k` the proof preserves the payload allocation and
+all other bytes. An invalid index returns `Err(1)` with both buffers intact.
+[The reference](library-collections.md) lists the operations.
 
 The proof applies to any sealed generic record with payload and byte
 allocations. Each allocation has its own identity, capacity, and state.
@@ -50,13 +54,14 @@ invariant capacity == memory.capacity(data)
 invariant extent == memory.capacity(tags)
 invariant capacity <= extent
 invariant forall j in (0, extent): memory.initialized(tags, j)
-invariant forall j in (0, extent): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+invariant forall j in (0, extent): memory.initialized(data, j) == (j < capacity && !memory.cell(tags, j, 0))
 ```
 
-The last clause covers the entire control buffer. An initialized payload
-requires an index strictly below its allocation's capacity. At any larger
-index below `extent`, the left side is false. The corresponding control
-must therefore be zero. This argument never reads a payload out of bounds.
+The last clause covers the entire control buffer. Only a nonzero byte
+below `capacity` marks a live payload. Bytes in the suffix can hold
+metadata without authorizing a payload access. For example, the
+[hash map](wasm-hashmap.md) keeps 15 bytes zero for vector loads and
+writes group counters after them.
 
 The compiler models payloads as optional values of the opaque element
 type. Control cells contain optional natural numbers. A byte literal in
@@ -68,10 +73,11 @@ its control before returning. An exclusive payload loan permits any
 replacement of that item while retaining its initialized state.
 
 Construction fills just the controls. If their allocation fails, it
-releases the still empty payload buffer. `try_release` scans the controls
+releases the still empty payload buffer. `try_release` scans the real controls
 and returns the intact table on the first occupied slot. Successful
-release proves that all payload cells are empty, removes the initialized
-control prefix and releases both buffers. `Discard` disposes of occupied
+release proves that all payload cells are empty, marks the entire control
+allocation including the suffix uninitialized, and releases both buffers.
+`Discard` disposes of occupied
 items in increasing index order. [An example](../tests/fixtures/slots/owned.wy)
 uses owned vectors and exercises failed insertion, replacement and removal.
 

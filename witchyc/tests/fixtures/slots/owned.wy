@@ -39,6 +39,25 @@ fn main(console: Console<Write>, allocator: Allocator):
     for i in 17..32:
         if view[i] != 0:
             unreachable
+    // The suffix is writable even while the last real slot owns a vector.
+    // Writing either a real control or an index past the end must fail.
+    let Ok(_) = table.set_suffix_byte(17, 255) else Err(code):
+        unreachable
+    let Ok(_) = table.set_suffix_byte(31, 11) else Err(code):
+        unreachable
+    if table.padded_controls()[17] != 255:
+        unreachable
+    let Ok(_) = table.set_suffix_byte(17, 9) else Err(code):
+        unreachable
+    if let Ok(changed) = table.set_suffix_byte(16, 0):
+        unreachable
+    if let Ok(changed) = table.set_suffix_byte(0, 33):
+        unreachable
+    if let Ok(changed) = table.set_suffix_byte(32, 1):
+        unreachable
+    let after = table.padded_controls()
+    if after[0] != 0 || after[16] != 255 || after[17] != 9 || after[31] != 11:
+        unreachable
     if let Ok(value) = table.shared(17):
         unreachable
     if let Ok(value) = table.shared(0):

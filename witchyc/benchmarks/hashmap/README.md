@@ -30,7 +30,7 @@ The Wasm host also reports startup and execution separately.
 | dense | At nine-tenths load, successful random lookups followed by misses |
 | clustered | Long runs with shared starting slots and several fingerprint values |
 | same-hash | Distinct keys with identical full hashes |
-| churn | Repeated deletion, cluster repair and replacement insertion |
+| churn | Repeated deletion and insertion into a single cluster |
 
 For the final confirmation, treat an end-to-end slowdown above 5% as material.
 Compare the median pair and its sign interval on each workload and target.
@@ -40,8 +40,8 @@ The landing comparison uses the complete workloads above.
 
 
 The mutable map uses vectorized fingerprinting, one of the lookup schemes
-evaluated by Böther et al. Witchy keeps the entry buffer's linear probe order
-and checks the first vacancy when returning a miss. The clustered and
-identical-hash cases measure how much the filter buys when fingerprints can
-or cannot eliminate candidates.
+evaluated by Böther et al. A grouped search remembers the first vacancy
+while checking for matching keys beyond holes left by deletion. The
+clustered and identical-hash cases compare the filter with distinct
+fingerprints and with every key sharing one fingerprint.
 [Analyzing Vectorized Hash Tables Across CPU Architectures (PVLDB 2023)](https://www.vldb.org/pvldb/vol16/p2755-bother.pdf)

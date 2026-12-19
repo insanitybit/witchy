@@ -14,7 +14,7 @@ import io, re, sys
 PAGES = {
     'docs/library-text.md': ('Text, numbers as text, console output and encodings',
                              ['string', 'text', 'span', 'console', 'int', 'float', 'encoding']),
-    'docs/library-collections.md': ('Collections and sequences', ['vec', 'slots', 'hashmap', 'hashset', 'btree', 'keymap', 'sort', 'deque', 'heap', 'iter']),
+    'docs/library-collections.md': ('Collections and sequences', ['vec', 'slots', 'hashmap', 'grouped_hashmap', 'hashset', 'btree', 'keymap', 'sort', 'deque', 'heap', 'iter']),
     'docs/library-values.md': ('Float mathematics, paths, addresses and time', ['math', 'path', 'address', 'time']),
 }
 

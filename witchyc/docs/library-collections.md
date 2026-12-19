@@ -69,11 +69,12 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | Function | Signature | What it does |
 | --- | --- | --- |
 | `Slots<T>.with_capacity` | `(allocator: &Allocator, requested: U64) -> Result<Slots<T>, U64>` | Only control bytes are initialized. |
-| `Slots<T>.with_control_padding` | `(allocator: &Allocator, requested: U64, padding: U64) -> Result<Slots<T>, U64>` | Reserve trailing zero controls without adding payload slots. |
+| `Slots<T>.with_control_padding` | `(allocator: &Allocator, requested: U64, padding: U64) -> Result<Slots<T>, U64>` | Reserve a zero-filled suffix without adding payload slots. |
 | `Slots<T>.try_release` | `(input: Slots<T>) -> Result<(), Slots<T>>` | On failure the caller gets every element and both buffers back. |
 | `Slots<T>.capacity` | `(table: &Slots<T>) -> U64` | Number of addressable slots. |
 | `Slots<T>.controls` | `(table: &Slots<T>) -> &[U8]` | One control byte per addressable slot. |
-| `Slots<T>.padded_controls` | `(table: &Slots<T>) -> &[U8]` | Include the zero-filled suffix for group loads. |
+| `Slots<T>.padded_controls` | `(table: &Slots<T>) -> &[U8]` | All controls followed by the optional suffix, which starts out zero. |
+| `Slots<T>.set_suffix_byte` | `(self: &mut Slots<T>, index: U64, value: U8) -> Result<(), U64>` | Set a suffix byte at its absolute index in padded_controls(). |
 | `Slots<T>.shared` | `(table: &Slots<T>, index: U64) -> Result<&T, U64>` | Borrow an occupied slot. |
 | `Slots<T>.insert` | `(self: &mut Slots<T>, index: U64, value: T) -> Result<(), T>` | An occupied or out-of-range index returns the item to the caller. |
 | `Slots<T>.insert_tagged` | `(self: &mut Slots<T>, index: U64, mark: U8, value: T) -> Result<(), T>` | A nonzero control can carry a fingerprint. |
@@ -94,27 +95,35 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Buckets<T>.take` | `(buckets: &mut Buckets<T>, index: U64) -> Result<T, U64>` |  |
 | `Buckets<T>.try_release` | `(input: Buckets<T>) -> Result<(), Buckets<T>>` |  |
 | `HashMapEntries<'a, K, V>.next` | `(self: &mut HashMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>` | Return each occupied entry in ascending cell order. |
-| `HashMap<K, V>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>` | An empty map of `capacity` cells. |
+| `HashMap<K, V>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>` | Create an empty map with the requested number of slots, or return Err(1) on allocation failure. |
 | `HashMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>` | A map that holds `entries` entries without growing: twice as many cells, rounded up to odd (`new` takes cells, not entries), so it is half full when they are all in. |
-| `HashMap<K, V>.len` | `(map: &HashMap<K, V>) -> U64` | How many entries it holds. |
-| `HashMap<K, V>.capacity` | `(map: &HashMap<K, V>) -> U64` | How many cells it has. |
-| `HashMap<K, V>.find` | `(map: &HashMap<K, V>, key: &K) -> Result<U64, U64>` | Ok: the cell that holds this key. |
+| `HashMap<K, V>.len` | `(map: &HashMap<K, V>) -> U64` | Number of stored entries. |
+| `HashMap<K, V>.capacity` | `(map: &HashMap<K, V>) -> U64` | Number of addressable slots. |
+| `HashMap<K, V>.find` | `(map: &HashMap<K, V>, key: &K) -> Result<U64, U64>` | Return the slot containing this key. |
 | `HashMap<K, V>.find_by` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<U64, U64>` | `find` for a key of any type that compares with keys and hashes as they do (`Equivalent<K>`): a Text literal finds a String key without making a String. |
 | `HashMap<K, V>.contains` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Bool` | Whether a value is stored under this key. |
-| `HashMap<K, V>.get` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q) -> Result<&'m V, U64>` | A reference to the value stored under this key. |
-| `HashMap<K, V>.get_mut` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q) -> Result<&'m mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
-| `HashMap<K, V>.entry` | `(map: &HashMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>` | The entry in one cell, for walking the map in time proportional to its capacity: `for slot in 0..map.capacity():` and skip the cells that answer Err (empty). |
-| `HashMap<K, V>.entries` | `(map: &HashMap<K, V>) -> HashMapEntries<K, V>` | Each entry in turn: `for entry in map.entries():`. |
+| `HashMap<K, V>.get` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q) -> Result<&'m V, U64>` | Borrow the value stored under this key. |
+| `HashMap<K, V>.get_mut` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q) -> Result<&'m mut V, U64>` | Borrow the value stored under this key for in-place changes. |
+| `HashMap<K, V>.entry` | `(map: &HashMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>` | Borrow the entry at a physical slot. |
+| `HashMap<K, V>.entries` | `(map: &HashMap<K, V>) -> HashMapEntries<K, V>` | Visit occupied slots in ascending order while the map stays lent. |
 | `HashMap<K, V>.insert` | `(map: &mut HashMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key. |
-| `HashMap<K, V>.place` | `(map: &mut HashMap<K, V>, entry: Entry<K, V>) -> Result<(), Entry<K, V>>` | Store an entry whose key is not present. |
-| `HashMap<K, V>.remove` | `<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>` | Take a key and its value out. |
-| `HashMap<K, V>.take_any` | `(map: &mut HashMap<K, V>) -> Result<Entry<K, V>, U64>` | Take any one entry out, for emptying the map before it is released. |
-| `HashMap<K, V>.take_next` | `(map: &mut HashMap<K, V>, cursor: &mut U64) -> Result<Entry<K, V>, U64>` | Take entries out one after another: `while map.take_next(&mut cursor)` empties the map in one pass over its cells (calling `take_any` until Err scanned from cell 0 each time). |
+| `HashMap<K, V>.place` | `(map: &mut HashMap<K, V>, entry: Entry<K, V>) -> Result<(), Entry<K, V>>` | Store an entry, returning it on duplicate keys or a full table. |
+| `HashMap<K, V>.remove` | `<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>` | Take a key and its value out without moving any other entry. |
+| `HashMap<K, V>.take_any` | `(map: &mut HashMap<K, V>) -> Result<Entry<K, V>, U64>` | Take the first occupied slot. |
+| `HashMap<K, V>.take_next` | `(map: &mut HashMap<K, V>, cursor: &mut U64) -> Result<Entry<K, V>, U64>` | Take the next entry in slot order and advance the cursor past it. |
 | `HashMap<K, V>.resize` | `(input: HashMap<K, V>, allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, HashMap<K, V>>` | Move every entry into a table of the requested capacity. |
 | `HashMap<K, V>.put` | `(map: &mut HashMap<K, V>, allocator: &Allocator, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key, moving to a table twice the size when this one is three quarters full. |
 | `HashMap<K, V>.try_release` | `(input: HashMap<K, V>) -> Result<(), HashMap<K, V>>` | Release a map that holds no entries. |
 | `HashMap<K, V>.release` | `(input: HashMap<K, V>) -> ()` | Release a map that holds no entries; one that still holds some stops the run (a trap). |
 | `HashMap<K, V>.get_or_insert` | `<'m, Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &'m mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&'m mut V, Missed<K, V>>` | The value stored under `query`, to change in place, or `value` stored under the key `query` makes, after one search either way (`counts.get_or_insert(&allocator, &word, 0)` then `*found += 1`; a get_mut then a put searched twice for each new key). |
+
+## `import grouped_hashmap` (library/wasm-grouped-hashmap.wy)
+
+| Function | Signature | What it does |
+| --- | --- | --- |
+| `HashMap<K, V>.into_grouped` | `(input: HashMap<K, V>) -> GroupedHashMap<K, V>` | Suspend mutation without allocating, scanning or moving entries. |
+| `GroupedHashMap<K, V>.get` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m GroupedHashMap<K, V>, key: &Q) -> Result<&'m V, U64>` | Use the map's probe order for both matches and insertion slots. |
+| `GroupedHashMap<K, V>.into_map` | `(input: GroupedHashMap<K, V>) -> HashMap<K, V>` | Resume mutation with the same keys, values and slot numbers. |
 
 ## `import hashset` (library/wasm-hashset.wy)
 

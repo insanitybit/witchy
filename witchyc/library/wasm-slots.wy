@@ -1,5 +1,5 @@
 // A sparse, fixed extent. A zero byte denotes a vacant payload cell.
-// Each allocation has its own extent. Any extra control bytes stay zero.
+// The optional suffix of the byte array has no corresponding payload.
 pub sealed type Slots<T>:
     data: Allocation<T>
     tags: Allocation<U8>
@@ -9,7 +9,7 @@ pub sealed type Slots<T>:
     invariant extent == memory.capacity(tags)
     invariant capacity <= extent
     invariant forall j in (0, extent): memory.initialized(tags, j)
-    invariant forall j in (0, extent): memory.initialized(data, j) == !memory.cell(tags, j, 0)
+    invariant forall j in (0, extent): memory.initialized(data, j) == (j < capacity && !memory.cell(tags, j, 0))
 
 impl<T: Any> Slots<T>:
     // Only control bytes are initialized. Failure leaves no live allocation.
@@ -25,7 +25,7 @@ impl<T: Any> Slots<T>:
             auto
         return Slots.with_control_padding(allocator, requested, 0)
 
-    // Reserve trailing zero controls without adding payload slots. Overflow returns Err(1).
+    // Reserve a zero-filled suffix without adding payload slots. Overflow returns Err(1).
     pub fn with_control_padding(allocator: &Allocator, requested: U64, padding: U64) -> Result<Slots<T>, U64>:
         ensures match result:
             Ok(output):
@@ -95,12 +95,32 @@ impl<T: Any> Slots<T>:
         let all = memory.slice_unchecked(&(*table).tags, 0, (*table).extent)
         return all.part(0, (*table).capacity)
 
-    // Include the zero-filled suffix for group loads.
+    // All controls followed by the optional suffix, which starts out zero.
     pub fn padded_controls(table: &Slots<T>) -> &[U8]:
         ensures result.len() == table.extent
         proof:
             auto
         return memory.slice_unchecked(&(*table).tags, 0, (*table).extent)
+
+    // Set a suffix byte at its absolute index in padded_controls().
+    // An index outside the suffix returns Err(1) and leaves both buffers intact.
+    pub fn set_suffix_byte(self: &mut Slots<T>, index: U64, value: U8) -> Result<(), U64>:
+        ensures memory.unchanged(self.data, old(self.data))
+        ensures match result:
+            Ok:
+                self.capacity <= index
+                index < self.extent
+                memory.cell(self.tags, index, value)
+                memory.unchanged_except(self.tags, old(self.tags), index)
+            Err(code):
+                code == 1
+                memory.unchanged(self.tags, old(self.tags))
+        proof:
+            auto
+        if index < (*self).capacity || index >= (*self).extent:
+            return Err(1)
+        let previous = memory.replace_unchecked(&mut (*self).tags, index, value)
+        return Ok(())
 
     // Borrow an occupied slot. Err(1) for vacancy or an invalid index.
     pub fn shared(table: &Slots<T>, index: U64) -> Result<&T, U64>:

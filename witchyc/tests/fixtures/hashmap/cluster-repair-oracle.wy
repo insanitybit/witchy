@@ -15,11 +15,29 @@ impl Eq for Key:
     fn eq(self: &Key, other: &Key) -> Bool:
         return (*self).id == (*other).id
 
+// The low 37 bits describe all vacancies. Start in the home group, then
+// wrap once. No search in the map contributes to the expected positions.
+fn vacancy(free: U64, key: &Key) -> U64:
+    if free == 0:
+        return 37
+    let start = key.hash() % 37 / 16 * 16
+    let tail = free & (18446744073709551615 << start)
+    return U64.trailing_zeros(if tail == 0: free else: tail)
+
 fn exercise(allocator: &Allocator, initial: U64) -> U64:
     let Ok(made): HashMap<Key, U64> = HashMap.new(allocator, 37) else Err(code):
         return 1
     let mut map = made
+    // Enter grouped probing before the random history so the oracle knows
+    // the starting lane independently of the insertion heuristic.
+    if let Err(back) = map.insert(Key(64), 1):
+        unreachable
+    let Ok(removed) = map.remove(&Key(64)) else Err(slot):
+        unreachable
+    removed.discard()
     let mut want: [U64; 64] = [0; 64]
+    let mut positions: [U64; 64] = [37; 64]
+    let mut free: U64 = (1 << 37) - 1
     let mut count: U64 = 0
     let mut state = initial
     let mut errors: U64 = 0
@@ -29,8 +47,15 @@ fn exercise(allocator: &Allocator, initial: U64) -> U64:
         if state % 5 < 3:
             match map.insert(Key(id), step + 1):
                 Ok:
-                    if want[id] != 0 || count == 37:
+                    let slot = vacancy(free, &Key(id))
+                    if want[id] != 0 || count == 37 || slot == 37:
+                        unreachable
+                    let Ok(entry) = map.entry(slot) else Err(code):
+                        unreachable
+                    if (*entry).key.id != id || (*entry).value != step + 1:
                         errors += 1
+                    positions[id] = slot
+                    free = free ^ (1 << slot)
                     want[id] = step + 1
                     count += 1
                 Err(back):
@@ -41,6 +66,13 @@ fn exercise(allocator: &Allocator, initial: U64) -> U64:
                 Ok(entry):
                     if want[id] != entry.value || entry.key.id != id:
                         errors += 1
+                    let slot = positions[id]
+                    if slot == 37:
+                        unreachable
+                    if let Ok(still_live) = map.entry(slot):
+                        errors += 1
+                    positions[id] = 37
+                    free = free | (1 << slot)
                     want[id] = 0
                     count -= 1
                 Err(slot):
@@ -50,17 +82,7 @@ fn exercise(allocator: &Allocator, initial: U64) -> U64:
             errors += 1
         let probe = (state / 64) % 64
         let key = Key(probe)
-        let mut expected_slot: U64 = 37
-        for offset in 0..37:
-            let index = (key.hash() + offset) % 37
-            match map.entry(index):
-                Ok(entry):
-                    if (*entry).key.id == probe:
-                        expected_slot = index
-                        break
-                Err(empty):
-                    expected_slot = index
-                    break
+        let expected_slot = if want[probe] == 0: vacancy(free, &key) else: positions[probe]
         match map.find_by(&key):
             Ok(slot):
                 if want[probe] == 0 || slot != expected_slot:
@@ -83,6 +105,16 @@ fn exercise(allocator: &Allocator, initial: U64) -> U64:
                 want[probe] += 1
             Err(slot):
                 if want[probe] != 0 || slot != expected_slot:
+                    errors += 1
+    // Verify every physical slot against the complete independent layout.
+    for slot in 0..37:
+        match map.entry(slot):
+            Ok(entry):
+                let id = (*entry).key.id
+                if positions[id] != slot || (*entry).value != want[id]:
+                    errors += 1
+            Err(code):
+                if code != 2 || (free & (1 << slot)) == 0:
                     errors += 1
     for id in 0..64:
         match map.get(&Key(id)):
