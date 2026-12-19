@@ -350,6 +350,38 @@ fn cursors(seed: u64) -> String {
     body
 }
 
+/// Functions that copy references out from behind shared references, and closures that capture
+/// what has no type written: numbers, references and records that a generic function, a `match`
+/// or a tuple gives, while what they borrow is written.
+fn captures(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "let # = d.view.item", "let # = d.view.item", "let # = d.own", "let # = &d.view.k", "let # = &d.view.parts.n", "let # = e.shown.view.item",
+        "let h# = d.view\n    let # = h#.item", "t = t + *@", "t = t + *@", "t = t + d.view.k", "t = t + d.view.parts.m", "t = t + *e.shown.own",
+    ];
+    const ENDS: &[(&str, &str)] = &[
+        ("U64", "t"), ("&'a U64", "d.view.item"), ("&'a U64", "d.view.item"), ("&'a U64", "d.own"), ("&'m U64", "d.own"), ("&'a U64", "&d.view.k"), ("&'m U64", "&d.view.k"),
+        ("&'a U64", "&d.view.parts.n"), ("&'a U64", "e.shown.view.item"), ("&'a U64", "e.shown.own"), ("&'s U64", "d.view.item"), ("&'a Parts", "d.view.parts"),
+    ];
+    let mut random = Random::new(seed);
+    let (result, end) = random.choice(ENDS);
+    let mut body = format!("\ntype Parts:\n    n: U64\n    m: U64\n\ntype View<'a>:\n    item: &'a U64\n    parts: &'a Parts\n    k: U64\n\ntype Shown<'m, 'a>:\n    view: &'m View<'a>\n    own: &'m U64\n\ntype Over<'x, 'm, 'a>:\n    shown: &'x Shown<'m, 'a>\n\nfn same<T>(x: T) -> T:\n    return x\n\nfn inner<'s, 'm, 'a>(d: &'s Shown<'m, 'a>) -> &'a U64:\n    return d.view.item\n\nfn check_copied<'s, 'x, 'm, 'a>(d: &'s Shown<'m, 'a>, e: &'s Over<'x, 'm, 'a>) -> {result}:\n    let mut t: U64 = 0\n");
+    let count = 1 + random.below(4);
+    draw(&mut random, &mut body, STEPS, count, "r", |_| false);
+    body.push_str(&format!("    return {end}\n"));
+    const MAKES: &[&str] = &[
+        "let # = fn(n: U64) -> U64: n + a", "let # = fn(n: U64) -> U64: n + *r", "let # = fn(n: U64) -> U64: n * *q + a", "let # = fn(n: U64): n + a", "let # = fn(n: U64) -> U64: n + *inner(&s)",
+        "t = t + @(2)", "t = t + @(t)", "t = t + @(2)", "x = 7", "y = 8", "a = 3", "t = t + *q", "t = t + *r", "t = t + x", "z = t",
+        "let i# = same(&x)\n    let # = fn(n: U64) -> U64: n + *i#", "let i# = inner(&s)\n    let # = fn(n: U64) -> U64: n + *i#",
+        "let (i#, j#) = (a, 4)\n    let # = fn(n: U64) -> U64: n * i# + j#", "let i# = same(a)\n    let # = fn(n: U64) -> U64:\n        let m = same(n)\n        let g = fn(k: U64) -> U64: k + m + i#\n        return g(2)",
+        "if let Some(i#) = o:\n        let g = fn(n: U64) -> U64: n + i#\n        t = t + g(1)", "if let Some(i#) = w:\n        let g = fn(n: U64) -> U64: n + *i#\n        x = 9\n        t = t + g(1)",
+    ];
+    body.push_str("\nfn check_captured() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut t: U64 = 0\n    let mut a = same(x)\n    let p = Parts(4, 5)\n    let v = View(&y, &p, 6)\n    let s = Shown(&v, &z)\n    let r = same(&x)\n    let q = inner(&s)\n    let o: Option<U64> = Some(a)\n    let w: Option<&U64> = Some(&x)\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, MAKES, count, "c", |text| ["x =", "y =", "z ="].iter().any(|s| text.contains(s)));
+    body.push_str("    return t + y\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -374,6 +406,7 @@ pub fn generate(seed: u64) -> Program {
         }
         program.text.push_str(&body);
     }
+    if seed >= 2000 && seed % 8 == 0 { program.text.push_str(&captures(seed)); }
     if seed >= 2000 && seed % 8 == 4 { program.text.push_str(&holders(seed)); }
     if seed >= 2000 && seed % 8 == 2 { program.text.push_str(&arrays(seed)); }
     if seed >= 2000 && seed % 8 == 6 { program.text.push_str(&sums(seed)); }

@@ -1186,12 +1186,16 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
             let a::Type::Borrow { inner, .. } = t else { continue };
             let a::Type::Named(name, arguments) = inner.as_ref() else { continue };
             let Some(shape) = shapes.types.get(name).filter(|s| !s.made && s.lifetimes.len() >= 2 && matches!(s.body, Body::Fields(_))) else { continue };
-            let given: Vec<&String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) if l != "'_" => Some(l), _ => None }).collect();
+            let given: Vec<&String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l), _ => None }).collect();
             if given.len() != shape.lifetimes.len() || arguments.len() != given.len() { continue; }
+            // What the record's fields say of its lifetimes: `view: &'m View<'a>` has `'a: 'm`.
+            let mut implied: BTreeSet<(String, String)> = edges.iter().cloned().collect();
+            shapes.implied_by(inner, &f.generics, &mut implied);
+            let implied: Vec<(String, String)> = implied.into_iter().collect();
             for (k, position) in each.iter().enumerate() {
                 if position.contains(&Lifetime::Inner(p)) || !positions[k].contains(&Lifetime::Inner(p)) { continue; }
                 let words: &[String] = spoken.get(k).map_or(&[], Vec::as_slice);
-                let allowed: Vec<usize> = given.iter().enumerate().filter(|(_, m)| words.iter().any(|w| reaches(m, w)) || static_names.contains(**m)).map(|(j, _)| j).collect();
+                let allowed: Vec<usize> = given.iter().enumerate().filter(|(_, m)| **m != "'_" && (words.iter().any(|w| reaches_by(&implied, m, w)) || static_names.contains(**m))).map(|(j, _)| j).collect();
                 through.insert((p, k), allowed);
             }
         }
@@ -1357,6 +1361,16 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
         crate::image::Deferred::new(super::declared::declared(f, explicit.into_iter().map(std::borrow::Cow::into_owned).collect(), unique_result, bounds, &static_names, brands, shapes))
     });
+    // A parameter whose lifetimes are read apart may hold a reference behind another, which is
+    // copied out for its own lifetime (`Checker::copied_out`): that takes its type in full.
+    let declared = declared.or_else(|| (!through.is_empty() && invariant.is_empty()).then(|| {
+        let mut counter = 0;
+        let explicit: Vec<a::Type> = f.parameters.iter().map(|(_, t)| super::declared::explicit_parameter(t, shapes, &mut counter).into_owned()).collect();
+        let mut outlives: BTreeSet<(String, String)> = edges.iter().cloned().collect();
+        for t in &explicit { shapes.implied_by(t, &f.generics, &mut outlives); }
+        let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
+        crate::image::Deferred::new(super::declared::declared(f, explicit, None, outlives.into_iter().collect(), &static_names, brands, shapes))
+    }));
     let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
     Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied, declared })
 }

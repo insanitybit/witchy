@@ -1,0 +1,20 @@
+// Refused: `own` is there for `'m`.
+import console
+
+type Item:
+    n: U64
+    m: U64
+type View<'a>:
+    item: &'a Item
+    k: U64
+type Shown<'m, 'a>:
+    view: &'m View<'a>
+    own: &'m U64
+type Three<'x, 'm, 'a>:
+    shown: &'x Shown<'m, 'a>
+
+fn get<'s, 'm, 'a>(d: &'s Shown<'m, 'a>) -> &'a U64:
+    return d.own
+
+fn main(console: Console<Write>):
+    console.print_int(1)

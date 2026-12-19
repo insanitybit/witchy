@@ -8730,3 +8730,9 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   parse and touched every part that reads a closure's record. A program whose captures are all evident
   is read once, as before. A type with no spelling becomes a type parameter with its known bounds, which
   is the generic record rejected on 2026-11-18, used only where the bounds are all anyone knows.
+- **An `&'a` behind two `&`s is copied out for `'a`** (2026-12-19). It was for one behind `&mut`s
+  already. A function's parameter types are kept in full where it has a place to write, and now also
+  where a parameter's lifetimes are read apart, which few functions' are: the others pay nothing.
+- **What a record's fields say of its lifetimes holds where they are read apart** (2026-12-19). `view:
+  &'m View<'a>` has `'a: 'm`, so an `&'a` read out of it is given where an `&'m` is asked for. The
+  generator found it refused.

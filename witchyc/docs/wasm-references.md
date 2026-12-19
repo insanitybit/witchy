@@ -313,14 +313,13 @@ and so is an element of an array or a slice it points at: `view.cells[i]`, `view
 are two places, and two elements by indexes not known apart are one. It lasts no longer than the
 references it goes through: `&mut d.view.item.n` of `d: &'s mut Deep<'m, 'a>` is an `&'s mut`
 (`lent-out-two-deep.refused.wy`), while an `&'a` copied out from there is still an `&'a`
-(`copied-out-two-deep.wy`).
+(`copied-out-two-deep.wy`), from behind `&`s as from behind `&mut`s
+(`copied-out-two-shared*.wy`, `copied-out-three-shared.wy`).
 
 `*f(...) = v` runs `v` first, then the call, then the write, as every assignment through a
 reference with no name does (`references/write-through-call.wy`).
 
-A read of a type that is not Copy takes a `let`. Soundness: it would leave two owners. So does an
-`&'a` copied out from behind two `&`s (`d: &'s Shown<'m, 'a>`, `d.view.item` as `&'a`), unless the
-signature says `'m: 'a`: an implementation limitation.
+A read of a type that is not Copy takes a `let`. Soundness: it would leave two owners.
 
 In a function with a proof the value read is an unknown number, and no clause may name it.
 

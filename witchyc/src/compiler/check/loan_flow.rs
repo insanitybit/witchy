@@ -415,6 +415,8 @@ impl Checker<'_> {
             Lifetime::Part(_, k) => self.own.inner_names.get(p).and_then(|names| names.get(k).or(names.first()).cloned()),
         };
         let wanted = promised.as_ref().and_then(|_| self.own.spoken.get(tag).and_then(|words| words.first().cloned()));
+        // Nothing at `'a` is refused at `'a`: the lifetime it is at was left out, and has no name.
+        let own = if matches!(lifetime, Lifetime::Part(..)) { own.filter(|own| Some(own) != wanted.as_ref()) } else { own };
         let fix = match (&own, &wanted) {
             (Some(own), Some(wanted)) if own != wanted => format!("write `{own}: {wanted}`, or give `{name}` the lifetime `{wanted}`"),
             (Some(own), _) => format!("name `{own}` in the result where this is returned"),

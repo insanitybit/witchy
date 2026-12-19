@@ -1,0 +1,27 @@
+// An `&'a` copied out from behind two `&`s lasts for `'a`, not for either of them.
+import console
+
+type Item:
+    n: U64
+    m: U64
+type View<'a>:
+    item: &'a Item
+    k: U64
+type Shown<'m, 'a>:
+    view: &'m View<'a>
+    own: &'m U64
+type Three<'x, 'm, 'a>:
+    shown: &'x Shown<'m, 'a>
+
+fn get<'s, 'm, 'a>(d: &'s Shown<'m, 'a>) -> &'a Item:
+    return d.view.item
+
+fn out<'a>(i: &'a Item, o: &U64) -> &'a U64:
+    let v = View(i, 3)
+    let s = Shown(&v, o)
+    return &get(&s).n
+
+fn main(console: Console<Write>):
+    let i = Item(5, 6)
+    let o: U64 = 1
+    console.print_int(*out(&i, &o))
