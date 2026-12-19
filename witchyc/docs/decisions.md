@@ -8763,3 +8763,12 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   literal copies its elements. The reason is older (2026-11-15): an array's methods are generic over
   the element and a capability is never a type argument. Taking a `&Console` in one would make
   `wasm-caps` and `pure fn` inexact, or need a second kind of array.
+- **A container's `&mut` element is read and written where it is** (2026-12-19). `*v[0] = 5`,
+  `v[0].x = 8`, `&mut *v[0]` and `see(v[0])` of a `Vec<&mut T>` were refused, since `v[i]` copies an
+  element and a `&mut` is not copied. An array's element is a place and allowed all four. The element is
+  now lent by the container's own `cell` or `cell_mut`, as `&v[i]` is, and reached through, so a
+  program's own container has it too and no library type is named. A method is still called on a
+  named reference (`let item = &mut *v[0]`), as it is for an element that holds an owner.
+- **`memory.exchange` stays a rule about two places** (2026-12-19). Of values that hold references it
+  says to call a function. `replace.replace` and any `swap<T: Any>` already took them, by the rules of
+  every call, and a second account of which loans go where would have had to agree with those.

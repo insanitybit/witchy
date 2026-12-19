@@ -1,0 +1,18 @@
+// Of two parameters that hold for one lifetime.
+import console
+import replace
+
+type Seen<'a>:
+    n: &'a U64
+
+fn swap<T: Any>(a: &mut T, b: &mut T):
+    memory.exchange(a, b)
+
+fn both<'a>(x: &mut Seen<'a>, y: &mut Seen<'a>):
+    swap(x, y)
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    b = 3
+    console.print_int(b)

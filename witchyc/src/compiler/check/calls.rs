@@ -129,7 +129,7 @@ impl Checker<'_> {
                 }
                 let (right, left) = (places.pop().expect("two places"), places.pop().expect("two places"));
                 if left.ty != right.ty { return Err(error("memory.exchange takes two values of one type")); }
-                if self.layouts.lends(left.ty) { return Err(error("memory.exchange takes storable values, not values that hold a reference")); }
+                if self.layouts.lends(left.ty) { return Err(error("memory.exchange takes storable values, not values that hold a reference: exchange them through a function (`replace.replace(&mut place, next)`, or one of your own over `T: Any`), whose signature says what each may hold after")); }
                 // A token is never written in place, through a reference or not: it is moved to
                 // the operation that consumes it (OWNERSHIP-DESIGN §5).
                 if self.layouts.holds_token(left.ty) { return Err(error("a permission token is not exchanged in place: it is moved, and only a token operation consumes it")); }
@@ -777,6 +777,10 @@ impl Checker<'_> {
                 // it has no type here (it said `eq` is a method of `Bool`, `Eq`, `I64`).
                 if let a::Expression::Call(callee, _) = &expr.kind && let a::Expression::Field(receiver, _) = &callee.kind
                     && let a::Expression::Index(container, _) = &receiver.kind && self.hint(receiver).is_none() && self.hint(container).is_some() {
+                    let read = a::Expr { kind: a::Expression::Unary("*", receiver.clone()), span: receiver.span.clone() };
+                    if self.through_element(&read, "&")?.is_some() {
+                        return Err(error(format!("this element is a `&mut`, which is not copied out to call a method: lend it on first, `let item = &mut *x[i]`, then `item.{method}(...)`")));
+                    }
                     return Err(error(format!("`x[i]` copies the element, and this one is not copied (it holds an owner): call the method through a reference, `x.cell(i).{method}(...)`")));
                 }
                 if owners.is_empty() {

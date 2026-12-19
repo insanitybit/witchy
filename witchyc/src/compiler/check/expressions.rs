@@ -60,9 +60,10 @@ impl Checker<'_> {
                 crate::compiler::logical_body::StaticOp::Freeze, Box::new(vector)));
         }
         if let Some(call) = self.celled(expr)? {
-            if super::core_emit::recording() { super::core_emit::record_call(&expr.span, true, &call); }
+            if super::core_emit::recording() && !Self::at_position(&call) { super::core_emit::record_call(&expr.span, true, &call); }
             return self.expr_inner(&call, expected);
         }
+        if Self::past_index(expr) && let Some(through) = self.past_element(expr)? { return self.expr_inner(&through, expected); }
         if matches!(expr.kind, a::Expression::Unary("*", _) | a::Expression::Field(..)) && let Some((reference, fields)) = self.held_reference(expr) {
             let (t, kind) = self.read_through(reference, &fields)?;
             return self.finish_expression(t, kind);

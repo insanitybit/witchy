@@ -672,7 +672,7 @@ fn check_bodies(
                 element_limits: Vec::new(),
                 next_check_site: 0,
                 steps: BTreeSet::new(),
-                overwrites: BTreeSet::new(),
+                overwrites: BTreeSet::new(), lent_elements: BTreeMap::new(),
                 guarded: crate::compiler::guarded::counters(&f.body),
                 open_numbers: false,
                 result: seed.unwrap_or(sig.result),

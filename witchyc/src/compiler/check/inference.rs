@@ -156,6 +156,7 @@ impl Checker<'_> {
                 }
             }
             a::Expression::Call(..) if self.literal(expr) => self.layouts.known_str_borrow(),
+            a::Expression::Call(..) if let Some(lent) = self.element_lent(expr) => Some(lent),
             a::Expression::Call(callee, _) => match &callee.kind {
                 a::Expression::Name(n) => self
                     .signatures
@@ -621,6 +622,7 @@ impl Checker<'_> {
         self.hint_work=self.hint_work.saturating_add(1);
         if self.hint_work>HINT_WORK{return Err(Diagnostic::new("W0401",e.span.clone(),HINT_WORK_MESSAGE));}
         self.operands=None;
+        if Self::past_index(e)&&let Some(through)=self.past_element(e)?{return self.infer_hint(&through,expected,depth+1,visits);}
         if let Some((call,name,types))=self.typed_call(e)?{return Ok(self.with_types(&e.span,name,types,|this|this.infer_hint(&call,expected,depth+1,visits))?.0);}
         if let Some(call)=self.static_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}
         if let Some(call)=self.method_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}

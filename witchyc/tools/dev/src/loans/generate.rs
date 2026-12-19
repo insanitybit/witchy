@@ -245,7 +245,7 @@ const CONTAINER: &str = "(allocator: &Allocator) -> U64:
 ";
 fn beside(text: &str) -> bool { text.contains("t + x") || text.contains("&mut y") || text.starts_with("x =") || text.starts_with("y =") }
 
-/// A `Vec` of `&mut`: its elements lent, walked, lent as a slice, put in and taken out, and what
+/// A `Vec` of `&mut`: its elements written and read through by index, lent, walked, lent as a slice, put in and taken out, and what
 /// they borrow used beside it.
 fn vectors(seed: u64) -> String {
     const STEPS: &[&str] = &[
@@ -258,6 +258,9 @@ fn vectors(seed: u64) -> String {
         "for r in &mut v:\n        **r = 4", "for r in &v:\n        t = t + **r", "for r in &mut v:\n        t = t + x\n        **r = 4",
         "let # = v.elements()", "let # = v.elements_mut()", "t = t + read_each(@)", "t = t + read_each(@)", "bump_each(@)",
         "t = t + read_each(v.elements())", "bump_each(v.elements_mut())", "v.put_back(&mut y)", "x = 7", "t = t + x", "t = t + v.len()",
+        "*v[0] = 5", "*v[0] = x", "t = t + *v[0]", "*v[t] = *v[0] + 1", "t = t + *v[0] + x",
+        "if t < 99:\n        let p = &mut *v[0]\n        *p = 6", "if t < 99:\n        let p = &mut *v[0]\n        t = t + *v[0]\n        *p = 6",
+        "if t < 99:\n        let p = &*v[0]\n        *v[0] = 6\n        t = t + *p", "if t < 99:\n        let p = &*v[0]\n        t = t + *p + *v[0]",
     ];
     let mut random = Random::new(seed);
     let mut body = format!("\nfn read_each(all: &[&mut U64]) -> U64:\n    let mut t: U64 = 0\n    for r in all:\n        t = t + **r\n    return t\n\nfn bump_each(all: &mut [&mut U64]):\n    for r in all:\n        **r = **r + 1\n\nfn check_vectors{CONTAINER}    let made: Result<Vec<&mut U64>, U64> = Vec.with_capacity(allocator, 9)\n    let mut v = match made:\n        Ok(v):\n            v\n        Err(e):\n            return e\n    v.put_back(&mut x)\n");

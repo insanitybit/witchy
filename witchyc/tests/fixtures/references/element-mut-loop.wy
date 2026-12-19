@@ -1,0 +1,30 @@
+// Each in turn, by its index.
+import console
+import vec
+
+type P:
+    x: U64
+
+type Seen<'a>:
+    n: &'a U64
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut p = P(3)
+    let mut v: Vec<&mut U64> = Vec.with_capacity(allocator, 2)?
+    let _ = v.push_mut(allocator, &mut a)
+    let _ = v.push_mut(allocator, &mut b)
+    for i in 0..v.len():
+        *v[i] = *v[i] * 10 + i
+    v.discard()
+    console.print_int(a)
+    console.print_int(b)
+    return Ok(())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match go(&console, &allocator):
+        Ok(_):
+            console.print_int(99)
+        Err(e):
+            console.print_int(e)

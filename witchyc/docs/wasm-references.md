@@ -80,6 +80,11 @@ of the same kind, so the element is borrowed from the container, which stays len
 reference is used. `v.at(i)` is the form that gives `Err` instead of trapping.
 (`tests/fixtures/vec-access/lend-element*`, `element-borrow-*`.)
 
+An element that is itself a `&mut` (`Vec<&mut T>`) is not copied out. What it points at is
+reached through the same two methods: `*v[i]` and `v[i].x` are read and written, `&*v[i]` and
+`&mut *v[i]` lend it on, and `see(v[i])` does where a reference is asked for. In a write the
+position runs first and then the value. (`references/element-mut-*`.)
+
 ## Borrowing a value that has no name
 
 `double(&21)`, `area(&Square(5))` and `Point(3, 4).sum()` are accepted. The
@@ -457,7 +462,9 @@ whose own file changes it through `&self` with a memory primitive (`cell_set`, `
 [Nested references](reference-dispatch.md) distinguish a slot loan from the
 reference stored in it. A move-only function parameter (`T: Any`) can take a unique
 loan, and so can a record, a tuple (which is how `split_at_mut` gives two unique slices), a sum,
-an array, and a `Vec`, `Box` or map. `memory.exchange` does not take values that hold references. A walk over a `Vec<&T>` lends each slot as `&&T`
+an array, and a `Vec`, `Box` or map. Two such values are
+exchanged through a function (`replace.replace`, or any `swap<T: Any>(a: &mut T, b: &mut T)`:
+`exchange/holder*.wy`). A walk over a `Vec<&T>` lends each slot as `&&T`
 (`reference-slots/vector.wy`). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
 

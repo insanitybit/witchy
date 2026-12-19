@@ -99,6 +99,13 @@ impl Checker<'_> {
     }
     pub(super) fn argument(&mut self, expr: &a::Expr, expected: Ty) -> Result<Expr> {
         if let Some(inner) = self.collapsed(expr, Some(expected)) { return self.argument(inner, expected); }
+        if Self::past_index(expr) && let Some(lent) = self.lent_through_element(expr)? { return self.argument(&lent, expected); }
+        // `see(all[i])` of an element that is a `&mut`: lent on, as a field that is one is.
+        if matches!(expr.kind, a::Expression::Index(..)) && let Ty::Borrow { mutable, pointee } = expected && !matches!(pointee.ty(), Ty::Borrow { .. }) {
+            let at = |kind| a::Expr { kind, span: expr.span.clone() };
+            let lent = at(a::Expression::Unary(if mutable { "&mut" } else { "&" }, Box::new(at(a::Expression::Unary("*", Box::new(expr.clone()))))));
+            if let Some(lent) = self.lent_through_element(&lent)? { return self.argument(&lent, expected); }
+        }
         if let Some(text) = self.text_as_str(expr, expected) { return self.expr_inner(&text, Some(expected)); }
         // `console.line("x ${n}")`: a format where a `&str` is expected; said as `expect` says it.
         if Some(expected) == self.layouts.known_str_borrow() && matches!(&expr.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n.starts_with("Format#"))) {
@@ -344,7 +351,8 @@ impl Checker<'_> {
             },
             _ => return None,
         };
-        (Self::place_syntax(field) && matches!(self.hint(field), Some(Ty::Borrow { mutable: true, .. }))).then_some(field)
+        let element = matches!(&field.kind, a::Expression::Unary("*", call) if self.element_lent(call).is_some());
+        ((element || Self::place_syntax(field)) && matches!(self.hint(field), Some(Ty::Borrow { mutable: true, .. }))).then_some(field)
     }
     /// A reborrow of a `&mut` held in a record field: `&mut *r.f`, or `&*r.f` where only a
     /// shared reference is wanted. The field's path is lent (`mutable` decides how), so the
@@ -683,6 +691,7 @@ impl Checker<'_> {
         // `p.n = v` of a `p: &mut &mut Point`, written out.
         let explicit = self.through(target);
         let target = explicit.as_ref().unwrap_or(target);
+        if let Some(store) = self.element_store(target, operation, value)? { return Ok(Some(store)); }
         let Some((reference, fields)) = self.held_reference(target) else { return Ok(None) };
         let Some(Ty::Borrow { mutable, pointee }) = self.hint(reference) else { return Ok(None) };
         if !mutable { return Err(error("assignment requires a unique referent: this field is a shared reference (`&`), and nothing is written through one")); }
@@ -710,6 +719,92 @@ impl Checker<'_> {
         Ok(Some(a::Statement::Block(vec![
             a::Statement::Bind { mutable: false, name: early.clone(), ty: None, value: value.clone(), proof: None },
             a::Statement::Bind { mutable: false, name: through, ty: None, value: reference, proof: None },
+            a::Statement::Assign { target: place, operation, value: a::Expr { kind: a::Expression::Name(early), span: value.span.clone() } },
+        ])))
+    }
+    /// What `part` reaches through a `&mut` that a container holds (`*all[i]`, `all[i].x`), with the
+    /// element lent where it is (`**all.cell(i)`): a `&mut` is not copied out to be read through.
+    /// None where no such element is on the way. An array's element is a place already.
+    pub(super) fn through_element(&mut self, part: &a::Expr, lend: &'static str) -> Result<Option<a::Expr>> {
+        let Some(call) = self.held_element(part, lend)? else { return Ok(None) };
+        if super::core_emit::recording() { super::core_emit::record_call(&call.span, true, &call); }
+        Ok(Some(with_element(part, &call)))
+    }
+    fn held_element(&mut self, part: &a::Expr, lend: &'static str) -> Result<Option<a::Expr>> {
+        Ok(self.element_reached(part, lend)?.filter(|(_, mutable)| *mutable).map(|(call, _)| call))
+    }
+    /// The call that lends the element, which holds a reference, and whether that is a `&mut`.
+    fn element_reached(&mut self, part: &a::Expr, lend: &'static str) -> Result<Option<(a::Expr, bool)>> {
+        let mut at = part;
+        while let a::Expression::Unary("*", inner) | a::Expression::Field(inner, _) = &at.kind { at = inner; }
+        let a::Expression::Index(container, _) = &at.kind else { return Ok(None) };
+        if std::ptr::eq(at, part) { return Ok(None); }
+        // Most containers hold no `&mut` (a write asks of any reference, to say why it is refused),
+        // which their type says at once.
+        let held = self.hint(container).map(|ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), ty => ty });
+        let held = held.map(|ty| match ty { Ty::Slice(id) => self.layouts.slice_element(id), ty => ty });
+        if held.is_some_and(|ty| if lend == "&" { !self.layouts.lends_unique(ty) } else { !self.layouts.lends(ty) }) { return Ok(None); }
+        let lent = a::Expr { kind: a::Expression::Unary(lend, Box::new(at.clone())), span: at.span.clone() };
+        let Some(call) = self.celled(&lent)? else { return Ok(None) };
+        let Some(Ty::Borrow { pointee, .. }) = self.call_hint(&call) else { return Ok(None) };
+        let Ty::Borrow { mutable, .. } = pointee.ty() else { return Ok(None) };
+        self.lent_elements.insert((call.span.start, call.span.end, lend == "&mut"), Ty::Borrow { mutable: lend == "&mut", pointee });
+        Ok(Some((call, mutable)))
+    }
+    /// Whether a call takes the position a store worked out first (`position#`).
+    pub(super) fn at_position(call: &a::Expr) -> bool {
+        matches!(&call.kind, a::Expression::Call(_, arguments) if matches!(arguments.as_slice(), [a::Expr { kind: a::Expression::Name(name), .. }] if name.starts_with("position#")))
+    }
+    /// What a call that lends such an element gives.
+    pub(super) fn element_lent(&self, call: &a::Expr) -> Option<Ty> {
+        let a::Expression::Call(callee, _) = &call.kind else { return None };
+        let a::Expression::Field(_, method) = &callee.kind else { return None };
+        [true, false].into_iter().filter(|mutable| method == if *mutable { "cell_mut" } else { "cell" } || method == "cell")
+            .find_map(|mutable| self.lent_elements.get(&(call.span.start, call.span.end, mutable)).copied())
+    }
+    /// Whether an expression leads through an index: every expression is asked, and few do.
+    #[inline(always)]
+    pub(super) fn past_index(expr: &a::Expr) -> bool {
+        let (a::Expression::Unary(_, at) | a::Expression::Field(at, _)) = &expr.kind else { return false };
+        let mut at = at;
+        while let a::Expression::Unary(_, inner) | a::Expression::Field(inner, _) = &at.kind { at = inner; }
+        matches!(at.kind, a::Expression::Index(..))
+    }
+    /// What `expr` reads or lends through such an element, written out.
+    pub(super) fn past_element(&mut self, expr: &a::Expr) -> Result<Option<a::Expr>> {
+        if matches!(expr.kind, a::Expression::Unary("*", _) | a::Expression::Field(..)) { self.through_element(expr, "&") } else { self.lent_through_element(expr) }
+    }
+    /// The same of `&*all[i]` and `&mut all[i].x`.
+    fn lent_through_element(&mut self, expr: &a::Expr) -> Result<Option<a::Expr>> {
+        let a::Expression::Unary(lend @ ("&" | "&mut"), part) = &expr.kind else { return Ok(None) };
+        Ok(self.through_element(part, lend)?.map(|part| a::Expr { kind: a::Expression::Unary(lend, Box::new(part)), span: expr.span.clone() }))
+    }
+    /// `*all[i] = v`, of such an element, in the order written: `let position# = i`,
+    /// `let given# = v`, `let element# = &mut all[position#]`, `**element# = given#`.
+    fn element_store(&mut self, target: &a::Expr, operation: &'static str, value: &a::Expr) -> Result<Option<a::Statement>> {
+        if !Self::past_index(target) { return Ok(None); }
+        let mut call = match self.element_reached(target, "&mut")? {
+            Some((call, true)) => call,
+            Some((_, false)) => return Err(error("assignment requires a unique referent: this element is a shared reference (`&`), and nothing is written through one")),
+            None if self.element_reached(target, "&")?.is_some() =>
+                return Err(error("assignment requires a unique referent: this element is a `&mut`, and its container is reached through a shared reference (`&`)")),
+            None => return Ok(None),
+        };
+        let ty = self.infer_hint(&with_element(target, &call), None, 0, &mut 0)?.ok_or_else(|| error("a write through a reference needs a place whose type is known"))?;
+        let span = target.span.clone();
+        let at = |kind| a::Expr { kind, span: span.clone() };
+        // (For the model, which reads the program as written.)
+        if super::core_emit::recording() { super::core_emit::record_call(&call.span, true, &call); }
+        let (position, early, element) = (format!("position#{}", span.start), format!("given#{}", span.start), format!("element#{}", span.start));
+        let a::Expression::Call(_, arguments) = &mut call.kind else { return Ok(None) };
+        let [index] = arguments.as_mut_slice() else { return Ok(None) };
+        let index = std::mem::replace(index, at(a::Expression::Name(position.clone())));
+        let place = with_element(target, &at(a::Expression::Name(element.clone())));
+        self.bind_as = Some((early.clone(), ty));
+        Ok(Some(a::Statement::Block(vec![
+            a::Statement::Bind { mutable: false, name: position, ty: Some(a::Type::Named("U64".into(), Vec::new())), value: index, proof: None },
+            a::Statement::Bind { mutable: false, name: early.clone(), ty: None, value: value.clone(), proof: None },
+            a::Statement::Bind { mutable: false, name: element, ty: None, value: call, proof: None },
             a::Statement::Assign { target: place, operation, value: a::Expr { kind: a::Expression::Name(early), span: value.span.clone() } },
         ])))
     }
@@ -784,5 +879,20 @@ impl Checker<'_> {
             }
             _ => Err(error("unsupported place; requires a local root or borrowed parameter")),
         }
+    }
+}
+
+/// `part` with the element it reaches through (`Checker::through_element`) read from `lent`, a
+/// reference to it: `all[i].x` is `(**lent).x`.
+fn with_element(part: &a::Expr, lent: &a::Expr) -> a::Expr {
+    let read = |e| a::Expr { kind: a::Expression::Unary("*", Box::new(e)), span: part.span.clone() };
+    match &part.kind {
+        a::Expression::Unary(op, inner) => a::Expr { kind: a::Expression::Unary(op, Box::new(with_element(inner, lent))), span: part.span.clone() },
+        a::Expression::Field(inner, name) => {
+            let within = with_element(inner, lent);
+            let within = if matches!(inner.kind, a::Expression::Index(..)) { read(within) } else { within };
+            a::Expr { kind: a::Expression::Field(Box::new(within), name.clone()), span: part.span.clone() }
+        }
+        _ => read(lent.clone()),
     }
 }

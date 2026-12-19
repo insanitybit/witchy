@@ -432,6 +432,9 @@ struct Checker<'a> {
     steps: BTreeSet<u32>,
     /// The hidden locals of owner assignments over a field (`Function::overwrites`).
     overwrites: BTreeSet<u32>,
+    /// What each call that lends a container's `&mut` element gives (`held_element`), by where it is
+    /// written and whether it lends `&mut`: `hint` works out no method call's type.
+    lent_elements: BTreeMap<(usize, usize, bool), Ty>,
     /// `while` counters whose every `+= 1` the loop condition bounds (guarded.rs).
     guarded: BTreeSet<String>,
     /// While a call's arguments are read for hints, a call among them leaves a bare number

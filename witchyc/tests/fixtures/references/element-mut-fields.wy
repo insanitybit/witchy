@@ -1,0 +1,48 @@
+// The fields of what a `&mut` in a `Vec` points at: read, written, lent, and the whole lent on.
+import console
+import vec
+
+type P:
+    x: U64
+
+type Seen<'a>:
+    n: &'a U64
+
+impl P:
+    fn up(self: &mut P):
+        self.x += 1000
+
+fn up2(p: &mut P):
+    p.x += 10000
+
+fn look(n: &U64) -> U64:
+    return *n
+
+fn see(p: &P) -> U64:
+    return p.x
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut p = P(3)
+    let mut v: Vec<&mut P> = Vec.with_capacity(allocator, 2)?
+    let _ = v.push_mut(allocator, &mut p)
+    v[0].x = 8
+    (*v[0]).x += 1
+    v[0].x += 10
+    let q = &mut v[0].x
+    *q += 100
+    console.print_int(v[0].x + look(&v[0].x) + see(&*v[0]))
+    let e = &mut *v[0]
+    e.up()
+    up2(&mut *v[0])
+    v.discard()
+    console.print_int(p.x)
+    return Ok(())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match go(&console, &allocator):
+        Ok(_):
+            console.print_int(99)
+        Err(e):
+            console.print_int(e)

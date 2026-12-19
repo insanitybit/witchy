@@ -1962,7 +1962,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let held = match (inside, self.e.layouts.get(inside).map(|a| a.kind.clone())) {
             (Ty::Slice(id), _) if slices && !self.e.layouts.is_str(id) => self.e.layouts.slice_element(id),
             (_, Some(super::super::semantic_types::Kind::Array(held, _))) => held,
-            _ => { self.pending.truncate(began); self.locals.truncate(made); return Ok(None) }
+            _ => { self.pending.truncate(began); self.locals.truncate(made); return self.container_element(element, mutable) }
         };
         if mutable && self.e.slots(held)? != 0 { return out("element written at an index not known", self.e.show(held)); }
         let (p, t) = self.referent(p, t)?;
@@ -1972,6 +1972,19 @@ impl<'e, 'p> Body<'e, 'p> {
         let at = self.operand(at, Use::Pass)?;
         self.writes = mutable;
         let Val::Temp(root, _) = self.lent_whole("element-of", &p, t, Ty::Borrow { mutable, pointee }, mutable, Some(at))? else { unreachable!() };
+        let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        Ok(Some((CPlace { root, pf: None, deref: true, qf }, held)))
+    }
+
+    /// `v[i]` of a container that lends its elements (`cell`, `cell_mut`): what the reference that
+    /// gives points at, where the compiler read it so.
+    fn container_element(&mut self, element: &a::Expr, mutable: bool) -> R<Option<(CPlace, Ty)>> {
+        let Some(call) = self.read_as(element, true) else { return Ok(None) };
+        self.writes = false;
+        let given = self.expr(&call, None)?;
+        self.writes = mutable;
+        let Val::Temp(root, Ty::Borrow { pointee, .. }) = given else { return Ok(None) };
+        let held = pointee.ty();
         let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
         Ok(Some((CPlace { root, pf: None, deref: true, qf }, held)))
     }
@@ -2006,7 +2019,8 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Name(n) => Ok(self.lookup(n).map(|l| { self.named = Some((l, e.span.start)); self.named_at.insert(l, e.span.start); (CPlace { root: l, pf: None, deref: false, qf: None }, self.locals[l].2) })),
             a::Expression::Unary("*", inner) => {
                 if let Some(lent) = self.lent_element(inner)? { return Ok(Some(lent)); }
-                let Some((p, t)) = self.try_place(inner)? else {
+                let found = match self.try_place(inner)? { None if matches!(inner.kind, a::Expression::Index(..)) => self.element_place(inner, false)?, found => found };
+                let Some((p, t)) = found else {
                     // `*call()`: the reference the call gave, in a temporary.
                     let v = self.expr(inner, None)?;
                     let Val::Temp(l, t) = v else { return Ok(None) };
