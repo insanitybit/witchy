@@ -12140,6 +12140,61 @@ fn main(out: Console<Write>, allocator: Allocator):
             report.unlink()
 
 
+def check_field_loads():
+    # Padded nested fields consume one cell. A second consumer needs
+    # two. Keep all the calls producing a temporary, even the unselected
+    # element, and evaluate the effectful index exactly once.
+    source = Path(tmp) / "project.wy"
+    source.write_text("""import console
+import int
+import float
+
+type Pair:
+    weight: F64
+    code: U16
+
+type Row:
+    tag: U8
+    data: Pair
+    length: U64
+
+fn picked(rows: &[Row], i: U64) -> U64:
+    return U16.to_u64(rows[i].data.code)
+
+fn measured(rows: &[Row], i: U64) -> U64:
+    return rows[i].length + U8.to_u64(rows[i].tag)
+
+fn tick(index: &mut U64) -> U64:
+    *index += 1
+    return *index
+
+fn next(index: &mut U64) -> Row:
+    return Row(17, Pair(2.5, 1007), tick(index))
+
+fn main(out: Console<Write>):
+    let mut i: U64 = 0
+    let rows = [next(&mut i), next(&mut i)]
+    for j in 0..2:
+        out.print_int(picked(rows.slice(), j))
+        out.print_int(measured(rows.slice(), j))
+    out.print_f64(rows.slice()[1].data.weight, 1)
+    let mut k: U64 = 0
+    out.print_int([next(&mut i), next(&mut i)][tick(&mut k)].length)
+    out.print_int(i)
+    out.print_int(k)
+""")
+    output = b"1007\n18\n1007\n19\n2.5\n4\n4\n1\n"
+    def read(**options):
+        return inspected_functions(source, output, **isolated, WITCHY_NATIVE_ARGUMENTS="off", **options)
+    before = read(WITCHY_NATIVE_OPT_DISABLE="fieldloads")
+    after = read()
+    for name, count in (("picked", 1), ("measured", 2)):
+        assert before[name].count("load.") >= 4, before[name]
+        assert after[name].count("load.") == count, after[name]
+        assert "trap" in after[name], after[name]
+    inspected_functions(source, output, WITCHY_NATIVE_CHECKED="1")
+
+
 def check_loan_values():
     # The first source argument disappears under demand propagation.
     # The second stays live across several blocks and a loop after inlining.
@@ -14753,7 +14808,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
+CHECKS.extend([check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
 
 
 def run_checks(checks, jobs):

@@ -101,6 +101,7 @@ pub(super) struct Pipeline {
     pub(super) array_abi: bool,
     pub(super) wide_returns: bool,
     pub(super) temporaries: bool,
+    field_loads: bool,
     pub(super) call_ranges: bool,
     pub(super) array_inline: bool,
     pub(super) local_streams: bool,
@@ -330,6 +331,7 @@ impl Pipeline {
         let mut fixed = literals;
         let mut arrays = scan;
         let mut temporaries = literals;
+        let mut field_loads = literals;
         let mut array_abi = scan;
         let mut wide_returns = literals && cfg!(target_arch = "aarch64");
         let mut array_inline = scan;
@@ -543,6 +545,7 @@ impl Pipeline {
                 "canonical" => canonical = false,
                 "arrays" => arrays = false,
                 "temporaries" => temporaries = false,
+                "fieldloads" => field_loads = false,
                 "arrayabi" => array_abi = false,
                 "widereturns" => wide_returns = false,
                 "arrayinline" => array_inline = false,
@@ -666,6 +669,7 @@ impl Pipeline {
             array_abi: array_abi && arrays && calls && ceiling != 0,
             array_inline: array_inline && calls,
             temporaries: temporaries && aggregates && ceiling != 0,
+            field_loads: field_loads && aggregates && ceiling != 0,
             call_ranges: call_ranges && calls && ceiling != 0,
             local_streams: local_streams && ceiling != 0,
             filtered_budget: if filtered && prefix_keys && scan && lanes { cap(32768) } else { 0 },
@@ -2035,7 +2039,7 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.aggregate_budget;
         let mut sites = start.map(|_| String::new());
-        let plan = super::body::aggregates::analyze(
+        let mut plan = super::body::aggregates::analyze(
             function,
             layout,
             &mut self.aggregate_budget,
@@ -2058,7 +2062,17 @@ impl Pipeline {
             report.row(contracts::AGGREGATES, index, "storage", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
                 plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused)).map_err(error)?;
         }
+        plan.field_loads = self.field_loads;
         Ok(plan)
+    }
+
+    pub(super) fn field_loads(&mut self, index: usize, cells: usize) -> Result<(), Diagnostic> {
+        if cells != 0 && let Some(report) = &mut self.report {
+            report.row(contracts::FIELD_LOADS, index, "lower", "cells", format_args!(
+                "{index}\tapplied\t{cells}\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0"
+            )).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn pairs(&self, nodes: usize) -> super::body::pairs::Pairs {

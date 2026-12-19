@@ -68,6 +68,20 @@ impl Body<'_, '_> {
         Ok(self.module.declare_data_in_func(id, self.fb.func))
     }
 
+    // Bounds, proof sites and the loan of a typed element guarantee
+    // access at this point. Keep the checks and all producer effects.
+    // Permit unused cells to die when a caller projects an inlined
+    // result. Do not mark the loads movable across their guards.
+    fn load_element(&mut self, addr: Value, ty: Ty, lanes: u32) -> Result<Vec<Value>> {
+        if self.choices.field_loads && lanes > 1 {
+            if self.loops.measure {
+                self.accessible_cells += lanes as usize;
+            }
+            return self.load_cells(addr, ty, super::MemFlagsData::new().with_notrap());
+        }
+        self.load_expression(addr, ty)
+    }
+
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Vec<Value>> {
         if (self.reuse.offset.is_some() || self.reuse.invariant.is_some())
             && let Some(op) = super::unroll::Operation::of(expr)
@@ -235,7 +249,7 @@ impl Body<'_, '_> {
                 let index = self.one(index)?;
                 let len = checked.then(|| self.fb.ins().iconst(I64, i64::from(*length)));
                 let addr = self.index_address(addr, index, len, expr.ty, None)?;
-                return self.load_expression(addr, expr.ty);
+                return self.load_element(addr, expr.ty, lanes);
             }
             Logical::SliceOf(place, length) => {
                 self.layout.array(place.ty, *length)?;
@@ -253,7 +267,7 @@ impl Body<'_, '_> {
                     ty = field.ty;
                 }
                 if matches!(expr.kind, Logical::Part(..)) { return Ok(vec![addr]); }
-                return self.load_expression(addr, expr.ty);
+                return self.load_element(addr, expr.ty, lanes);
             }
             Logical::SliceLen(slice) => self.slice_word(slice, 1)?,
             Logical::SliceIndex(slice, index, tested) => {
@@ -268,7 +282,7 @@ impl Body<'_, '_> {
                 let index = self.one(index)?;
                 let high = tested.and_then(|site| self.contents.limit(CheckSite::Slice(site)));
                 let addr = self.index_address(addr, index, length, expr.ty, high)?;
-                return self.load_expression(addr, expr.ty);
+                return self.load_element(addr, expr.ty, lanes);
             }
             // The vector prefix already relies on the exact byte projection.
             // Keep evaluation of the scalar argument, including its bounds

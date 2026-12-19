@@ -61,6 +61,16 @@ pub(super) const WORD_STATE: Contract = Contract {
     consumers: "ranges,alias,scalar,Cranelift",
 };
 
+pub(super) const FIELD_LOADS: Contract = Contract {
+    name: "fieldloads",
+    requires: "initialized aggregate element after its check",
+    reads: "field byte offsets,element stride,original bounds site",
+    writes: "deletable loads at the original address",
+    invalidates: "none",
+    charges: "element cells",
+    consumers: "inline,regions,Cranelift",
+};
+
 pub(super) const FIELD_CYCLE: Contract = Contract {
     name: "fieldcycle",
     requires: "direct mutable loan,unchanged field address,complete write set",

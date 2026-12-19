@@ -26,6 +26,7 @@ pub(in crate::compiler::native) struct Plan {
     pub visits: usize,
     pub extra: u32,
     pub bundles: bool,
+    pub field_loads: bool,
     pub split: usize,
     pub nested: usize,
     pub reused: usize,

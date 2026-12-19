@@ -70,6 +70,7 @@ struct Body<'a, 'b> {
     choices: &'b aggregates::Plan,
     contents: &'b contents::Bounds,
     lookups: Vec<super::ranges::Lookup>,
+    accessible_cells: usize,
     pairs: &'b mut pairs::Pairs,
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
@@ -129,6 +130,7 @@ pub(super) struct Lowered {
     pub numbers: super::alias::NumericInputs,
     pub bounds: Vec<(Value, u64, u64)>,
     pub lookups: Vec<super::ranges::Lookup>,
+    pub accessible_cells: usize,
 }
 
 pub(super) fn lower(
@@ -168,6 +170,7 @@ pub(super) fn lower(
         choices,
         contents,
         lookups: Vec::new(),
+        accessible_cells: 0,
         pairs,
         loops,
         reuse: Default::default(),
@@ -464,6 +467,7 @@ pub(super) fn lower(
         numbers,
         bounds,
         lookups: body.lookups,
+        accessible_cells: body.accessible_cells,
     })
 }
 

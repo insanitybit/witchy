@@ -909,6 +909,7 @@ fn object(
             &mut pairs,
             &mut loops,
         )?;
+        optimizer.field_loads(i, lowered.accessible_cells)?;
         optimizer.finish_divisions(i, lowered.divisions)?;
         optimizer.charge_pairs(&pairs);
         let lane_count = loops.lane_counts != 0;

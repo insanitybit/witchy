@@ -2416,6 +2416,14 @@ interfaces stay outside this convention. `temporaries` can also select a
 word of a short array result without giving the temporary an address.
 The index is evaluated after its producer and retains its bounds check.
 
+For a typed aggregate element reached through a slice, a checked array
+temporary or a live reference, `fieldloads` marks the element's cells
+accessible at the original read. Unused fields can disappear after
+inlining. The loads remain conditional on the original bounds and
+initialization guarantees. This gives no permission to speculate a read
+or to reuse one across a write. The report counts cells marked at
+lowering. Inspect the final body to count surviving loads.
+
 **Slice loops.** `numeric` builds a bounded expression for an element
 from at most two input streams, constants, local scalars and small total
 helpers. A runtime check covers both lanes of each pair. It verifies
