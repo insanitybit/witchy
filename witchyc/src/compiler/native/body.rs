@@ -8,6 +8,7 @@ pub(super) mod lanes;
 pub(super) mod const_div;
 pub(super) mod divisors;
 mod expression;
+mod extent;
 mod memory;
 mod numbers;
 mod packed;
@@ -886,6 +887,11 @@ impl Body<'_, '_> {
         if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
             return Ok(());
         }
+        if self.loops.folds == folds && self.loops.streams == streams
+            && self.extent_guard(condition, statements)?
+        {
+            return Ok(());
+        }
         let tail = if !self.loops.widen {
             None
         } else if self.loops.folds != folds {
@@ -1148,7 +1154,8 @@ impl Body<'_, '_> {
     }
 
     fn binary_typed(&mut self, op: Binary, left: Value, right: Value, ty: Ty, site: u32, step: bool) -> Value {
-        let proved_site = step || self.proved_operation(op, site);
+        let proved_site = step || self.proved_operation(op, site)
+            || (ty == Ty::U64 && self.loops.extent_sites.contains(&(site, op)));
         // Both operands have already executed. Only the exact division
         // site can establish nonzero. Preserve any traps in its inputs.
         if proved_site && matches!(op, Binary::Div | Binary::Rem) && matches!(ty, Ty::Unsigned(_)) {

@@ -268,6 +268,16 @@ pub(super) const PAIRS: Contract = Contract {
     consumers: "scalar,codegen",
 };
 
+pub(super) const EXTENTS: Contract = Contract {
+    name: "extentguards",
+    requires: "typed loop,scalar storage",
+    reads: "invariant extent,induction,ordered branches,checked sites",
+    writes: "guarded arithmetic,original checked fallback",
+    invalidates: "flow,loop facts,uses",
+    charges: "loop visits,growth",
+    consumers: "lower,induction",
+};
+
 pub(super) const UNSWITCH: Contract = Contract {
     name: "unswitch",
     requires: "typed loop",

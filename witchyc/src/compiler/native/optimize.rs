@@ -198,6 +198,7 @@ pub(super) struct Pipeline {
     pub(super) stream: bool,
     pub(super) stream_conditions: bool,
     unswitch: bool,
+    extentguards: bool,
     entryguards: bool,
     pub(super) guard_budget_calls: usize,
     peel: bool,
@@ -327,6 +328,7 @@ impl Pipeline {
         let mut projections = literals;
         let mut effects = literals;
         let mut unswitch = literals;
+        let mut extentguards = literals;
         let mut entryguards = literals;
         let mut peel = literals;
         let mut arithmetic = literals;
@@ -564,6 +566,7 @@ impl Pipeline {
                 "peel" => peel = false,
                 "entryguards" => entryguards = false,
                 "unswitch" => unswitch = false,
+                "extentguards" => extentguards = false,
                 "interleaved" => interleaved = false,
                 "projections" => projections = false,
                 "effects" => effects = false,
@@ -711,6 +714,7 @@ impl Pipeline {
             induction: induction.then_some(cap(1 << 18)),
             strength,
             unswitch,
+            extentguards: unswitch && extentguards,
             entryguards: unswitch && entryguards,
             guard_budget_calls: if unswitch || (canonical && unroll != Some(1)) { cap(4096) } else { 0 },
             peel,
@@ -2252,6 +2256,7 @@ impl Pipeline {
             stream: self.stream && self.conditions,
             short_slices,
             unswitch: self.unswitch,
+            extentguards: self.extentguards,
             entryguards: self.entryguards,
             peel: self.peel,
             arithmetic: self.arithmetic,
@@ -2288,6 +2293,14 @@ impl Pipeline {
                 else { "no-shift" };
             report.row(contracts::SHIFTS, index, "lower", &state.shift_sites, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
                 state.shift_visits, state.shifts_removed, state.shift_visits - state.shifts_removed)).map_err(error)?;
+            let e = &state.extent;
+            if e.visits != 0 {
+                let status = if e.versions != 0 { "applied" }
+                    else if e.refused != 0 { "cost" }
+                    else { "no-bounded-products" };
+                report.row(contracts::EXTENTS, index, "lower", &e.detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t{}",
+                    e.visits, e.growth, e.ns, e.versions, e.checks, e.refused)).map_err(error)?;
+            }
             let status = if !self.unswitch && !self.peel { "disabled" }
                 else if state.unswitched + state.peeled != 0 { "applied" }
                 else if state.refused != 0 { "cost" }
@@ -2371,7 +2384,7 @@ impl Pipeline {
                 "no-counted-loop"
             };
             report.row(contracts::UNROLL, index, "lower", &state.decisions, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
-                state.visits + state.fixed_visits - state.scan_visits - state.considered, state.growth - state.fold_growth - scan_growth - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
+                state.visits + state.fixed_visits - state.scan_visits - state.considered - e.visits, state.growth - e.growth - state.fold_growth - scan_growth - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
             ))
             .map_err(error)?;
         }
