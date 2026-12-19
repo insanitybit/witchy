@@ -410,11 +410,16 @@ impl Context {
         log::debug!("egraph stats: {:?}", pass.stats);
         trace!("After egraph optimization:\n{}", self.func.display());
 
-        // Branch optimizations can invalidate these; recompute them.
-        self.compute_cfg();
-        self.compute_domtree();
-
-        self.verify_if(fisa)?;
+        // Branch optimizations invalidate both graphs. Reconstruct them
+        // from the final function exactly once, including verification
+        // whenever enabled. A failed check must leave no stale caches.
+        if fisa.flags.enable_verifier() {
+            self.cfg.clear();
+            self.domtree.clear();
+            (self.cfg, self.domtree) = crate::verifier::verified_flowgraph(&self.func, fisa)?;
+        } else {
+            self.flowgraph();
+        }
 
         Ok(())
     }

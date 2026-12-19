@@ -75,7 +75,9 @@ Keep the loop and lane regressions in
 - In `src/context.rs` keep the fresh control-flow graph and dominator
   tree computed by `src/verifier/mod.rs` for an unchanged input. Check
   cached graphs against the function, compare the complete edge sets
-  before building diagnostic sets and recheck after edits. Preserve
+  before building diagnostic sets and recheck after edits. When branch
+  folding invalidates both graphs, keep the pair reconstructed by the
+  verifier from the final function for instruction selection. Preserve
   pruning of unreachable blocks and unused tables. The constant phi
   pass reports whether it edited the function. In `src/ir/dfg.rs`
   use the bounded alias walker for nonrecursive definition lookup.

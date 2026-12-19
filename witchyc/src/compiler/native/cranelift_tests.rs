@@ -15,7 +15,9 @@ fn optimize(f: Function) -> Function {
         .unwrap();
     let mut context = Context::for_function(f);
     context.optimize(&*isa, &mut Default::default()).unwrap();
-    cranelift_codegen::verify_function(&context.func, isa.flags()).unwrap();
+    // Verify both the final function and the graph used by lowering.
+    assert!(context.cfg.is_valid() && context.domtree.is_valid());
+    context.verify(&*isa).unwrap();
     context.func
 }
 
