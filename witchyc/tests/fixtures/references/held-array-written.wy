@@ -1,0 +1,29 @@
+// `g.cells[j]` of a held `&mut [T; N]`: read, written and lent on.
+import console
+
+type Item:
+    n: U64
+    m: U64
+
+type Grid<'a>:
+    cells: &'a mut [Item; 3]
+
+fn bump(x: &mut U64):
+    *x = *x + 1
+
+fn cell<'m, 'a>(g: &'m mut Grid<'a>, i: U64) -> &'m mut Item:
+    return &mut g.cells[i]
+
+fn main(console: Console<Write>):
+    let mut c: [Item; 3] = [Item(4, 5), Item(6, 7), Item(8, 9)]
+    let j: U64 = 2
+    let mut g = Grid(&mut c)
+    g.cells[j].n = 3
+    g.cells[0].m += 3
+    bump(&mut g.cells[1].n)
+    let e = cell(&mut g, 1)
+    (*e).m = 1
+    console.print_int(g.cells[j].n)
+    console.print_int(c[0].m)
+    console.print_int(c[1].n)
+    console.print_int(c[1].m)

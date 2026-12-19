@@ -1,0 +1,17 @@
+// Refused: `c` is written while one element of it is lent on.
+type Item:
+    n: U64
+    m: U64
+
+type Grid<'a>:
+    cells: &'a mut [Item; 3]
+
+fn cell<'m, 'a>(g: &'m mut Grid<'a>, i: U64) -> &'m mut Item:
+    return &mut g.cells[i]
+
+fn main():
+    let mut c: [Item; 3] = [Item(4, 5), Item(6, 7), Item(8, 9)]
+    let mut g = Grid(&mut c)
+    let e = cell(&mut g, 1)
+    c[1].n = 4
+    (*e).m = 1

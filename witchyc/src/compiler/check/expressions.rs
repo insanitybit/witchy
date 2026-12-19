@@ -67,6 +67,10 @@ impl Checker<'_> {
             let (t, kind) = self.read_through(reference, &fields)?;
             return self.finish_expression(t, kind);
         }
+        if matches!(expr.kind, a::Expression::Field(..)) && let Some((element, fields)) = self.element_part(expr, false, false) {
+            let (t, kind) = self.read_through(&element, &fields)?;
+            return self.finish_expression(t, kind);
+        }
         if let Some(guarded) = self.guarded_reads(expr) { return self.expr_inner(&guarded, expected); }
         // `"${name}"` with `name` a shared reference to a Copy value (a loop's `&Text`, `&U64`): the
         // format holds the value, as a type argument cannot be a reference.
@@ -562,20 +566,13 @@ impl Checker<'_> {
             // `&mut *cursor.buffer`, `&*self.buffer`: a reborrow of a `&mut` held in a record.
             a::Expression::Unary(op @ ("&" | "&mut"), _) if let Some(field) = self.held_unique(expr) => {
                 let Some(Ty::Borrow { pointee, .. }) = self.hint(field) else { unreachable!() };
-                let mutable = *op == "&mut";
-                let ty = Ty::Borrow { mutable, pointee };
-                let (saved, mark) = (self.lent(), self.carried.len());
-                let reborrow = self.reborrow_field(field, ty, mutable);
-                if reborrow.is_err() { self.loans = saved.loans.clone(); }
-                let reborrow = reborrow?;
-                if mutable && let Value::ReadPlace(place) = &reborrow.kind { self.lasting(place, false)?; }
-                self.keep(saved, mark, ty);
-                (ty, reborrow.kind)
+                let ty = Ty::Borrow { mutable: *op == "&mut", pointee };
+                (ty, self.held_reborrow(field, ty, &[])?.kind)
             }
-            a::Expression::Unary("&", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && self.held_reference(target).is_some() => {
+            a::Expression::Unary("&", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && (self.held_reference(target).is_some() || self.element_part(target, false, true).is_some()) => {
                 // A shared reference to a place is a value: it lends the place's root, or, when
                 // the place is reached through a reference, whatever that reference borrows.
-                let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
+                let pointee = self.part_hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: false, pointee };
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);
@@ -584,9 +581,9 @@ impl Checker<'_> {
                 self.keep(saved, mark, ty);
                 (ty, address.kind)
             }
-            a::Expression::Unary("&mut", target) if Self::place_syntax(target) => {
+            a::Expression::Unary("&mut", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && (self.held_reference(target).is_some() || self.element_part(target, true, true).is_some()) => {
                 // A unique reference to a place, kept as a value.
-                let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
+                let pointee = self.part_hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: true, pointee };
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);

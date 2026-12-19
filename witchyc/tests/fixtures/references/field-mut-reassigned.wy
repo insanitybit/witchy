@@ -1,5 +1,4 @@
-// Refused: a `&mut` field is not reassigned (a reference is bound once; reassigning a cursor waits
-// for strong updates).
+// A cursor's `&mut` given another container: both are closed after its last use.
 import console
 import vec
 

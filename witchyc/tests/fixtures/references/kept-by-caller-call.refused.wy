@@ -1,0 +1,15 @@
+// Refused: `put` gives `d` an `&` to what `v` points at, and `v` is written after.
+import console
+
+type W<'a>:
+    f: &'a U64
+
+fn put<'m, 'a>(d: &'m mut W<'a>, v: &'a U64):
+    (*d).f = v
+
+fn go<'m, 'a>(d: &'m mut W<'a>, v: &'a mut U64, t: U64):
+    put(d, &*v)
+    *v = 3
+
+fn main(console: Console<Write>):
+    console.print_int(1)

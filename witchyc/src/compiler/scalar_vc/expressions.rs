@@ -490,7 +490,7 @@ impl Context<'_> {
             // A mutable slice of an array lends it as `&mut` does: stores through the slice, here
             // or in a callee, change its elements (review: a write through `slice_mut` was unseen).
             Value::SliceOf(place, _) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.lend_under(place.root, prefix(place)); } }
-            Value::SliceLen(inner) | Value::Deref(inner, _) | Value::Part(inner, _) => self.effects(inner)?,
+            Value::SliceLen(inner) | Value::Deref(inner, _) | Value::Part(inner, _) | Value::SliceWhole(inner, _) => self.effects(inner)?,
             Value::SlicePart(a, b, c, Some(_)) => { self.slice_within(a, b, c, false)?; }
             Value::SlicePart(a, b, c, None) => { self.effects(a)?; self.effects(b)?; self.effects(c)?; }
             Value::SliceWithin(slice, from, to, _) => { self.slice_within(slice, from, to, true)?; }

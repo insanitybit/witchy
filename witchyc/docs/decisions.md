@@ -8702,3 +8702,24 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   byte of the installation before and after the proofs, with the identity bootstrap already used
   (`witchy.scalar.lean-source-sdk.v1`). A receipt's `lean_installation_sha256` from a standalone
   check therefore differs from an earlier compiler's for the same SDK.
+- **A `&mut` field or element is assigned** (2026-12-19). A reference field was bound once, which
+  kept a record's loans fixed where it was made. The loans of a holder have grown since (a call
+  may store in it), so nothing rested on that. The assignment is the weak update an `&` field has,
+  under the same rule (`write_into`). The model refused any write of a value that holds a `&mut`;
+  it now judges one by what the place may hold, and the proof covers it.
+- **What the caller keeps stays lent to the end** (2026-12-19). A value written into what a
+  parameter points at lost its loan when the statement ended. `(*d).q = v; (*d).s = v` then gave
+  the caller two `&mut` to one place, and `put(d, &*v); *v = 3` changed what it read through an
+  `&`; the second was accepted before `&mut` fields could be assigned. The loans go to a holder
+  with no name that is never released (`KEPT`), so branches, loops and calls treat it as they do
+  any other. The generator found it, in a family whose parameters hold `&mut`s.
+- **A reborrow through a reference lasts as long as that reference** (2026-12-19). `(*d).r =
+  &*(*d).q` of `d: &'m mut D<'a>` was read by the field's declared type, `&'a`, and stored a loan
+  of `'m` as one of `'a`. The declared type of a `&mut` reached through a reference now has the
+  reference's lifetime; an `&` found there is copied out with its own.
+- **`*f(&mut a) = v` runs `v` first** (2026-12-19). It had been refused so the order would show.
+  Every other write through a reference with no name already ran the value first, so there was a
+  rule to follow and not a choice to make.
+- **An element of a `&mut [T]` is lent shared by `&s[i]`** (2026-12-19). It was refused with advice
+  to lend it uniquely. A `&mut` gives an `&` wherever one is wanted, and a slice is no exception:
+  the slice is lent on, so it is used again after.

@@ -1,0 +1,11 @@
+// A `&mut` element of an array given another place.
+import console
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut z: U64 = 3
+    let mut a = [&mut x, &mut y]
+    a[0] = &mut z
+    *a[0] = 4
+    console.print_int(x * 100 + y * 10 + z)

@@ -160,6 +160,7 @@ pub(super) trait Visit {
             | Project(v, _)
             | Deref(v, _)
             | Part(v, _)
+            | SliceWhole(v, _)
             | SliceLen(v)
             | Widen(v)
             | ProofUtf8(v)

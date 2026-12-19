@@ -1,0 +1,19 @@
+// Refused: `continue` goes round with `v` kept, and the loop writes it at its head.
+import console
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+type O:
+    Yes(U64)
+    No
+fn go<'m, 'a>(d: &'m mut C<'a>, v: &'a mut U64, t: U64, o: O):
+    let mut i = t
+    while i < 3:
+        i += 1
+        *v = 3
+        if i > 1:
+            (*d).q = v
+            continue
+        i += 1
+fn main(console: Console<Write>):
+    console.print_int(1)

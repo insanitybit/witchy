@@ -148,7 +148,7 @@ impl Checker<'_> {
         }
         // A `&mut` held in a record, given where a reference is expected (`self.buffer.len()`,
         // `&mut *cursor.buffer`): reborrowed, not moved out (stage 5).
-        if let Some(field) = self.held_unique(expr) { return self.reborrow_field(field, expected, mutable); }
+        if let Some(field) = self.held_unique(expr) { return self.reborrow_field(field, expected, mutable, &[]); }
         // A slice is passed as the two-word value it is (a slice local, or `all.part(1, 4)`),
         // keeping the loans it carries (docs/design-slices.md).
         if let Pointee::Slice(id) = pointee {
@@ -170,6 +170,14 @@ impl Checker<'_> {
                 },
                 _ => expr,
             };
+            // A `&mut [T]` given where a `&[T]` is wanted is lent shared, so it may be given twice.
+            if !mutable && let a::Expression::Name(name) = &expr.kind && let Some(local) = self.scope.get(name).copied()
+                && local.ty == (Ty::Borrow { mutable: true, pointee }) && !self.modelled() {
+                self.loan(local.id, false)?;
+                self.carried.push(local.id);
+                if local.id >= self.parameters { self.inherit(local.id); }
+                return Ok(Expr { ty: expected, kind: Value::ReadPlace(Place { root: local.id, identity: local.id, root_ty: local.ty, ty: local.ty, pointer: false, mutable: false, projections: Vec::new() }) });
+            }
             let value = self.expr_expected(expr, self.layouts.is_str(id).then_some(expected))?;
             if value.ty != expected && !(value.ty == Ty::Borrow { mutable: true, pointee } && !mutable) {
                 let given = match value.ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other };
@@ -190,7 +198,7 @@ impl Checker<'_> {
             }
             return Ok(Expr { ty: expected, kind: value.kind });
         }
-        if let a::Expression::Unary("&", target) = &expr.kind && !mutable && matches!(target.kind, a::Expression::Field(..))
+        if let a::Expression::Unary(op @ ("&" | "&mut"), target) = &expr.kind && (*op == "&mut") == mutable && matches!(target.kind, a::Expression::Field(..))
             && let Some(part) = self.lent_part(target, expected, &expr.span)? { return Ok(part); }
         // An argument bound ahead of an `if` or `?` in a later one (early_exit's `spill`) is read
         // as `move ?spill...`: a reference given on by its hidden name, as the name it was.
@@ -347,7 +355,11 @@ impl Checker<'_> {
     /// the parameter (`Own`), not on what the record points at (Rust's `&'s mut &'a mut T`
     /// gives `&'s mut T`). A `&mut` reborrow needs a place that may be written: a record held
     /// through `&` reaches what its field points at for reading only.
-    pub(super) fn reborrow_field(&mut self, field: &a::Expr, expected: Ty, mutable: bool) -> Result<Expr> {
+    /// `beyond`: the fields of what it points at that are used, where only those are
+    /// (`&mut view.item.x`): the loan's path goes on through them, so `view.item.y` is apart.
+    pub(super) fn reborrow_field(&mut self, field: &a::Expr, expected: Ty, mutable: bool, beyond: &[u32]) -> Result<Expr> {
+        // `d.view.item`, where the field `view` is a reference too: lent on through that one.
+        if let Some((outer, fields)) = self.held_reference(field) { return self.reborrow_beyond(outer, &fields, expected, mutable, beyond); }
         let place = self.place(field)?;
         let Ty::Borrow { pointee: held, .. } = place.ty else { return Err(error("a reborrow reads a `&mut` held in a record")); };
         let Ty::Borrow { pointee, .. } = expected else { return Err(error("a reborrow reads a `&mut` held in a record")); };
@@ -358,7 +370,9 @@ impl Checker<'_> {
         self.available(&place)?;
         if mutable { self.unsealed_lend(&place, true, false)?; }
         if !place.pointer { self.addressed.insert(place.root); }
-        let id = self.loan_id(&place);
+        let mut lent = place.clone();
+        lent.projections.extend(beyond.iter().map(|ordinal| Projection::Field { ordinal: *ordinal }));
+        let id = self.loan_id(&lent);
         self.loan(id, mutable)?;
         if place.pointer && place.root >= self.parameters {
             self.inherit(place.root);
@@ -366,6 +380,43 @@ impl Checker<'_> {
             self.inherit_place(&place, &field.span);
         }
         Ok(Expr { ty: expected, kind: Value::ReadPlace(place) })
+    }
+    /// `reborrow_field` of a `&mut` that is itself reached through a reference no name holds
+    /// (`&mut *d.view.item`): `outer` is lent on, and the `&mut` is read out of what it points at,
+    /// so the result lasts no longer than that loan.
+    fn reborrow_beyond(&mut self, outer: &a::Expr, fields: &[&str], expected: Ty, mutable: bool, beyond: &[u32]) -> Result<Expr> {
+        if self.modelled() || self.contracted { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
+        let Some(Ty::Borrow { pointee, .. }) = self.hint(outer).or_else(|| self.call_hint(outer)) else { return Err(error("a reborrow reads a `&mut` held in a record")) };
+        let (ty, path) = self.field_path(pointee.ty(), fields)?;
+        let (Ty::Borrow { mutable: true, pointee: held }, Ty::Borrow { pointee: wanted, .. }) = (ty, expected) else { return Err(error("a reborrow reads a `&mut` held in a record")) };
+        if held != wanted { return Err(self.borrow_mismatch(held.ty(), wanted.ty(), mutable, false)); }
+        let given = self.given(outer, mutable, &[&path, beyond].concat())?;
+        if mutable && !matches!(given.ty, Ty::Borrow { mutable: true, .. }) {
+            return Err(error("cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through `&`"));
+        }
+        if mutable { self.part_written(pointee.ty(), ty, &path)?; }
+        Ok(Expr { ty: expected, kind: Value::Deref(Box::new(given), path) })
+    }
+    /// A field reached through a reference no name holds, lent `&mut`: the same write authority
+    /// as a store through it. Every sealed type on the way says whether its field may be written
+    /// from here, and for how long (no proof covers it).
+    fn part_written(&self, root_ty: Ty, ty: Ty, path: &[u32]) -> Result<()> {
+        let part = Place { root: 0, identity: 0, root_ty, ty, pointer: false, mutable: true,
+            projections: path.iter().map(|ordinal| Projection::Field { ordinal: *ordinal }).collect() };
+        self.unsealed_lend(&part, true, false)?;
+        self.lasting(&part, false)
+    }
+    /// `&mut *cursor.buffer` or `&*cursor.buffer`, as a value that is kept: `reborrow_field`'s,
+    /// with its loans.
+    pub(super) fn held_reborrow(&mut self, field: &a::Expr, ty: Ty, beyond: &[u32]) -> Result<Expr> {
+        let mutable = matches!(ty, Ty::Borrow { mutable: true, .. });
+        let (saved, mark) = (self.lent(), self.carried.len());
+        let reborrow = self.reborrow_field(field, ty, mutable, beyond);
+        if reborrow.is_err() { self.loans = saved.loans.clone(); }
+        let reborrow = reborrow?;
+        if mutable && let Value::ReadPlace(place) = &reborrow.kind { self.lasting(place, false)?; }
+        self.keep(saved, mark, ty);
+        Ok(reborrow)
     }
     /// A borrow argument whose evaluation runs nothing: a reference passed on, or `&`/`&mut` of a
     /// place written with names, fields, one dereference and indexes that are names or literals.
@@ -492,6 +543,45 @@ impl Checker<'_> {
             }
         }
     }
+    /// The reference a fixed array is reached through where no name holds it, and whether it is a
+    /// `&mut`: `view.cells` of a `cells: &[T; N]`, or `*view.cells`. Such an array is read, lent
+    /// and written as its slice (`view.cells.slice()[i]`), so one rule covers both.
+    pub(super) fn held_array(&mut self, array: &a::Expr) -> Option<(a::Expr, bool)> {
+        if matches!(array.kind, a::Expression::Name(_)) { return None; }
+        let explicit = self.through(array);
+        let array = explicit.as_ref().unwrap_or(array);
+        let reference = match &array.kind {
+            a::Expression::Unary("*", reference) if !matches!(reference.kind, a::Expression::Name(_)) => &**reference,
+            a::Expression::Field(..) | a::Expression::Index(..) | a::Expression::Call(..) => array,
+            _ => return None,
+        };
+        let Some(Ty::Borrow { mutable, pointee }) = self.hint(reference).or_else(|| self.call_hint(reference)) else { return None };
+        self.layouts.get(pointee.ty()).is_some_and(|layout| matches!(layout.kind, Kind::Array(..))).then(|| (reference.clone(), mutable))
+    }
+    /// The type of a place that is lent: what names say, or the type of a slice's element's field.
+    pub(super) fn part_hint(&mut self, target: &a::Expr) -> Option<Ty> {
+        self.hint(target).or_else(|| if matches!(target.kind, a::Expression::Field(..)) { self.infer_hint(target, None, 0, &mut 0).ok().flatten() } else { None })
+    }
+    /// `view.cells.slice()`, or `.slice_mut()` where the elements are written: `held_array`'s.
+    pub(super) fn held_slice(&mut self, array: &a::Expr, mutable: bool) -> Option<a::Expr> {
+        let (reference, unique) = self.held_array(array)?;
+        let at = |kind| a::Expr { kind, span: array.span.clone() };
+        let method = if mutable && unique { "slice_mut" } else { "slice" };
+        let whole = at(a::Expression::Unary("*", Box::new(reference)));
+        Some(at(a::Expression::Call(Box::new(at(a::Expression::Field(Box::new(whole), method.into()))), Vec::new())))
+    }
+    /// `view.cells[i].n`, `s[i].n`: the element lent (`&view.cells[i]`) and the fields from there,
+    /// where the element is one of a slice, or of an array no name holds (`held_array`).
+    pub(super) fn element_part<'e>(&mut self, part: &'e a::Expr, mutable: bool, slices: bool) -> Option<(a::Expr, Vec<&'e str>)> {
+        let mut fields = Vec::new();
+        let mut at = part;
+        while let a::Expression::Field(inner, name) = &at.kind { fields.push(name.as_str()); at = inner; }
+        let a::Expression::Index(array, _) = &at.kind else { return None };
+        if fields.is_empty() || self.held_array(array).is_none()
+            && !(slices && matches!(self.hint(array).or_else(|| self.call_hint(array)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. }))) { return None; }
+        fields.reverse();
+        Some((a::Expr { kind: a::Expression::Unary(if mutable { "&mut" } else { "&" }, Box::new(at.clone())), span: at.span.clone() }, fields))
+    }
     /// The type a path of fields leads to from `from`, and their ordinals.
     fn field_path(&self, from: Ty, fields: &[&str]) -> Result<(Ty, Vec<u32>)> {
         let mut ty = from;
@@ -510,37 +600,65 @@ impl Checker<'_> {
     /// what is read holds a reference itself.
     pub(super) fn read_through(&mut self, reference: &a::Expr, fields: &[&str]) -> Result<(Ty, Value)> {
         let (saved, mark) = (self.lent(), self.carried.len());
-        let given = self.given(reference);
+        let beyond = self.beyond(reference, fields);
+        let given = self.given(reference, false, &beyond);
         if given.is_err() { self.loans = saved.loans.clone(); }
         let given = given?;
         let inner = self.reread_of(&reference.span, given.ty);
         let read = self.read_given(given, fields, saved, mark)?;
-        if let Some(inner) = inner && self.layouts.lends(read.0) { self.carry_inner(mark, &inner); }
-        Ok(read)
+        if !self.layouts.lends(read.0) { return Ok(read); }
+        let read = Expr { ty: read.0, kind: read.1 };
+        if let Some(inner) = inner.or_else(|| self.copied_out(&read)) { self.carry_inner(mark, &inner); }
+        Ok((read.ty, read.kind))
     }
-    /// The reference a read goes through, as a value. A `&mut` held in a record is lent shared
-    /// from where it is, not moved out of it.
-    fn given(&mut self, reference: &a::Expr) -> Result<Expr> {
-        if self.held_unique(reference).is_none() { return self.expr(reference); }
-        let at = |kind| a::Expr { kind, span: reference.span.clone() };
-        let whole = at(a::Expression::Unary("*", Box::new(reference.clone())));
-        self.expr(&at(a::Expression::Unary("&", Box::new(whole))))
+    /// The reference a read or a lend goes through, as a value. A `&mut` held in a record is lent
+    /// from where it is (shared, unless it is lent on as `&mut`), not moved out of it.
+    /// `beyond` are the fields of what it points at that are used (`reborrow_field`).
+    pub(super) fn given(&mut self, reference: &a::Expr, mutable: bool, beyond: &[u32]) -> Result<Expr> {
+        // Written `&*r` or `&mut *r`, it says how itself.
+        let written = matches!(reference.kind, a::Expression::Unary("&" | "&mut", _));
+        let held = self.held_unique(reference).filter(|_| !written).and_then(|field| self.hint(field).map(|ty| (field, ty)));
+        let Some((field, Ty::Borrow { pointee, .. })) = held else { return self.expr(reference) };
+        let ty = Ty::Borrow { mutable, pointee };
+        let given = self.held_reborrow(field, ty, beyond)?;
+        self.finish_expression(ty, given.kind)
+    }
+    /// The type of `&*r` or `&mut *r`.
+    pub(super) fn reborrow_hint(&self, reborrow: &a::Expr) -> Option<Ty> {
+        let a::Expression::Unary(op @ ("&" | "&mut"), target) = &reborrow.kind else { return None };
+        let a::Expression::Unary("*", reference) = &target.kind else { return None };
+        let Ty::Borrow { pointee, .. } = self.hint(reference)? else { return None };
+        Some(Ty::Borrow { mutable: *op == "&mut", pointee })
+    }
+    /// The fields a path of names leads through, from what `reference` points at.
+    fn beyond(&self, reference: &a::Expr, fields: &[&str]) -> Vec<u32> {
+        let Some(Ty::Borrow { pointee, .. }) = self.hint(reference) else { return Vec::new() };
+        self.field_path(pointee.ty(), fields).map(|(_, path)| path).unwrap_or_default()
     }
     /// `&view.item.size`, `&(*v.cell(0)).name`: a part of what a reference no name holds points
-    /// at (`held_reference`), lent shared. It is reached through that reference, so it carries
-    /// every loan the reference does, and lasts no longer.
+    /// at (`held_reference`), lent shared; and `&mut view.item.size`, where that reference is a
+    /// `&mut` lent on. It is reached through that reference, so it carries every loan the
+    /// reference does, and lasts no longer.
     fn lent_part(&mut self, target: &a::Expr, expected: Ty, at: &std::ops::Range<usize>) -> Result<Option<Expr>> {
+        let Ty::Borrow { mutable, pointee: wanted } = expected else { return Ok(None) };
         let explicit = self.through(target);
-        let Some((reference, fields)) = self.held_reference(explicit.as_ref().unwrap_or(target)) else { return Ok(None) };
-        let Ty::Borrow { mutable: false, pointee: wanted } = expected else { return Ok(None) };
+        let target = explicit.as_ref().unwrap_or(target);
+        let element = self.element_part(target, mutable, true);
+        let (reference, fields) = match &element {
+            Some((element, fields)) => (element, fields.clone()),
+            None => match self.held_reference(target) { Some(found) => found, None => return Ok(None) },
+        };
         if fields.is_empty() { return Ok(None); }
         if self.modelled() || self.contracted { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
-        let given = self.given(reference)?;
+        let beyond = self.beyond(reference, &fields);
+        let given = self.given(reference, mutable, &beyond)?;
         let inner = self.reread_of(&reference.span, given.ty);
-        let Ty::Borrow { mutable: false, pointee } = given.ty else { return Err(error("a part is lent through a shared reference with no name, and this call gives a `&mut`: bind it with `let` first, `let r = ...`, then `&mut r.field`")) };
+        let Ty::Borrow { mutable: unique, pointee } = given.ty else { return Err(error("a part is lent through a reference, and this value is none")) };
+        if mutable && !unique { return Err(error("cannot borrow this part as mutable: it is reached through a shared reference (`&`), and nothing is written through one")); }
         let (ty, path) = self.field_path(pointee.ty(), &fields)?;
         if self.layouts.lends_unique(ty) { return Err(error("this part holds a `&mut` reference: bind the reference it is reached through with `let` first")); }
-        if ty != wanted.ty() { return Err(self.borrow_mismatch(ty, wanted.ty(), false, false)); }
+        if ty != wanted.ty() { return Err(self.borrow_mismatch(ty, wanted.ty(), mutable, false)); }
+        if mutable { self.part_written(pointee.ty(), ty, &path)?; }
         self.note_reread(at, expected, inner);
         Ok(Some(Expr { ty: expected, kind: Value::Part(Box::new(given), path) }))
     }
@@ -557,7 +675,8 @@ impl Checker<'_> {
     }
     /// `*cursor.count = v` (or `cursor.at.x = v`) through a `&mut` held in a record: the value
     /// first, then the write through a reborrow of the field, as by hand:
-    /// `let value# = v`, `let through# = &mut *cursor.count`, `*through# = value#`.
+    /// `let value# = v`, `let through# = &mut *cursor.count`, `*through# = value#`. So is
+    /// `*f(&mut a) = v`, whose call runs once the value is there (`let through# = f(&mut a)`).
     pub(super) fn held_store(&mut self, statement: &a::Statement) -> Result<Option<a::Statement>> {
         let a::Statement::Assign { target, operation, value } = statement else { return Ok(None) };
         // `p.n = v` of a `p: &mut &mut Point`, written out.
@@ -565,19 +684,31 @@ impl Checker<'_> {
         let target = explicit.as_ref().unwrap_or(target);
         let Some((reference, fields)) = self.held_reference(target) else { return Ok(None) };
         let Some(Ty::Borrow { mutable, pointee }) = self.hint(reference) else { return Ok(None) };
-        if !Self::place_syntax(reference) { return Err(error("a write through the reference a call gives needs it bound first, `let r = ...`, then `*r = ...`: written as one, the order of the call and the value would not show")); }
         if !mutable { return Err(error("assignment requires a unique referent: this field is a shared reference (`&`), and nothing is written through one")); }
         let (ty, _) = self.field_path(pointee.ty(), &fields)?;
         let span = target.span.clone();
         let at = |kind| a::Expr { kind, span: span.clone() };
         let (early, through) = (format!("value#{}", span.start), format!("through#{}", span.start));
         self.bind_as = Some((early.clone(), ty));
+        // Only the field written is lent, where it may be (`&mut view.item.n`, so `view.item.m`
+        // stays apart); a sealed type's field, or one that holds a `&mut`, is written as a place.
+        let mut owner = pointee.ty();
+        let part = !fields.is_empty() && self.held_unique(reference).is_some() && !self.layouts.lends_unique(ty) && fields.iter().all(|name| {
+            let open = self.layouts.sealed_in(owner).is_none() && self.layouts.invariants(owner).is_none();
+            owner = self.layouts.get(owner).and_then(|layout| layout.fields.iter().find(|f| f.name == *name)).map_or(owner, |f| f.ty);
+            open
+        });
         let mut place = at(a::Expression::Unary("*", Box::new(at(a::Expression::Name(through.clone())))));
-        for name in fields { place = at(a::Expression::Field(Box::new(place), name.to_string())); }
-        let whole = at(a::Expression::Unary("*", Box::new(reference.clone())));
+        if !part { for name in fields { place = at(a::Expression::Field(Box::new(place), name.to_string())); } }
+        // A `&mut` a record holds is lent on from there; one a call gives is held as it is.
+        let reference = if part {
+            at(a::Expression::Unary("&mut", Box::new(target.clone())))
+        } else if self.held_unique(reference).is_some() {
+            at(a::Expression::Unary("&mut", Box::new(at(a::Expression::Unary("*", Box::new(reference.clone()))))))
+        } else { reference.clone() };
         Ok(Some(a::Statement::Block(vec![
             a::Statement::Bind { mutable: false, name: early.clone(), ty: None, value: value.clone(), proof: None },
-            a::Statement::Bind { mutable: false, name: through, ty: None, value: at(a::Expression::Unary("&mut", Box::new(whole))), proof: None },
+            a::Statement::Bind { mutable: false, name: through, ty: None, value: reference, proof: None },
             a::Statement::Assign { target: place, operation, value: a::Expr { kind: a::Expression::Name(early), span: value.span.clone() } },
         ])))
     }

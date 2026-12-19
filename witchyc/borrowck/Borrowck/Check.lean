@@ -824,15 +824,6 @@ def Ty.hasRef (adts : List AdtDecl) : Ty → Bool
   | .leaf t => t.isRef
   | .adt a _ => (adtFields adts a).any Leaf.isRef
 
-/-- A place written through a reference holds no `&mut`: what is written there is copied, or
-holds no reference at all. The Witchy compiler refuses more: through a `&mut` to a value that
-holds a reference it changes only the fields that hold none (W0401). -/
-def wrOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
-  !p.deref ||
-    match placeInfo adts locals p with
-    | some pi => pi.ty.isCopy adts || !pi.ty.hasRef adts
-    | none => false
-
 def opOK (N : Nat) : Operand → Bool
   | .copy p => decide (p.root < N)
   | .move x => decide (x < N)
@@ -845,12 +836,12 @@ def rvOK (N : Nat) : Rv → Bool
   | .call _ os => os.all (opOK N)
 
 mutual
-/-- Every local a statement names exists and every write through a reference is `wrOK`. -/
+/-- Every local a statement names exists. -/
 def stmtOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Stmt → Bool
   | .skip => true
   | .seq a b => stmtOK adts locals N a && stmtOK adts locals N b
   | .assign x rv => decide (x < N) && rvOK N rv
-  | .write p o => decide (p.root < N) && wrOK adts locals p && opOK N o
+  | .write p o => decide (p.root < N) && opOK N o
   | .ite c a b => opOK N c && stmtOK adts locals N a && stmtOK adts locals N b
   | .mtch x arms => decide (x < N) && armsOK adts locals N arms
   | .loop b => stmtOK adts locals N b
@@ -862,10 +853,6 @@ def armsOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Arms → Bool
   | .nil => true
   | .cons bs s r => bs.all (fun b => decide (b < N)) && stmtOK adts locals N s && armsOK adts locals N r
 end
-
-def wrMsg (env : Env) (p : Place) : String :=
-  s!"cannot write `{showPlace env p}` through a reference: it holds a `&mut`, and through a \
-    `&mut` to a value that holds a reference only its fields that hold none are changed"
 
 def opErr (N : Nat) : Operand → Option String
   | .copy p => if p.root < N then none else some "use of an unknown local"
@@ -882,7 +869,7 @@ def stmtErr (env : Env) (N : Nat) : Stmt → Option String
   | .assign _ (.use o) => opErr N o
   | .assign _ (.con _ os) => opsErr N os
   | .assign _ (.call _ os) => opsErr N os
-  | .write p o => if wrOK env.adts env.locals p then opErr N o else some (wrMsg env p)
+  | .write p o => if p.root < N then opErr N o else some "use of an unknown local"
   | .ite c a b => opErr N c <|> stmtErr env N a <|> stmtErr env N b
   | .mtch _ arms => armsErr env N arms
   | .loop b => stmtErr env N b

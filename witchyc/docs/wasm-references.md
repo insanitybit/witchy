@@ -307,13 +307,20 @@ owner is not Copy. The loans end with the read, unless the copy holds a referenc
 value runs first, then the field is reborrowed and the value stored
 (`references/held-write*.wy`). The record must be one that may be written.
 
-Three forms still take a `let`:
+A part of what it points at is lent as it is read, `&view.item.size` or `&mut view.item.size`,
+and so is an element of an array or a slice it points at: `view.cells[i]`, `view.cells[i].n = 3`,
+`&mut view.cells[i]` (`references/held-array-*.wy`, `held-part*.wy`). Two fields lent this way
+are two places, and two elements by indexes not known apart are one. It lasts no longer than the
+references it goes through: `&mut d.view.item.n` of `d: &'s mut Deep<'m, 'a>` is an `&'s mut`
+(`lent-out-two-deep.refused.wy`), while an `&'a` copied out from there is still an `&'a`
+(`copied-out-two-deep.wy`).
 
-- `&view.item.size`, and an index into what a held reference points at
-  (`view.table[i]` of an array). An implementation limit: a place reaches through one
-  reference, held in a local.
-- `*f(...) = v`. A choice: it would hide whether the call or the value runs first.
-- A read of a type that is not Copy. Soundness: it would leave two owners.
+`*f(...) = v` runs `v` first, then the call, then the write, as every assignment through a
+reference with no name does (`references/write-through-call.wy`).
+
+A read of a type that is not Copy takes a `let`. Soundness: it would leave two owners. So does an
+`&'a` copied out from behind two `&`s (`d: &'s Shown<'m, 'a>`, `d.view.item` as `&'a`), unless the
+signature says `'m: 'a`: an implementation limitation.
 
 In a function with a proof the value read is an unknown number, and no clause may name it.
 
@@ -333,9 +340,9 @@ refuses:
 
 - Two elements through variable indexes at once. A soundness rule: `a[i]` may be any element, so
   a loan through it is a loan of the whole array. `a[0]` beside `a[1]` is allowed.
-- A `&mut` repeated (`[&mut x; 2]`), moved out (`let r = a[0]`) or assigned in place
-  (`a[0] = &mut z`). The first two would give it two holders. The third is not built;
-  `replace.replace(&mut a[0], &mut z)` does it and gives back the old one.
+- A `&mut` repeated (`[&mut x; 2]`) or moved out (`let r = a[0]`): it would have two holders.
+  Assigned in place (`a[0] = &mut z`) it has one, and the old one ends.
+  `replace.replace(&mut a[0], &mut z)` gives the old one back.
 - A reference to a capability, at any depth. A choice, shared with `Vec`: containers store data,
   so authority stays visible in the types of records and parameters.
 - `for r in [&a, &b]`, an array written in the loop's header: give it a name first. An
@@ -452,8 +459,7 @@ whose own file changes it through `&self` with a memory primitive (`cell_set`, `
 reference stored in it. A move-only function parameter (`T: Any`) can take a unique
 loan. Storage restrictions still apply to unique container elements, a field holding
 a sum with a unique loan (a tuple holds unique references as a record does, which is how
-`split_at_mut` gives two unique slices); `memory.exchange` of values that hold references; a `&mut` field reassigned (it is
-bound once); a reference field assigned in a function with a contract (a proof reads a
+`split_at_mut` gives two unique slices); `memory.exchange` of values that hold references; a reference field assigned in a function with a contract (a proof reads a
 reference as the value it points at). A walk over a `Vec<&T>` lends each slot as `&&T`
 (`reference-slots/vector.wy`). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
@@ -628,6 +634,15 @@ from every `continue`, so a body that ends in `continue`, or whose every branch 
 the head and what it held at any `break`. A reference pushed into a `Vec` on one pass is then
 still held when a later pass closes, grows or changes what it points into
 (`tests/fixtures/flow/loop-*.refused.wy`).
+
+A field or an element that is a `&mut` is assigned as one that is an `&`: `c.at = &mut b`,
+`a[i] = &mut b`, `(*c).at = r` (`references/mut-field-assigned*.wy`). The holder borrows the new
+place too, and goes on borrowing the old one, since an assignment to a part is a weak update.
+
+What is written into what a parameter points at is read by the caller after the function returns.
+So it stays lent until then, on every path from the write: `(*d).q = v` and then `*v = 3`, or
+`(*d).s = v`, is refused, and so is the same by a call, through a name for `v`, or the next time
+round a loop (`references/kept-by-caller-*.refused.wy`). Two fields of `*v` are two places.
 
 A name a pattern binds (`Ok(n):`, `if let`, `while let`) lives in its arm's block: a value
 outside it may not keep a reference to it past that block.

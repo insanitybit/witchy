@@ -206,6 +206,9 @@ pub(super) enum Value {
     /// A `&` to a part of what a shared reference points at, by the fields that lead to it: the
     /// address `Deref` reads from. Nothing is read.
     Part(Box<Expr>, Vec<u32>),
+    /// The slice of a whole fixed array that a reference points at, of this many elements
+    /// (`view.cells.slice()` of a `cells: &[T; N]`): `SliceOf` where no name holds the reference.
+    SliceWhole(Box<Expr>, u32),
     /// `s.len()`: how many elements a slice has.
     SliceLen(Box<Expr>),
     /// A reference to element `i`, reached as `Reach` says.

@@ -1,0 +1,17 @@
+// `*f(..) = v`: the value first, then the call, then the write.
+import console
+
+fn pick<'a>(x: &'a mut U64, y: &'a mut U64, t: Bool) -> &'a mut U64:
+    if t:
+        return x
+    return y
+
+fn noisy(console: &Console<Write>, n: U64) -> U64:
+    console.print_int(n)
+    return n
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    *pick(&mut a, &mut b, noisy(&console, 1) == 1) = noisy(&console, 5)
+    console.print_int(a)

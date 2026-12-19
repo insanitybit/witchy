@@ -1,4 +1,4 @@
-// Refused, saying what to write: a unique slice's element is lent uniquely.
+// An element of a `&mut [T]` lent shared.
 import console
 
 fn peek(s: &mut [U64]) -> U64:

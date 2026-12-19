@@ -2,15 +2,17 @@ use super::*;
 
 impl Checker<'_> {
     /// A slice element is written through the unique reference from `cell`.
-    pub(super) fn slice_store(&self, statement: &a::Statement) -> Option<a::Statement> {
+    pub(super) fn slice_store(&mut self, statement: &a::Statement) -> Option<a::Statement> {
         let a::Statement::Assign { target, operation, value } = statement else { return None };
         let a::Expression::Index(receiver, index) = &target.kind else { return None };
-        if !matches!(self.hint(receiver), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) {
+        // An array behind a reference no name holds is written as its slice (`held_array`).
+        let held = self.held_slice(receiver, true);
+        if held.is_none() && !matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) {
             return None;
         }
         let span = &target.span;
         let callee = a::Expr {
-            kind: a::Expression::Field(receiver.clone(), "cell".into()),
+            kind: a::Expression::Field(held.map_or_else(|| receiver.clone(), Box::new), "cell".into()),
             span: span.clone(),
         };
         let cell = a::Expr {
@@ -22,8 +24,8 @@ impl Checker<'_> {
         let mut statements = Vec::new();
         // Read the same slice before taking its unique loan, provided that moving
         // the read ahead of the target does not reorder any effects.
-        let value = if matches!(&receiver.kind, a::Expression::Name(name)
-            if crate::compiler::lending::mentions(value, name))
+        fn root(e: &a::Expr) -> Option<&str> { match &e.kind { a::Expression::Name(name) => Some(name), a::Expression::Field(v, _) | a::Expression::Unary("*", v) => root(v), _ => None } }
+        let value = if root(receiver).is_some_and(|name| crate::compiler::lending::mentions(value, name))
             && self.only_reads(receiver) && self.only_reads(index) && self.only_reads(value)
         {
             let early = format!("value#{}", span.start);
@@ -114,9 +116,9 @@ impl Checker<'_> {
             // reference itself.
             if self.layouts.borrowed_parameter(place.ty) { return Err(error("a value of a generic associated type (`I.Item` of a `LendingIterator`) is bound once with `let`, as a reference is; it cannot be assigned")); }
             // A proof reads a reference as the value it points at, so a function with a contract
-            // never changes one. A `&mut` is held by one holder: replacing one in place would
-            // need the old loan ended there (a strong update), which is not followed.
-            if self.modelled() || operation != "=" || self.layouts.lends_unique(place.ty) { return Err(error("a reference is bound once with `let`; it cannot be assigned")); }
+            // never changes one. A `&mut` given in place of another joins it as a `&` does: what
+            // the old one lent stays lent, which is only stricter.
+            if self.modelled() || operation != "=" { return Err(error("a reference is bound once with `let`; it cannot be assigned")); }
         }
         self.unsealed_write(&place, false)?;
         if self.layouts.properties(place.ty).copy { self.available(&place)?; }
@@ -184,7 +186,7 @@ impl Checker<'_> {
             out.push(Stmt::StorePlace(self.check_site(), place, None, Expr { ty: Ty::I64, kind }));
             return Ok(());
         }
-        if !self.layouts.properties(place.ty).copy {
+        if !self.layouts.properties(place.ty).copy && !matches!(place.ty, Ty::Borrow { .. }) {
             if operation == "=" && (place.pointer || !place.projections.is_empty()) && !self.layouts.properties(place.ty).implicit_discard {
                 out.extend(self.vacant_assign(target, &place, value)?);
                 return Ok(());

@@ -144,6 +144,12 @@ impl Checker<'_> {
         let a::Expression::Index(receiver, at) = &inner.kind else { return Ok(None) };
         // `&deep[0][1]`: the container indexed is itself an element, lent the same way
         // (`deep.cell(0).cell(1)`), not read out by value (review round 5, `p5`).
+        if let Some((_, unique)) = self.held_array(receiver) {
+            if *lend == "&mut" && !unique { return Err(error("cannot borrow this element as mutable: its array is reached through a shared reference (`&`), and nothing is written through one")); }
+            let slice = self.held_slice(receiver, *lend == "&mut").expect("held");
+            let callee = a::Expr { kind: a::Expression::Field(Box::new(slice), "cell".into()), span: inner.span.clone() };
+            return Ok(Some(a::Expr { kind: a::Expression::Call(Box::new(callee), vec![(**at).clone()]), span: expr.span.clone() }));
+        }
         let mut receiver = receiver.clone();
         let mut given = self.hint(&receiver);
         if given.is_none() && matches!(receiver.kind, a::Expression::Index(..)) {
@@ -155,7 +161,9 @@ impl Checker<'_> {
         if let Some(Ty::Borrow { pointee: Pointee::Slice(_), mutable }) = given {
             if !mutable && *lend == "&mut" { return Ok(None); }
             if mutable && *lend == "&" {
-                return Err(error("`&s[i]` of a `&mut [T]`: its element is lent uniquely, as `&mut s[i]`; for a copy, `s[i]`"));
+                // Lent shared from the slice as it is: `(&*s).cell(i)`.
+                let at = |kind| a::Expr { kind, span: receiver.span.clone() };
+                receiver = Box::new(at(a::Expression::Unary("&", Box::new(at(a::Expression::Unary("*", receiver.clone()))))));
             }
             let callee = a::Expr { kind: a::Expression::Field(receiver.clone(), "cell".into()), span: inner.span.clone() };
             return Ok(Some(a::Expr { kind: a::Expression::Call(Box::new(callee), vec![(**at).clone()]), span: expr.span.clone() }));

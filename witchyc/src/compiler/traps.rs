@@ -198,7 +198,7 @@ impl Effects {
             }
             Value::Aggregate(args) | Value::BoxOp(_, _, args) => self.args(args),
             Value::Compile(_, value) | Value::Discard(value) | Value::Sum { payload: value, .. } | Value::Repeat(value, _)
-            | Value::Retag(value, _) | Value::Project(value, _) | Value::SliceLen(value) | Value::Deref(value, _) | Value::Part(value, _)
+            | Value::Retag(value, _) | Value::Project(value, _) | Value::SliceLen(value) | Value::Deref(value, _) | Value::Part(value, _) | Value::SliceWhole(value, _)
             | Value::Widen(value) | Value::ProofUtf8(value) | Value::Not(value)
             | Value::TaskStatus(value) | Value::Pause(value) => self.expr(value),
             Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole

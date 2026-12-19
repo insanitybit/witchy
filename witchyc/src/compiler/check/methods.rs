@@ -247,7 +247,10 @@ impl Checker<'_> {
         // `value[at]` on anything but a fixed array is `value.index(at)`: the type's own method
         // says what reading at a position means, and what happens when there is nothing there.
         if let a::Expression::Index(receiver, at) = &expr.kind {
-            if self.array_receiver(receiver)? { return Ok(None); }
+            // An array behind a reference no name holds is read as its slice (`held_array`).
+            let held = self.held_slice(receiver, false).map(Box::new);
+            if held.is_none() && self.array_receiver(receiver)? { return Ok(None); }
+            let receiver = held.as_ref().unwrap_or(receiver);
             let callee = a::Expr { kind: a::Expression::Field(receiver.clone(), "index".into()), span: expr.span.clone() };
             let call = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![(**at).clone()]), span: expr.span.clone() };
             return Ok(Some(self.method_call(&call)?.unwrap_or(call)));

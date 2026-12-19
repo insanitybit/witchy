@@ -1,0 +1,16 @@
+// The path that keeps `v` returns: on the other it is free.
+import console
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+type O:
+    Yes(U64)
+    No
+fn go<'m, 'a>(d: &'m mut C<'a>, v: &'a mut U64, t: U64, o: O):
+    if t > 1:
+        (*d).q = v
+        return
+    *v = 3
+    (*d).s = v
+fn main(console: Console<Write>):
+    console.print_int(1)

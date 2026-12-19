@@ -1,0 +1,17 @@
+// Refused: one field of `p`, written where the caller keeps it twice.
+import console
+
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+
+type P:
+    n: U64
+    m: U64
+
+fn go<'m, 'a>(d: &'m mut C<'a>, p: &'a mut P):
+    (*d).q = &mut p.n
+    (*d).s = &mut p.n
+
+fn main(console: Console<Write>):
+    console.print_int(1)

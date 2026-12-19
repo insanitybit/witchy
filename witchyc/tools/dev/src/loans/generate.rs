@@ -312,6 +312,44 @@ fn ties(seed: u64) -> String {
     body
 }
 
+/// A function whose parameter holds `&mut`s: its fields assigned, read, lent on and returned
+/// through the parameter, through a second reference and by an index not known.
+fn cursors(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "(*d).q = v", "(*d).q = w", "(*d).r = u", "(*d).r = &*(*d).q", "(*d).q = &mut *(*d).s", "(*d).s = &mut *(*d).q", "(*d).item = p",
+        "let # = &mut *(*d).q", "let # = &mut *(*d).s", "let # = &mut d.item.n", "let # = &mut d.item.n", "let # = &mut d.item.m", "let # = &mut d.cells[i]", "let # = &mut d.cells[0]",
+        "let # = f.cur\n    t = t + 1", "let # = &mut f.cur.item.n", "let # = &mut *f.cur.q",
+        "*@ = 3", "*@ = *@ + 1", "t = t + *@", "t = t + *@",
+        "d.item.n = 4", "d.item.m = 5", "*d.q = 6", "d.cells[i] = 2", "d.cells[1] = d.cells[i] + 1", "d.k = 1",
+        "f.cur.item.n = 4", "f.cur.q = v", "f.cur.r = u", "*f.cur.s = 5", "f.cur.cells[i] = 3",
+        "*lend(v) = 7", "*lend(&mut d.item.n) = t", "*lend(&mut *d.q) = 8", "t = t + *lend(&mut t)",
+        "if t > 3:\n        (*d).q = v\n    else:\n        (*d).r = u", "while t < 3:\n        t = t + 1\n        d.item.n = t",
+        "t = t + *d.q", "t = t + *d.r", "t = t + *d.s", "t = t + d.item.n", "t = t + d.cells[i]", "t = t + d.cells.len()", "t = t + f.cur.item.m", "t = t + *u",
+    ];
+    const ENDS: &[(&str, &str)] = &[
+        ("U64", "t"), ("U64", "t"), ("U64", "t"), ("U64", "t"), ("&'m mut U64", "&mut d.item.n"), ("&'a mut U64", "&mut d.item.n"), ("&'m U64", "&d.item.m"), ("&'a U64", "&d.item.m"),
+        ("&'m mut U64", "&mut d.cells[i]"), ("&'a mut U64", "&mut d.cells[i]"), ("&'a U64", "d.r"), ("&'m mut U64", "&mut *d.q"), ("&'a mut U64", "&mut *d.q"), ("&'m mut U64", "&mut f.cur.item.m"), ("&'a U64", "f.cur.r"),
+    ];
+    let mut random = Random::new(seed);
+    let (result, end) = random.choice(ENDS);
+    let mut body = format!("\ntype Parts:\n    n: U64\n    m: U64\n\ntype Cur<'a>:\n    q: &'a mut U64\n    r: &'a U64\n    s: &'a mut U64\n    item: &'a mut Parts\n    cells: &'a mut [U64; 3]\n    k: U64\n\ntype Far<'f, 'a>:\n    cur: &'f mut Cur<'a>\n\nfn lend(x: &mut U64) -> &mut U64:\n    return x\n\nfn check_cursors<'m, 'f, 'a>(d: &'m mut Cur<'a>, f: &'m mut Far<'f, 'a>, v: &'a mut U64, w: &'m mut U64, u: &'a U64, p: &'a mut Parts, i: U64) -> {result}:\n    let mut t: U64 = 0\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, STEPS, count, "r", |text| ["= w", "&*(*d)", "&mut *(*d).s\n", "= v", "= p"].iter().any(|s| text.contains(s)));
+    body.push_str(&format!("    return {end}\n"));
+    // The same from where the record is made: what the fields held before and hold after is used.
+    const OUTER: &[&str] = &[
+        "c.q = &mut z", "c.q = &mut y", "c.r = &z", "c.item = &mut o", "*c.q = 4", "c.item.n = 5", "c.cells[j] = 6", "t = t + *c.q", "t = t + *c.r", "t = t + c.item.n", "t = t + c.cells[j]",
+        "x = 7", "y = 8", "t = t + y", "t = t + z", "h.n = 2", "t = t + a[0]",
+        "let # = &mut c.item.n", "let # = &mut c.cells[j]", "let # = &mut *c.s", "*@ = 2", "t = t + *@", "let # = &mut Far(&mut c)\n    t = t + 1",
+        "let k# = &mut c\n    (*k#).q = &mut z\n    *k#.q = 3",
+    ];
+    body.push_str("\nfn check_made() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut g: U64 = 4\n    let mut t: U64 = 0\n    let j: U64 = 2\n    let mut h = Parts(1, 2)\n    let mut o = Parts(3, 4)\n    let mut a: [U64; 3] = [1, 2, 3]\n    let mut c = Cur(&mut x, &y, &mut g, &mut h, &mut a, 0)\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, OUTER, count, "r", |text| ["x =", "y =", "h.n", "+ a[", "&mut y"].iter().any(|s| text.contains(s)));
+    body.push_str("    return t + *c.q + *c.r\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -341,6 +379,7 @@ pub fn generate(seed: u64) -> Program {
     if seed >= 2000 && seed % 8 == 6 { program.text.push_str(&sums(seed)); }
     if seed >= 2000 && seed % 8 == 1 { program.text.push_str(&vectors(seed)); }
     if seed >= 2000 && seed % 8 == 5 { program.text.push_str(&ties(seed)); }
+    if seed >= 2000 && seed % 8 == 7 { program.text.push_str(&cursors(seed)); }
     if seed >= 2000 && seed % 32 == 3 {
         program.text = program.text.replacen("import vec\n", "import vec\nimport hashmap\n", 1);
         program.text.push_str(&maps(seed));

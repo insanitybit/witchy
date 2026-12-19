@@ -1,0 +1,12 @@
+// An element of an array a reference in a record points at, by a reference to the record.
+import console
+
+type T4<'a>:
+    t: &'a [U64; 4]
+
+fn f(r: &T4) -> U64:
+    return r.t[1]
+
+fn main(console: Console<Write>):
+    let a: [U64; 4] = [1, 2, 3, 4]
+    console.print_int(f(&T4(&a)))

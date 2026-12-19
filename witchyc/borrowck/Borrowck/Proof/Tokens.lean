@@ -376,14 +376,14 @@ theorem LVOK_notok {m S} {l : Leaf} {lv : LV} (h : LVOK env fr ext m S l lv)
     · obtain ⟨n, rfl⟩ := h; rfl
 
 /-- A target's typing does not depend on the token table: its token fields are only shapes. -/
-theorem TgtVal_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
-    {b as w} (hv : TgtVal env fr ext m S b as w) : TgtVal env fr ext m' S b as w := by
+theorem TgtVal_tokmap' {m m' S} (hlo : m'.loans = m.loans)
+    {b as w} (hpos : ∀ l ∈ w.loans, NoNew m m' l) (hv : TgtVal env fr ext m S b as w) : TgtVal env fr ext m' S b as w := by
   obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := hv
   refine ⟨tag, fs, d, vr, h1, h2, h3, h4, fun i hi1 hi2 => ?_⟩
   rcases h5 i hi1 hi2 with h | h
   · exact Or.inl h
   · cases ht : (vr.fields[i]).hasTok
-    · right; refine LVOK_tokmap hlo hpos (fun x hx => ?_) h
+    · right; refine LVOK_tokmap' hlo (fun a l e => hpos l (by subst h3; exact refOf_mem_loans hi2 e)) (fun x hx => ?_) h
       have := LVOK_notok h (by rw [Leaf.hasTok_subst]; exact ht); rw [hx] at this; cases this
     · left; refine ⟨by first | rfl | exact ht, ?_⟩
       cases hf : vr.fields[i] with
@@ -393,6 +393,10 @@ theorem TgtVal_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, Mut
         cases c <;> simp [Leaf.hasTok, Base.isToken] at ht <;>
           simp only [Leaf.subst, LVOK, BaseVal, TokVal] at h <;>
           (obtain ⟨t, -, ht', -⟩ := h; exact ⟨t, ht'⟩)
+
+theorem TgtVal_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
+    {b as w} (hv : TgtVal env fr ext m S b as w) : TgtVal env fr ext m' S b as w :=
+  TgtVal_tokmap' hlo (fun l _ => NoNew.of_pos hpos l) hv
 
 theorem PtVal_toks {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v)
     (hn : pt.toTy.hasTok adts = false) : v.toks = [] := by

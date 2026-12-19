@@ -58,8 +58,8 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    until nothing changes ([flow-sensitive loans](wasm-references.md#flow-sensitive-loans)).
    A view whose disposal reads what it borrows, or one in a function with a
    contract, is still assigned only a value that borrows from what it already
-   borrows. A reference field is never assigned, and neither is a view inside a
-   record.
+   borrows. A field that is a reference, or a view inside a record, is assigned as well; the
+   view keeps what it borrowed before.
 4. **Opened, each name keeps every loan.** `let Two(a, b) = pair` gives each
    name that holds a reference every loan the opened value carries, kept to that
    name's own last use, as a field read does: longer than needed, never shorter
@@ -301,14 +301,5 @@ is tested, not proved.
 
 ## Not yet
 
-- `&view.reference.field`, and an index into what a held reference points at: bind the
-  reference with `let` first. A place reaches through one reference, held in a local. A read
-  or a write does not need the name ([references](wasm-references.md#through-a-reference-no-name-holds)).
 - A reference to a value of a type parameter that is itself a bare reference (the
   limits under "A view as a type argument" above).
-- A field that points at a view (`&'a mut Vec<&'b T>`): a record
-  holds `&'a mut T` of a value that holds no reference (`lifetimes/cursor-field.wy`,
-  [references](wasm-references.md#references-held-in-records-and-containers)).
-- One set of loans per lifetime of a value held in a local: a `Pair<'a, 'b>` keeps
-  what both name lent (`tests/pending/lifetimes/pair.wy`).
-- `for item in view`.

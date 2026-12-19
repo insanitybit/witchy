@@ -24,6 +24,11 @@ impl Checker<'_> {
     }
 
     pub(super) fn call_expression(&mut self, expr: &a::Expr, callee: &a::Expr, args: &[a::Expr], expected: Option<Ty>) -> Result<Expr> {
+        // What an operation a slice and an array have is called on (asked once for both).
+        let operand = match &callee.kind {
+            a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "split_at" | "split_at_mut" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") => self.hint(receiver).or_else(|| self.call_hint(receiver)).or_else(|| self.reborrow_hint(receiver)),
+            _ => None,
+        };
         let (t, kind) = match &callee.kind {
             a::Expression::Name(name) if name == "#static_allocator" && self.static_initializer && args.is_empty() => {
                 (Ty::Allocator, Value::EntryAllocator)
@@ -263,6 +268,20 @@ impl Checker<'_> {
             }
             // Slices (docs/design-slices.md): `a.slice()` of a fixed array; `len`, `at` and
             // `part` of a `&[T]`. Each checks its bounds where it runs.
+            // The same of an array that a reference no name holds points at (`view.cells.slice()`).
+            a::Expression::Field(receiver, method) if (method == "slice" || method == "slice_mut") && args.is_empty() && let Some((reference, _)) = self.held_array(receiver) => {
+                if self.modelled() || self.contracted { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
+                let mutable = method == "slice_mut";
+                let given = self.given(&reference, mutable, &[])?;
+                let inner = self.reread_of(&reference.span, given.ty);
+                let Ty::Borrow { mutable: unique, pointee } = given.ty else { unreachable!("a reference, as hinted") };
+                if mutable && !unique { return Err(error("cannot borrow this array as mutable: it is reached through a shared reference (`&`), and nothing is written through one")); }
+                let Some(Kind::Array(element, length)) = self.layouts.get(pointee.ty()).map(|a| a.kind.clone()) else { unreachable!("an array, as hinted") };
+                let Ty::Slice(id) = self.layouts.slice_of(element)? else { unreachable!() };
+                let ty = Ty::Borrow { mutable, pointee: Pointee::Slice(id) };
+                self.note_reread(&expr.span, ty, inner);
+                (ty, Value::SliceWhole(Box::new(given), length))
+            }
             a::Expression::Field(receiver, method) if (method == "slice" || method == "slice_mut") && args.is_empty() && self.hint(receiver).is_some_and(|t| matches!(self.layouts.get(t).map(|a| &a.kind), Some(Kind::Array(..)))) => {
                 // `slice_mut()` lends the array uniquely: its elements may be written through it.
                 let mutable = method == "slice_mut";
@@ -274,11 +293,25 @@ impl Checker<'_> {
                 self.note_reread(&expr.span, Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, inner);
                 (Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, Value::SliceOf(place, length))
             }
-            a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "split_at" | "split_at_mut" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
+            // `a.len()` of a fixed array is its slice's.
+            a::Expression::Field(receiver, method) if method == "len" && args.is_empty() && operand
+                .is_some_and(|t| { let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t }; matches!(self.layouts.get(t).map(|a| &a.kind), Some(Kind::Array(..))) }) => {
+                let at = |kind| a::Expr { kind, span: receiver.span.clone() };
+                let named = matches!(receiver.kind, a::Expression::Name(_)) && matches!(self.hint(receiver), Some(Ty::Borrow { .. }));
+                let array = if named { at(a::Expression::Unary("*", receiver.clone())) } else { (**receiver).clone() };
+                let slice = at(a::Expression::Call(Box::new(at(a::Expression::Field(Box::new(array), "slice".into()))), Vec::new()));
+                let length = at(a::Expression::Call(Box::new(at(a::Expression::Field(Box::new(slice), "len".into()))), Vec::new()));
+                let length = self.expr(&length)?;
+                (length.ty, length.kind)
+            }
+            a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "split_at" | "split_at_mut" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(operand, Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
                 // As for a call: a result that holds no reference (`len`, `s[i]`) ends the loan
                 // reading the slice took, so `s[0] + s[1]` reads a unique slice twice.
+                // A `&mut` slice that a record holds is lent on, not moved out: shared where the
+                // operation only reads it.
                 let (saved, mark) = (self.lent(), self.carried.len());
-                let slice = self.expr(receiver)?;
+                let reads = matches!(method.as_str(), "len" | "index" | "read_le64");
+                let slice = self.given(receiver, !reads, &[])?;
                 let inner = self.reread_of(&receiver.span, slice.ty);
                 let Ty::Borrow { pointee: Pointee::Slice(id), mutable } = slice.ty else { unreachable!("checked above") };
                 let utf8 = self.layouts.is_str(id);

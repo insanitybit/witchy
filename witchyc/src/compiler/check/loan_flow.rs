@@ -59,6 +59,12 @@ impl Checker<'_> {
             self.carried.extend(through);
             return;
         }
+        if place.pointer && let Some(given) = self.copied_out(&Expr { ty: place.ty, kind: Value::ReadPlace(place.clone()) }) {
+            self.lend_again(&given);
+            self.carried.extend(given);
+            return;
+        }
+        let Some(held) = self.holds.get(&place.root) else { return };
         if held.positions.is_some() && !place.pointer {
             if place.projections.is_empty() {
                 let held = held.clone();
@@ -608,6 +614,39 @@ impl Checker<'_> {
         for variant in held.variants.iter_mut().flatten() { variant.push(loan); }
         self.lend_again(&[loan]);
     }
+    /// Whether a parameter of this type gives a place its caller holds that may hold a reference.
+    pub(super) fn caller_holds(&self, ty: Ty) -> bool {
+        match ty { Ty::Borrow { pointee, .. } => self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. }), t => self.layouts.carries(t) }
+    }
+    /// Loans a value carries that is written into what a parameter points at: the caller reads it
+    /// there after this function returns, so each lasts to the end of the function, on every path
+    /// from here (`KEPT`, a holder no name has). `(*d).q = v` and then `(*d).s = v` would leave
+    /// two `&mut` to one place; `put(d, &*v)` and then `*v = 3` would change what `d` reads
+    /// through `&`. Only loans taken here: what a parameter was given (`THROUGH`, a position of
+    /// a record given by value) is lent by the caller already.
+    pub(super) fn keep_for_caller(&mut self, loans: &[u32]) {
+        for loan in loans {
+            let (root, path) = self.decode(*loan & !UNIQUE);
+            // Behind a `&` nothing is written, so there is nothing to keep it from.
+            if *loan & UNIQUE == 0 && self.locals.get(root as usize).is_some_and(|local| matches!(local.ty, Ty::Borrow { mutable: false, .. })) { continue; }
+            let taken = match path.first() {
+                // Through a name of this function (`let w = v`, `(*d).q = w`): what `w` points at.
+                // (Storage of this frame written there is refused before this.)
+                _ if root >= self.parameters => true,
+                Some(step) => *step != THROUGH && !(PART..PART + 32).contains(step),
+                None => *loan & UNIQUE != 0 || matches!(self.locals[root as usize].ty, Ty::Borrow { mutable: true, .. }),
+            };
+            if !taken { continue; }
+            if super::core_emit::recording() && let Some(name) = self.local_name(root) { super::core_emit::record_kept(&name, *loan & !UNIQUE); }
+            // Made where something is first kept: one missing holds nothing.
+            self.holds.entry(KEPT).or_default();
+            self.join_held(KEPT, *loan);
+        }
+    }
+    /// Whether what `root` names was written where the caller keeps it (`keep_for_caller`).
+    pub(super) fn kept_by_caller(&self, root: u32) -> bool {
+        self.holds.get(&KEPT).is_some_and(|held| held.loans.iter().any(|loan| self.overlaps(*loan & !UNIQUE, root)))
+    }
     /// A value that holds references, written into `place` (a part of a local, or anything
     /// reached through a reference), carrying `written`. Invariance, read as sets of loans
     /// (LIFETIMES-DESIGN.md §4.2): the place's value must go on holding only what its holders
@@ -628,7 +667,7 @@ impl Checker<'_> {
         // A parameter reached: what it points at is its caller's. One whose referent holds no
         // reference is never what a value that holds one is written into (`token: &mut GhostToken<G>`).
         let parameters: Vec<usize> = targets.iter().copied().filter(|t| *t < self.parameters && (place.pointer || *t != place.root)).map(|t| t as usize)
-            .filter(|p| match self.locals[*p].ty { Ty::Borrow { pointee, .. } => self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. }), t => self.layouts.carries(t) }).collect();
+            .filter(|p| self.caller_holds(self.locals[*p].ty)).collect();
         let fits = self.declared_place(place).is_some_and(|wanted| self.fits(value, &wanted, written).is_ok());
         for loan in written.iter().filter(|_| !fits) {
             match self.lifetime_of(*loan) {
@@ -655,6 +694,7 @@ impl Checker<'_> {
         // A holder with several lifetimes takes each loan on at all of them: which one the place
         // is at is not followed, and holding more is only stricter.
         for local in holders { for loan in written { self.join_held(local, *loan); } }
+        if !parameters.is_empty() { self.keep_for_caller(written); }
         Ok(place.pointer && targets.iter().any(|t| *t >= self.parameters))
     }
     /// The values a write through a reference into one of `start` may land in: each, and what
@@ -688,7 +728,8 @@ impl Checker<'_> {
         let mut added: BTreeMap<(u32, u32), usize> = BTreeMap::new();
         for branch in branches {
             for (local, held) in branch.iter() {
-                let Some(before) = base.get(local) else { continue };
+                let nothing = Held::default();
+                let Some(before) = base.get(local).or((*local == KEPT).then_some(&nothing)) else { continue };
                 // A holder a branch gave its loans at other positions (`r = Pair(&b, &a)` in
                 // place of `Pair(&a, &b)`, a weak update) holds them at every position after the
                 // join (review of stage B1, `o4`).
@@ -697,6 +738,7 @@ impl Checker<'_> {
             }
         }
         for ((local, loan), times) in added {
+            if local == KEPT { self.holds.entry(KEPT).or_default(); }
             let Some(held) = self.holds.get_mut(&local) else { continue };
             let had = held.loans.contains(&loan);
             if !had {
@@ -715,7 +757,8 @@ impl Checker<'_> {
         if ending.is_empty() || self.joins == 0 { return Ok(()); }
         let _loan_time = crate::compiler::loan_time::span();
         for (holder, held) in &self.holds {
-            if ending.iter().any(|local| local.id == *holder) { continue; }
+            // (`KEPT` holds only what a reference among them pointed at.)
+            if *holder == KEPT || ending.iter().any(|local| local.id == *holder) { continue; }
             for loan in &held.loans {
                 let lent = self.decode(*loan & !UNIQUE).0;
                 let Some(local) = ending.iter().find(|local| local.id == lent) else { continue };
@@ -986,7 +1029,7 @@ pub(super) fn grown_between(head: &BTreeMap<u32, Held>, after: &BTreeMap<u32, He
     after.iter().filter_map(|(local, held)| {
         let (added, blurred): (Vec<u32>, bool) = match head.get(local) {
             Some(before) => (held.loans.iter().copied().filter(|loan| !before.loans.contains(loan)).collect(), blurs(before, held)),
-            None if *local < outer => (held.loans.clone(), false),
+            None if *local < outer || *local == KEPT => (held.loans.clone(), false),
             None => (Vec::new(), false),
         };
         (!added.is_empty() || blurred).then_some((*local, added, blurred))

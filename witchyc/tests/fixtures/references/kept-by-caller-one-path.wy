@@ -1,0 +1,21 @@
+// `v` is kept by the caller on one path or the other, once on each.
+import console
+
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+
+fn go<'m, 'a>(d: &'m mut C<'a>, v: &'a mut U64, t: U64):
+    if t < 3:
+        (*d).q = v
+    else:
+        (*d).s = v
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut z: U64 = 3
+    let mut c = C(&mut x, &mut y)
+    go(&mut c, &mut z, 0)
+    *c.q = 5
+    console.print_int(*c.s)

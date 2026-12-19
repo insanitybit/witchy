@@ -1,0 +1,158 @@
+; Writes through a `&mut` of a value that holds a `&mut`. The value is moved in, and must borrow
+; only what the place records; at a position invariant in the place's type (what a stored `&mut`
+; points at) it must borrow exactly that.
+(struct Cell (lt a) (r (&mut a int)) (n int))
+(struct Peek (lt a) (item (& a int)))
+(struct Hold (lt m a) (p (&mut m (Peek a))))
+(type Found (lt m a) (Ok (&mut m (Peek a))) (Err int))
+
+; a field, from a parameter of the same lifetime
+(fn set (lt a b) (params (c (&mut a (Cell b))) (r (&mut b int))) (result int)
+  (body
+    (<- (. (* c) r) (move r))
+    (return 0)))
+
+; a longer lifetime flows into a shorter one at the field's own lifetime
+(fn set_longer (lt a b l) (outlives (l b)) (params (c (&mut a (Cell b))) (r (&mut l int))) (result int)
+  (body
+    (<- (. (* c) r) (move r))
+    (return 0)))
+
+(fn set_twice (lt a b) (params (c (&mut a (Cell b))) (r (&mut b int)) (s (&mut b int))) (result int)
+  (body
+    (<- (. (* c) r) (move r))
+    (<- (. (* c) r) (move s))
+    (<- (. (* c) n) 2)
+    (return 0)))
+
+; the whole record and a whole sum
+(fn set_whole (lt a b) (params (c (&mut a (Cell b))) (r (&mut b int))) (result int)
+  (locals (k (Cell b)))
+  (body
+    (let k (con Cell (move r) 1))
+    (<- (* c) (move k))
+    (return 0)))
+
+(fn set_sum (lt a m b) (params (c (&mut a (Found m b))) (p (&mut m (Peek b)))) (result int)
+  (locals (k (Found m b)))
+  (body
+    (let k (con Ok (move p)))
+    (<- (* c) (move k))
+    (return 0)))
+
+; the field's `&mut` points at a type with a lifetime: the same one on both sides
+(fn set_hold (lt a m b) (params (h (&mut a (Hold m b))) (p (&mut m (Peek b)))) (result int)
+  (body
+    (<- (. (* h) p) (move p))
+    (return 0)))
+
+; the caller writes, then writes and reads through the record
+(fn build (lt b) (params (x (&mut b int)) (y (&mut b int))) (result (Cell b))
+  (locals (k (Cell 0)) (c (&mut 0 (Cell 1))) (u int))
+  (body
+    (let k (con Cell (move x) 0))
+    (let c (&mut k))
+    (let u (call set (move c) (move y)))
+    (<- (* (. k r)) 5)
+    (return (move k))))
+
+; both targets are lent as long as the record is used: the new one and the old one
+(fn after_use (result int)
+  (locals (x int) (y int) (rx (&mut 0 int)) (ry (&mut 0 int)) (k (Cell 0)) (u int))
+  (body
+    (let x 1)
+    (let y 2)
+    (let rx (&mut x))
+    (let ry (&mut y))
+    (let k (call build (move rx) (move ry)))
+    (<- (* (. k r)) 7)
+    (let u (copy x))
+    (return (copy y))))
+
+(fn new_target_in_use (result int)
+  (locals (x int) (y int) (rx (&mut 0 int)) (ry (&mut 0 int)) (k (Cell 0)) (u int))
+  (body
+    (let x 1)
+    (let y 2)
+    (let rx (&mut x))
+    (let ry (&mut y))
+    (let k (call build (move rx) (move ry)))
+    (let u (copy y))
+    (<- (* (. k r)) 7)
+    (return (copy u))))
+
+(fn old_target_in_use (result int)
+  (locals (x int) (y int) (rx (&mut 0 int)) (ry (&mut 0 int)) (k (Cell 0)) (u int))
+  (body
+    (let x 1)
+    (let y 2)
+    (let rx (&mut x))
+    (let ry (&mut y))
+    (let k (call build (move rx) (move ry)))
+    (:= x 3)
+    (<- (* (. k r)) 7)
+    (return (copy x))))
+
+; the nested `&mut`, run
+(fn replace (lt a m b) (params (p (&mut m (Peek b))) (q (&mut m (Peek b))) (i (& b int))) (result int)
+  (locals (h (Hold 0 1)) (g (&mut 0 (Hold 1 2))) (u int))
+  (body
+    (let h (con Hold (move p)))
+    (let g (&mut h))
+    (let u (call set_hold (move g) (move q)))
+    (<- (. (* (. h p)) item) (copy i))
+    (return 0)))
+
+(fn run_replace (result int)
+  (locals (x int) (y int) (a (Peek 0)) (b (Peek 0)) (i (& 0 int)) (p (&mut 0 (Peek 1))) (q (&mut 0 (Peek 1))) (u int))
+  (body
+    (let x 1)
+    (let y 2)
+    (let i (& x))
+    (let a (con Peek (copy i)))
+    (let b (con Peek (copy i)))
+    (let p (&mut a))
+    (let q (&mut b))
+    (let u (call replace (move p) (move q) (copy i)))
+    (return (copy (* (. b item))))))
+
+; `(*c).n` lent for the field's lifetime would alias the place behind `c`
+(fn alias (lt a b) (params (c (&mut a (Cell b)))) (result int)
+  (locals (r (&mut 0 int)))
+  (body
+    (let r (&mut (. (* c) n)))
+    (<- (. (* c) r) (move r))
+    (return 0)))
+
+(fn inner_longer (lt a m b) (params (h (&mut a (Hold m b))) (p (&mut m (Peek static)))) (result int)
+  (body
+    (<- (. (* h) p) (move p))
+    (return 0)))
+
+(fn inner_longer_whole (lt a m b) (params (h (&mut a (Hold m b))) (p (&mut m (Peek static)))) (result int)
+  (locals (k (Hold 0 1)))
+  (body
+    (let k (con Hold (move p)))
+    (<- (* h) (move k))
+    (return 0)))
+
+(fn inner_shorter (lt a m b s) (outlives (b s)) (params (h (&mut a (Hold m b))) (p (&mut m (Peek s)))) (result int)
+  (body
+    (<- (. (* h) p) (move p))
+    (return 0)))
+
+(fn outer_shorter (lt a b s) (params (c (&mut a (Cell b))) (r (&mut s int))) (result int)
+  (body
+    (<- (. (* c) r) (move r))
+    (return 0)))
+
+(fn used_after (lt a b) (params (c (&mut a (Cell b))) (r (&mut b int))) (result int)
+  (body
+    (<- (. (* c) r) (move r))
+    (<- (* r) 1)
+    (return 0)))
+
+(fn through_shared (lt a b) (params (c (& a (Cell b))) (r (&mut b int))) (result int)
+  (body
+    (<- (. (* c) r) (move r))
+    (return 0)))

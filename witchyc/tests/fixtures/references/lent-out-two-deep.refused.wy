@@ -1,0 +1,15 @@
+// Refused: what a `&mut` two references deep points at is lent on, and lasts no longer than they do.
+import console
+
+type Cur<'a>:
+    q: &'a mut U64
+    r: &'a U64
+
+type Far<'f, 'a>:
+    cur: &'f mut Cur<'a>
+
+fn go<'m, 'f, 'a>(f: &'m mut Far<'f, 'a>) -> &'a U64:
+    return &*f.cur.q
+
+fn main(console: Console<Write>):
+    console.print_int(1)

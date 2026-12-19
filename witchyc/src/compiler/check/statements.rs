@@ -435,6 +435,23 @@ impl Checker<'_> {
                     let mut path = Vec::new();
                     while let a::Expression::Field(inner, name) = &root.kind { path.push(name.clone()); root = inner; }
                     match &root.kind {
+                        // Of a slice, or of an array behind a reference no name holds: the element is
+                        // lent `&mut` and the field written through it, in the same order.
+                        a::Expression::Index(receiver, at) if self.element_part(target, true, true).is_some() => {
+                            let span = target.span.clone();
+                            let named = |kind| a::Expr { kind, span: span.clone() };
+                            let (position, early, element) = (format!("position#{}", span.start), format!("value#{}", span.start), format!("element#{}", span.start));
+                            let cell = named(a::Expression::Index(receiver.clone(), Box::new(a::Expr { kind: a::Expression::Name(position.clone()), span: at.span.clone() })));
+                            let mut place = named(a::Expression::Unary("*", Box::new(named(a::Expression::Name(element.clone())))));
+                            for name in path.into_iter().rev() { place = named(a::Expression::Field(Box::new(place), name)); }
+                            fielded = a::Statement::Block(vec![
+                                a::Statement::Bind { mutable: false, name: position, ty: Some(a::Type::Named("U64".into(), Vec::new())), value: (**at).clone(), proof: None },
+                                a::Statement::Bind { mutable: false, name: early.clone(), ty: None, value: value.clone(), proof: None },
+                                a::Statement::Bind { mutable: false, name: element, ty: None, value: named(a::Expression::Unary("&mut", Box::new(cell))), proof: None },
+                                a::Statement::Assign { target: place, operation, value: a::Expr { kind: a::Expression::Name(early), span: value.span.clone() } },
+                            ]);
+                            &fielded
+                        }
                         a::Expression::Index(receiver, at) if !self.array_receiver(receiver)? => {
                             let span = target.span.clone();
                             // Written order: the Vec (a place, which runs nothing), the position,

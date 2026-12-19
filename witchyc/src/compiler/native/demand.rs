@@ -964,7 +964,7 @@ fn extent(e: &Expr) -> Option<u32> {
         return None;
     }
     match &e.kind {
-        Value::SliceOf(_, n) => Some(*n),
+        Value::SliceOf(_, n) | Value::SliceWhole(_, n) => Some(*n),
         Value::StaticStr(text) => u32::try_from(text.len()).ok(),
         Value::Frozen(data) => u32::try_from(data.length).ok(),
         Value::SlicePart(_, a, b, _) => match (&a.kind, &b.kind) {

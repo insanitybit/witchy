@@ -1,8 +1,0 @@
-// Refused: a `&mut` in an array is not replaced by assignment.
-fn main():
-    let mut x: U64 = 1
-    let mut y: U64 = 2
-    let mut z: U64 = 3
-    let mut a = [&mut x, &mut y]
-    a[0] = &mut z
-    *a[0] = 4

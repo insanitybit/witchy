@@ -276,6 +276,10 @@ impl Machine<'_> {
                 addr.fields.extend(path.iter().map(|field| *field as usize));
                 Data::Ref(addr)
             }
+            SliceWhole(x, n) => {
+                let Data::Ref(addr) = self.expr(x)? else { return Err(error("expected a constant reference")) };
+                Data::Slice(View::Array(addr), 0, *n as usize)
+            }
             SliceLen(x) => Data::Number(self.expr(x)?.view()?.2 as u64),
             SliceIndex(x, i, _) | SliceAt(x, i, _) => {
                 let (source, base, len) = self.expr(x)?.view()?;

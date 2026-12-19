@@ -462,8 +462,8 @@ theorem sound_write (henv : EnvOK env) {p : Place} {o' : Operand} (hg : Good env
     simp only at h2 h3; subst h2
     exact ⟨st', rfl, h3⟩
   cases hd : p.deref with
-  | true => exact Safe.mono (write_deref_sound hI hs.1.1 hs.2 hs.1.2 hd hcw) hpost
-  | false => exact Safe.mono (write_field_sound henv hI hs.1.1 hs.2 hd hcw) hpost
+  | true => exact Safe.mono (write_deref_sound hI hs.1 hs.2 hd hcw) hpost
+  | false => exact Safe.mono (write_field_sound henv hI hs.1 hs.2 hd hcw) hpost
 
 theorem sound_kill {x : Nat} (hg : Good env (.kill x))
     (hc : checkStmt env env.N (.kill x) st after brk cnt = .ok o)

@@ -16,9 +16,8 @@ Each row was tried against the compiler on 2026-12-19. A restriction is one of t
 | Two elements lent `&mut` by indexes not known apart (`&mut v[i], &mut v[j]`) | Soundness | `i` may be `j`. Split the slice. |
 | References in work that starts a task or a thread | Soundness | The work may outlive the call: it is bounded `'static`. |
 | A `&mut` given for a plain `T` (`v.get(i)`, `Vec.filled`, `close`) | Soundness | A plain `T` is copied, and a `&mut` is never copied. A `T: Any` takes one: `at`, `at_mut`, `take_last_mut`, `discard`. |
-| Assigning a `&mut` field (`m.at = &mut b`) | Not built | A reference field is bound once, so a record's loans are fixed where it is made. Build a new record. |
-| `&mut view.item.n`, `*f(&mut a) = v` | Not built | A write needs its reference bound first, so the order of the call and the value shows. `&view.item.n` is lent, and `view.item.n` read, as written. |
-| `view.cells[i]` of `cells: &[T; N]` | Not built | Bind it: `let cells = view.cells`. |
+| A `&mut` (or an `&` into what it points at) used after it is written into what a parameter points at | Soundness | The caller reads it there once the function returns: `(*d).q = v`, then `*v = 3`. Use it first. |
+| An `&'a` copied out from behind two `&`s, returned for `'a` | Not built | The types of a function with no `&mut` are not kept in full, which would cost every such function. Write `'m: 'a`, or take the inner reference. |
 | A generator step that writes one parameter's reference through another (`*slot = x`) | Not built | The generator's record has one lifetime for both. |
 | A closure that captures a local with no evident type | Not built | Closures are written out before types are known. Write the type. |
 | `impl Trait for &U64`, a trait for one reference type | Limit | An impl is for every instance of its type, and one is never chosen over another. `impl<T: Any + Trait> Trait for &T` is written. |

@@ -36,10 +36,17 @@ struct Recorded {
     /// Where the places the checker judged in the body being checked are written, and those of
     /// each function whose outcome is known: the lowering must have read every one (`visit`).
     judging: BTreeSet<(usize, usize)>,
+    /// The names in the body being checked of what was written where the caller keeps it
+    /// (`Checker::keep_for_caller`), each with the parts of it kept, and those of each function.
+    keeping: BTreeMap<String, BTreeSet<u32>>,
+    kept: BTreeMap<String, BTreeMap<String, BTreeSet<u32>>>,
     judged: BTreeMap<String, BTreeSet<(usize, usize)>>,
 }
 pub(super) fn record_place(at: &std::ops::Range<usize>) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.judging.insert((at.start, at.end)); });
+}
+pub(super) fn record_kept(name: &str, part: u32) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.keeping.entry(name.to_string()).or_default().insert(part); });
 }
 thread_local! {
     /// Where the places the checker judged in the function being lowered are written, and then
@@ -76,6 +83,36 @@ struct Settled {
     calls: BTreeMap<((usize, usize), bool), Option<a::Expr>>,
     /// The statements the checker read a `for` over a container or a sequence as.
     loops: BTreeMap<(usize, usize), Option<Vec<a::Statement>>>,
+}
+
+/// From where `name` is written at `at` in `body`, whether some path names it again, and whether
+/// every path leaves the function. None where it is not written there.
+fn after(body: &[a::Statement], name: &str, at: usize) -> Option<(bool, bool)> {
+    let here = |e: &a::Expr| matches!(&e.kind, a::Expression::Name(n) if n == name) && e.span.start == at;
+    let (i, s) = body.iter().enumerate().find(|(_, s)| s.any_expr(&here))?;
+    let inner: Vec<&[a::Statement]> = match s {
+        a::Statement::If { yes, no, .. } => vec![yes, no],
+        a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => vec![body],
+        a::Statement::Match { arms, .. } => arms.iter().map(|arm| arm.body.as_slice()).collect(),
+        a::Statement::Guard { failure, .. } => vec![&failure.body],
+        a::Statement::Choose { inner, .. } => vec![std::slice::from_ref(&**inner)],
+        _ => Vec::new(),
+    };
+    let (mut again, mut leaves) = match inner.into_iter().find_map(|body| after(body, name, at)) {
+        Some(found) => found,
+        None => (s.any_expr(&|e| matches!(&e.kind, a::Expression::Name(n) if n == name) && e.span.start > at), matches!(s, a::Statement::Return(..))),
+    };
+    // Round again, a loop names it here, unless it is a name of the loop's body.
+    if let a::Statement::While { body, .. } | a::Statement::For { body, .. } = s {
+        let bound = body.iter().any(|s| matches!(s, a::Statement::Bind { name: n, .. } if n == name));
+        if !leaves && !bound { again = true; }
+    }
+    if !again && !leaves {
+        let rest = &body[i + 1..];
+        again = crate::compiler::lending::held(rest, name, false);
+        leaves = rest.iter().any(|s| matches!(s, a::Statement::Return(..)));
+    }
+    Some((again, leaves))
 }
 
 /// Whether `emit-core` is collecting the checker's bodies and verdicts.
@@ -121,6 +158,8 @@ pub(super) fn record_outcome(name: &str, outcome: &Result<()>) {
         r.counted.insert(name.to_string(), counted);
         let judged = std::mem::take(&mut r.judging);
         r.judged.insert(name.to_string(), judged);
+        let kept = std::mem::take(&mut r.keeping);
+        r.kept.insert(name.to_string(), kept);
         r.guards.extend(crate::compiler::early_exit::guards());
     });
 }
@@ -158,7 +197,7 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     }
     let expanded = match prepare(&syntax) { Ok(p) => p, Err(e) => { let _ = writeln!(text, ";; program refused before checking: {} {}", e.code, one_line(&e.message)); return text; } };
     let user = |module: u32| syntax.packages.get(module as usize).is_none_or(|p| !p.1) && !standard.get(module as usize).copied().unwrap_or(false);
-    let (counted, judged) = (recorded.counted, recorded.judged);
+    let (counted, judged, kept) = (recorded.counted, recorded.judged, recorded.kept);
     let mut emitter = recorded.declarations.map(|(layouts, signatures, shapes)|
         Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards, recorded.grown, recorded.settled));
     let mut lines = Vec::new();
@@ -178,6 +217,9 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
                 // Only what is written in the source: the checker also judges places of its own making.
                 let written = judged.get(&f.name).into_iter().flatten().filter(|(start, end)| start < end && source.get(*start..*end).is_some()).copied().collect();
                 UNVISITED.with(|u| *u.borrow_mut() = written);
+                emitter.kept = kept.get(&f.name).cloned().unwrap_or_default();
+                emitter.handed.borrow_mut().clear();
+                emitter.accepted = verdict == "accepted";
                 emitter.function(f, body).map_err(|o| match o.detail.split_once("..").and_then(|(start, end)| source.get(start.parse().ok()?..end.parse().ok()?)) {
                     Some(text) if o.reason == UNLOWERED => Out { reason: UNLOWERED, detail: one_line(text) },
                     _ => o,
@@ -300,6 +342,11 @@ struct Emitter<'p> {
     bodies: BTreeMap<String, String>,
     guards: BTreeSet<(usize, usize)>,
     grown: BTreeMap<(usize, usize), BTreeSet<usize>>,
+    /// Of the function being written: the names of what the caller keeps (`record_kept`), and
+    /// those among them handed over where they were last named.
+    kept: BTreeMap<String, BTreeSet<u32>>,
+    handed: std::cell::RefCell<BTreeSet<String>>,
+    accepted: bool,
     settled: Settled,
     /// The record each `packer` gives its two values back in.
     packed: BTreeMap<String, String>,
@@ -321,7 +368,7 @@ impl<'p> Emitter<'p> {
             }
         }
         let used = ["int", "raw", "pt", "range", "atok", "alloc", "Parts", "Halves", "CellSplit", "static"].iter().map(|s| s.to_string()).collect();
-        Emitter { layouts, shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown, settled, packed: BTreeMap::new() }
+        Emitter { layouts, shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, kept: BTreeMap::new(), handed: Default::default(), accepted: false, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown, settled, packed: BTreeMap::new() }
     }
 
     fn fresh_name(&mut self, wanted: &str) -> String {
@@ -959,7 +1006,20 @@ impl<'p> Emitter<'p> {
             let apart = |(t, f, w, part): &&(Ty, String, bool, Option<Ty>)| part.is_some_and(|part| beside(*t, f, *w)
                 || b.reached.iter().any(|(u, g, v, _)| *u == part && beside(part, g, *v)));
             if let Some((t, f, ..)) = b.reached.iter().find(apart).cloned() { return out("a part lent beside another field", format!("{}.{f}", b.e.show(t))); }
+            let beside = |((t, f, w, part), from): &&((Ty, String, bool, Ty), usize)| {
+                let (before, since) = b.reached.split_at((*from).min(b.reached.len()));
+                // Another field of the record; or two fields of what the one field points at.
+                since.iter().any(|(u, g, v, _)| (*w || *v) && (u == t && atom(g) != *f
+                    || u == part && before.iter().chain(since).any(|(o, h, ..)| o == part && h != g)))
+            };
+            if b.e.accepted && let Some(((t, f, ..), _)) = b.holding.iter().find(beside).cloned() { return out("a part lent beside another field", format!("{}.{f}", b.e.show(t))); }
             all_visited()?;
+            // The model ends no loan on what a parameter points at where the function returns into:
+            // what is lent there is handed over (`Body::handed_over`). A name still used after has
+            // no such form, and neither do two parts of one name.
+            if b.e.accepted && let Some((name, _)) = b.e.kept.iter().find(|(name, parts)| parts.len() > 1 || !b.e.handed.borrow().contains(*name)) {
+                return out("value the caller keeps, named again", name.clone());
+            }
             let mut text = format!("(fn {name}");
             if !lts.is_empty() { let _ = write!(text, " (lt {})", lts.join(" ")); }
             if !outlives.is_empty() { let _ = write!(text, " (outlives {})", outlives.iter().map(|(a, b)| format!("({a} {b})")).collect::<Vec<_>>().join(" ")); }
@@ -1024,6 +1084,11 @@ struct Body<'e, 'p> {
     /// Each field reached: its record, its name, whether it is written or lent `&mut`, and
     /// the type of the part where the record was lent whole to reach it.
     reached: Vec<(Ty, String, bool, Option<Ty>)>,
+    /// The fields lent by lending their record whole (`lent_field`), `&mut` or not, and those
+    /// among them a name goes on borrowing, with how many fields had been reached by then. Last,
+    /// what the field points at.
+    lent_whole: Vec<(Ty, String, bool, Ty)>,
+    holding: Vec<((Ty, String, bool, Ty), usize)>,
     /// The scope depth each enclosing loop's body starts at.
     loops: Vec<usize>,
     /// `let x = match`: the local of each name being chosen, innermost last.
@@ -1043,6 +1108,8 @@ struct Body<'e, 'p> {
     /// Where the body names each local, and the last name read as a place.
     mentions: std::cell::OnceCell<BTreeMap<String, Vec<usize>>>,
     named: Option<(usize, usize)>,
+    /// Where each local was last read by name.
+    named_at: BTreeMap<usize, usize>,
     /// The references taken again so far (`grow`).
     widened: Vec<usize>,
     /// Inside the statements a `for` was read as, which name things the source names once.
@@ -1051,7 +1118,7 @@ struct Body<'e, 'p> {
 
 impl<'e, 'p> Body<'e, 'p> {
     fn new(e: &'e mut Emitter<'p>, f: &'e a::Function, sig: &Signature) -> Self {
-        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, widened: Vec::new(), rewritten: 0 }
+        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), lent_whole: Vec::new(), holding: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, named_at: BTreeMap::new(), widened: Vec::new(), rewritten: 0 }
     }
     fn unique(&mut self, wanted: &str) -> String {
         let base = atom(wanted);
@@ -1370,10 +1437,61 @@ impl<'e, 'p> Body<'e, 'p> {
         mentions.get(name).is_some_and(|all| all.iter().filter(|start| **start >= at).count() == 1 && all.contains(&at))
     }
 
+    /// Whether what this `&mut` local points at is lent here to where the caller keeps it, or may
+    /// be: something of it is, in this function, and no path from here names it again. The loan
+    /// lasts to the end of the function then, so the local is handed over whole.
+    fn handed_over(&self, l: usize) -> bool {
+        if self.e.kept.is_empty() { return false; }
+        let Some(at) = self.named_at.get(&l).copied() else { return false };
+        if self.rewritten > 0 || !matches!(self.locals[l].2, Ty::Borrow { mutable: true, .. }) { return false; }
+        let Some((name, _)) = self.scope.iter().flatten().find(|(_, k)| *k == l) else { return false };
+        let last = self.e.kept.contains_key(name) && matches!(after(&self.f.body, name, at), Some((false, _)));
+        if last { self.e.handed.borrow_mut().insert(name.clone()); }
+        last
+    }
+    /// `&mut *v`, `&*v` or `&v.x` of such a `v` (`handed_over`): a call of a function given `v`,
+    /// whose body, the same borrow, the model checks.
+    fn hand_over(&mut self, p: &CPlace, t: Ty, mutable: bool) -> R<Option<String>> {
+        if !p.deref || p.pf.is_some() || !self.handed_over(p.root) { return Ok(None); }
+        let (Ty::Borrow { pointee: whole, .. }, Some(part)) = (self.locals[p.root].2, Pointee::from_ty(t)) else { return Ok(None) };
+        let given = self.lname(p.root).to_string();
+        if mutable && p.qf.is_none() { self.gone.insert(p.root); return Ok(Some(format!("(move {given})"))); }
+        let (names, within) = match &p.qf {
+            Some(field) => {
+                let adt = self.e.adt(whole.ty())?;
+                let Some(at) = adt.variants[0].1.iter().position(|(n, _, _)| atom(n) == *field).filter(|_| adt.record) else { return Ok(None) };
+                (adt.lts.clone(), adt.within[0][at].clone())
+            }
+            None => { let names: Vec<String> = (0..self.e.slots(whole.ty())?).map(|i| format!("a{i}")).collect(); (names.clone(), names) }
+        };
+        let with = |inner: &[String]| -> Vec<String> { std::iter::once("s".to_string()).chain(inner.iter().cloned()).collect() };
+        let result = Ty::Borrow { mutable, pointee: part };
+        let (input, output) = (self.e.with_names(self.locals[p.root].2, &with(&names)), self.e.with_names(result, &with(&within)));
+        let op = if mutable { "&mut" } else { "&" };
+        let id = format!("{op} {} of {input} handed over", p.qf.as_deref().unwrap_or("all"));
+        if !self.e.externs.contains_key(&id) {
+            let name = self.e.fresh_name("hand-over");
+            let local = self.e.local_ty(result)?;
+            let outlives: Vec<(String, String)> = names.iter().map(|l| (l.clone(), "s".to_string())).collect();
+            let place = match &p.qf { Some(field) => format!("(. (* x) {field})"), None => "(* x)".to_string() };
+            let decl = format!("(fn {name}{} (params (x {input})) (result {output}) (locals (y {local})) (body (let y ({op} {place})) (return (move y))))", lifetimes_text(&with(&names), &outlives));
+            self.e.externs.insert(id.clone(), (name, decl));
+        }
+        self.gone.insert(p.root);
+        Ok(Some(format!("(call {} (move {given}))", self.e.externs[&id].0)))
+    }
+
     /// `let name = value`: a new local holding the value.
     fn into_new(&mut self, name: &str, value: &a::Expr, expected: Option<Ty>) -> R<usize> {
+        let lent = self.lent_whole.len();
         let (rv, given) = self.rvalue_typed(value, expected)?;
         let t = expected.unwrap_or(given);
+        // A name that goes on borrowing a field's referent holds the whole record here: what is
+        // reached of it from now on, or anywhere in a loop, is looked at when the body is written.
+        if self.e.lends(t) {
+            let from = if self.loops.is_empty() { self.reached.len() } else { 0 };
+            for lent in self.lent_whole[lent..].to_vec() { self.holding.push((lent, from)); }
+        }
         if self.e.local_ty(given)? != self.e.local_ty(t)? { return out("type read from a literal", self.e.show(t)); }
         let local = self.new_local(name, t)?;
         if let Some(lent) = rv.strip_prefix("(&mut ").or_else(|| rv.strip_prefix("(& ")).and_then(|rv| rv.strip_suffix(')')) {
@@ -1399,7 +1517,7 @@ impl<'e, 'p> Body<'e, 'p> {
     /// One step the core has no form for, as a call: `from`, lent for `s`, gives `to` for `s`, and
     /// each place inside keeps the lifetime it has there. The names `to` holds beyond the lent one
     /// are those of `from` from the `skip`th.
-    fn lent_step(&mut self, name: &str, from: Ty, to: Ty, skip: usize) -> R<String> {
+    fn lent_step(&mut self, name: &str, from: Ty, to: Ty, skip: usize, indexed: bool) -> R<String> {
         let inside: Vec<String> = (1..self.e.slots(from)?).map(|i| format!("a{i}")).collect();
         let named = |names: &[String]| std::iter::once("s".to_string()).chain(names.iter().cloned()).collect::<Vec<_>>();
         let kept = inside.get(skip..).unwrap_or_default();
@@ -1407,7 +1525,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let (input, output) = (self.e.with_names(from, &named(&inside)), self.e.with_names(to, &named(kept)));
         let outlives = if inside.is_empty() { String::new() } else { format!(" (outlives {})", inside.iter().map(|l| format!("({l} s)")).collect::<Vec<_>>().join(" ")) };
         let name = self.e.fresh_name(name);
-        let decl = format!("(extern {name} (lt {}){outlives} (params (p {input})) (result {output}))", named(&inside).join(" "));
+        let decl = format!("(extern {name} (lt {}){outlives} (params (p {input}){}) (result {output}))", named(&inside).join(" "), if indexed { " (i int)" } else { "" });
         self.e.externs.insert(name.clone(), (name.clone(), decl));
         Ok(name)
     }
@@ -1416,13 +1534,29 @@ impl<'e, 'p> Body<'e, 'p> {
     /// lent whole and gives back a loan of the field's referent.
     fn lent_field(&mut self, p: &CPlace, t: Ty) -> R<Option<(CPlace, Ty)>> {
         let Ty::Borrow { mutable: true, pointee } = t else { return Ok(None) };
-        if !p.deref || p.pf.is_some() || p.qf.is_none() || self.e.slots(t)? != 1 { return Ok(None); }
-        let Ty::Borrow { pointee: whole, mutable: unique } = self.locals[p.root].2 else { return Ok(None) };
+        let (true, Some(field)) = (p.deref, &p.qf) else { return Ok(None) };
+        // The reference gone through: the local, or a field of it (`d.view.item`).
+        let through = match &p.pf {
+            None => Some(self.locals[p.root].2),
+            Some(held) => self.e.layouts.get(self.locals[p.root].2).and_then(|record| record.fields.iter().find(|f| atom(&f.name) == *held).map(|f| f.ty)),
+        };
+        let Some(Ty::Borrow { pointee: whole, mutable: unique }) = through else { return Ok(None) };
         if self.writes && !unique { return Ok(None); }
         let (op, mutable) = if self.writes { ("&mut", true) } else { ("&", false) };
         let (param, result) = (Ty::Borrow { mutable, pointee: whole }, Ty::Borrow { mutable, pointee });
-        let inside = self.e.slots(whole.ty())?;
-        let name = self.lent_step("lend-field", param, result, inside)?;
+        if self.e.shape(whole.ty())? == Shape::Int { return Ok(None); }
+        let adt = self.e.adt(whole.ty())?;
+        let Some(at) = adt.variants[0].1.iter().position(|(n, _, _)| atom(n) == *field).filter(|_| adt.record) else { return Ok(None) };
+        // `fn (p: &'s mut D<'m, 'a>) -> &'s mut V<'a>` of a field `&'m mut V<'a>`.
+        let within = adt.within[0][at].clone();
+        let named = |names: &[String]| std::iter::once("s".to_string()).chain(names.iter().cloned()).collect::<Vec<_>>();
+        if within.len() != self.e.slots(result)? { return Ok(None); }
+        let (input, output) = (self.e.with_names(param, &named(&adt.lts)), self.e.with_names(result, &named(&within[1..])));
+        let outlives: String = adt.lts.iter().map(|l| format!(" ({l} s)")).collect();
+        let name = self.e.fresh_name("lend-field");
+        let decl = format!("(extern {name} (lt {}) (outlives{outlives}) (params (p {input})) (result {output}))", named(&adt.lts).join(" "));
+        self.e.externs.insert(name.clone(), (name.clone(), decl));
+        self.lent_whole.push((whole.ty(), field.clone(), mutable, pointee.ty()));
         let place = self.place_text(&CPlace { qf: None, ..p.clone() });
         let arg = self.temp(format!("({op} {place})"), param)?;
         let arg = self.operand(arg, Use::Pass)?;
@@ -1465,7 +1599,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let op = if mutable { "&mut" } else { "&" };
         let (param, result) = (Ty::Borrow { mutable, pointee: slot }, Ty::Borrow { mutable, pointee });
         // The referent is reached for `s`; what it holds in turn keeps its own lifetimes.
-        let name = self.lent_step("reborrow-slot", param, result, 1)?;
+        let name = self.lent_step("reborrow-slot", param, result, 1, false)?;
         let place = self.place_text(&CPlace { root: l, pf: None, deref: true, qf: None });
         let arg = self.temp(format!("({op} {place})"), param)?;
         let arg = self.operand(arg, Use::Pass)?;
@@ -1482,7 +1616,7 @@ impl<'e, 'p> Body<'e, 'p> {
     /// A place about to be lent, `&mut` where `mutable`.
     fn lent_place(&mut self, e: &a::Expr, mutable: bool) -> R<Option<(CPlace, Ty)>> {
         self.writes = mutable;
-        let place = self.try_place(e);
+        let place = match self.try_place(e) { Ok(None) => self.element_place(e, true), place => place };
         self.writes = false;
         place
     }
@@ -1539,6 +1673,7 @@ impl<'e, 'p> Body<'e, 'p> {
             let mutable = *op == "&mut";
             let ty = self.borrow_ty(mutable, t)?;
             if !mutable && let Some(read) = self.read_past(&p, t)? { return Ok((read, ty)); }
+            if let Some(given) = self.hand_over(&p, t, mutable)? { return Ok((given, ty)); }
             return Ok((format!("({op} {})", self.borrow_place(&p, t)?), ty));
         }
         let v = self.expr(value, expected)?;
@@ -1566,7 +1701,7 @@ impl<'e, 'p> Body<'e, 'p> {
                     return Ok(format!("(copy {})", self.place_text(&p)));
                 }
                 let whole = !self.slots.contains(&p.root) && p.pf.is_none() && !p.deref && p.qf.is_none();
-                if let Ty::Borrow { mutable: true, .. } = t && how == Use::Pass && !(whole && self.last_named(p.root)) {
+                if let Ty::Borrow { mutable: true, .. } = t && how == Use::Pass && !(whole && (self.handed_over(p.root) || self.last_named(p.root))) {
                     // Lent on: a reborrow of what it points at.
                     if p.deref { return out("place too deep", "a `&mut` reached through a reference, lent on"); }
                     let tmp = self.new_local("t", t)?;
@@ -1711,12 +1846,99 @@ impl<'e, 'p> Body<'e, 'p> {
         Ok(Val::Temp(l, t))
     }
 
+    /// What the reference at `p`, itself reached through a reference, points at: one that is copied
+    /// is read into a temporary, and a `&mut` is lent on.
+    fn behind(&mut self, p: &CPlace, t: Ty) -> R<(CPlace, Ty)> {
+        let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
+        let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        if !self.e.layouts.properties(t).copy {
+            if let Some(lent) = self.lent_field(p, t)? { return Ok(lent); }
+            let named = p.pf.is_none() && p.qf.as_deref() == Some("value");
+            let Some((lent, t)) = (if named { self.reborrow_slot(p.root, self.writes)? } else { None }) else { return out("unique reborrow through a slot", self.place_text(p)) };
+            let Val::Temp(root, _) = self.temp(lent, t)? else { unreachable!() };
+            return Ok((CPlace { root, pf: None, deref: true, qf }, pointee.ty()));
+        }
+        let Val::Temp(root, _) = self.temp(format!("(copy {})", self.place_text(p)), t)? else { unreachable!() };
+        Ok((CPlace { root, pf: None, deref: true, qf }, pointee.ty()))
+    }
+
+    /// `p` of type `t`, or what it points at where it is a reference.
+    fn referent(&mut self, p: CPlace, t: Ty) -> R<(CPlace, Ty)> {
+        match t {
+            Ty::Borrow { .. } if p.deref => self.behind(&p, t),
+            Ty::Borrow { pointee, .. } => Ok((CPlace { deref: true, ..p }, pointee.ty())),
+            t => Ok((p, t)),
+        }
+    }
+
+    /// The whole of an array or slice at `p`, lent for one step (`lent_step`): `method` names it,
+    /// and `index` is the element it lends, where it lends one.
+    fn lent_whole(&mut self, method: &str, p: &CPlace, t: Ty, to: Ty, mutable: bool, index: Option<String>) -> R<Val> {
+        let Some(pointee) = Pointee::from_ty(t) else { return out("method", method.to_string()) };
+        let from = Ty::Borrow { mutable, pointee };
+        let name = self.lent_step(method, from, to, 0, index.is_some())?;
+        let lent = self.temp(format!("({} {})", if mutable { "&mut" } else { "&" }, self.place_text(p)), from)?;
+        let lent = self.operand(lent, Use::Pass)?;
+        self.temp(format!("(call {name} {lent}{})", index.map(|i| format!(" {i}")).unwrap_or_default()), to)
+    }
+
+    /// `a[i]` of an array, and of a slice where `slices`, by an index that is no literal: the
+    /// whole is lent, and gives back a loan of one element. Which one is not said, so the model
+    /// treats it as any of them.
+    fn element_place(&mut self, element: &a::Expr, slices: bool) -> R<Option<(CPlace, Ty)>> {
+        let a::Expression::Index(base, index) = &element.kind else { return Ok(None) };
+        let mutable = std::mem::take(&mut self.writes);
+        let (began, made) = (self.pending.len(), self.locals.len());
+        self.writes = mutable;
+        let place = self.try_place(base);
+        self.writes = mutable;
+        let Some((p, t)) = place? else { return Ok(None) };
+        let inside = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        let held = match (inside, self.e.layouts.get(inside).map(|a| a.kind.clone())) {
+            (Ty::Slice(id), _) if slices && !self.e.layouts.is_str(id) => self.e.layouts.slice_element(id),
+            (_, Some(super::super::semantic_types::Kind::Array(held, _))) => held,
+            _ => { self.pending.truncate(began); self.locals.truncate(made); return Ok(None) }
+        };
+        if mutable && self.e.slots(held)? != 0 { return out("element written at an index not known", self.e.show(held)); }
+        let (p, t) = self.referent(p, t)?;
+        let Some(pointee) = Pointee::from_ty(held) else { return out("index", self.e.show(held)) };
+        self.writes = false;
+        let at = self.expr(index, Some(Ty::U64))?;
+        let at = self.operand(at, Use::Pass)?;
+        self.writes = mutable;
+        let Val::Temp(root, _) = self.lent_whole("element-of", &p, t, Ty::Borrow { mutable, pointee }, mutable, Some(at))? else { unreachable!() };
+        let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        Ok(Some((CPlace { root, pf: None, deref: true, qf }, held)))
+    }
+
+    /// `a.slice()`, `a.slice_mut()` and `a.len()` of a fixed array, or of one a reference points at.
+    fn array_method(&mut self, receiver: &a::Expr, method: &str) -> R<Option<Val>> {
+        let mutable = method == "slice_mut";
+        let (began, made, stored) = (self.pending.len(), self.locals.len(), self.stored.len());
+        let Some((p, t)) = self.lent_place(receiver, mutable)? else { return Ok(None) };
+        let inside = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        let Some(super::super::semantic_types::Kind::Array(held, _)) = self.e.layouts.get(inside).map(|a| a.kind.clone()) else {
+            self.pending.truncate(began);
+            self.locals.truncate(made);
+            self.stored.truncate(stored);
+            return Ok(None);
+        };
+        self.writes = mutable;
+        let reached = self.referent(p, t);
+        self.writes = false;
+        let (p, t) = reached?;
+        let Ty::Slice(id) = self.e.layouts.slice_of(held).map_err(|e| Out { reason: "type", detail: e.message.to_string() })? else { unreachable!() };
+        let slice = self.lent_whole("array-slice", &p, t, Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, mutable, None)?;
+        if method != "len" { return Ok(Some(slice)); }
+        self.slice_method(slice, false, id, "len", &[]).map(Some)
+    }
+
     /// The place an expression names, when it names one the core can reach.
     fn try_place(&mut self, e: &a::Expr) -> R<Option<(CPlace, Ty)>> {
         visit(&e.span);
         let whole_field = std::mem::take(&mut self.whole_field);
         match &e.kind {
-            a::Expression::Name(n) => Ok(self.lookup(n).map(|l| { self.named = Some((l, e.span.start)); (CPlace { root: l, pf: None, deref: false, qf: None }, self.locals[l].2) })),
+            a::Expression::Name(n) => Ok(self.lookup(n).map(|l| { self.named = Some((l, e.span.start)); self.named_at.insert(l, e.span.start); (CPlace { root: l, pf: None, deref: false, qf: None }, self.locals[l].2) })),
             a::Expression::Unary("*", inner) => {
                 if let Some(lent) = self.lent_element(inner)? { return Ok(Some(lent)); }
                 let Some((p, t)) = self.try_place(inner)? else {
@@ -1728,22 +1950,12 @@ impl<'e, 'p> Body<'e, 'p> {
                 };
                 let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
                 let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
-                if p.deref {
-                    if !self.e.layouts.properties(t).copy {
-                        if let Some(lent) = self.lent_field(&p, t)? { return Ok(Some(lent)); }
-                        let named = p.pf.is_none() && p.qf.as_deref() == Some("value");
-                        let Some((lent, t)) = (if named { self.reborrow_slot(p.root, self.writes)? } else { None }) else { return out("unique reborrow through a slot", self.place_text(&p)) };
-                        let Val::Temp(root, _) = self.temp(lent, t)? else { unreachable!() };
-                        return Ok(Some((CPlace { root, pf: None, deref: true, qf }, pointee.ty())));
-                    }
-                    let Val::Temp(root, _) = self.temp(format!("(copy {})", self.place_text(&p)), t)? else { unreachable!() };
-                    return Ok(Some((CPlace { root, pf: None, deref: true, qf }, pointee.ty())));
-                }
+                if p.deref { return self.behind(&p, t).map(Some); }
                 Ok(Some((CPlace { deref: true, qf, ..p }, pointee.ty())))
             }
             a::Expression::Field(inner, name) => {
                 if let a::Expression::Name(n) = &inner.kind && self.lookup(n).is_none() { return Ok(None); }
-                let Some((p, t)) = self.try_place(inner)? else { return Ok(None) };
+                let Some((p, t)) = (match self.try_place(inner)? { None => self.element_place(inner, true)?, found => found }) else { return Ok(None) };
                 // `q.f` of a `q: &&T`: of the reference nearest the value.
                 if matches!(t, Ty::Borrow { pointee, .. } if matches!(pointee.ty(), Ty::Borrow { .. })) {
                     let nearer = a::Expr { kind: a::Expression::Unary("*", inner.clone()), span: inner.span.clone() };
@@ -1755,29 +1967,19 @@ impl<'e, 'p> Body<'e, 'p> {
                     (CPlace { root, pf: None, deref: false, qf: None }, t)
                 } else { (p, t) };
                 // `r.f` of a reference `r`: the field of what it points at.
-                let (p, t) = match t {
-                    Ty::Borrow { pointee, .. } => {
-                        if p.deref { return out("place too deep", "a place through two references"); }
-                        (CPlace { deref: true, ..p }, pointee.ty())
-                    }
-                    t => (p, t),
-                };
+                let (p, t) = self.referent(p, t)?;
                 let Some(agg) = self.e.layouts.get(t).cloned() else { return out("field of a value that is not a record", name.clone()) };
                 let Some(field) = agg.fields.iter().find(|f| f.name == *name) else { return out("field", name.clone()) };
                 let (ft, name) = (field.ty, name.clone());
                 self.field_of(p, t, &name, ft, whole_field)
             }
             a::Expression::Index(inner, index) => {
-                let a::Expression::Integer(index) = index.kind else { return Ok(None); };
+                let a::Expression::Integer(index) = index.kind else { return self.element_place(e, false); };
                 let Ok(index) = usize::try_from(index) else { return Ok(None); };
                 let Some((p, t)) = self.try_place(inner)? else { return Ok(None) };
-                let (p, t) = match t {
-                    Ty::Borrow { pointee, .. } => {
-                        if p.deref { return out("place too deep", "a place through two references"); }
-                        (CPlace { deref: true, ..p }, pointee.ty())
-                    }
-                    t => (p, t),
-                };
+                let inside = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+                if !self.e.layouts.get(inside).is_some_and(|a| matches!(a.kind, super::super::semantic_types::Kind::Array(..))) { return Ok(None); }
+                let (p, t) = self.referent(p, t)?;
                 let Some(agg) = self.e.layouts.get(t).cloned() else { return Ok(None) };
                 if !matches!(agg.kind, super::super::semantic_types::Kind::Array(..)) { return Ok(None); }
                 let Some(field) = agg.fields.get(index) else { return Ok(None) };
@@ -1802,7 +2004,10 @@ impl<'e, 'p> Body<'e, 'p> {
                 match self.lent_place(inner, mutable)? {
                     Some((p, t)) => {
                         let ty = self.borrow_ty(mutable, t)?;
-                        let lent = match self.read_past(&p, t)? { Some(read) if !mutable => read, _ => format!("({op} {})", self.borrow_place(&p, t)?) };
+                        let lent = match self.read_past(&p, t)? {
+                            Some(read) if !mutable => read,
+                            _ => match self.hand_over(&p, t, mutable)? { Some(given) => given, None => format!("({op} {})", self.borrow_place(&p, t)?) },
+                        };
                         self.temp(lent, ty)
                     }
                     None if matches!(inner.kind, a::Expression::Index(..)) && let Some(call) = self.read_as(e, true) => self.expr(&call, expected),
@@ -1926,8 +2131,19 @@ impl<'e, 'p> Body<'e, 'p> {
         }
         let lv = self.expr(l, expected.filter(|_| !matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=")))?;
         let lt = self.val_ty(&lv);
+        let began = self.pending.len();
         let rv = self.expr(r, Some(lt))?;
         let rt = self.val_ty(&rv);
+        // `t + *bump(&mut t)`: the left side is read before what the right side does.
+        let lv = match lv {
+            Val::Place(p, t) if (self.pending.len() > began || p.deref && self.lname(p.root).contains('~') && matches!(rv, Val::Place(..))) && self.e.layouts.properties(t).copy && !matches!(t, Ty::Borrow { .. }) => {
+                let read = self.new_local("t", t)?;
+                let line = format!("(let {} (copy {}))", self.lname(read), self.place_text(&p));
+                self.pending.insert(began, line);
+                Val::Temp(read, t)
+            }
+            lv => lv,
+        };
         let scalar = |t: Ty| matches!(t, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool);
         if !scalar(lt) || !scalar(rt) {
             return out("operator on a record", format!("`{op}` on {}", self.e.show(lt)));
@@ -1979,9 +2195,16 @@ impl<'e, 'p> Body<'e, 'p> {
         // Fields of one lifetime where something in one may be written through (`Two(None, &y)`).
         let ties = fields.iter().any(|(_, ft, _)| self.e.layouts.lends_unique(*ft))
             && adt.within[at].iter().enumerate().any(|(i, names)| adt.within[at][i + 1..].iter().flatten().any(|l| names.contains(l)));
-        if !grown.is_empty() || ties {
+        // `&'m mut V<'a>` in a field: `'a` outlives `'m`, so what is lent for `'a` is lent for `'m`
+        // too, and a signature that takes the record says so.
+        let mut implied: Vec<(String, String)> = Vec::new();
+        for ((_, ft, _), names) in fields.iter().zip(&adt.within[at]) {
+            let (Ty::Borrow { .. }, Some((outer, inner))) = (*ft, names.split_first()) else { continue };
+            for l in inner { let pair = (l.clone(), outer.clone()); if l != outer && !implied.contains(&pair) { implied.push(pair); } }
+        }
+        if !grown.is_empty() || ties || !implied.is_empty() {
             let params = fields.iter().zip(&adt.within[at]).map(|((_, ft, kept), names)| if *kept { self.e.with_names(*ft, names) } else { "int".to_string() }).collect();
-            let to = Asked { name: vname.clone(), id: format!("{} {vname} constructor", adt.name), lts: adt.lts.clone(), outlives: Vec::new(), params };
+            let to = Asked { name: vname.clone(), id: format!("{} {vname} constructor", adt.name), lts: adt.lts.clone(), outlives: implied.clone(), params };
             self.grow(&to, &grown, base, &ops)?;
             // What each field holds where they share a lifetime is told apart by the core's `con`,
             // and not by a call: so it is built by a function of the fields, which the model checks.
@@ -1994,7 +2217,7 @@ impl<'e, 'p> Body<'e, 'p> {
                 let typed: Vec<String> = params.iter().enumerate().map(|(i, t)| format!("(x{i} {t})")).collect();
                 let moved: Vec<String> = params.iter().enumerate().map(|(i, t)| if t == "int" { format!("(copy x{i})") } else { format!("(move x{i})") }).collect();
                 let local = self.e.local_ty(t)?;
-                let decl = format!("(fn {name} (lt {names}) (params {}) (result ({} {names})) (locals (h {local})) (body (let h (con {} {})) (return (move h))))", typed.join(" "), adt.name, atom(&vname), moved.join(" "));
+                let decl = format!("(fn {name}{} (params {}) (result ({} {names})) (locals (h {local})) (body (let h (con {} {})) (return (move h))))", lifetimes_text(&adt.lts, &implied), typed.join(" "), adt.name, atom(&vname), moved.join(" "));
                 self.e.externs.insert(id.clone(), (name, decl));
             }
             let name = self.e.externs[&id].0.clone();
@@ -2103,6 +2326,7 @@ impl<'e, 'p> Body<'e, 'p> {
                     let key = self.resolve(&key, module).ok_or_else(|| Out { reason: "callee without a signature", detail: key.clone() })?;
                     return self.invoke(&key, None, args, expected);
                 }
+                if matches!(method.as_str(), "slice" | "slice_mut" | "len") && args.is_empty() && let Some(made) = self.array_method(receiver, method)? { return Ok(made); }
                 let began = self.pending.len();
                 let rv = self.expr(receiver, None)?;
                 let rt = self.val_ty(&rv);
@@ -2167,6 +2391,14 @@ impl<'e, 'p> Body<'e, 'p> {
                 ("slice-bytes", 0, Ty::Borrow { mutable: false, pointee: Pointee::Slice(bytes) })
             }
             _ => return out("slice method", method.to_string()),
+        };
+        // `s.len()` and `s[i]` of a `&mut [T]` only read it: it is lent shared, and is there after.
+        let (rv, suffix) = match rv {
+            Val::Place(p, Ty::Borrow { mutable: true, pointee }) if matches!(which, "slice-len" | "slice-read") && !p.deref => {
+                let read = self.temp(format!("(& {})", self.place_text(&CPlace { deref: true, ..p })), Ty::Borrow { mutable: false, pointee })?;
+                (read, "")
+            }
+            rv => (rv, suffix),
         };
         let given = self.val_ty(&rv);
         let which = if which == "slice-bytes" { which.to_string() } else { format!("{which}{suffix}") };
@@ -2371,7 +2603,7 @@ impl<'e, 'p> Body<'e, 'p> {
                     // An array lent as a slice of its elements.
                     (Ty::Borrow { mutable, pointee: Pointee::Slice(slice) }, Ty::Borrow { mutable: unique, pointee: tp }, _) if mutable == unique
                         && self.e.layouts.get(tp.ty()).is_some_and(|a| matches!(a.kind, super::super::semantic_types::Kind::Array(held, _) if held == self.e.layouts.slice_element(slice))) => {
-                        let name = self.lent_step("array-slice", t, pt, 0)?;
+                        let name = self.lent_step("array-slice", t, pt, 0, false)?;
                         let arg = self.operand(v, Use::Pass)?;
                         self.temp(format!("(call {name} {arg})"), pt)?
                     }
@@ -2513,7 +2745,7 @@ impl<'e, 'p> Body<'e, 'p> {
         // A whole new value for a field: the value is stored in it, and joins what the record holds.
         let (began, made) = (self.pending.len(), self.locals.len());
         (self.writes, self.whole_field) = (true, operation == "=");
-        let place = self.try_place(target);
+        let place = match self.try_place(target) { Ok(None) => self.element_place(target, true), place => place };
         (self.writes, self.whole_field) = (false, false);
         let Some((p, t)) = place? else { return out("assignment target", "") };
         let through = self.pending.len() > began;
@@ -2527,7 +2759,7 @@ impl<'e, 'p> Body<'e, 'p> {
             let field = !through && self.e.held(t)?;
             let v = if field { self.store(v, t)? } else { let o = self.operand(v, Use::Pass)?; let v = self.temp(o, vt)?; self.operand(v, Use::Pass)? };
             (self.writes, self.whole_field) = (true, operation == "=");
-            let place = self.try_place(target);
+            let place = match self.try_place(target) { Ok(None) => self.element_place(target, true), place => place };
             (self.writes, self.whole_field) = (false, false);
             let Some((p, _)) = place? else { return out("assignment target", "") };
             // Through a loan, to a field that holds a record: the field is what is written.

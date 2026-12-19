@@ -367,7 +367,7 @@ impl Builder {
                 self.place(p, owner, args)?;
             }
             Value::Compile(_, v) | Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Retag(v, _) | Value::Repeat(v, _)
-            | Value::Project(v, _) | Value::SliceLen(v) | Value::Deref(v, _) | Value::Part(v, _) | Value::Widen(v) | Value::ProofUtf8(v)
+            | Value::Project(v, _) | Value::SliceLen(v) | Value::Deref(v, _) | Value::Part(v, _) | Value::SliceWhole(v, _) | Value::Widen(v) | Value::ProofUtf8(v)
             | Value::Not(v) | Value::TaskStatus(v) | Value::TaskFinish(v) | Value::ThreadJoin(v)
             | Value::Pause(v) => self.expr(v, owner, args)?,
             Value::Aggregate(values) | Value::Float(_, values) | Value::Bits(_, _, values)

@@ -473,6 +473,7 @@ impl Visit for Local<'_> {
             | Discard(_)
             | Address(_)
             | Part(..)
+            | SliceWhole(..)
             | Stored(..)
             | Aggregate(_)
             | Sum { .. }

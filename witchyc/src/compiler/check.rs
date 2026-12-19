@@ -49,6 +49,9 @@ const FIELD_LOAN: u32 = 1 << 30;
 /// The path step of what a parameter given by value carries at one lifetime position of its
 /// type (`PART + k`): `Lifetime::Part`.
 const PART: u32 = u32::MAX - 64;
+/// The holder, named by nothing, of what was written where the caller keeps it: held from there to
+/// the end of the function (`keep_for_caller`).
+const KEPT: u32 = u32::MAX;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {

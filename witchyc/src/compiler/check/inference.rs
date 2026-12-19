@@ -139,6 +139,7 @@ impl Checker<'_> {
                 .map(|f| f.ty),
             a::Expression::Index(value, _) => self
                 .hint(value)
+                .map(|t| match t { Ty::Borrow { pointee, .. } if matches!(value.kind, a::Expression::Field(..) | a::Expression::Call(..)) => pointee.ty(), t => t })
                 .and_then(|t| self.layouts.get(t))
                 .and_then(|l| {
                     if let Kind::Array(t, _) = l.kind {
@@ -631,13 +632,13 @@ impl Checker<'_> {
         // Slice operations (docs/design-slices.md): `a.slice()`, `s.part(..)`, `s.at(..)`, `s.len()`.
         if let a::Expression::Call(callee,args)=&e.kind && let a::Expression::Field(receiver,method)=&callee.kind && matches!(method.as_str(),"slice"|"slice_mut"|"part"|"part_proved"|"split_at"|"split_at_mut"|"at"|"cell"|"len"|"as_bytes"|"read_le64"|"index"|"#walk"|"#walk_mut"|"#counted") {
             let receiver_ty=self.infer_hint(receiver,None,depth+1,visits)?;
-            let array=receiver_ty.and_then(|t| match self.layouts.get(t).map(|a| a.kind.clone()) { Some(Kind::Array(element,_))=>Some(element), _=>None });
+            let array=receiver_ty.map(|t| match t { Ty::Borrow{pointee,..} if matches!(method.as_str(),"slice"|"slice_mut"|"len") => pointee.ty(), t => t }).and_then(|t| match self.layouts.get(t).map(|a| a.kind.clone()) { Some(Kind::Array(element,_))=>Some(element), _=>None });
             match (method.as_str(),receiver_ty,array) {
                 ("slice"|"slice_mut",_,Some(element)) if args.is_empty() => { let Ty::Slice(id)=self.layouts.slice_of(element)? else { unreachable!() }; return Ok(Some(Ty::Borrow{mutable:method=="slice_mut",pointee:Pointee::Slice(id)})); }
                 ("part"|"part_proved",Some(t @ Ty::Borrow{pointee:Pointee::Slice(_),..}),_) => return Ok(Some(t)),
                 ("split_at"|"split_at_mut",Some(t @ Ty::Borrow{pointee:Pointee::Slice(_),..}),_) => return Ok(Some(self.layouts.anonymous(vec![("0".into(),t),("1".into(),t)])?)),
                 ("read_le64",Some(Ty::Borrow{pointee:Pointee::Slice(id),..}),_) if !self.layouts.is_str(id) && self.layouts.slice_element(id) == Ty::Unsigned(Scalar::U8) => return Ok(Some(Ty::U64)),
-                ("len",Some(Ty::Borrow{pointee:Pointee::Slice(_),..}),_) => return Ok(Some(Ty::U64)),
+                ("len",Some(Ty::Borrow{pointee:Pointee::Slice(_),..}),_) | ("len",_,Some(_)) => return Ok(Some(Ty::U64)),
                 ("as_bytes", Some(Ty::Borrow { pointee: Pointee::Slice(id), .. }), _) if self.layouts.is_str(id) => {
                     let Ty::Slice(bytes) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
                     return Ok(Some(Ty::Borrow { mutable: false, pointee: Pointee::Slice(bytes) }));
@@ -669,7 +670,7 @@ impl Checker<'_> {
             a::Expression::Unary(op @ ("&"|"&mut"),v)=>self.infer_hint(v,None,depth+1,visits)?.and_then(Pointee::from_ty).map(|pointee|Ty::Borrow{mutable:*op=="&mut",pointee}),
             a::Expression::Unary("!",_)=>Some(Ty::Bool),
             a::Expression::Field(v,n)=>{let t=self.infer_hint(v,None,depth+1,visits)?.map(|t|match t{Ty::Borrow{pointee,..} if matches!(v.kind,a::Expression::Field(..)|a::Expression::Call(..))=>pointee.ty(),t=>t});t.and_then(|t|self.layouts.get(t)).and_then(|r|r.fields.iter().find(|f|f.name==*n)).map(|f|f.ty)},
-            a::Expression::Index(v,_)=>{let t=self.infer_hint(v,None,depth+1,visits)?;t.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_)=a.kind{Some(t)}else{None})},
+            a::Expression::Index(v,_)=>{let t=self.infer_hint(v,None,depth+1,visits)?.map(|t|match t{Ty::Borrow{pointee,..} if matches!(v.kind,a::Expression::Field(..)|a::Expression::Call(..))=>pointee.ty(),t=>t});t.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_)=a.kind{Some(t)}else{None})},
             a::Expression::Binary(op,a,b)=>if matches!(*op,"+"|"-"|"*"|"/"|"%"|"&"|"|"|"^"){
                 // With nothing expected these are the two types `method_call` read just now.
                 if let (None,Some((_,left,right)))=(expected,operands) { left.or(right) }

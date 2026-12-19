@@ -295,21 +295,18 @@ write through a `&mut` keep every holder's view:
   result's `ValB` (`ret_B`, `call_post`).
 
 **Well-formedness the checker checks** (`fnWF`, `checkProgram`). A lowering always produces
-these, except the last, which the Witchy compiler refuses:
+these:
 
 - Every lifetime a type mentions is a variable of its declaration, and every record it names
   is declared (`tyWF`); every outlives bound names lifetime parameters (`sigWF`); the
   parameters are the first locals, with the signature's types (`paramsOK`); every local a
   statement names exists and no two borrows share a site (`stmtOK`, `fnWF`); the first three
   declarations are the records the token operations build (`builtinAdtsOK`).
-- A place behind a reference whose type holds a `&mut` is not written (`wrOK`). The checker
-  refuses the write. The compiler refuses more: through a `&mut` to a value that holds a
-  reference it changes only the fields that hold none (W0401, for `(*s).r = y` and
-  `*s = MH(y)` with `r: &'z mut U64`), and it refuses a `&mut` in a generic container at
-  all (W0403). A shared reference, or a record of numbers and shared references, written
-  through a `&mut` is accepted here and covered.
 
-`tests/well-formed.core` has a refusal of the last. A copy through a reference of a place
+A value that holds a `&mut` may be written through a `&mut`, as any other: it is moved in, and
+its loans are judged against the place's (`checkWrite`; `tests/write-mut.core`). What the proof
+needed was that the value brings its own tokens' chains and the place's old ones end with it
+(`Proof/WriteDeref.lean`, `Proof/Tokens.lean`). A copy through a reference of a place
 holding references to values that hold references is accepted at any depth
 (`tests/deep-refs.core`).
 
@@ -366,7 +363,8 @@ a bad state. For refused functions, the runs show the bad state that the refusal
 | `self-reference.core` | A record holding a loan through its own reference, returned (refused) |
 | `return-widen.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'c: 'b` (refused); the same caller refused at the call with one lifetime |
 | `mutual.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'b: 'c` and `'c: 'b` (accepted), used and written through; a write of another loan through the result (refused) |
-| `well-formed.core` | A copy through a reference of a reference to a record holding references, and a `&mut` written through a `&mut` (refused, as the compiler does) |
+| `well-formed.core` | A copy through a reference of a reference to a record holding references, and a `&mut` written through a `&mut` (accepted) |
+| `write-mut.core` | A `&mut`, and records and sums that hold one, written through a `&mut`: what the place may hold, and no more |
 | `moves.core`, `heap-uninit.core`, `match-bind.core`, `write-operand.core`, `self-borrow.core` | The slips the proof found (below) |
 | `basics.core` | Liveness, disjoint fields, strong update, moves, loops with a loan carried across the back edge |
 
@@ -650,7 +648,11 @@ or for something other than loans. The rest, by what the core lacks:
 - array, slice and number operations and patterns with no lowering yet: about 1300;
 - a call that writes a loan into what a `&mut` held by another value points at (`set(&mut v,
   &u)` of a `Vec<&mut W>`): 30. The container's loans and those of what it points at grow
-  together, and the core's growth step names one local.
+  together, and the core's growth step names one local;
+- a parameter written where the caller keeps it (`(*d).q = &mut p.n`) when something else of it is
+  used after, or two parts of it are kept. The core lets a value written there borrow only what
+  the place already does, so the translation hands the parameter over whole (`hand-over`, a
+  function with a body the model checks). Used once, as most are, it is inside.
 
 A place may be given what a lifetime that outlives its own borrows: a parameter's slot for
 `'a` starts with every lifetime the signature says outlives `'a` (`initialState`,
@@ -658,8 +660,8 @@ A place may be given what a lifetime that outlives its own borrows: a parameter'
 (`ExtOutl`), so this is no assumption of its own.
 
 The allowed disagreements on the fixtures are all of the compiler being stricter, by rules each
-pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, a returned
-sum held to every variant, and no reassigned references. The model accepts every function the
+pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, and a
+returned sum held to every variant. The model accepts every function the
 compiler accepts that the translation can write. Three were listed the other way until 2026-12-19:
 
 - `put(s, &(*p).x)` writes a reborrow through a shared reference into a `&mut` place. The core

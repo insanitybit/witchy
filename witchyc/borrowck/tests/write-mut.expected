@@ -1,0 +1,19 @@
+set: accepted
+set_longer: accepted
+set_twice: accepted
+set_whole: accepted
+set_sum: accepted
+set_hold: accepted
+build: accepted
+after_use: accepted
+new_target_in_use: refused: cannot use `y` because it was mutably borrowed: `y` is borrowed (line 78) and the loan is held by `k`, which is used later
+old_target_in_use: refused: cannot assign to `x` because it is borrowed: `x` is borrowed (line 89) and the loan is held by `k`, which is used later
+replace: accepted
+run_replace: accepted
+alias: refused: lifetime may not live long enough: the value written to `(*c).r` borrows a loan that the place does not already borrow; a value written through `&mut` must borrow only what is already there
+inner_longer: refused: lifetime may not live long enough: the value written to `(*h).p` borrows, at an invariant position, fewer loans than the place records
+inner_longer_whole: refused: lifetime may not live long enough: the value written to `*h` borrows, at an invariant position, fewer loans than the place records
+inner_shorter: refused: lifetime may not live long enough: the value written to `(*h).p` borrows a loan that the place does not already borrow; a value written through `&mut` must borrow only what is already there
+outer_shorter: refused: lifetime may not live long enough: the value written to `(*c).r` borrows a loan that the place does not already borrow; a value written through `&mut` must borrow only what is already there
+used_after: refused: use of moved or uninitialized value `r`
+through_shared: refused: cannot assign to `(*c).r`, which is behind a `&` reference
