@@ -708,9 +708,8 @@ impl<'p> Emitter<'p> {
         if f.bounds.iter().flatten().any(|b| b.starts_with("Witchy") || ((b.contains("fn(") || b.contains("fn (")) && !plain(b))) {
             return out("function type bound", f.name.clone());
         }
-        // A brand (`G: Brand`, `Fresh`) is a type, not a value with loans; the cells and tokens
-        // it names lend by rules of their own (docs/library-ghost.md).
-        if f.bounds.iter().flatten().any(|b| b == "Brand" || b == "Fresh") { return out("brand", f.name.clone()); }
+        // A brand (`G: Brand`, `Fresh`) is a type, not a value with loans, and ties nothing: what a
+        // cell and its token lend is in their methods' lifetimes (docs/library-ghost.md).
         // A bound with type arguments (`U: From<T>`) may tie one type parameter's loans to
         // another's, which the core's signature does not say. One given a type that carries none
         // (the key `&Q` of `get_mut<Q: Equivalent<K>>`) ties nothing.
@@ -2010,6 +2009,9 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Name(n) if self.lookup(n).is_some() => out("call of a function value", n.clone()),
             // `#static_utf8_literal(i)`: the bytes of a text literal, which last the whole run and
             // borrow nothing (calls.rs). It is the text literal the core already has.
+            // `brand value as name:` (`#open(value)`): the value, whose `Fresh` type parameter the
+            // checker gives a brand new at this opening. A brand is a type and carries no loans.
+            a::Expression::Name(n) if n == crate::parser::OPENING && let [inner] = args => self.expr(inner, expected),
             // `#static_allocator()`: the allocator a constant's initializer is given, which borrows
             // nothing (calls.rs).
             a::Expression::Name(n) if n == "#static_allocator" && args.is_empty() => Ok(Val::Const(0, Ty::Allocator)),
