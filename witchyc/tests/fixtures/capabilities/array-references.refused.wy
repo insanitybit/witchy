@@ -1,0 +1,10 @@
+// Refused: nor through a reference.
+import console
+
+fn show(c: &Console<Write>, n: U64):
+    c.print_int(n)
+
+fn main(console: Console<Write>):
+    let cs = [&console, &console]
+    show(cs[0], 1)
+    cs[1].print_int(2)

@@ -1,0 +1,37 @@
+// Refused: a call through `&mut` may have changed the field.
+import console
+
+type Point:
+    x: U64
+    y: U64
+
+type View<'a>:
+    n: &'a U64
+    at: &'a Point
+    k: U64
+
+fn next(v: View) -> U64:
+    requires *v.n < 100 && v.k < 10
+    ensures result == old(*v.n) + old(v.k)
+    proof:
+        auto
+    return *v.n + v.k
+
+fn across(v: View) -> U64:
+    requires v.at.x < 50 && (*v.at).y < 50
+    ensures result == old((*v.at).x) + old(v.at.y)
+    proof:
+        auto
+    return v.at.x + (*v.at).y
+
+fn set<'m, 'a>(v: &'m mut View<'a>, n: &'a U64):
+    (*v).n = n
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let p = Point(1, 2)
+    let big: U64 = 400
+    let mut v = View(&x, &p, 3)
+    console.print_int(next(v))
+    set(&mut v, &big)
+    console.print_int(next(v))

@@ -283,8 +283,7 @@ impl Checker<'_> {
         if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part && !view_part {
             return Err(error("a part of a value that holds a reference is read, not borrowed: bind it with `let` first"));
         }
-        // No proof reads a view: the slot of a reference in one is not lent there either.
-        if self.contracted && view_part && matches!(place.ty, Ty::Borrow { .. }) { return Err(error("a function with a contract cannot use a record that holds a reference yet")); }
+        if self.modelled() && view_part && matches!(place.ty, Ty::Borrow { .. }) { return Err(error("a function with a contract cannot use a record that holds a reference yet")); }
         // Granting mutable access delegates the same write authority as a store.
         // Whole-value reborrows still reach public APIs; projections must have
         // permission from every enclosing sealed/invariant-bearing record.
@@ -385,7 +384,7 @@ impl Checker<'_> {
     /// (`&mut *d.view.item`): `outer` is lent on, and the `&mut` is read out of what it points at,
     /// so the result lasts no longer than that loan.
     fn reborrow_beyond(&mut self, outer: &a::Expr, fields: &[&str], expected: Ty, mutable: bool, beyond: &[u32]) -> Result<Expr> {
-        if self.modelled() || self.contracted { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
+        if self.modelled() { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
         let Some(Ty::Borrow { pointee, .. }) = self.hint(outer).or_else(|| self.call_hint(outer)) else { return Err(error("a reborrow reads a `&mut` held in a record")) };
         let (ty, path) = self.field_path(pointee.ty(), fields)?;
         let (Ty::Borrow { mutable: true, pointee: held }, Ty::Borrow { pointee: wanted, .. }) = (ty, expected) else { return Err(error("a reborrow reads a `&mut` held in a record")) };
@@ -651,7 +650,7 @@ impl Checker<'_> {
             None => match self.held_reference(target) { Some(found) => found, None => return Ok(None) },
         };
         if fields.is_empty() { return Ok(None); }
-        if self.modelled() || self.contracted { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
+        if self.modelled() { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
         let beyond = self.beyond(reference, &fields);
         let given = self.given(reference, mutable, &beyond)?;
         let inner = self.reread_of(&reference.span, given.ty);

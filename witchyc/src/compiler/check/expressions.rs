@@ -615,22 +615,8 @@ impl Checker<'_> {
         if !self.contracted && matches!(&kind,Value::Storage{..}) {
             self.needs_contract.set(true);
         }
-        // In a function proved about an Allocation, a returned value may hold one: the proof sees
-        // where it was made. Nothing else in a function with a contract holds one.
-        // In a proof over numbers, a parameter that holds `&` references is read whole, by its
-        // name, to give to a call: the proof knows nothing of it or of what it refers to.
-        if self.contracted && self.layouts.views(t)
-            && !(self.returning && self.scalar_proof && self.result == t && matches!(&kind, Value::Aggregate(_))
-                && self.layouts.invariants(t).is_some_and(|(_, cs)| crate::compiler::extent::scalar_only(cs)))
-            && !(self.scalar_proof && matches!(&kind, Value::ReadPlace(place) if place.projections.is_empty() && !place.pointer
-                && place.ty == t && place.root_ty == t && self.view_parameters.contains(&place.root))) {
-            return Err(error("a function with a contract cannot use a record that holds a reference yet"));
-        }
-        // Nor is a reference read out of such a parameter: the proof would follow what it points
-        // at, which the rule above says it knows nothing of. Its numbers are read as any record's.
-        if self.contracted && self.layouts.lends(t) && !self.view_parameters.is_empty()
-            && let Value::ReadPlace(place) | Value::Address(place) | Value::Move { place, .. } | Value::Extract { place, .. } | Value::SliceOf(place, _) | Value::Stored(place, _) = &kind
-            && self.view_parameters.contains(&place.root) && !place.projections.is_empty() {
+        // The memory and record proofs read no record that holds a reference (docs/wasm-views.md).
+        if self.modelled() && self.layouts.views(t) {
             return Err(error("a function with a contract cannot use a record that holds a reference yet"));
         }
         // A scalar proof follows a `&mut` held in a local as it follows a `&mut` parameter, and

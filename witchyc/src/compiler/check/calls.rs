@@ -274,7 +274,7 @@ impl Checker<'_> {
             // `part` of a `&[T]`. Each checks its bounds where it runs.
             // The same of an array that a reference no name holds points at (`view.cells.slice()`).
             a::Expression::Field(receiver, method) if (method == "slice" || method == "slice_mut") && args.is_empty() && let Some((reference, _)) = self.held_array(receiver) => {
-                if self.modelled() || self.contracted { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
+                if self.modelled() { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
                 let mutable = method == "slice_mut";
                 let given = self.given(&reference, mutable, &[])?;
                 let inner = self.reread_of(&reference.span, given.ty);

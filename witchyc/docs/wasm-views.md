@@ -247,9 +247,25 @@ calls, matches, returns. Views use those paths unchanged. What was added:
 
 ## Proofs
 
-No proof reads a view. A function with a contract cannot have one as a
-parameter, a result or a value, and a type that holds a reference states no
-invariant. A view's own claims, such as `from <= to` for `Span`, hold by
+A proof over numbers follows a view as it does any record: one may be given,
+made, copied, taken apart, held in a sum and given back. A clause names its
+numbers, and what its references point at: `*view.n`, `view.point.x`,
+`*outer.view.n`.
+
+    fn next(view: View) -> U64:
+        requires *view.n < 100
+        ensures result == old(*view.n) + 1
+
+What is known of `*view.n` is kept under the path from the local that holds the
+view. Nothing writes behind an `&` while it is in use, so that stays known until
+the local or the field is assigned. Behind a `&mut` field it also ends at a write through it,
+at a reborrow of it, and at a call given the record or the field. Two views of
+one place are two paths, and what is known of one is not known of the other. A
+number behind a reference to what holds a cell or a pool is not followed.
+Fixtures: `views/contract-field*.wy`.
+
+The proofs about an `Allocation` and about a record's fields read no view, and a
+type that holds a reference states no invariant. A view's own claims, such as `from <= to` for `Span`, hold by
 construction in a sealed type's file and are not checked.
 
 ## What is trusted

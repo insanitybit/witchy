@@ -1,0 +1,21 @@
+// A Bool and an I64.
+import console
+
+type View<'a>:
+    on: &'a Bool
+    i: &'a I64
+
+fn next(v: View) -> U64:
+    requires *v.on && *v.i > -3
+    ensures result == 1
+    proof:
+        auto
+    if *v.on && *v.i > -4:
+        return 1
+    return 0
+
+fn main(console: Console<Write>):
+    let x = true
+    let i: I64 = -2
+    let v = View(&x, &i)
+    console.print_int(next(v))

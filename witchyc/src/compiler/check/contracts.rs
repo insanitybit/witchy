@@ -64,6 +64,14 @@ impl Checker<'_> {
                 return shared.then_some((path, ty));
             }
             shared = false;
+            // Through an `&` held in a record: a number there stays what it is for as long as the
+            // reference is in use, so its path is the field's own (scalar_vc `Context::referent`).
+            if let Ty::Borrow { pointee, .. } = ty && local != crate::compiler::contract::RESULT && !path.is_empty() {
+                ty = pointee.ty();
+                if self.layouts.changes_through_shared(ty) || !matches!(ty, Ty::Aggregate(_) | Ty::Unsigned(_) | Ty::I64 | Ty::Bool) { return None; }
+                if *name == "#referent" { continue; }
+            }
+            if *name == "#referent" { return None; }
             // The cells of a buffer, for an `elements.` clause: the path to the buffer itself.
             if *name == "#buffer" { return matches!(ty, Ty::Allocation(_)).then_some((path, Ty::U64)); }
             // `v[i]` in an invariant over a container's elements: any one element, as the

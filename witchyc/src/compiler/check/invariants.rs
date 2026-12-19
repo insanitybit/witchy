@@ -118,27 +118,6 @@ pub(super) fn heap_invariant(invariants: &[a::Expr]) -> bool {
     heap
 }
 
-/// A record a proof over numbers may be given by value and hand on unread: it holds only `&`
-/// references (nothing can be changed through it), no part of it is a sum (a proof follows a
-/// sum's variant), and neither it nor a record in it has an invariant (a proof assumes one).
-pub(super) fn opaque_view(layouts: &Types, ty: Ty) -> bool {
-    if !matches!(ty, Ty::Aggregate(_)) || layouts.lends_unique(ty) { return false; }
-    let (mut pending, mut seen) = (vec![ty], Vec::new());
-    while let Some(ty) = pending.pop() {
-        if seen.contains(&ty) { continue; }
-        seen.push(ty);
-        match ty {
-            Ty::Aggregate(_) => {
-                if layouts.invariants(ty).is_some() { return false; }
-                let Some(record) = layouts.get(ty) else { return false };
-                pending.extend(record.fields.iter().map(|field| field.ty));
-            }
-            Ty::Sum(_) | Ty::Param { .. } => return false,
-            _ => {}
-        }
-    }
-    true
-}
 pub(super) fn invariant_clauses(scope: &crate::compiler::extent::Scope<'_>, params: &[Ty], result: Ty) -> super::Result<(Vec<a::Expr>, Vec<a::Postcondition>)> {
     let (f, layouts) = (scope.f, scope.types);
     let entries = scope.witnesses(params)?;

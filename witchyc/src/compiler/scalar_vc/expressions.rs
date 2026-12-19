@@ -24,6 +24,7 @@ impl Context<'_> {
             Value::Bool(b) => Math::Literal(u64::from(*b)),
             // The whole path, an element at a literal index included (`fields`).
             Value::ReadPlace(place) if fields(place).is_some() => self.leaf((place.root, fields(place).expect("guarded")), e.ty),
+            Value::Deref(..) if self.referent(e).is_some() => { let key = self.referent(e).expect("guarded"); self.leaf(key, e.ty) }
             Value::SliceLen(inner) if self.slice_length(inner).is_some() => { let key = self.slice_length(inner).expect("guarded"); self.leaf(key, e.ty) }
             // An element of an array value at a literal index within it: that element's leaf, as
             // `xs[0]` in a clause names it. A computed index is not followed.

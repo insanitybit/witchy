@@ -1,0 +1,26 @@
+// The same of one that had a name.
+import console
+
+type View<'a>:
+    n: &'a U64
+    k: U64
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn make<'a>(n: &'a U64, k: U64) -> View<'a>:
+    requires k < 50
+    ensures result.k == k + 1
+    proof:
+        auto
+    let v = View(n, k + 1)
+    return v
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let v = make(&x, 3)
+    console.print_int(small(v.k))

@@ -652,7 +652,6 @@ fn check_bodies(
                 memory_proof: false,
                 returning: false,
                 scalar_proof: false,
-                view_parameters: BTreeSet::new(),
                 brief_lend: false,
                 memory_element: None,
                 record_proof: None,
@@ -790,7 +789,6 @@ fn check_bodies(
             }
             for ((name, _), t) in f.parameters.iter().zip(&sig.params) {
                 let local = checker.new_local(*t, false, None)?;
-                if checker.layouts.views(*t) { checker.view_parameters.insert(local.id); }
                 if checker.layouts.carries(*t) && !matches!(t, Ty::Borrow { .. }) {
                     // A by-value sum can carry references supplied by the caller.
                     // Its parameter identity stands for those external origins, not

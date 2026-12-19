@@ -1,0 +1,22 @@
+// Through a record a reference leads to.
+import console
+
+type View<'a>:
+    n: &'a U64
+    k: U64
+type Outer<'a>:
+    v: &'a View<'a>
+    w: View<'a>
+
+fn next(o: Outer) -> U64:
+    requires *o.v.n < 100 && *o.w.n < 100
+    ensures result == old(*o.v.n) + old(*o.w.n)
+    proof:
+        auto
+    return *o.v.n + *o.w.n
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let v = View(&x, 3)
+    let o = Outer(&v, v)
+    console.print_int(next(o))

@@ -1,0 +1,19 @@
+// Of a method's receiver.
+import console
+
+type View<'a>:
+    n: &'a U64
+    k: U64
+
+impl<'a> View<'a>:
+    fn next(self: &Self) -> U64:
+        requires *self.n < 100 && self.k < 10
+        ensures result == *self.n + self.k
+        proof:
+            auto
+        return *self.n + self.k
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let v = View(&x, 3)
+    console.print_int(v.next())

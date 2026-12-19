@@ -395,8 +395,6 @@ struct Checker<'a> {
     returning: bool,
     /// The contract is over numbers, Bools and fields read through methods: the body may be anything.
     scalar_proof: bool,
-    /// The parameters that hold `&` references, by local (`opaque_view`).
-    view_parameters: BTreeSet<u32>,
     /// The argument about to be checked is lent to a call whose borrow ends when it returns
     /// (`ends_at_return`). `argument` takes the flag, so nothing inside the argument inherits it.
     brief_lend: bool,

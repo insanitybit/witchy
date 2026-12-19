@@ -66,9 +66,8 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     checked("fn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    let kept = &seen.n\n    return *kept\n").unwrap();
     // A record may hold a `&mut` reference (stage 5): `references_tests`, `unique_reference_tests`.
     checked("type Cursor<'a>:\n    point: &'a mut Point\n\nfn run() -> U64:\n    return 0\n").unwrap();
-    // In a function with a contract, a reference is never assigned: a proof reads it as the value
-    // it points at.
-    refused("fn run(a: &Point, b: &Point) -> U64:\n    ensures result == 0\n    proof:\n        auto\n    let mut seen = Seen(a, 1)\n    seen.point = b\n    return 0\n", "");
+    // In a function with a contract too.
+    checked("fn run(a: &Point, b: &Point) -> U64:\n    ensures result == 0\n    proof:\n        auto\n    let mut seen = Seen(a, 1)\n    seen.point = b\n    return 0\n").unwrap();
     // Opened into names, each of which keeps what the whole value borrowed to its own last
     // use (docs/decisions.md, 2026-11-22); never with `let mut`, which could be bound again.
     checked("fn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    let Seen(inner, n) = seen\n    return n + inner.x\n").unwrap();
@@ -102,48 +101,46 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     assert!(checked("fn keep<T>(x: T) -> Box<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let b = keep(Seen(point, 1))\n    return 0\n").is_err());
 }
 #[test]
-fn a_reference_in_a_view_is_read_in_place_and_no_proof_reads_a_view() {
+fn a_reference_in_a_view_is_read_in_place_and_a_proof_over_numbers_follows_it() {
     checked("fn run(seen: Seen) -> U64:\n    return seen.point.x\n").unwrap();
     checked("type Pick<'a>:\n    item: &'a U64\n\nfn run(pick: Pick) -> U64:\n    return *pick.item\n").unwrap();
-    // Read in a function with a proof, what it points at is an unknown number: no fact is kept.
     checked("fn run(seen: &Seen, n: U64) -> U64:\n    ensures result == n\n    proof:\n        auto\n    let x = seen.point.x\n    return n\n").unwrap();
-    const PROOF: &str = "cannot use a record that holds a reference yet";
-    // Given one whole, a proof over numbers hands it on to calls and knows nothing of it
-    // (`check.rs` `opaque_view`); its clauses do not name it.
+    // A proof over numbers follows one as a function with no contract does: given, named in a
+    // clause, copied, taken apart, made and given back. The proofs themselves are judged by
+    // `tests/fixtures/views/contract-field*.wy`.
     const C: &str = ":\n    ensures result == n\n    proof:\n        auto\n";
     checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    return n\n")).unwrap();
     checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let total = sum(seen)\n    return n\n")).unwrap();
-    refused("fn run(seen: Seen, n: U64) -> U64:\n    ensures result == seen.n\n    proof:\n        auto\n    return seen.n\n", PROOF);
-    refused("fn run(seen: Seen, n: U64) -> U64:\n    requires seen.n == n\n    ensures result == n\n    proof:\n        auto\n    return n\n", PROOF);
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let mut i: U64 = 0\n    while i < n:\n        invariant seen.n == seen.n\n        i += 1\n    return n\n"), PROOF);
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    assert seen.n == seen.n\n    return n\n"), PROOF);
-    // Its numbers are read; a reference in it is not, bound or borrowed.
+    checked("fn run(seen: Seen, n: U64) -> U64:\n    ensures result == seen.n\n    proof:\n        auto\n    return seen.n\n").unwrap();
+    checked("fn run(seen: Seen, n: U64) -> U64:\n    requires seen.n == n\n    ensures result == n\n    proof:\n        auto\n    return n\n").unwrap();
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let mut i: U64 = 0\n    while i < n:\n        invariant seen.n == seen.n\n        i += 1\n    return n\n")).unwrap();
+    // (An `assert` is refused in such a function whatever it names.)
+    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    assert seen.n == seen.n\n    return n\n"), "assertions");
+    // Its numbers are read, and so is a reference in it, bound or borrowed.
     checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    return n + seen.n - seen.n\n")).unwrap();
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let point = seen.point\n    return n + point.x - point.x\n"), PROOF);
-    refused(&format!("fn at(point: &&Point) -> U64:\n    return 0\n\nfn run(seen: Seen, n: U64) -> U64{C}    return n + at(&seen.point)\n"), "");
-    // Review: a copy, or the record taken apart, gave the reference under another name.
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let w = seen\n    let p = w.point\n    return n + p.x - p.x\n"), PROOF);
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let w = seen\n    return n\n"), PROOF);
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let Seen(inner, m) = seen\n    return n + inner.x - inner.x\n"), PROOF);
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    match seen:\n        other:\n            return n\n"), "");
-    // Review: a `for` loop's invariant is a clause too.
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let mut t: U64 = 0\n    for i in 0..n:\n        invariant seen.n == seen.n\n        t = i\n    return n\n"), PROOF);
-    // Not a copy of it, a view made from it, one in a record or a sum, or one returned.
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let again = seen\n    return n + sum(again) - sum(again)\n"), PROOF);
-    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let more = Seen(seen.point, 1)\n    return n\n"), PROOF);
-    refused(&format!("type Holder<'a>:\n    seen: Seen<'a>\n    count: U64\n\nfn run(seen: Seen, n: U64) -> U64{C}    let holder = Holder(seen, 1)\n    return n\n"), PROOF);
-    refused(&format!("type Holder<'a>:\n    seen: Seen<'a>\n    count: U64\n\nfn run(holder: Holder, n: U64) -> U64{C}    let total = sum(holder.seen)\n    return n\n"), PROOF);
-    refused(&format!("fn run(found: Result<Seen, U64>, n: U64) -> U64{C}    return n\n"), PROOF);
-    refused(&format!("type Either<'a>:\n    Left(Seen<'a>)\n    Right(U64)\n\nfn run(either: Either, n: U64) -> U64{C}    return n\n"), PROOF);
-    refused(&format!("type Wrap<'a>:\n    inner: Seen<'a>\n\nfn run(wrap: Result<Wrap, U64>, n: U64) -> U64{C}    return n\n"), PROOF);
-    refused(&format!("type Wrap<'a>:\n    inner: Result<Seen<'a>, U64>\n\nfn run(wrap: Wrap, n: U64) -> U64{C}    return n\n"), "a function with a contract cannot use a record that holds a reference yet");
-    refused("fn run(seen: Seen, n: U64) -> Seen:\n    ensures n == n\n    proof:\n        auto\n    return seen\n", PROOF);
-    refused("fn run(seen: Seen, n: U64) -> Result<Seen, U64>:\n    ensures n == n\n    proof:\n        auto\n    return Ok(seen)\n", PROOF);
-    // Not one that can change what it refers to, and not one whose type states an invariant.
-    refused(&format!("type Hand<'a>:\n    point: &'a mut Point\n\nfn run(hand: Hand, n: U64) -> U64{C}    return n\n"), "");
-    refused(&format!("type Both<'a>:\n    seen: Seen<'a>\n    hand: &'a mut Point\n\nfn run(both: Both, n: U64) -> U64{C}    return n\n"), "");
-    refused("fn run(point: &Point, n: U64) -> U64:\n    ensures result == n\n    proof:\n        auto\n    let seen = Seen(point, n)\n    return n\n", PROOF);
-    refused("fn run(point: &Point, n: U64) -> U64:\n    ensures result == n\n    proof:\n        auto\n    match find(point, n):\n        Ok(seen):\n            return n\n        Err(code):\n            return n\n", PROOF);
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let point = seen.point\n    return n + point.x - point.x\n")).unwrap();
+    checked(&format!("fn at(point: &&Point) -> U64:\n    return 0\n\nfn run(seen: Seen, n: U64) -> U64{C}    return n + at(&seen.point)\n")).unwrap();
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let w = seen\n    let p = w.point\n    return n + p.x - p.x\n")).unwrap();
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let w = seen\n    return n\n")).unwrap();
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let Seen(inner, m) = seen\n    return n + inner.x - inner.x\n")).unwrap();
+    refused(&format!("fn run(seen: Seen, n: U64) -> U64{C}    match seen:\n        other:\n            return n\n"), "requires a value of a sum type");
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let mut t: U64 = 0\n    for i in 0..n:\n        invariant seen.n == seen.n\n        t = i\n    return n\n")).unwrap();
+    // A copy of it, a view made from it, one in a record or a sum, and one returned.
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let again = seen\n    return n + sum(again) - sum(again)\n")).unwrap();
+    checked(&format!("fn run(seen: Seen, n: U64) -> U64{C}    let more = Seen(seen.point, 1)\n    return n\n")).unwrap();
+    checked(&format!("type Holder<'a>:\n    seen: Seen<'a>\n    count: U64\n\nfn run(seen: Seen, n: U64) -> U64{C}    let holder = Holder(seen, 1)\n    return n\n")).unwrap();
+    checked(&format!("type Holder<'a>:\n    seen: Seen<'a>\n    count: U64\n\nfn run(holder: Holder, n: U64) -> U64{C}    let total = sum(holder.seen)\n    return n\n")).unwrap();
+    checked(&format!("fn run(found: Result<Seen, U64>, n: U64) -> U64{C}    return n\n")).unwrap();
+    checked(&format!("type Either<'a>:\n    Left(Seen<'a>)\n    Right(U64)\n\nfn run(either: Either, n: U64) -> U64{C}    return n\n")).unwrap();
+    checked(&format!("type Wrap<'a>:\n    inner: Seen<'a>\n\nfn run(wrap: Result<Wrap, U64>, n: U64) -> U64{C}    return n\n")).unwrap();
+    checked(&format!("type Wrap<'a>:\n    inner: Result<Seen<'a>, U64>\n\nfn run(wrap: Wrap, n: U64) -> U64{C}    return n\n")).unwrap();
+    checked("fn run(seen: Seen, n: U64) -> Seen:\n    ensures n == n\n    proof:\n        auto\n    return seen\n").unwrap();
+    checked("fn run(seen: Seen, n: U64) -> Result<Seen, U64>:\n    ensures n == n\n    proof:\n        auto\n    return Ok(seen)\n").unwrap();
+    // One that can change what it refers to.
+    checked(&format!("type Hand<'a>:\n    point: &'a mut Point\n\nfn run(hand: Hand, n: U64) -> U64{C}    return n\n")).unwrap();
+    checked(&format!("type Both<'a>:\n    seen: Seen<'a>\n    hand: &'a mut Point\n\nfn run(both: Both, n: U64) -> U64{C}    return n\n")).unwrap();
+    checked("fn run(point: &Point, n: U64) -> U64:\n    ensures result == n\n    proof:\n        auto\n    let seen = Seen(point, n)\n    return n\n").unwrap();
+    checked("fn run(point: &Point, n: U64) -> U64:\n    ensures result == n\n    proof:\n        auto\n    match find(point, n):\n        Ok(seen):\n            return n\n        Err(code):\n            return n\n").unwrap();
     refused("sealed type Span<'a>:\n    point: &'a Point\n    from: U64\n    invariant from <= 4\n\nfn run() -> U64:\n    return 0\n", "states no invariant");
 }
 #[test]

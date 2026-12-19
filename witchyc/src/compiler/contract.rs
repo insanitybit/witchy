@@ -192,6 +192,8 @@ impl Resolve<'_>{
             },
             a::Expression::Field(base,name)=>{steps.push(name.clone());root=base;}
             a::Expression::Index(base,at) if matches!(at.kind,a::Expression::Integer(_))=>{let a::Expression::Integer(k)=at.kind else{unreachable!()};steps.push(format!("[{k}]"));root=base;}
+            // `*view.n`, `(*view.point).x`: what a reference held in a record points at.
+            a::Expression::Unary("*",held) if !matches!(held.kind,a::Expression::Name(_))=>{steps.push("#referent".into());root=held;}
             _=>break}}
         steps.reverse();let names:Vec<&str>=steps.iter().map(String::as_str).collect();
         let(name,starred)=match &root.kind{a::Expression::Name(n)=>(n,false),a::Expression::Unary("*",v)=>match &v.kind{a::Expression::Name(n)=>(n,true),_=>return Err(error("function contracts read fields of a named parameter"))},_=>return Err(error("function contracts read fields of a named parameter"))};

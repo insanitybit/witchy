@@ -367,7 +367,7 @@ The slot of a reference, a field or an element, is lent like any place: `&rec.r`
 `&&'a T` and `&mut rec.r` a `&mut &'a T`, which a callee may retarget
 (`references/reference-slot*.wy`). The slot is storage of the frame that holds the record, so
 `return &rec.r` is refused even where the reference in it may be returned. A function with a
-contract lends none: a proof reads no record that holds a reference.
+contract lends one too, unless its proof is about an `Allocation` or a record's fields.
 
 `f(...).size` reads a field through the reference a call gives.
 
@@ -456,10 +456,8 @@ whose own file changes it through `&self` with a memory primitive (`cell_set`, `
 
 [Nested references](reference-dispatch.md) distinguish a slot loan from the
 reference stored in it. A move-only function parameter (`T: Any`) can take a unique
-loan. Storage restrictions still apply to unique container elements, a field holding
-a sum with a unique loan (a tuple holds unique references as a record does, which is how
-`split_at_mut` gives two unique slices); `memory.exchange` of values that hold references; a reference field assigned in a function with a contract (a proof reads a
-reference as the value it points at). A walk over a `Vec<&T>` lends each slot as `&&T`
+loan, and so can a record, a tuple (which is how `split_at_mut` gives two unique slices), a sum,
+an array, and a `Vec`, `Box` or map. `memory.exchange` does not take values that hold references. A walk over a `Vec<&T>` lends each slot as `&&T`
 (`reference-slots/vector.wy`). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
 
@@ -656,9 +654,9 @@ is not general enough"); name one lifetime in both places of the bound.
 
 A reference that a call returns may be
 passed straight on: `f(names.at(0))`. Functions with
-a contract can call `Vec.at` and read what it returns as an unknown value; they
-cannot yet hold a `&mut` reference as a value, so not `Vec.at_mut` or
-`HashMap.get_mut`. `&mut` cell references are not taken inside a proved loop.
+a contract can call `Vec.at` and `Vec.at_mut` and hold what they return; what a container's
+element holds is an unknown value to a proof over numbers. A proof about an `Allocation`
+holds no `&mut` reference as a value.
 
 ## What a `&mut` result keeps lent
 
@@ -841,9 +839,8 @@ the compiler writes (a closure's, a generator's) declares none: its references h
 lifetime of their own, and a result of such a type carries every parameter's lifetimes, as an
 `impl Trait` result captures every lifetime in scope.
 
-Holding still has one set of loans per value: a `Pair<'a, 'b>` in a local keeps what both
-lifetimes name lent (`tests/pending/lifetimes/pair.wy`); a call's result is split by
-variant, not yet by lifetime.
+A value holds its loans by lifetime as well as by variant: of a `Pair<'a, 'b>`, read `p.a` out
+and only what `'a` names stays lent, for a local and for a call's result.
 
 A value built at a `return` is held to the result part by part where the result's parts name
 different lifetimes: a record inside a variant, an `Option` or an alias of an anonymous
@@ -1142,13 +1139,11 @@ the program's functions in that language, each with the compiler's verdict, and
 `loans fixtures` checks them with the model: `t/test borrowck` (and `t/test` when
 Lean 4.37.0 is installed, `t/bootstrap --proofs`) fails when the two disagree on a fixture
 in a way `borrowck/compare-allowlist.txt` does not explain. A function the core cannot say
-(a record inside a record, a reference to a reference, arrays, `for` loops, the compiler's
-memory operations, bounds that tie lifetimes) is left out with a reason; on the fixtures
-about 44% of the program's own functions are inside. Where they differ, the model is the
+(some callees' signatures, some of the compiler's memory operations) is left out with a reason;
+on the fixtures about 70% of the functions are inside (`borrowck/README.md`, "What the comparison
+reaches"). Where they differ, the model is the
 stricter on joined `&mut` arguments and on reborrows through a shared reference written
 through `&mut`, and the compiler on the five rules its allowlisted fixtures pin
 (`borrowck/README.md`, "Comparing with the compiler"). The same comparison runs on programs
-`loans generated` writes from fixed seeds (2000 in `t/test borrowck`); on 20000 of them it
-found one hole in the compiler, not yet fixed: a name last used in a `match`, read in a later
-arm and not in an earlier one, gives back its loan twice, so what another name still borrows
-can be changed or closed (`borrowck/README.md`, "Generated programs").
+`loans generated` writes from fixed seeds (2000 in `t/test borrowck`); what
+they found, all of it fixed, is in `borrowck/README.md`, "Generated programs".

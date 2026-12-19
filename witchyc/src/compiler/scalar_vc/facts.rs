@@ -102,8 +102,35 @@ impl Context<'_> {
             if *field == SLICE_LENGTH { ty = Ty::Unsigned(crate::compiler::scalar::Scalar::U64); continue; }
             ty = if (ARM..OBSERVED_FLOOR).contains(field) { *self.types.sum(ty)?.arms.get((field - ARM) as usize)? }
                 else { self.types.get(ty)?.fields.get(*field as usize)?.ty };
+            // A reference held in a record stands for what it points at, as a reference local does.
+            if let Ty::Borrow { pointee, .. } = ty { ty = pointee.ty(); }
         }
         tracked(ty).then_some(ty)
+    }
+    /// The place a number is read from through `&`s held in records (`*view.n`, `view.point.x`):
+    /// each field's path, then the fields of what it points at. Nothing writes there while the
+    /// reference is in use, unless what it points at holds a cell or a pool. A `&mut` on the way,
+    /// as the fields are declared, is not followed, though it is read here through an `&`.
+    pub(super) fn referent(&self, e: &Expr) -> Option<Key> {
+        fn path(e: &Expr) -> Option<Key> {
+            match &e.kind {
+                Value::ReadPlace(place) => Some((place.root, fields(place)?)),
+                Value::Deref(reference, inside) => { let (root, held) = path(reference)?; Some((root, join(&held, inside))) }
+                _ => None,
+            }
+        }
+        if !matches!(e.kind, Value::Deref(..)) { return None; }
+        let key = path(e)?;
+        let mut ty = self.function.locals.get(key.0 as usize)?.ty;
+        if let Ty::Borrow { pointee, .. } = ty { ty = pointee.ty(); }
+        let mut through = false;
+        for step in &key.1 {
+            ty = self.types.get(ty)?.fields.get(*step as usize)?.ty;
+            let Ty::Borrow { pointee, .. } = ty else { continue };
+            if self.types.changes_through_shared(pointee.ty()) { return None; }
+            (ty, through) = (pointee.ty(), true);
+        }
+        (through && tracked(ty)).then_some(key)
     }
     /// Nothing is known any more about this local's parts under `path`.
     pub(super) fn forget(&mut self, root: u32, path: &[u32]) {

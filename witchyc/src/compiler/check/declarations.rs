@@ -1,4 +1,3 @@
-use super::invariants::opaque_view;
 use super::*;
 
 pub(super) fn declarations(
@@ -325,16 +324,9 @@ pub(super) fn declarations(
         let keeps = kept_parameters(f, &params)?;
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let memory=contracted&&{let plain=layouts.plain(result)?;crate::compiler::memory_contract::eligible(definition,f.generics.len(),&params,plain,&layouts)};
-        // No proof model reads a record that holds a reference. A proof over numbers may be given
-        // one whole, to hand on to calls (`opaque_view`, `lending::only_handed_on`); it is never the result.
-        // A fresh extent may carry an unrelated shared loan alongside its
-        // size. The sealed constructor is checked as the only return and
-        // the proof can read the independent U64 field alone.
-        let sized_view = || !record && !memory && !layouts.lends_unique(result)
-            && crate::compiler::extent::introduces(f, definition, &layouts, result);
-        if contracted && ((layouts.views(result) && !sized_view()) || params.iter().enumerate().any(|(index, t)| layouts.views(*t)
-            && !(!record && !memory && params.len() == f.parameters.len() && opaque_view(&layouts, *t)
-                && !crate::compiler::lending::clauses_name(f, &f.parameters[index].0) && crate::compiler::lending::only_handed_on(f, &f.parameters[index].0)))) {
+        // A proof over numbers follows a record that holds references as a function with no contract
+        // does. The memory and record proofs read none.
+        if (record || memory) && (layouts.views(result) || params.iter().any(|t| layouts.views(*t))) {
             return Err(error("a function with a contract cannot use a record that holds a reference yet"));
         }
         // Only the memory proof knows what a returned `&mut` reference lets its holder change.

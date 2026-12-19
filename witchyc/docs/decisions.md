@@ -2269,6 +2269,9 @@ two gates that refuse less.
 (`views/contract-span-two-reads.refused.wy`, which is the reported program). Bind it once:
 `let n = text.len()` (`views/contract-span.wy`).
 
+(Superseded 2026-12-19: a proof over numbers follows a view; only the method call in a clause
+is still refused.)
+
 **Still refused**, each with a fixture or a unit test (`view_tests.rs`): a clause naming the
 view (so no `ensures result <= text.len()`), contents, a reference read out of the view, a
 view in a sum (`Result<Span, U64>`), a copy, a view made or returned, a type with an
@@ -8747,3 +8750,16 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   read out of the result. The loans are told apart for a place lent and for a parameter given whole;
   for any other value both stay at both. The generator found the calls.
 - **`&*e` of an `e` that gives a `&` is `e`** (2026-12-19). It was refused where `e` was no name.
+- **A proof over numbers follows a record that holds references** (2026-12-19). It had been given one
+  only whole, to hand on unread (2026-11-22), behind two gates that looked for every other use. A
+  function with no contract is walked by the same proof and had none of them: each caller of a proved
+  function is. So the gates went, with the code that found the uses, and a number behind a reference
+  got a path (`*view.n` is the local, the field, then the place in what it points at). A write to the
+  local, the field, or through a `&mut` on the way ends what was known under that path. Two records
+  that point at one place have two paths, and nothing is shared between them; knowing they are one
+  would need the proof to follow loans. A `&mut` field was to be refused at first. It is safe by the
+  rule that a lent place is unknown, and the refused fixtures write behind one in each way there is.
+- **An array holds no capability, and will not** (2026-12-19). It was listed as not built, because a
+  literal copies its elements. The reason is older (2026-11-15): an array's methods are generic over
+  the element and a capability is never a type argument. Taking a `&Console` in one would make
+  `wasm-caps` and `pure fn` inexact, or need a second kind of array.
