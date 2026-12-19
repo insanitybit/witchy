@@ -694,12 +694,18 @@ impl<'p> Emitter<'p> {
     fn signature_with(&mut self, f: &a::Function, sig_params: &[Ty], sig_result: Ty, generics: &[(String, Ty, Vec<String>)]) -> R<(Vec<String>, Vec<(String, String)>, Vec<String>, String)> {
         // A bound that names a lifetime (`I: Peek<Item = Holder<'z>>`) ties a type parameter's
         // loans to it in a way the core's `outlives` does not say.
-        if f.bounds.iter().flatten().any(|b| b.contains('\'')) || f.projections.iter().any(|p| p.ty.names_lifetime()) {
+        // A bound that is a lifetime alone (`W: 'static`) is read below, as `T: 'a` is.
+        let lifetime_alone = |b: &str| b.starts_with('\'') && b[1..].chars().all(|c| c.is_alphanumeric() || c == '_');
+        if f.bounds.iter().flatten().any(|b| b.contains('\'') && !lifetime_alone(b)) || f.projections.iter().any(|p| p.ty.names_lifetime()) {
             return out("bound naming a lifetime", f.name.clone());
         }
         // A function type's `call` may write what the function value holds into what its `&mut`
         // arguments point at (wasm-references.md, "Flow-sensitive loans").
-        if f.bounds.iter().flatten().any(|b| b.contains("fn(") || b.contains("fn (") || b.starts_with("Witchy")) {
+        // And a function type's result that is a reference borrows from the function value or
+        // from its argument, by a rule of the checker's own. A function type with no `&mut` and
+        // no reference in its result has neither: nothing to write through, nothing lent back.
+        let plain = |b: &str| !b.contains("&mut") && !b.contains("for<") && !b.split_once("->").is_some_and(|(_, result)| result.contains('&'));
+        if f.bounds.iter().flatten().any(|b| b.starts_with("Witchy") || ((b.contains("fn(") || b.contains("fn (")) && !plain(b))) {
             return out("function type bound", f.name.clone());
         }
         // A brand (`G: Brand`, `Fresh`) is a type, not a value with loans; the cells and tokens
