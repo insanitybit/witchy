@@ -636,7 +636,8 @@ type Roam:
 
 // Go along also over actions that only accept. What they take from registers stays the same until
 // one that moves some, so of all in a row only the last has to be done. It calls nothing.
-fn roam(classes: &[U8], table: &[U32], acts: &[U32], text: &[U8], from: U64, first: U64) -> Roam:
+fn roam(given: &[U8], table: &[U32], acts: &[U32], text: &[U8], from: U64, first: U64) -> Roam:
+    let classes = given.part(0, 256)
     let mut at = from
     let mut row = first
     let mut last = NONE
@@ -660,7 +661,9 @@ fn roam(classes: &[U8], table: &[U32], acts: &[U32], text: &[U8], from: U64, fir
 
 // Go along for as long as nothing happens. It calls nothing, so it keeps all it uses in
 // registers, and is too long to be put where it is called.
-fn ride(classes: &[U8], table: &[U32], text: &[U8], from: U64, first: U64) -> Glide:
+fn ride(given: &[U8], table: &[U32], text: &[U8], from: U64, first: U64) -> Glide:
+    // So many that a byte is always inside, and is not checked.
+    let classes = given.part(0, 256)
     let mut at = from
     let mut row = first
     while at + 4 <= text.len():
@@ -688,7 +691,8 @@ fn ride(classes: &[U8], table: &[U32], text: &[U8], from: U64, first: U64) -> Gl
 
 // As `ride`, also over whole sequences whose block is filled. `DECODE`
 // is for any others.
-fn wade(classes: &[U8], table: &[U32], acts: &[U32], block: &[U16], pages: &[U8], text: &[U8], from: U64, first: U64) -> Roam:
+fn wade(given: &[U8], table: &[U32], acts: &[U32], block: &[U16], pages: &[U8], text: &[U8], from: U64, first: U64) -> Roam:
+    let classes = given.part(0, 256)
     let mut at = from
     let mut row = first
     let mut calm = from + CALM_AFTER
