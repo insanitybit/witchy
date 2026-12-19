@@ -202,17 +202,39 @@ fn dismissed(regex: &Regex, cache: &mut Cache, which: U64, input: Input, soon: B
         drop_waste(dfa, (*cache).makers.cell_mut(which))
     return ABSENT
 
-// Whether `quick` can be asked: nothing is to be done before the automaton looks at the text. Where
-// `quick` stops `seek` goes on, so this has to be false wherever that would not ask the automaton.
-fn is_plain(regex: &Regex, cache: &Cache, input: Input) -> Bool:
-    if input.to != input.text.len() || (*cache).apart || input.to - input.from < (*regex).least:
+// Whether `quick` may be asked for any search that starts in a text, as long as enough of it is left:
+// `seek` has to go on with the automaton and nothing else, for that is what takes over from `quick`.
+fn is_plain(regex: &Regex, input: Input) -> Bool:
+    if input.to != input.text.len() || (*regex).rooted:
         return false
-    if (*regex).rooted:
-        return input.from == 0
-    let filter = (*regex).filter.cell(0)
-    if !input.anchored && ((*regex).tailed || (*filter).exact):
+    if !input.anchored && ((*regex).tailed || (*(*regex).filter.cell(0)).exact):
         return false
-    return input.from == 0 || (*regex).utf8 || !wants_scalars((*regex).program.cell(0))
+    return (*regex).utf8 || !wants_scalars((*regex).program.cell(0))
+
+// The same for one search, which may also start where the text does.
+fn is_plain_here(regex: &Regex, input: Input) -> Bool:
+    if input.from != 0:
+        return is_plain(regex, input)
+    if input.to != input.text.len():
+        return false
+    return input.anchored || (*regex).rooted || !((*regex).tailed || (*(*regex).filter.cell(0)).exact)
+
+// A search for one match with no groups, the quick one first if the text is plain.
+fn attempt(regex: &Regex, cache: &mut Cache, given: Input, plain: Bool, soon: Bool, slots: &mut [U64]) -> U64:
+    let mut input = given
+    let mut seen = false
+    if plain && !(*cache).apart && input.to - input.from >= (*regex).least:
+        let dfa = (*cache).dfas.cell_mut(0)
+        let anchored = input.anchored || (*regex).rooted
+        if (*dfa).skips && !anchored:
+            input.from = sighted(regex, dfa, (*cache).rear.cell_mut(0), input.text, input.from, input.to)
+            if input.from == NONE:
+                return NONE
+            seen = (*dfa).skips
+        let found = quick((*regex).program.cell(0), dfa, input.text, input.from, anchored, soon, slots)
+        if found != UNFINISHED:
+            return found
+    return seek(regex, cache, 0, input, seen, soon, slots)
 
 // Search with the automaton, or the PikeVM when that gives up.
 // `seen`: whether `sighted` has been asked already.
@@ -382,17 +404,7 @@ impl Regex:
         if input.from > input.to:
             return false
         let mut none: [U64; 1] = [0]
-        let mut seen = false
-        if is_plain(self, cache, input):
-            input.from = self.sight(cache, 0, input)
-            if input.from == NONE:
-                return false
-            let dfa = (*cache).dfas.cell(0)
-            seen = (*dfa).skips
-            let found = quick((*self).program.cell(0), (*cache).dfas.cell_mut(0), input.text, input.from, input.anchored || (*self).rooted, true, none.slice_mut().part(0, 0))
-            if found != UNFINISHED:
-                return found != NONE
-        return seek(self, cache, 0, input, seen, true, none.slice_mut().part(0, 0)) != NONE
+        return attempt(self, cache, input, is_plain_here(self, input), true, none.slice_mut().part(0, 0)) != NONE
 
     pub fn find(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
         return self.find_in(cache, Input.of(text))
@@ -401,32 +413,14 @@ impl Regex:
         if dismissed(self, cache, 0, given, false) == ABSENT:
             return None
         let input = if (*self).utf8: given.whole() else: given
-        return self.find_whole(cache, input)
-
-    // Where the prefilter sees the first place a match could start, or NONE. Without one in use, where
-    // the search starts.
-    fn sight(self: &Regex, cache: &mut Cache, which: U64, input: Input) -> U64:
-        if input.anchored || (*self).rooted || !is_useful((*self).filter.cell(0)):
-            return input.from
-        return sighted(self, (*cache).dfas.cell_mut(which), (*cache).rear.cell_mut(0), input.text, input.from, input.to)
+        return self.find_whole(cache, input, is_plain_here(self, input))
 
     // `find_in` and `captures_in` when no bound is inside a scalar that counts.
-    fn find_whole(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
-        let mut input = given
+    fn find_whole(self: &Regex, cache: &mut Cache, input: Input, plain: Bool) -> Option<Match>:
         if input.from > input.to:
             return None
         let mut slots: [U64; 2] = [0; 2]
-        let mut found = UNFINISHED
-        let mut seen = false
-        if is_plain(self, cache, input):
-            input.from = self.sight(cache, 0, input)
-            if input.from == NONE:
-                return None
-            let dfa = (*cache).dfas.cell(0)
-            seen = (*dfa).skips
-            found = quick((*self).program.cell(0), (*cache).dfas.cell_mut(0), input.text, input.from, input.anchored || (*self).rooted, false, slots.slice_mut())
-        if found == UNFINISHED:
-            found = seek(self, cache, 0, input, seen, false, slots.slice_mut())
+        let found = attempt(self, cache, input, plain, false, slots.slice_mut())
         if found == NONE:
             return None
         return Some(Match(slots[0], slots[1], found))
@@ -440,23 +434,24 @@ impl Regex:
         if dismissed(self, cache, which, given, false) == ABSENT:
             return None
         let input = if (*self).utf8: given.whole() else: given
-        return self.captures_whole(cache, input)
+        return self.captures_whole(cache, input, is_plain_here(self, input))
 
-    fn captures_whole(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
+    fn captures_whole(self: &Regex, cache: &mut Cache, given: Input, plain: Bool) -> Option<Match>:
         let mut input = given
         if input.from > input.to:
             return None
         let which = (*cache).dfas.len() - 1
         let mut seen = false
-        let filter = (*self).filter.cell(0)
-        if is_useful(filter) && !input.anchored && !(*self).rooted && !(*self).tailed:
+        // As `attempt` does, but most searches of a line end here and need no slots.
+        if plain && !(*cache).apart && input.to - input.from >= (*self).least:
             let dfa = (*cache).dfas.cell_mut(which)
-            input.from = sighted(self, dfa, (*cache).rear.cell_mut(0), input.text, input.from, input.to)
-            if input.from == NONE:
-                return None
-            seen = (*dfa).skips
-        if is_plain(self, cache, input):
-            let told = quick((*self).program.cell(0), (*cache).dfas.cell_mut(which), input.text, input.from, input.anchored || (*self).rooted, false, (*cache).slots.as_mut_slice())
+            let anchored = input.anchored || (*self).rooted
+            if (*dfa).skips && !anchored:
+                input.from = sighted(self, dfa, (*cache).rear.cell_mut(0), input.text, input.from, input.to)
+                if input.from == NONE:
+                    return None
+                seen = (*dfa).skips
+            let told = quick((*self).program.cell(0), dfa, input.text, input.from, anchored, false, (*cache).slots.as_mut_slice())
             if told == NONE:
                 return None
             if told != UNFINISHED:
@@ -608,12 +603,14 @@ pub type Matches<'a>:
     // only then is it likely to pay.
     literal: Bool
     close: Bool
+    // Whether the text is plain wherever the next search starts.
+    plain: Bool
 
 impl<'a> Matches<'a>:
     fn over(regex: &'a Regex, cache: &'a mut Cache, input: Input<'a>, groups: Bool) -> Matches<'a>:
         let simple = !groups && !input.anchored && !(*regex).rooted
         let literal = if simple: tells_near((*regex).filter.cell(0)) else: false
-        return Matches(regex, cache, input, NONE_YET, groups, 0, 0, literal, false)
+        return Matches(regex, cache, input, NONE_YET, groups, 0, 0, literal, false, is_plain(regex, input))
 
     // The next match of a literal, if it is among those near the last. One look tells of them all,
     // so where they are many each costs little.
@@ -644,7 +641,8 @@ impl<'a> Matches<'a>:
         if input.from > input.to:
             return None
         let regex = (*self).regex
-        let found = if (*self).groups: regex.captures_whole((*self).cache, input) else: regex.find_whole((*self).cache, input)
+        let plain = if input.from == 0: is_plain_here(regex, input) else: (*self).plain
+        let found = if (*self).groups: regex.captures_whole((*self).cache, input, plain) else: regex.find_whole((*self).cache, input, plain)
         if let None = found:
             (*self).input.from = input.to + 1
         return found
