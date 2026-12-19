@@ -10183,6 +10183,8 @@ fn main(console: Console<Write>):
     assert "fill(56,8)" in sites["floating"]
     assert "copy(512)" in sites["edge"] and code["edge"].count("load.i8x16") == 32
     assert not sites["too_big"] and not sites["borrowed"]
+    # A record copy must not pack a local array after the size check declined it.
+    assert "load.i8x16" not in code["too_big"], code["too_big"]
     for options in (dict(WITCHY_NATIVE_OPT_DISABLE="arraymoves"), dict(WITCHY_NATIVE_OPT_BUDGET="1"),
                     dict(WITCHY_NATIVE_CHECKED="1")):
         original = inspected_functions(src, expected, **options)

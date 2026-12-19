@@ -107,12 +107,16 @@ impl Body<'_, '_> {
 
     /// A whole private local: its initializer, or the copy of another record.
     pub(super) fn record_into_local(&mut self, id: u32, value: &Expr, initial: bool) -> Result<bool> {
+        // Local arrays already went through array_move and numeric_snapshot.
+        // Honor their layout, size and work limits even when a record can
+        // copy an array field directly into its destination.
         if !self.large(value.ty)?
+            || !self.record(value.ty)
             || !matches!(self.locals[id as usize], Local::Stack(_, ty) if ty == value.ty)
             || !match value.kind {
                 Logical::ReadPlace(_) | Logical::Move { .. } => true,
                 // An assigned record can be made of its own former fields.
-                Logical::Aggregate(_) => initial && self.record(value.ty),
+                Logical::Aggregate(_) => initial,
                 _ => false,
             }
         {
