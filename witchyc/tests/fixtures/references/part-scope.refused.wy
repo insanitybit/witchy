@@ -1,0 +1,22 @@
+// Refused: `p` ends with its block.
+import console
+import vec
+type P:
+    n: U64
+    m: U64
+type V<'a>:
+    size: U64
+    item: &'a P
+type W<'a>:
+    pad: U64
+    view: &'a V<'a>
+type M<'a>:
+    at: &'a mut P
+fn main(console: Console<Write>):
+    let o = P(1, 1)
+    let mut q = &o.n
+    if o.n == 1:
+        let p = P(3, 4)
+        let v = V(1, &p)
+        q = &v.item.n
+    console.print_int(*q)

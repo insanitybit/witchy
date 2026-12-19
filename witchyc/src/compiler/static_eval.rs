@@ -100,6 +100,7 @@ impl Visit for Reach {
             | Index(..)
             | SliceOf(..)
             | Deref(..)
+            | Part(..)
             | SliceLen(_)
             | SliceAt(..)
             | SliceIndex(..)

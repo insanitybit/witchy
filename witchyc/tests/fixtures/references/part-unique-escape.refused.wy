@@ -1,0 +1,18 @@
+// Refused: and lasts no longer than the record is lent.
+import console
+import vec
+type P:
+    n: U64
+    m: U64
+type V<'a>:
+    size: U64
+    item: &'a P
+type W<'a>:
+    pad: U64
+    view: &'a V<'a>
+type M<'a>:
+    at: &'a mut P
+fn f<'s, 'a>(m: &'s M<'a>) -> &'a U64:
+    return &m.at.n
+fn main(console: Console<Write>):
+    return

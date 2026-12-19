@@ -129,7 +129,7 @@ impl Checker<'_> {
             a::Expression::Unit => Some(Ty::Unit),
             a::Expression::Field(value, field) => self
                 .hint(value)
-                .map(|t| match t { Ty::Borrow { pointee, .. } if matches!(value.kind, a::Expression::Field(..)) => pointee.ty(), t => t })
+                .map(|t| match t { Ty::Borrow { pointee, .. } if matches!(value.kind, a::Expression::Field(..) | a::Expression::Call(..)) => pointee.ty(), t => t })
                 .and_then(|t| self.layouts.get(t))
                 .and_then(|l| l.fields.iter().find(|f| f.name == *field))
                 .map(|f| f.ty),

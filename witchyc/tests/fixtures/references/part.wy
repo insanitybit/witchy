@@ -1,0 +1,41 @@
+// A part of what a reference held in a record, or given by a call, points at is lent as it is
+// read: `&v.item.m`, `&f(x).size`.
+import console
+import vec
+type P:
+    n: U64
+    m: U64
+type V<'a>:
+    size: U64
+    item: &'a P
+type W<'a>:
+    pad: U64
+    view: &'a V<'a>
+type M<'a>:
+    at: &'a mut P
+fn f<'a>(v: &V<'a>) -> &'a U64:
+    return &v.item.m
+fn deep<'a>(w: W<'a>) -> &'a U64:
+    return &w.view.item.m
+fn same<'a>(v: &'a V<'a>) -> &'a V<'a>:
+    return v
+fn add(a: &U64, b: &U64) -> U64:
+    return *a * 100 + *b
+fn main(console: Console<Write>, allocator: Allocator):
+    let p = P(1, 2)
+    let mut v = V(9, &p)
+    let first = f(&v)
+    v.size = 5
+    console.print_int(*first + v.size)
+    let w = W(7, &v)
+    console.print_int(*deep(W(7, &v)))
+    let q = &w.view.item.n
+    console.print_int(*q)
+    console.print_int(add(&w.view.item.n, &same(&v).item.m))
+    let r = &(*same(&v)).size
+    console.print_int(*r)
+    let mut c = P(3, 4)
+    let mut m = M(&mut c)
+    console.print_int(add(&m.at.n, &m.at.m))
+    m.at.n = 8
+    console.print_int(m.at.n)

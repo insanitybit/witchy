@@ -190,6 +190,8 @@ impl Checker<'_> {
             }
             return Ok(Expr { ty: expected, kind: value.kind });
         }
+        if let a::Expression::Unary("&", target) = &expr.kind && !mutable && matches!(target.kind, a::Expression::Field(..))
+            && let Some(part) = self.lent_part(target, expected, &expr.span)? { return Ok(part); }
         // An argument bound ahead of an `if` or `?` in a later one (early_exit's `spill`) is read
         // as `move ?spill...`: a reference given on by its hidden name, as the name it was.
         let unspilled;
@@ -483,7 +485,7 @@ impl Checker<'_> {
                 a::Expression::Unary("*", reference) if !matches!(reference.kind, a::Expression::Name(_)) => { fields.reverse(); return Some((reference, fields)); }
                 a::Expression::Field(inner, name) => {
                     fields.push(name.as_str());
-                    if matches!(inner.kind, a::Expression::Field(..)) && matches!(self.hint(inner), Some(Ty::Borrow { .. })) { fields.reverse(); return Some((inner, fields)); }
+                    if matches!(inner.kind, a::Expression::Field(..) | a::Expression::Call(..)) && matches!(self.hint(inner), Some(Ty::Borrow { .. })) { fields.reverse(); return Some((inner, fields)); }
                     at = inner;
                 }
                 _ => return None,
@@ -508,18 +510,39 @@ impl Checker<'_> {
     /// what is read holds a reference itself.
     pub(super) fn read_through(&mut self, reference: &a::Expr, fields: &[&str]) -> Result<(Ty, Value)> {
         let (saved, mark) = (self.lent(), self.carried.len());
-        // A `&mut` held in a record is read through, not moved out of it.
-        let given = if self.held_unique(reference).is_some() {
-            let at = |kind| a::Expr { kind, span: reference.span.clone() };
-            let whole = at(a::Expression::Unary("*", Box::new(reference.clone())));
-            self.expr(&at(a::Expression::Unary("&", Box::new(whole))))
-        } else { self.expr(reference) };
+        let given = self.given(reference);
         if given.is_err() { self.loans = saved.loans.clone(); }
         let given = given?;
         let inner = self.reread_of(&reference.span, given.ty);
         let read = self.read_given(given, fields, saved, mark)?;
         if let Some(inner) = inner && self.layouts.lends(read.0) { self.carry_inner(mark, &inner); }
         Ok(read)
+    }
+    /// The reference a read goes through, as a value. A `&mut` held in a record is lent shared
+    /// from where it is, not moved out of it.
+    fn given(&mut self, reference: &a::Expr) -> Result<Expr> {
+        if self.held_unique(reference).is_none() { return self.expr(reference); }
+        let at = |kind| a::Expr { kind, span: reference.span.clone() };
+        let whole = at(a::Expression::Unary("*", Box::new(reference.clone())));
+        self.expr(&at(a::Expression::Unary("&", Box::new(whole))))
+    }
+    /// `&view.item.size`, `&(*v.cell(0)).name`: a part of what a reference no name holds points
+    /// at (`held_reference`), lent shared. It is reached through that reference, so it carries
+    /// every loan the reference does, and lasts no longer.
+    fn lent_part(&mut self, target: &a::Expr, expected: Ty, at: &std::ops::Range<usize>) -> Result<Option<Expr>> {
+        let explicit = self.through(target);
+        let Some((reference, fields)) = self.held_reference(explicit.as_ref().unwrap_or(target)) else { return Ok(None) };
+        let Ty::Borrow { mutable: false, pointee: wanted } = expected else { return Ok(None) };
+        if fields.is_empty() { return Ok(None); }
+        if self.modelled() || self.contracted { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
+        let given = self.given(reference)?;
+        let inner = self.reread_of(&reference.span, given.ty);
+        let Ty::Borrow { mutable: false, pointee } = given.ty else { return Err(error("a part is lent through a shared reference with no name, and this call gives a `&mut`: bind it with `let` first, `let r = ...`, then `&mut r.field`")) };
+        let (ty, path) = self.field_path(pointee.ty(), &fields)?;
+        if self.layouts.lends_unique(ty) { return Err(error("this part holds a `&mut` reference: bind the reference it is reached through with `let` first")); }
+        if ty != wanted.ty() { return Err(self.borrow_mismatch(ty, wanted.ty(), false, false)); }
+        self.note_reread(at, expected, inner);
+        Ok(Some(Expr { ty: expected, kind: Value::Part(Box::new(given), path) }))
     }
     /// The copy `read_through` makes of what a reference, already made, points at. `saved` and
     /// `mark` are from before the reference was made.

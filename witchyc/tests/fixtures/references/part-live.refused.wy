@@ -1,0 +1,20 @@
+// Refused: `q` points into `p`, though it was reached through `v`.
+import console
+import vec
+type P:
+    n: U64
+    m: U64
+type V<'a>:
+    size: U64
+    item: &'a P
+type W<'a>:
+    pad: U64
+    view: &'a V<'a>
+type M<'a>:
+    at: &'a mut P
+fn main(console: Console<Write>):
+    let mut p = P(1, 2)
+    let v = V(9, &p)
+    let q = &v.item.m
+    p.m = 5
+    console.print_int(*q)

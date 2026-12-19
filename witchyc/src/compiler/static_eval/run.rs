@@ -270,6 +270,12 @@ impl Machine<'_> {
                 for field in path { held = held.field(*field as usize)?; }
                 held.clone()
             }
+            Part(x, path) => {
+                let Data::Ref(mut addr) = self.expr(x)? else { return Err(error("expected a constant reference")) };
+                self.charge(1 + path.len())?;
+                addr.fields.extend(path.iter().map(|field| *field as usize));
+                Data::Ref(addr)
+            }
             SliceLen(x) => Data::Number(self.expr(x)?.view()?.2 as u64),
             SliceIndex(x, i, _) | SliceAt(x, i, _) => {
                 let (source, base, len) = self.expr(x)?.view()?;

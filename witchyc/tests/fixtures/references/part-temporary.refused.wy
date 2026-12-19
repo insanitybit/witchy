@@ -1,0 +1,19 @@
+// Refused: the call's argument ends with the statement.
+import console
+import vec
+type P:
+    n: U64
+    m: U64
+type V<'a>:
+    size: U64
+    item: &'a P
+type W<'a>:
+    pad: U64
+    view: &'a V<'a>
+type M<'a>:
+    at: &'a mut P
+fn same(p: &P) -> &P:
+    return p
+fn main(console: Console<Write>):
+    let q = &(*same(&P(1, 2))).n
+    console.print_int(*q)

@@ -203,6 +203,9 @@ pub(super) enum Value {
     /// reached through one (`view.item.size`): a copy of it, read where the expression is
     /// written. The fields lead from what `e` points at to what is read.
     Deref(Box<Expr>, Vec<u32>),
+    /// A `&` to a part of what a shared reference points at, by the fields that lead to it: the
+    /// address `Deref` reads from. Nothing is read.
+    Part(Box<Expr>, Vec<u32>),
     /// `s.len()`: how many elements a slice has.
     SliceLen(Box<Expr>),
     /// A reference to element `i`, reached as `Reach` says.

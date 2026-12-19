@@ -472,6 +472,7 @@ impl Visit for Local<'_> {
             | Extract { .. }
             | Discard(_)
             | Address(_)
+            | Part(..)
             | Stored(..)
             | Aggregate(_)
             | Sum { .. }

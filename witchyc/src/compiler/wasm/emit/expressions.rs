@@ -58,6 +58,10 @@ impl Emitter<'_> {
             }
             Value::ReadPlace(place) => self.read_place(out, place),
             Value::Address(place) => self.pointer(out, place),
+            Value::Part(reference, offset) => {
+                self.expr(out, reference);
+                if *offset != 0 { Self::i32_const(out, *offset); out.push(0x6a); }
+            }
             Value::Stored(place, value) => {
                 // The temporary's value first, into its own frame cells; then its address.
                 self.expr(out, value);

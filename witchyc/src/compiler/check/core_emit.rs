@@ -1099,6 +1099,11 @@ impl<'e, 'p> Body<'e, 'p> {
                     let nearer = a::Expr { kind: a::Expression::Unary("*", inner.clone()), span: inner.span.clone() };
                     return self.try_place(&a::Expr { kind: a::Expression::Field(Box::new(nearer), name.clone()), span: e.span.clone() });
                 }
+                // `v.item.f`, where the field `item` is a reference: read out of `v` first.
+                let (p, t) = if p.deref && matches!(t, Ty::Borrow { .. }) && self.e.layouts.properties(t).copy {
+                    let Val::Temp(root, _) = self.temp(format!("(copy {})", self.place_text(&p)), t)? else { unreachable!() };
+                    (CPlace { root, pf: None, deref: false, qf: None }, t)
+                } else { (p, t) };
                 // `r.f` of a reference `r`: the field of what it points at.
                 let (p, t) = match t {
                     Ty::Borrow { pointee, .. } => {

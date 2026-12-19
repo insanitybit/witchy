@@ -8569,3 +8569,10 @@ The [Cores guide](cores.md) describes the public operations.
   could be lifted, and so were `p.n += 1` and `p.grow(1)` of a `p: &mut &mut Point`. A `&mut`
   behind another reference is lent on from its slot, for no longer than the outer loan
   (`reference-slots/layers*.wy`).
+- **A part is lent through a reference no name holds** (2026-12-19). `v.item.m` was read where
+  it stood, and `&v.item.m` was refused: an address needed a local to start from. `Value::Part`
+  is the address a `Deref` reads from, so `&v.item.m`, `&(*f(x)).size` and `&f(x).item.m` are
+  lent shared. The part carries every loan the reference does. A hidden local written from
+  inside an expression was the alternative; the native passes learn a local's facts from `Set`
+  alone and would not have seen it. `&mut` through one still needs the reference bound first,
+  as a write does (`references/part*.wy`).

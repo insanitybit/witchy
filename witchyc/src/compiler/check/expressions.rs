@@ -561,7 +561,7 @@ impl Checker<'_> {
                 self.keep(saved, mark, ty);
                 (ty, reborrow.kind)
             }
-            a::Expression::Unary("&", target) if Self::place_syntax(target) => {
+            a::Expression::Unary("&", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && self.held_reference(target).is_some() => {
                 // A shared reference to a place is a value: it lends the place's root, or, when
                 // the place is reached through a reference, whatever that reference borrows.
                 let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;

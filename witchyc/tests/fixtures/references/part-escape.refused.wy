@@ -1,0 +1,19 @@
+// Refused: `size` is in what `v` points at, not in what it borrows.
+import console
+import vec
+type P:
+    n: U64
+    m: U64
+type V<'a>:
+    size: U64
+    item: &'a P
+type W<'a>:
+    pad: U64
+    view: &'a V<'a>
+type M<'a>:
+    at: &'a mut P
+fn f<'a>(v: &V<'a>) -> &'a U64:
+    let w = W(1, v)
+    return &w.view.size
+fn main(console: Console<Write>):
+    return

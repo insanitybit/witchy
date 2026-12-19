@@ -243,7 +243,7 @@ impl Body<'_, '_> {
                 let len = self.fb.ins().iconst(I64, i64::from(*length));
                 return Ok(vec![addr, len]);
             }
-            Logical::Deref(reference, path) => {
+            Logical::Deref(reference, path) | Logical::Part(reference, path) => {
                 let Ty::Borrow { pointee, .. } = reference.ty else { return Err(error("a read through a value that is no reference")) };
                 let mut addr = self.one(reference)?;
                 let mut ty = pointee.ty();
@@ -252,6 +252,7 @@ impl Body<'_, '_> {
                     addr = self.fb.ins().iadd_imm_s(addr, i64::from(field.byte_offset));
                     ty = field.ty;
                 }
+                if matches!(expr.kind, Logical::Part(..)) { return Ok(vec![addr]); }
                 return self.load_expression(addr, expr.ty);
             }
             Logical::SliceLen(slice) => self.slice_word(slice, 1)?,

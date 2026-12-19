@@ -71,6 +71,8 @@ pub(super) enum Value {
     Project(Box<Expr>, u32),
     /// A copy of what lies this many bytes past a reference, read where it is written.
     Deref(Box<Expr>, u32),
+    /// The address `Deref` reads from.
+    Part(Box<Expr>, u32),
     Index(Box<Expr>, Box<Expr>, u32, u32),
     /// A slice's element `i`, by address; then the stride, and how it is reached.
     SliceAt(Box<Expr>, Box<Expr>, u32, crate::compiler::logical_body::Reach),

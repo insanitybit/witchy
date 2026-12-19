@@ -43,7 +43,7 @@ pub(super) fn children(value: &Value) -> Vec<&Expr> {
         | Value::ReadPlace(_) | Value::Address(_) | Value::Move { .. } | Value::Extract { .. } | Value::Read(..) | Value::Exchange(..) => vec![],
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
-        | Value::Project(v, _) | Value::Deref(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
+        | Value::Project(v, _) | Value::Deref(v, _) | Value::Part(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
         | Value::Worker(v) | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
@@ -63,7 +63,7 @@ fn children_mut(value: &mut Value) -> Vec<&mut Expr> {
         | Value::ReadPlace(_) | Value::Address(_) | Value::Move { .. } | Value::Extract { .. } | Value::Read(..) | Value::Exchange(..) => vec![],
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
-        | Value::Project(v, _) | Value::Deref(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
+        | Value::Project(v, _) | Value::Deref(v, _) | Value::Part(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
         | Value::Worker(v) | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&mut Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
@@ -87,7 +87,7 @@ pub(super) fn places(value: &Value) -> Vec<&Place> {
         // report (traps.rs) would not see its indexes (review 2026-11-21).
         Value::Frozen(_) | Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::EntryHost(..) | Value::Unreachable
         | Value::TryAlloc { .. } | Value::BoxOp(..) | Value::Storage { .. } | Value::Discard(_) | Value::Aggregate(_)
-        | Value::Sum { .. } | Value::Repeat(..) | Value::Retag(..) | Value::Project(..) | Value::Deref(..) | Value::Index(..) | Value::SliceAt(..) | Value::SliceIndex(..)
+        | Value::Sum { .. } | Value::Repeat(..) | Value::Retag(..) | Value::Project(..) | Value::Deref(..) | Value::Part(..) | Value::Index(..) | Value::SliceAt(..) | Value::SliceIndex(..)
         | Value::SlicePart(..) | Value::SliceWithin(..) | Value::SliceCopy(..) | Value::SliceReadLe64(..) | Value::Widen(_) | Value::Signed(..) | Value::Float(..) | Value::Bits(..) | Value::Not(_) | Value::Binary(..)
         | Value::Call(..) | Value::Host(_, None, _) | Value::TaskSpawn { .. } | Value::TaskStep(..) | Value::TaskStatus(_) | Value::TaskWord
         | Value::Worker(_) | Value::InTask | Value::TaskFinish(..) | Value::Pause(_) => vec![],

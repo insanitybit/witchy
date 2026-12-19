@@ -1,0 +1,20 @@
+// Refused: a part of what a held `&mut` points at is lent from it.
+import console
+import vec
+type P:
+    n: U64
+    m: U64
+type V<'a>:
+    size: U64
+    item: &'a P
+type W<'a>:
+    pad: U64
+    view: &'a V<'a>
+type M<'a>:
+    at: &'a mut P
+fn main(console: Console<Write>):
+    let mut p = P(1, 2)
+    let mut m = M(&mut p)
+    let q = &m.at.n
+    m.at.n = 5
+    console.print_int(*q)
