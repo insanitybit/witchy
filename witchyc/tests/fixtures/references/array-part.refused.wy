@@ -1,0 +1,15 @@
+// Refused: the held reference has no name; what to write is said.
+import console
+import vec
+type P:
+    n: U64
+type V<'a>:
+    item: &'a P
+type T4<'a>:
+    t: &'a [U64; 4]
+type M<'a>:
+    at: &'a mut P
+fn f(r: &T4) -> U64:
+    return r.t[1]
+fn main(console: Console<Write>):
+    return

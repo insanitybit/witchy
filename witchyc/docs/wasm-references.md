@@ -1,5 +1,8 @@
 # Shared references
 
+What is refused, and whether for soundness, as a limit or as not built yet, is listed in
+[reference-restrictions.md](reference-restrictions.md).
+
 `&T` is a value: it can be returned, bound with `let`, held in a variant
 (`Result<&T, U64>`, `Option<&T>`) and passed on. It points at a value that stays
 where it is.

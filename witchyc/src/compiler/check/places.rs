@@ -637,6 +637,9 @@ impl Checker<'_> {
             }
             a::Expression::Index(base, index) => {
                 let mut place = self.place(base)?;
+                if matches!(place.ty, Ty::Borrow { pointee, .. } if self.layouts.get(pointee.ty()).is_some_and(|l| matches!(l.kind, Kind::Array(..)))) {
+                    return Err(error("an array behind a reference held in a record is indexed by name: bind the reference with `let` first, as in `let cells = view.cells`"));
+                }
                 // Only a fixed array's element is a place; a container's is lent by its method.
                 const NOT_A_PLACE: &str = "indexed place requires an array: `v[i]` of a Vec or another container is a copy of the element, not a place; lend one with `v.at(i)` (or `v.at_mut(i)`) and match its `Ok`";
                 let layout = self.layouts.get(place.ty).ok_or_else(|| error(NOT_A_PLACE))?;
