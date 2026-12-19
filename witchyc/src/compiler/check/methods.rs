@@ -467,6 +467,15 @@ impl Checker<'_> {
         // type, as its `Output` need not be theirs (`(later - earlier).ms()`).
         let computed = if matches!(receiver.kind, a::Expression::Binary(..)) { self.infer_hint(receiver, None, 0, &mut 0).ok().flatten() } else { None };
         let Some(ty) = computed.or_else(|| self.hint(receiver)).or_else(|| self.infer_hint(receiver, None, 0, &mut 0).ok().flatten()).or(literal) else { return Ok(None) };
+        if let Ty::Borrow { pointee: outer, .. } = ty
+            && matches!(outer.ty(), Ty::Borrow { mutable: false, .. })
+            && matches!(receiver.kind, a::Expression::Name(_))
+        {
+            let read = a::Expr { kind: a::Expression::Unary("*", receiver.clone()), span: receiver.span.clone() };
+            let head = a::Expr { kind: a::Expression::Field(Box::new(read), method.clone()), span: callee.span.clone() };
+            let call = a::Expr { kind: a::Expression::Call(Box::new(head), args.clone()), span: expr.span.clone() };
+            return Ok(Some(self.method_call(&call)?.unwrap_or(call)));
+        }
         let (owner, lent) = match ty { Ty::Borrow { pointee, .. } => (pointee.ty(), true), owner => (owner, false) };
         if let Some((declaration, _, _)) = self.layouts.opaque_return_parts(owner) {
             let defining = self.signatures.values().find(|signature| signature.definition == declaration)

@@ -375,15 +375,15 @@ whose own file changes it through `&self` with a memory primitive (`cell_set`, `
 `claim`, `pool_add`, `chunk_push`, `chunk_claim`, `box_from_word`) is one (`Cell`,
 `GhostCell`, `Arena`, `Shared`), and so is a type that holds one.
 
-Not yet: a `&mut` reference, or a value that holds one, as a type argument or container
-element (generic code could copy it, and two holders would break the one loan); a field
-`Option<&mut T>` or any sum that holds a `&mut` inside a record (a `&mut` field is held by its
-record directly); a reference to a reference (`&'a &'b T`, `&'a mut &'b T`); a reference in an
+[Nested references](reference-dispatch.md) distinguish a slot loan from the
+reference stored in it. A move-only function parameter (`T: Any`) can take a unique
+loan. Storage restrictions still apply to unique container elements, a field holding
+a sum with a unique loan, a reference in an
 array (a tuple holds references as a record does, which is how `split_at_mut` gives two unique
 slices); `memory.exchange` of values that hold references; a `&mut` field reassigned (it is
 bound once); a reference field assigned in a function with a contract (a proof reads a
-reference as the value it points at); `for r in &all` over a `Vec<&T>`, whose element would be a `&&T` (read it
-by index instead). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
+reference as the value it points at). A walk over a `Vec<&T>` lends each slot as `&&T`
+(`reference-slots/vector.wy`). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
 
 ## A record that borrows its own field

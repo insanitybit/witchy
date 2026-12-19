@@ -1,0 +1,12 @@
+import console
+
+fn retarget<'a>(slot: &mut &'a U64, next: &'a U64):
+    *slot = next
+
+fn main(console: Console<Write>):
+    let one: U64 = 1
+    let mut two: U64 = 2
+    let mut chosen = &one
+    retarget(&mut chosen, &two)
+    two = 4
+    console.print_int(*chosen)

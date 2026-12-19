@@ -1,1 +1,1 @@
-`name` is already a reference: pass `name`, not `&name`
+`&Text` does not implement `Hash`

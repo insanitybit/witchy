@@ -1,0 +1,11 @@
+import console
+import option
+
+fn high(item: &&U64) -> Bool:
+    return **item > 3
+
+fn main(console: Console<Write>):
+    let n: U64 = 7
+    let found: Option<&U64> = Some(&n)
+    if found.is_some_and(fn(p: &&U64) -> Bool: high(p)):
+        console.print_int(7)

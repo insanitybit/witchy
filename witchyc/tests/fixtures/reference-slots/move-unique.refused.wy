@@ -1,0 +1,7 @@
+fn main():
+    let mut n: U64 = 0
+    let p = &mut n
+    let slot = &p
+    let q = *slot
+    *q = 2
+    *p = 7

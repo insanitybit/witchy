@@ -1,13 +1,14 @@
-// Refused, naming the type parameter in the bound it lacks (it read `Equivalent<>`).
+// Refused, naming the type parameter in the bound it lacks (it read `Comparable<>`).
 import console
 import string
-import hash
+trait Comparable<K>:
+    fn compare(self: &Self, key: &K) -> Bool
 
 
-fn inner<Q: Any + Equivalent<K>, K: Any>(q: &Q, k: &K) -> Bool:
-    return q.equivalent(k)
+fn inner<Q: Any + Comparable<K>, K: Any>(q: &Q, k: &K) -> Bool:
+    return q.compare(k)
 
-fn outer<T: Any + Eq>(a: &T, b: &T) -> Bool:
+fn outer<T: Any>(a: &T, b: &T) -> Bool:
     return inner(a, b)
 
 fn main(console: Console<Write>):

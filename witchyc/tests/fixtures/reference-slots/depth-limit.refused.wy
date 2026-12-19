@@ -1,0 +1,5 @@
+fn too_deep(p: &&&&&&&&&&&&&&&&&U64):
+    return
+
+fn main():
+    return

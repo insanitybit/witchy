@@ -37,16 +37,20 @@ impl Checker<'_> {
         if method != "deref" || !arguments.is_empty() { return Ok(None); }
         let a::Expression::Name(name) = &receiver.kind else { return Ok(None) };
         let Some(local) = self.scope.get(name).copied() else { return Ok(None) };
-        if matches!(local.ty, Ty::Borrow { .. }) || !self.stable_deref(local.ty) { return Ok(None); }
-        let boxed = matches!(local.ty, Ty::OwnedBox(_));
+        let (owner, borrowed) = match local.ty {
+            Ty::Borrow { pointee, .. } => (pointee.ty(), true),
+            ty => (ty, false),
+        };
+        if !self.stable_deref(owner) { return Ok(None); }
+        let boxed = matches!(owner, Ty::OwnedBox(_));
         // The method is the standard library's, not one a program wrote under the name.
         if !boxed {
-            let Some(owner) = self.layouts.nominal(local.ty).map(str::to_string) else { return Ok(None) };
+            let Some(owner) = self.layouts.nominal(owner).map(str::to_string) else { return Ok(None) };
             let key = crate::compiler::methods::name(&owner, "deref");
             if !self.signatures.get(&key).is_some_and(|sig| self.reach.packages.is_empty() || self.reach.standard(sig.module)) { return Ok(None); }
         }
         let call = if boxed {
-            let lent = a::Expr { kind: a::Expression::Unary("&", receiver.clone()), span: receiver.span.clone() };
+            let lent = if borrowed { (**receiver).clone() } else { a::Expr { kind: a::Expression::Unary("&", receiver.clone()), span: receiver.span.clone() } };
             let function = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name("memory".into()), span: callee.span.clone() }), "box_ref".into()), span: callee.span.clone() };
             a::Expr { kind: a::Expression::Call(Box::new(function), vec![lent]), span: expr.span.clone() }
         } else {
@@ -55,6 +59,7 @@ impl Checker<'_> {
         };
         let mark = self.carried.len();
         let value = self.expr_inner(&call, expected)?;
+        if borrowed { return Ok(Some(value)); }
         let heap = self.path_loan(local.id, vec![DEREF]);
         let mut moved = Vec::new();
         for loan in &mut self.carried[mark..] {

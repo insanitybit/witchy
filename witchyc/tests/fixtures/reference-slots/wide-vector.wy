@@ -1,0 +1,12 @@
+import console
+import vec
+import option
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut words: Vec<&str> = Vec.new()
+    let _ = words.push_mut(&allocator, "café")
+    let _ = words.push_mut(&allocator, "lime")
+    for slot in &words:
+        let word = *slot
+        console.print(word)
+    words.close()

@@ -118,8 +118,12 @@ impl Checker<'_> {
                 && self.signatures.get(bare).is_some_and(|sig| sig.module == file && sig.public) { return bare.to_string(); }
             return name.to_string();
         }
-        let own = format!("{name}@{module}");
-        if self.signatures.contains_key(&own) { return own; }
+        // All module-qualified keys are indexed at header collection.
+        // Image recording also needs the exact negative lookup.
+        if self.signatures.recording() || self.others.contains_key(name) {
+            let own = format!("{name}@{module}");
+            if self.signatures.contains_key(&own) { return own; }
+        }
         // A method, or a function the compiler wrote: found by its type, asked at the call.
         if name.contains(['.', '#']) || self.reach.language.contains(name) { return name.to_string(); }
         // The only function of this name in the program: this file's own, or one a file this

@@ -1,0 +1,13 @@
+import console
+
+fn copy<'outer, 'inner: 'outer>(p: &'outer &'inner U64) -> &'inner U64:
+    return *p
+
+fn main(console: Console<Write>):
+    let one: U64 = 1
+    let two: U64 = 2
+    let mut p = &one
+    let old = copy(&p)
+    p = &two
+    console.print_int(*old)
+    console.print_int(*p)

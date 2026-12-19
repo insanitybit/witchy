@@ -1,0 +1,10 @@
+import console
+
+type Point:
+    id: U64
+
+fn main(console: Console<Write>):
+    let point = Point(2)
+    let p = &point
+    let q = &p
+    console.print_int(q.id)

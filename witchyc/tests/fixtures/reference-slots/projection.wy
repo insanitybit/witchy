@@ -1,0 +1,11 @@
+import console
+import string
+
+fn show(console: &Console<Write>, word: &str):
+    console.print(word)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(word): String = String.from_str(&allocator, "borrowed") else Err(e):
+        return
+    show(&console, &word)
+    word.close()

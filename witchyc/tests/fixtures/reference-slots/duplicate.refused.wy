@@ -1,0 +1,6 @@
+fn duplicate<T>(x: T) -> (T, T):
+    return (x, x)
+
+fn main():
+    let mut n: U64 = 0
+    let pair = duplicate(&mut n)

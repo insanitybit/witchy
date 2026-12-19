@@ -1,0 +1,22 @@
+import console
+import vec
+
+fn count(xs: &[U64]) -> U64:
+    return xs.len()
+
+fn read(p: &U64) -> U64:
+    return *p
+
+fn relay(xs: &Vec<U64>, p: &Box<U64>) -> U64:
+    return count(xs) + read(p)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<U64>, U64> = memory.try_box(&allocator, 8)
+    let Ok(p) = made else Err(n):
+        return
+    let mut xs: Vec<U64> = Vec.new()
+    let _ = xs.push_mut(&allocator, 1)
+    console.print_int(count(&xs) + read(&p))
+    console.print_int(relay(&xs, &p))
+    xs.close()
+    let _ = memory.unbox(p)

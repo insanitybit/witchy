@@ -1,0 +1,6 @@
+fn bad<'a>(p: &'a U64) -> &'a &'a U64:
+    let local = p
+    return &local
+
+fn main():
+    return

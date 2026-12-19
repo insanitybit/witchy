@@ -1,5 +1,4 @@
-// Refused: `for r in &all` over a `Vec<&U64>` would give a `&&U64`, which no type is
-// (review of stage 5, `m9`)
+// Closing the backing vector would invalidate a live stored reference.
 import console
 import vec
 import option

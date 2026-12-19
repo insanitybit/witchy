@@ -1,0 +1,11 @@
+type Node<G>:
+    index: U64
+
+fn mark<G: Brand>(n: Node<G>) -> U64:
+    return n.index
+
+specialize<U64> fn mark(n: Node<U64>) -> U64:
+    return 1
+
+fn main():
+    return

@@ -119,7 +119,10 @@ impl Emitter<'_> {
         self.save_stack(out, Ty::U64)
     }
     pub(super) fn pointer(&mut self, out: &mut Vec<u8>, place: &Place) {
-        if place.pointer { get(out, place.root); }
+        if place.pointer {
+            // The pointer itself can live in an address-taken slot.
+            self.read_local(out, place.root, self.locals[place.root as usize]);
+        }
         else if self.base.is_none() && self.frame.bytes == 0 {
             // Every addressed root takes no bytes (a tuple or record of permission tokens alone):
             // there is no frame, and no access reads through the address. The top of the stack
@@ -208,7 +211,7 @@ impl Emitter<'_> {
                 let at: BTreeMap<u32, u64> = cells.iter().map(|cell| (cell.slot, cell.byte_offset)).collect();
                 let pointer = *pointer;
                 let read = |out: &mut Vec<u8>, offset: u64, ty: Ty| {
-                    get(out, pointer);
+                    self.read_local(out, pointer, self.locals[pointer as usize]);
                     if offset != 0 { Self::i32_const(out, offset as u32); out.push(0x6a); }
                     Self::memory(out, ty, false);
                 };
@@ -344,7 +347,7 @@ impl Emitter<'_> {
                     // Only the live variant's cells are written: the others share its bytes.
                     let guard = &guards[cell.slot as usize];
                     if !guard.is_empty() { Self::live(out, guard, &mut |out, tag| get(out, source + tag)); out.extend([0x04, 0x40]); }
-                    get(out, *pointer);
+                    self.read_local(out, *pointer, self.locals[*pointer as usize]);
                     if cell.byte_offset != 0 { Self::i32_const(out, cell.byte_offset as u32); out.push(0x6a); }
                     get(out, source + cell.slot);
                     Self::memory(out, cell.ty, true);

@@ -1,0 +1,14 @@
+import console
+import string
+
+fn show(console: &Console<Write>, word: &str):
+    console.print(word)
+
+fn relay(console: &Console<Write>, word: &String):
+    show(console, word)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(word): String = String.from_str(&allocator, "view") else Err(e):
+        return
+    relay(&console, &word)
+    word.close()

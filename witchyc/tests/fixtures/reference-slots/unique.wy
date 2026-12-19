@@ -1,0 +1,10 @@
+import console
+
+fn pass<T: Any>(x: T) -> T:
+    return x
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 3
+    let p = pass(&mut n)
+    *p += 1
+    console.print_int(n)

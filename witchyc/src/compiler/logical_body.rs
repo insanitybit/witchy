@@ -458,6 +458,25 @@ pub(super) struct Program {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[derive(witchy_library_image::Image)]
+pub(super) enum SlotBase {
+    Param(FunctionId, u32),
+    Unsigned(Scalar),
+    I64,
+    F64,
+    Bool,
+    Allocation(u32),
+    OwnedBox(u32),
+    Pointer(PointerKind, u32),
+    Aggregate(u32),
+    Sum(u32),
+    Slice(u32),
+}
+
+/// The high bit of the path is a sentinel. Low bits describe successively
+/// deeper reference slots, starting at the outermost stored reference.
+/// The surrounding Borrow still carries its own mutability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(witchy_library_image::Image)]
 pub(super) enum Pointee {
     Unit,
     Param(FunctionId, u32),
@@ -477,10 +496,49 @@ pub(super) enum Pointee {
     Sum(u32),
     Slice(u32),
     Token(Ghost, u32),
+    Slot(SlotBase, u32),
 }
 impl Pointee {
+    fn slot(self, mutable: bool) -> Option<Self> {
+        let (base, path) = match self {
+            Self::Slot(base, path) => (base, path),
+            Self::Param(a, b) => (SlotBase::Param(a, b), 1),
+            Self::Unsigned(a) => (SlotBase::Unsigned(a), 1),
+            Self::I64 => (SlotBase::I64, 1),
+            Self::F64 => (SlotBase::F64, 1),
+            Self::Bool => (SlotBase::Bool, 1),
+            Self::Allocation(a) => (SlotBase::Allocation(a), 1),
+            Self::OwnedBox(a) => (SlotBase::OwnedBox(a), 1),
+            Self::Pointer(a, b) => (SlotBase::Pointer(a, b), 1),
+            Self::Aggregate(a) => (SlotBase::Aggregate(a), 1),
+            Self::Sum(a) => (SlotBase::Sum(a), 1),
+            Self::Slice(a) => (SlotBase::Slice(a), 1),
+            // Unit, erased permissions and host handles have no ordinary slot ABI.
+            _ => return None,
+        };
+        Some(Self::Slot(base, path.checked_mul(2)? | u32::from(mutable)))
+    }
+
+    fn unnest(base: SlotBase, path: u32) -> Self {
+        if path > 1 { return Self::Slot(base, path); }
+        match base {
+            SlotBase::Param(a, b) => Self::Param(a, b),
+            SlotBase::Unsigned(a) => Self::Unsigned(a),
+            SlotBase::I64 => Self::I64,
+            SlotBase::F64 => Self::F64,
+            SlotBase::Bool => Self::Bool,
+            SlotBase::Allocation(a) => Self::Allocation(a),
+            SlotBase::OwnedBox(a) => Self::OwnedBox(a),
+            SlotBase::Pointer(a, b) => Self::Pointer(a, b),
+            SlotBase::Aggregate(a) => Self::Aggregate(a),
+            SlotBase::Sum(a) => Self::Sum(a),
+            SlotBase::Slice(a) => Self::Slice(a),
+        }
+    }
+
     pub fn from_ty(ty: Ty) -> Option<Self> {
         match ty {
+            Ty::Borrow { mutable, pointee } => pointee.slot(mutable),
             Ty::Unit => Some(Self::Unit),
             Ty::Param { owner, index } => Some(Self::Param(owner,index)),
             Ty::Unsigned(s) => Some(Self::Unsigned(s)),
@@ -498,11 +556,10 @@ impl Pointee {
             Ty::Sum(index) => Some(Self::Sum(index)),
             Ty::Slice(index) => Some(Self::Slice(index)),
             Ty::Token(kind, id) => Some(Self::Token(kind, id)),
-            _ => None,
         }
     }
     pub fn ty(self) -> Ty {
-        match self { Self::Unit=>Ty::Unit, Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Allocation(id) => Ty::Allocation(id), Self::OwnedBox(id) => Ty::OwnedBox(id), Self::Pointer(kind, id) => Ty::Pointer(kind, id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index), Self::Token(kind, id) => Ty::Token(kind, id) }
+        match self { Self::Slot(base, path) => Ty::Borrow { mutable: path & 1 != 0, pointee: Self::unnest(base, path >> 1) }, Self::Unit=>Ty::Unit, Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Allocation(id) => Ty::Allocation(id), Self::OwnedBox(id) => Ty::OwnedBox(id), Self::Pointer(kind, id) => Ty::Pointer(kind, id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index), Self::Token(kind, id) => Ty::Token(kind, id) }
     }
 }
 

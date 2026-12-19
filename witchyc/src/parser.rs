@@ -1198,17 +1198,18 @@ impl Parser {
                 else { return Err(self.error("a raw pointer type starts with `*const` or `*mut`")); };
             return Ok(Type::Named(name.to_string(), vec![self.ty()?]));
         }
-        if self.symbol("&") {
+        // In type position the lexer token for conjunction opens two borrows.
+        let pair = self.symbol("&&");
+        if pair || self.symbol("&") {
             let lifetime = match self.token().kind.clone() {
                 Kind::Lifetime(name) => { let at = self.take().span.clone(); self.used_lifetime(&name, &at)?; Some(name) }
                 _ => None,
             };
             let mutable = self.keyword("mut");
-            return Ok(Type::Borrow {
-                mutable,
-                inner: Box::new(self.ty()?),
-                lifetime,
-            });
+            let loan = Type::Borrow { mutable, inner: Box::new(self.ty()?), lifetime };
+            return Ok(if pair {
+                Type::Borrow { mutable: false, inner: Box::new(loan), lifetime: None }
+            } else { loan });
         }
         if let Kind::Lifetime(name) = &self.token().kind {
             return Err(self.error(format!("`{name}` is a lifetime, not a type: it is written after `&` (`&{name} T`) or among a type's arguments (`Span<{name}>`)")));
@@ -1490,6 +1491,7 @@ impl Parser {
             if !public { return Err(self.error("`sealed fn` is written `pub sealed fn`: it offers a function to the other files of its package, and a function without `pub` is its own file's already")); }
             self.take();
         }
+        let case = self.specialization()?;
         let const_fn = self.keyword("const");
         if const_fn && !matches!(&self.token().kind, Kind::Name(n) if n == "fn") {
             return Err(self.error("expected a function after `const`"));
@@ -1501,6 +1503,7 @@ impl Parser {
         if self.keyword("fn") {
             let at = self.token().span.clone();
             let mut function = self.function()?;
+            if let Some(suffix) = case { function.name.push_str(&suffix); }
             function.const_fn = const_fn;
             function.pure = pure;
             function.nopanic = nopanic;
@@ -1685,6 +1688,10 @@ impl Parser {
                     continue;
                 }
                 let public = self.keyword("pub");
+                let case = self.specialization()?;
+                if case.is_some() && implements.is_some() {
+                    return Err(self.error("specialize a method inside its inherent impl"));
+                }
                 let const_fn = self.keyword("const");
                 let pure = self.keyword("pure");
                 let at = self.token().span.clone();
@@ -1741,6 +1748,7 @@ impl Parser {
                     return Err(self.error(format!("expected method declaration: an `impl` holds methods, each starting with `fn`; found {found}")));
                 }
                 let mut method = self.function()?;
+                if let Some(suffix) = case { method.name.push_str(&suffix); }
                 method.const_fn = const_fn;
                 method.pure = pure;
                 method.nopanic = nopanic;
@@ -2255,6 +2263,19 @@ impl Parser {
         let at = self.token().span.start;
         self.modules.iter().filter(|start| **start <= at).count().saturating_sub(1) as u32
     }
+    // '$' cannot be spelled in a source identifier.
+    fn specialization(&mut self) -> Result<Option<String>, Diagnostic> {
+        if !self.keyword("specialize") { return Ok(None); }
+        self.expect(Kind::Symbol("<"))?;
+        let mut types = vec![self.name()?];
+        while self.symbol(",") { types.push(self.name()?); }
+        self.expect(Kind::Symbol(">"))?;
+        if !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "pure" | "nopanic")) {
+            return Err(self.error("a specialization needs a function body"));
+        }
+        Ok(Some(["$case$", &types.join(",")].concat()))
+    }
+
     fn function(&mut self) -> Result<Function, Diagnostic> {
         // A method's own type and lifetime parameters are not in scope in the next method.
         let outer = self.generic_scope.len();

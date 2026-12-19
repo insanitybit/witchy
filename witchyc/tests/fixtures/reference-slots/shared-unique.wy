@@ -1,0 +1,11 @@
+import console
+
+fn inspect(p: &&mut U64) -> U64:
+    return **p
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 2
+    let x = &mut n
+    console.print_int(inspect(&x))
+    *x = 6
+    console.print_int(n)

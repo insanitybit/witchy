@@ -1,0 +1,17 @@
+import console
+
+type Point:
+    n: U64
+
+impl Point:
+    fn number(self: &Point) -> U64:
+        return self.n
+
+fn inspect(p: &&&Point) -> U64:
+    return p.number() + p.n
+
+fn main(console: Console<Write>):
+    let value = Point(9)
+    let p = &value
+    let q = &p
+    console.print_int(inspect(&q))

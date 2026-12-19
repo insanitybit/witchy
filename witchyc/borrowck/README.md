@@ -688,3 +688,20 @@ lake build                      # checker, semantics and proof (about 30 s from 
 
 The project uses core Lean and Std only, with no Mathlib. It builds with
 `-DwarningAsError=true`.
+
+### Addressable reference bindings
+
+The emitter uses a one-field record for a reference whose own binding is
+addressed. Each nested descriptor has its own lifetime arguments. A chain
+of shared reads becomes a sequence of field copies. A unique inner reference
+cannot be copied. For the single-lifetime inner case the emitter uses an
+external projection signature with the result tied to the reborrow of the
+outer slot. The model checks permission for that reborrow. Its theorem
+assumes the external operation honours its signature.
+
+The invariant-call difference for two mutable views applies to a slot as
+well. The compiler joins a new target into a caller's local slot at a call.
+The model requires its loan to be present already. Compare the two retarget
+fixtures and the refusal to store a callee local in the caller's slot.
+The generated corpus adds nested shared reads, loops, record wrappers and
+assignments during live slot loans to every 64th seed from 2000 onward.

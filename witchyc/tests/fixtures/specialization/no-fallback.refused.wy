@@ -1,0 +1,5 @@
+specialize<U64> fn tag(x: U64) -> U64:
+    return 1
+
+fn main():
+    return

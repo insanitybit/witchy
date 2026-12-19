@@ -450,7 +450,7 @@ impl Checker<'_> {
     fn free_view_storage(&mut self, arg: &Expr, borrowed: &mut Vec<u32>, mark: usize) {
         if let (Ty::Borrow { mutable: false, pointee }, Value::Address(place)) = (arg.ty, &arg.kind)
             && !place.pointer && place.projections.is_empty() && !self.layouts.lends_unique(pointee.ty()) {
-            let entry = (place.identity, vec![VIEW_ITSELF]);
+            let entry = (place.identity, if matches!(place.root_ty, Ty::Borrow { .. }) { vec![VIEW_ITSELF, 0] } else { vec![VIEW_ITSELF] });
             if let Some(index) = self.paths.iter().position(|known| *known == entry) {
                 let root = FIELD_LOAN + index as u32;
                 if self.free_carried(mark, root) && let Some(at) = borrowed.iter().position(|taken| *taken == root) { borrowed.remove(at); }
@@ -622,7 +622,7 @@ impl Checker<'_> {
             if *loan & UNIQUE == 0 { return None; }
             let (id, path) = self.decode(*loan & !UNIQUE);
             // A view's own storage (`VIEW_ITSELF`) is the whole of it too.
-            if id < self.parameters || !(path.is_empty() || path == [VIEW_ITSELF]) || self.locals[id as usize].ty != pointee.ty() { return None; }
+            if id < self.parameters || !(path.is_empty() || path == [VIEW_ITSELF] || path == [VIEW_ITSELF, 0]) || self.locals[id as usize].ty != pointee.ty() { return None; }
             if found.is_some_and(|q| q != id) { return None; }
             found = Some(id);
         }

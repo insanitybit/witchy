@@ -1,0 +1,16 @@
+import console
+
+fn tag<T>(value: T) -> U64:
+    return 0
+
+specialize<U64> fn tag(value: U64) -> U64:
+    return 1
+
+fn forward<T>(value: T) -> U64:
+    return tag(value)
+
+fn main(console: Console<Write>):
+    let n: U64 = 42
+    console.print_int(tag(n))
+    console.print_int(forward(n))
+    console.print_int(forward(false))

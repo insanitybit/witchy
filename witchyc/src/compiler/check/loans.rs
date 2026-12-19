@@ -8,7 +8,8 @@ impl Checker<'_> {
         Ok(())
     }
     pub(super) fn available(&self, place: &Place) -> Result<()> {
-        let checked = if !place.pointer && !self.layouts.properties(place.root_ty).copy {
+        // Reference slots are tracked by loans. Only owners have a Flow slot.
+        let checked = if !place.pointer && !matches!(place.root_ty, Ty::Borrow { .. }) && !self.layouts.properties(place.root_ty).copy {
             self.flow.require_owned(place.identity)
         } else { self.flow.require(place.identity) };
         // Name the value (Flow knows slots, not names).

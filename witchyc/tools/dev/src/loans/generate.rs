@@ -132,7 +132,30 @@ pub struct Program {
 }
 
 pub fn generate(seed: u64) -> Program {
-    Generator::new(seed).program(seed)
+    let mut program = Generator::new(seed).program(seed);
+    // Add a separate function without disturbing the seeded draw sequence
+    // or the existing main. The first 2,000 seeds remain the pinned corpus.
+    if seed >= 2000 && seed % 64 == 0 {
+        let variant = seed / 64;
+        let depth = 2 + variant as usize % 4;
+        let mut body = String::from("\nfn check_slots(input: &U64) -> U64:\n    let mut p1 = input\n");
+        for i in 2..=depth {
+            body.push_str(&format!("    let p{i} = &p{}\n", i-1));
+        }
+        if variant & 4 != 0 { body.push_str("    p1 = input\n"); }
+        if variant & 8 != 0 {
+            body.push_str("    let mut i: U64 = 0\n    while i < 2:\n        i += 1\n");
+            body.push_str(&format!("        let seen = {}p{depth}\n", "*".repeat(depth)));
+        }
+        body.push_str(&format!("    let copy = {}p{depth}\n", "*".repeat(depth - 1)));
+        if variant & 16 != 0 {
+            body.push_str("    let wrapped = Ref1(copy, 1)\n    let inner = wrapped.r\n    return *inner\n");
+        } else {
+            body.push_str("    return *copy\n");
+        }
+        program.text.push_str(&body);
+    }
+    program
 }
 
 struct Generator {

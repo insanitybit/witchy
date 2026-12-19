@@ -4,6 +4,8 @@ use super::ir::Ty;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Pointee {
+    // An addressable descriptor. The typed load carries the inner type.
+    Slot,
     Unit,
     Unsigned(Scalar),
     I64,
@@ -22,6 +24,7 @@ pub(super) enum Pointee {
 impl Pointee {
     pub fn from_ty(ty: Ty) -> Option<Self> {
         match ty {
+            Ty::Borrow { .. } => Some(Self::Slot),
             Ty::Unit => Some(Self::Unit),
             Ty::Unsigned(s) => Some(Self::Unsigned(s)),
             Ty::I64 => Some(Self::I64),

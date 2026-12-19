@@ -201,9 +201,10 @@ impl Checker<'_> {
         }
         let reference = matches!(local.ty, Ty::Borrow { .. });
         // A record's own storage may be lent (`&record`, `&mut record.count`): that conflicts.
-        // A reference local is never lent itself, only reborrowed through.
+        // A reference may also have its own slot lent. Ordinary reborrows
+        // through an unaddressed cursor still allow a strong update.
         let place = Place { root: local.id, identity: local.id, root_ty: local.ty, ty: local.ty, pointer: false, mutable: true, projections: Vec::new() };
-        if !reference { let id = self.loan_id(&place); self.access(id, true)?; }
+        if !reference || self.addressed.contains(&local.id) { let id = self.loan_id(&place); self.access(id, true)?; }
         let mark = self.carried.len();
         let written = value.span.clone();
         self.parted = None;

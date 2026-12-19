@@ -107,6 +107,41 @@ impl Checker<'_> {
         let brief = std::mem::take(&mut self.brief_lend);
         let Ty::Borrow { mutable, pointee } = expected else { return self.expect(expr, expected); };
         self.count()?;
+        // Only a fixed shared target can request a projection. No
+        // conversion participates in generic inference or impl selection.
+        let projection = match &expr.kind {
+            a::Expression::Unary("&", receiver) if !mutable => match &receiver.kind {
+                a::Expression::Name(n) => self.scope.get(n).map(|l| (receiver.as_ref(), l.ty)),
+                _ => None,
+            },
+            a::Expression::Name(name) if !mutable => self.scope.get(name).and_then(|local| match local.ty {
+                Ty::Borrow { pointee: from, .. } if from != pointee => Some((expr, from.ty())),
+                _ => None,
+            }),
+            _ => None,
+        };
+        if let Some((receiver, owner)) = projection
+            && owner != pointee.ty()
+        {
+            let fits = match owner {
+                Ty::OwnedBox(id) => self.layouts.element_layouts()[id as usize].element == pointee.ty(),
+                _ if self.layouts.nominal(owner) == Some("String") => Some(expected) == self.layouts.known_str_borrow(),
+                _ if self.layouts.nominal(owner) == Some("Vec") => matches!(pointee, Pointee::Slice(id)
+                    if !self.layouts.is_str(id) && self.layouts.record_argument(owner, "T") == Some(self.layouts.slice_element(id))),
+                _ => false,
+            };
+            if fits && self.stable_deref(owner) {
+                let method = a::Expr { kind: a::Expression::Field(Box::new(receiver.clone()), "deref".into()), span: expr.span.clone() };
+                let call = a::Expr { kind: a::Expression::Call(Box::new(method), Vec::new()), span: expr.span.clone() };
+                if let Some(value) = self.deref_call(&call, Some(expected))? {
+                    if value.ty != expected { return Err(error("incompatible shared projection")); }
+                    return Ok(value);
+                }
+            }
+        }
+        if !mutable && matches!(expr.kind, a::Expression::Unary("*", _)) && self.hint(expr) == Some(expected) {
+            return self.expr_expected(expr, Some(expected));
+        }
         // A reference read out of a record that holds one is passed on as the value it is.
         if !mutable && matches!(expr.kind, a::Expression::Field(..)) && self.hint(expr) == Some(expected) {
             return self.expr_expected(expr, Some(expected));
@@ -200,7 +235,15 @@ impl Checker<'_> {
                 return Err(error("a value with no name cannot be changed through a reference: bind it with `let mut` first")),
             a::Expression::Unary(op @ ("&" | "&mut"), target) => {
                 if (*op == "&mut") != mutable { return Err(error("borrow argument mutability mismatch")); }
-                self.place(target)?
+                // Address the binding itself only for an explicit borrow of a slot.
+                // Ordinary parameter forwarding still reborrows the target.
+                if let a::Expression::Name(name) = &target.kind
+                    && let Some(local) = self.scope.get(name)
+                    && matches!(local.ty, Ty::Borrow { .. }) && pointee.ty() == local.ty
+                {
+                    Place { root: local.id, identity: local.id, root_ty: local.ty,
+                        ty: local.ty, pointer: false, mutable: local.mutable, projections: Vec::new() }
+                } else { self.place(target)? }
             }
             _ => return Err(error("borrow arguments require temporary references or parameter reborrows")),
         };
@@ -217,7 +260,7 @@ impl Checker<'_> {
         // (docs/design-references-to-views.md, step 1). A value of a type parameter
         // held as a view is one.
         // A sum that holds references (`Option<&'a Node<'a>>`) is lent whole as a view is.
-        let whole_view = place.projections.is_empty() && (self.layouts.view(place.root_ty) || (!place.pointer && matches!(place.root_ty, Ty::Sum(_)) && self.layouts.lends(place.root_ty)));
+        let whole_view = place.projections.is_empty() && ((!place.pointer && matches!(place.root_ty, Ty::Borrow { .. })) || self.layouts.view(place.root_ty) || (!place.pointer && matches!(place.root_ty, Ty::Sum(_)) && self.layouts.lends(place.root_ty)));
         // A part that holds no reference (`&mut w.pos`) is lent like any field: the view has a
         // place in the frame, and the loan covers that field's path (adversarial review round 23).
         let plain_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && !self.layouts.lends(place.ty);
@@ -244,7 +287,11 @@ impl Checker<'_> {
             self.inherit(place.root);
         } else if whole_view {
             // `&v` of a view: a loan on its storage, kept apart from what it carries.
-            let entry = (place.identity, vec![VIEW_ITSELF]);
+            // A reference parameter has two storage locations. Its binding
+            // lives here even when its referent is in the caller's frame.
+            let entry = (place.identity, if !place.pointer && matches!(place.root_ty, Ty::Borrow { .. }) {
+                vec![VIEW_ITSELF, 0]
+            } else { vec![VIEW_ITSELF] });
             let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
             self.loan(FIELD_LOAN + index as u32, mutable)?;
             self.inherit(place.root);
@@ -271,7 +318,7 @@ impl Checker<'_> {
         let field = match &expr.kind {
             a::Expression::Field(..) => expr,
             a::Expression::Unary("&" | "&mut", inner) => match &inner.kind {
-                a::Expression::Unary("*", field) if matches!(field.kind, a::Expression::Field(..)) => field,
+                a::Expression::Unary("*", field) if matches!(field.kind, a::Expression::Field(..) | a::Expression::Unary("*", _)) => field,
                 _ => return None,
             },
             _ => return None,
@@ -350,6 +397,9 @@ impl Checker<'_> {
     /// `&str` is what is expected: then it is the literal itself.
     pub(super) fn collapsed<'e>(&self, expr: &'e a::Expr, expected: Option<Ty>) -> Option<&'e a::Expr> {
         let a::Expression::Unary("&", inner) = &expr.kind else { return None };
+        // A fixed slot parameter needs the descriptor's address. Keep the
+        // existing slice reborrow shorthand only where a single view is wanted.
+        if matches!(expected, Some(Ty::Borrow { pointee: Pointee::Slot(..), .. })) { return None; }
         if self.literal(inner) { return (expected.is_some() && expected == self.layouts.known_str_borrow()).then_some(&**inner); }
         matches!(self.hint(inner), Some(Ty::Borrow { mutable: false, pointee: Pointee::Slice(_) })).then_some(&**inner)
     }

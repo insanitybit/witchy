@@ -219,7 +219,10 @@ impl<'p> Emitter<'p> {
                 match self.shape(p)? {
                     Shape::Int => Ok(Shape::Ref { mutable, pointee: None }),
                     Shape::Adt(name, n) => Ok(Shape::Ref { mutable, pointee: Some((name, n)) }),
-                    Shape::Ref { .. } => out("reference to a reference", self.show(t)),
+                    Shape::Ref { .. } => {
+                        let slot = self.adt(p)?;
+                        Ok(Shape::Ref { mutable, pointee: Some((slot.name, slot.nlts)) })
+                    }
                 }
             }
             // A type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a
@@ -267,6 +270,17 @@ impl<'p> Emitter<'p> {
     }
 
     fn make_adt(&mut self, t: Ty) -> R<Adt> {
+        // A reference in addressable storage is a one-field record in
+        // the core. Its field has exactly the inner reference's origins.
+        if matches!(t, Ty::Borrow { .. } | Ty::Param { .. }) {
+            let n = self.slots(t)?;
+            let names: Vec<String> = (0..n).map(|i| format!("r{i}")).collect();
+            let field = self.with_names(t, &names);
+            let name = self.fresh_name("ReferenceSlot");
+            self.adt_text.push(format!("(struct {name} (lt {}) (value {field}))", names.join(" ")));
+            return Ok(Adt { name: name.clone(), nlts: n, record: true,
+                variants: vec![(name, vec![("value".into(), t, true)])] });
+        }
         let shown = self.show(t);
         let Some(nominal) = self.layouts.nominal(t).map(str::to_string) else { return out("anonymous record or sum", shown) };
         let args = self.layouts.arguments(t);
@@ -588,7 +602,26 @@ impl<'p> Emitter<'p> {
                 b.locals.push((unique, String::new(), *t));
                 b.scope.last_mut().unwrap().push((pname.clone(), local));
             }
-            let (stmts, _) = b.block_inner(body, false)?;
+            let addressed = std::cell::RefCell::new(BTreeSet::new());
+            for stmt in body {
+                stmt.any_expr(&|expr| {
+                    if let a::Expression::Unary("&" | "&mut", inner) = &expr.kind
+                        && let a::Expression::Name(name) = &inner.kind {
+                        addressed.borrow_mut().insert(name.clone());
+                    }
+                    false
+                });
+            }
+            b.slot_names = addressed.into_inner();
+            let mut stmts = Vec::new();
+            for (i, ((pname, _), &ty)) in f.parameters.iter().zip(&params).enumerate() {
+                if b.slot_names.contains(pname) && matches!(ty, Ty::Borrow { .. } | Ty::Param { .. }) {
+                    let slot = b.wrap_slot(pname, i, ty)?;
+                    b.scope[0][i].1 = slot;
+                }
+            }
+            stmts.append(&mut b.pending);
+            stmts.extend(b.block_inner(body, false)?.0);
             let mut text = format!("(fn {name}");
             if !lts.is_empty() { let _ = write!(text, " (lt {})", lts.join(" ")); }
             if !outlives.is_empty() { let _ = write!(text, " (outlives {})", outlives.iter().map(|(a, b)| format!("({a} {b})")).collect::<Vec<_>>().join(" ")); }
@@ -637,6 +670,8 @@ struct Body<'e, 'p> {
     generics: Vec<String>,
     /// The core locals: name, type text (empty for a parameter), Witchy type.
     locals: Vec<(String, String, Ty)>,
+    slot_names: BTreeSet<String>,
+    slots: BTreeSet<usize>,
     names: BTreeSet<String>,
     scope: Vec<Vec<(String, usize)>>,
     /// Statements of the statement being lowered: temporaries made for it come first.
@@ -654,7 +689,7 @@ struct Body<'e, 'p> {
 
 impl<'e, 'p> Body<'e, 'p> {
     fn new(e: &'e mut Emitter<'p>, f: &'e a::Function, sig: &Signature) -> Self {
-        Body { e, f, result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), deferred: Vec::new(), loops: Vec::new(), chosen: Vec::new() }
+        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), deferred: Vec::new(), loops: Vec::new(), chosen: Vec::new() }
     }
     fn unique(&mut self, wanted: &str) -> String {
         let base = atom(wanted);
@@ -679,6 +714,7 @@ impl<'e, 'p> Body<'e, 'p> {
 
     fn place_text(&self, p: &CPlace) -> String {
         let mut s = self.lname(p.root).to_string();
+        if self.slots.contains(&p.root) { s = format!("(. {s} value)"); }
         if let Some(f) = &p.pf { s = format!("(. {s} {f})"); }
         if p.deref { s = format!("(* {s})"); }
         if let Some(f) = &p.qf { s = format!("(. {s} {f})"); }
@@ -846,12 +882,38 @@ impl<'e, 'p> Body<'e, 'p> {
         Ok((if lowered.is_empty() { vec!["(skip)".into()] } else { lowered }, leaves))
     }
 
+    fn wrap_slot(&mut self, wanted: &str, source: usize, ty: Ty) -> R<usize> {
+        let adt = self.e.adt(ty)?;
+        let slot = self.new_local(wanted, ty)?;
+        let args = (0..adt.nlts).map(|i| format!("l{i}")).collect::<Vec<_>>().join(" ");
+        self.locals[slot].1 = format!("({} {args})", adt.name);
+        self.slots.insert(slot);
+        self.pending.push(format!("(let {} (con {} (move {})))", self.lname(slot), adt.name, self.lname(source)));
+        Ok(slot)
+    }
+
+    fn borrow_place(&self, p: &CPlace, ty: Ty) -> R<String> {
+        if matches!(ty, Ty::Borrow { .. } | Ty::Param { .. }) {
+            if p.deref && p.qf.as_deref() == Some("value") {
+                return Ok(self.place_text(&CPlace { qf: None, ..p.clone() }));
+            }
+            if self.slots.contains(&p.root) && !p.deref && p.pf.is_none() {
+                return Ok(self.lname(p.root).to_owned());
+            }
+            return out("addressed reference projection", self.place_text(p));
+        }
+        Ok(self.place_text(p))
+    }
+
     /// `let name = value`: a new local holding the value.
     fn into_new(&mut self, name: &str, value: &a::Expr, expected: Option<Ty>) -> R<usize> {
         let (rv, t) = self.rvalue_typed(value, expected)?;
         let t = expected.unwrap_or(t);
         let local = self.new_local(name, t)?;
         self.pending.push(format!("(let {} {rv})", self.lname(local)));
+        if self.slot_names.contains(name) && matches!(t, Ty::Borrow { .. } | Ty::Param { .. }) {
+            return self.wrap_slot(name, local, t);
+        }
         Ok(local)
     }
 
@@ -860,11 +922,37 @@ impl<'e, 'p> Body<'e, 'p> {
     /// A right-hand side for an assignment of a whole local: a borrow or a call made in place, or
     /// an operand.
     fn rvalue_typed(&mut self, value: &a::Expr, expected: Option<Ty>) -> R<(String, Ty)> {
+        // A second dereference through a unique field cannot copy the
+        // field. Model projection as a call borrowing the *slot* for the
+        // lifetime of its result. In particular no lifetime of the inner
+        // unique reference may extend that loan.
+        if let a::Expression::Unary(op @ ("&" | "&mut"), target) = &value.kind
+            && let a::Expression::Unary("*", inner) = &target.kind
+            && let a::Expression::Unary("*", base) = &inner.kind
+            && let a::Expression::Name(n) = &base.kind
+            && let Some(l) = self.lookup(n)
+            && let Ty::Borrow { pointee: slot, .. } = self.locals[l].2
+            && let Ty::Borrow { mutable: true, pointee } = slot.ty()
+            && self.e.slots(slot.ty())? == 1
+        {
+            let mutable = *op == "&mut";
+            let param = Ty::Borrow { mutable, pointee: slot };
+            let result = Ty::Borrow { mutable, pointee };
+            let input = self.e.with_names(param, &["s".into(), "a".into()]);
+            let output = self.e.with_names(result, &["s".into()]);
+            let name = self.e.fresh_name("reborrow-slot");
+            let decl = format!("(extern {name} (lt s a) (outlives (a s)) (params (p {input})) (result {output}))");
+            self.e.externs.insert(name.clone(), (name.clone(), decl));
+            let place = self.place_text(&CPlace { root: l, pf: None, deref: true, qf: None });
+            let arg = self.temp(format!("({op} {place})"), param)?;
+            let arg = self.operand(arg, Use::Pass)?;
+            return Ok((format!("(call {name} {arg})"), result));
+        }
         if let a::Expression::Unary(op @ ("&" | "&mut"), inner) = &value.kind
             && let Some((p, t)) = self.try_place(inner)? {
             let mutable = *op == "&mut";
             let ty = self.borrow_ty(mutable, t)?;
-            return Ok((format!("({op} {})", self.place_text(&p)), ty));
+            return Ok((format!("({op} {})", self.borrow_place(&p, t)?), ty));
         }
         let v = self.expr(value, expected)?;
         let t = self.val_ty(&v);
@@ -890,7 +978,7 @@ impl<'e, 'p> Body<'e, 'p> {
                 if self.e.layouts.properties(t).copy && !matches!(t, Ty::Borrow { mutable: true, .. }) {
                     return Ok(format!("(copy {})", self.place_text(&p)));
                 }
-                let whole = p.pf.is_none() && !p.deref && p.qf.is_none();
+                let whole = !self.slots.contains(&p.root) && p.pf.is_none() && !p.deref && p.qf.is_none();
                 if let Ty::Borrow { mutable: true, .. } = t && how == Use::Pass {
                     // Lent on: a reborrow of what it points at.
                     if p.deref { return out("place too deep", "a `&mut` reached through a reference, lent on"); }
@@ -926,8 +1014,13 @@ impl<'e, 'p> Body<'e, 'p> {
                     return Ok(Some((CPlace { root: l, pf: None, deref: true, qf: None }, pointee.ty())));
                 };
                 let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
-                if p.deref { return out("place too deep", "a place through two references"); }
-                Ok(Some((CPlace { deref: true, ..p }, pointee.ty())))
+                let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+                if p.deref {
+                    if !self.e.layouts.properties(t).copy { return out("unique reborrow through a slot", self.place_text(&p)); }
+                    let Val::Temp(root, _) = self.temp(format!("(copy {})", self.place_text(&p)), t)? else { unreachable!() };
+                    return Ok(Some((CPlace { root, pf: None, deref: true, qf }, pointee.ty())));
+                }
+                Ok(Some((CPlace { deref: true, qf, ..p }, pointee.ty())))
             }
             a::Expression::Field(inner, name) => {
                 if let a::Expression::Name(n) = &inner.kind && self.lookup(n).is_none() { return Ok(None); }
@@ -972,7 +1065,7 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Unary(op @ ("&" | "&mut"), inner) => {
                 let mutable = *op == "&mut";
                 match self.try_place(inner)? {
-                    Some((p, t)) => { let ty = self.borrow_ty(mutable, t)?; self.temp(format!("({op} {})", self.place_text(&p)), ty) }
+                    Some((p, t)) => { let ty = self.borrow_ty(mutable, t)?; self.temp(format!("({op} {})", self.borrow_place(&p, t)?), ty) }
                     None => {
                         if mutable { return out("borrow of a value with no name", "&mut of a temporary"); }
                         let pointee_expected = match expected { Some(Ty::Borrow { pointee, .. }) => Some(pointee.ty()), _ => None };
@@ -1333,7 +1426,7 @@ impl<'e, 'p> Body<'e, 'p> {
 
     fn assign(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
         let Some((p, t)) = self.try_place(target)? else { return out("assignment target", "") };
-        let whole = p.pf.is_none() && !p.deref && p.qf.is_none();
+        let whole = !self.slots.contains(&p.root) && p.pf.is_none() && !p.deref && p.qf.is_none();
         let rhs = if operation == "=" {
             if whole { let rv = self.rvalue(value, Some(t))?; self.pending.push(format!("(:= {} {rv})", self.lname(p.root))); return Ok(()); }
             let v = self.expr(value, Some(t))?;

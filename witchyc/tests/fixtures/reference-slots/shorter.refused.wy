@@ -1,0 +1,6 @@
+fn bad<'a>(slot: &mut &'a U64):
+    let local: U64 = 7
+    *slot = &local
+
+fn main():
+    return

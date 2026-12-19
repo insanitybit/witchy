@@ -573,7 +573,7 @@ pub(super) fn eliminate_with(
     if !f.layout.blocks().any(|b| {
         f.layout
             .block_insts(b)
-            .any(|i| dfg.insts[i].opcode() == Op::Trapnz)
+            .any(|i| dfg.insts[i].opcode() == Op::Trapnz || (!bounds.is_empty() && dfg.insts[i].opcode() == Op::Brif))
     }) {
         return;
     }
@@ -653,6 +653,7 @@ pub(super) fn eliminate_with(
     let mut choices = choices::Choices { remaining: allowance, explain };
     let mut pending = BTreeMap::new();
     let mut remove = vec![];
+    let mut decisions = Vec::new();
     for b in f.layout.blocks() {
         let mut facts: Facts = pending
             .remove(&b)
@@ -774,6 +775,22 @@ pub(super) fn eliminate_with(
                     }
                 }
                 Op::Brif | Op::Jump => {
+                    // A proved unsigned comparison can select the implementation
+                    // even if both operands are dynamic. Keep the original CFG for
+                    // the remaining clients of Flow. Simplification folds the flag.
+                    if mode != "no-guards" && mode != "no-dispatch"
+                        && choices.remaining > 0 && !facts.bounds.is_empty()
+                        && let Data::Brif { arg, .. } = *data
+                        && Facts::comparison(f, arg).is_some()
+                    {
+                        choices.remaining -= 1;
+                        for truth in [true, false] {
+                            if facts.condition(f, arg, truth).is_some_and(|g| facts.proves_range(f, &g)) {
+                                decisions.push((i, dfg.value_type(arg), truth));
+                                break;
+                            }
+                        }
+                    }
                     for (index, call) in data
                         .branch_destination(&dfg.jump_tables, &dfg.exception_tables)
                         .iter()
@@ -821,6 +838,14 @@ pub(super) fn eliminate_with(
             remove.push(trap);
         }
     }
+    for (inst, ty, truth) in decisions {
+        use cranelift_codegen::{cursor::{Cursor, FuncCursor}, ir::InstBuilder};
+        let mut pos = FuncCursor::new(f);
+        pos.goto_inst(inst);
+        let constant = pos.ins().iconst(ty, i64::from(truth));
+        if let Data::Brif { arg, .. } = &mut f.dfg.insts[inst] { *arg = constant; }
+        if explain { eprintln!("{} {inst} proved branch {truth}", f.name); }
+    }
     for i in remove {
         f.layout.remove_inst(i);
     }
@@ -834,6 +859,32 @@ mod tests {
         cursor::{Cursor, FuncCursor},
         ir::{InstBuilder, TrapCode},
     };
+
+    #[test]
+    fn a_proved_lower_bound_decides_only_the_matching_dispatch() {
+        for (limit, expected) in [(63, Some(false)), (64, Some(false)), (65, None)] {
+            let mut f = Function::new();
+            let [entry, wide, small] = [(); 3].map(|_| f.dfg.make_block());
+            for b in [entry, wide, small] { f.layout.append_block(b); }
+            let n = f.dfg.append_block_param(entry, I64);
+            let mut pos = FuncCursor::new(&mut f);
+            pos.goto_bottom(entry);
+            let k = pos.ins().iconst(I64, limit);
+            let flag = pos.ins().icmp(UnsignedLessThan, n, k);
+            let branch = pos.ins().brif(flag, small, &[], wide, &[]);
+            for b in [small, wide] {
+                pos.goto_bottom(b);
+                pos.ins().return_(&[]);
+            }
+            let flow = super::super::alias::Flow::new(&f);
+            eliminate_with(&mut f, &flow, "", &mut 256, &mut 256, &[(n, 64, u64::MAX)], true);
+            let Data::Brif { arg, .. } = f.dfg.insts[branch] else { panic!() };
+            if let Some(answer) = expected {
+                let ValueDef::Result(inst, _) = f.dfg.value_def(arg) else { panic!() };
+                assert!(matches!(f.dfg.insts[inst], Data::UnaryImm { opcode: Op::Iconst, imm } if imm.bits() == i64::from(answer)));
+            } else { assert_eq!(arg, flag); }
+        }
+    }
 
     #[test]
     fn intrinsic_bounds_stop_at_the_actual_unsigned_maximum() {

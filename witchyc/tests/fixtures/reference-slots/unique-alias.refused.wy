@@ -1,0 +1,8 @@
+fn pass<T: Any>(x: T) -> T:
+    return x
+
+fn main():
+    let mut n: U64 = 3
+    let p = pass(&mut n)
+    n = 4
+    *p = 5

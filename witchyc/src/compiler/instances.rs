@@ -144,6 +144,7 @@ fn take_instance(source: &mut Function) -> Function {
     }
 }
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
+    cases: std::collections::HashMap<(FunctionId, Vec<Ty>), FunctionId>,
     constants: std::collections::BTreeMap<u32, Expr>,
     constant_nodes: usize,
     foreign: bool,
@@ -243,30 +244,14 @@ impl Builder {
         Ok(streams)
     }
 
-    fn register(&mut self,definition:FunctionId,arguments:Vec<Ty>)->Result<u32>{
-        debug_assert_eq!(self.functions[definition.0 as usize].definition,definition);
-        // Brands are erased here (docs/design-brands.md): checking is done, a brand is a type
-        // argument only and never a value, and a body generic over one was checked once with it
-        // abstract, so every brand shares one instance.
-        let arguments:Vec<Ty>=arguments.into_iter().map(|t|self.types.erased_brand(t)).collect::<Result<_>>()?;
-        let previous = self.latest[definition.0 as usize];
-        let mut candidate = previous;
-        while let Some(i) = candidate {
-            let entry = &self.pending[i as usize];
-            debug_assert_eq!(entry.definition, definition);
-            if entry.arguments == arguments {
-                return Ok(i);
-            }
-            candidate = entry.previous;
-        }
-        if self.pending.len()>=self.limit{return Err(Diagnostic::new("W0403",0..0,"the program needs more than 4096 reachable function instances"));}
+    fn validate_arguments(&mut self, definition: FunctionId, arguments: &[Ty]) -> Result<()> {
         if arguments.len()!=self.functions[definition.0 as usize].type_parameters.len(){return Err(error("incomplete concrete type arguments"));}
         let name=&self.functions[definition.0 as usize].name;
         let call_trait=name.strip_prefix("WitchyFn").and_then(|rest|rest.strip_suffix(".call")).is_some_and(|n|n.parse::<usize>().is_ok())
             // Work that is lent something: `WitchyOnce1<&T, R>`'s methods take the reference too.
             ||name.strip_prefix("WitchyOnce").and_then(|rest|rest.split_once('.')).is_some_and(|(n,_)|n.parse::<usize>().is_ok_and(|n|n>0));
         let count=self.functions[definition.0 as usize].type_parameters.len();
-        for (at,(parameter,t)) in self.functions[definition.0 as usize].type_parameters.iter().zip(&arguments).enumerate(){
+        for (at,(parameter,t)) in self.functions[definition.0 as usize].type_parameters.iter().zip(arguments).enumerate(){
             if !self.types.concrete(*t){return Err(error("unbound function type parameter has no concrete layout"));}
             let any=matches!(parameter.family,ParameterFamily::AnyStorage);
             // A `!Move` type for a parameter that says `?Move` (checked where it is called).
@@ -290,8 +275,28 @@ impl Builder {
         // this instance was reached (through a trait, from code that names no impl).
         if self.quiet.asked(definition){
             let mut program=super::effects::Concrete{functions:&self.functions,types:&mut self.types,impls:&self.impls,by_name:&self.by_name};
-            self.quiet.instance(&mut program,definition,&arguments)?;
+            self.quiet.instance(&mut program,definition,arguments)?;
         }
+        Ok(())
+    }
+    fn register(&mut self,definition:FunctionId,arguments:Vec<Ty>)->Result<u32>{
+        debug_assert_eq!(self.functions[definition.0 as usize].definition,definition);
+        // Brands are erased here (docs/design-brands.md): checking is done, a brand is a type
+        // argument only and never a value, and a body generic over one was checked once with it
+        // abstract, so every brand shares one instance.
+        let arguments:Vec<Ty>=arguments.into_iter().map(|t|self.types.erased_brand(t)).collect::<Result<_>>()?;
+        let previous = self.latest[definition.0 as usize];
+        let mut candidate = previous;
+        while let Some(i) = candidate {
+            let entry = &self.pending[i as usize];
+            debug_assert_eq!(entry.definition, definition);
+            if entry.arguments == arguments {
+                return Ok(i);
+            }
+            candidate = entry.previous;
+        }
+        if self.pending.len()>=self.limit{return Err(Diagnostic::new("W0403",0..0,"the program needs more than 4096 reachable function instances"));}
+        self.validate_arguments(definition, &arguments)?;
         let i = self.pending.len() as u32;
         self.pending.push(Pending { definition, arguments, body: None, active: false, previous });
         self.latest[definition.0 as usize] = Some(i);
@@ -517,6 +522,13 @@ impl Builder {
                     let given=refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE;
                     let here=if given{gave}else{args.is_empty()&&!refusal.message.starts_with("the program needs")};
                     if here&&refusal.span==(0..0){if given||refusal.message.contains(super::effects::NEVER_PAUSES){refusal.code="W0401";}refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal};
+                if !self.cases.is_empty() && !call.substitutions.is_empty()
+                    && let Some(&target) = self.cases.get(&(call.definition, call.substitutions.clone()))
+                {
+                    self.validate_arguments(call.definition, &call.substitutions).map_err(placed)?;
+                    call.definition = target;
+                    call.substitutions.clear();
+                }
                 let instance=self.register(call.definition,call.substitutions.clone()).map_err(placed)?;call.instance=Some(instance);
                 self.expand(instance).map_err(placed)?;
                 // A type this instance made that no value may have, at the call written in code that is not generic.
@@ -616,8 +628,24 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let trait_methods:Vec<String>=p.functions.iter().filter(|f|f.required).map(|f|f.name.clone()).collect();
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
-    let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let by_name: std::collections::BTreeMap<_,_>=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
+    let mut cases = std::collections::HashMap::new();
+    for case in &p.functions {
+        let Some((base, args)) = case.name.split_once("$case$") else { continue };
+        let Some(&definition) = by_name.get(base) else { return Err(error("missing specialization fallback")) };
+        let mut keys = Vec::new();
+        for name in args.split(',') {
+            let ty = p.types.ty(&crate::ast::Type::Named(name.into(), Vec::new()))?;
+            if !p.types.concrete(ty) || p.types.carries(ty) || p.types.authority_in(ty,0) || p.types.brand_origin(ty).is_some() {
+                return Err(error("a specialization key must be a concrete type without loans, brands or authority"));
+            }
+            keys.push(ty);
+        }
+        if cases.insert((definition, keys), case.definition).is_some() {
+            return Err(error("duplicate specialization for these type arguments"));
+        }
+    }
+    let mut b=Builder{cases,constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     // Initializers were checked on their original bodies, including all
     // proof sites. A published value has no runtime function or ABI limits.
     let nongeneric=b.functions.iter().enumerate()

@@ -1,1 +1,1 @@
-`T` does not implement `Equivalent<T>`
+`T` does not implement `Comparable<T>`

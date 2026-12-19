@@ -783,6 +783,4 @@ impl Checker<'_> {
     }
 }
 
-/// A reference into a slice whose elements are references (`&[&U64]`, a `Vec<&U64>`'s): it
-/// would be a `&&U64`, which no type is.
-const REFERENCE_ELEMENT: &str = "this slice's elements are references, and a reference to one would be a reference to a reference, which no type is: read each element by index (`items[i]`, `items.get(i)`), which gives the reference itself, or walk `0..items.len()`";
+const REFERENCE_ELEMENT: &str = crate::compiler::semantic_types::REFERENCE_TO_REFERENCE;

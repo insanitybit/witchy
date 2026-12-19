@@ -1,0 +1,21 @@
+import console
+import iter
+import option
+
+impl<T: Any> Iterator for Option<T>:
+    type Item = T
+    fn next(self: &mut Option<T>) -> Option<T>:
+        return self.take()
+
+fn bump<'a, I: Any + Iterator<Item = &'a mut U64>>(items: &mut I):
+    match items.next():
+        Some(p):
+            *p += 1
+        None:
+            return
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 2
+    let mut items: Option<&mut U64> = Some(&mut n)
+    bump(&mut items)
+    console.print_int(n)

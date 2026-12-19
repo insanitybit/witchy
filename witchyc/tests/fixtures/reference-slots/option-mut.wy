@@ -1,0 +1,15 @@
+import console
+import option
+
+fn pass<T: Any>(x: T) -> T:
+    return x
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 3
+    let found: Option<&mut U64> = Some(&mut n)
+    match pass(found):
+        Some(item):
+            *item += 4
+        None:
+            return
+    console.print_int(n)

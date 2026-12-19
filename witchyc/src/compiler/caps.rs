@@ -472,6 +472,12 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
             if found.method(method) == *name { others_of.entry(found.owner.as_str()).or_default().push((found.trait_name.as_str(), name.to_string())); }
         }
     }
+    // Source policy checking precedes concrete instance selection. Include
+    // all of a reached fallback's cases and their transitive calls.
+    let cases: Vec<_> = by_name.iter().filter_map(|(name, &case)| {
+        let (base, _) = name.split_once("$case$")?;
+        Some((*by_name.get(base)?, case))
+    }).collect();
     let mut reached = BTreeSet::from([program.main.0]);
     let mut given: BTreeMap<(u32, u32), Vec<Ty>> = BTreeMap::new();
     let mut changed = true;
@@ -479,6 +485,9 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
     // rounds left deeper calls out of every report).
     while changed {
         changed = false;
+        for &(base, case) in &cases {
+            if reached.contains(&base) { changed |= reached.insert(case); }
+        }
         for at in reached.clone() {
             let f = &functions[at as usize];
             for call in &f.calls {
@@ -826,6 +835,24 @@ mod diff_tests {
         let syntax = crate::compiler::parse(source).expect("parses");
         super::footprint(&super::super::check::program(&syntax).expect("checks"), super::main_grant(&syntax))
     }
+    #[test]
+    fn a_specialized_body_can_reach_a_different_helper() {
+        let report = footprint("fn helper(clock: &Clock) -> U64:
+    return 1
+
+fn inspect<T>(x: T, clock: &Clock) -> U64:
+    return 0
+
+specialize<U64> fn inspect(x: U64, clock: &Clock) -> U64:
+    return helper(clock)
+
+fn main(clock: Clock):
+    let n: U64 = 3
+    let answer = inspect(n, &clock)
+");
+        assert!(report.functions["helper"].contains("Clock"));
+    }
+
     /// A program accepts its own connections: `main` takes the `Listener`, never a `Socket`.
     #[test]
     fn main_takes_the_listener_and_never_a_socket() {

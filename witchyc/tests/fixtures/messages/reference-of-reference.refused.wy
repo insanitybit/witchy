@@ -1,4 +1,4 @@
-// Refused, saying what to write: `&name` of a name that already holds a reference.
+// Taking the address of a borrowed key asks for Hash on the reference itself.
 // Totals per name from `name, amount` lines read from input: fields split at the comma and
 // trimmed, amounts parsed, a HashMap from name to total; lines that do not parse are counted.
 import console

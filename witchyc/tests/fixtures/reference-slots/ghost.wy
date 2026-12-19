@@ -1,0 +1,15 @@
+import console
+import ghost
+
+fn read<T>(slot: &T) -> T:
+    return *slot
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let counter = GhostCell.new(&token, 2)
+        let p = &counter
+        let other = read(&p)
+        let v = other.borrow_mut(&mut token)
+        *v += 3
+        let got = *p.borrow(&token)
+        console.print_int(got)

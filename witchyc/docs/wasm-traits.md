@@ -830,3 +830,10 @@ A chain (`a + b + c + ...`) is typed left to right in one pass, in steps in prop
 its length. One expression holds up to 40 such operators, over 41 values, and a longer one
 is refused at once (`generic inference complexity limit`: give its parts names with `let`;
 `traits/operator-chain.wy`, `operator-chain-depth.refused.wy`).
+
+## Concrete cases
+
+A [specialized function or inherent method](reference-dispatch.md#choose-a-body-for-an-exact-type)
+can supply a body for a concrete argument list. The generic declaration determines
+the caller's bounds and result type. Trait lookup still chooses one implementation.
+The source authority report conservatively follows every case of a reachable fallback.

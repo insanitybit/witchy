@@ -8497,3 +8497,10 @@ The [Cores guide](cores.md) describes the public operations.
   and clear padding. Emit one aligned object for repeated reads of a frozen
   slice. The Wasm data region is writable at the machine level, so Witchy
   permits only shared access. No runtime allocator grant is needed to read it.
+
+- **Reference slots and dispatch** (2026-12-18). [Nested references](reference-dispatch.md)
+  preserve one loan for the slot and the loans of its contents. Equating `&&T` with `&T`
+  would give `read<T>(slot: &T) -> T` two possible results at a single call. Shared
+  receiver reads provide the convenient spelling. A concrete specialization selects
+  a body after checking the generic call. A range proof may eliminate a branch.
+  Neither changes impl coherence, brand identity or the authority a caller must supply.

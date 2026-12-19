@@ -5,7 +5,7 @@ impl Checker<'_> {
     /// name of the parameter or field at its position, and is then taken away, so nothing after
     /// this reads one. Labels follow the order of the parameters, so the arguments are still
     /// evaluated in the order they are written.
-    pub(super) fn labels(&self, body: &mut [a::Statement], sites: &mut BTreeMap<(usize,usize),(u32,String,String)>, enclosing: &str) -> Result<()> {
+    pub(super) fn labels(&self, optional: &BTreeSet<String>, body: &mut [a::Statement], sites: &mut BTreeMap<(usize,usize),(u32,String,String)>, enclosing: &str) -> Result<()> {
         let mut found: Option<Diagnostic> = None;
         a::visit_scoped(body, &mut Vec::new(), &mut |expr,names| {
                 if found.is_some() { return true; }
@@ -20,6 +20,14 @@ impl Checker<'_> {
                 // A function with defaults, called by its name with fewer arguments than parameters.
                 // Most calls have neither: nothing is looked up or copied for them.
                 let labelled = args.iter().any(|arg| matches!(arg.kind, a::Expression::Labelled(..)));
+                // Recording an image must observe even missing declarations.
+                if !self.signatures.recording() && !labelled && !args.iter().any(|arg| matches!(arg.kind, a::Expression::SourceSite(_))) {
+                    match &callee.kind {
+                        a::Expression::Name(n) | a::Expression::Field(_, n)
+                            if !optional.is_empty() && (n.contains('@') || optional.contains(n)) => {}
+                        _ => return false,
+                    }
+                }
                 let defaulted = |defaults: &[Option<a::Expr>]| args.len() < defaults.len() && defaults.iter().any(Option::is_some);
                 let direct = match &callee.kind {
                     a::Expression::Name(name) if !self.scope.contains_key(name) && !names.contains(name) => Some(self.function_named(name)),

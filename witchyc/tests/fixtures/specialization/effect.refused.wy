@@ -1,0 +1,12 @@
+fn pause(value: U64) -> U64 suspends:
+    return value
+
+fn tag<T>(value: T) -> U64:
+    return 0
+
+specialize<U64> fn tag(value: U64) -> U64:
+    return pause(value)
+
+fn main():
+    let n: U64 = 7
+    let _ = tag(n)

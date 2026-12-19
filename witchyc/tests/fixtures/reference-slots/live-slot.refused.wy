@@ -1,0 +1,9 @@
+import console
+
+fn main(console: Console<Write>):
+    let one: U64 = 1
+    let two: U64 = 2
+    let mut pointer = &one
+    let slot = &pointer
+    pointer = &two
+    console.print_int(**slot)

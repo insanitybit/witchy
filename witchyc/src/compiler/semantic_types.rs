@@ -6,10 +6,7 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 /// What a record over the size limit is told: what a slot is and what to do instead.
 pub(super) const SLOTS: &str = "this type would hold more than 32 numbers, the most a record, or an array of records or arrays, may hold (aggregate exceeds 32 scalar slots: a slot is one number, so an array field counts once per element and a record field once per number inside it); keep a long array in a variable of its own (an array of numbers alone may have 256 elements) or in a `Vec`, beside the record and not in it";
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Diagnostic::new("W0403", 0..0, message) }
-/// What a reference, or a value that holds one, is told where the type parameter does not admit it.
-/// No type is `&&T`: said where a generic body is made for a type argument that is a reference,
-/// and shown at the call that gave it (instances.rs).
-pub(super) const REFERENCE_TO_REFERENCE: &str = "generic code reached from here lends a value of its type parameter (`&T`, `&mut T`, a method that takes `&self`; a `gen fn` lends each parameter it keeps to its steps), and the type given for that parameter is itself a reference, which nothing points at: give a record that holds the reference";
+pub(super) const REFERENCE_TO_REFERENCE: &str = "this reference path exceeds 32 layers or would address an erased permission or host handle";
 pub(super) const NOT_BORROWED: &str = "this type argument does not live long enough: it is a reference, or a value that holds one (a view such as `Span`, a generator over a borrowed container, a closure that captured a reference), and the type parameter is bounded `'static`, so the generic code may keep its value for as long as the program runs: give a value that borrows nothing";
 /// `message`, saying which type: these refusals have no place in the source of their own.
 /// Edits from one name to another.
@@ -812,10 +809,10 @@ impl Types {
             // told apart by the checker (docs/wasm-references.md, "References to values that
             // hold references").
             T::Shared(inner) => { let inner=self.materialize(inner,params)?;
-                Ok(Ty::Borrow{mutable:false,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference points at a storable value, not at another reference"))?}) },
+                Ok(Ty::Borrow{mutable:false,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference path has at most 32 layers and cannot address an erased permission or host handle"))?}) },
             T::Unique(inner) => { let inner=self.materialize(inner,params)?;
                 if matches!(inner,Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)) && inner!=Ty::Host(super::host::Host::Task) { return Err(error("mutable Console/Allocator/Dir/File references are unsupported")); }
-                Ok(Ty::Borrow{mutable:true,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference points at a storable value, not at another reference"))?}) }
+                Ok(Ty::Borrow{mutable:true,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference path has at most 32 layers and cannot address an erased permission or host handle"))?}) }
             T::Union(variants) => { let variants=variants.iter().map(|(n,t)| Ok((n.clone(),self.materialize(t,params)?))).collect::<Result<Vec<_>>>()?; self.union(variants) },
             T::Anonymous(fields) => { let fields=fields.iter().map(|(n,t)| Ok((n.clone(),self.materialize(t,params)?))).collect::<Result<Vec<_>>>()?; self.anonymous(fields) },
         }
@@ -1798,10 +1795,10 @@ impl Types {
     /// `&` reference to a value that holds none, a record that holds `&` references (with
     /// `Any`, one that owns something too), or the caller's own type parameter.
     /// A sum that holds such values is one too (`Option<&T>`, `Result<Span, E>`).
-    /// Never a `&mut` reference or a value that holds one: generic code copies a value of a
-    /// parameter without `Any`, and a second holder would break the one loan.
+    /// A unique loan needs a move-only parameter. Its concrete instance
+    /// still has to pass every storage and escape check.
     fn borrowed_argument(&self, ty: Ty, any: bool) -> Result<()> {
-        if self.lends_unique(ty) { return Err(error("a `&mut` reference, or a value that holds one, is not a type argument: a type parameter takes `&` references and values that hold them")); }
+        if self.lends_unique(ty) && !any { return Err(error("a `&mut` reference, or a value that holds one, is not a type argument: a type parameter takes `&` references and values that hold them")); }
         match ty {
             Ty::Borrow { .. } => return Ok(()),
             // A sum that holds one is passed, returned, pointed at and stored as a view is.
@@ -2570,7 +2567,7 @@ impl Types {
             Ty::Borrow{mutable,pointee}=>{let t=self.sub_inner(pointee.ty(),owner,args,depth+1,visits)?;
                 // A reference to `()` refers to nothing, and is nothing.
                 if t==Ty::Unit{return Ok(Ty::Unit);}
-                // Nothing points at a reference: no type is `&&T`.
+                // Preserve each reference layer through substitution.
                 Ty::Borrow{mutable,pointee:super::logical_body::Pointee::from_ty(t).ok_or_else(||error(REFERENCE_TO_REFERENCE))?}},
             _=>t })
     }

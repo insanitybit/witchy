@@ -1,0 +1,16 @@
+import console
+
+fn read<T>(slot: &T) -> T:
+    return *slot
+
+fn through(slot: &&U64) -> U64:
+    let value = *slot
+    return *value
+
+fn main(console: Console<Write>):
+    let n: U64 = 41
+    let pointer = &n
+    let slot = &pointer
+    let other = read(slot)
+    console.print_int(through(slot))
+    console.print_int(*other + 1)

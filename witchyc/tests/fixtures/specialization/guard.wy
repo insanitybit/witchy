@@ -1,0 +1,13 @@
+import console
+
+fn classify(n: U64) -> U64:
+    if n < 64:
+        return 0
+    if n < 65:
+        return 1
+    return n
+
+fn main(console: Console<Write>):
+    console.print_int(classify(64))
+    console.print_int(classify(65))
+    console.print_int(classify(128))

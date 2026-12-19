@@ -1,0 +1,9 @@
+import console
+
+fn copy_word<'a, 'b: 'a>(slot: &'a &'b str) -> &'b str:
+    return *slot
+
+fn main(console: Console<Write>):
+    let word: &str = "café"
+    let copy = copy_word(&word)
+    console.print(copy)

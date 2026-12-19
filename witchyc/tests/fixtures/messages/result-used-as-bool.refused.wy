@@ -6,6 +6,6 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 2) else Err(e):
         return
     let mut v = made
-    if !v.push_mut(&allocator, 5):
-        console.line("full")
+    if v.push_mut(&allocator, 5):
+        console.line("pushed")
     v.close()

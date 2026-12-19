@@ -1,0 +1,17 @@
+import console
+
+type Score:
+    points: U64
+
+impl Score:
+    fn score<T>(self: &Score, value: T) -> U64:
+        return self.points
+
+    specialize<U64> fn score(self: &Score, value: U64) -> U64:
+        return self.points + value
+
+fn main(console: Console<Write>):
+    let s = Score(8)
+    let n: U64 = 2
+    console.print_int(s.score(n))
+    console.print_int(s.score(true))

@@ -1,0 +1,11 @@
+import console
+import vec
+import option
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let d: U64 = 7
+    let mut all: Vec<&U64> = Vec.new()
+    let _ = all.push_mut(&allocator, &d)
+    for r in &all:
+        console.print_int(**r)
+    all.close()

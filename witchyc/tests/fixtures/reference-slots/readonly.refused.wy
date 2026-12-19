@@ -1,0 +1,10 @@
+import console
+
+fn set(p: &&mut U64):
+    **p = 4
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 2
+    let mut x = &mut n
+    set(&x)
+    console.print_int(n)

@@ -181,12 +181,11 @@ every call (`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
 - **Stored.** Generic code may keep a value of its type parameter in a `Vec`, `Box`, record
   or allocation when it is given a view: the container carries the view's loans
   (`borrowed/stored-*.wy`, `stored-vec-outlived.refused.wy`). An array or tuple of one is
-  refused where the instance is made ("an array or a tuple holds no reference yet"), and so is
-  a `&mut`, or a value that holds one, as a type argument.
-- **Lent.** Generic code that would point a reference at its value (`&x`, a method that takes
-  `&self`) given a bare `&U` is refused when made concrete, on the line of the call; give a
-  record that holds the reference. A sum that holds one is refused the same way: `match` on
-  it and pass what it holds.
+  refused where the instance is made. A copyable parameter excludes unique loans.
+- **Lent.** With `T = &U`, `&T` points at the reference slot. The caller can read
+  the inner shared reference through it (`borrowed/reference-lent.wy`). See
+  [nested references](reference-dispatch.md) for the difference between copying a
+  reference and lending its slot.
 - **Tasks.** A task's work holds no value of a type parameter not bounded `'static`.
 - **Disposal.** A `Discard` impl for any `T` discards a value that owns and borrows; the
   library's impl for `Option<T>` does, so `Option<Wrap<Both>>.discard()` and a scope's end

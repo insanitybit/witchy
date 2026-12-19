@@ -1,5 +1,4 @@
-// Refused at the call that gives the reference: this generic code lends its value (`&x`), and
-// given a `&Vec<U64>` that would be a reference to a reference, which nothing points at.
+// A generic body lends a reference argument through its own slot.
 import console
 import vec
 

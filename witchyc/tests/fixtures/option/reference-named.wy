@@ -1,6 +1,4 @@
-// An arm that names the value of a variant, in a match through a reference, is handed a
-// reference to it; a variant that holds a reference has none to hand, as nothing points at a
-// reference. Match the Option itself, by value, to take the reference out.
+// A named arm borrows the slot holding the reference.
 import console
 import option
 
@@ -14,6 +12,6 @@ fn main(console: Console<Write>):
     let found = pick(&n, true)
     match &found:
         Some(item):
-            console.print_int(1)
+            console.print_int(**item)
         None:
             console.print_int(0)

@@ -1,0 +1,16 @@
+import console
+import graph
+
+fn read<T>(slot: &T) -> T:
+    return *slot
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Graph = Graph.new(&allocator, 4) else Err(code):
+        return
+    let mut roads = made
+    brand roads.nodes() as nodes:
+        if let Some(home) = nodes.first():
+            let p = &home
+            let copy = read(&p)
+            console.print_int(nodes.number(*copy))
+    roads.close()

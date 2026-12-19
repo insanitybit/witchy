@@ -1,0 +1,5 @@
+fn bad<'a>(p: &'a U64) -> &'a &'a U64:
+    return &p
+
+fn main():
+    return

@@ -1,5 +1,4 @@
-// Refused: `for slot in &mut all` over a `Vec<&U64>` would give a `&mut &U64`, which no type
-// is
+// Closing the backing vector would invalidate a live stored reference.
 // (review of stage 5, `m1`)
 import console
 import vec

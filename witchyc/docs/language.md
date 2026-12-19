@@ -704,12 +704,14 @@ settings. [Wasm memory limits](wasm-memory-sizes.md) · [Native target](native-b
 | Nesting of blocks and expressions | about 60 levels | name the inner part |
 | Module the engine loads by default | 64 KiB (`--module-bytes`) | |
 
+[Nested references and concrete dispatch](reference-dispatch.md) covers borrowing a slot,
+implicit receiver reads, shared projections and exact generic cases.
+
 Not built yet, each refused with a message that says what to write instead:
 
 | Not yet | Write |
 |---|---|
 | A reference, or a value that holds one, in an array | a `Vec`, or a tuple |
-| A reference to a reference (`&&T`, `&mut &T`) | a reference to a record that holds the inner one |
 | An adapter over an adapter whose closure holds a capability | step the inner one where it is made |
 
 A proved function cannot yet take or hold a record that holds a reference (a `Span`):

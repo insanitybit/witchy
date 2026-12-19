@@ -20,6 +20,7 @@ pub(in crate::compiler::check) struct Signatures<'a> {
 }
 
 impl<'a> Signatures<'a> {
+    pub(in crate::compiler::check) fn recording(&self) -> bool { self.reads.is_some() }
     pub(in crate::compiler::check) fn observe(&self, key: &str) {
         if let Some(reads) = self.reads {
             reads.borrow_mut().names.insert(key.to_owned());

@@ -434,7 +434,10 @@ fn keeps_name(trait_name: &str) -> bool {
 /// Replaces every `impl` block and trait by functions, in place.
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     program.key_roots = super::key_law::check(&program)?;
-    if !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) { return Ok(program); }
+    if !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
+        check_cases(&program.declarations)?;
+        return Ok(program);
+    }
     // Where each type is declared: an impl `derive` wrote there carries the declaration's place.
     let declared_at: std::collections::BTreeSet<usize> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } | a::Declaration::Sum { span, .. } => Some(span.start), _ => None }).collect();
     let mut traits: BTreeMap<String, Trait> = BTreeMap::new();
@@ -769,6 +772,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             other => out.push(other),
         }
     }
+    check_cases(&out)?;
     program.declarations = out;
     Ok(program)
 }
@@ -781,4 +785,46 @@ pub(super) fn call_bound(bound: &str) -> bool {
 }
 pub(super) fn once_bound(bound: &str) -> bool {
     bound.strip_prefix("WitchyOnce").and_then(|rest| rest.split('<').next()).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Validate the written lifetime relations before erasing region names.
+fn check_cases(declarations: &[a::Declaration]) -> Result<(), Diagnostic> {
+    if !declarations.iter().any(|d| matches!(d, a::Declaration::Function(f)
+        if f.name.as_bytes().contains(&b'$') && f.name.contains("$case$"))) { return Ok(()); }
+    let functions: BTreeMap<_, _> = declarations.iter().filter_map(|d| match d {
+        a::Declaration::Function(f) => Some((f.name.as_str(), f)),
+        _ => None,
+    }).collect();
+    for case in functions.values() {
+        let Some((name, args)) = case.name.split_once("$case$") else { continue };
+        let Some(base) = functions.get(name) else {
+            return Err(refuse(&case.span, "a specialization needs a generic fallback in this module"));
+        };
+        if base.module != case.module || base.required || !case.generics.is_empty()
+            || base.generics.len() != args.split(',').count()
+        {
+            return Err(refuse(&case.span, "specialize all parameters of a generic fallback in this module"));
+        }
+        if base.bounds.iter().flatten().any(|b| matches!(b.as_str(), "Brand" | "Fresh")) {
+            return Err(refuse(&case.span, "a specialization cannot select a scoped identity"));
+        }
+        if !base.projections.is_empty() || !base.keeps.is_empty() || !case.keeps.is_empty()
+            || base.made.is_some() || base.const_fn || case.const_fn
+            || !base.requires.is_empty() || !base.ensures.is_empty()
+            || !case.requires.is_empty() || !case.ensures.is_empty()
+            || base.suspends || case.suspends || base.pure != case.pure
+            || base.nopanic.is_some() != case.nopanic.is_some()
+        {
+            return Err(refuse(&case.span, "a specialization must preserve a synchronous runtime signature and its guarantees"));
+        }
+        let names: BTreeMap<_, _> = base.generics.iter().cloned()
+            .zip(args.split(',').map(|s| a::Type::Named(s.into(), Vec::new()))).collect();
+        if base.lifetimes != case.lifetimes || base.parameters.len() != case.parameters.len()
+            || base.parameters.iter().zip(&case.parameters).any(|((n,t),(m,u))| n != m || for_type(t, &names) != *u)
+            || for_type(&base.result, &names) != case.result
+        {
+            return Err(refuse(&case.span, "a specialization must have the fallback signature with its type arguments substituted"));
+        }
+    }
+    Ok(())
 }

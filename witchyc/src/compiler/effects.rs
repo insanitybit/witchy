@@ -261,8 +261,14 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
     for f in 0..n {
         if analysis.program.functions[f].required { continue; }
         let facts = analysis.program.effects[f].clone();
+        let specialized = analysis.program.functions[f].name.contains("$case$");
         for (edge, at) in &facts.sites {
             let effect = analysis.call(f as u32, edge)?;
+            // Callers were checked against the fallback before case
+            // selection. A hidden private case must not add suspension.
+            if specialized && effect.pauses() {
+                return Err(refuse(*at, "a specialization cannot call a function that may pause".to_string()));
+            }
             // Names as the source wrote them, made for a refusal only.
             let callee = |program: &Program| shown(&program.functions[edge.definition.0 as usize].name);
             // A `nosuspend:` block: nothing in it may pause.

@@ -1,5 +1,3 @@
-// Refused, saying a reference cannot be the stored type argument and to match instead: it said
-// "record/allocation type arguments require non-unit storage".
 import console
 import vec
 import result
@@ -8,4 +6,6 @@ fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(code):
         return
     let missing = made.at(3).is_err()
+    if missing:
+        console.print_int(1)
     made.close()

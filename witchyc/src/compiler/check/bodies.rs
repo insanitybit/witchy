@@ -367,7 +367,12 @@ fn check_bodies(
     let CheckpointEnvironment { mut layouts, mut signatures, reach, impls, main, secret_slots, .. } = initial;
     let mut first: Option<Diagnostic> = None;
     let mut defaults: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for key in signatures.keys() {
+    // Only these callees need resolution before checking an unlabelled call.
+    let mut optional = BTreeSet::new();
+    for (key, sig) in &signatures {
+        if sig.defaults.iter().any(Option::is_some) {
+            optional.insert(key.split('@').next().unwrap().to_owned());
+        }
         if let Some((of, method)) = key.rsplit_once('#') && !of.contains(['.', '#']) { defaults.entry(method.to_string()).or_default().push(of.to_string()); }
     }
     let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -878,8 +883,8 @@ fn check_bodies(
             // a last `if`/`else`, `match`, `using` or block (book: tour-functions.md). Such a body
             // was refused before ("can fall through"), so no program that compiled changes meaning.
             let mut source_body = f.body.clone();
-            checker.labels(&mut source_body,&mut assertion_sites,&f.name)?;
-            deref_lets(&mut source_body);
+            checker.labels(&optional, &mut source_body,&mut assertion_sites,&f.name)?;
+            deref_lets(&mut source_body, &checker.scope);
             if sig.result != Ty::Unit || !sig.opaque_bounds.is_empty() || checker.infer_constant { source_body = tail(source_body); }
             // Each parameter's scope is the body: an owner taken by value and still held
             // where the function ends is disposed of there.
