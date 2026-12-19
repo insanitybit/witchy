@@ -693,6 +693,46 @@ literal's bytes and the host's clock and random reads lowered.
   disposes of at a scope's end, the last two numbers of the line. Of the 4910 functions that do
   either, 3003 are inside the model (61.2%).
 
+**The assumed operations, each with what it is assumed to do and a refusal that leans on it.**
+The fixture named is a refused one where the model confirms the refusal in a function that
+calls the operation and, unless said, no other assumed one: were the signature too loose
+there, the model would accept what the compiler refuses and the run would fail. It is the
+smallest such fixture, not a proof that the signature is right. The count is of such functions.
+`S`, `F` and `E` stand for the record, field and element types of the place.
+
+- `store`: `(x S) -> & static S`, a value put in a field, with its lifetimes kept. 76;
+  `references/sum-mut-escape.refused.wy` (`make`).
+- `take`: `(x (& static S)) -> S`, the value read back out of a field. 89;
+  `composed-links/release-twice.refused.wy` (`main`).
+- `part`: `(x (& s (S d))) -> & s (F d)` with `d` outliving `s`: a part of a value lent, for no
+  longer than the loan. 29; `references/part-returned-parameter.refused.wy` (`part`).
+- `payload`: `(x (&mut s S)) -> &mut s F`, what a variant holds. 7;
+  `match/through-mut-replaced.refused.wy` (`step`).
+- `lend-field` and `reborrow-slot`: `(p (&mut s (Slot a))) -> &mut s F` with `a` outliving `s`:
+  a reference kept in a field, lent on. 8 and 4;
+  `references/container-vec-mut-too-long.refused.wy` (`keep`) and
+  `reference-slots/readonly.refused.wy` (`set`).
+- `lend-element`: `(p (&mut s (Array a))) (i int) -> &mut s E`. 2;
+  `references/array-mut-through-shared.refused.wy` (`set`).
+- `array-slice`: `(p (&mut s (Array a))) -> &mut s (Elements a)`. 2;
+  `references/container-slice-mut-source.refused.wy` (`main`).
+- `slice-lend` and `slice-lend-mut`: `(s (& a int)) (i int) -> & a int`, and the same with
+  `&mut`: an element for as long as the slice. 2 and 2;
+  `messages/write-through-shared.refused.wy` (`walk`) and, with `element-slice-lend-mut`
+  beside it, `references/call-argument-twice.refused.wy` (`main`).
+- `element-slice-lend` and `element-slice-lend-mut`: `(s (& a (Elements p))) (i int) ->
+  & a (Slot p)` with `p` outliving `a`, and the same with `&mut`. 2 and 2;
+  `references/read-out-slot.refused.wy` (`f`) and
+  `references/container-loop-mut-kept.refused.wy` (`longest`, with `slice-lend-mut`).
+- `try-box` and `unbox`: `(g (& s int)) (x E) -> Result<Box<E>, E>` and `(b (Elements a)) -> E`,
+  both keeping `E`'s lifetimes. 1 each, together:
+  `references/container-box-mut-source.refused.wy` (`main`).
+- `slice-bytes`, `slice-part`, `slice-part-mut`, `element-slice-read` and
+  `element-slice-part-mut`: a slice's bytes or a range of it for as long as the slice
+  (`(s (& a int)) (i int) (j int) -> & a int`), and an element read out. **No refused fixture
+  has its refusal confirmed through one of these**: 147, 76, 3, 4 and 4 functions are inside by
+  them and nothing here would show a signature that is too loose.
+
 **Every judged place is read.** The checker records where each place it judges is written
 (`place_inner`), and the lowering marks each expression it reads. A function with a judged
 place the lowering never read is outside as `unlowered borrow operation`: a borrow, a read or
