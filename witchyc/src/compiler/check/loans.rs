@@ -185,6 +185,7 @@ impl Checker<'_> {
         }
         let loan = self.loans.entry(root).or_default();
         if mutable { loan.1 += 1; } else { loan.0 += 1; }
+        super::core_emit::record_loan(if mutable { super::core_emit::Counted::Unique } else { super::core_emit::Counted::Shared });
         Ok(())
     }
 }

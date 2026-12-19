@@ -657,8 +657,20 @@ changed since the report that was there. The numbers below are of 2026-12-19, at
   past one. A helper written with a body (`grow-*`, `pack-*`) is checked by the model and is not
   counted, and neither is a callee the program declares, whose signature is the one the compiler
   reads.
-- **Functions that take loans.** Reported when the compiler writes a `;; loans` line for each
-  function, and as missing until then. It is not counted as none.
+- **Functions that take loans.** The checker counts the loans it takes (`Checker::loan`) and the
+  references it judges written through a place (`write_into`) in each function, and `emit-core`
+  writes them as `;; loans NAME SHARED UNIQUE WRITES`. A call's arguments and a method's
+  receiver are loans too, so this is every function that lends anything. Of the 10145 that do,
+  5635 are inside the model (55.5%): less than of all functions, as the functions outside are
+  the ones that borrow more. The written report gives the count for each outside reason. A
+  compiler that writes no such line is reported as missing, not as none.
+
+**Every judged place is read.** The checker records where each place it judges is written
+(`place_inner`), and the lowering marks each expression it reads. A function with a judged
+place the lowering never read is outside as `unlowered borrow operation`: a borrow, a read or
+a write the model would not be shown. No fixture is, today. It is what keeps a new form of
+place that the lowering does not know from being passed over in silence. It says the lowering
+looked at the place, not that it read it rightly.
 
 ### Generated programs
 

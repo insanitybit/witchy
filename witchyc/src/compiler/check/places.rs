@@ -601,6 +601,7 @@ impl Checker<'_> {
         Ok(())
     }
     pub(super) fn place_inner(&mut self, expr: &a::Expr) -> Result<Place> {
+        super::core_emit::record_place(&expr.span);
         if let Some(explicit) = self.through(expr) { return self.place_inner(&explicit); }
         match &expr.kind {
             a::Expression::Name(name) => {

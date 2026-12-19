@@ -620,6 +620,7 @@ impl Checker<'_> {
     /// type instead, position by position (`Checker::fits`).
     pub(super) fn write_into(&mut self, place: &Place, value: &Expr, written: &[u32]) -> Result<()> {
         if written.is_empty() { return Ok(()); }
+        super::core_emit::record_loan(super::core_emit::Counted::Write);
         let _loan_time = crate::compiler::loan_time::span();
         let start: Vec<u32> = if place.pointer && self.holds.contains_key(&place.root) { self.holds[&place.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect() } else { vec![place.root] };
         let targets = self.write_targets(start);

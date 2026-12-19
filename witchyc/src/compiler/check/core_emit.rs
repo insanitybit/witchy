@@ -28,6 +28,39 @@ struct Recorded {
     /// was: a local lent there has its lifetime made short enough for them (`Body::grow`).
     grown: BTreeMap<(usize, usize), BTreeSet<usize>>,
     settled: Settled,
+    /// The loans taken (shared, unique) and the reference writes judged in the body being
+    /// checked, and those of each function whose outcome is known (`;; loans`).
+    counting: [u32; 3],
+    counted: BTreeMap<String, [u32; 3]>,
+    /// Where the places the checker judged in the body being checked are written, and those of
+    /// each function whose outcome is known: the lowering must have read every one (`visit`).
+    judging: BTreeSet<(usize, usize)>,
+    judged: BTreeMap<String, BTreeSet<(usize, usize)>>,
+}
+pub(super) fn record_place(at: &std::ops::Range<usize>) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.judging.insert((at.start, at.end)); });
+}
+thread_local! {
+    /// Where the places the checker judged in the function being lowered are written, and then
+    /// those among them the lowering has not read.
+    static UNVISITED: RefCell<BTreeSet<(usize, usize)>> = const { RefCell::new(BTreeSet::new()) };
+}
+const UNLOWERED: &str = "unlowered borrow operation";
+/// The lowering read the expression written here.
+fn visit(at: &std::ops::Range<usize>) { UNVISITED.with(|u| { u.borrow_mut().remove(&(at.start, at.end)); }); }
+/// A place the checker judged and the lowering never read would be a borrow, a read or a write the
+/// model is not shown: the function is left out, not guessed. The detail is where it is written.
+fn all_visited() -> R<()> {
+    match UNVISITED.with(|u| u.borrow().first().copied()) {
+        Some((start, end)) => out(UNLOWERED, format!("{start}..{end}")),
+        None => Ok(()),
+    }
+}
+/// What the checker counts for the comparison's report of the functions that take loans.
+#[derive(Clone, Copy)]
+pub(super) enum Counted { Shared, Unique, Write }
+pub(super) fn record_loan(what: Counted) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.counting[what as usize] += 1; });
 }
 /// What the checker settled, as types are written (a type's number may differ in the copy of the
 /// declarations the emitter reads): the type of each call and variant, by where it is written,
@@ -82,6 +115,10 @@ pub(super) fn record_loop(start: &std::ops::Range<usize>, body: &[a::Statement])
 pub(super) fn record_outcome(name: &str, outcome: &Result<()>) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
         r.outcomes.insert(name.to_string(), outcome.clone());
+        let counted = std::mem::take(&mut r.counting);
+        r.counted.insert(name.to_string(), counted);
+        let judged = std::mem::take(&mut r.judging);
+        r.judged.insert(name.to_string(), judged);
         r.guards.extend(crate::compiler::early_exit::guards());
     });
 }
@@ -119,6 +156,7 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     }
     let expanded = match prepare(&syntax) { Ok(p) => p, Err(e) => { let _ = writeln!(text, ";; program refused before checking: {} {}", e.code, one_line(&e.message)); return text; } };
     let user = |module: u32| syntax.packages.get(module as usize).is_none_or(|p| !p.1) && !standard.get(module as usize).copied().unwrap_or(false);
+    let (counted, judged) = (recorded.counted, recorded.judged);
     let mut emitter = recorded.declarations.map(|(layouts, signatures, shapes)|
         Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards, recorded.grown, recorded.settled));
     let mut lines = Vec::new();
@@ -134,12 +172,24 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
         let lowered = match (&mut emitter, recorded.bodies.get(&f.name)) {
             (None, _) => out("declarations refused", ""),
             (_, None) => out("body not checked", "the checker stopped before this function's body"),
-            (Some(emitter), Some(body)) => emitter.function(f, body),
+            (Some(emitter), Some(body)) => {
+                // Only what is written in the source: the checker also judges places of its own making.
+                let written = judged.get(&f.name).into_iter().flatten().filter(|(start, end)| start < end && source.get(*start..*end).is_some()).copied().collect();
+                UNVISITED.with(|u| *u.borrow_mut() = written);
+                emitter.function(f, body).map_err(|o| match o.detail.split_once("..").and_then(|(start, end)| source.get(start.parse().ok()?..end.parse().ok()?)) {
+                    Some(text) if o.reason == UNLOWERED => Out { reason: UNLOWERED, detail: one_line(text) },
+                    _ => o,
+                })
+            }
         };
         match lowered {
             Ok(core) => lines.push((f.name.clone(), verdict, Ok(core))),
             Err(o) => lines.push((f.name.clone(), verdict, Err(o))),
         }
+    }
+    // What each function's check took, for the report of how far the comparison reaches.
+    for (name, _, _) in &lines {
+        if let Some([shared, unique, writes]) = counted.get(name) { let _ = writeln!(text, ";; loans {} {shared} {unique} {writes}", atom(name)); }
     }
     for (name, verdict, lowered) in &lines {
         match lowered {
@@ -824,6 +874,7 @@ impl<'p> Emitter<'p> {
             let apart = |(t, f, w, part): &&(Ty, String, bool, Option<Ty>)| part.is_some_and(|part| beside(*t, f, *w)
                 || b.reached.iter().any(|(u, g, v, _)| *u == part && beside(part, g, *v)));
             if let Some((t, f, ..)) = b.reached.iter().find(apart).cloned() { return out("a part lent beside another field", format!("{}.{f}", b.e.show(t))); }
+            all_visited()?;
             let mut text = format!("(fn {name}");
             if !lts.is_empty() { let _ = write!(text, " (lt {})", lts.join(" ")); }
             if !outlives.is_empty() { let _ = write!(text, " (outlives {})", outlives.iter().map(|(a, b)| format!("({a} {b})")).collect::<Vec<_>>().join(" ")); }
@@ -1270,6 +1321,9 @@ impl<'e, 'p> Body<'e, 'p> {
     /// treats it as any of them. A literal index into a local array is a place of its own.
     fn lent_element(&mut self, element: &a::Expr) -> R<Option<(CPlace, Ty)>> {
         let a::Expression::Index(base, index) = &element.kind else { return Ok(None) };
+        // The array is read here by its name, and lent whole below.
+        visit(&element.span);
+        visit(&base.span);
         let a::Expression::Name(name) = &base.kind else { return Ok(None) };
         let Some(l) = self.lookup(name) else { return Ok(None) };
         let (array, deref) = match self.locals[l].2 { Ty::Borrow { pointee, .. } => (pointee.ty(), true), t => (t, false) };
@@ -1304,7 +1358,11 @@ impl<'e, 'p> Body<'e, 'p> {
             && let a::Expression::Unary("*", base) = &inner.kind
             && let a::Expression::Name(n) = &base.kind
             && let Some(l) = self.lookup(n)
-            && let Some(lent) = self.reborrow_slot(l, *op == "&mut")? { return Ok(lent); }
+            && let Some(lent) = self.reborrow_slot(l, *op == "&mut")? {
+            // `&**r` is read whole, as one loan through the slot `r`.
+            [target, inner, base].iter().for_each(|read| visit(&read.span));
+            return Ok(lent);
+        }
         if let a::Expression::Unary(op @ ("&" | "&mut"), inner) = &value.kind
             && let Some((p, t)) = self.lent_place(inner, *op == "&mut")? {
             let mutable = *op == "&mut";
@@ -1469,6 +1527,7 @@ impl<'e, 'p> Body<'e, 'p> {
 
     /// The place an expression names, when it names one the core can reach.
     fn try_place(&mut self, e: &a::Expr) -> R<Option<(CPlace, Ty)>> {
+        visit(&e.span);
         let whole_field = std::mem::take(&mut self.whole_field);
         match &e.kind {
             a::Expression::Name(n) => Ok(self.lookup(n).map(|l| (CPlace { root: l, pf: None, deref: false, qf: None }, self.locals[l].2))),
@@ -1545,6 +1604,7 @@ impl<'e, 'p> Body<'e, 'p> {
     }
 
     fn expr(&mut self, e: &a::Expr, expected: Option<Ty>) -> R<Val> {
+        visit(&e.span);
         if let Some((p, t)) = self.try_place(e)? { return Ok(Val::Place(p, t)); }
         match &e.kind {
             a::Expression::Integer(n) => Ok(Val::Const(*n as i128, expected.filter(|t| matches!(t, Ty::Unsigned(_) | Ty::I64 | Ty::F64)).unwrap_or(Ty::U64))),
@@ -2368,5 +2428,42 @@ impl Emitter<'_> {
         self.externs.entry(name.to_string()).or_insert_with(|| (name.to_string(), format!("(extern {name} {params} (result {result}))")));
         self.used.insert(name.to_string());
         name.to_string()
+    }
+}
+
+#[cfg(test)]
+mod visited_tests {
+    use super::*;
+
+    #[test]
+    fn a_judged_place_the_lowering_did_not_read_leaves_the_function_out() {
+        UNVISITED.with(|u| *u.borrow_mut() = [(4, 9), (12, 13)].into());
+        visit(&(12..13));
+        // A place read twice, and one the checker did not judge, change nothing.
+        visit(&(12..13));
+        visit(&(20..21));
+        let left = all_visited().unwrap_err();
+        assert_eq!((left.reason, left.detail.as_str()), (UNLOWERED, "4..9"));
+        visit(&(4..9));
+        assert!(all_visited().is_ok());
+    }
+
+    #[test]
+    fn loans_are_counted_for_the_function_whose_outcome_comes_next() {
+        RECORD.with(|r| *r.borrow_mut() = Some(Recorded::default()));
+        record_loan(Counted::Shared);
+        record_loan(Counted::Unique);
+        record_loan(Counted::Unique);
+        record_place(&(3..7));
+        record_outcome("f", &Ok(()));
+        record_loan(Counted::Write);
+        record_outcome("g", &Ok(()));
+        let recorded = RECORD.with(|r| r.borrow_mut().take()).unwrap();
+        assert_eq!((recorded.counted["f"], recorded.counted["g"]), ([1, 2, 0], [0, 0, 1]));
+        assert_eq!((recorded.judged["f"].len(), recorded.judged["g"].len()), (1, 0));
+        // Nothing is kept when `emit-core` is not running.
+        record_loan(Counted::Shared);
+        record_place(&(1..2));
+        assert!(!recording());
     }
 }
