@@ -1216,11 +1216,11 @@ pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored:
             return UNFINISHED
     (*dfa).registers[ACCEPT] = 0
     let classes = (*program).tables.as_slice()
+    // For a longer match `run` has better ways to go on.
+    let stop = U64.min(text.len(), U64.max(at, from + CALM_AFTER))
     while true:
         let table = (*dfa).table.as_slice()
         let mut entry: U64 = 0
-        // Where nothing happens for longer `run` has better ways to go on.
-        let stop = U64.min(text.len(), at + CALM_AFTER)
         let near = U64.min(stop, at + 12)
         while at < near:
             entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
