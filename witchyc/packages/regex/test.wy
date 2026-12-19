@@ -418,6 +418,10 @@ test fn starts_are_found_by_going_back(allocator: &Allocator) -> Result<(), Fail
     agrees(allocator, "(?:[a-z]|\\d){17,40}? ", text.as_slice())?
     agrees(allocator, "([a-z]{3})([a-z]{5,20}) (ж)", text.as_slice())?
     agrees(allocator, "\\b[а-я]{16,}\\b", text.as_slice())?
+    // What ends the match is too common for a filter to keep the registers out of it.
+    let long = repeated(allocator, "eabcdfghijklmnopqrstu~", 900, "eabcdfghijklmnopqrstu0123456789~")?
+    agrees(allocator, "[a-z]{17,40}[0-9A-Z e]+?", long.as_slice())?
+    agrees(allocator, "[a-z]{17,40}(?:[0-9A-Z e]|0[0-9]{3})", long.as_slice())?
     return agrees(allocator, "[a-я]{18,19}", text.as_slice())
 
 // The classes of scalars are kept in blocks, of which some take the place of others.
@@ -622,6 +626,12 @@ test fn a_short_text_is_put_aside_only_if_it_has_no_match(allocator: &Allocator)
     same_again(allocator, "#|thing|block")?
     same_again(allocator, "\\b[a-z]{2}\\b")?
     same_again(allocator, "[a-z]*")?
+    // The end alone does not tell of these.
+    same_again(allocator, "[a-z, ]+$")?
+    same_again(allocator, "g[^Z]{20,}$")?
+    // Some places that a filter finds have too little after them.
+    same_again(allocator, "(?:#|th)[^Z]{12}")?
+    same_again(allocator, "thing[^Z]{9}")?
     return same_again(allocator, "(?:[a-z]+ ){3}[a-z]+")
 
 // The iterator, which looks ahead for literals, against one search after another.
@@ -664,4 +674,34 @@ test fn looking_ahead_finds_what_single_searches_do(allocator: &Allocator) -> Re
         same_one_by_one(allocator, "[ab]", *size)?
         same_one_by_one(allocator, "(?i)A", *size)?
         same_one_by_one(allocator, "[^a]", *size)?
+        same_one_by_one(allocator, "ab7|7a |b7a| c|c[.]{9}", *size)?
     return Ok(())
+
+// Places that pass every test of a filter and are nothing, whichever bytes it tests.
+test fn near_misses_are_no_matches(allocator: &Allocator) -> Result<(), Failure>:
+    let text = repeated(allocator, "q.ert qw.rt qwe.t qwer. .wert y.iop yu.op yui.p yuio. .uiop ", 40, "yuiop")?
+    let Ok(regex) = Regex.new(allocator, "qwert|yuiop") else Err(_):
+        return testing.ok(false)
+    let mut words = testing.set_up(regex.cache(allocator))?
+    if let Some(m) = regex.find(&mut words, text.as_slice()):
+        testing.eq_u64(m.start, text.len() - 5)?
+    return agrees(allocator, "qwert|yuiop", text.as_slice())
+
+// The last place that a filter finds has too little after it. What the search after that one says
+// must not depend on how far this one got.
+test fn a_search_leaves_nothing_to_the_next(allocator: &Allocator) -> Result<(), Failure>:
+    let Ok(regex) = Regex.new(allocator, "b\\D") else Err(_):
+        return testing.ok(false)
+    let mut cache = testing.set_up(regex.cache(allocator))?
+    let text = "abaabaab".as_bytes()
+    for round in 0..4:
+        testing.ok(regex.is_match(&mut cache, text))?
+        let mut sum: U64 = 0
+        for m in regex.find_iter(&mut cache, text):
+            sum = sum * 100 + m.start * 10 + m.end
+        testing.eq_u64(sum, 1346)?
+    agrees(allocator, "b\\D", text)?
+    agrees(allocator, "b\\D", text, utf8: false)?
+    let long = repeated(allocator, "SherlockSherlock HolmesSherlock", 5, "qqqqqq日本     SherlockSherlockb..........")?
+    agrees(allocator, "SherlockSherlock HolmesSherlock", long.as_slice(), utf8: false)?
+    return agrees(allocator, "SherlockSherlock HolmesSherlock", long.as_slice())

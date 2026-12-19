@@ -237,6 +237,8 @@ pub fn forget(dfa: &mut Dfa, maker: &mut Maker):
     (*dfa).acts.clear_mut()
     (*dfa).ops.clear_mut()
     (*maker).hot[HOT_COUNT] = 0
+    // Nor is there a row left to go on from.
+    (*dfa).registers[GOT_ROW] = 0
     for i in 0..(*dfa).starts.len():
         (*dfa).starts[i] = 0
     (*maker).states.clear_mut()
