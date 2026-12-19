@@ -131,6 +131,54 @@ pub struct Program {
     pub mutation: &'static str,
 }
 
+/// A function of its own over what holds references and what points at a holder: a reference read
+/// out through one (`o.r`), a part lent through it (`&o.r`), a number read and written through two
+/// layers (`**m`, `*m = n`), and a `&mut` lent on from its slot. The steps are drawn freely, with
+/// conflicting writes between: whether a program is accepted is what the two checkers decide.
+fn holders(seed: u64) -> String {
+    const STEPS: &[(&str, Option<(&str, Type)>)] = &[
+        ("let # = &h", Some(("o", "&Ref1"))), ("let # = &w", Some(("o", "&Ref1"))),
+        ("let # = @o.r", Some(("q", REF))), ("let # = (*@o).r", Some(("q", REF))), ("let # = h.r", Some(("q", REF))),
+        ("let # = &@o.n", Some(("q", REF))), ("let # = &@m", Some(("k", "& &mut"))),
+        ("let # = &mut *u", Some(("e", MREF))), ("let # = &mut u", Some(("m", "&mut &mut"))),
+        ("let # = &mut **@m", Some(("e", MREF))), ("let # = &**@m", Some(("q", REF))),
+        ("let # = &@q", Some(("d", "& &"))), ("let # = *@d", Some(("q", REF))),
+        ("a = a + 1", None), ("b = 4", None), ("c = 5", None), ("h.n = 7", None), ("w.n = h.n", None),
+        ("**@m = 6", None), ("*@e = 8", None), ("*u = 9", None), ("t = t + *@q", None), ("t = t + **@d", None),
+        ("t = t + *@o.r", None), ("t = t + @o.n", None), ("t = t + **@k", None), ("t = t + **@m", None), ("t = t + *u", None),
+        ("if t > 3:\n        a = 2", None), ("if t > 3:\n        t = t + *@q", None), ("while t < 3:\n        t = t + 1 + *@q", None),
+    ];
+    let mut random = Random::new(seed);
+    let mut made: Vec<(String, Type)> = Vec::new();
+    let mut body = String::from("\nfn check_holders() -> U64:\n    let mut a: U64 = 1\n    let mut b: U64 = 2\n    let mut c: U64 = 3\n    let mut t: U64 = 0\n    let mut h = Ref1(&a, 1)\n    let mut w = Ref1(&b, 2)\n    let mut u = &mut c\n");
+    let wanted = |hole: &str| match hole { "o" => "&Ref1", "q" => REF, "k" => "& &mut", "e" => MREF, "m" => "&mut &mut", _ => "& &" };
+    let mut steps = 6 + random.below(9);
+    for _ in 0..200 {
+        if steps == 0 { break; }
+        let (text, makes) = STEPS[random.below(STEPS.len())];
+        // What every holder borrows is written less often, so that about half are accepted.
+        if (text.starts_with("a =") || text.starts_with("b =") || text.starts_with("h.n") || text.starts_with("c =") || text.contains("a = 2") || text == "let # = &mut u") && random.below(4) > 0 { continue; }
+        let mut line = text.to_owned();
+        if let Some(at) = text.find('@') {
+            let hole = &text[at + 1..at + 2];
+            let held: Vec<&String> = made.iter().filter(|(_, ty)| *ty == wanted(hole)).map(|(name, _)| name).collect();
+            if held.is_empty() { continue; }
+            // The latest more often: a longer chain of loans, and fewer uses of what is long dead.
+            let pick = if random.below(3) > 0 { held.len() - 1 } else { random.below(held.len()) };
+            line = text.replace(&format!("@{hole}"), held[pick]);
+        }
+        if let Some((prefix, ty)) = makes {
+            let name = format!("{prefix}{}", made.len());
+            line = line.replace('#', &name);
+            made.push((name, ty));
+        }
+        body.push_str(&format!("    {line}\n"));
+        steps -= 1;
+    }
+    body.push_str("    return t + a\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -155,6 +203,7 @@ pub fn generate(seed: u64) -> Program {
         }
         program.text.push_str(&body);
     }
+    if seed >= 2000 && seed % 8 == 4 { program.text.push_str(&holders(seed)); }
     program
 }
 

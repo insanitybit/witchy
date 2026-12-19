@@ -647,12 +647,12 @@ message where it refuses. A compiler hole, which no class may cover, is listed s
 (`seed N FUNCTION CATEGORY # why`) until it is fixed, and such an entry that no longer
 happens among the seeds run fails the run.
 
-On seeds 0 to 19999 (2026-12-18): 20000 programs and 90353 functions, all inside the model.
-78252 agree-accept and 12028 agree-refuse. The model accepts every function the compiler
-accepts. The 73 disagreements left are all of the compiler being stricter: a reference read in
-a loop or a nested statement in a way its last use does not yet follow (42), a reference field
-of a record assigned (30), and a reference to a block's local that outlives the block unread
-(1).
+On seeds 0 to 19999 (2026-12-19): 20000 programs and 92603 functions, 92590 of them inside the
+model (13 lend a `&mut` on from a slot held in a slot). 79296 agree-accept and 13219
+agree-refuse. The model accepts every function the compiler accepts. The 75 disagreements left
+are all of the compiler being stricter: a reference read in a loop or a nested statement in a
+way its last use does not yet follow (44), a reference field of a record assigned (30), and a
+reference to a block's local that outlives the block unread (1).
 
 Before the `grow` step, and before a holder's loans ended at its last use inside a statement, on
 the same seeds (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
@@ -732,4 +732,7 @@ well. The compiler joins a new target into a caller's local slot at a call.
 The model requires its loan to be present already. Compare the two retarget
 fixtures and the refusal to store a callee local in the caller's slot.
 The generated corpus adds nested shared reads, loops, record wrappers and
-assignments during live slot loans to every 64th seed from 2000 onward.
+assignments during live slot loans to every 64th seed from 2000 onward. To every
+eighth it adds `check_holders`, up to 14 steps drawn freely over two holders, references to
+them, references read out or lent through those, and a `&mut` in a slot, with conflicting
+writes between: 2250 functions, of which both checkers accept about half.
