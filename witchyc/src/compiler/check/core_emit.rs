@@ -490,6 +490,9 @@ impl<'p> Emitter<'p> {
             else { return out("type without a declaration", shown) };
         if generics.len() != args.len() { return out("type without a declaration", format!("{shown}: arguments")); }
         let mut env = LtEnv::default();
+        // A closure's record is made by the compiler and declares no lifetimes: each reference
+        // it captured has one of its own.
+        if nominal.starts_with("Closure#") { env.fresh = Some(Vec::new()); }
         let mut lts = Vec::new();
         for (i, l) in decl_lts.iter().enumerate() { let core = format!("d{i}"); env.names.insert(l.clone(), core.clone()); lts.push(core); }
         for (g, arg) in generics.iter().zip(&args) {
@@ -543,6 +546,16 @@ impl<'p> Emitter<'p> {
             }
         } else {
             return out("anonymous record or sum", shown);
+        }
+        if let Some(fresh) = env.fresh.take() {
+            // The body was checked where the references were captured, with what was known there
+            // of how their lifetimes compare. A lifetime of its own for each loses that, which is
+            // felt only where a `&mut` to references is held: what is written through it must
+            // live as long as what was there.
+            for (_, ty, _, _) in variants.iter().flat_map(|(_, fields)| fields.iter()) {
+                if matches!(ty, Ty::Borrow { mutable: true, .. }) && self.slots(*ty)? > 1 { return out("elided lifetime", format!("{shown} holds a `&mut` to references")); }
+            }
+            lts.extend(fresh);
         }
         // A type argument's lifetime that no field holds (`Vec<T>`, whose `T`s are in memory the
         // core does not see): its loans are the container's, which the core cannot follow.
@@ -611,6 +624,8 @@ impl<'p> Emitter<'p> {
             }
             (a::Type::Named(name, args), Shape::Adt(..)) => {
                 if self.aliases.contains(name.as_str()) { return out("type alias", name.clone()); }
+                // A closure's record: one lifetime for each reference it captured (`make_adt`).
+                if name.starts_with("Closure#") && args.is_empty() { for _ in 0..n { names.push(env.lt(None)?); } return Ok(()); }
                 let declared = self.records.get(name.as_str()).map(|r| r.0.len()).or_else(|| self.sums.get(name.as_str()).map(|s| s.0.len())).unwrap_or(0);
                 let written: Vec<&a::Type> = args.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).collect();
                 if written.is_empty() { for _ in 0..declared { names.push(env.lt(None)?); } }
