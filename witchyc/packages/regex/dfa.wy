@@ -1256,6 +1256,10 @@ pub fn next_candidate(filter: &Prefilter, program: &Program, rear: &mut Rear, te
             return Found(start, 0, failed)
         // No match has come as far as this, so none that starts before it is left.
         least = found
+        failed += 1
+        // That may go on to the end of the text. When it does not pay, the caller has to hear of it.
+        if failed > MOST_VAIN && found - from < failed * LEAST_SKIP:
+            return Found(step_back(filter, text, least, found, NONE), 0, failed)
         let next = next_sequence(filter, text, found + 1)
         found = next.at
         failed += next.failed
@@ -1366,9 +1370,10 @@ pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored:
 
 // Whether the prefilter stops so often that the automaton had better go along by itself.
 fn wastes_stops(dfa: &Dfa) -> Bool:
-    return (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * LEAST_SKIP
+    return (*dfa).stops > MOST_VAIN && (*dfa).skipped < (*dfa).stops * LEAST_SKIP
 
 const LEAST_SKIP: U64 = 24
+const MOST_VAIN: U64 = 64
 
 pub fn drop_waste(dfa: &mut Dfa, maker: &mut Maker):
     if wastes_stops(dfa):

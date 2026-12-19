@@ -74,7 +74,8 @@ const CARD: U64 = 33
 pub type Found:
     at: U64
     size: U64
-    // How many places on the way passed the tests and were nothing.
+    // How many places on the way passed the tests and were nothing, and more for those that were
+    // compared with many sequences.
     failed: U64
 
 fn push(list: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
@@ -384,7 +385,7 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
     // Perhaps something later in the pattern is better to look for, unless little is left to gain.
     if made.exact || (*tree).roots.len() != 1 || (is_useful(&made) && made.cost < F64.from_u64(BY_TABLE * 2)):
         return Ok(made)
-    let mut limit = if is_useful(&made): made.cost else: F64.from_u64(BY_AUTOMATON)
+    let mut limit = if is_useful(&made): made.cost else: F64.from_u64(BY_AUTOMATON * DOUBT)
     let mut at = U32.to_u64((*tree).roots[0])
     while tree.node(at).kind == U32.truncate(GROUP):
         at = U32.to_u64(tree.node(at).a)
@@ -436,9 +437,9 @@ const TO_GO_BACK: U64 = 600
 const BY_AUTOMATON: U64 = 640
 // How many times that a prefilter may be expected to cost. What bytes a text holds is guessed, and the
 // search drops one that stops too often, so to try one costs little and to do without may cost a lot.
-const DOUBT: U64 = 4
+const DOUBT: U64 = 16
 // How many sequences are few enough to compare with wherever they seem to be.
-const MOST_EXACT: U64 = 16
+const MOST_EXACT: U64 = 8
 
 // The best places to test sequences at, and the tables for that. `after` is what each place found
 // costs once it has been checked. None is useful that costs more than `limit` a block.
@@ -826,6 +827,10 @@ fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> U64:
     return found
 
 // The size of a sequence if it is at a place, or 0.
+// What it is to compare a place with every sequence of some buckets, as so many failures more.
+fn effort(p: &Prefilter, buckets: U64) -> U64:
+    return U64.count_ones(buckets) * (*p).sequences.ends.len() / 128
+
 fn is_at(p: &Prefilter, text: &[U8], at: U64, i: U64) -> U64:
     let mut done: U64 = 0
     if at + 16 <= text.len():
@@ -984,7 +989,7 @@ pub fn is_absent(p: &Prefilter, text: &[U8]) -> Found:
 // Whether so many places in so few bytes passed the tests but were none of the sequences, that the
 // automaton may as well look at the next. It then finds that the prefilter is of little use.
 fn in_vain(p: &Prefilter, failed: U64, gone: U64) -> Bool:
-    return failed >= 16 && gone < failed * 24 && !(*p).exact
+    return failed >= 16 && gone < failed * 64 && !(*p).exact
 
 // Blocks that start at from ..= last, of which the last may have places in it already tested.
 // A size of 0 when there is no candidate.
@@ -1013,9 +1018,10 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
             if short && place + 16 <= text.len():
                 return Found(place, size, failed)
             let checked = check(p, text, place, 255)
-            failed += 1
+            failed += effort(p, 255)
             if checked > 0:
                 return Found(place, checked, failed)
+            failed += 1
             at = place + 1
             // By then each stop has cost more than the tables do for the bytes between them.
             if failed >= 4 && at - from < failed * DENSE:
@@ -1079,11 +1085,12 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
         if near != NONE_NEAR:
             let place = near & ((1 << 56) - 1)
             let size = check(p, text.part(0, room), place, near >> 56)
+            failed += effort(p, near >> 56)
             if size > 0:
                 return Found(place, size, failed)
             failed += 1
             at = place + 1
-            if failed == 2:
+            if failed >= 2:
                 return thick(p, text, at, last, room)
             continue
         at += NEAR_BYTES
@@ -1118,6 +1125,7 @@ fn thick(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
                 break
             let place = places[i] & ((1 << 56) - 1)
             let size = check(p, text.part(0, room), place, places[i] >> 56)
+            failed += effort(p, places[i] >> 56)
             if size > 0:
                 return Found(place, size, failed)
             i += 1
