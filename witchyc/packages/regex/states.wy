@@ -1,0 +1,683 @@
+// The states of the lazy automaton, and how they are made.
+//
+// A state is the list of threads a step of the PikeVM would hold, best first, before their
+// assertions are tried, with what was said of the symbol before. In place of the slots
+// themselves each thread has numbers of registers, so states are finite, and a transition
+// says which registers to move or set to the place. States are made when first reached, and
+// when their room is full they are all dropped.
+import vec
+import utf
+import "syntax.wy"
+import "program.wy"
+
+// An entry of the table below SPECIAL is the next state's row. The rest need thought:
+pub const SPECIAL: U64 = 2147483648
+pub const UNKNOWN: U64 = 2147483648
+pub const DEAD: U64 = 2147483649
+pub const DECODE: U64 = 2147483650
+
+// The next state holds no thread but the one that looks for a start, so the prefilter may
+// say where to go on.
+pub const IDLE: U64 = 2147483651
+pub const ACTION: U64 = 2147483664  // and on: an action, from this
+
+// Not in the table: what `glide` gives after CALM_AFTER bytes that needed no thought.
+pub const CALM: U64 = 2147483652
+
+// Nor this: that to move registers has cost more than to do without.
+pub const HEAVY: U64 = 2147483653
+const START_LEFT: U64 = 4096
+
+pub const FAR: U64 = 1088
+const FAR_BLOCKS: U64 = 64
+pub const FAR_BASE: U64 = 1152
+
+// In place of a register: no place, or one so many bytes back. Most threads die young, and
+// while their slots are only so far back there is nothing to move or set.
+const VOID: U64 = 65535
+pub const NEAR: U64 = 65280
+pub const NEAREST: U64 = 15
+const MOST_REGISTERS: U64 = 200
+
+// After the registers: where the last accept is in `ops`, plus one, the place of it, what
+// may still be spent on registers (UNSET: no limit), where the search was when the states were last dropped, and the values the accept took.
+pub const ACCEPT: U64 = 201
+pub const END: U64 = 202
+pub const LEFT: U64 = 203
+pub const DROPPED_AT: U64 = 204
+
+// For a set, whether the states leave out patterns that the last search had found.
+pub const PRUNED: U64 = 205
+
+// How often the states to go back by were dropped for the starts that registers would have told.
+pub const REFILLS: U64 = 206
+
+// Where `dismiss` got to, for `run` to go on from: the row, or 0, and the place.
+pub const GOT_ROW: U64 = 207
+pub const GOT_TO: U64 = 208
+pub const TAKEN: U64 = 209
+const MOST_STATES: U64 = 32768
+
+pub const UNSET: U64 = 18446744073709551615
+pub const GAVE_UP: U64 = 4294967294
+
+// The search would do better without registers. See `lighten`.
+pub const TOO_HEAVY: U64 = 4294967293
+
+pub type Dfa derive(Discard):
+    table: Vec<U32>
+    // Four words an action: the next row or DEAD, where its moves start in `ops`, where its
+    // accept starts, where that ends. NONE for the accept when there is none.
+    acts: Vec<U32>
+    // Moves: to << 16 | from. Accepts: the pattern, then slot << 16 | from for each slot
+    // that is set.
+    ops: Vec<U32>
+    registers: Vec<U64>
+    // The first state for what is said before it, twice: anchored or not. 0: not made.
+    starts: Vec<U32>
+    stride: U64
+    tags: U64
+    // The bits of what is said of a symbol that an assertion after it could ask about.
+    care: U64
+    // How often the states were dropped.
+    drops: U64
+    usable: Bool
+    // Whether a match ends the threads that are worse. Not so for a set, or to go backward, where
+    // the last match of all is wanted.
+    cuts: Bool
+    // How far back a slot may be before it needs a register. NEAREST at first, and less once
+    // telling such places apart has made too many states.
+    nearest: U64
+    // Whether the prefilter is in use, how often it stopped, and how far it has gone.
+    skips: Bool
+    // The next search begins where the prefilter has already found something.
+    awake: Bool
+    stops: U64
+    skipped: U64
+    // Classes of scalars in blocks of 64, filled when met. `block` says where the block of a
+    // two-byte sequence is by its first byte, and of a three-byte one by its first two. 0: not
+    // filled. Those of four bytes share FAR_BLOCKS places by the low bits of the block's number:
+    // from FAR on `block` has which is there, plus one, and at FAR_BASE where the first is.
+    block: Vec<U16>
+    pages: Vec<U8>
+
+pub type Maker derive(Discard):
+    // States one after another: what was said, then for each thread its instruction and
+    // registers. State i is state_at[i] .. state_at[i + 1].
+    states: Vec<U32>
+    state_at: Vec<U32>
+    hashes: Vec<U32>
+    // The state being made, in the same form.
+    made: Vec<U32>
+    work: Vec<U64>
+    // The last step each instruction was gone to in, and then the last it was added in. UNSET keeps
+    // a search away from one for good.
+    marks: Vec<U64>
+    // Registers of the thread being followed.
+    held: Vec<U32>
+    step: U64
+    // The states a calm search was seen in, as a table small enough that a step is a shift:
+    // for each byte, six bits for each state that say where the next state's bits are. The
+    // last six stand for anywhere else. From HOT_ROWS on are the rows of the states.
+    hot: Vec<U64>
+    // Bytes passed by way of `hot`, less what making and entering it costs. At 0 it is given
+    // up for good.
+    hot_credit: U64
+    // When the first hot state was seen to do nothing but stay, tables of 16 bytes for the
+    // halves of a byte that tell which bytes leave it. Empty otherwise.
+    loop: Vec<U8>
+    // Where the thread that starts new matches goes, which nearly every state has last: the
+    // same each time for a class and what was said before it. First up to FRESH_LEFTS of the
+    // latter, each plus one; then for each of them and each class where its list is, 0 for not
+    // known and 1 for one that accepts; then the lists, as threads after how many words they are.
+    fresh: Vec<U32>
+
+const FRESH_LEFTS: U64 = 4
+const FRESH_LISTS: U64 = 1028
+
+// How many states there are in `hot`.
+pub const HOT_COUNT: U64 = 265
+
+// What the left side of these assertions asks about.
+fn left_care(looks: U64) -> U64:
+    let mut care: U64 = 0
+    if looks & AT_START != 0:
+        care = care | IS_EDGE
+    if looks & LINE_START != 0:
+        care = care | IS_EDGE | IS_END
+    if looks & CRLF_START != 0:
+        care = care | IS_EDGE | IS_LF | IS_CR
+    if looks & CRLF_END != 0:
+        care = care | IS_CR
+    let sides = WORD | NOT_WORD | WORD_START | WORD_END | WORD_START_HALF
+    if looks & sides != 0:
+        care = care | IS_WORD
+    if looks & (sides << ASCII_WORD) != 0:
+        care = care | IS_ASCII_WORD
+    return care
+
+// The same for the right side, which is what comes first going backward.
+fn right_care(looks: U64) -> U64:
+    let mut care: U64 = 0
+    if looks & AT_END != 0:
+        care = care | IS_EDGE
+    if looks & LINE_END != 0:
+        care = care | IS_EDGE | IS_END
+    if looks & CRLF_END != 0:
+        care = care | IS_EDGE | IS_LF | IS_CR
+    if looks & CRLF_START != 0:
+        care = care | IS_LF
+    let sides = WORD | NOT_WORD | WORD_START | WORD_END | WORD_END_HALF
+    if looks & sides != 0:
+        care = care | IS_WORD
+    if looks & (sides << ASCII_WORD) != 0:
+        care = care | IS_ASCII_WORD
+    // No such assertion holds inside a scalar.
+    if looks & (sides | WORD_START_HALF) != 0:
+        care = care | IS_INSIDE
+    return care
+
+impl Dfa:
+    // `tags`: 1 to learn where a match starts, or two less one for every group. 0 for a set.
+    pub fn new(program: &Program, allocator: &Allocator, tags: U64, room: U64, skips: Bool, limited: Bool, backward: Bool) -> Result<Dfa, U64>:
+        let stride = (*program).classes + 1
+        let usable = tells_all(program) && room >= stride * 8
+        let some = if usable: room else: 0
+        let table: Vec<U32> = Vec.with_capacity(allocator, some)?
+        let acts: Vec<U32> = Vec.with_capacity(allocator, some / 2)?
+        let ops: Vec<U32> = Vec.with_capacity(allocator, some / 4)?
+        let mut registers: Vec<U64> = Vec.filled(allocator, TAKEN + tags, UNSET)?
+        registers[DROPPED_AT] = 0
+        registers[PRUNED] = 0
+        registers[REFILLS] = 0
+        registers[GOT_ROW] = 0
+        if limited:
+            registers[LEFT] = START_LEFT
+        let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: FAR_BASE + 1, 0)?
+        let pages: Vec<U8> = Vec.with_capacity(allocator, if (*program).bytes: 0 else: 64 * (FAR + FAR_BLOCKS))?
+        let starts: Vec<U32> = Vec.filled(allocator, 256, 0)?
+        return Ok(Dfa(table, acts, ops, registers, starts, stride, tags, if backward: right_care((*program).looks) else: left_care((*program).looks), 0, usable, tags > 0, NEAREST, skips, false, 0, 0, block, pages))
+
+impl Maker:
+    // `count`: how many instructions the program may have. `stride`: that of the automaton.
+    pub fn new(count: U64, stride: U64, allocator: &Allocator, tags: U64, room: U64) -> Result<Maker, U64>:
+        // No more states than rows fit, and a table of places for them that is at most half full. It is
+        // written all over here and wherever the states are dropped, so it should not be longer.
+        let most = U64.min(MOST_STATES, room / stride + 1)
+        let mut places: U64 = 16
+        while places < most * 2:
+            places = places * 2
+        let states: Vec<U32> = Vec.with_capacity(allocator, room)?
+        let state_at: Vec<U32> = Vec.with_capacity(allocator, most + 2)?
+        let hashes: Vec<U32> = Vec.filled(allocator, places, 0)?
+        let made: Vec<U32> = Vec.with_capacity(allocator, count * (tags + 1) + 1)?
+        let work: Vec<U64> = Vec.with_capacity(allocator, count * 3 + 4)?
+        let marks: Vec<U64> = Vec.filled(allocator, count * 2, 0)?
+        let held: Vec<U32> = Vec.filled(allocator, tags, 0)?
+        let loop: Vec<U8> = Vec.with_capacity(allocator, 32)?
+        let mut fresh: Vec<U32> = Vec.with_capacity(allocator, FRESH_LISTS + 32768)?
+        for i in 0..FRESH_LISTS:
+            let _ = add(&mut fresh, 0)
+        let hot: Vec<U64> = Vec.filled(allocator, HOT_COUNT + 1, 0)?
+        return Ok(Maker(states, state_at, hashes, made, work, marks, held, 0, hot, 10240, loop, fresh))
+
+fn add(list: &mut Vec<U32>, item: U64) -> Bool:
+    if let Err(_) = list.push_spare_mut(U32.truncate(item)):
+        return false
+    return true
+
+fn push(list: &mut Vec<U64>, item: U64):
+    if let Err(_) = list.push_spare_mut(item):
+        unreachable
+
+// Drop every state.
+pub fn forget(dfa: &mut Dfa, maker: &mut Maker):
+    let used = (*maker).state_at.len() > 2
+    (*dfa).table.clear_mut()
+    (*dfa).acts.clear_mut()
+    (*dfa).ops.clear_mut()
+    (*maker).hot[HOT_COUNT] = 0
+    for i in 0..(*dfa).starts.len():
+        (*dfa).starts[i] = 0
+    (*maker).states.clear_mut()
+    (*maker).state_at.clear_mut()
+    // A new table is clear already.
+    if used:
+        for hash in (*maker).hashes.as_mut_slice():
+            *hash = 0
+    // Row 0 is of no state, so that 0 can say "not made".
+    for i in 0..(*dfa).stride:
+        let _ = add(&mut (*dfa).table, DEAD)
+    let _ = add(&mut (*maker).state_at, 0)
+    let _ = add(&mut (*maker).state_at, 0)
+
+// The row of the state in `made`, new or not. NONE when there is no room for it.
+fn intern(dfa: &mut Dfa, maker: &mut Maker) -> U64:
+    let size = (*maker).made.len()
+    let mut hash: U64 = 1469598103
+    for i in 0..size:
+        hash = ((hash ^ U32.to_u64((*maker).made[i])) & 4294967295) * 2654435761
+        hash = hash ^ (hash >> 29)
+    let within = (*maker).hashes.len() - 1
+    let mut place = hash & within
+    while true:
+        let state = U32.to_u64((*maker).hashes[place])
+        if state == 0:
+            break
+        let from = U32.to_u64((*maker).state_at[state])
+        if U32.to_u64((*maker).state_at[state + 1]) - from == size:
+            let mut i: U64 = 0
+            while i < size && (*maker).states[from + i] == (*maker).made[i]:
+                i += 1
+            if i == size:
+                return state * (*dfa).stride
+        place = (place + 1) & within
+    let state = (*maker).state_at.len() - 1
+    let stride = (*dfa).stride
+    if state >= MOST_STATES || (*maker).state_at.len() == (*maker).state_at.capacity() || (*dfa).table.len() + stride > (*dfa).table.capacity():
+        return NONE
+    if (*maker).states.len() + size > (*maker).states.capacity():
+        return NONE
+    for i in 0..size:
+        let word = U32.to_u64((*maker).made[i])
+        let _ = add(&mut (*maker).states, word)
+    let end = (*maker).states.len()
+    let _ = add(&mut (*maker).state_at, end)
+    (*maker).hashes[place] = U32.truncate(state)
+    let _ = add(&mut (*dfa).table, DECODE)
+    for i in 1..stride:
+        let _ = add(&mut (*dfa).table, UNKNOWN)
+    return state * stride
+
+// The row a search starts from, given what is said of the symbol before. NONE: no room.
+pub fn begin(program: &Program, dfa: &mut Dfa, maker: &mut Maker, left: U64, anchored: Bool) -> U64:
+    let said = left & (*dfa).care
+    let key = said + (if anchored: 128 else: 0)
+    if U32.to_u64((*dfa).starts[key]) != 0:
+        return U32.to_u64((*dfa).starts[key])
+    if (*dfa).table.len() == 0:
+        forget(dfa, maker)
+    (*maker).made.clear_mut()
+    let _ = add(&mut (*maker).made, said)
+    let _ = add(&mut (*maker).made, if anchored: (*program).start else: (*program).entry)
+    for i in 0..(*dfa).tags:
+        let _ = add(&mut (*maker).made, VOID)
+    let row = intern(dfa, maker)
+    if row != NONE:
+        (*dfa).starts[key] = U32.truncate(row)
+    return row
+
+const PUT_BACK: U64 = 4294967296
+
+// Above what was said to a state's left, the kind of the byte it is about to read. See `tell`.
+const KIND_SHIFT: U64 = 8
+
+const ON: U64 = 0
+const ACCEPTED: U64 = 1
+const NO_ROOM: U64 = 2
+
+// Follow the thread in `work`, with its registers in `held`, to all it can be after a symbol of
+// a class, and add that to `made`. Nothing marked with `step` is gone to again. With `try` an
+// accept is only told of.
+fn walk(program: &Program, dfa: &mut Dfa, maker: &mut Maker, left: U64, class: U64, step: U64, try: Bool) -> U64:
+    let tags = (*dfa).tags
+    let count = (*program).insts.len()
+    let kind = left >> KIND_SHIFT
+    let more = if (*program).backward: to_right(kind) else: to_left(kind)
+    let right = U8.to_u64((*program).tables[ABOUT + class]) | more
+    let mut result = ON
+    while let Ok(entry) = (*maker).work.take_last_mut():
+        if entry >= PUT_BACK:
+            (*maker).held[(entry >> 33)] = U32.truncate(entry & 4294967295)
+            continue
+        let mut pc = entry
+        while (*maker).marks[pc] < step:
+            (*maker).marks[pc] = step
+            let inst = (*program).insts[pc]
+            let op = U32.to_u64(inst.op)
+            let arg = U32.to_u64(inst.arg)
+            let out = U32.to_u64(inst.out)
+            if op == SPLIT:
+                push(&mut (*maker).work, arg)
+                pc = out
+            else if op == SAVE:
+                // The end of the whole match is the place of the accept, and has no tag.
+                let tag = if arg == 0: 0 else: arg - 1
+                if arg != 1 && tag < tags:
+                    let old = U32.to_u64((*maker).held[tag])
+                    push(&mut (*maker).work, (tag << 33) | PUT_BACK | old)
+                    (*maker).held[tag] = U32.truncate(NEAR)
+                pc = out
+            else if op == ASSERT:
+                let good = if (*program).backward: holds(arg, right, left) else: holds(arg, left, right)
+                if !good:
+                    break
+                pc = out
+            else if op == MATCH:
+                result = ACCEPTED
+                if try:
+                    (*maker).work.clear_mut()
+                    return result
+                let head = (*dfa).ops.len()
+                if !add(&mut (*dfa).ops, arg):
+                    return NO_ROOM
+                if tags > 0:
+                    for i in 0..tags:
+                        let register = U32.to_u64((*maker).held[i])
+                        let slot = if i == 0: 0 else: i + 1
+                        if register != VOID && !add(&mut (*dfa).ops, (slot << 16) | register):
+                            return NO_ROOM
+                    let taken = (*dfa).ops.len() - head - 1
+                    (*dfa).ops[head] = U32.truncate(arg | (taken << 16))
+                if (*dfa).cuts:
+                    // The rest of the threads are worse than this match.
+                    (*maker).work.clear_mut()
+                break
+            else:
+                if class != (*program).classes:
+                    let next = reads(program, pc, class)
+                    if next != NONE && (*maker).marks[count + next] < step:
+                        (*maker).marks[count + next] = step
+                        let _ = add(&mut (*maker).made, next)
+                        for i in 0..tags:
+                            let register = U32.to_u64((*maker).held[i])
+                            let _ = add(&mut (*maker).made, register)
+                break
+    return result
+
+// Where in `fresh` the list is for what was said and a class, made if it was not. 0 when it
+// accepts or there is no room.
+fn fresh_list(program: &Program, dfa: &mut Dfa, maker: &mut Maker, left: U64, class: U64) -> U64:
+    let said = left + 1
+    let mut which: U64 = 0
+    while which < FRESH_LEFTS && U32.to_u64((*maker).fresh[which]) != said:
+        if (*maker).fresh[which] == 0:
+            (*maker).fresh[which] = U32.truncate(said)
+            break
+        which += 1
+    if which == FRESH_LEFTS:
+        return 0
+    let key = FRESH_LEFTS + which * 256 + class
+    let known = U32.to_u64((*maker).fresh[key])
+    if known != 0:
+        return if known == 1: 0 else: known
+    let tags = (*dfa).tags
+    let base = (*maker).made.len()
+    (*maker).step = (*maker).step + 1
+    let step = (*maker).step
+    for i in 0..tags:
+        (*maker).held[i] = U32.truncate(VOID)
+    push(&mut (*maker).work, (*program).entry)
+    let result = walk(program, dfa, maker, left, class, step, true)
+    let size = (*maker).made.len() - base
+    let mut place: U64 = 1
+    if result == ON && (*maker).fresh.len() + size + 1 <= (*maker).fresh.capacity():
+        place = (*maker).fresh.len()
+        let _ = add(&mut (*maker).fresh, size)
+        for i in base..base + size:
+            let word = U32.to_u64((*maker).made[i])
+            let _ = add(&mut (*maker).fresh, word)
+    (*maker).made.truncate_mut(base)
+    (*maker).fresh[key] = U32.truncate(place)
+    return if place == 1: 0 else: place
+
+// Work out the entry of a state for a class, and write it. Afterwards `made` is the next
+// state. Gives the entry, or NONE when there is no room.
+pub fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U64) -> U64:
+    let state = row / (*dfa).stride
+    let tags = (*dfa).tags
+    let from = U32.to_u64((*maker).state_at[state])
+    let to = U32.to_u64((*maker).state_at[state + 1])
+    let left = U32.to_u64((*maker).states[from])
+    // What this symbol says to an assertion on its other side.
+    let kind = left >> KIND_SHIFT
+    let more = if (*program).backward: to_left(kind) else: to_right(kind)
+    let right = U8.to_u64((*program).tables[ABOUT + class]) | more
+    let count = (*program).insts.len()
+    (*maker).made.clear_mut()
+    (*maker).work.clear_mut()
+    let _ = add(&mut (*maker).made, right & (*dfa).care)
+    // `made` still has room for a whole state after what this thread adds to it.
+    let mut fresh: U64 = 0
+    if to - from > 1 + tags && U32.to_u64((*maker).states[to - 1 - tags]) == (*program).entry:
+        fresh = fresh_list(program, dfa, maker, left, class)
+    (*maker).step = (*maker).step + 1
+    let step = (*maker).step
+    let accept_at = (*dfa).ops.len()
+    let mut accepts = false
+    let mut at = from + 1
+    while at < to && !((*dfa).cuts && accepts):
+        if fresh != 0 && at + 1 + tags == to:
+            at = fresh + 1
+            let end = at + U32.to_u64((*maker).fresh[fresh])
+            while at < end:
+                let next = U32.to_u64((*maker).fresh[at])
+                if (*maker).marks[count + next] < step:
+                    (*maker).marks[count + next] = step
+                    for i in at..at + 1 + tags:
+                        let word = U32.to_u64((*maker).fresh[i])
+                        let _ = add(&mut (*maker).made, word)
+                at += 1 + tags
+            break
+        for i in 0..tags:
+            (*maker).held[i] = (*maker).states[at + 1 + i]
+        push(&mut (*maker).work, U32.to_u64((*maker).states[at]))
+        at += 1 + tags
+        let result = walk(program, dfa, maker, left, class, step, false)
+        if result == NO_ROOM:
+            return NONE
+        accepts = accepts || result == ACCEPTED
+    let moves_at = (*dfa).ops.len()
+    if !number(dfa, maker, U8.to_u64((*program).tables[SIZE + class])):
+        return NONE
+    let end = (*dfa).ops.len()
+    if tags == 0 && !(*dfa).cuts && !(*program).backward:
+        arrange(&mut (*maker).made)
+    let mut next = DEAD
+    if (*maker).made.len() > 1:
+        next = intern(dfa, maker)
+        if next == NONE:
+            return NONE
+    let mut entry = next
+    if (*dfa).skips && (*maker).made.len() == 2 + tags && U32.to_u64((*maker).made[1]) == (*program).entry:
+        entry = IDLE
+    if accepts || (end > moves_at && next != DEAD):
+        entry = ACTION + (*dfa).acts.len()
+        if (*dfa).acts.len() + 4 > (*dfa).acts.capacity():
+            return NONE
+        let _ = add(&mut (*dfa).acts, next)
+        let _ = add(&mut (*dfa).acts, accept_at)
+        let _ = add(&mut (*dfa).acts, moves_at)
+        let _ = add(&mut (*dfa).acts, end)
+    (*dfa).table[row + class] = U32.truncate(entry)
+    return entry
+
+// The row of a state once it is told of what kind the byte at a place is that it reads next, if that
+// is past ASCII and an assertion may ask. NONE when there is no room for it.
+pub fn tell(program: &Program, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], at: U64, row: U64) -> U64:
+    if (*program).kinds == 0 || text[at] < 128:
+        return row
+    let kind = kind(program, text, at)
+    if kind == 0:
+        return row
+    let place = row + (*program).kinds + kind - 1
+    let known = U32.to_u64((*dfa).table[place])
+    if known != UNKNOWN:
+        return known
+    let state = row / (*dfa).stride
+    let from = U32.to_u64((*maker).state_at[state])
+    let left = U32.to_u64((*maker).states[from])
+    (*maker).made.clear_mut()
+    let _ = add(&mut (*maker).made, left | (kind << KIND_SHIFT))
+    for i in from + 1..U32.to_u64((*maker).state_at[state + 1]):
+        let word = U32.to_u64((*maker).states[i])
+        let _ = add(&mut (*maker).made, word)
+    let next = intern(dfa, maker)
+    if next != NONE:
+        (*dfa).table[place] = U32.truncate(next)
+    return next
+
+// Put the threads of a state in order, as none is better than another in a set. Two states of the
+// same threads are then one. The thread that looks for a start stays last.
+fn arrange(made: &mut Vec<U32>):
+    let count = (*made).len()
+    if count > 64:
+        return
+    for i in 2..count:
+        let thread = (*made)[i]
+        let mut at = i
+        while at > 1 && (*made)[at - 1] > thread:
+            (*made)[at] = (*made)[at - 1]
+            at -= 1
+        (*made)[at] = thread
+
+// Step what is near by the symbol read, of `size` bytes. Number the registers of `made` from 0 in the order they appear, and add the moves that
+// bring the old ones there. False when there is no room.
+fn number(dfa: &mut Dfa, maker: &mut Maker, size: U64) -> Bool:
+    let tags = (*dfa).tags
+    if tags == 0:
+        return true
+    // What each new register takes its value from.
+    let mut source: [U16; 200] = [0; 200]
+    let mut count: U64 = 0
+    let mut at: U64 = 1
+    while at < (*maker).made.len():
+        for i in 0..tags:
+            let old = U32.to_u64((*maker).made[at + 1 + i])
+            if old == VOID:
+                continue
+            if old >= NEAR && old + size <= NEAR + (*dfa).nearest:
+                (*maker).made[at + 1 + i] = U32.truncate(old + size)
+                continue
+            let mut new: U64 = 0
+            while new < count && U16.to_u64(source[new]) != old:
+                new += 1
+            if new == count:
+                if count == MOST_REGISTERS:
+                    return false
+                source[count] = U16.truncate(old)
+                count += 1
+            (*maker).made[at + 1 + i] = U32.truncate(new)
+        at += 1 + tags
+    // All at once, though one is done after another: one whose place is still to be read
+    // waits, and a ring of them is opened through the spare register.
+    let mut left = count
+    while left > 0:
+        left = 0
+        let mut moved = false
+        for new in 0..count:
+            let old = U16.to_u64(source[new])
+            if old == new:
+                continue
+            let mut waits = false
+            for other in 0..count:
+                if other != new && U16.to_u64(source[other]) == new:
+                    waits = true
+            if waits:
+                left += 1
+                continue
+            if !add(&mut (*dfa).ops, (new << 16) | old):
+                return false
+            source[new] = U16.truncate(new)
+            moved = true
+        if left > 0 && !moved:
+            for new in 0..count:
+                if U16.to_u64(source[new]) != new:
+                    if !add(&mut (*dfa).ops, (MOST_REGISTERS << 16) | new):
+                        return false
+                    for other in 0..count:
+                        if U16.to_u64(source[other]) == new:
+                            source[other] = U16.truncate(MOST_REGISTERS)
+                    break
+    return true
+
+// Fill the block that the sequence at a place is in, if it can have one.
+pub fn fill(program: &Program, dfa: &mut Dfa, text: &[U8], at: U64, size: U64):
+    if size < 2:
+        return
+    let scalar = decode_utf8(text, at)
+    let first = scalar.value & 2097088
+    if size == 4:
+        if (*dfa).block[FAR_BASE] == 0:
+            (*dfa).block[FAR_BASE] = U16.truncate((*dfa).pages.len() / 64 + 1)
+            for i in 0..FAR_BLOCKS * 64:
+                if let Err(_) = (*dfa).pages.push_spare_mut(0):
+                    unreachable
+        let slot = (first >> 6) & 63
+        (*dfa).block[FAR + slot] = U16.truncate((first >> 6) + 1)
+        let start = (U16.to_u64((*dfa).block[FAR_BASE]) - 1 + slot) * 64
+        let mut interval = interval_of(program, first)
+        for i in 0..64:
+            while interval + 1 < (*program).from.len() && U32.to_u64((*program).from[interval + 1]) & SCALAR <= first + i:
+                interval += 1
+            (*dfa).pages[start + i] = U8.truncate(U32.to_u64((*program).from[interval]) >> CLASS_SHIFT)
+        return
+    let mut key = U8.to_u64(text[at]) & 31
+    if size == 3:
+        key = 64 + ((U8.to_u64(text[at]) & 15) << 6) + (U8.to_u64(text[at + 1]) & 63)
+    if (*dfa).block[key] != 0:
+        return
+    let mut interval = interval_of(program, first)
+    for i in 0..64:
+        while interval + 1 < (*program).from.len() && U32.to_u64((*program).from[interval + 1]) & SCALAR <= first + i:
+            interval += 1
+        if let Err(_) = (*dfa).pages.push_spare_mut(U8.truncate(U32.to_u64((*program).from[interval]) >> CLASS_SHIFT)):
+            unreachable
+    (*dfa).block[key] = U16.truncate((*dfa).pages.len() / 64)
+
+pub fn drops_of(dfa: &Dfa) -> U64:
+    return (*dfa).drops
+
+pub fn forget_fresh(maker: &mut Maker):
+    for i in 0..FRESH_LISTS:
+        (*maker).fresh[i] = 0
+    (*maker).fresh.truncate_mut(FRESH_LISTS)
+
+// Drop all states but that of `row`, which becomes the first. False when the room fills so
+// often that the table is no help.
+pub fn restart(dfa: &mut Dfa, maker: &mut Maker, row: U64, at: U64) -> Bool:
+    let states = (*maker).state_at.len()
+    let gone = if at >= (*dfa).registers[DROPPED_AT]: at - (*dfa).registers[DROPPED_AT] else: at
+    (*dfa).drops = (*dfa).drops + 1
+    (*dfa).registers[DROPPED_AT] = at
+    (*dfa).nearest = (*dfa).nearest / 4
+    // Making a state costs the automaton a few times what a step costs the PikeVM.
+    if (*dfa).drops > 3 && gone < states * 2:
+        return false
+    return keep_only(dfa, maker, row) != NONE
+
+// Drop all states but that of `row`, and give its new one.
+pub fn keep_only(dfa: &mut Dfa, maker: &mut Maker, row: U64) -> U64:
+    let state = row / (*dfa).stride
+    (*maker).made.clear_mut()
+    for i in U32.to_u64((*maker).state_at[state])..U32.to_u64((*maker).state_at[state + 1]):
+        let word = U32.to_u64((*maker).states[i])
+        let _ = add(&mut (*maker).made, word)
+    forget(dfa, maker)
+    return intern(dfa, maker)
+
+// Keep the search away from the instructions of the patterns in `hits`.
+pub fn silence(program: &Program, maker: &mut Maker, hits: &[Bool]):
+    let count = (*program).insts.len()
+    // Words share all their instructions but the last. Otherwise those of a pattern are from its
+    // accept to where it saves its start.
+    let shared = U32.to_u64((*program).insts[(*program).start].op) == SAVE
+    let mut hit = false
+    for at in 0..(*program).entry:
+        let inst = (*program).insts[at]
+        let op = U32.to_u64(inst.op)
+        if op == MATCH:
+            hit = hits[U32.to_u64(inst.arg)]
+        if hit:
+            (*maker).marks[at] = UNSET
+            (*maker).marks[count + at] = UNSET
+        if shared || (op == SAVE && inst.arg == 0):
+            hit = false
+
+// Look for every pattern again.
+pub fn revive(dfa: &mut Dfa, maker: &mut Maker):
+    (*dfa).registers[PRUNED] = 0
+    for mark in (*maker).marks.as_mut_slice():
+        *mark = 0
+    forget_fresh(maker)
+    forget(dfa, maker)

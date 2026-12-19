@@ -1,0 +1,182 @@
+// Going backward: where a match starts that is known to end at a place, whether one may end with the
+// text, and which of the places a prefilter finds a match may start at.
+import vec
+import simd
+import "syntax.wy"
+import "program.wy"
+import "prefilter.wy"
+import "states.wy"
+import "loops.wy"
+
+// The start of a match that ends at `to`, for an automaton without registers. To make states costs
+// far more than to move registers, so when that takes making all of them again and again, do with
+// registers after all, and for good.
+pub fn start_for(program: &Program, rear: &mut Rear, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], from: U64, to: U64) -> U64:
+    if (*rear).dfas.len() == 0:
+        return GAVE_UP
+    let before = drops_of((*rear).dfas.cell(0))
+    let start = start_of(program, rear, text, from, to, false)
+    let now = drops_of((*rear).dfas.cell(0))
+    (*dfa).registers[REFILLS] = (*dfa).registers[REFILLS] + now - before
+    if (*dfa).registers[REFILLS] > 1:
+        (*dfa).tags = 1
+        (*dfa).drops = 0
+        forget_fresh(maker)
+        forget(dfa, maker)
+    return start
+
+// Of a program made by `reverse`, the first place from which a match goes on to `to`, or with
+// `lead` the first from which one could be on its way there. NONE when there is none.
+fn earliest(program: &Program, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], from: U64, to: U64, lead: Bool) -> U64:
+    if !(*dfa).usable:
+        return GAVE_UP
+    let left = after(program, text, to)
+    let mut row = begin(program, dfa, maker, left, !lead)
+    let mut dropped = false
+    if row == NONE:
+        dropped = true
+        forget(dfa, maker)
+        row = begin(program, dfa, maker, left, !lead)
+        if row == NONE:
+            return GAVE_UP
+    let mut at = to
+    let mut best = NONE
+    while true:
+        let stop = ebb((*program).tables.as_slice(), (*dfa).table.as_slice(), (*dfa).acts.as_slice(), (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, from, at, row, best)
+        at = stop.at
+        row = stop.row
+        best = stop.best
+        if stop.entry == DEAD:
+            return best
+        let last = at == from
+        let mut class = (*program).classes
+        let mut size: U64 = 1
+        if at > 0:
+            let least = if last: 0 else: from
+            let read = symbol_before(program, text, at, least)
+            class = read.class
+            size = read.size
+            if stop.entry == DECODE:
+                fill(program, dfa, text, at - size, size)
+            if stop.entry == DECODE || stop.entry == 0:
+                let mut told = tell(program, dfa, maker, text, at - 1, row)
+                if told == NONE:
+                    if dropped || !restart(dfa, maker, row, at):
+                        return GAVE_UP
+                    dropped = true
+                    told = tell(program, dfa, maker, text, at - 1, (*dfa).stride)
+                    if told == NONE:
+                        return GAVE_UP
+                row = told
+        let mut entry = U32.to_u64((*dfa).table[row + class])
+        if entry == UNKNOWN:
+            entry = make(program, dfa, maker, row, class)
+            if entry == NONE:
+                // A table that fills twice in one search is too small for it.
+                if dropped || !restart(dfa, maker, row, at):
+                    return GAVE_UP
+                dropped = true
+                row = (*dfa).stride
+                entry = make(program, dfa, maker, row, class)
+                if entry == NONE:
+                    return GAVE_UP
+        if entry >= ACTION:
+            best = at
+            entry = U32.to_u64((*dfa).acts[entry - ACTION])
+        if last || entry == DEAD:
+            break
+        row = entry
+        at -= size
+    return best
+
+// What finds starts, if that can be of use for the pattern: one of each or none.
+pub type Rear derive(Discard):
+    reverses: Vec<Reverse>
+    dfas: Vec<Dfa>
+    makers: Vec<Maker>
+
+// The first place from which a match goes on to `to`, or with `lead` from which one could be on
+// its way there. NONE when there is none, or GAVE_UP.
+pub fn start_of(program: &Program, rear: &mut Rear, text: &[U8], from: U64, to: U64, lead: Bool) -> U64:
+    if (*rear).dfas.len() == 0:
+        return GAVE_UP
+    let room = (*rear).reverses.cell_mut(0)
+    reverse(program, room)
+    return earliest((*room).made.cell(0), (*rear).dfas.cell_mut(0), (*rear).makers.cell_mut(0), text, from, to, lead)
+
+// To go back this far by bytes and then forward again costs no more than to ask the automaton.
+const STEPS: U64 = 16
+
+// The first place at or after `from` where a match could start, or the text's length.
+pub fn next_candidate(filter: &Prefilter, program: &Program, rear: &mut Rear, text: &[U8], from: U64) -> Found:
+    let first = next_sequence(filter, text, from)
+    let mut found = first.at
+    let mut failed = first.failed
+    if (*filter).back_most == 0:
+        return Found(found, 0, failed)
+    let mut least = from
+    while found < text.len():
+        let near = step_back(filter, text, least, found, STEPS)
+        if near + STEPS > found || near == least:
+            return Found(near, 0, failed)
+        let start = start_of(program, rear, text, least, found, true)
+        if start == GAVE_UP:
+            return Found(step_back(filter, text, least, found, NONE), 0, failed)
+        // A match may start here too, but then what was found is not yet what it goes on to.
+        if start < found || (start == found && !(*filter).led):
+            return Found(start, 0, failed)
+        // No match has come as far as this, so none that starts before it is left.
+        least = found
+        failed += 1
+        // That may go on to the end of the text. When it does not pay, the caller has to hear of it.
+        if failed > MOST_VAIN && found - from < failed * LEAST_SKIP:
+            return Found(step_back(filter, text, least, found, NONE), 0, failed)
+        let next = next_sequence(filter, text, found + 1)
+        found = next.at
+        failed += next.failed
+    return Found(found, 0, failed)
+
+// Whether the prefilter stops so often that the automaton had better go along by itself.
+pub fn wastes_stops(dfa: &Dfa) -> Bool:
+    return (*dfa).stops > MOST_VAIN && (*dfa).skipped < (*dfa).stops * LEAST_SKIP
+
+const LEAST_SKIP: U64 = 24
+const MOST_VAIN: U64 = 64
+
+pub fn drop_waste(dfa: &mut Dfa, maker: &mut Maker):
+    if wastes_stops(dfa):
+        (*dfa).skips = false
+        forget(dfa, maker)
+
+pub const UNSURE: U64 = 0
+pub const ABSENT: U64 = 1
+pub const PRESENT: U64 = 2
+
+// Whether a pattern that only matches at the end of a text does, if the last few bytes of it tell.
+// PRESENT only with `soon`, when any match will do.
+pub fn dismiss_end(rear: &Rear, text: &[U8], soon: Bool) -> U64:
+    if (*rear).dfas.len() == 0:
+        return UNSURE
+    let dfa = (*rear).dfas.cell(0)
+    let row = U32.to_u64((*dfa).starts[128 + (IS_EDGE & (*dfa).care)])
+    if row == 0 || !(*dfa).usable:
+        return UNSURE
+    let room = (*rear).reverses.cell(0)
+    let program = (*room).made.cell(0)
+    let entry = last_few((*program).tables.as_slice(), (*dfa).table.as_slice(), text, row, (*program).classes)
+    if entry == DEAD:
+        return ABSENT
+    return if soon && entry >= ACTION: PRESENT else: UNSURE
+
+// The first entry out of the ordinary from the end of a text back, or 0.
+fn last_few(classes: &[U8], table: &[U32], text: &[U8], first: U64, edge: U64) -> U64:
+    let stop = text.len() - U64.min(text.len(), STEPS)
+    let mut at = text.len()
+    let mut row = first
+    while at > stop:
+        at -= 1
+        let entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
+        if entry >= SPECIAL:
+            return entry
+        row = entry
+    return if at == 0: U32.to_u64(table[row + edge]) else: 0

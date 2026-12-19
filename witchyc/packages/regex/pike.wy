@@ -4,7 +4,7 @@
 import vec
 import "syntax.wy"
 import "program.wy"
-import "dfa.wy"
+import "states.wy"
 
 // Room for the threads at a place and at the next. `marks` holds, for each instruction, the
 // last step that reached it. Every vector has its full capacity from the start.

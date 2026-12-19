@@ -17,6 +17,8 @@ import "set.wy"
 import "syntax.wy"
 import "program.wy"
 import "pike.wy"
+import "states.wy"
+import "rear.wy"
 import "dfa.wy"
 import "prefilter.wy"
 
