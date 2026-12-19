@@ -657,19 +657,19 @@ fails a run: `t/test borrowck` writes it beside its cache, prints the summary, a
 changed since the report that was there. The numbers below are of 2026-12-19, with the text
 literal's bytes and the host's clock and random reads lowered.
 
-- **Functions inside.** Of the 17459 functions the compiler judged, 11419 are inside the model
+- **Functions inside.** Of the 17474 functions the compiler judged, 11434 are inside the model
   (65.4%); 778 more it never reached. The headline above counts those 778 too.
 - **Outside, by kind of reason.** 4413 for reading a callee or a signature (a trait's method on
   a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1246 for a
   place or where a value is kept (an index, a pattern), 172 for another lowering, 209 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 471 of 2254 (20.9%). In 643 the function
+  hole a review found. The model confirms the refusal in 476 of 2259 (21.1%). In 643 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 2291 of the functions inside (20.1%) call an operation that
+- **Inside by an assumption.** 2297 of the functions inside (20.1%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
@@ -683,8 +683,8 @@ literal's bytes and the host's clock and random reads lowered.
 - **Functions that take loans.** The checker counts the loans it takes (`Checker::loan`) and the
   references it judges written through a place (`write_into`) in each function, and `emit-core`
   writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
-  receiver are loans too, so this is every function that lends anything. Of the 10183 that do,
-  5737 are inside the model (56.3%): less than of all functions, as the functions outside are
+  receiver are loans too, so this is every function that lends anything. Of the 10191 that do,
+  5745 are inside the model (56.4%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
 - **Functions that move or dispose of an owner.** A use after a move and a container closed
@@ -727,11 +727,16 @@ smallest such fixture, not a proof that the signature is right. The count is of 
 - `try-box` and `unbox`: `(g (& s int)) (x E) -> Result<Box<E>, E>` and `(b (Elements a)) -> E`,
   both keeping `E`'s lifetimes. 1 each, together:
   `references/container-box-mut-source.refused.wy` (`main`).
-- `slice-bytes`, `slice-part`, `slice-part-mut`, `element-slice-read` and
-  `element-slice-part-mut`: a slice's bytes or a range of it for as long as the slice
-  (`(s (& a int)) (i int) (j int) -> & a int`), and an element read out. **No refused fixture
-  has its refusal confirmed through one of these**: 147, 76, 3, 4 and 4 functions are inside by
-  them and nothing here would show a signature that is too loose.
+- `slice-part` and `slice-bytes`: `(s (& a int)) (i int) (j int) -> & a int` and
+  `(s (& a int)) -> & a int`: a range of a slice, or a text's bytes, for as long as the slice.
+  `slices/part-of-other-lifetime.refused.wy` (`pick`) and
+  `slices/bytes-of-other-lifetime.refused.wy` (`bytes`) return one under another's lifetime.
+- `slice-part-mut` and `element-slice-part-mut`: the same range through `&mut`, of numbers and
+  of references. `slices/mut-parts-both-used.refused.wy` and
+  `slices/element-mut-parts-both-used.refused.wy` (`both`) use one part after taking a second.
+- `element-slice-read`: `(s (& a (Elements p))) (i int) -> E` with `p`'s lifetimes: a reference
+  copied out of a slice. `slices/element-read-outlives.refused.wy` (`first`) returns it under a
+  lifetime the elements do not have.
 
 **Every judged place is read.** The checker records where each place it judges is written
 (`place_inner`), and the lowering marks each expression it reads. A function with a judged

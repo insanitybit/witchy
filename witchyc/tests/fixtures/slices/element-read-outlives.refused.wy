@@ -1,0 +1,6 @@
+// Refused: a reference read out of a slice lives as long as the elements do, and no longer.
+fn first<'a, 'b>(kept: &'a U64, items: &[&'b U64]) -> &'a U64:
+    return items[0]
+
+fn main():
+    let n: U64 = 0

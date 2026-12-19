@@ -1,0 +1,6 @@
+// Refused: a text's bytes borrow for as long as that text, not for another's lifetime.
+fn bytes<'a, 'b>(kept: &'a str, brief: &'b str) -> &'a [U8]:
+    return brief.as_bytes()
+
+fn main():
+    let n: U64 = 0

@@ -1,0 +1,6 @@
+// Refused: a part of a slice borrows for as long as that slice, not for another's lifetime.
+fn pick<'a, 'b>(kept: &'a [U64], brief: &'b [U64]) -> &'a [U64]:
+    return brief.part(0, 1)
+
+fn main():
+    let n: U64 = 0
