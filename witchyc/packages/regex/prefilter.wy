@@ -74,6 +74,8 @@ const CARD: U64 = 33
 pub type Found:
     at: U64
     size: U64
+    // How many places on the way passed the tests and were nothing.
+    failed: U64
 
 fn push(list: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
     if let Err(_) = list.push_mut(allocator, item):
@@ -377,7 +379,7 @@ pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
     // can take over, and it does not where the answer is exact. If it is, there is nothing that the
     // automaton would do better, however often it is met.
     let alone = exact && found.ends.len() <= MOST_EXACT
-    let mut made = choose(found, if alone: 1000000000.0 else: F64.from_u64(BY_AUTOMATON), if alone: 0 else: TO_WAKE, allocator)?
+    let mut made = choose(found, if alone: 1000000000.0 else: F64.from_u64(BY_AUTOMATON * DOUBT), if alone: 0 else: TO_WAKE, allocator)?
     made.exact = is_useful(&made) && alone
     // Perhaps something later in the pattern is better to look for, unless little is left to gain.
     if made.exact || (*tree).roots.len() != 1 || (is_useful(&made) && made.cost < F64.from_u64(BY_TABLE * 2)):
@@ -432,6 +434,9 @@ const TO_CHECK_ONE: U64 = 50
 const TO_WAKE: U64 = 600
 const TO_GO_BACK: U64 = 600
 const BY_AUTOMATON: U64 = 640
+// How many times that a prefilter may be expected to cost. What bytes a text holds is guessed, and the
+// search drops one that stops too often, so to try one costs little and to do without may cost a lot.
+const DOUBT: U64 = 4
 // How many sequences are few enough to compare with wherever they seem to be.
 const MOST_EXACT: U64 = 16
 
@@ -864,10 +869,11 @@ pub fn step_back(p: &Prefilter, text: &[U8], from: U64, found: U64, most: U64) -
 pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     if (*p).sure:
         let at = find_byte_of((*p).tables.as_slice(), text, from)
-        return Found(at, if at < text.len(): 1 else: 0)
+        return Found(at, if at < text.len(): 1 else: 0, 0)
     let far = (*p).far
     let least = (*p).least
     let mut at = from
+    let mut failed: U64 = 0
     if text.len() >= far + 16:
         // The last block ends with the last place all that is tested can come after.
         let last = text.len() - far - 16
@@ -879,20 +885,21 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
             let found = if (*p).pair: pairs(p, text, from, last, text.len()) else: blocks(p, text, from, last, text.len())
             if found.size != 0:
                 return found
+            failed = found.failed
         if least > far:
-            return Found(text.len(), 0)
+            return Found(text.len(), 0, failed)
         at = U64.max(from, last + 16)
     // Less than a block: test it with zeros after it.
     if at + least > text.len():
-        return Found(text.len(), 0)
+        return Found(text.len(), 0, failed)
     if least > far && !peek((*p).tables.as_slice(), text, at, (*p).first, (*p).second):
-        return Found(text.len(), 0)
+        return Found(text.len(), 0, failed)
     // It is shorter than `far` and a block, so no load goes past twice DEEPEST_ALONE.
     let rest = text.len() - at
     let mut tail: [U8; 64] = [0; 64]
     tail.slice_mut().part(0, rest).copy_from(text.part(at, text.len()))
     let found = blocks(p, tail.slice(), 0, rest - U64.min(least, far + 1), rest)
-    return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
+    return if found.size == 0: Found(text.len(), 0, failed + found.failed) else: Found(at + found.at, found.size, failed + found.failed)
 
 // Whether `near` can tell of matches: one short sequence, or single bytes, with nothing else to ask.
 pub fn tells_near(p: &Prefilter) -> Bool:
@@ -958,16 +965,21 @@ fn may_have(p: &Prefilter, text: &[U8], start: U64, last: U64) -> Bool:
         return glance_pair(text.part(start + first, last + first + 16), text.part(start + second, last + second + 16), (*p).masks)
     return glance((*p).tables.as_slice(), text.part(start + (*p).first, last + (*p).first + 16), text.part(start + (*p).second, last + (*p).second + 16))
 
-// Whether a text surely holds nothing of what is looked for. It is only asked of a short one, as lines
+// Of size 0 if a text surely holds nothing of what is looked for. It is only asked of a short one, as lines
 // are, where to set up a search takes longer than this.
-pub fn is_absent(p: &Prefilter, text: &[U8]) -> Bool:
+pub fn is_absent(p: &Prefilter, text: &[U8]) -> Found:
     let size = text.len()
     let far = (*p).far
+    if size >= far + 80:
+        return Found(0, 1, 0)
     if (*p).sure || (*p).least <= far:
-        return false
-    if size < far + 16:
-        return size <= far || !peek((*p).tables.as_slice(), text, 0, (*p).first, (*p).second)
-    return size < far + 80 && !may_have(p, text, 0, size - far - 16)
+        return next_sequence(p, text, 0)
+    let mut some = false
+    if size >= far + 16:
+        some = may_have(p, text, 0, size - far - 16)
+    else if size > far:
+        some = peek((*p).tables.as_slice(), text, 0, (*p).first, (*p).second)
+    return Found(0, if some: 1 else: 0, 0)
 
 // Whether so many places in so few bytes passed the tests but were none of the sequences, that the
 // automaton may as well look at the next. It then finds that the prefilter is of little use.
@@ -999,11 +1011,11 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
         let place = near_pair(text, at, last, first, second, mask0, byte0, mask1, byte1, masks, bytes)
         if place != NONE_NEAR:
             if short && place + 16 <= text.len():
-                return Found(place, size)
+                return Found(place, size, failed)
             let checked = check(p, text, place, 255)
             failed += 1
             if checked > 0:
-                return Found(place, checked)
+                return Found(place, checked, failed)
             at = place + 1
             // By then each stop has cost more than the tables do for the bytes between them.
             if failed >= 4 && at - from < failed * DENSE:
@@ -1016,7 +1028,7 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
                 at += ones_apart(text0, mask0, byte0)
             else:
                 at += pairs_apart(text0, text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
-    return Found(at, 0)
+    return Found(at, 0, failed)
 
 pub const NEAR_BYTES: U64 = 64
 // What `near` may load: each place tested is less than 16 bytes from its start.
@@ -1068,7 +1080,7 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
             let place = near & ((1 << 56) - 1)
             let size = check(p, text.part(0, room), place, near >> 56)
             if size > 0:
-                return Found(place, size)
+                return Found(place, size, failed)
             failed += 1
             at = place + 1
             if failed == 2:
@@ -1084,7 +1096,7 @@ fn blocks(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
                 at += blocks_by_two(text0, text1, low0, high0, low1, high1)
             else:
                 at += blocks_apart(text0, text1, text.part(at + third, last + third + 16), low0, high0, low1, high1, low2, high2)
-    return Found(at, 0)
+    return Found(at, 0, failed)
 
 // As `blocks`, for where many places pass the tests and are none of the sequences. Those of many
 // blocks are written down before they are looked at, as to leave the loop that tests is slow.
@@ -1107,16 +1119,16 @@ fn thick(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
             let place = places[i] & ((1 << 56) - 1)
             let size = check(p, text.part(0, room), place, places[i] >> 56)
             if size > 0:
-                return Found(place, size)
+                return Found(place, size, failed)
             i += 1
         failed += got.size
         // Nothing before `got.at` is left. A short text has zeros after it here, and those are no
         // place to go on from.
         if got.at < room && in_vain(p, failed, got.at - from):
-            return Found(got.at, 1)
+            return Found(got.at, 1, failed)
         at = got.at
         reach = U64.min(reach * 2, 2048)
-    return Found(at, 0)
+    return Found(at, 0, failed)
 
 // The first from `first` on of the places written down where the bytes agree with a sequence's card, or
 // where there are too few bytes to tell; `count` if none. It calls nothing, as most places fail here.
@@ -1166,7 +1178,7 @@ fn gather(tables: &[U8], text: &[U8], from: U64, end: U64, last: U64, first: U64
                 count += 1
                 bits = bits & (bits - 1)
         step += 16
-    return Found(U64.min(step, last + 16), count)
+    return Found(U64.min(step, last + 16), count, 0)
 
 // The first place in the next NEAR_BYTES that passes the tests, with its buckets above that.
 fn near_block(text: &[U8], from: U64, last: U64, first: U64, second: U64, third: U64, low0: U8x16, high0: U8x16, low1: U8x16, high1: U8x16, low2: U8x16, high2: U8x16) -> U64:

@@ -1231,25 +1231,29 @@ pub fn start_of(program: &Program, rear: &mut Rear, text: &[U8], from: U64, to: 
 const STEPS: U64 = 16
 
 // The first place at or after `from` where a match could start, or the text's length.
-pub fn next_candidate(filter: &Prefilter, program: &Program, rear: &mut Rear, text: &[U8], from: U64) -> U64:
-    let mut found = next_sequence(filter, text, from).at
+pub fn next_candidate(filter: &Prefilter, program: &Program, rear: &mut Rear, text: &[U8], from: U64) -> Found:
+    let first = next_sequence(filter, text, from)
+    let mut found = first.at
+    let mut failed = first.failed
     if (*filter).back_most == 0:
-        return found
+        return Found(found, 0, failed)
     let mut least = from
     while found < text.len():
         let near = step_back(filter, text, least, found, STEPS)
         if near + STEPS > found || near == least:
-            return near
+            return Found(near, 0, failed)
         let start = start_of(program, rear, text, least, found, true)
         if start == GAVE_UP:
-            return step_back(filter, text, least, found, NONE)
+            return Found(step_back(filter, text, least, found, NONE), 0, failed)
         // A match may start here too, but then what was found is not yet what it goes on to.
         if start < found || (start == found && !(*filter).led):
-            return start
+            return Found(start, 0, failed)
         // No match has come as far as this, so none that starts before it is left.
         least = found
-        found = next_sequence(filter, text, found + 1).at
-    return found
+        let next = next_sequence(filter, text, found + 1)
+        found = next.at
+        failed += next.failed
+    return Found(found, 0, failed)
 
 // Whether the table alone says that there is no match at or after `from`, which is the start of the
 // text or a place whose left side nothing asks about. Most short texts have none, and to set up a
@@ -1280,9 +1284,14 @@ pub fn dismiss(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchore
 // A search of few bytes by the table alone, with the same result as `run`. Where something else is
 // needed, as a state not made yet, it gives UNFINISHED and the next `run` goes on from there. To set up
 // `run` takes longer than most short texts and matches do. `text` is to be searched to its end.
+// With a prefilter `from` is a place it has found.
 pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored: Bool, soon: Bool, slots: &mut [U64]) -> U64:
-    if (*dfa).skips || !(*dfa).usable || ((*dfa).tags == 0 && slots.len() != 0):
+    if !(*dfa).usable || ((*dfa).tags == 0 && slots.len() != 0):
         return UNFINISHED
+    if (*dfa).skips && !anchored:
+        if wastes_stops(dfa):
+            return UNFINISHED
+        (*dfa).stops = (*dfa).stops + 1
     let mut row = (*dfa).registers[GOT_ROW]
     let mut at = from
     if row != 0:
@@ -1348,6 +1357,17 @@ pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored:
             return UNFINISHED
         at += size
     return conclude(dfa, NONE, slots)
+
+// Whether the prefilter stops so often that the automaton had better go along by itself.
+fn wastes_stops(dfa: &Dfa) -> Bool:
+    return (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * LEAST_SKIP
+
+const LEAST_SKIP: U64 = 24
+
+pub fn drop_waste(dfa: &mut Dfa, maker: &mut Maker):
+    if wastes_stops(dfa):
+        (*dfa).skips = false
+        forget(dfa, maker)
 
 // Pay for the registers an action moves, if what is left allows it.
 fn affords(dfa: &mut Dfa, action: U64) -> Bool:
@@ -1420,7 +1440,11 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
         if idle:
             idle = false
             if !anchored && (*dfa).skips:
-                let next = if awake: at else: next_candidate(filter, program, rear, window, at)
+                let mut next = at
+                if !awake:
+                    let seen = next_candidate(filter, program, rear, window, at)
+                    next = seen.at
+                    (*dfa).stops = (*dfa).stops + seen.failed
                 awake = false
                 (*dfa).skipped = (*dfa).skipped + next - at
                 if next == to:
@@ -1429,9 +1453,7 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
                 (*dfa).stops = (*dfa).stops + 1
                 at = next
                 // Waking costs about as much as the table does for this many bytes.
-                if (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * 24:
-                    (*dfa).skips = false
-                    forget(dfa, maker)
+                drop_waste(dfa, maker)
             // To say what a scalar is takes a while, and most patterns do not ask.
             let left = if (*dfa).care == 0: 0 else: before(program, text, at)
             row = begin(program, dfa, maker, left, anchored)
@@ -1630,15 +1652,15 @@ pub fn run_all(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut
         if idle:
             idle = false
             if !anchored && (*dfa).skips:
-                let next = next_candidate(filter, program, rear, text, at)
+                let seen = next_candidate(filter, program, rear, text, at)
+                let next = seen.at
+                (*dfa).stops = (*dfa).stops + seen.failed
                 (*dfa).skipped = (*dfa).skipped + next - at
                 if next == to:
                     break
                 (*dfa).stops = (*dfa).stops + 1
                 at = next
-                if (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * 24:
-                    (*dfa).skips = false
-                    forget(dfa, maker)
+                drop_waste(dfa, maker)
             let left = if (*dfa).care == 0: 0 else: before(program, text, at)
             row = begin(program, dfa, maker, left, anchored)
             if row == NONE:

@@ -172,9 +172,12 @@ fn sighted(regex: &Regex, dfa: &mut Dfa, rear: &mut Rear, text: &[U8], from: U64
         return NONE
     if !(*dfa).skips:
         return from
-    let next = next_candidate((*regex).filter.cell(0), (*regex).program.cell(0), rear, text.part(0, to), from)
+    let seen = next_candidate((*regex).filter.cell(0), (*regex).program.cell(0), rear, text.part(0, to), from)
+    let next = seen.at
+    (*dfa).stops = (*dfa).stops + seen.failed
     (*dfa).skipped = (*dfa).skipped + next - from
-    return if next == to: NONE else: next
+    // What is left may be too short now, and then `seek` would not go on from where `quick` stops.
+    return if next == to || to - next < (*regex).least: NONE else: next
 
 // Whether a whole text has a match, if that can be told with little to do: ABSENT or UNSURE, or with
 // `soon` PRESENT too.
@@ -188,9 +191,13 @@ fn dismissed(regex: &Regex, cache: &mut Cache, which: U64, input: Input, soon: B
     let dfa = (*cache).dfas.cell_mut(which)
     if !(*dfa).skips:
         return dismiss((*regex).program.cell(0), dfa, input.text, 0, (*regex).rooted, soon)
-    if !is_absent((*regex).filter.cell(0), input.text):
+    let found = is_absent((*regex).filter.cell(0), input.text)
+    if found.size != 0:
         return UNSURE
     (*dfa).skipped = (*dfa).skipped + input.to
+    if found.failed != 0:
+        (*dfa).stops = (*dfa).stops + found.failed
+        drop_waste(dfa, (*cache).makers.cell_mut(which))
     return ABSENT
 
 // Whether `quick` can be asked: nothing is to be done before the automaton looks at the text. Where
@@ -251,7 +258,9 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
     let rear = (*cache).rear.cell_mut(0)
     if (*dfa).skips && !input.anchored:
         if !seen:
-            let next = next_candidate(filter, program, rear, input.text.part(0, input.to), input.from)
+            let found = next_candidate(filter, program, rear, input.text.part(0, input.to), input.from)
+            let next = found.at
+            (*dfa).stops = (*dfa).stops + found.failed
             (*dfa).skipped = (*dfa).skipped + next - input.from
             if next == input.to:
                 return NONE
@@ -367,15 +376,21 @@ impl Regex:
         let told = dismissed(self, cache, 0, given, true)
         if told != UNSURE:
             return told == PRESENT
-        let input = if (*self).utf8: given.whole() else: given
+        let mut input = if (*self).utf8: given.whole() else: given
         if input.from > input.to:
             return false
         let mut none: [U64; 1] = [0]
+        let mut seen = false
         if is_plain(self, cache, input):
+            input.from = self.sight(cache, 0, input)
+            if input.from == NONE:
+                return false
+            let dfa = (*cache).dfas.cell(0)
+            seen = (*dfa).skips
             let found = quick((*self).program.cell(0), (*cache).dfas.cell_mut(0), input.text, input.from, input.anchored || (*self).rooted, true, none.slice_mut().part(0, 0))
             if found != UNFINISHED:
                 return found != NONE
-        return seek(self, cache, 0, input, false, true, none.slice_mut().part(0, 0)) != NONE
+        return seek(self, cache, 0, input, seen, true, none.slice_mut().part(0, 0)) != NONE
 
     pub fn find(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
         return self.find_in(cache, Input.of(text))
@@ -386,16 +401,30 @@ impl Regex:
         let input = if (*self).utf8: given.whole() else: given
         return self.find_whole(cache, input)
 
+    // Where the prefilter sees the first place a match could start, or NONE. Without one in use, where
+    // the search starts.
+    fn sight(self: &Regex, cache: &mut Cache, which: U64, input: Input) -> U64:
+        if input.anchored || (*self).rooted || !is_useful((*self).filter.cell(0)):
+            return input.from
+        return sighted(self, (*cache).dfas.cell_mut(which), (*cache).rear.cell_mut(0), input.text, input.from, input.to)
+
     // `find_in` and `captures_in` when no bound is inside a scalar that counts.
-    fn find_whole(self: &Regex, cache: &mut Cache, input: Input) -> Option<Match>:
+    fn find_whole(self: &Regex, cache: &mut Cache, given: Input) -> Option<Match>:
+        let mut input = given
         if input.from > input.to:
             return None
         let mut slots: [U64; 2] = [0; 2]
         let mut found = UNFINISHED
+        let mut seen = false
         if is_plain(self, cache, input):
+            input.from = self.sight(cache, 0, input)
+            if input.from == NONE:
+                return None
+            let dfa = (*cache).dfas.cell(0)
+            seen = (*dfa).skips
             found = quick((*self).program.cell(0), (*cache).dfas.cell_mut(0), input.text, input.from, input.anchored || (*self).rooted, false, slots.slice_mut())
         if found == UNFINISHED:
-            found = seek(self, cache, 0, input, false, false, slots.slice_mut())
+            found = seek(self, cache, 0, input, seen, false, slots.slice_mut())
         if found == NONE:
             return None
         return Some(Match(slots[0], slots[1], found))
@@ -416,12 +445,6 @@ impl Regex:
         if input.from > input.to:
             return None
         let which = (*cache).dfas.len() - 1
-        if is_plain(self, cache, input):
-            let told = quick((*self).program.cell(0), (*cache).dfas.cell_mut(which), input.text, input.from, input.anchored || (*self).rooted, false, (*cache).slots.as_mut_slice())
-            if told == NONE:
-                return None
-            if told != UNFINISHED:
-                return Some(Match((*cache).slots[0], (*cache).slots[1], told))
         let mut seen = false
         let filter = (*self).filter.cell(0)
         if is_useful(filter) && !input.anchored && !(*self).rooted && !(*self).tailed:
@@ -430,6 +453,12 @@ impl Regex:
             if input.from == NONE:
                 return None
             seen = (*dfa).skips
+        if is_plain(self, cache, input):
+            let told = quick((*self).program.cell(0), (*cache).dfas.cell_mut(which), input.text, input.from, input.anchored || (*self).rooted, false, (*cache).slots.as_mut_slice())
+            if told == NONE:
+                return None
+            if told != UNFINISHED:
+                return Some(Match((*cache).slots[0], (*cache).slots[1], told))
         // The slots leave the cache while it is searched with.
         let mut slots: Vec<U64> = Vec.new()
         memory.exchange(&mut slots, &mut (*cache).slots)
