@@ -572,6 +572,28 @@ impl<'a> Elaborator<'a> {
 
                     self.stats.elaborate_memoize_miss += 1;
 
+                    // Pushing a reduction through arithmetic can make the narrow
+                    // expression cheaper in isolation. If the wide result has
+                    // already been emitted here (e.g. for an overflow check),
+                    // reuse it. The original reduction is a member of this very
+                    // union. Its argument must already be in the current scope.
+                    if let ValueDef::Union(original, _) = self.func.dfg.value_def(value)
+                        && original != best_value
+                        && let ValueDef::Result(reduce, 0) = self.func.dfg.value_def(original)
+                        && self.func.dfg.insts[reduce].opcode() == Opcode::Ireduce
+                        && let ValueDef::Result(op, 0) = self.func.dfg.value_def(best_value)
+                        && matches!(self.func.dfg.insts[op].opcode(), Opcode::Iadd | Opcode::Isub | Opcode::Imul)
+                    {
+                        let wide = self.func.dfg.inst_args(reduce)[0];
+                        let BestEntry(_, input) = self.value_to_best_value[wide];
+                        if let Some(defined) = self.value_to_elaborated_value.get(&NullCtx, &input)
+                            && Some(defined.in_block) == self.func.layout.inst_block(before)
+                        {
+                            self.elab_stack.push(ElabStackEntry::Start { value: original, before });
+                            continue;
+                        }
+                    }
+
                     // Now resolve the value to its definition to see
                     // how we can compute it.
                     let (inst, result_idx) = match self.func.dfg.value_def(best_value) {

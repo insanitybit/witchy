@@ -5197,6 +5197,36 @@
          (produces_flags_opportunistic_def producer sum_value)
          (Cond.Hs))))
 
+;; The low result of checked subtraction and signed addition can
+;; use the same flags producer as the branch or trap. A borrow is
+;; carry clear on AArch64. Signed overflow uses V for both operations.
+(rule 4
+      (is_nonzero
+       (is_second_result op @ (usub_overflow (ty_32_or_64 ty) x y)))
+      (if-let (first_result low) op)
+      (let ((producer ProducesFlags (alu_rrr_with_flags_paired ty x y (ALUOp.SubS))))
+        (CondResult.Cond
+         (produces_flags_opportunistic_def producer low)
+         (Cond.Lo))))
+
+(rule 4
+      (is_nonzero
+       (is_second_result op @ (ssub_overflow (ty_32_or_64 ty) x y)))
+      (if-let (first_result low) op)
+      (let ((producer ProducesFlags (alu_rrr_with_flags_paired ty x y (ALUOp.SubS))))
+        (CondResult.Cond
+         (produces_flags_opportunistic_def producer low)
+         (Cond.Vs))))
+
+(rule 4
+      (is_nonzero
+       (is_second_result op @ (sadd_overflow (ty_32_or_64 ty) x y)))
+      (if-let (first_result low) op)
+      (let ((producer ProducesFlags (alu_rrr_with_flags_paired ty x y (ALUOp.AddS))))
+        (CondResult.Cond
+         (produces_flags_opportunistic_def producer low)
+         (Cond.Vs))))
+
 ;; Use of the flags output of `umul_overflow`/`smul_overflow` can produce a
 ;; `Cond` and give an opportunistic def of the other output. The multiply does
 ;; not set the condition flags; the overflow is detected by comparing the

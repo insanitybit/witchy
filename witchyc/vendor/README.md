@@ -63,3 +63,12 @@ Other changes to carry forward in `cranelift-codegen` include the following.
 The upstream optimizer handles loop exits during dominator traversal.
 Keep the loop and lane regressions in
 `../src/compiler/native/cranelift_tests.rs` passing when upgrading.
+
+- In `src/isa/aarch64/inst.isle` and `lower.isle`, let 32-bit and
+  64-bit signed addition and signed or unsigned subtraction feed
+  overflow tests directly. Preserve a separately consumed boolean
+  and reuse the low result only when the existing definition and
+  use checks allow it. In `src/egraph/elaborate.rs`, prefer the
+  original integer reduction when a wide result is already available
+  in this block and recomputing a narrow arithmetic expression would
+  duplicate work. Both choices must belong to the same union.

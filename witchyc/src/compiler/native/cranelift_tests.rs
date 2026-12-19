@@ -774,3 +774,83 @@ fn narrow_loads_clear_the_high_bits_even_when_the_load_cannot_move() {
         }
     }
 }
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn checked_register_arithmetic_branches_on_the_original_flags() {
+    use cranelift_codegen::ir::{TrapCode, types::I32};
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    flags.set("regalloc_checker", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    for ty in [I32, I64] {
+        for (op, condition) in [
+            (Opcode::UsubOverflow, 3), // LO
+            (Opcode::SsubOverflow, 6), // VS
+            (Opcode::SaddOverflow, 6),
+        ] {
+            for observed in [false, true] {
+                let mut f = Function::new();
+                let block = f.dfg.make_block();
+                f.layout.append_block(block);
+                f.signature.params.resize(2, AbiParam::new(ty));
+                f.signature.returns.resize(if observed { 2 } else { 1 }, AbiParam::new(ty));
+                let [a, b] = [(); 2].map(|_| f.dfg.append_block_param(block, ty));
+                let mut c = FuncCursor::new(&mut f).at_bottom(block);
+                let (low, bit) = match op {
+                    Opcode::UsubOverflow => c.ins().usub_overflow(a, b),
+                    Opcode::SsubOverflow => c.ins().ssub_overflow(a, b),
+                    _ => c.ins().sadd_overflow(a, b),
+                };
+                if observed {
+                    let out = c.ins().uextend(ty, bit);
+                    c.ins().return_(&[low, out]);
+                } else {
+                    c.ins().trapnz(bit, TrapCode::INTEGER_OVERFLOW);
+                    c.ins().return_(&[low]);
+                }
+                let mut ctx = Context::for_function(f);
+                ctx.set_disasm(true);
+                let code = ctx.compile(&*isa, &mut Default::default()).unwrap();
+                let asm = code.vcode.as_ref().unwrap();
+                assert_eq!(asm.contains("cset "), observed, "{op} {asm}");
+                if !observed {
+                    let mut words = code.buffer.data().chunks_exact(4)
+                        .map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+                    assert!(words.any(|w| w & 0xff00_001f == 0x5400_0000 | condition), "{op} {asm}");
+                    assert_eq!(asm.matches(if op == Opcode::SaddOverflow { "adds " } else { "subs " }).count(), 1, "{op} {asm}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_narrow_store_reuses_the_arithmetic_already_checked_in_its_block() {
+    use cranelift_codegen::ir::{TrapCode, condcodes::IntCC, types::{I8, I16, I32}};
+    for ty in [I8, I16, I32] {
+        let mut f = Function::new();
+        f.signature.params.push(AbiParam::new(I64));
+        let block = f.dfg.make_block();
+        f.layout.append_block(block);
+        let ptr = f.dfg.append_block_param(block, I64);
+        let mut c = FuncCursor::new(&mut f).at_bottom(block);
+        let byte = c.ins().load(ty, MemFlagsData::new(), ptr, 0);
+        let word = c.ins().uextend(I64, byte);
+        let one = c.ins().iconst(I64, 1);
+        let sum = c.ins().iadd(word, one);
+        let past = c.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, sum, (1i64 << ty.bits()) - 1);
+        c.ins().trapnz(past, TrapCode::INTEGER_OVERFLOW);
+        let narrow = c.ins().ireduce(ty, sum);
+        c.ins().store(MemFlagsData::new(), narrow, ptr, 0);
+        c.ins().return_(&[]);
+        let f = optimize(f);
+        let ops = |op| f.layout.block_insts(block).filter(|&i| f.dfg.insts[i].opcode() == op).count();
+        assert_eq!(ops(Opcode::Trapnz), 1, "{}", f.display());
+        assert_eq!(ops(Opcode::Iadd), 1, "{}", f.display());
+        assert_eq!(ops(Opcode::Ireduce), 1, "{}", f.display());
+    }
+}
