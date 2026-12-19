@@ -1,0 +1,11 @@
+// Refused: two impls of a trait for `&T`.
+trait Area:
+    fn area(self: &Self) -> U64
+impl<T: Any> Area for &T:
+    fn area(self: &&T) -> U64:
+        return 1
+impl<T: Any> Area for T:
+    fn area(self: &T) -> U64:
+        return 2
+fn main():
+    return

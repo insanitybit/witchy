@@ -1,0 +1,10 @@
+// Refused: a loan of an element's referent lasts no longer than the loan of the `Vec`.
+import vec
+fn keep<'a, 'b>(v: &'b mut Vec<&'a mut U64>) -> Result<&'a mut U64, U64>:
+    match v.at_mut(0):
+        Ok(r):
+            return Ok(&mut **r)
+        Err(code):
+            return Err(code)
+fn main():
+    return

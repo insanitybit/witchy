@@ -1,0 +1,11 @@
+// Refused: what a map's value points at is used while the map holds it.
+import hashmap
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    using mut m: HashMap<U64, &mut U64> = HashMap.new(&allocator, 8)?:
+        match m.insert(7, &mut a):
+            Ok:
+                a = 4
+            Err(e):
+                return Err(1)
+    return Ok(())

@@ -302,6 +302,26 @@ receiver. `From.from(value)` still works where the result's type fixes `Self`.
 A local variable or an imported file of the name `T` comes first, as elsewhere.
 (`traits/static-call.wy`.)
 
+## Impls for references
+
+```
+impl<T: Any + Area> Area for &T:
+    fn area(self: &&T) -> U64:
+        let inner = *self
+        return inner.area()
+```
+
+A trait is implemented for every `&T`, and separately for every `&mut T`, with the bounds on
+`T` an impl for `Vec<T>` would have. It is found by the kind of reference, as another is by
+the type's name, so there is one of each and it stays a lookup. An impl for `&U64` alone is
+refused, as one for `Vec<U64>` alone is. A slice is its own type: `&[T]` is not `&T`.
+
+`r.area()` on an `r: &Square` still calls `Square`'s, the nearer one; the reference's own is
+used where a type parameter is given the reference (`twice(&r)` of `twice<T: Area>(x: &T)`)
+and for a method that takes its receiver by value. The prelude implements `Discard` for both
+kinds, doing nothing, which is how a container of references is discarded
+(`references/impl-for-reference*.wy`).
+
 ## Not yet
 
 No trait objects. A trait

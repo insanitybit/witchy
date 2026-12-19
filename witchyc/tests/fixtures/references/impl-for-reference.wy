@@ -1,0 +1,34 @@
+// A trait implemented for every `&T` and every `&mut T`, called through a bound.
+import console
+trait Area:
+    fn area(self: &Self) -> U64
+trait Dup:
+    fn dup(self: &Self) -> Self
+type Square:
+    side: U64
+impl Area for Square:
+    fn area(self: &Square) -> U64:
+        return self.side * self.side
+impl<T: Any + Area> Area for &T:
+    fn area(self: &&T) -> U64:
+        let inner = *self
+        return inner.area()
+impl<T: Any + Area> Area for &mut T:
+    fn area(self: &&mut T) -> U64:
+        let inner = &**self
+        return inner.area() + 1
+impl<'a, T: Any> Dup for &'a T:
+    fn dup(self: &&'a T) -> &'a T:
+        return *self
+fn twice<T: Any + Area>(shape: &T) -> U64:
+    return shape.area() * 2
+fn copy_of<T: Dup>(x: &T) -> T:
+    return x.dup()
+fn main(console: Console<Write>):
+    let mut s = Square(3)
+    let u = &mut s
+    console.print_int(twice(&u))
+    let r = &s
+    console.print_int(twice(&r))
+    let kept = copy_of(&r)
+    console.print_int(kept.side)

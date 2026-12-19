@@ -1,0 +1,18 @@
+// A linked list of `&mut`.
+import cell_list
+import console
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut list: DoublyLinkedList<&mut U64> = DoublyLinkedList.new()
+    if let Some(back) = list.push_back(&allocator, &mut a):
+        list.close()
+        return
+    if let Some(back) = list.push_back(&allocator, &mut b):
+        list.close()
+        return
+    while let Some(r) = list.pop_back():
+        *r += 10
+    list.close()
+    console.print_int(a)
+    console.print_int(b)

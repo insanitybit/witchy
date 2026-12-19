@@ -179,6 +179,23 @@ fn holders(seed: u64) -> String {
     body
 }
 
+/// `count` of `steps`, in any order: `#` is a new name and `@` one made before, the latest more
+/// often. A step `rare` picks out is taken one time in four: one that uses what is lent, kept rare
+/// so that many programs are accepted.
+fn draw(random: &mut Random, body: &mut String, steps: &[&str], count: usize, prefix: &str, rare: impl Fn(&str) -> bool) {
+    let (mut made, mut left) = (0, count);
+    while left > 0 {
+        let text = steps[random.below(steps.len())];
+        if rare(text) && random.below(4) > 0 { continue; }
+        if text.contains('@') && made == 0 { continue; }
+        let mut line = text.to_owned();
+        if text.contains('@') { line = text.replace('@', &format!("{prefix}{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
+        if text.contains('#') { line = text.replace('#', &format!("{prefix}{made}")); made += 1; }
+        body.push_str(&format!("    {line}\n"));
+        left -= 1;
+    }
+}
+
 /// An array of `&mut`: read, written and reborrowed through literal and variable indexes, and
 /// what it borrows used beside it.
 fn arrays(seed: u64) -> String {
@@ -189,20 +206,9 @@ fn arrays(seed: u64) -> String {
         "if t > 3:\n        *a[i] = 2", "if t > 3:\n        t = t + *@", "while t < 3:\n        t = t + 1 + *a[i]",
     ];
     let mut random = Random::new(seed);
-    let mut made = 0;
     let mut body = String::from("\nfn check_arrays() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut t: U64 = 0\n    let mut i: U64 = 0\n    let mut a = [&mut x, &mut y]\n");
-    let mut steps = 4 + random.below(7);
-    while steps > 0 {
-        let text = STEPS[random.below(STEPS.len())];
-        // What the array borrows is used less often, so that many are accepted.
-        if (text.ends_with(" x") || text.ends_with(" y") || text.starts_with("x =") || text.starts_with("y =")) && random.below(4) > 0 { continue; }
-        if text.contains('@') && made == 0 { continue; }
-        let mut line = text.to_owned();
-        if text.contains('@') { line = text.replace('@', &format!("r{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
-        if text.contains('#') { line = text.replace('#', &format!("r{made}")); made += 1; }
-        body.push_str(&format!("    {line}\n"));
-        steps -= 1;
-    }
+    let count = 4 + random.below(7);
+    draw(&mut random, &mut body, STEPS, count, "r", |text| text.ends_with(" x") || text.ends_with(" y") || text.starts_with("x =") || text.starts_with("y ="));
     body.push_str("    return t\n");
     body
 }
@@ -221,21 +227,62 @@ fn sums(seed: u64) -> String {
         "t = t + look_kept(&h)", "change_kept(&mut h)", "x = 7", "t = t + x",
     ];
     let mut random = Random::new(seed);
-    let mut made = 0;
     let mut body = String::from("\ntype Filling<'a>:\n    Full(&'a mut U64)\n    Empty\n\ntype Kept<'a>:\n    item: Filling<'a>\n\nfn look_kept(h: &Kept) -> U64:\n    match &h.item:\n        Full(r):\n            return **r\n        Empty:\n            return 0\n\nfn change_kept(h: &mut Kept):\n    match &mut h.item:\n        Full(r):\n            **r = 9\n        Empty:\n            return\n\nfn check_sums() -> U64:\n    let mut x: U64 = 1\n    let mut t: U64 = 0\n    let mut h = Kept(Full(&mut x))\n");
-    let mut steps = 3 + random.below(6);
-    while steps > 0 {
-        let text = STEPS[random.below(STEPS.len())];
-        // What the record borrows is used less often, so that many are accepted.
-        if (text == "x = 7" || text.contains("t + x")) && random.below(4) > 0 { continue; }
-        if text.contains('@') && made == 0 { continue; }
-        let mut line = text.to_owned();
-        if text.contains('@') { line = text.replace('@', &format!("p{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
-        if text.contains('#') { line = text.replace('#', &format!("p{made}")); made += 1; }
-        body.push_str(&format!("    {line}\n"));
-        steps -= 1;
-    }
+    let count = 3 + random.below(6);
+    draw(&mut random, &mut body, STEPS, count, "p", |text| text == "x = 7" || text.contains("t + x"));
     if random.below(2) == 0 { body.push_str("    let Kept(last) = h\n    match last:\n        Full(r):\n            *r = 8\n        Empty:\n            return t\n"); }
+    body.push_str("    return t\n");
+    body
+}
+
+/// What a body drawn for a container starts with.
+const CONTAINER: &str = "(allocator: &Allocator) -> U64:
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut t: U64 = 0
+";
+fn beside(text: &str) -> bool { text.contains("t + x") || text.contains("&mut y") || text.starts_with("x =") || text.starts_with("y =") }
+
+/// A `Vec` of `&mut`: its elements lent, walked, lent as a slice, put in and taken out, and what
+/// they borrow used beside it.
+fn vectors(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "match v.at(0):\n        Ok(r):\n            t = t + **r\n        Err(e):\n            t = e",
+        "match v.at_mut(0):\n        Ok(r):\n            **r = 3\n        Err(e):\n            t = e",
+        "match v.at_mut(0):\n        Ok(r):\n            t = t + x\n            **r = 3\n        Err(e):\n            t = e",
+        "match v.at_mut(0):\n        Ok(r):\n            **r = 3\n            t = t + v.len()\n        Err(e):\n            t = e",
+        "match v.take_last_mut():\n        Ok(r):\n            *r = 8\n        Err(e):\n            t = e",
+        "match v.take_last_mut():\n        Ok(r):\n            *r = 8\n            v.put_back(r)\n        Err(e):\n            t = e",
+        "for r in &mut v:\n        **r = 4", "for r in &v:\n        t = t + **r", "for r in &mut v:\n        t = t + x\n        **r = 4",
+        "let # = v.elements()", "let # = v.elements_mut()", "t = t + read_each(@)", "t = t + read_each(@)", "bump_each(@)",
+        "t = t + read_each(v.elements())", "bump_each(v.elements_mut())", "v.put_back(&mut y)", "x = 7", "t = t + x", "t = t + v.len()",
+    ];
+    let mut random = Random::new(seed);
+    let mut body = format!("\nfn read_each(all: &[&mut U64]) -> U64:\n    let mut t: U64 = 0\n    for r in all:\n        t = t + **r\n    return t\n\nfn bump_each(all: &mut [&mut U64]):\n    for r in all:\n        **r = **r + 1\n\nfn check_vectors{CONTAINER}    let made: Result<Vec<&mut U64>, U64> = Vec.with_capacity(allocator, 9)\n    let mut v = match made:\n        Ok(v):\n            v\n        Err(e):\n            return e\n    v.put_back(&mut x)\n");
+    let count = 3 + random.below(6);
+    draw(&mut random, &mut body, STEPS, count, "s", beside);
+    if random.below(2) == 0 { body.push_str("    v.discard()\n    x = 9\n    t = t + x\n"); }
+    body.push_str("    return t\n");
+    body
+}
+
+/// A map from numbers to `&mut`, and a box of one; and a trait implemented for references, called
+/// through one and through a type parameter.
+fn maps(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "match m.get(&7):\n        Ok(r):\n            t = t + **r\n        Err(e):\n            t = 1",
+        "match m.get_mut(&7):\n        Ok(r):\n            **r = 3\n        Err(e):\n            t = 1",
+        "match m.get_mut(&7):\n        Ok(r):\n            t = t + x\n            **r = 3\n        Err(e):\n            t = 1",
+        "match m.remove(&7):\n        Ok(e):\n            let Entry(key, r) = e\n            *r = key\n        Err(e):\n            t = 1",
+        "match m.insert(8, &mut y):\n        Ok:\n            t = 2\n        Err(e):\n            return 1",
+        "let made#: Result<Box<&mut U64>, &mut U64> = memory.try_box(allocator, &mut y)\n    match made#:\n        Ok(b):\n            let r = memory.unbox(b)\n            *r = 6\n        Err(r):\n            *r = 5",
+        "let # = &y", "let # = &y", "t = t + @.area()", "t = t + twice(&@)", "t = t + twice(&m.len())", "x = 7", "y = 8", "t = t + x", "t = t + m.len()",
+    ];
+    let mut random = Random::new(seed);
+    let mut body = format!("\ntrait Area:\n    fn area(self: &Self) -> U64\n\nimpl Area for U64:\n    fn area(self: &U64) -> U64:\n        return *self + 1\n\nimpl<T: Any + Area> Area for &T:\n    fn area(self: &&T) -> U64:\n        let inner = *self\n        return inner.area()\n\nfn twice<T: Any + Area>(shape: &T) -> U64:\n    return shape.area() * 2\n\nfn check_maps{CONTAINER}    let made: Result<HashMap<U64, &mut U64>, U64> = HashMap.new(allocator, 8)\n    let mut m = match made:\n        Ok(m):\n            m\n        Err(e):\n            return e\n    match m.insert(7, &mut x):\n        Ok:\n            t = 1\n        Err(e):\n            return 1\n");
+    let count = 3 + random.below(5);
+    draw(&mut random, &mut body, STEPS, count, "q", beside);
+    if random.below(2) == 0 { body.push_str("    m.discard()\n    x = 9\n    t = t + x\n"); }
     body.push_str("    return t\n");
     body
 }
@@ -267,6 +314,11 @@ pub fn generate(seed: u64) -> Program {
     if seed >= 2000 && seed % 8 == 4 { program.text.push_str(&holders(seed)); }
     if seed >= 2000 && seed % 8 == 2 { program.text.push_str(&arrays(seed)); }
     if seed >= 2000 && seed % 8 == 6 { program.text.push_str(&sums(seed)); }
+    if seed >= 2000 && seed % 8 == 1 { program.text.push_str(&vectors(seed)); }
+    if seed >= 2000 && seed % 32 == 3 {
+        program.text = program.text.replacen("import vec\n", "import vec\nimport hashmap\n", 1);
+        program.text.push_str(&maps(seed));
+    }
     program
 }
 

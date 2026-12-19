@@ -1328,6 +1328,7 @@ impl Types {
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                Ty::Slice(id) => pending.push(self.slice_element(id)),
                 Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                 _ => {}
             }
@@ -1335,7 +1336,7 @@ impl Types {
         true
     }
     pub fn lends_unique(&self, t: Ty) -> bool {
-        match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) => {}, _ => return false }
+        match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) => {}, Ty::Slice(id) => return self.lends_unique(self.slice_element(id)), _ => return false }
         if let Some(answer) = self.recalled(t, Walk::Unique) { return answer; }
         let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
@@ -1594,12 +1595,9 @@ impl Types {
         let found = self.sites.partition_point(|(_, made, _)| made[kind] <= index);
         self.sites.get(found).filter(|(from, ..)| from[kind] <= index).map(|(.., (start, end))| *start..*end)
     }
-    fn reference_storage(&self, [elements, aggregates, _]: [usize; 3]) -> Result<()> {
+    fn reference_storage(&self, [_, aggregates, _]: [usize; 3]) -> Result<()> {
         // A named view may hold shared references or nested views. Sums carrying
         // references live in locals, where matching them preserves loan origins.
-        if self.element_layouts.iter().skip(elements).any(|b| self.lends_unique(b.element)) {
-            return Err(error("stored values cannot contain references, including inside nested sums: a Vec, a box or an allocation stores `&` references and values that hold them, not a `&mut` reference or a value that holds one"));
-        }
         // Stored data, never authority: what an allocation refuses (`element_layout_id`), through a
         // reference too.
         if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty) && self.authority_in(f.ty, 0))) {
@@ -1877,10 +1875,11 @@ impl Types {
         self.slices.push(slice);
         id
     }
-    /// The slice type `[element]`: its elements are stored values, never references.
+    /// The slice type `[element]`: its elements are stored values. One that holds a `&mut` is
+    /// reached in place and never read out, as an element that owns something is.
     pub fn slice_of(&mut self, element: Ty) -> Result<Ty> {
         if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: a slice's elements are stored where values are moved in and out", self.type_name(element).unwrap_or_default()))); }
-        if matches!(element,Ty::Slice(_)) || self.lends_unique(element) || (matches!(element,Ty::Sum(_)) && self.lends(element)) { return Err(error("a slice's elements are stored values: `&` references and views, never a `&mut` or a sum that holds a reference")); }
+        if matches!(element,Ty::Slice(_)) { return Err(error("a slice's elements are stored values, and a slice `[T]` has no size of its own: it is stored behind `&`")); }
         // Stored data, never authority: no array or heap cell holds a capability either.
         if self.authority_in(element,0) { return Err(error("a slice's elements are data, never capabilities")); }
         Ok(Ty::Slice(self.intern_slice(SliceType::Elements(element))))
@@ -1894,10 +1893,8 @@ impl Types {
             return Err(error("a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`, `GhostPool<T>`, `GhostChunks<H>`) is never stored in memory or a generic function's type: it lives in locals, tuples, sums such as `Option` and record fields")); }
         if matches!(ty,Ty::Slice(_)) {
             return Err(error("a slice `[T]` has no size of its own: it is stored behind `&`")); }
-        // A `&mut`, or a value that holds one, is a type argument of no container: generic code
-        // may copy a value of its type parameter, and a second holder would break the one loan.
-        if self.lends_unique(ty) {
-            return Err(error("a `&mut` reference, or a value that holds one, is not stored in a container: a type parameter takes `&` references and values that hold them")); }
+        // A `&mut`, or a value that holds one, is stored where it is moved in and out. What copies
+        // an element asks `copy_storage`, which refuses it.
         // A `&` reference, or a view, is stored (`Vec<&'a T>`, `Vec<Span<'a>>`, stage 5): the
         // container carries its loans at the lifetime its type argument names, and a value
         // put in through `&mut` joins them (check/calls/named.rs).
@@ -1914,7 +1911,7 @@ impl Types {
     /// beside its references is moved as an owner is.
     ///
     /// A record that holds a `&mut` is one too (stage 5): `&` and `&mut` may point at it, and
-    /// it is moved, never copied. It is never a type argument (`record`, `borrowed_argument`).
+    /// it is moved, never copied. It is a type argument for a `T: Any` alone (`borrowed_argument`).
     pub fn view(&self, t: Ty) -> bool { (matches!(t, Ty::Aggregate(_)) && self.lends(t)) || self.borrowed_parameter(t) }
     fn record_index(&self, id: usize, args: &[Ty]) -> Option<u32> {
         if args.is_empty() { return self.definitions[id].plain; }
@@ -1927,7 +1924,6 @@ impl Types {
         // A view, or a `&` reference to a stored value, may be a type argument: a field of that
         // type makes the record a view, and anything with a stored form refuses it below.
         for (parameter, t) in args.iter().enumerate() {
-            if self.lends_unique(*t) && !matches!(t, Ty::Borrow { .. }) { return Err(error("a value that holds a `&mut` reference is not a type argument of a record: generic code could copy it, and a second holder would break the one loan")); }
             // A generated closure also names its enclosing function's
             // result parameter. It may specialize to unit without being
             // stored. Validate the actual capture fields below.
@@ -1971,8 +1967,7 @@ impl Types {
         }).collect::<Result<Vec<_>>>()?;
         // A record field may be a reference to a value that holds references (`&'a Node<'a>`,
         // `&'a mut Vec<&'b T>`) or a sum that holds `&` references (`Option<&'a Node<'a>>`, as a
-        // generator's kept `Option` of a copy is). A sum that holds a `&mut` is not stored: the
-        // record would be a second holder of its loan.
+        // generator's kept `Option` of a copy is), or one that holds a `&mut`, which is moved in.
         let recursive=self.aggregates[found].recursive;
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
         // A `!Move` record is never copied: a copy is a move that leaves the value behind. One
@@ -2078,7 +2073,7 @@ impl Types {
         // has one holder in each: nothing is copied. A sum that holds a reference has no stored form.
         match element {
             Ty::Borrow { mutable: true, pointee } if !matches!(pointee.ty(), Ty::Token(..)) => {}
-            Ty::Aggregate(_) if self.lends_unique(element) && !self.holds_token(element) => {}
+            Ty::Aggregate(_) | Ty::Sum(_) if self.lends_unique(element) && !self.holds_token(element) => {}
             _ => self.copy_storage(element)?,
         }
         let kind=Kind::Array(element,n as u32);
@@ -2207,6 +2202,8 @@ impl Types {
     /// its shape's (`{0,1}`), which every record of those labels shares.
     pub fn impl_owner(&self,t:Ty)->Option<std::borrow::Cow<'_,str>> {
         if let Some(name)=self.nominal(t) { return Some(name.into()); }
+        // `impl<T> Trait for &T`: the two references are types of one argument, what they point at.
+        if let Ty::Borrow{mutable,pointee}=t && !matches!(pointee.ty(),Ty::Slice(_)) { return Some(if mutable { "&mut" } else { "&" }.into()); }
         if !self.is_anonymous(t) { return None; }
         Some(crate::ast::shape_name(self.get(t)?.fields.iter().map(|f|f.name.as_str())).into())
     }
@@ -2214,6 +2211,7 @@ impl Types {
     /// anonymous record its fields' types, in the order it keeps them.
     pub fn impl_arguments(&self,t:Ty)->Vec<Ty> {
         if self.is_anonymous(t) { return self.get(t).map(|a|a.fields.iter().map(|f|f.ty).collect()).unwrap_or_default(); }
+        if let Ty::Borrow{pointee,..}=t && !matches!(pointee.ty(),Ty::Slice(_)) { return vec![pointee.ty()]; }
         self.arguments(t)
     }
     pub fn nominal(&self,t:Ty)->Option<&str> { match t {

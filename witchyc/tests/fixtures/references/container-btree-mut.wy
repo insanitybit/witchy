@@ -1,0 +1,25 @@
+// A `BTreeMap` from numbers to `&mut`.
+import console
+import btree
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    using mut m: BTreeMap<U64, &mut U64> = BTreeMap.new():
+        match m.insert(&allocator, 3, &mut a):
+            Ok(old):
+                old.discard()
+            Err(e):
+                return Err(1)
+        match m.get_mut(&3):
+            Some(r):
+                **r = 30
+            None:
+                return Err(2)
+        match m.get(&3):
+            Some(r):
+                console.print_int(**r)
+            None:
+                return Err(3)
+    b += a
+    console.print_int(b)
+    return Ok(())

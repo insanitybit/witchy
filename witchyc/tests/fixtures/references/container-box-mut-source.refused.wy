@@ -1,0 +1,12 @@
+// Refused: what the box's `&mut` points at is used while the box holds it.
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let made: Result<Box<&mut U64>, &mut U64> = memory.try_box(&allocator, &mut a)
+    a = 2
+    match made:
+        Ok(b):
+            let r = memory.unbox(b)
+            *r = 6
+        Err(r):
+            return Err(1)
+    return Ok(())

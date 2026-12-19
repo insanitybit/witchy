@@ -51,7 +51,7 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"a value with no name owns something|makes a value with no name that owns something", "disposal of a value with no name"),
         (r"implementation is not general enough|function value|function type", "function types"),
         (r"this `Result` is dropped|`Cell<T>`|which is not copied", "use of a value's type"),
-        (r"still holds an owner when (it goes out of scope|its arm ends)|is taken over by this closure, which gives up|a `using` value is moved away on some paths|which `using` needs", "owners left at a scope's end"),
+        (r"still holds an owner when (it goes out of scope|its arm ends)|is taken over by this closure, which gives up|a `using` value is moved away on some paths|which `using` needs|the sequence this `for` takes holds an owner and has no `Discard`", "owners left at a scope's end"),
         (r"`\*` of what a call gives is read as a whole `let` value", "expression form"),
     ]
     .into_iter()

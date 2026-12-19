@@ -1,0 +1,14 @@
+// A slot of a container of `&mut` is exchanged.
+import console
+import option
+type Slot<T>:
+    item: Option<T>
+fn main(console: Console<Write>):
+    let mut n: U64 = 1
+    let mut s: Slot<&mut U64> = Slot(Some(&mut n))
+    match &mut s.item:
+        Some(r):
+            **r = 4
+        None:
+            return
+    console.print_int(n)

@@ -1,0 +1,23 @@
+// A `Vec` of `&mut` walked by value, by `&mut` and by `&`.
+import console
+import vec
+import iter
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    using mut v: Vec<&mut U64> = Vec.with_capacity(&allocator, 2)?:
+        v.put_back(&mut a)
+        v.put_back(&mut b)
+        v.reverse()
+        v.exchange(0, 1)?
+        for r in &mut v:
+            **r += 5
+        console.print_int(v.len())
+        match v.remove_at(0):
+            Ok(r):
+                *r += 100
+            Err(code):
+                return Err(code)
+    console.print_int(a)
+    console.print_int(b)
+    return Ok(())

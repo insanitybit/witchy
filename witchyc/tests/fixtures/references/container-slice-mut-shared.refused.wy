@@ -1,0 +1,6 @@
+// Refused: A `&mut` behind a shared slice is only read.
+fn set(all: &[&mut U64]):
+    let r = &all[0]
+    **r = 3
+fn main():
+    return

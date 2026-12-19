@@ -1,0 +1,28 @@
+// A heap of records that hold a `&mut`, in their order.
+import console
+import heap
+import sort
+import vec
+type Event<'a> derive(Discard):
+    at: U64
+    total: &'a mut U64
+impl Before for Event:
+    fn before(self: &Event, other: &Event) -> Bool:
+        return self.at < other.at
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 0
+    let mut b: U64 = 0
+    let mut queue: Heap<Event> = Heap.new(&allocator)?
+    if let Err(back) = queue.push(&allocator, Event(5, &mut a)):
+        return Err(1)
+    if let Err(back) = queue.push(&allocator, Event(3, &mut b)):
+        return Err(1)
+    let mut t: U64 = 0
+    while let Ok(event) = queue.pop():
+        t += 1
+        let Event(at, total) = event
+        *total = at * 10 + t
+    queue.into_vec().discard()
+    console.print_int(a)
+    console.print_int(b)
+    return Ok(())

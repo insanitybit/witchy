@@ -1241,6 +1241,7 @@ impl Checker<'_> {
                     let way = match array { Some(length) => crate::compiler::iteration::Way::Array(length), None if shared_slice || sliced => crate::compiler::iteration::Way::Slice(false), None if sliced_mut || unique_slice => crate::compiler::iteration::Way::Slice(true),
                         None if stepped => crate::compiler::iteration::Way::Iterator, None => crate::compiler::iteration::Way::At };
                     let statements = measured.into_iter().chain(crate::compiler::iteration::walk(index.as_deref(), binding, start, invariants, body, way)).collect::<Vec<_>>();
+                    if super::core_emit::recording() { super::core_emit::record_loop(&start.span, &statements); }
                     let (inner, _) = self.block(&statements).map_err(|mut e| {
                         // The sequence the loop took is ended with the loop: say so of one that cannot be.
                         if stepped && e.span == start.span && e.message.starts_with("a value with no name of its own still holds an owner") {

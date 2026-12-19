@@ -1,0 +1,11 @@
+// Refused: what a `Shared` cell's `&mut` points at is used while the cell holds it.
+import console
+import shared
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 1
+    let Ok(cell): Shared<&mut U64> = Shared.new(&allocator, &mut a) else Err(back):
+        return
+    a = 7
+    let last = cell.into_inner()
+    *last += 1
+    console.print_int(a)

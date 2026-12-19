@@ -69,6 +69,7 @@ impl Checker<'_> {
         let this=self.static_self(name,call_span);
         let given=self.written_types(name,call_span);
         let substitutions=self.infer_call(sig,args,expected,this,given,0,&mut 0)?;
+        if !substitutions.is_empty() && crate::compiler::check::core_emit::recording() { crate::compiler::check::core_emit::record_arguments(self.layouts, call_span, &self.function_named(name), &substitutions); }
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
             // A type parameter is a type whose values move unless it says `?Move` (§8, case 3).
             if self.layouts.any_immovable() && self.layouts.immovable_type(*given) && !wanted.iter().any(|b| b == "?Move") {

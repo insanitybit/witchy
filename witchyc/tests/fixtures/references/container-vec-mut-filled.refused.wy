@@ -1,0 +1,7 @@
+// Refused: `filled` copies its value, and a `&mut` is never copied.
+import vec
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let v = Vec.filled(&allocator, 3, &mut a)?
+    v.close()
+    return Ok(())

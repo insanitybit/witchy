@@ -1,0 +1,35 @@
+// Refused: a shorter loan is written through a `&mut` in a container, and what it borrows is closed before it is read.
+import console
+import vec
+
+type V<'a>:
+    r: &'a U64
+type W<'a>:
+    f: &'a V<'a>
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+fn set<'a>(given: Vec<&mut W<'a>>, u: &'a V<'a>):
+    let mut all = given
+    if let Ok(m) = all.take_last_mut():
+        (*m).f = u
+    all.discard()
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let v = V(&x)
+    let mut w = W(&v)
+    let v1 = fill(&allocator, 50)
+    let u = V(&v1[1])
+    let mut all: Vec<&mut W> = Vec.with_capacity(&allocator, 2)?
+    all.put_back(&mut w)
+    set(all, &u)
+    v1.close()
+    let junk = fill(&allocator, 900)
+    let inner = w.f
+    let r = inner.r
+    console.print_int(*r)
+    junk.close()
+    return Ok(())

@@ -403,6 +403,13 @@ fn given_outputs(trait_name: &str, declared: &Trait, outputs: &[(String, a::Type
     Ok(())
 }
 
+/// `impl<T> Trait for &T` and for `&mut T`: the name the reference's methods are filed under,
+/// and what it points at, its one type argument. `&str` and `&[T]` are not of this form.
+fn reference(target: &a::Type) -> Option<(&'static str, &a::Type)> {
+    let a::Type::Borrow { mutable, inner, .. } = target else { return None };
+    matches!(&**inner, a::Type::Named(name, _) if name != "str").then_some((if *mutable { "&mut" } else { "&" }, &**inner))
+}
+
 /// The name a type's methods are filed under, as an impl's header gives it: the type's, a
 /// shape's for an anonymous record, `#Trait` for an impl for every type. None: no such type.
 fn filed(implements: Option<&str>, generics: &[String], target: &a::Type) -> Option<String> {
@@ -417,6 +424,7 @@ fn filed(implements: Option<&str>, generics: &[String], target: &a::Type) -> Opt
         }
         a::Type::Named(owner, _) => owner.clone(),
         _ if str_borrow => "&str".to_string(),
+        _ if implements.is_some() && reference(target).is_some() => reference(target)?.0.to_string(),
         a::Type::Unit if implements.is_some() => "()".to_string(),
         _ => return None,
     };
@@ -569,6 +577,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     a::Type::Named(owner, arguments) => { shape = arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).cloned().collect(); (owner.clone(), &shape) }
                     _ if str_borrow => ("&str".to_string(), &no_arguments),
+                    _ if implements.is_some() && let Some((owner, inner)) = reference(&target) => { shape = vec![inner.clone()]; (owner.to_string(), &shape) }
                     // `impl Discard for ()`: a trait for the unit type, whose methods are `().name`.
                     a::Type::Unit if implements.is_some() => ("()".to_string(), &no_arguments),
                     _ => return Err(refuse(&span, "an impl block names a declared type")),
@@ -596,7 +605,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     given_outputs(trait_name, declared, &outputs, &span)?;
                     // The type implements the trait's supertraits: asked here, of this impl's
                     // own type parameters as it bounds them.
-                    if !declared.supers.is_empty() && matches!(&target, a::Type::Named(..)) {
+                    if !declared.supers.is_empty() && matches!(&target, a::Type::Named(..) | a::Type::Borrow { .. }) {
                         let given = std::iter::once(&target).chain(&trait_arguments).map(a::Type::render).collect::<Vec<_>>().join(", ");
                         let callee = a::Expr { kind: a::Expression::Name(format!("{}<{given}>", supertraits(trait_name))), span: span.clone() };
                         let call = a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: span.clone() };

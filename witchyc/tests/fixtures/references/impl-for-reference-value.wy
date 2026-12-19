@@ -1,0 +1,20 @@
+// A method that takes its receiver by value, on a reference, is the reference's own.
+import console
+trait Spend:
+    fn spend(self: Self) -> U64
+type Coin:
+    worth: U64
+impl Spend for Coin:
+    fn spend(self: Coin) -> U64:
+        return self.worth
+impl<T: Any> Spend for &mut T:
+    fn spend(self: &mut T) -> U64:
+        return 100
+fn use_up<T: Any + Spend>(x: T) -> U64:
+    return x.spend()
+fn main(console: Console<Write>):
+    let mut c = Coin(5)
+    let r = &mut c
+    console.print_int(r.spend())
+    console.print_int(use_up(&mut c))
+    console.print_int(use_up(c))

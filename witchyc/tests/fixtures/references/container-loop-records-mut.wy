@@ -1,0 +1,28 @@
+// Records that hold a `&mut`, walked where they are in a `Vec`.
+import console
+import vec
+type Cursor<'a> derive(Discard):
+    at: &'a mut U64
+    step: U64
+fn run(cursors: &mut Vec<Cursor>):
+    for c in &mut *cursors:
+        *c.at += c.step
+        c.step += 1
+fn total(v: &Vec<Cursor>) -> U64:
+    let mut t: U64 = 0
+    for c in &*v:
+        t += *c.at
+    return t
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut v: Vec<Cursor> = Vec.with_capacity(&allocator, 4)?
+    v.put_back(Cursor(&mut a, 10))
+    v.put_back(Cursor(&mut b, 20))
+    run(&mut v)
+    run(&mut v)
+    console.print_int(total(&v))
+    v.discard()
+    console.print_int(a)
+    console.print_int(b)
+    return Ok(())

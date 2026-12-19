@@ -1,0 +1,18 @@
+// A deque of `&mut`.
+import console
+import deque
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    using mut d: Deque<&mut U64> = Deque.new(&allocator, 2)?:
+        match d.push_back(&allocator, &mut a):
+            Ok:
+                console.print_int(d.len())
+            Err(r):
+                return Err(1)
+        match d.pop_front_mut():
+            Ok(r):
+                *r = 8
+            Err(code):
+                return Err(code)
+    console.print_int(a)
+    return Ok(())

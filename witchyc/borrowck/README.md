@@ -513,12 +513,20 @@ The emitter (`src/compiler/check/core_emit.rs`) reads each body as the checker r
 checker records it when `emit-core` runs, so a build pays nothing) and lowers it as far as
 the core can say it. Where it cannot, it writes nothing for that function and gives a fixed
 reason (`a part lent beside another field`, `reference to a reference`, `compiler operation`,
-`for loop`, ...): never an approximate translation. What it maps:
+`brand`, ...): never an approximate translation. What it maps:
 
 - numbers, `Bool`, and a value holding no reference that the core does not see into (a
   `Vec<U64>`, a console, an allocator) are `int`; a record or sum whose fields are numbers
   or references is a `struct` or `type`, with one lifetime per declared lifetime and per
   reference slot of each type argument;
+- a slice, `Box` or `Allocation` whose elements hold references is a type with their
+  lifetimes. Lending, reading or walking an element is an extern that gives the element at
+  those lifetimes, whichever element it is; `try_box` and `unbox` move one in and out;
+- a method call, an operator, `v[i]`, `&v[i]` and a `for` are lowered from what the checker
+  itself rewrote them to (`record_call`, `record_loop`), so the two cannot read them apart;
+- `*c.at`, a `&mut` in a field behind a reference, lends the whole record and gives back a loan
+  of the field's referent, which is stricter than the compiler, never looser;
+- a value's disposal at its scope's end is a call of its `discard`, where the checker put it;
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
@@ -576,6 +584,24 @@ On 2026-12-18: 3879 programs and 17593 functions, of which 7613 are inside the m
 7382 agree-accept, 218 agree-refuse, 13 allowed disagreements, no emit errors, 760 not checked.
 Later that day, with the `grow` step and arrays of references: 3941 programs, 17745 functions,
 7685 inside (43.3%), 7455 agree-accept, 223 agree-refuse, 7 allowed disagreements.
+
+On 2026-12-19, with sums and containers of `&mut`, and methods, indexes and loops lowered from
+the checker's own rewriting: 4095 programs and 18183 functions, 11254 inside (61.9%). 10778
+agree-accept, 469 agree-refuse, 7 allowed disagreements, no emit errors.
+
+**What is left out.** Of the 6929 functions outside, about 1500 were refused before their bodies
+or for something other than loans. The rest, by what the core lacks:
+
+- a method of a type parameter's trait, and bounds that tie one parameter's loans to another's
+  (function types, `U: From<T>`, lifetimes in bounds): about 2100. The core is first order, and
+  a signature that dropped the tie would be a looser one;
+- brands, tokens, generators, `'self` fields and cells changed through `&`: about 600. Each has
+  rules of its own that the core does not state;
+- `memory.*` operations, whose safety is a proof obligation and not a loan rule: about 440;
+- array, slice and number operations and patterns with no lowering yet: about 1300;
+- a call that writes a loan into what a `&mut` held by another value points at (`set(&mut v,
+  &u)` of a `Vec<&mut W>`): 30. The container's loans and those of what it points at grow
+  together, and the core's growth step names one local.
 
 A place may be given what a lifetime that outlives its own borrows: a parameter's slot for
 `'a` starts with every lifetime the signature says outlives `'a` (`initialState`,

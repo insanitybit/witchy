@@ -1,0 +1,13 @@
+// Refused: an impl for `&T` holds where `T`'s bounds do.
+trait Area:
+    fn area(self: &Self) -> U64
+impl<T: Any + Area> Area for &T:
+    fn area(self: &&T) -> U64:
+        let inner = *self
+        return inner.area()
+fn twice<T: Any + Area>(shape: &T) -> U64:
+    return shape.area() * 2
+fn main():
+    let n: U64 = 1
+    let r = &n
+    let _ = twice(&r)

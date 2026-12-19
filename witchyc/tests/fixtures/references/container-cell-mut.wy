@@ -1,0 +1,16 @@
+// A cell on the heap that holds a `&mut`.
+import console
+import cell
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 1
+    let Ok(empty): VacantCell<&mut U64> = VacantCell.new(&allocator) else Err(code):
+        return
+    let mut full = empty.fill(&mut a)
+    let w = full.write()
+    **w = 8
+    let r = full.read()
+    console.print_int(**r)
+    let TakenCell(vacant, kept) = full.extract()
+    vacant.close()
+    *kept += 1
+    console.print_int(a)

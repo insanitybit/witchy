@@ -1,0 +1,21 @@
+// A branded pool of `&mut`.
+import console
+import ghost
+import pool
+fn work<'a, G: Brand>(console: &Console<Write>, allocator: &Allocator, a: &'a mut U64, given: Pool<G, &'a mut U64>):
+    let mut pool = given
+    let Ok(id) = pool.insert(allocator, a) else Err(back):
+        pool.discard()
+        return
+    if let Some(r) = pool.get_mut(id):
+        **r = 12
+    if let Some(r) = pool.get(id):
+        console.print_int(**r)
+    if let Some(r) = pool.remove(id):
+        *r += 1
+    pool.discard()
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 1
+    brand Id.pool<&mut U64>() as made:
+        work(&console, &allocator, &mut a, made)
+    console.print_int(a)

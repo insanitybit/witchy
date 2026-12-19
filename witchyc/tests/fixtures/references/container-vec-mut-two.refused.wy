@@ -1,0 +1,11 @@
+// Refused: two elements lent `&mut` at once by indexes.
+import vec
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    using mut v: Vec<&mut U64> = Vec.with_capacity(&allocator, 2)?:
+        v.put_back(&mut a)
+        let x = v.at_mut(0)?
+        let y = v.at_mut(0)?
+        **x = 1
+        **y = 2
+    return Ok(())

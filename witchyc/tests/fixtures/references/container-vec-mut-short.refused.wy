@@ -1,0 +1,11 @@
+// Refused: A `&mut` to a local is put in a caller's `Vec`.
+import vec
+fn fill(allocator: &Allocator, v: &mut Vec<&mut U64>):
+    let mut n: U64 = 1
+    match v.push_mut(allocator, &mut n):
+        Ok:
+            return
+        Err(e):
+            return
+fn main():
+    return

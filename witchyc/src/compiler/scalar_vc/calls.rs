@@ -319,8 +319,9 @@ impl Context<'_> {
         // A result that may hold a `&mut` may reach into what the call was lent with `&mut`: that
         // is written later through the result, so it is unknown from here on, whatever the
         // callee's contract said of it.
-        // (A `&mut` is never a type argument, so the callee's declared result says.)
-        if self.types.lends_unique(callee.result) {
+        // The callee's declared result says, or the type a type parameter of it was given
+        // (`same<T: Any>(x: T) -> T` of a `&mut`).
+        if self.types.lends_unique(callee.result) || self.types.lends_unique(call.result) {
             for (index, argument) in call.args.iter().enumerate() {
                 // A place lent here is lent from its fields down (or to its first index); a
                 // reference read out of a local and handed on is that whole local.

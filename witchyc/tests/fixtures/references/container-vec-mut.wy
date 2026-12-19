@@ -1,0 +1,38 @@
+// A `Vec` of `&mut`: pushed, lent by `at` and `at_mut`, and taken out.
+import console
+import vec
+type Cursor<'a>:
+    at: &'a mut U64
+    step: U64
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    using mut v: Vec<&mut U64> = Vec.with_capacity(&allocator, 2)?:
+        match v.push_mut(&allocator, &mut a):
+            Ok:
+                console.print_int(v.len())
+            Err(e):
+                return Err(1)
+        match v.push_mut(&allocator, &mut b):
+            Ok:
+                console.print_int(v.len())
+            Err(e):
+                return Err(1)
+        match v.at_mut(0):
+            Ok(r):
+                **r = 10
+            Err(code):
+                return Err(code)
+        match v.at(0):
+            Ok(r):
+                console.print_int(**r)
+            Err(code):
+                return Err(code)
+        match v.take_last_mut():
+            Ok(r):
+                *r = 20
+            Err(code):
+                return Err(code)
+    console.print_int(a)
+    console.print_int(b)
+    return Ok(())

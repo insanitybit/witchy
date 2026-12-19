@@ -1,0 +1,38 @@
+// What a `&mut` in a container points at holds a reference, written through the container while all it borrows lives.
+import console
+import vec
+
+type V<'a>:
+    r: &'a U64
+type W<'a>:
+    f: &'a V<'a>
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+fn take_one<'v, T: Any>(all: &'v mut Vec<T>) -> &'v mut T:
+    match all.at_mut(0):
+        Ok(m):
+            return m
+        Err(e):
+            unreachable
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let v = V(&x)
+    let mut w = W(&v)
+    let v1 = fill(&allocator, 50)
+    let u = V(&v1[1])
+    let mut all: Vec<&mut W> = Vec.with_capacity(&allocator, 2)?
+    all.put_back(&mut w)
+    let t = take_one(&mut all)
+    (**t).f = &u
+    all.discard()
+    let junk = fill(&allocator, 900)
+    let inner = w.f
+    let r = inner.r
+    console.print_int(*r)
+    junk.close()
+    v1.close()
+    return Ok(())

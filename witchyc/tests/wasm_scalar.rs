@@ -472,9 +472,9 @@ fn borrow_escape_storage_wrong_permission_and_unused_bad_code_refuse() {
         "fn put(p: &mut U64):\n    return\nfn bad(x: U64):\n    put(&mut x)\nfn main():\n    return\n",
         // Returning a `&` parameter is allowed (2026-11-14); returning a local's address is not.
         "fn bad(p: &U64) -> &U64:\n    let x = *p\n    return &x\nfn main():\n    return\n",
-        // A generic record given a `&` reference is a view (2026-12-09); one given `&mut` is refused,
-        // and so is a Vec of the view.
-        "type Box<T>:\n    value: T\nfn bad(p: Box<&mut U8>):\n    return\nfn main():\n    return\n",
+        // A generic record may be given a reference (2026-12-09; `&mut`, 2026-12-19). A plain `T` of
+        // a function copies, so it takes no `&mut`; and a name not declared here is no container.
+        "fn same<T>(x: T) -> T:\n    return x\nfn bad(p: &mut U8):\n    let q = same(p)\nfn main():\n    return\n",
         "type Box<T>:\n    value: T\nfn bad(p: Vec<Box<&U8>>):\n    return\nfn main():\n    return\n",
         // Shared references are values since 2026-11-14; the referent stays frozen while used.
         "fn read(p: &U64):\n    return\nfn main():\n    let mut x = 1\n    let p = &x\n    x = 2\n    read(p)\n",

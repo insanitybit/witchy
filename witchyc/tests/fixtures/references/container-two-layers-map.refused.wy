@@ -1,0 +1,35 @@
+// Refused: a shorter loan is written through a `&mut` in a container, and what it borrows is closed before it is read.
+import console
+import vec
+import hashmap
+type View<'a>:
+    r: &'a U64
+type W<'a>:
+    f: &'a View<'a>
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+fn set<'a>(m: &mut HashMap<U64, &mut W<'a>>, u: &'a View<'a>):
+    if let Ok(r) = m.get_mut(&7):
+        (**r).f = u
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let v = View(&x)
+    let mut w = W(&v)
+    let v1 = fill(&allocator, 50)
+    let u = View(&v1[1])
+    let mut all: HashMap<U64, &mut W> = HashMap.new(&allocator, 8)?
+    if let Err(e) = all.insert(7, &mut w):
+        return Err(1)
+    set(&mut all, &u)
+    all.discard()
+    v1.close()
+    let junk = fill(&allocator, 900)
+    let inner = w.f
+    let r = inner.r
+    console.print_int(*r)
+    junk.close()
+    return Ok(())

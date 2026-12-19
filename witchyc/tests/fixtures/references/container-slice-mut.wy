@@ -1,0 +1,18 @@
+// An array of `&mut` lent as a slice, shared and unique.
+import console
+fn bump(all: &mut [&mut U64]):
+    for r in all:
+        **r += 1
+fn total(all: &[&mut U64]) -> U64:
+    let mut t: U64 = 0
+    for r in all:
+        t += **r
+    return t
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut pair = [&mut a, &mut b]
+    bump(&mut pair)
+    console.print_int(total(&pair))
+    console.print_int(a)
+    console.print_int(b)

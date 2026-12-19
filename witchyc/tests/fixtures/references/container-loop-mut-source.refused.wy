@@ -1,0 +1,10 @@
+// Refused: what the elements point at is used within the walk.
+import vec
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    using mut v: Vec<&mut U64> = Vec.with_capacity(&allocator, 2)?:
+        v.put_back(&mut a)
+        for r in &mut v:
+            a = 3
+            **r = 4
+    return Ok(())

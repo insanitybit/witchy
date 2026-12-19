@@ -1,0 +1,10 @@
+// Refused: A `&mut` is not moved out from behind a `&`.
+import vec
+fn steal<'a>(v: &Vec<&'a mut U64>) -> Result<&'a mut U64, U64>:
+    match v.at(0):
+        Ok(r):
+            return Ok(*r)
+        Err(code):
+            return Err(code)
+fn main():
+    return

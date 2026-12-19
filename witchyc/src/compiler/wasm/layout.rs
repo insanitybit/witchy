@@ -94,7 +94,9 @@ impl Layouts {
         Ok(index)
     }
     pub fn finish_pointee(&mut self, index: u32, element: Ty) -> Result<()> {
-        if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Tag | Ty::Borrow { mutable: true, .. }) {
+        // A `&mut` is one word that is moved: it has no second holder to be copied to.
+        let moved = self.supported_linear(element) || matches!(element, Ty::Borrow { mutable: true, .. });
+        if !(self.properties(element).copy || moved) || matches!(element, Ty::Tag) {
             return Err(error("pointees require concrete storage: Copy values or one owner"));
         }
         let (stride, alignment) = self.storage(element)?;

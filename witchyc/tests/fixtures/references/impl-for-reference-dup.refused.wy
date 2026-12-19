@@ -1,0 +1,8 @@
+// Refused: an impl for `&T` gives back a reference the trait does not name.
+trait Dup:
+    fn dup(self: &Self) -> Self
+impl<T: Any> Dup for &T:
+    fn dup(self: &&T) -> &T:
+        return *self
+fn main():
+    return

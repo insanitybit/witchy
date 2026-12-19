@@ -86,10 +86,14 @@ impl Checker<'_> {
     }
     pub(super) fn expr_expected(&mut self, expr: &a::Expr, expected: Option<Ty>) -> Result<Expr> {
         self.at = expr.span.clone();
-        self.nested(|this| this.expr_inner(expr, expected)).map_err(|mut e| {
+        let checked = self.nested(|this| this.expr_inner(expr, expected)).map_err(|mut e| {
             if e.span == (0..0) { e.span = expr.span.clone(); }
             e
-        })
+        });
+        if matches!(expr.kind, a::Expression::Call(..) | a::Expression::Name(_)) && super::core_emit::recording() && let Ok(checked) = &checked {
+            super::core_emit::record_type(self.layouts, &expr.span, checked.ty);
+        }
+        checked
     }
     // An unsuffixed literal has no fixed width until its contextual scalar type
     // is known. Already-bound values never implicitly change widths.

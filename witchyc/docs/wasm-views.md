@@ -306,7 +306,7 @@ is tested, not proved.
   or a write does not need the name ([references](wasm-references.md#through-a-reference-no-name-holds)).
 - A reference to a value of a type parameter that is itself a bare reference (the
   limits under "A view as a type argument" above).
-- A field `Option<&mut T>`, or a field that points at a view (`&'a mut Vec<&'b T>`): a record
+- A field that points at a view (`&'a mut Vec<&'b T>`): a record
   holds `&'a mut T` of a value that holds no reference (`lifetimes/cursor-field.wy`,
   [references](wasm-references.md#references-held-in-records-and-containers)).
 - One set of loans per lifetime of a value held in a local: a `Pair<'a, 'b>` keeps

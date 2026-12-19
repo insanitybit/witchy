@@ -8609,3 +8609,18 @@ The [Cores guide](cores.md) describes the public operations.
   function that writes a sibling field beside such a loan is left outside, not approximated. A
   `match` through a reference became a test and a projection for each arm. The functions of the
   fixtures inside the model went from 43.6% to 55.2%, and nothing new disagreed.
+- **Containers hold `&mut`** (2026-12-19). "A `&mut` is never a type argument" stood in for two
+  things: a generic body may copy its `T`, and a call may write through a `&mut` inside a value
+  it was given. The first is what `Any` says, so a `T: Any` now takes a `&mut` and a plain `T`
+  refuses it as before. The second is what "Places read by variance" settled for every holder
+  (the seventeen programs are `references/by-value-*.refused.wy`), and a container is a type
+  whose declaration says its variance like another. No rule names a container: the refusal went,
+  and a `&mut` may be a pointee in memory. Ending one needed `Discard` for references. An impl
+  could not be written for `&T`, so that came with it, for any trait. `replace`, `at_mut` and
+  the slice operations were not changed (`references/container-*.wy`).
+- **The model reads what the checker read** (2026-12-19). `emit-core` resolved methods, `v[i]`
+  and `for` by rules of its own, and left outside what they did not cover. The checker rewrites
+  each into calls and loops before it checks them; it now records what it wrote, and the
+  translation lowers that. A slice, a `Box` or an `Allocation` whose elements hold references
+  has their lifetimes as its own. The fixtures inside the model went from 55.2% to 62%. What
+  stays outside is named in borrowck/README.md ("What is left out").

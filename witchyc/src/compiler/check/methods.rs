@@ -28,6 +28,13 @@ impl Checker<'_> {
             }
         }
     }
+    /// The method `method` that `impl<T> Trait for &T` (or for `&mut T`) gives this reference.
+    fn reference_method(&mut self, ty: Ty, method: &str, given: usize, at: &std::ops::Range<usize>) -> Result<Option<String>> {
+        let Some(owner) = self.layouts.impl_owner(ty).map(std::borrow::Cow::into_owned) else { return Ok(None) };
+        let own = crate::compiler::methods::name(&owner, method);
+        if self.signatures.contains_key(&own) { return Ok(Some(own)); }
+        self.trait_method_of(&owner, method, false, Some(given), at)
+    }
     /// What `expr` is written out as, when it is a method call or an operator that is one. An
     /// inference of its own when nothing else is open (`infer_hint`): what it reads of one
     /// operand it need not read again for the call it writes.
@@ -584,6 +591,17 @@ impl Checker<'_> {
                 found.unwrap_or(own)
             }
         };
+        // `r.discard()` of a reference: a method that takes over what it is called on is the
+        // reference's own (`impl<T> Trait for &mut T`), as what it points at is not given away. One
+        // that only borrows is found on what it points at first.
+        if lent && !self.signatures.get(&function).is_some_and(|sig| !sig.view.is_empty() || matches!(sig.params.first(), Some(Ty::Borrow { .. })))
+            && let Some(own) = self.reference_method(ty, method, args.len(), &callee.span)? {
+            let first = match self.signatures[&own].params.first() {
+                Some(Ty::Borrow { mutable, pointee }) if matches!(pointee.ty(), Ty::Borrow { .. }) => a::Expr { kind: a::Expression::Unary(if *mutable { "&mut" } else { "&" }, receiver.clone()), span: receiver.span.clone() },
+                _ => (**receiver).clone(),
+            };
+            return Ok(Some(call(own, Some(first))));
+        }
         // A Text has borrowed UTF-8's methods: `label.byte_at(0)` is `label.as_str().byte_at(0)`.
         if self.layouts.nominal(owner) == Some("Text") && !self.signatures.contains_key(&function)
             && (self.signatures.contains_key(&crate::compiler::methods::name("str", method)) || self.signatures.contains_key(&crate::compiler::methods::name("&str", method)))

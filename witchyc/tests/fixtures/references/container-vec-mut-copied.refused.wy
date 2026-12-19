@@ -1,0 +1,12 @@
+// Refused: `get` copies an element, and a `&mut` is never copied.
+import vec
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let v: Vec<&mut U64> = Vec.new()
+    match v.get(0):
+        Ok(r):
+            *r = 10
+        Err(code):
+            return Err(code)
+    v.close()
+    return Ok(())

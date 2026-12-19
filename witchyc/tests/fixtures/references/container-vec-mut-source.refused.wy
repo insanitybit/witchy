@@ -1,0 +1,12 @@
+// Refused: what an element points at is used while the `Vec` holds it.
+import vec
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut v: Vec<&mut U64> = Vec.with_capacity(&allocator, 2)?
+    match v.push_mut(&allocator, &mut a):
+        Ok:
+            a = 3
+        Err(e):
+            return Err(1)
+    v.close()
+    return Ok(())

@@ -64,7 +64,7 @@ fn main(console: Console<Write>, allocator: Allocator):
 | `discard()` | For `T: Discard`: discards every value still present, the last slot first, and gives the memory back (`pool/disposal.wy`). |
 | `close()` | For values that are copied: gives the memory back. |
 
-`T` is any storable type (`Any`): owners too. A capability, or a value that
+`T` is any storable type (`Any`): owners and references, `&mut` ones too. A capability, or a value that
 holds one, is not a type argument, as for every generic container. A removed
 slot is reused by the next `insert`.
 `insert` keeps room in the free list for every slot, which is why `remove`

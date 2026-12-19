@@ -1,0 +1,11 @@
+// Refused: what is taken out of the `Vec` is used beside what it points at.
+import vec
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    using mut v: Vec<&mut U64> = Vec.with_capacity(&allocator, 2)?:
+        v.put_back(&mut a)
+        let r = v.take_last_mut()?
+        let s = r
+        *r = 1
+        *s = 2
+    return Ok(())

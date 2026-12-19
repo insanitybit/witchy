@@ -1,0 +1,18 @@
+// A `KeyMap` to `&mut`.
+import console
+import hash
+import hashmap
+import keymap
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut map: KeyMap<U64, &mut U64> = KeyMap.new(&allocator, 4, Reference(1))?
+    match map.insert(7, &mut a):
+        Ok:
+            ()
+        Err(entry):
+            return Err(1)
+    if let Ok(r) = map.get_mut(&7):
+        **r = 9
+    map.discard()
+    console.print_int(a)
+    return Ok(())

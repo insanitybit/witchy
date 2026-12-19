@@ -1,0 +1,13 @@
+// An arena of `&mut`.
+import console
+import arena
+type Holder<'a>:
+    at: &'a mut U64
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 1
+    using arena: Arena<&mut U64> = Arena.new():
+        let Ok(made) = arena.alloc(&allocator, &mut a) else Err(back):
+            return
+        **made = 5
+        **made += 1
+    console.print_int(a)

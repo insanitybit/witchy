@@ -341,6 +341,13 @@ refuses:
 - `for r in [&a, &b]`, an array written in the loop's header: give it a name first. An
   implementation limit.
 
+A `Vec`, a `Box`, a map, a deque, a heap, a list, an arena, a pool or a cell holds `&mut` the
+same way (`references/container-*.wy`): nothing in the checker names them. A `&mut` is moved
+into a `T: Any`, and the container holds its loan from then on, as a record holds its field's.
+`v.at_mut(i)` gives `&mut &mut T`, written as `**r`, and `for r in &mut v` gives each in turn.
+A method over a plain `T` copies, so it refuses one (`get`, `filled`, `close`); `discard` ends
+the container, since a reference's own `Discard` does nothing.
+
 An array of `&mut` is moved, not copied, and is written through where the array itself may be
 written: `*a[i] = v`, `*a[i].at += 1` of a record that holds one, and `for r in &mut a`
 (`references/array-mut*.wy`).

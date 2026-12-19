@@ -466,6 +466,8 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 for plain in [RANGE, RANGE_INCLUSIVE] { text.push_str(&format!("impl Discard for {plain}:\n    fn discard(self: {plain}):\n        return\n\n")); }
             }
             // So is the unit value: `Result<(), E>` is then discarded as any other `Result` is.
+            // So is a reference: what it points at is its owner's to discard.
+            for (parameters, reference) in [("<T: Any>", "&T"), ("<T: Any>", "&mut T"), ("", "&str")] { text.push_str(&format!("impl{parameters} Discard for {reference}:\n    const fn discard(self: {reference}):\n        return\n\n")); }
             text.push_str("impl Discard for ():\n    const fn discard(self: ()):\n        return\n\n");
             text.push_str("impl<T: Any + Discard, E: Any + Discard> Discard for Result<T, E>:\n    fn discard(self: Result<T, E>):\n        match self:\n            Ok(item):\n                item.discard()\n            Err(error):\n                error.discard()\n\n");
         }

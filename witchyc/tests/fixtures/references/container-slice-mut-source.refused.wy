@@ -1,0 +1,10 @@
+// Refused: what an element points at is used while the slice is.
+fn bump(all: &mut [&mut U64]):
+    for r in all:
+        **r += 1
+fn main():
+    let mut a: U64 = 1
+    let mut pair = [&mut a]
+    bump(&mut pair)
+    a = 2
+    bump(&mut pair)

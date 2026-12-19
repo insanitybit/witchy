@@ -1,0 +1,19 @@
+// A `Shared` cell that holds a `&mut`.
+import console
+import shared
+fn add(r: &mut &mut U64) -> U64:
+    **r += 4
+    return **r
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 1
+    let Ok(cell): Shared<&mut U64> = Shared.new(&allocator, &mut a) else Err(back):
+        return
+    let ok = cell.update(fn(r: &mut &mut U64) -> U64: add(r))
+    match ok:
+        Ok(n):
+            console.print_int(n)
+        Err(e):
+            return
+    let last = cell.into_inner()
+    *last += 1
+    console.print_int(a)

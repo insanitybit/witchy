@@ -1,0 +1,5 @@
+// Refused: an element that is a `&mut` is not read out of a slice by value.
+fn first<'a>(all: &'a [&'a mut U64]) -> &'a mut U64:
+    return all[0]
+fn main():
+    return

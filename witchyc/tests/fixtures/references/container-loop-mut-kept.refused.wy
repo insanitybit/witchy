@@ -1,0 +1,8 @@
+// Refused: a walk's element is kept for longer than the `Vec` is lent.
+import vec
+fn longest<'a, 'v>(v: &'v mut Vec<&'a mut U64>, d: &'a mut U64) -> &'a mut U64:
+    for r in &mut *v:
+        return &mut **r
+    return d
+fn main():
+    return

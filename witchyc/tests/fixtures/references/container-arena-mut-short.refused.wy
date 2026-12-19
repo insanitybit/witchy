@@ -1,0 +1,17 @@
+// Refused: A `&mut` to a block's local is put in an arena that outlives it.
+import console
+import arena
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 1
+    using arena: Arena<&mut U64> = Arena.new():
+        let Ok(made) = arena.alloc(&allocator, &mut a) else Err(back):
+            return
+        if a_big(5):
+            let mut b: U64 = 2
+            let Ok(second) = arena.alloc(&allocator, &mut b) else Err(back):
+                return
+            **second = 4
+        **made = 5
+    console.print_int(a)
+fn a_big(x: U64) -> Bool:
+    return x > 3
