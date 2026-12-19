@@ -1,0 +1,8 @@
+// Refused: a proof knows nothing of what a held reference points at.
+type P<'a>:
+    r: &'a U64
+fn same(p: &P) -> U64:
+    ensures result == 4
+    return *p.r
+fn main():
+    return

@@ -1,0 +1,19 @@
+// The same through a generic record: what is read may hold a reference itself.
+import console
+type Box2<T>:
+    v: T
+type P<'a, T>:
+    r: &'a T
+fn get<T>(p: &P<T>) -> T:
+    return *p.r
+fn inner<'a, T>(p: &P<'a, &'a T>) -> &'a T:
+    return *p.r
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let rx = &x
+    let p = P(&rx)
+    console.print_int(*inner(&p))
+    console.print_int(get(&P(&x)))
+    let f: F64 = 1.5
+    if *P(&f).r > 1.0:
+        console.print_int(7)

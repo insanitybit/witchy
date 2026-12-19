@@ -693,6 +693,7 @@ fn check_bodies(
                 reread: None,
                 pending_through: None,
                 parted: None,
+                bind_as: None,
                 shapes: shapes.clone(),
                 declared_locals: BTreeMap::new(),
                 declared_call: None,

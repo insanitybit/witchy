@@ -1,0 +1,15 @@
+// A reference a call gives is read where the call is written, in the order of the expression.
+import console
+import vec
+import hashmap
+fn pick<'a>(a: &'a U64, b: &'a U64, first: Bool) -> &'a U64:
+    if first:
+        return a
+    return b
+fn main(console: Console<Write>):
+    let (x, y): (U64, U64) = (3, 4)
+    console.print_int(*pick(&x, &y, true) + *pick(&x, &y, false) * 10)
+    let mut n: U64 = 0
+    while *pick(&n, &x, true) < 5:
+        n += 1
+    console.print_int(n)

@@ -99,6 +99,7 @@ impl Visit for Reach {
             | Project(..)
             | Index(..)
             | SliceOf(..)
+            | Deref(..)
             | SliceLen(_)
             | SliceAt(..)
             | SliceIndex(..)

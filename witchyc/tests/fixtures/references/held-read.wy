@@ -1,0 +1,43 @@
+// A reference held in a record is read where the read is written, inside any expression: what ran before it is seen, and a field of what it points at is read alone.
+import console
+type P<'a>:
+    r: &'a U64
+type M<'a>:
+    r: &'a mut U64
+type Nest<'a>:
+    p: P<'a>
+    n: U64
+type Pt:
+    x: U64
+    y: U64
+type Q<'a>:
+    at: &'a Pt
+fn swap_in<'a>(p: &mut P<'a>, n: &'a U64) -> U64:
+    p.r = n
+    return 100
+fn read(p: &P) -> U64:
+    return *p.r * 2
+fn read_unique(m: &mut M) -> U64:
+    *m.r = *m.r + 1
+    return *m.r
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let y: U64 = 9
+    let p = P(&x)
+    console.print_int(*p.r)
+    console.print_int(*p.r + *p.r * 10)
+    console.print_int(read(&p))
+    let nest = Nest(P(&y), 3)
+    console.print_int(*nest.p.r + nest.n)
+    let mut s = P(&x)
+    // The call runs first, so the read sees what it stored.
+    console.print_int(swap_in(&mut s, &y) + *s.r)
+    let mut t = P(&x)
+    console.print_int(*t.r + swap_in(&mut t, &y))
+    let pt = Pt(5, 6)
+    let q = Q(&pt)
+    let copy = *q.at
+    console.print_int(copy.x + copy.y)
+    console.print_int((*q.at).y)
+    if *p.r == 4 && *nest.p.r > 8:
+        console.print_int(1)

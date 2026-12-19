@@ -1,0 +1,10 @@
+// Refused: the next round reads `a` through `p`.
+import console
+type P<'a>:
+    r: &'a U64
+fn main(console: Console<Write>):
+    let mut a: U64 = 3
+    let p = P(&a)
+    while *p.r > 0:
+        a -= 1
+    console.print_int(0)

@@ -1,0 +1,7 @@
+// Refused: the record is reached through `&`, so its `&mut` is read only.
+type M<'a>:
+    r: &'a mut U64
+fn f(m: &M):
+    *m.r = 3
+fn main():
+    return

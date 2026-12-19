@@ -216,6 +216,12 @@ impl Lower<'_> {
             // `&[T]` is two words: a reference to the first element, then the count.
             s::Value::SliceOf(p,n)=>{ let first=self.layouts.flat(ty)[0];
                 c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Address(self.place(p,locals)?)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n as u64)}]) },
+            s::Value::Deref(v,path)=>{
+                let s::Ty::Borrow{pointee,..}=v.ty else { return Err(error("a read through a value that is no reference")) };
+                let mut at=self.ty(pointee.ty())?; let mut offset=0u64;
+                for ordinal in path { let field=self.layouts.get(at).expect("referent record").fields[ordinal as usize].clone(); offset+=field.byte_offset; at=field.ty; }
+                c::Value::Deref(Box::new(self.expr(*v,locals)?),u32::try_from(offset).map_err(|_|error("field offset exceeds memory32"))?)
+            }
             s::Value::SliceLen(v)=>c::Value::Project(Box::new(self.expr(*v,locals)?),1),
             s::Value::SliceIndex(v,i,tested)=>{ let stride=self.stride(v.ty)?; c::Value::SliceIndex(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),stride,tested) },
             s::Value::SliceAt(v,i,r)=>{ let stride=self.stride(v.ty)?; c::Value::SliceAt(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),stride,r) },

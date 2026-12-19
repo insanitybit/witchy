@@ -1,0 +1,7 @@
+// Refused: the value has the type of the place.
+type M<'a>:
+    r: &'a mut U64
+fn f(m: &mut M):
+    *m.r = true
+fn main():
+    return

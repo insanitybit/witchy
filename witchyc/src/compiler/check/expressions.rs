@@ -60,6 +60,10 @@ impl Checker<'_> {
                 crate::compiler::logical_body::StaticOp::Freeze, Box::new(vector)));
         }
         if let Some(call) = self.celled(expr)? { return self.expr_inner(&call, expected); }
+        if let Some((reference, fields)) = self.held_reference(expr) {
+            let (t, kind) = self.read_through(reference, &fields)?;
+            return self.finish_expression(t, kind);
+        }
         if let Some(guarded) = self.guarded_reads(expr) { return self.expr_inner(&guarded, expected); }
         // `"${name}"` with `name` a shared reference to a Copy value (a loop's `&Text`, `&U64`): the
         // format holds the value, as a type argument cannot be a reference.
@@ -568,16 +572,12 @@ impl Checker<'_> {
                 self.keep(saved, mark, ty);
                 (ty, address.kind)
             }
-            a::Expression::Unary("*", value) if matches!(value.kind, a::Expression::Field(..)) && matches!(self.hint(value), Some(Ty::Borrow { .. })) =>
-                return Err(error("a reference held in a record is used by name: bind it with `let` first, as in `let items = view.items`")),
             _ => {
                 return Err(Diagnostic::new(
                     "W0401",
                     expr.span.clone(),
                     if matches!(expr.kind, a::Expression::Try(_)) { "`?` ends a whole `let` value or a whole statement, not part of a larger expression" }
                     else if matches!(&expr.kind, a::Expression::Unary("&" | "&mut", inner) if !Self::place_syntax(inner)) { "unsupported expression: a reference lends a variable, a field or an element; bind the value with `let mut` first and lend that" }
-                    // `*v.cell(0)`, `*map.get(&k)`: a reference a call gives is read once it has a name.
-                    else if matches!(&expr.kind, a::Expression::Unary("*", inner) if !matches!(inner.kind, a::Expression::Name(_))) { "`*` of what a call gives is read as a whole `let` value, `let x = *v.cell(0)`; inside a larger expression, bind it first" }
                     else { "unsupported expression: general loans, moves, memory and unsafe primitives require a future checker" },
                 ));
             }

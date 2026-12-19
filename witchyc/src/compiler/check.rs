@@ -469,6 +469,9 @@ struct Checker<'a> {
     /// whole, a call whose signature reads the result's lifetimes apart): its loans, position
     /// by position (§4.1).
     parted: Option<(std::ops::Range<usize>, Held)>,
+    /// The type of the next `let` of this hidden name, whose value is written before its place
+    /// (`held_store`).
+    bind_as: Option<(String, Ty)>,
     /// The program's types as written, and the declared type of each local bound to a value that
     /// has one (declared.rs).
     shapes: std::rc::Rc<lifetimes::Shapes>,

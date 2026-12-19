@@ -1,0 +1,10 @@
+// A closure reads through the record it names.
+import console
+type P<'a>:
+    r: &'a U64
+fn apply<F: fn(U64) -> U64>(f: F) -> U64:
+    return f(1) + f(2)
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let p: P = P(&x)
+    console.print_int(apply(fn(k: U64) -> U64: k * *p.r))

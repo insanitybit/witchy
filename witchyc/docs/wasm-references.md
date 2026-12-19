@@ -292,6 +292,29 @@ models read the checked form of a body, so a proved function may use the short
 form too: `Vec.push_spare_mut` rewritten with `vector.length` was checked by
 Lean afresh and ran. Contract clauses already named fields this way.
 
+### Through a reference no name holds
+
+A reference held in a record, or given by a call, is read where the read is written, inside
+any expression: `*view.item`, `view.item.size`, `*v.cell(0) + 1`, `while *cursor.left > 0:`
+(`references/held-read*.wy`, `references/deref-call.wy`). What ran before it in the statement
+is seen. Only what is read is copied, so `view.owner.count` is a read of one number though the
+owner is not Copy. The loans end with the read, unless the copy holds a reference itself
+(`held-read-outlived.refused.wy`, `held-read-argument.refused.wy`).
+
+`*cursor.count = v`, `+=` and `cursor.at.x = v` write through a `&mut` held in a record: the
+value runs first, then the field is reborrowed and the value stored
+(`references/held-write*.wy`). The record must be one that may be written.
+
+Three forms still take a `let`:
+
+- `&view.item.size`, and an index into what a held reference points at
+  (`view.table[i]` of an array). An implementation limit: a place reaches through one
+  reference, held in a local.
+- `*f(...) = v`. A choice: it would hide whether the call or the value runs first.
+- A read of a type that is not Copy. Soundness: it would leave two owners.
+
+In a function with a proof the value read is an unknown number, and no clause may name it.
+
 ## `match` through `&mut`
 
 ```

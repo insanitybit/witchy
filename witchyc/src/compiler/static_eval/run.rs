@@ -263,6 +263,13 @@ impl Machine<'_> {
             Project(x, i) => self.expr(x)?.field(*i as usize)?.clone(),
             Index(x, i, ..) => self.expr(x)?.field(self.expr(i)?.index()?)?.clone(),
             SliceOf(p, n) => Data::Slice(View::Array(self.place(p)?), 0, *n as usize),
+            Deref(x, path) => {
+                let Data::Ref(addr) = self.expr(x)? else { return Err(error("expected a constant reference")) };
+                self.charge(1 + path.len())?;
+                let mut held = self.read(&addr)?;
+                for field in path { held = held.field(*field as usize)?; }
+                held.clone()
+            }
             SliceLen(x) => Data::Number(self.expr(x)?.view()?.2 as u64),
             SliceIndex(x, i, _) | SliceAt(x, i, _) => {
                 let (source, base, len) = self.expr(x)?.view()?;

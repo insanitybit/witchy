@@ -302,8 +302,9 @@ is tested, not proved.
 
 ## Not yet
 
-- `view.reference.field` and `*view.reference`: bind the reference with `let`
-  first. The place model reaches through one reference, held in a local.
+- `&view.reference.field`, and an index into what a held reference points at: bind the
+  reference with `let` first. A place reaches through one reference, held in a local. A read
+  or a write does not need the name ([references](wasm-references.md#through-a-reference-no-name-holds)).
 - A reference to a value of a type parameter that is itself a bare reference (the
   limits under "A view as a type argument" above).
 - A field `Option<&mut T>`, or a field that points at a view (`&'a mut Vec<&'b T>`): a record

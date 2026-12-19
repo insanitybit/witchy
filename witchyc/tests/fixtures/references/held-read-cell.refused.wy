@@ -1,0 +1,8 @@
+// Refused: the field of a `Cell` is reached only in its own file, through a held reference too.
+import interior
+type P<'a>:
+    c: &'a Cell<U64>
+fn f(p: &P) -> U64:
+    return p.c.value
+fn main():
+    return

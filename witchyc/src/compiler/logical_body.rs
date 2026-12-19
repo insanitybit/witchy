@@ -199,6 +199,10 @@ pub(super) enum Value {
     Index(Box<Expr>, Box<Expr>, u32, u32),
     /// `a.slice()`: the whole fixed array at the place, of this many elements, as `&[T]`.
     SliceOf(Place, u32),
+    /// `*e` of a reference that is no plain local (`*view.item`, `*v.cell(0)`), or a field
+    /// reached through one (`view.item.size`): a copy of it, read where the expression is
+    /// written. The fields lead from what `e` points at to what is read.
+    Deref(Box<Expr>, Vec<u32>),
     /// `s.len()`: how many elements a slice has.
     SliceLen(Box<Expr>),
     /// A reference to element `i`, reached as `Reach` says.

@@ -120,6 +120,7 @@ impl Checker<'_> {
         match &expr.kind {
             a::Expression::Name(n) => self.scope.get(n).map(|local| local.ty),
             a::Expression::Unary("move", value) => self.hint(value),
+            a::Expression::Unary("*", value) if !matches!(value.kind, a::Expression::Name(_)) => self.hint(value).and_then(|t| if let Ty::Borrow { pointee, .. } = t { Some(pointee.ty()) } else { None }),
             a::Expression::Unary("*", value) => self.borrowed(value).ok().and_then(|local| {
                 if let Ty::Borrow { pointee, .. } = local.ty { Some(pointee.ty()) } else { None }
             }),
@@ -128,6 +129,7 @@ impl Checker<'_> {
             a::Expression::Unit => Some(Ty::Unit),
             a::Expression::Field(value, field) => self
                 .hint(value)
+                .map(|t| match t { Ty::Borrow { pointee, .. } if matches!(value.kind, a::Expression::Field(..)) => pointee.ty(), t => t })
                 .and_then(|t| self.layouts.get(t))
                 .and_then(|l| l.fields.iter().find(|f| f.name == *field))
                 .map(|f| f.ty),
@@ -658,10 +660,11 @@ impl Checker<'_> {
             // A local, or a variant holding nothing (`Dot`) of one type.
             a::Expression::Name(n)=>self.scope.get(n).map(|l|l.ty).or_else(|| self.layouts.variant(n,expected).ok().map(|(t,_)|t)),
             a::Expression::Unary("move",v)=>self.infer_hint(v,expected,depth+1,visits)?,
+            a::Expression::Unary("*",v) if !matches!(v.kind,a::Expression::Name(_))=>self.infer_hint(v,None,depth+1,visits)?.and_then(|t|if let Ty::Borrow{pointee,..}=t{Some(pointee.ty())}else{None}),
             a::Expression::Unary("*",v)=>self.borrowed(v).ok().and_then(|l|if let Ty::Borrow{pointee,..}=l.ty{Some(pointee.ty())}else{None}),
             a::Expression::Unary(op @ ("&"|"&mut"),v)=>self.infer_hint(v,None,depth+1,visits)?.and_then(Pointee::from_ty).map(|pointee|Ty::Borrow{mutable:*op=="&mut",pointee}),
             a::Expression::Unary("!",_)=>Some(Ty::Bool),
-            a::Expression::Field(v,n)=>{let t=self.infer_hint(v,None,depth+1,visits)?;t.and_then(|t|self.layouts.get(t)).and_then(|r|r.fields.iter().find(|f|f.name==*n)).map(|f|f.ty)},
+            a::Expression::Field(v,n)=>{let t=self.infer_hint(v,None,depth+1,visits)?.map(|t|match t{Ty::Borrow{pointee,..} if matches!(v.kind,a::Expression::Field(..))=>pointee.ty(),t=>t});t.and_then(|t|self.layouts.get(t)).and_then(|r|r.fields.iter().find(|f|f.name==*n)).map(|f|f.ty)},
             a::Expression::Index(v,_)=>{let t=self.infer_hint(v,None,depth+1,visits)?;t.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_)=a.kind{Some(t)}else{None})},
             a::Expression::Binary(op,a,b)=>if matches!(*op,"+"|"-"|"*"|"/"|"%"|"&"|"|"|"^"){
                 // With nothing expected these are the two types `method_call` read just now.

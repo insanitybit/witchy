@@ -469,6 +469,8 @@ impl Checker<'_> {
                 }
                 _ => stmt,
             };
+            let held_store = self.held_store(stmt)?;
+            let stmt = held_store.as_ref().unwrap_or(stmt);
             let rewritten;
             let stmt = if let Some(slice_store) = self.slice_store(stmt) {
                 rewritten = slice_store;
@@ -523,6 +525,8 @@ impl Checker<'_> {
                             let expected = self.layouts.ty_in(annotation,self.definition,&self.generics)?;
                             self.expect(value, expected)?
                         }
+                    } else if let Some((_, expected)) = self.bind_as.take_if(|(bound, _)| bound == name) {
+                        self.expect(value, expected)?
                     } else {
                         match self.expr(value) {
                             Ok(value) => value,

@@ -96,10 +96,11 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     assert!(checked("fn keep<T>(x: T) -> Box<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let b = keep(Seen(point, 1))\n    return 0\n").is_err());
 }
 #[test]
-fn a_reference_in_a_view_is_used_by_name_and_no_proof_reads_a_view() {
-    const NAME: &str = "used by name";
-    refused("fn run(seen: Seen) -> U64:\n    return seen.point.x\n", NAME);
-    refused("type Pick<'a>:\n    item: &'a U64\n\nfn run(pick: Pick) -> U64:\n    return *pick.item\n", NAME);
+fn a_reference_in_a_view_is_read_in_place_and_no_proof_reads_a_view() {
+    checked("fn run(seen: Seen) -> U64:\n    return seen.point.x\n").unwrap();
+    checked("type Pick<'a>:\n    item: &'a U64\n\nfn run(pick: Pick) -> U64:\n    return *pick.item\n").unwrap();
+    // Read in a function with a proof, what it points at is an unknown number: no fact is kept.
+    checked("fn run(seen: &Seen, n: U64) -> U64:\n    ensures result == n\n    proof:\n        auto\n    let x = seen.point.x\n    return n\n").unwrap();
     const PROOF: &str = "cannot use a record that holds a reference yet";
     // Given one whole, a proof over numbers hands it on to calls and knows nothing of it
     // (`check.rs` `opaque_view`); its clauses do not name it.

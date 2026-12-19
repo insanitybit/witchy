@@ -298,7 +298,7 @@ impl Scan<'_> {
                     self.assign(place.root);
                 }
             }
-            Value::SliceLen(inner) => self.expression(inner),
+            Value::SliceLen(inner) | Value::Deref(inner, _) => self.expression(inner),
             Value::SlicePart(a, b, c, Some(id)) | Value::SliceWithin(a, b, c, id) => {
                 self.slice_site(b, *id);
                 self.expression(a);

@@ -243,6 +243,17 @@ impl Body<'_, '_> {
                 let len = self.fb.ins().iconst(I64, i64::from(*length));
                 return Ok(vec![addr, len]);
             }
+            Logical::Deref(reference, path) => {
+                let Ty::Borrow { pointee, .. } = reference.ty else { return Err(error("a read through a value that is no reference")) };
+                let mut addr = self.one(reference)?;
+                let mut ty = pointee.ty();
+                for ordinal in path {
+                    let field = self.layout.field(ty, *ordinal)?;
+                    addr = self.fb.ins().iadd_imm_s(addr, i64::from(field.byte_offset));
+                    ty = field.ty;
+                }
+                return self.load_expression(addr, expr.ty);
+            }
             Logical::SliceLen(slice) => self.slice_word(slice, 1)?,
             Logical::SliceIndex(slice, index, tested) => {
                 // An untested read is one a proved length lets through (`counted_container`):

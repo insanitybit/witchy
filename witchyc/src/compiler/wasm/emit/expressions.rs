@@ -139,6 +139,15 @@ impl Emitter<'_> {
                     self.layouts.flat(expr.ty).len() as u32,
                 );
             }
+            Value::Deref(reference, offset) => {
+                let mut address = self.capture(out, reference);
+                if *offset != 0 {
+                    get(out, address); Self::i32_const(out, *offset); out.push(0x6a);
+                    address = self.temporary(Ty::Bool); // private i32 carrier
+                    indexed(out, 0x21, address);
+                }
+                self.read_location(out, &Location::Memory(address), expr.ty);
+            }
             Value::SliceIndex(slice, index, stride, tested) => {
                 let start = self.capture(out, slice);
                 let index = self.capture(out, index);

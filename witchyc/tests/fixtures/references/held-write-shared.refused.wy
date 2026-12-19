@@ -1,0 +1,7 @@
+// Refused: nothing is written through `&`.
+type P<'a>:
+    r: &'a U64
+fn f(p: &mut P):
+    *p.r = 3
+fn main():
+    return

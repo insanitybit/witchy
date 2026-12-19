@@ -1,0 +1,13 @@
+// Refused: the copy read for one argument still borrows `x` when the next argument changes it.
+import console
+fn same<'a>(a: &'a &'a U64) -> &'a &'a U64:
+    return a
+fn add(a: &U64, b: U64) -> U64:
+    return *a + b
+fn set(x: &mut U64) -> U64:
+    *x = 9
+    return 0
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let rx = &x
+    console.print_int(add(*same(&rx), set(&mut x)))

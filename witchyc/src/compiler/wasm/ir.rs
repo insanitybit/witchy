@@ -69,6 +69,8 @@ pub(super) enum Value {
     /// A value of one anonymous sum as a value of a wider one: for each tag of the source, its tag in the result.
     Retag(Box<Expr>, Vec<u8>),
     Project(Box<Expr>, u32),
+    /// A copy of what lies this many bytes past a reference, read where it is written.
+    Deref(Box<Expr>, u32),
     Index(Box<Expr>, Box<Expr>, u32, u32),
     /// A slice's element `i`, by address; then the stride, and how it is reached.
     SliceAt(Box<Expr>, Box<Expr>, u32, crate::compiler::logical_body::Reach),

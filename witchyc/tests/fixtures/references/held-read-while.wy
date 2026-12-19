@@ -1,0 +1,14 @@
+// In the condition of a `while` the reference is read again each time round.
+import console
+type P<'a>:
+    r: &'a U64
+fn main(console: Console<Write>):
+    let (a, b): (U64, U64) = (3, 0)
+    let mut p = P(&a)
+    let mut rounds: U64 = 0
+    // Read again each time round.
+    while *p.r > 0:
+        rounds += 1
+        if rounds == 2:
+            p.r = &b
+    console.print_int(rounds)

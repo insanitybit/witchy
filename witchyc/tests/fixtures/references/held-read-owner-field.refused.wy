@@ -1,0 +1,10 @@
+// Refused: the same for a field reached through the reference.
+import vec
+type Owner:
+    items: Vec<U64>
+type V<'a>:
+    o: &'a Owner
+fn f(v: V) -> Vec<U64>:
+    return v.o.items
+fn main():
+    return

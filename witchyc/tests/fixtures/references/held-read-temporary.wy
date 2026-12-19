@@ -1,0 +1,17 @@
+// An owner with no name, read through in the middle of an expression: made where it is written
+// and disposed of where the statement ends.
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let Ok(made): Vec<U64> = Vec.with_capacity(allocator, 1) else Err(c):
+        return Vec.new()
+    let mut v = made
+    let kept = v.push_mut(allocator, n)
+    return v
+fn bump(n: &mut U64) -> U64:
+    *n += 1
+    return *n
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut n: U64 = 0
+    console.print_int(bump(&mut n) * 100 + *filled(&allocator, 7).cell(0) * 10 + n)

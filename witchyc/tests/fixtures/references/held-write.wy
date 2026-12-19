@@ -1,0 +1,46 @@
+// A write through a `&mut` held in a record: the value first, then the place, as Rust orders them.
+import console
+import vec
+type Pt:
+    x: I64
+    tag: U8
+type Owner:
+    items: Vec<U64>
+    n: U64
+    at: Pt
+type M<'a>:
+    r: &'a mut U64
+    p: &'a mut Pt
+type V<'a>:
+    o: &'a Owner
+type Deep<'a>:
+    v: V<'a>
+fn set(m: &mut M, n: U64) -> U64:
+    *m.r = n
+    return n + 1
+fn size(d: &Deep) -> U64:
+    return d.v.o.n + (*d.v.o).n
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut x: U64 = 4
+    let mut pt = Pt(-5, 7)
+    let mut m = M(&mut x, &mut pt)
+    *m.r = 5
+    *m.r = *m.r + 1
+    *m.r += 10
+    console.print_int(*m.r)
+    // The value runs first, then the place is written.
+    *m.r = set(&mut m, 40) + *m.r
+    console.print_int(*m.r)
+    m.p.x = -8
+    m.p.x -= 1
+    (*m.p).tag = 9
+    if m.p.x == -9 && m.p.tag == 9:
+        console.print_int(1)
+    console.print_int(x)
+    let owner = Owner(Vec.new(), 11, Pt(3, 2))
+    let v = V(&owner)
+    console.print_int(v.o.n)
+    if v.o.at.x == 3 && v.o.at.tag == 2:
+        console.print_int(2)
+    let d = Deep(V(&owner))
+    console.print_int(size(&d))

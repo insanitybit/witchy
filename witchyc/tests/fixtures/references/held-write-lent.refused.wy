@@ -1,0 +1,10 @@
+// Refused: `s` still reads what the write would change.
+import console
+type M<'a>:
+    r: &'a mut U64
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut m = M(&mut x)
+    let s = &*m.r
+    *m.r = 3
+    console.print_int(*s)

@@ -428,6 +428,7 @@ impl Visit for Local<'_> {
             }
             Print(..) => self.host("console write".into()),
             Read(..) => self.host("console read".into()),
+            Deref(a, _) => self.memory(format!("read {}", base(a)), "load"),
             SliceAt(a, ..) | SliceIndex(a, ..) | SliceReadLe64(a, ..) => {
                 self.memory(format!("read slice {}", base(a)), "load")
             }

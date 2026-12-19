@@ -436,7 +436,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::TryAlloc{allocator,capacity,..}=>{value(allocator,out);value(capacity,out);},
         Value::Binary(_, op,a,b) if matches!(op,Binary::Add|Binary::Sub|Binary::Mul)=>{out.arithmetic.insert(e as *const Expr as usize);value(a,out);value(b,out);},
         Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{value(a,out);value(b,out);},
-        Value::SliceOf(p,_)=>place(p,out),Value::SliceLen(v)=>value(v,out),
+        Value::SliceOf(p,_)=>place(p,out),Value::SliceLen(v)|Value::Deref(v, _)=>value(v,out),
         Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{value(a,out);value(b,out);value(c,out);},
         Value::Compile(_, v) | Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, _, fs) | Value::BoxOp(_, _, fs)=>for v in fs{value(v,out);},Value::Print(p,v,_)=>{place(p,out);value(v,out);},Value::Read(p,_)=>place(p,out),Value::Host(_,p,vs)=>{if let Some(p)=p{place(p,out);}for v in vs{value(v,out);}},Value::Exchange(a,b)=>{place(a,out);place(b,out);},

@@ -453,6 +453,100 @@ impl Checker<'_> {
         if !matches!(expr.kind, a::Expression::Field(..) | a::Expression::Index(..)) { return None; }
         root(&self.scope, expr)
     }
+    /// The reference a read or write goes through when no name holds it, and the fields from what
+    /// it points at to the place meant: `*view.item`, `(*v.cell(0)).size`, and `view.item.size`,
+    /// where the field `item` is itself a reference. `None` where a name alone reaches the place.
+    pub(super) fn held_reference<'e>(&self, expr: &'e a::Expr) -> Option<(&'e a::Expr, Vec<&'e str>)> {
+        let mut fields = Vec::new();
+        let mut at = expr;
+        loop {
+            match &at.kind {
+                a::Expression::Unary("*", reference) if !matches!(reference.kind, a::Expression::Name(_)) => { fields.reverse(); return Some((reference, fields)); }
+                a::Expression::Field(inner, name) => {
+                    fields.push(name.as_str());
+                    if matches!(inner.kind, a::Expression::Field(..)) && matches!(self.hint(inner), Some(Ty::Borrow { .. })) { fields.reverse(); return Some((inner, fields)); }
+                    at = inner;
+                }
+                _ => return None,
+            }
+        }
+    }
+    /// The type a path of fields leads to from `from`, and their ordinals.
+    fn field_path(&self, from: Ty, fields: &[&str]) -> Result<(Ty, Vec<u32>)> {
+        let mut ty = from;
+        let mut path = Vec::with_capacity(fields.len());
+        for name in fields {
+            let layout = self.layouts.get(ty).filter(|layout| matches!(layout.kind, Kind::Record(_))).ok_or_else(|| error("field access requires a record"))?;
+            let (ordinal, field) = layout.fields.iter().enumerate().find(|(_, f)| f.name == *name).ok_or_else(|| unknown_field(&layout.fields, name))?;
+            self.field_reached(ty, field.ty)?;
+            path.push(ordinal as u32);
+            ty = field.ty;
+        }
+        Ok((ty, path))
+    }
+    /// A read through a reference no name holds (`held_reference`). The reference is made where
+    /// the read is written, so it sees what ran before it, and its loans end with the read unless
+    /// what is read holds a reference itself.
+    pub(super) fn read_through(&mut self, reference: &a::Expr, fields: &[&str]) -> Result<(Ty, Value)> {
+        let (saved, mark) = (self.lent(), self.carried.len());
+        // A `&mut` held in a record is read through, not moved out of it.
+        let given = if self.held_unique(reference).is_some() {
+            let at = |kind| a::Expr { kind, span: reference.span.clone() };
+            let whole = at(a::Expression::Unary("*", Box::new(reference.clone())));
+            self.expr(&at(a::Expression::Unary("&", Box::new(whole))))
+        } else { self.expr(reference) };
+        if given.is_err() { self.loans = saved.loans.clone(); }
+        let given = given?;
+        let Ty::Borrow { pointee, .. } = given.ty else { return Err(error("`*` reads through a reference, and this value is none")) };
+        let (ty, path) = self.field_path(pointee.ty(), fields)?;
+        if matches!(ty, Ty::Slice(_)) || !self.layouts.properties(ty).copy {
+            return Err(error("a read through a reference copies what it reads, and this type is not Copy: bind the reference with `let` and use it there, or move the value out of its owner"));
+        }
+        self.keep(saved, mark, ty);
+        Ok((ty, Value::Deref(Box::new(given), path)))
+    }
+    /// `*cursor.count = v` (or `cursor.at.x = v`) through a `&mut` held in a record: the value
+    /// first, then the write through a reborrow of the field, as by hand:
+    /// `let value# = v`, `let through# = &mut *cursor.count`, `*through# = value#`.
+    pub(super) fn held_store(&mut self, statement: &a::Statement) -> Result<Option<a::Statement>> {
+        let a::Statement::Assign { target, operation, value } = statement else { return Ok(None) };
+        let Some((reference, fields)) = self.held_reference(target) else { return Ok(None) };
+        let Some(Ty::Borrow { mutable, pointee }) = self.hint(reference) else { return Ok(None) };
+        if !Self::place_syntax(reference) { return Err(error("a write through the reference a call gives needs it bound first, `let r = ...`, then `*r = ...`: written as one, the order of the call and the value would not show")); }
+        if !mutable { return Err(error("assignment requires a unique referent: this field is a shared reference (`&`), and nothing is written through one")); }
+        let (ty, _) = self.field_path(pointee.ty(), &fields)?;
+        let span = target.span.clone();
+        let at = |kind| a::Expr { kind, span: span.clone() };
+        let (early, through) = (format!("value#{}", span.start), format!("through#{}", span.start));
+        self.bind_as = Some((early.clone(), ty));
+        let mut place = at(a::Expression::Unary("*", Box::new(at(a::Expression::Name(through.clone())))));
+        for name in fields { place = at(a::Expression::Field(Box::new(place), name.to_string())); }
+        let whole = at(a::Expression::Unary("*", Box::new(reference.clone())));
+        Ok(Some(a::Statement::Block(vec![
+            a::Statement::Bind { mutable: false, name: early.clone(), ty: None, value: value.clone(), proof: None },
+            a::Statement::Bind { mutable: false, name: through, ty: None, value: at(a::Expression::Unary("&mut", Box::new(whole))), proof: None },
+            a::Statement::Assign { target: place, operation, value: a::Expr { kind: a::Expression::Name(early), span: value.span.clone() } },
+        ])))
+    }
+    /// What may be read out of a type by naming its field, wherever the value is reached from.
+    pub(super) fn field_reached(&self, owner: Ty, field: Ty) -> Result<()> {
+        // Another file may read a sealed type's data, but never the authority it holds:
+        // that is what makes a sealed record a narrower capability.
+        if !self.sealed_reach(owner) && self.layouts.holds_capability(field) {
+            return Err(error("a capability inside a sealed type is reached only in the type's own file"));
+        }
+        // Nor a `Cell<T>`'s value, which changes through `&`: a read of it here could be
+        // taken for one that a shared loan keeps (library/wasm-interior.wy).
+        if !self.sealed_reach(owner) && self.layouts.record_name(owner) == Some("Cell") && self.layouts.sealed_in(owner).is_some_and(|home| self.reach.standard(home)) {
+            return Err(error("a `Cell<T>`'s value is read with `cell.get()` and written with `cell.set(value)`: its field is reached only in its own file"));
+        }
+        // Nor a `GhostCell<G, T>`'s, which changes through `&` while its brand's token is
+        // lent `&mut` (library/wasm-ghost.wy).
+        if !self.sealed_reach(owner) && self.layouts.record_name(owner) == Some("GhostCell") && self.layouts.sealed_in(owner).is_some_and(|home| self.reach.standard(home)) {
+            return Err(error("a `GhostCell<G, T>`'s value is reached with `cell.borrow(&token)` and `cell.borrow_mut(&mut token)`: its field is reached only in its own file"));
+        }
+        Ok(())
+    }
     pub(super) fn place_inner(&mut self, expr: &a::Expr) -> Result<Place> {
         if let Some(explicit) = self.through(expr) { return self.place_inner(&explicit); }
         match &expr.kind {
@@ -483,21 +577,7 @@ impl Checker<'_> {
                 let layout = self.layouts.get(place.ty).ok_or_else(|| error("field place requires a record"))?;
                 if !matches!(layout.kind, Kind::Record(_)) { return Err(error("field place requires a record")); }
                 let (ordinal, field) = layout.fields.iter().enumerate().find(|(_,f)| f.name == *name).ok_or_else(|| unknown_field(&layout.fields, name))?;
-                // Another file may read a sealed type's data, but never the authority it holds:
-                // that is what makes a sealed record a narrower capability.
-                if !self.sealed_reach(place.ty) && self.layouts.holds_capability(field.ty) {
-                    return Err(error("a capability inside a sealed type is reached only in the type's own file"));
-                }
-                // Nor a `Cell<T>`'s value, which changes through `&`: a read of it here could be
-                // taken for one that a shared loan keeps (library/wasm-interior.wy).
-                if !self.sealed_reach(place.ty) && self.layouts.record_name(place.ty) == Some("Cell") && self.layouts.sealed_in(place.ty).is_some_and(|home| self.reach.standard(home)) {
-                    return Err(error("a `Cell<T>`'s value is read with `cell.get()` and written with `cell.set(value)`: its field is reached only in its own file"));
-                }
-                // Nor a `GhostCell<G, T>`'s, which changes through `&` while its brand's token is
-                // lent `&mut` (library/wasm-ghost.wy).
-                if !self.sealed_reach(place.ty) && self.layouts.record_name(place.ty) == Some("GhostCell") && self.layouts.sealed_in(place.ty).is_some_and(|home| self.reach.standard(home)) {
-                    return Err(error("a `GhostCell<G, T>`'s value is reached with `cell.borrow(&token)` and `cell.borrow_mut(&mut token)`: its field is reached only in its own file"));
-                }
+                self.field_reached(place.ty, field.ty)?;
                 place.projections.push(Projection::Field { ordinal: ordinal as u32 });
                 place.ty = field.ty;
                 Ok(place)

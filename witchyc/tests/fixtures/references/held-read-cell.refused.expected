@@ -1,0 +1,1 @@
+a `Cell<T>`'s value is read with `cell.get()` and written with `cell.set(value)`

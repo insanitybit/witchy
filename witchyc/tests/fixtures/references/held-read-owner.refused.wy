@@ -1,0 +1,8 @@
+// Refused: a read copies, and a Vec is not Copy.
+import vec
+type P<'a>:
+    r: &'a Vec<U64>
+fn take(p: P) -> Vec<U64>:
+    return *p.r
+fn main():
+    return

@@ -1,0 +1,13 @@
+// A `&mut` held in a record is read through, not moved out of it.
+import console
+type M<'a>:
+    r: &'a mut U64
+fn bump(m: &mut M) -> U64:
+    let r = &mut *m.r
+    *r = *r + 1
+    return *m.r
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let mut m = M(&mut x)
+    console.print_int(bump(&mut m) + *m.r)
+    console.print_int(x)
