@@ -69,8 +69,8 @@ run the Witchy tests offline without Rust's source or Python.
 
 The [coverage report](tests/COVERAGE.md) lists every table in Rust's `regex` 1.13.2 suite,
 the cases where only match existence is checked, and the gaps in the standalone tests.
-Each table runs with the normal cache, a small cache and the PikeVM alone. Sets always use
-the PikeVM. Each table is one native test. A failed assertion points to the generated line
+Each table runs with the normal cache, a small cache and the PikeVM alone. Sets are
+searched in the same three ways. Each table is one native test. A failed assertion points to the generated line
 with the original case name. Look up that name in the corresponding upstream TOML file.
 
 ```sh

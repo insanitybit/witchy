@@ -52,7 +52,9 @@ const ACCEPT: U64 = 201
 const END: U64 = 202
 const LEFT: U64 = 203
 const DROPPED_AT: U64 = 204
-const TAKEN: U64 = 205
+// For a set, whether the states leave out patterns that the last search had found.
+const PRUNED: U64 = 205
+const TAKEN: U64 = 206
 const MOST_STATES: U64 = 32768
 const HASHES: U64 = 65536
 
@@ -107,6 +109,8 @@ pub type Maker derive(Discard):
     // The state being made, in the same form.
     made: Vec<U32>
     work: Vec<U64>
+    // The last step each instruction was gone to in, and then the last it was added in. UNSET keeps
+    // a search away from one for good.
     marks: Vec<U64>
     // Registers of the thread being followed.
     held: Vec<U32>
@@ -182,6 +186,7 @@ impl Dfa:
         let ops: Vec<U32> = Vec.with_capacity(allocator, some / 4)?
         let mut registers: Vec<U64> = Vec.filled(allocator, TAKEN + tags, UNSET)?
         registers[DROPPED_AT] = 0
+        registers[PRUNED] = 0
         if limited:
             registers[LEFT] = START_LEFT
         let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: FAR_BASE + 1, 0)?
@@ -310,7 +315,7 @@ fn walk(program: &Program, dfa: &mut Dfa, maker: &mut Maker, left: U64, class: U
             (*maker).held[(entry >> 33)] = U32.truncate(entry & 4294967295)
             continue
         let mut pc = entry
-        while (*maker).marks[pc] != step:
+        while (*maker).marks[pc] < step:
             (*maker).marks[pc] = step
             let inst = (*program).insts[pc]
             let op = U32.to_u64(inst.op)
@@ -355,7 +360,7 @@ fn walk(program: &Program, dfa: &mut Dfa, maker: &mut Maker, left: U64, class: U
             else:
                 if class != (*program).classes:
                     let next = reads(program, pc, class)
-                    if next != NONE && (*maker).marks[count + next] != step:
+                    if next != NONE && (*maker).marks[count + next] < step:
                         (*maker).marks[count + next] = step
                         let _ = add(&mut (*maker).made, next)
                         for i in 0..tags:
@@ -428,7 +433,7 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
             let end = at + U32.to_u64((*maker).fresh[fresh])
             while at < end:
                 let next = U32.to_u64((*maker).fresh[at])
-                if (*maker).marks[count + next] != step:
+                if (*maker).marks[count + next] < step:
                     (*maker).marks[count + next] = step
                     for i in at..at + 1 + tags:
                         let word = U32.to_u64((*maker).fresh[i])
@@ -447,6 +452,8 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
     if !number(dfa, maker, U8.to_u64((*program).tables[SIZE + class])):
         return NONE
     let end = (*dfa).ops.len()
+    if tags == 0 && !(*dfa).cuts && !(*program).backward:
+        arrange(&mut (*maker).made)
     let mut next = DEAD
     if (*maker).made.len() > 1:
         next = intern(dfa, maker)
@@ -465,6 +472,20 @@ fn make(program: &Program, dfa: &mut Dfa, maker: &mut Maker, row: U64, class: U6
         let _ = add(&mut (*dfa).acts, end)
     (*dfa).table[row + class] = U32.truncate(entry)
     return entry
+
+// Put the threads of a state in order, as none is better than another in a set. Two states of the
+// same threads are then one. The thread that looks for a start stays last.
+fn arrange(made: &mut Vec<U32>):
+    let count = (*made).len()
+    if count > 64:
+        return
+    for i in 2..count:
+        let thread = (*made)[i]
+        let mut at = i
+        while at > 1 && (*made)[at - 1] > thread:
+            (*made)[at] = (*made)[at - 1]
+            at -= 1
+        (*made)[at] = thread
 
 // Step what is near by the symbol read, of `size` bytes. Number the registers of `made` from 0 in the order they appear, and add the moves that
 // bring the old ones there. False when there is no room.
@@ -743,7 +764,8 @@ fn heat(program: &Program, dfa: &Dfa, maker: &mut Maker, text: &[U8], from: U64,
 // Whether a class leads from a state to itself and moves nothing.
 fn stays(dfa: &Dfa, row: U64, class: U64) -> Bool:
     let entry = U32.to_u64((*dfa).table[row + class])
-    if entry < ACTION:
+    // Each accept of a set may be of another pattern.
+    if entry < ACTION || !(*dfa).cuts:
         return entry == row
     let act = entry - ACTION
     return U32.to_u64((*dfa).acts[act]) == row && (*dfa).acts[act + 2] == (*dfa).acts[act + 3]
@@ -886,10 +908,13 @@ pub fn lighten(dfa: &mut Dfa, maker: &mut Maker):
     (*dfa).tags = 0
     (*dfa).registers[LEFT] = UNSET
     (*dfa).drops = 0
+    forget_fresh(maker)
+    forget(dfa, maker)
+
+fn forget_fresh(maker: &mut Maker):
     for i in 0..FRESH_LISTS:
         (*maker).fresh[i] = 0
     (*maker).fresh.truncate_mut(FRESH_LISTS)
-    forget(dfa, maker)
 
 type Ebb:
     at: U64
@@ -1150,7 +1175,6 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
 // Drop all states but that of `row`, which becomes the first. False when the room fills so
 // often that the table is no help.
 fn restart(dfa: &mut Dfa, maker: &mut Maker, row: U64, at: U64) -> Bool:
-    let state = row / (*dfa).stride
     let states = (*maker).state_at.len()
     let gone = if at >= (*dfa).registers[DROPPED_AT]: at - (*dfa).registers[DROPPED_AT] else: at
     (*dfa).drops = (*dfa).drops + 1
@@ -1159,9 +1183,173 @@ fn restart(dfa: &mut Dfa, maker: &mut Maker, row: U64, at: U64) -> Bool:
     // Making a state costs the automaton a few times what a step costs the PikeVM.
     if (*dfa).drops > 3 && gone < states * 2:
         return false
+    return keep_only(dfa, maker, row) != NONE
+
+// Drop all states but that of `row`, and give its new one.
+fn keep_only(dfa: &mut Dfa, maker: &mut Maker, row: U64) -> U64:
+    let state = row / (*dfa).stride
     (*maker).made.clear_mut()
     for i in U32.to_u64((*maker).state_at[state])..U32.to_u64((*maker).state_at[state + 1]):
         let word = U32.to_u64((*maker).states[i])
         let _ = add(&mut (*maker).made, word)
     forget(dfa, maker)
-    return intern(dfa, maker) != NONE
+    return intern(dfa, maker)
+
+// Go along the table until an entry needs thought. CALM when none has for a while.
+fn travel(program: &Program, dfa: &Dfa, text: &[U8], from: U64, first: U64) -> Glide:
+    let classes = (*program).tables.as_slice()
+    let table = (*dfa).table.as_slice()
+    let stop = U64.min(from + CALM_AFTER, text.len())
+    let near = ride(classes, table, text.part(0, stop), from, first)
+    if near.entry == DECODE:
+        return wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text, near.at, near.row)
+    if near.entry == 0 && near.at == from + CALM_AFTER:
+        return Glide(near.at, near.row, CALM)
+    return near
+
+// Set `hits` for the patterns an action accepts. Gives how many were not set before.
+fn gather(dfa: &Dfa, action: U64, hits: &mut [Bool]) -> U64:
+    let mut new: U64 = 0
+    for i in U32.to_u64((*dfa).acts[action + 1])..U32.to_u64((*dfa).acts[action + 2]):
+        let p = U32.to_u64((*dfa).ops[i])
+        if !hits[p]:
+            hits[p] = true
+            new += 1
+    return new
+
+// Keep the search away from the instructions of the patterns in `hits`.
+fn silence(program: &Program, maker: &mut Maker, hits: &[Bool]):
+    let count = (*program).insts.len()
+    // Words share all their instructions but the last. Otherwise those of a pattern are from its
+    // accept to where it saves its start.
+    let shared = U32.to_u64((*program).insts[(*program).start].op) == SAVE
+    let mut hit = false
+    for at in 0..(*program).entry:
+        let inst = (*program).insts[at]
+        let op = U32.to_u64(inst.op)
+        if op == MATCH:
+            hit = hits[U32.to_u64(inst.arg)]
+        if hit:
+            (*maker).marks[at] = UNSET
+            (*maker).marks[count + at] = UNSET
+        if shared || (op == SAVE && inst.arg == 0):
+            hit = false
+
+// Look for every pattern again.
+fn revive(dfa: &mut Dfa, maker: &mut Maker):
+    (*dfa).registers[PRUNED] = 0
+    for mark in (*maker).marks.as_mut_slice():
+        *mark = 0
+    forget_fresh(maker)
+    forget(dfa, maker)
+
+// What accepts that tell nothing new may cost, in accepts, before the patterns found are left out.
+// To make the states again costs about as much. Each time it may be twice as many, as patterns that
+// are found one by one would have the states made again for each.
+const WASTE_LEAST: U64 = 4096
+const WASTE_A_STATE: U64 = 128
+
+// Set `hits[p]` for each pattern with a match anywhere, all false to begin with. 1 when any has
+// one, else 0. GAVE_UP when the PikeVM should do it. With `soon` the first match is enough, and
+// `hits` is not used.
+pub fn run_all(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], anchored: Bool, soon: Bool, hits: &mut [Bool]) -> U64:
+    if !(*dfa).usable:
+        return GAVE_UP
+    if (*dfa).registers[PRUNED] != 0:
+        revive(dfa, maker)
+    (*dfa).registers[DROPPED_AT] = 0
+    let to = text.len()
+    let patterns = (*program).patterns
+    let mut missing = patterns
+    let mut waste: U64 = 0
+    let mut times: U64 = 1
+    let mut at: U64 = 0
+    let mut row: U64 = 0
+    let mut idle = true
+    while missing > 0:
+        if idle:
+            idle = false
+            if !anchored && (*dfa).skips:
+                let next = next_candidate(filter, program, rear, text, at)
+                if next == to:
+                    break
+                (*dfa).stops = (*dfa).stops + 1
+                (*dfa).skipped = (*dfa).skipped + next - at
+                at = next
+                if (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * 24:
+                    (*dfa).skips = false
+                    forget(dfa, maker)
+            let left = if (*dfa).care == 0: 0 else: before(program, text, at)
+            row = begin(program, dfa, maker, left, anchored)
+            if row == NONE:
+                forget(dfa, maker)
+                row = begin(program, dfa, maker, left, anchored)
+                if row == NONE:
+                    return GAVE_UP
+        let stop = travel(program, dfa, text, at, row)
+        at = stop.at
+        row = stop.row
+        if stop.entry == CALM:
+            if (*maker).hot_credit == 0:
+                continue
+            let mut state = NONE
+            for i in 0..(*maker).hot[HOT_COUNT]:
+                if (*maker).hot[HOT_ROWS + i] == row:
+                    state = i * 6
+            if state == NONE:
+                heat(program, dfa, maker, text, at, row)
+                state = 0
+            let mut start = at
+            if state == 0 && (*maker).loop.len() == 32:
+                start = stay((*maker).loop.as_slice(), text, at)
+            let on = stretch((*maker).hot.as_slice(), text, start, state)
+            let credit = U64.min((*maker).hot_credit + on.at - at, 65536)
+            (*maker).hot_credit = credit - U64.min(credit, 32)
+            at = on.at
+            row = (*maker).hot[HOT_ROWS + on.state / 6]
+            continue
+        if stop.entry == DEAD:
+            break
+        let last = at >= to
+        let mut class = (*program).classes
+        let mut size: U64 = 1
+        if !last:
+            let read = symbol(program, text, at)
+            class = read.class
+            size = read.size
+            if stop.entry == DECODE:
+                fill(program, dfa, text, at, size)
+        let mut entry = U32.to_u64((*dfa).table[row + class])
+        if entry == UNKNOWN:
+            entry = make(program, dfa, maker, row, class)
+            if entry == NONE:
+                if !restart(dfa, maker, row, at):
+                    return GAVE_UP
+                row = (*dfa).stride
+                entry = make(program, dfa, maker, row, class)
+                if entry == NONE:
+                    return GAVE_UP
+        if entry >= ACTION:
+            if soon:
+                return 1
+            let action = entry - ACTION
+            let new = gather(dfa, action, hits)
+            missing -= new
+            if new == 0:
+                waste += 1
+            entry = U32.to_u64((*dfa).acts[action])
+        if last || entry == DEAD:
+            break
+        at += size
+        idle = entry == IDLE
+        row = entry
+        if !idle && waste > (WASTE_LEAST + (*maker).state_at.len() * WASTE_A_STATE) * times:
+            waste = 0
+            times = times * 2
+            silence(program, maker, hits)
+            (*dfa).registers[PRUNED] = 1
+            forget_fresh(maker)
+            row = keep_only(dfa, maker, row)
+            if row == NONE:
+                return GAVE_UP
+    return if missing < patterns: 1 else: 0

@@ -77,6 +77,22 @@ fn found(allocator: &Allocator, patterns: &[U8], ends: &[U64], hay: &[U8], part:
                         out.push_text(allocator, "is_match of the set differs")?
                     for hit in &hits:
                         out.push_text(allocator, if *hit: "1" else: "0")?
+                    // What one search leaves in the cache must not change the next.
+                    let mut slow = options
+                    slow.cache_size = 0
+                    using plain: RegexSet = RegexSet.finish(allocator, &tree, slow)?:
+                        using mut other: Cache = plain.cache(allocator)?:
+                            let mut again: Vec<Bool> = Vec.filled(allocator, count, false)?
+                            for cut in 0..4:
+                                let some_part = if cut == 3 || hay.len() < 8: hay else: hay.part(hay.len() * cut / 4, hay.len() - cut)
+                                let one = set.matches(&mut cache, some_part, hits.as_mut_slice())
+                                let two = plain.matches(&mut other, some_part, again.as_mut_slice())
+                                let quick = set.is_match(&mut cache, some_part)
+                                if one != two || quick != two:
+                                    out.push_text(allocator, "the set's engines differ")?
+                                for i in 0..count:
+                                    if hits[i] != again[i]:
+                                        out.push_text(allocator, "the set's engines differ")?
             out.push_text(allocator, "/")?
         using regex: Regex = Regex.finish(allocator, &tree, options)?:
             using mut cache: Cache = regex.cache(allocator)?:
