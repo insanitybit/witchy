@@ -623,3 +623,45 @@ test fn a_short_text_is_put_aside_only_if_it_has_no_match(allocator: &Allocator)
     same_again(allocator, "\\b[a-z]{2}\\b")?
     same_again(allocator, "[a-z]*")?
     return same_again(allocator, "(?:[a-z]+ ){3}[a-z]+")
+
+// The iterator, which looks ahead for literals, against one search after another.
+fn same_one_by_one(allocator: &Allocator, pattern: &str, size: U64, site: U64 = source_site()) -> Result<(), Failure>:
+    let Ok(regex) = Regex.new(allocator, pattern) else Err(_):
+        return testing.ok(false, site)
+    let mut cache = testing.set_up(regex.cache(allocator), site)?
+    let mut other = testing.set_up(regex.cache(allocator), site)?
+    let mut text: Vec<U8> = Vec.new()
+    let letters = "aabaaab7a c".as_bytes()
+    for i in 0..size:
+        // Thick at first, and then thin.
+        let c: U8 = if i % 400 < 250: letters[(i * i + i / 7) % 11] else: '.'
+        if let Err(_) = text.push_mut(allocator, c):
+            return testing.ok(false, site)
+    for from in 0..3:
+        for cut in 0..3:
+            let part = Input(text.as_slice(), from, size - cut, false)
+            let mut at = from
+            let mut count: U64 = 0
+            for m in regex.iter_in(&mut cache, part, false):
+                let next = regex.find_in(&mut other, Input(text.as_slice(), at, size - cut, false))
+                let start = if let Some(n) = next: n.start else: 999999
+                let end = if let Some(n) = next: n.end else: 999999
+                testing.eq_u64(m.start, start, site)?
+                testing.eq_u64(m.end, end, site)?
+                at = m.end
+                count += 1
+            let after = regex.find_in(&mut other, Input(text.as_slice(), at, size - cut, false))
+            testing.ok(after.is_none(), site)?
+            testing.ok(count > 0, site)?
+    return Ok(())
+
+test fn looking_ahead_finds_what_single_searches_do(allocator: &Allocator) -> Result<(), Failure>:
+    let sizes: [U64; 5] = [70, 98, 99, 163, 900]
+    for size in sizes.slice():
+        same_one_by_one(allocator, "a", *size)?
+        same_one_by_one(allocator, "aa", *size)?
+        same_one_by_one(allocator, "aba", *size)?
+        same_one_by_one(allocator, "[ab]", *size)?
+        same_one_by_one(allocator, "(?i)A", *size)?
+        same_one_by_one(allocator, "[^a]", *size)?
+    return Ok(())

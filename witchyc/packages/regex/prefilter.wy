@@ -894,6 +894,62 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
     let found = blocks(p, tail.slice(), 0, rest - U64.min(least, far + 1), rest)
     return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
 
+// Whether `near` can tell of matches: one short sequence, or single bytes, with nothing else to ask.
+pub fn tells_near(p: &Prefilter) -> Bool:
+    if !(*p).exact:
+        return false
+    if (*p).sure:
+        return true
+    return (*p).pair && (*p).sequences.ends.len() == 1 && (*p).cards[32] == 1 && (*p).least <= 16 && U32.to_u64((*p).sequences.ends[0]) & OPEN == 0
+
+// A bit for each match that starts in the NEAR_BYTES from a place, overlapping ones too. There have to
+// be NEAR_ROOM bytes from there.
+pub fn near(p: &Prefilter, text: &[U8], from: U64) -> U64:
+    if (*p).sure:
+        return near_bytes((*p).tables.as_slice(), text.part(from, from + NEAR_BYTES))
+    let part = text.part(from, from + NEAR_ROOM)
+    let mut bits = near_hits(part, (*p).masks)
+    let least = (*p).least
+    // One byte, or two next to each other, are all that was tested.
+    if least == 1:
+        return bits
+    let cards = (*p).cards.as_slice()
+    let masks = U8x16.load(cards, 0)
+    let bytes = U8x16.load(cards, 16)
+    let mut left = bits
+    while left != 0:
+        let place = U64.trailing_zeros(left)
+        left = left & (left - 1)
+        if U8x16.load(part, place).bit_and(masks).bit_xor(bytes).any():
+            bits = bits ^ (1 << place)
+    return bits
+
+fn near_hits(part: &[U8], packed: U64) -> U64:
+    let mask0 = U8x16.splat(U8.truncate(packed))
+    let byte0 = U8x16.splat(U8.truncate(packed >> 8))
+    let mask1 = U8x16.splat(U8.truncate(packed >> 16))
+    let byte1 = U8x16.splat(U8.truncate(packed >> 24))
+    let first = (packed >> 32) & 255
+    let second = (packed >> 40) & 255
+    let mut bits: U64 = 0
+    for k in 0..4:
+        let at = k * 16
+        let hits = U8x16.load(part, at + first).bit_and(mask0).cmp_eq(byte0).bit_and(U8x16.load(part, at + second).bit_and(mask1).cmp_eq(byte1))
+        bits = bits | (hits.bitmask() << at)
+    return bits
+
+fn near_bytes(tables: &[U8], part: &[U8]) -> U64:
+    let low = U8x16.load(tables, 0)
+    let high = U8x16.load(tables, 16)
+    let half = U8x16.splat(15)
+    let nothing = U8x16.splat(0)
+    let mut bits: U64 = 0
+    for k in 0..4:
+        let x = U8x16.load(part, k * 16)
+        let hits = low.swizzle(x.bit_and(half)).bit_and(high.swizzle(high_half(x)))
+        bits = bits | ((65535 ^ hits.cmp_eq(nothing).bitmask()) << (k * 16))
+    return bits
+
 // Whether the first two places tested leave any candidate in the blocks that start at start ..= last.
 fn may_have(p: &Prefilter, text: &[U8], start: U64, last: U64) -> Bool:
     if (*p).pair:
@@ -962,7 +1018,9 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
                 at += pairs_apart(text0, text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
     return Found(at, 0)
 
-const NEAR_BYTES: U64 = 64
+pub const NEAR_BYTES: U64 = 64
+// What `near` may load: each place tested is less than 16 bytes from its start.
+pub const NEAR_ROOM: U64 = 96
 // How many bytes the tables test in the time it takes to stop at one place.
 const DENSE: U64 = 128
 const NONE_NEAR: U64 = 18446744073709551615

@@ -413,14 +413,14 @@ impl Regex:
         return if (*self).utf8: input.whole() else: input
 
     pub fn find_iter<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Matches<'a>:
-        return Matches(self, cache, self.bounded(Input.of(text)), NONE_YET, false)
+        return Matches.over(self, cache, self.bounded(Input.of(text)), false)
 
     // Matches in turn with their groups: after each, `group` is of that match.
     pub fn captures_iter<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Matches<'a>:
-        return Matches(self, cache, self.bounded(Input.of(text)), NONE_YET, true)
+        return Matches.over(self, cache, self.bounded(Input.of(text)), true)
 
     pub fn iter_in<'a>(self: &'a Regex, cache: &'a mut Cache, input: Input<'a>, groups: Bool) -> Matches<'a>:
-        return Matches(self, cache, self.bounded(input), NONE_YET, groups)
+        return Matches.over(self, cache, self.bounded(input), groups)
 
     // The parts between matches, in turn: one more than there are matches.
     pub fn split<'a>(self: &'a Regex, cache: &'a mut Cache, text: &'a [U8]) -> Split<'a>:
@@ -540,8 +540,44 @@ pub type Matches<'a>:
     // Where the last match ended: an empty match there is not another one.
     last: U64
     groups: Bool
+    // Matches already seen of a literal, a bit each, from a place on.
+    near: U64
+    base: U64
+    // Whether that can be told of this pattern, and whether the last match was near the one before:
+    // only then is it likely to pay.
+    literal: Bool
+    close: Bool
 
 impl<'a> Matches<'a>:
+    fn over(regex: &'a Regex, cache: &'a mut Cache, input: Input<'a>, groups: Bool) -> Matches<'a>:
+        let simple = !groups && !input.anchored && !(*regex).rooted
+        let literal = if simple: tells_near((*regex).filter.cell(0)) else: false
+        return Matches(regex, cache, input, NONE_YET, groups, 0, 0, literal, false)
+
+    // The next match of a literal, if it is among those near the last. One look tells of them all,
+    // so where they are many each costs little.
+    fn nearby(self: &mut Matches<'a>) -> Option<Match>:
+        let regex = (*self).regex
+        let filter = (*regex).filter.cell(0)
+        let size = (*regex).least
+        let from = (*self).input.from
+        if (*self).near == 0:
+            let to = (*self).input.to
+            if to < NEAR_ROOM || from > to - NEAR_ROOM:
+                return None
+            (*self).base = from
+            (*self).near = near(filter, (*self).input.text, from)
+            if (*self).near == 0:
+                (*self).input.from = from + NEAR_BYTES
+                return None
+        while (*self).near != 0:
+            let place = (*self).base + U64.trailing_zeros((*self).near)
+            (*self).near = (*self).near & ((*self).near - 1)
+            // Those that begin in the last one do not count.
+            if place >= (*self).input.from:
+                return Some(Match(place, place + size, 0))
+        return None
+
     fn look(self: &mut Matches<'a>) -> Option<Match>:
         let input = (*self).input
         if input.from > input.to:
@@ -559,9 +595,16 @@ impl<'a> Matches<'a>:
 impl<'a> Iterator for Matches<'a>:
     type Item = Match
     pub fn next(self: &mut Matches<'a>) -> Option<Match>:
+        let from = (*self).input.from
+        if (*self).close:
+            if let Some(m) = self.nearby():
+                (*self).input.from = m.end
+                (*self).last = m.end
+                return Some(m)
         let Some(first) = self.look() else None:
             return None
         let mut m = first
+        (*self).close = (*self).literal && m.start - from < NEAR_BYTES
         if m.start == m.end && m.end == (*self).last:
             (*self).input.from = m.end + 1
             // A match ends where a scalar does, but this may be inside one.
