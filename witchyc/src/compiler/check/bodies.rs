@@ -406,15 +406,23 @@ fn check_bodies(
     // checkpoint of a check that is not whole.
     let reusable = !restored && (cache.is_some() || crate::compiler::compiler_session::active());
     // An inferred initializer writes its signature during body checking.
-    // Exact entry edits can restore those results with the retained prefix.
-    // Never splice an interval or a suffix across a changed inference.
+    // A helper interval can only start after every inferred initializer.
+    // That puts all signature writes in the prefix, never in a run or tail.
     let infer_constants = reusable && signatures.keys().any(|name| name.starts_with("#constantI"));
     let main_slot = (reusable && !has_opaque_returns && (!infer_constants || cache.is_some())
         && !collecting && !super::core_emit::recording())
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
         })).flatten();
-    let interval = main_slot.filter(|_| !infer_constants).and_then(|index| cache.as_ref()?.edit(program, index));
+    let interval = main_slot.and_then(|main| {
+        let range = cache.as_ref()?.edit(program, main)?;
+        if infer_constants && (range.start >= main || program.declarations[range.start..].iter()
+            .any(|d| matches!(d, a::Declaration::Function(f) if f.name.starts_with("#constantI"))))
+        {
+            return None;
+        }
+        Some(range)
+    });
     let checkpoint = interval.as_ref().map(|range| range.start)
         .or_else(|| main_slot.filter(|&index| index != 0 || cache.is_some()));
     let mut environment = checkpoint.map(|_| {
@@ -447,12 +455,20 @@ fn check_bodies(
         )).filter(|&i| i != 0)
     });
     let mut imports = None;
-    if !infer_constants && let (Some(index), Some(env)) = (checkpoint, &environment) {
+    // Entry edits keep resolved signatures for direct restoration. Helper
+    // edits compare the original headers and replay only the checked prefix.
+    let restore_constants = |signatures: &mut BTreeMap<String, Signature>, checked: &[Function]| {
+        for f in checked.iter().filter(|f| f.name.starts_with("#constantI")) {
+            signatures.get_mut(&f.name).expect("checked constant").result = f.result;
+        }
+    };
+    if (!infer_constants || interval.is_some()) && let (Some(index), Some(env)) = (checkpoint, &environment) {
         let mut restore = |saved: Option<&BodyCheckpoint>| {
             let Some(saved) = saved else { return };
             let Some(entry) = saved.prefix(program, env, index) else { return };
             layouts = entry.layouts.clone();
             functions = saved.functions[..entry.functions].to_vec();
+            if infer_constants { restore_constants(&mut signatures, &functions); }
             effects = saved.effects[..entry.functions].to_vec();
             assertion_sites = entry.sites.clone();
             start = entry.index;
@@ -565,10 +581,8 @@ fn check_bodies(
             }
         }
         if !restored && first.is_none() && required.is_empty() && checkpoint == Some(slot) {
-            if infer_constants && let Some(env) = &mut environment {
-                for f in functions.iter().filter(|f| f.name.starts_with("#constantI")) {
-                    env.signatures.get_mut(&f.name).expect("checked constant").result = f.result;
-                }
+            if infer_constants && interval.is_none() && let Some(env) = &mut environment {
+                restore_constants(&mut env.signatures, &functions);
             }
             pending = Some(BodyCheckpoint {
                 literal_prefix: literal_prefix.get(),
@@ -1191,6 +1205,54 @@ mod checkpoint_tests {
     use super::*;
     use crate::compiler::parse;
     use crate::parser::Target;
+
+    #[test]
+    fn alternating_edits_after_inferred_constants_restore_only_checked_results() {
+        let source = "const fn first(text: &str) -> U8:
+    let bytes = text.as_bytes()
+    return bytes[0]
+const N = first(\"a\")
+const M = N + 1
+
+fn before() -> U8:
+    return N + 2
+
+fn middle() -> U8:
+    return M
+
+fn after() -> U8:
+    return M + 3
+
+fn main():
+    let a: U8 = before()
+    let b: U8 = middle()
+    let c: U8 = after()
+";
+        let mut cache = BodyCache::default();
+        let mut check = |text: &str| {
+            let program = parse(text).unwrap();
+            let fresh = program_for_target(&program, Target::Wasm, None);
+            let total = fresh.as_ref().map_or(0, |p| p.functions.len());
+            let cached = program_for_target(&program, Target::Wasm, Some(&mut cache)).err();
+            assert_eq!(cached, fresh.err());
+            (cached, cache.reused(), total)
+        };
+        let left = source.replace("N + 2", "N + 4");
+        let both = left.replace("M + 3", "M + 5");
+        let right = source.replace("M + 3", "M + 5");
+        for text in [source, &left, &both, &right] {
+            assert_eq!(check(text).0, None);
+        }
+        // The two endpoints are rechecked. The prefix, gap and tail are unchanged.
+        let (error, reused, total) = check(source);
+        assert_eq!(error, None);
+        assert_eq!(reused + 2, total);
+        assert!(check(&source.replace("N + 2", "false")).0.is_some());
+        assert!(check(&source.replace("N + 1", "false")).0.is_some());
+        assert!(check(&source.replace("first(\"a\")", "first(\"\")")).0.is_some());
+        assert_eq!(check(&source.replace("first(\"a\")", "first(\"b\")")).0, None);
+        assert_eq!(check(source).0, None);
+    }
 
     #[test]
     fn exact_entry_edits_reuse_headers_and_still_check_the_body() {

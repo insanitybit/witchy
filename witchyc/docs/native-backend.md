@@ -477,8 +477,11 @@ inputs and the resolved environment agree. It learns one edited interval,
 including up to 16 unchanged runs between edits. When two helpers in
 one module before `main` change on alternating builds, the checker can
 learn one interval spanning both. It checks the two endpoints and can
-reuse the functions in between. A run must preserve the shared type
-table and assertion labels. Reusing any suffix requires the
+reuse the functions in between. When the program infers constant types,
+all those initializers must precede the interval. A matching prefix
+restores their checked result types. Static evaluation still validates
+the current inputs. A run must preserve the shared type table and
+assertion labels. Reusing any suffix requires the
 same declarations, function numbering, types and labels at its entry.
 Cross-function validation, proof selection and specialization still run on
 edited builds. The session drops the parser and body checkpoints for source
