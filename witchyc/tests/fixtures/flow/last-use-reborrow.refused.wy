@@ -1,0 +1,15 @@
+// Refused: `kept` borrows through `m` again and is read later.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let m = &mut n
+    let mut kept = &*m
+    if *kept > 1:
+        *m += 1
+        kept = &*m
+        n = 9
+    console.print_int(*kept)

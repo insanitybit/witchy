@@ -1,0 +1,14 @@
+// Refused: `s` holds the same loan and is read after the push.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 1)
+    let r = v.cell(0)
+    let s = Ref1(r, 1)
+    let _ = v.push_mut(&allocator, *r)
+    console.print_int(*s.r)
+    v.close()

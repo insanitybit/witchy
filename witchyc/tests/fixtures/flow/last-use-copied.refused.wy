@@ -1,0 +1,14 @@
+// Refused: `q` holds the same loan and is read later.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let r = &n
+    let q = r
+    if n > 1:
+        console.print_int(*r)
+        n = 6
+    console.print_int(*q)

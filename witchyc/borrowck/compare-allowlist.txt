@@ -19,7 +19,6 @@ tests/fixtures/references/by-value-forwarded.refused.wy main compiler-accepts-mo
 
 # The compiler is stricter (each refusal is a fixture of its own, with the reason in its
 # header comment; Rust accepts each).
-tests/fixtures/references/last-use-else.refused.wy main compiler-refuses-model-accepts  # a reference used in one branch keeps its value lent in the other (no per-branch liveness)
 tests/fixtures/borrowed/past-through-local.refused.wy main compiler-refuses-model-accepts  # a `&mut` held in a local lends the view and what the view borrows as one
 tests/fixtures/references/borrows-unbuilt.refused.wy choose compiler-refuses-model-accepts  # a returned sum not built at the `return` is held to every variant's lifetime
 tests/fixtures/references/field-mut-reassigned.refused.wy main compiler-refuses-model-accepts  # a reference is bound once and not reassigned (strong updates are not implemented)

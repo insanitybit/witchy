@@ -754,6 +754,113 @@ impl Checker<'_> {
         watch.retain(|(_, local)| !finished.contains(local));
         for local in finished { self.drop_holder(local); }
     }
+    /// Holders of this block whose last use is the statement at `index`, by their one name. Not
+    /// one its scope's end disposes of, whose disposal may read what it borrows.
+    fn last_here(&self, watch: &[(usize, u32)], index: usize) -> Vec<(String, u32)> {
+        watch.iter().filter(|(at, local)| *at == index && !self.disposal_reads(*local)).filter_map(|(_, local)| {
+            let mut names = self.scope.iter().filter(|(_, held)| held.id == *local).map(|(name, _)| name);
+            match (names.next(), names.next()) { (Some(name), None) => Some((name.clone(), *local)), _ => None }
+        }).collect()
+    }
+    /// Before a branch that goes on (`if`, `else`, an arm, a block of its own) of the statement at
+    /// `index`: a holder whose last use is this statement is read by nothing after it, so in the
+    /// branch it lends to its last use there, as a name bound there does, and nothing where the
+    /// branch never names it. The other branches and the end of the statement still count its
+    /// loans, so `give_back` gives it back after this one: the branches' loan changes are added
+    /// together, and the holder is released once, where the statement ends.
+    pub(super) fn lend_to_branch(&mut self, watch: &[(usize, u32)], index: usize, branch: &[a::Statement]) -> Vec<(u32, Held)> {
+        let _loan_time = crate::compiler::loan_time::span();
+        let mut back = Vec::new();
+        for (name, local) in self.last_here(watch, index) {
+            let Some(held) = self.holds.get(&local).cloned() else { continue };
+            if self.adopt.iter().any(|(_, adopted)| *adopted == local) { continue; }
+            back.push((local, held));
+            if crate::compiler::lending::held(branch, &name, false) { self.adopt.push((name, local)); } else { self.drop_holder(local); }
+        }
+        back
+    }
+    /// After the branch `lend_to_branch` lent to.
+    pub(super) fn give_back(&mut self, back: Vec<(u32, Held)>) {
+        let _loan_time = crate::compiler::loan_time::span();
+        for (local, held) in back {
+            if self.holds.contains_key(&local) { continue; }
+            self.lend_again(&held.loans);
+            self.holds.insert(local, held);
+        }
+    }
+    /// Ends the holders whose last use is the statement at `index` and which none of `left`, what
+    /// of the statement is still to run, names.
+    pub(super) fn finish_operands(&mut self, watch: &mut Vec<(usize, u32)>, index: usize, left: &[&a::Expr]) {
+        let _loan_time = crate::compiler::loan_time::span();
+        for (name, local) in self.last_here(watch, index) {
+            if left.iter().any(|e| crate::compiler::lending::mentions(e, &name)) { continue; }
+            watch.retain(|(_, held)| *held != local);
+            self.drop_holder(local);
+        }
+    }
+    /// `v.push_mut(&a, *r)`, where this is the last use of `r`, which borrows from `v`: the
+    /// arguments that read `r` are worked out first, in statements of their own, and `r` ends
+    /// before `v` is lent. Only where a holder that ends here borrows from what the call lends,
+    /// and only where nothing can tell the order: each argument written before one worked out
+    /// early is worked out early too, or is an address, a literal or a name never bound again.
+    pub(super) fn early_operands(&mut self, out: &mut Vec<Stmt>, watch: &mut Vec<(usize, u32)>, index: usize, stmt: &a::Statement) -> Result<Option<a::Statement>> {
+        if self.modelled() || !watch.iter().any(|(at, _)| *at == index) { return Ok(None); }
+        let (a::Statement::Expr(call) | a::Statement::Bind { value: call, .. } | a::Statement::Match { value: call, .. }) = stmt else { return Ok(None) };
+        let a::Expression::Call(callee, args) = &call.kind else { return Ok(None) };
+        // What the call may be lent: the receiver, and each `&mut place`.
+        let mut lent: Vec<&a::Expr> = args.iter().filter(|arg| matches!(arg.kind, a::Expression::Unary("&mut", _)) && self.still(arg)).collect();
+        match &callee.kind {
+            a::Expression::Name(name) if !self.scope.contains_key(name) => {}
+            a::Expression::Field(receiver, _) if matches!(receiver.kind, a::Expression::Name(_) | a::Expression::Field(..)) => lent.push(receiver),
+            _ => return Ok(None),
+        }
+        let mut roots = std::collections::BTreeSet::new();
+        for place in lent {
+            for (name, local) in &self.scope {
+                if !crate::compiler::lending::mentions(place, name) { continue; }
+                roots.insert(local.id);
+                if let Some(held) = self.holds.get(&local.id) { roots.extend(held.loans.iter().map(|loan| self.decode(*loan & !UNIQUE).0)); }
+            }
+        }
+        let ending: Vec<(String, u32)> = self.last_here(watch, index).into_iter().filter(|(name, local)| {
+            self.holds.get(local).is_some_and(|held| held.loans.iter().any(|loan| roots.contains(&self.decode(*loan & !UNIQUE).0)))
+                && !crate::compiler::lending::mentions(callee, name)
+                && !matches!(stmt, a::Statement::Match { arms, .. } if arms.iter().any(|arm| crate::compiler::lending::held(&arm.body, name, false)))
+        }).collect();
+        let Some(last) = args.iter().rposition(|arg| ending.iter().any(|(name, _)| crate::compiler::lending::mentions(arg, name))) else { return Ok(None) };
+        let mut early = Vec::new();
+        for (at, arg) in args[..=last].iter().enumerate() {
+            let address = matches!(arg.kind, a::Expression::Unary("&" | "&mut", _)) && self.still(arg) && !ending.iter().any(|(name, _)| crate::compiler::lending::mentions(arg, name));
+            // A name never bound again reads the same whenever it is read.
+            let fixed = matches!(&arg.kind, a::Expression::Name(name) if self.scope.get(name).is_some_and(|local| !local.mutable && self.layouts.properties(local.ty).copy) && !ending.iter().any(|(ended, _)| ended == name));
+            if address || fixed || matches!(arg.kind, a::Expression::Integer(_) | a::Expression::Float(_) | a::Expression::Bool(_) | a::Expression::Unit) { continue; }
+            // A number or another copied value that borrows nothing.
+            let Ok(Some(ty)) = self.infer_hint(arg, None, 0, &mut 0) else { return Ok(None) };
+            if ty == Ty::Unit || !self.layouts.properties(ty).copy || self.layouts.carries(ty) || matches!(ty, Ty::Borrow { .. }) { return Ok(None); }
+            early.push((at, ty));
+        }
+        let mut given = args.clone();
+        for (at, ty) in early {
+            let span = args[at].span.clone();
+            let value = self.expect(&args[at], ty)?;
+            let ended = std::mem::take(&mut self.carried); self.release(&ended);
+            let local = self.new_local(ty, false, Some((span.start, span.end)))?;
+            let name = format!("?early{}.{}", span.start, span.end);
+            self.scope.insert(name.clone(), local);
+            out.push(Stmt::Set(local.id, value));
+            given[at] = a::Expr { kind: a::Expression::Name(name), span };
+        }
+        let made = a::Expr { kind: a::Expression::Call(callee.clone(), given), span: call.span.clone() };
+        let mut rest = stmt.clone();
+        if let a::Statement::Expr(call) | a::Statement::Bind { value: call, .. } | a::Statement::Match { value: call, .. } = &mut rest { *call = made; }
+        for (name, local) in ending {
+            let (a::Statement::Expr(call) | a::Statement::Bind { value: call, .. } | a::Statement::Match { value: call, .. }) = &rest else { continue };
+            if crate::compiler::lending::mentions(call, &name) { continue; }
+            watch.retain(|(_, held)| *held != local);
+            self.drop_holder(local);
+        }
+        Ok(Some(rest))
+    }
     /// Assigning a local that holds a reference: every loan taken through it (on the local, or
     /// a path of it) is about the referent it held, and ends, in the counts, in every holder and
     /// in what the statement carries.

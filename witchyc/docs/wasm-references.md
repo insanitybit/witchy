@@ -565,6 +565,19 @@ is a value that moves: refused where the generator is declared, naming the local
 A local that holds loans keeps them until its last live use. `x = value` with a value that
 does not read `x` ends the old value's life: a use after it is of the new value.
 
+The last use is found inside the statement that makes it (`flow/last-use*.wy`):
+
+- In a branch. Where the last statement to name `r` is an `if`, a `match` or a block, `r` lends
+  in each branch to its last use there, and not at all in one that never names it.
+- Among operands. `n = *r + n` writes `n` once the value is worked out, so this may be the last
+  use of an `r` that borrows `n`. `v.push_mut(allocator, *r)` reads `*r` before it lends `v`:
+  arguments are worked out in the order written, and one that only takes an address runs
+  nothing.
+
+A loop's body runs again, so a use anywhere in it is a use after everything in it. A value
+whose scope's end disposes of it, reading what it borrows, lends to that disposal. A call's
+early operands must be copied values that borrow nothing.
+
 Assigned in the block that declares it, a `let mut` local that holds references is given the
 value's loans in place of its old ones (a strong update): after `r = &b`, `a` is free to change.
 A reference local reassigned ends every reborrow made through it, so a cursor walks a list:
@@ -648,8 +661,8 @@ for letter in &letters:
         return Err(1)
 ```
 
-A name that holds a reference keeps its value lent until the last statement of
-its block that uses it. When that statement is an `if` and the name appears in
+A name that holds a reference keeps its value lent until its last use in its block
+([above](#flow-sensitive-loans)). When the statement that makes it is an `if` and the name appears in
 the condition only, in neither branch, the loan ends once the condition has
 been evaluated, so a branch may change or consume what was borrowed.
 
@@ -658,9 +671,9 @@ reads it after this statement, in this pass of a loop or a later one; the
 branches do not name it; and a copy of the reference under another name holds
 the loan separately. A `while` condition is read again after the body and is
 not treated this way (`tests/fixtures/references/last-use-while.refused.wy`).
-A reference used in either branch or after the `if` keeps the loan
-(`last-use-else.refused.wy`, `last-use-later.refused.wy`,
-`last-use-for-branch.refused.wy`). `last-use-if.wy`, `last-use-nested.wy` and
+A reference used in one branch keeps the loan in that branch, to its last use there, and not
+in the other (`last-use-else.wy`); one used after the `if` keeps it in both
+(`last-use-later.refused.wy`, `last-use-for-branch.refused.wy`). `last-use-if.wy`, `last-use-nested.wy` and
 `last-use-for.wy` run in Wasmtime. Tested, not proved.
 
 A `match` is treated the same way: a name used in the matched value and in no
@@ -668,7 +681,7 @@ arm is free in the arms (`last-use-match.wy`, `last-use-match-value.wy`). When
 the match is through a reference, each binder is a reference into the matched
 value and lends again for itself until its own last use
 (`last-use-match-binder.refused.wy`); a name an arm reads keeps its loan in
-every arm (`last-use-match-arm.refused.wy`).
+that arm alone (`last-use-match-arm.wy`).
 
 ## A value that owns and borrows: lent to its disposal
 

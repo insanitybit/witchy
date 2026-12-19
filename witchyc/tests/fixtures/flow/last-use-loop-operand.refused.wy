@@ -1,0 +1,14 @@
+// Refused: the same, with the read among the operands.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let r = &n
+    let mut i: U64 = 0
+    while i < 2:
+        n = *r + 1
+        i += 1
+    console.print_int(n)

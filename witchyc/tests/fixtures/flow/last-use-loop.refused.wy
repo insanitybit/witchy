@@ -1,0 +1,15 @@
+// Refused: the next turn of the loop reads `r` after the write.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let r = &n
+    let mut i: U64 = 0
+    while i < 2:
+        if i < 5:
+            console.print_int(*r)
+            n = 6
+        i += 1

@@ -534,6 +534,8 @@ reason (`record field holding a record`, `reference to a reference`, `compiler o
   end of its statement, of the `match` it is matched by, or of the `let` a `?` or `let ...
   else` became; `let x = *call(..)` ends its temporaries after the read;
 - a `&mut` local passed on is lent on (`(&mut (* r))`), as the compiler reborrows it;
+- `n = *r` is a read into a temporary and then a write, the order the compiler evaluates it in:
+  the model counts the operands of an assignment as in use while the place is written;
 - before a call that may write loans into a local passed `&mut` (`put(&mut s, &x)`, recorded by
   the checker), `(let s (call grow-put (move s) (copy t)))`, where `grow-put` takes the slot
   and the value at the lifetimes `put` writes for them and returns the slot. Rust shortens
@@ -591,8 +593,7 @@ The allowed disagreements on the fixtures are of three kinds:
   (`sum-reference-to-view.wy`'s `pick`), and, as Rust, keeps `w` lent for all of `'a` after
   `mid(H(&mut w), ..)` (`by-value-forwarded.refused.wy`'s `main`); the compiler ends that loan
   at the call, as a `&mut` is never stored after its record is built.
-- The compiler is stricter, by rules each pinned by its own fixture: no per-branch
-  liveness, a `&mut` local lending its view and the view's loans as one, a returned sum held
+- The compiler is stricter, by rules each pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, a returned sum held
   to every variant, and no reassigned references.
 
 The probes add one more kind, model stricter: a shared result position is covariant in the
@@ -647,11 +648,14 @@ message where it refuses. A compiler hole, which no class may cover, is listed s
 happens among the seeds run fails the run.
 
 On seeds 0 to 19999 (2026-12-18): 20000 programs and 90353 functions, all inside the model.
-77312 agree-accept and 12506 agree-refuse. The model accepts every function the compiler
-accepts. The 535 disagreements left are all of the compiler being stricter, in the classes
-below (495, 29 and 11).
+78252 agree-accept and 12028 agree-refuse. The model accepts every function the compiler
+accepts. The 73 disagreements left are all of the compiler being stricter: a reference read in
+a loop or a nested statement in a way its last use does not yet follow (42), a reference field
+of a record assigned (30), and a reference to a block's local that outlives the block unread
+(1).
 
-Before the `grow` step, on the same seeds (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
+Before the `grow` step, and before a holder's loans ended at its last use inside a statement, on
+the same seeds (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
 inside the model (6 are outside: a reference to a reference). 76853 agree-accept and 12390
 agree-refuse; for `main` alone 8809 agree-accept and 10378 agree-refuse, so the programs sit
 near the boundary. The 823 disagreements fall into these classes:

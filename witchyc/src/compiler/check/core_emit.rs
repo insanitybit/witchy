@@ -1546,6 +1546,14 @@ impl<'e, 'p> Body<'e, 'p> {
         let Some((p, t)) = self.try_place(target)? else { return out("assignment target", "") };
         let whole = !self.slots.contains(&p.root) && p.pf.is_none() && !p.deref && p.qf.is_none();
         let rhs = if operation == "=" {
+            // `n = *r`: the value is read, and then `n` is written. The model reads an operand of
+            // an assignment as in use while the place is written, so the read is a step of its own.
+            if self.e.shape(t)? == Shape::Int && let Some((from, _)) = self.try_place(value)? && (from.deref || from.root != p.root) {
+                let read = self.temp(format!("(copy {})", self.place_text(&from)), t)?;
+                let read = self.operand(read, Use::Pass)?;
+                self.pending.push(if whole { format!("(:= {} {read})", self.lname(p.root)) } else { format!("(<- {} {read})", self.place_text(&p)) });
+                return Ok(());
+            }
             if whole { let rv = self.rvalue(value, Some(t))?; self.pending.push(format!("(:= {} {rv})", self.lname(p.root))); return Ok(()); }
             let v = self.expr(value, Some(t))?;
             self.operand(v, Use::Pass)?

@@ -28,7 +28,10 @@ fn the_sum_is_not_touched_while_a_name_into_it_is_in_use() {
     let lent = "this value is lent";
     refused(step("            *light = Red\n            *left = 5\n"), lent);
     refused(step("            let copy = *light\n            *left = 5\n"), lent);
-    refused(step("            if *left == 0:\n                *light = Red\n            else:\n                *left -= 1\n"), lent);
+    // Each branch by itself: nothing reads `left` after the write in the first one.
+    step("            if *left == 0:\n                *light = Red\n            else:\n                *left -= 1\n").unwrap();
+    refused(step("            if *left == 0:\n                *light = Red\n                *left -= 1\n"), lent);
+    refused(step("            if *left == 0:\n                *light = Red\n            *left = 1\n"), lent);
     // A loop comes round again: a use anywhere in it is a use after everything in it.
     refused(step("            let mut turns: U64 = 0\n            while turns < 2:\n                *left = 5\n                *light = Red\n                turns += 1\n"), lent);
     refused(step("            for turn in 0..2:\n                if turn == 1:\n                    *left = 5\n                else:\n                    *light = Red\n"), lent);

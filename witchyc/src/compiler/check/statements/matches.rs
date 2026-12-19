@@ -248,6 +248,7 @@ impl Checker<'_> {
             if leaves { unread.extend(self.unread_holders(body)); }
             for local in unread { self.drop_holder(local); }
             if leaves { self.adopt_read_holders(body); }
+            let back = if leaves { Vec::new() } else { self.lend_to_branch(watch, index, body) };
             let own = parts.as_ref().map(|parts| parts[tag].as_slice()).unwrap_or(&lent);
             let outer_try = self.try_exit.clone();
             if arm.expect("checked above").binding.as_deref() == Some(crate::compiler::early_exit::ERROR) { self.try_exit = Some(try_site.clone()); }
@@ -255,6 +256,7 @@ impl Checker<'_> {
             self.try_exit = outer_try;
             let (arm, arm_returns) = checked?;
             self.restore_jumped(jumped_mark, arm_returns);
+            self.give_back(back);
             for (local, held) in restore {
                 if self.holds.contains_key(&local) { continue; }
                 self.lend_again(&held.loans);

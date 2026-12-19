@@ -8540,3 +8540,12 @@ The [Cores guide](cores.md) describes the public operations.
   call of an identity function at the callee's lifetimes. No rule of the model and no theorem
   changed, and the function is checked, not assumed. The model now accepts every generated
   function the compiler accepts, so one it refuses is a defect in the compiler or the emitter.
+- **A reference ends at its last use, not at the end of the statement that makes it**
+  (2026-12-18). The compiler kept a holder's loans to the end of the last statement of its own
+  block that named it. Most of the generated programs only the compiler refused (476 of 535)
+  were of two kinds that programs do write: `n = *r + n` (also `v.push_mut(a, *r)`), and a
+  reference last used in an `if` body before a write there. A branch now takes over the holder,
+  as a branch that leaves the function did already, and gives it back for the branches' loan
+  counts to be added up. An assignment checks its target again once its operands have ended. For
+  a call, the arguments that read the holder become statements of their own, only where it ends
+  there and borrows from what the call may lend.

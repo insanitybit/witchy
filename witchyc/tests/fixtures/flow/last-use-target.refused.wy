@@ -1,0 +1,13 @@
+// Refused: the place written is found by reading `r`.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 0
+    let mut a = [1, 2, 3]
+    let r = &a[0]
+    a[*r] = *r + n
+    n = a[1]
+    console.print_int(n)

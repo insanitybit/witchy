@@ -1,0 +1,61 @@
+// A reference ends at its last use: among the operands of an assignment or a call, and inside a branch.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn bump(n: &mut U64, by: U64) -> U64:
+    *n += by
+    return *n
+fn run(console: &Console<Write>, allocator: &Allocator, flag: Bool) -> Result<(), U64>:
+    let mut n: U64 = 5
+    let r = &n
+    n = *r + *r
+    console.print_int(n)
+    let s = Ref1(&n, 3)
+    n += s.n + *s.r
+    console.print_int(n)
+    let t = &n
+    if flag:
+        console.print_int(*t)
+        let m = &mut n
+        *m += 1
+    else:
+        n = 0
+    console.print_int(n)
+    let u = &n
+    let after = bump(&mut n, *u)
+    console.print_int(after + n)
+    using mut v: Vec<U64> = Vec.new():
+        v.push_mut(allocator, 7)?
+        let first = v.cell(0)
+        v.push_mut(allocator, *first + 1)?
+        let second = v.cell(1)
+        let _ = v.push_mut(allocator, *second + v.len())
+        let w = v.cell(0)
+        match v.push_mut(allocator, *w):
+            Ok:
+                v.push_mut(allocator, 9)?
+            Err(_):
+                return Err(0)
+        let x = v.cell(0)
+        if v.len() > 2:
+            if flag:
+                v.push_mut(allocator, *x)?
+                v.push_mut(allocator, 1)?
+        let mut total: U64 = 0
+        for item in &v:
+            total += *item
+        console.print_int(total)
+    return Ok(())
+fn main(console: Console<Write>, allocator: Allocator):
+    match run(&console, &allocator, true):
+        Ok:
+            console.print_int(1)
+        Err(_):
+            console.print_int(0)
+    match run(&console, &allocator, false):
+        Ok:
+            console.print_int(1)
+        Err(_):
+            console.print_int(0)

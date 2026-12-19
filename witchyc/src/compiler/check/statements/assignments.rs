@@ -48,7 +48,7 @@ impl Checker<'_> {
         Some(a::Statement::Block(statements))
     }
 
-    pub(super) fn assign(&mut self, out: &mut Vec<Stmt>, target: &a::Expr, operation: &str, value: &a::Expr) -> Result<()> {
+    pub(super) fn assign(&mut self, out: &mut Vec<Stmt>, ending: (&mut Vec<(usize, u32)>, usize), target: &a::Expr, operation: &str, value: &a::Expr) -> Result<()> {
         // A refusal here is about the target (adversarial review round 13).
         self.at = target.span.clone();
         let rebinding = match &target.kind {
@@ -66,7 +66,10 @@ impl Checker<'_> {
         // A field is written beside loans of the value's other fields (adversarial
         // review round 13); the whole value, or a field it is part of, still conflicts.
         let id = self.loan_id(&place);
-        self.access(id, true)?;
+        // `n = *r + n` with this the last use of `r: &n`: the write is made once the value is
+        // worked out, and `r` is read by nothing from there.
+        let lent = self.access(id, true);
+        let temporaries = self.temporaries.len();
         if !place.mutable {
             // Through a shared reference (`*x = v` where `x: &T`, as `for x in v` lends):
             // no `let mut` mends that.
@@ -111,6 +114,18 @@ impl Checker<'_> {
         let written = value.span.clone();
         self.parted = None;
         let value = self.expect(value, place.ty)?;
+        if let Err(refused) = lent {
+            if self.modelled() { return Err(refused); }
+            let (watch, index) = ending;
+            // A number carries none of what was read to work it out. (A value with no name made on
+            // the way is disposed of after the write, and may read what it borrows.)
+            if !self.layouts.carries(place.ty) && self.temporaries.len() == temporaries {
+                let read = self.carried.split_off(mark.min(self.carried.len()));
+                self.release(&read);
+            }
+            self.finish_operands(watch, index, &[target]);
+            self.access(id, true).map_err(|_| refused)?;
+        }
         if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); self.write_into(&place, &value, &written)?; }
         // A value of a type parameter (or a record of one) assigned another: the name keeps
         // what either borrowed. (A value that holds references has joined it in `write_into`.)

@@ -1,0 +1,15 @@
+// Refused: `r` is read after the write in the arm.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let o: Option<&U64> = Some(&n)
+    match o:
+        Some(r):
+            n = 7
+            console.print_int(*r)
+        None:
+            n = 8

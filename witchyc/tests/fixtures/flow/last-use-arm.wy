@@ -1,0 +1,17 @@
+// In the arms of a match: each lends to its own last use.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let o: Option<&U64> = Some(&n)
+    let r = &n
+    match o:
+        Some(x):
+            console.print_int(*x + *r)
+            n = 7
+        None:
+            n = 8
+    console.print_int(n)

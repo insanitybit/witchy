@@ -1,4 +1,4 @@
-// A reference an arm still reads keeps its value lent in every arm.
+// A reference one arm reads keeps nothing lent in another that does not.
 type Shape:
     Dot
     Line(U64)
@@ -16,8 +16,9 @@ fn second(pair: &Pair) -> &U64:
 fn main(console: Console<Write>):
     let mut pair = Pair(Line(4), 5)
     let count = second(&pair)
-    match Line(*count):
+    match if *count > 9: Dot else: Line(*count):
         Dot:
             pair.b = 1
         Line(length):
             pair.b = length + *count
+    console.print_int(pair.b)

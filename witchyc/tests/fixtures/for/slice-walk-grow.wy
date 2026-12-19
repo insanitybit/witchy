@@ -1,0 +1,13 @@
+// The element's last use is the push's own argument: the Vec grows once done with it.
+import console
+import vec
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let pushed = v.push_mut(&allocator, 1)
+    for x in &v:
+        console.print_int(*x)
+        if v.len() > 6:
+            break
+        let again = v.push_mut(&allocator, *x + 1)
+    console.print_int(v.len())
+    v.close()

@@ -1,0 +1,12 @@
+// Refused: `r` is read later in the branch.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let r = &n
+    if n > 1:
+        n = 6
+        console.print_int(*r)

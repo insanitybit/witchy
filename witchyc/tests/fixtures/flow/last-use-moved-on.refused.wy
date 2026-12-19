@@ -1,0 +1,15 @@
+// Refused: the branch puts `r` into `q`, which is read later.
+import console
+import vec
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+fn main(console: Console<Write>):
+    let mut n: U64 = 5
+    let other: U64 = 1
+    let mut q = &other
+    let r = &n
+    if other > 0:
+        q = r
+        n = 6
+    console.print_int(*q)

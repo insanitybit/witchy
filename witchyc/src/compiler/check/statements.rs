@@ -485,6 +485,8 @@ impl Checker<'_> {
                 },
                 _ => stmt,
             };
+            let early = self.early_operands(&mut out, &mut watch, index, stmt)?;
+            let stmt = early.as_ref().unwrap_or(stmt);
             match stmt {
                 a::Statement::Proof(steps)=>{
                     if self.proof_requests!=0 || steps.as_slice()!=[a::ProofStep::Auto] {
@@ -614,7 +616,7 @@ impl Checker<'_> {
                         a::Expression::Name(name) => self.scope.get(name).is_some_and(|local| watch.iter().any(|(_, held)| *held == local.id) || adopted.contains(&local.id) || !saved.contains_key(name)),
                         _ => false,
                     };
-                    self.assign(&mut out, target, operation, value)?;
+                    self.assign(&mut out, (&mut watch, index), target, operation, value)?;
                 }
                 a::Statement::Return(value, keyword) => {
                     // Infer from a concrete return even when a direct recursive return
@@ -737,7 +739,9 @@ impl Checker<'_> {
                     out.push(if leaving { Stmt::Break } else { Stmt::Continue });
                 }
                 a::Statement::Block(inner) => {
+                    let back = self.lend_to_branch(&watch, index, inner);
                     let (inner, inner_returns) = self.block(inner)?;
+                    self.give_back(back);
                     out.extend(inner);
                     returns |= inner_returns;
                 }
@@ -950,9 +954,11 @@ impl Checker<'_> {
                     let holds = self.holds.clone(); let joins_before = self.joins; let killed_before = self.killed.len();
                     let (yes_leaves, no_leaves) = (leaves_function(yes), leaves_function(no));
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } self.adopt_read_holders(yes); }
+                    let back = if yes_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, yes) };
                     let jumped_mark = self.jump_released.len();
                     let (mut yes, yes_returns) = self.block(yes)?;
                     self.restore_jumped(jumped_mark, yes_returns);
+                    self.give_back(back);
                     // Conditional cleanup: a `using` owner this branch still holds is disposed of
                     // here if the other branch turns out to have handed it on. The disposal is
                     // checked now, where this branch ends, and kept only if it is needed.
@@ -964,8 +970,10 @@ impl Checker<'_> {
                     let mut yes_flow = self.flow.clone();
                     self.flow = starting.clone();
                     if no_leaves { for local in self.unread_holders(no) { self.drop_holder(local); } self.adopt_read_holders(no); }
+                    let back = if no_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, no) };
                     let (mut no, no_returns) = self.block(no)?;
                     self.restore_jumped(jumped_mark, no_returns);
+                    self.give_back(back);
                     if !yes_returns && !no_returns {
                         // What the first branch handed on and this one holds is disposed of here.
                         for (slot, name) in self.cleanup_names(&starting, |slot| yes_flow.held(slot) == Some(false)) {
@@ -1009,7 +1017,9 @@ impl Checker<'_> {
                     self.yields.push((name.clone(), *mutable, ty, None));
                     self.chosen.push(Vec::new());
                     let outside = self.locals.len() as u32;
+                    let back = self.lend_to_branch(&watch, index, std::slice::from_ref(&**inner));
                     let checked = self.block(std::slice::from_ref(&**inner));
+                    self.give_back(back);
                     let (_, _, _, local) = self.yields.pop().expect("the choice being checked");
                     let lent = self.chosen.pop().expect("the choice being checked");
                     let (inner, inner_returns) = checked?;
