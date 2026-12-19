@@ -46,7 +46,12 @@ fn indexed(f: &mut Function, first: Inst, second: Inst) -> Option<bool> {
     let (a, base, 0, flags, load) = access(first)? else {
         return None;
     };
-    if flags.alias_region().is_none() || flags.with_alias_region(None) != MemFlagsData::new() {
+    // Two live, adjacent cells proved accessible at this site cover
+    // the entire word. Preserve both the alias and movement restrictions.
+    let plain = flags.with_alias_region(None);
+    if flags.alias_region().is_none()
+        || !(plain == MemFlagsData::new() || load && plain == MemFlagsData::new().with_notrap())
+    {
         return None;
     }
     let (b, ptr, 4, other, read) = access(second)? else {

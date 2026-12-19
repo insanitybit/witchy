@@ -133,6 +133,7 @@ pub(super) struct Pipeline {
     broad_reuse: bool,
     regions: super::regions::Regions,
     regions_enabled: bool,
+    callee_budget: usize,
     loan_values: bool,
     pub(super) loan_reads: super::inline::loan_reads::Readers,
     schedule_budget: Option<usize>,
@@ -355,6 +356,7 @@ impl Pipeline {
         let mut fields = literals;
         let mut pressure = literals;
         let mut loan_reads = literals;
+        let mut callee_order = literals;
         let mut loan_values = literals;
         let mut field_pairs = literals;
         let mut continuations = literals;
@@ -611,6 +613,7 @@ impl Pipeline {
                 "fields" => fields = false,
                 "pressure" => pressure = false,
                 "loanreads" => loan_reads = false,
+                "calleeorder" => callee_order = false,
                 "loanvalues" => loan_values = false,
                 "fieldpairs" => field_pairs = false,
                 "continuations" => continuations = false,
@@ -710,6 +713,7 @@ impl Pipeline {
             effects: effects.then(|| super::effects::Queries::new(ceiling, projections)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, overwrites, ceiling),
             regions_enabled: regions,
+            callee_budget: if callee_order && calls { cap(32768) } else { 0 },
             loan_values,
             loan_reads: super::inline::loan_reads::Readers::new(
                 if loan_reads && regions && captures && joined && effects { cap(65536) } else { 0 }
@@ -1857,6 +1861,28 @@ impl Pipeline {
         Ok(stats.parameters != 0)
     }
 
+    pub(super) fn order_callees<T>(
+        &mut self,
+        main: usize,
+        count: usize,
+        rest: &mut [(usize, T)],
+        calls: Vec<(usize, usize)>,
+    ) -> super::Result<()> {
+        if calls.is_empty() || rest.len() < 2 {
+            return Ok(());
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let changed = super::inline::schedule::order(count, rest, &calls);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if changed == 0 { "unchanged" } else { "applied" };
+            let detail = format!("instances={},edges={},moved={changed}", rest.len(), calls.len());
+            report.row(contracts::CALLEE_ORDER, main, "schedule", &detail, format_args!(
+                "{main}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                count + calls.len(), start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn loan_argument(
         &mut self, i: usize, callers: &[usize], slot: u8, abi: &super::Function,
         candidates: &Candidates, f: &mut cranelift_codegen::ir::Function,
@@ -1904,7 +1930,8 @@ impl Pipeline {
             plan, marker, layout, self.calls, self.local_budget, self.expression_budget,
             self.returns, self.result_budget, self.scan && (self.fold || self.rangescan),
             self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.compact && self.expression_budget != 0,
-            if self.loan_values && self.calls && selective { self.loan_reads.remaining.min(128) } else { 0 }, trace,
+            if self.loan_values && self.calls && selective { self.loan_reads.remaining.min(128) } else { 0 },
+            if selective { self.callee_budget } else { 0 }, trace,
         );
         let Some(report) = &mut self.report else {
             return choose(None);
@@ -1914,7 +1941,7 @@ impl Pipeline {
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, 0, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, 0, 0, None)?)
         } else {
             None
         };

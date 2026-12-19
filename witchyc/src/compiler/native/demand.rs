@@ -316,6 +316,7 @@ pub(super) struct Bound {
 }
 
 pub(super) struct Private {
+    pub ordinary_calls: Vec<(usize, usize)>,
     pub word_sites: BTreeMap<usize, super::inline::loan_reads::Site>,
     pub bounds: BTreeMap<usize, Vec<Bound>>,
     // Ordinary calls returning sum types, in caller discovery order.
@@ -443,6 +444,8 @@ enum ResultEdge {
 }
 
 struct Demand {
+    call_limit: usize,
+    ordinary_calls: Vec<(usize, usize)>,
     word_sites: BTreeMap<usize, super::inline::loan_reads::Site>,
     tag_limit: usize,
     small_sum: bool,
@@ -513,6 +516,7 @@ pub(super) fn inputs(
     tag_limit: usize,
     zero_fields: bool,
     word_limit: usize,
+    order_budget: usize,
     mut trace: Option<&mut Vec<SignatureTrace>>,
 ) -> super::Result<Private> {
     let mut word_sites = BTreeMap::new();
@@ -567,6 +571,10 @@ pub(super) fn inputs(
     }
     let n = *offsets.last().unwrap();
     let mut d = Demand {
+        call_limit: if plan.instances.len() <= 4096 {
+            order_budget.saturating_sub(plan.instances.len())
+        } else { 0 },
+        ordinary_calls: Vec::new(),
         word_sites,
         tag_limit,
         tag_edges: Vec::new(),
@@ -897,6 +905,7 @@ pub(super) fn inputs(
         }
     }
     Ok(Private {
+        ordinary_calls: d.ordinary_calls,
         bounds,
         word_sites: d.word_sites,
         tag_edges: d.tag_edges,
@@ -1536,6 +1545,16 @@ impl Visit for Demand {
             return;
         }
         let target = c.instance.expect("specialized call") as usize;
+        // Reuse the mandatory argument visit. A truncated graph cannot
+        // identify cycles, so discard the entire scheduling hint on overflow.
+        if self.call_limit != 0 {
+            if self.ordinary_calls.len() == self.call_limit {
+                self.ordinary_calls.clear();
+                self.call_limit = 0;
+            } else {
+                self.ordinary_calls.push((self.caller, target));
+            }
+        }
         if let Some(site) = self.word_sites.get_mut(&target) {
             site.call(self.caller, &c.args);
         }

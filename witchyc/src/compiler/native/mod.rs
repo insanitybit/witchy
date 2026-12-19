@@ -801,6 +801,7 @@ fn object(
         let promoted = optimizer.early_writers(&plan, source_leaves, rest.iter().map(|r| r.0), &mut predicates)?;
         rest.retain(|(i, _)| !promoted.contains(i));
     }
+    let summary_producers = predicates.len();
     if optimizer.partial_budget != 0 && demanded.reuse_stack && candidates.enabled() {
         let guards = demanded.guard_order(&plan, source_leaves, &functions);
         if !guards.is_empty() {
@@ -828,6 +829,13 @@ fn object(
     drop(wrappers);
     if demanded.reuse_stack && !demanded.word_sites.is_empty() {
         inline::loan_reads::order(&mut rest, &demanded.word_sites, &functions);
+    }
+    // Early guard and result wrappers have a scheduling preference, but
+    // they can themselves call a shared reader. Keep their preference
+    // among peers without putting them ahead of their dependencies.
+    if !demanded.ordinary_calls.is_empty() {
+        rest.extend(predicates.drain(summary_producers..).rev().map(|i| (i, &plan.instances[i])));
+        optimizer.order_callees(plan.main as usize, plan.instances.len(), &mut rest, demanded.ordinary_calls)?;
     }
     let mut deferred_filters = Vec::new();
     let ready = first.len() + predicates.len();

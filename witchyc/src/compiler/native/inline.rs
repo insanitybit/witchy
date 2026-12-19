@@ -13,6 +13,7 @@ mod stack;
 pub(super) use stack::{field_address, scaled};
 mod literals;
 pub(super) mod loan_reads;
+pub(super) mod schedule;
 pub(super) use literals::carry_field;
 mod recursion;
 mod partial;

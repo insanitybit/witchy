@@ -61,6 +61,16 @@ pub(super) const WORD_STATE: Contract = Contract {
     consumers: "ranges,alias,scalar,Cranelift",
 };
 
+pub(super) const CALLEE_ORDER: Contract = Contract {
+    name: "calleeorder",
+    requires: "complete ordinary call graph,selective inlining",
+    reads: "specialized calls,priority groups",
+    writes: "remaining lowering order",
+    invalidates: "none",
+    charges: "instances and ordinary calls",
+    consumers: "inline,loanvalues",
+};
+
 pub(super) const FIELD_LOADS: Contract = Contract {
     name: "fieldloads",
     requires: "initialized aggregate element after its check",

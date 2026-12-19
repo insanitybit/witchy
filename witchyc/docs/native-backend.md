@@ -2396,6 +2396,14 @@ Cranelift's optimizer. The executable checks in
 [check-optimization.py](../scripts/check-optimization.py) exercise the
 rules below, including cases that must stay scalar or fail.
 
+**Private calls.** `calleeorder` records ordinary calls during argument
+analysis. After the early summary producers, it schedules callees before
+their callers, keeping prior preferences within recursive components.
+The same inline, private signature and frame checks apply. The previous
+order is retained above 4096 instances or 32768 combined instances and
+call sites, or on budget exhaustion. A small tagged wrapper can also
+be made available by `tagcalls`. Disable both to isolate discovery order.
+
 **Small values.** Before choosing storage, `arrays` recognizes complete
 counted maps over two, four, six or eight U64 or F64 elements. The same
 lane operations apply to homogeneous copyable records of four, six or

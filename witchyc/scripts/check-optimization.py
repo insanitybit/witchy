@@ -8322,7 +8322,11 @@ fn main(out: Console<Write>):
     source.with_suffix(".expected").write_text("".join(
         f"{sum(scores[:i])}\n{v}\n" for i, v in enumerate(scores)))
     assert "call " not in body(source, "read_one")
-    assert "call " in body(source, "read_one", WITCHY_NATIVE_OPT_DISABLE="tagcalls")
+    # Both schedules can make a small shared wrapper available. Exercise
+    # each independently and keep the unscheduled counterexample.
+    for disabled in ("tagcalls", "calleeorder"):
+        assert "call " not in body(source, "read_one", WITCHY_NATIVE_OPT_DISABLE=disabled)
+    assert "call " in body(source, "read_one", WITCHY_NATIVE_OPT_DISABLE="tagcalls,calleeorder")
 
 
 def check_single_bit_divisors():
@@ -12140,6 +12144,42 @@ fn main(out: Console<Write>, allocator: Allocator):
             report.unlink()
 
 
+def check_callee_order():
+    # Either call can discover the shared generic reader first. Its
+    # dependency on the slice helper should be ready in both orders.
+    src = Path(tmp) / "order.wy"
+    prefix = """import console
+import vec
+
+fn tally(rows: &Vec<[U64; 2]>, stop: U64) -> U64:
+    let mut n: U64 = 0
+    for i in 0..stop:
+        let row = rows.cell(i)
+        if (*row)[1] < i:
+            n += (*row)[0] * i
+        else:
+            n += (*row)[1]
+    return n
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(rows): Vec<[U64; 2]> = Vec.filled(&heap, 29, [3, 5]) else Err(code):
+        return
+"""
+    read = "    let first = rows.cell(1)\n"
+    loop = "    let n = tally(&rows, 23)\n"
+    suffix = """    out.print_int(n + (*first)[0])
+    rows.close()
+"""
+    value = 3 + sum(3 * i if i > 5 else 5 for i in range(23))
+    expected = f"{value}\n".encode()
+    for sequence in (loop + read, read + loop):
+        src.write_text(prefix + sequence + suffix)
+        code = inspected_functions(src, expected, "--allocator")["tally"]
+        assert "call " not in code, code
+    old = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="calleeorder")
+    assert "call " in old["tally"], old["tally"]
+
+
 def check_field_loads():
     # Padded nested fields consume one cell. A second consumer needs
     # two. Keep all the calls producing a temporary, even the unselected
@@ -14808,7 +14848,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
+CHECKS.extend([check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_dispatch_state])
 
 
 def run_checks(checks, jobs):
