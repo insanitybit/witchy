@@ -357,6 +357,7 @@ impl Pipeline {
         let mut pressure = literals;
         let mut loan_reads = literals;
         let mut callee_order = literals;
+        let mut forward_words = literals;
         let mut loan_values = literals;
         let mut field_pairs = literals;
         let mut continuations = literals;
@@ -614,6 +615,7 @@ impl Pipeline {
                 "pressure" => pressure = false,
                 "loanreads" => loan_reads = false,
                 "calleeorder" => callee_order = false,
+                "forwardwords" => forward_words = false,
                 "loanvalues" => loan_values = false,
                 "fieldpairs" => field_pairs = false,
                 "continuations" => continuations = false,
@@ -716,7 +718,8 @@ impl Pipeline {
             callee_budget: if callee_order && calls { cap(32768) } else { 0 },
             loan_values,
             loan_reads: super::inline::loan_reads::Readers::new(
-                if loan_reads && regions && captures && joined && effects { cap(65536) } else { 0 }
+                if loan_reads && regions && captures && joined && effects { cap(65536) } else { 0 },
+                forward_words && loan_values
             ),
             field_pairs: field_pairs && pairs && joined,
             field_word_budget: if field_words && pairs && compact && joined && lanes && cfg!(target_endian = "little") {
@@ -1886,20 +1889,21 @@ impl Pipeline {
     pub(super) fn loan_argument(
         &mut self, i: usize, callers: &[usize], slot: u8, abi: &super::Function,
         candidates: &Candidates, f: &mut cranelift_codegen::ir::Function,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
     ) -> super::Result<super::inline::loan_reads::Passing> {
         use super::inline::loan_reads::Passing;
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.loan_reads.remaining;
-        let removed = self.loan_reads.pass_word(f, abi, usize::from(slot), candidates, &self.regions);
+        let removed = self.loan_reads.pass_word(f, abi, usize::from(slot), candidates, &self.regions, roots);
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let visits = before - self.loan_reads.remaining;
-            let status = if removed.is_some() { "applied" } else { "address" };
-            let detail = format!("callers={callers:?},slot={slot}");
+            let status = if removed.is_ok() { "applied" } else { "address" };
+            let detail = format!("callers={callers:?},slot={slot},decision={}", removed.err().unwrap_or("word"));
             report.row(contracts::LOAN_VALUES, i, "private", &detail, format_args!(
                 "{i}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t0",
                 start.elapsed().as_nanos(), removed.unwrap_or(0))).map_err(error)?;
         }
-        Ok(if removed.is_some() {
+        Ok(if removed.is_ok() {
             self.regions.changed_reader(abi.id);
             Passing::Word(slot)
         } else {

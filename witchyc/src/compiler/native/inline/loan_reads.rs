@@ -2,7 +2,7 @@
 //! stores and the borrow remain. For a private reader whose callers
 //! are all still pending, we can also pass the word directly. Recheck the
 //! emitted uses after inlining, including every forwarded block column.
-use super::super::{Function as Abi, alias::Flow, demand::Input, regions::Regions};
+use super::super::{Function as Abi, alias::{Flow, Root}, demand::Input, regions::Regions};
 use crate::compiler::{
     logical_body::{Pointee, Ty},
     scalar::Scalar,
@@ -12,7 +12,7 @@ use cranelift_codegen::ir::{
     ValueDef, types::I64,
 };
 use cranelift_module::FuncId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // A direct call must name an initialized word of a local or a live
 // loan. Named fields use constant projections. Never follow a raw
@@ -115,6 +115,10 @@ pub(in crate::compiler::native) enum Passing {
 #[derive(Default)]
 pub(in crate::compiler::native) struct Readers {
     words: BTreeMap<FuncId, u16>,
+    // Certified at the final word-ABI rewrite, after templates have
+    // been excluded. No writes observable outside the callee frame.
+    local_writes: BTreeSet<FuncId>,
+    forward: bool,
     pub(in crate::compiler::native) remaining: usize,
 }
 
@@ -158,14 +162,66 @@ fn checked(f: &Function, flow: &Flow, allowed: u16) -> u16 {
     inspect(f, flow, allowed, None, None)
 }
 
+struct Stability<'a> {
+    readers: &'a Readers,
+    regions: &'a Regions,
+    roots: &'a [(Value, Root)],
+    local: bool,
+}
+
+impl Stability<'_> {
+    // The key is an initialized shared word. An ordinary store may
+    // touch this frame or a distinct, exclusive plain loan. Only the
+    // former can certify a read-only summary for the caller.
+    fn preserves_word(&mut self, f: &Function, flow: &Flow, i: Inst) -> bool {
+        if self.regions.read_only_call(f, i) {
+            return true;
+        }
+        if !self.readers.forward {
+            return false;
+        }
+        let d = &f.dfg;
+        if let Data::Call { opcode: Op::Call, func_ref, .. } = d.insts[i]
+            && let ExternalName::User(name) = d.ext_funcs[func_ref].name
+        {
+            let target = &f.params.user_named_funcs()[name];
+            return target.namespace == 0
+                && self.readers.local_writes.contains(&FuncId::from_u32(target.index));
+        }
+        let Data::Store { opcode: Op::Store, args: [v, ptr], offset, flags } = d.insts[i] else {
+            return false;
+        };
+        if d.mem_flags[flags].with_alias_region(None) != MemFlagsData::new() {
+            return false;
+        }
+        let fits = |base: i64, size: u32| {
+            base.checked_add(i64::from(i32::from(offset)))
+                .and_then(|n| u32::try_from(n).ok())
+                .and_then(|at| at.checked_add(d.value_type(v).bytes()))
+                .is_some_and(|end| end <= size)
+        };
+        if let Some((slot, base)) = super::field_address(d, ptr, true) {
+            let data = &f.sized_stack_slots[slot];
+            return data.key.is_none() && fits(base, data.size);
+        }
+        self.local = false;
+        let Some((bit, base)) = super::super::regions::plain_place(f, Some(flow), self.roots, ptr, true) else {
+            return false;
+        };
+        let entry = f.layout.entry_block().unwrap();
+        let root = d.block_params(entry)[bit.trailing_zeros() as usize];
+        self.roots.iter().any(|(p, info)| *p == root && fits(base, info.bytes))
+    }
+}
+
 // Ask for the actual loads only for a single column about to be
-// promoted. That case also requires a body with no other writer.
+// promoted. In that case recheck the stability of every access.
 fn inspect(
     f: &Function,
     flow: &Flow,
     mut allowed: u16,
     mut loads: Option<&mut Vec<(Inst, Value)>>,
-    regions: Option<&Regions>,
+    mut stability: Option<&mut Stability>,
 ) -> u16 {
     let d = &f.dfg;
     let entry = f.layout.entry_block().unwrap();
@@ -180,7 +236,7 @@ fn inspect(
                 return 0;
             }
             if loads.is_some() && super::super::regions::clobber(d.insts[i].opcode())
-                && !regions.is_some_and(|facts| facts.read_only_call(f, i))
+                && !stability.as_deref_mut().is_some_and(|facts| facts.preserves_word(f, flow, i))
             {
                 return 0;
             }
@@ -234,9 +290,10 @@ fn inspect(
 }
 
 impl Readers {
-    pub(in crate::compiler::native) fn new(remaining: usize) -> Self {
+    pub(in crate::compiler::native) fn new(remaining: usize, forward: bool) -> Self {
         Self {
             remaining,
+            forward,
             ..Self::default()
         }
     }
@@ -264,8 +321,9 @@ impl Readers {
     }
 
     // At the end of optimization the stored reader proof is only a filter.
-    // Recheck every use in the actual emitted body. Reject any possible
-    // writer, unknown call or use of the address besides plain word loads.
+    // Recheck every use in the actual emitted body. A callee already
+    // taking a word lowers forwarding to a load here, one link at a time.
+    // An unresolved call, pointer escape or ambiguous write ends the chain.
     // Task entry points and address-based inliner templates stay unchanged.
     pub(in crate::compiler::native) fn pass_word(
         &mut self,
@@ -274,14 +332,17 @@ impl Readers {
         slot: usize,
         candidates: &super::Candidates,
         regions: &Regions,
-    ) -> Option<usize> {
+        roots: &[(Value, Root)],
+    ) -> Result<usize, &'static str> {
         let n = f.dfg.num_insts();
-        if n > self.remaining.min(256)
-            || candidates.bodies.contains_key(&abi.id)
-            || candidates.paths.contains_key(&abi.id)
-            || abi.inputs[slot] != Input::All
-        {
-            return None;
+        if n > self.remaining.min(if self.forward { 512 } else { 256 }) {
+            return Err("budget");
+        }
+        if candidates.bodies.contains_key(&abi.id) || candidates.paths.contains_key(&abi.id) {
+            return Err("template");
+        }
+        if abi.inputs[slot] != Input::All {
+            return Err("demand");
         }
         // parameters() already checked that every surviving input uses
         // exactly one lane and that there is no implicit result pointer.
@@ -289,14 +350,18 @@ impl Readers {
             .iter()
             .filter(|&&p| p == Input::All)
             .count();
-        if self.words.get(&abi.id)? & (1 << column) == 0 {
-            return None;
+        if self.words.get(&abi.id).ok_or("not-reader")? & (1 << column) == 0 {
+            return Err("not-reader");
         }
         self.remaining -= n;
         let flow = Flow::with_joins(f, true);
         let mut loads = Vec::new();
-        if inspect(f, &flow, 1 << column, Some(&mut loads), Some(regions)) == 0 {
-            return None;
+        let mut stability = Stability { readers: self, regions, roots, local: true };
+        if inspect(f, &flow, 1 << column, Some(&mut loads), Some(&mut stability)) == 0 {
+            return Err("unstable");
+        }
+        if stability.local && self.forward {
+            self.local_writes.insert(abi.id);
         }
         let count = loads.len();
         for (i, arg) in loads {
@@ -307,7 +372,7 @@ impl Readers {
         }
         // The caller now passes data instead of storage in this column.
         *self.words.get_mut(&abi.id).unwrap() &= !(1 << column);
-        Some(count)
+        Ok(count)
     }
 
     fn mask(&self, f: &Function, name: &ExternalName) -> u16 {
@@ -439,6 +504,31 @@ mod tests {
                 u16::from(direct),
                 "{usage}"
             );
+            if usage == "other-store" {
+                // The pointer must be a distinct, exclusive plain loan
+                // with enough bytes for the full store.
+                for (forward, mutable, bytes, owners, ok) in [
+                    (false, true, 8, false, false),
+                    (true, false, 8, false, false),
+                    (true, true, 7, false, false),
+                    (true, true, 8, true, false),
+                    (true, true, 8, false, true),
+                ] {
+                    let roots = [(other, Root {
+                        bytes, mutable,
+                        owners: if owners { BTreeSet::from([0]) } else { BTreeSet::new() },
+                    })];
+                    let readers = Readers::new(512, forward);
+                    let mut facts = Stability {
+                        readers: &readers,
+                        regions: &Regions::default(),
+                        roots: &roots,
+                        local: true,
+                    };
+                    assert_eq!(inspect(&f, &flow, 1, Some(&mut Vec::new()), Some(&mut facts)), u16::from(ok));
+                    assert!(!ok || !facts.local);
+                }
+            }
             if direct {
                 assert_eq!(loads.len(), 1);
                 assert_eq!(loads[0].1, ptr);

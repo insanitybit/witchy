@@ -1055,17 +1055,13 @@ fn object(
         }
         optimizer.frames(&mut context.func, i)?;
         optimizer.finish_pairs(i, pairs, &mut context.func, expanded)?;
-        if price_guards {
-            candidates.partial(function.id, &context.func, frame, &lowered.roots,
-                &lowered.entry_words, &mut optimizer.partial_budget);
-        }
         let function_id = function.id;
         functions[i].passing = if demanded.reuse_stack && i != plan.main as usize
             && let Some(site) = demanded.word_sites.get(&i)
             && let Some(callers) = site.pending(i, &functions)
             && demanded.adapters.as_ref().is_some_and(|a| !a.contains(&i))
         {
-            let passing = optimizer.loan_argument(i, callers, site.slot, function, &candidates, &mut context.func)?;
+            let passing = optimizer.loan_argument(i, callers, site.slot, function, &candidates, &mut context.func, &lowered.roots)?;
             if let inline::loan_reads::Passing::Word(_) = passing {
                 // The last use of a local's address may have disappeared.
                 for &caller in callers { functions[caller].word_user = true; }
@@ -1074,6 +1070,11 @@ fn object(
         } else {
             inline::loan_reads::Passing::Address
         };
+        // Save fallback calls only after the private argument convention is final.
+        if price_guards {
+            candidates.partial(function_id, &context.func, frame, &lowered.roots,
+                &lowered.entry_words, &mut optimizer.partial_budget);
+        }
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
         if local_output && grants & 1 != 0 {
