@@ -104,7 +104,7 @@ impl Checker<'_> {
         // What an argument of a type with several lifetimes carries at each, where known.
         let mut arg_parts: Vec<Option<Vec<Vec<u32>>>> = args.iter().map(|_| None).collect();
         // What is read out of an argument that is a shared reference carries, where known.
-        let mut arg_inner: Vec<Option<Vec<u32>>> = args.iter().map(|_| None).collect();
+        let mut arg_inner: Vec<Option<Vec<u32>>> = if sig.reading.referent.is_some() { vec![None; args.len()] } else { Vec::new() };
         // Whether a `&mut` lent to this call ends with it, judged on the signature as
         // written and as given types here.
         let brief = self.ends_at_return(&sig.params, sig.result) && self.ends_at_return(&params, result);
@@ -128,7 +128,7 @@ impl Checker<'_> {
             this.parted = None;
             this.reread = None;
             let value = this.argument(arg, t);
-            arg_inner[index] = this.reread_of(&arg.span, t);
+            if let Some(inner) = arg_inner.get_mut(index) { *inner = this.reread_of(&arg.span, t); }
             if let Some((at, Held { positions: Some(parts), loans, .. })) = this.parted.take() && at == arg.span {
                 arg_parts[index] = Some(parts).filter(|_| !loans.is_empty());
             }

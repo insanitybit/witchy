@@ -283,7 +283,8 @@ impl Checker<'_> {
         self.available(&place)?;
         // What is read out of the reference, apart from the loan on what it points at.
         let mut inner = None;
-        if place.pointer && self.standing_loans(&place).is_empty() { inner = self.inner_of(place.root); }
+        let rereads = !mutable && self.rereads(expected);
+        if rereads && place.pointer && self.standing_loans(&place).is_empty() { inner = self.inner_of(place.root); }
         if place.pointer && place.root >= self.parameters {
             // A reference held in a local lends what the local already borrows. A `&mut` local
             // is itself lent meanwhile, so it cannot be handed on twice or used beside the loan.
@@ -302,7 +303,7 @@ impl Checker<'_> {
             self.loan(FIELD_LOAN + index as u32, mutable)?;
             let mark = self.carried.len();
             self.inherit(place.root);
-            if place.root >= self.parameters && self.layouts.standing(place.root_ty).is_empty() { inner = Some(self.carried[mark..].to_vec()); }
+            if rereads && place.root >= self.parameters && self.layouts.standing(place.root_ty).is_empty() { inner = Some(self.carried[mark..].to_vec()); }
             // Of a record with several lifetimes, what it holds at each is known (review of
             // stage 3, `e9`: `right(&pair)` giving `&'l U64` kept what `'r` borrows too).
             if !mutable && let Some(held) = self.holds.get(&place.root).filter(|held| held.positions.is_some()) {
@@ -318,16 +319,16 @@ impl Checker<'_> {
             if !place.pointer && !self.layouts.lends(place.root_ty) && self.layouts.carries(place.ty) && self.holds.contains_key(&place.root) { self.inherit(place.root); }
             let mark = self.carried.len();
             if view_part { self.inherit_place(&place, &expr.span); }
-            if view_part && place.root >= self.parameters && self.standing_loans(&place).is_empty() { inner = Some(self.carried[mark..].to_vec()); }
+            if rereads && view_part && place.root >= self.parameters && self.standing_loans(&place).is_empty() { inner = Some(self.carried[mark..].to_vec()); }
         }
-        self.note_reread(&expr.span, expected, inner);
+        self.reread = inner.map(|inner| (expr.span.clone(), expected, inner));
         Ok(Expr { ty: expected, kind: Value::Address(place) })
     }
-    /// A `&mut` reference held in a record field, written as the field (`cursor.buffer`,
-    /// `self.buffer`) or reborrowed in full (`&mut *cursor.buffer`, `&*cursor.buffer`): the field.
+    /// A `&mut` reference held in a record field or behind another reference, written as the
+    /// place (`cursor.buffer`, `self.buffer`, `*slot` of a `slot: &&mut T`) or reborrowed in full (`&mut *cursor.buffer`, `&*cursor.buffer`): the field.
     pub(super) fn held_unique<'e>(&self, expr: &'e a::Expr) -> Option<&'e a::Expr> {
         let field = match &expr.kind {
-            a::Expression::Field(..) => expr,
+            a::Expression::Field(..) | a::Expression::Unary("*", _) => expr,
             a::Expression::Unary("&" | "&mut", inner) => match &inner.kind {
                 a::Expression::Unary("*", field) if matches!(field.kind, a::Expression::Field(..) | a::Expression::Unary("*", _)) => field,
                 _ => return None,
@@ -450,11 +451,18 @@ impl Checker<'_> {
         };
         Some(at(a::Expression::Call(Box::new(at(a::Expression::Field(Box::new(value), "as_str".into()))), vec![])))
     }
+    /// One `*` for each reference the name leads through: `q.id` of `q: &&Point` is `(**q).id`.
     pub(super) fn through(&self, expr: &a::Expr) -> Option<a::Expr> {
         fn root(scope: &BTreeMap<String, Local>, expr: &a::Expr) -> Option<a::Expr> {
             let kind = match &expr.kind {
-                a::Expression::Name(name) if matches!(scope.get(name).map(|local| local.ty), Some(Ty::Borrow { .. })) =>
-                    a::Expression::Unary("*", Box::new(expr.clone())),
+                a::Expression::Name(name) if let Some(Ty::Borrow { mut pointee, .. }) = scope.get(name).map(|local| local.ty) => {
+                    let mut read = expr.clone();
+                    while let Ty::Borrow { pointee: inner, .. } = pointee.ty() {
+                        read = a::Expr { kind: a::Expression::Unary("*", Box::new(read)), span: expr.span.clone() };
+                        pointee = inner;
+                    }
+                    a::Expression::Unary("*", Box::new(read))
+                }
                 a::Expression::Field(base, name) => a::Expression::Field(Box::new(root(scope, base)?), name.clone()),
                 a::Expression::Index(base, index) => a::Expression::Index(Box::new(root(scope, base)?), index.clone()),
                 _ => return None,
@@ -529,6 +537,9 @@ impl Checker<'_> {
     /// `let value# = v`, `let through# = &mut *cursor.count`, `*through# = value#`.
     pub(super) fn held_store(&mut self, statement: &a::Statement) -> Result<Option<a::Statement>> {
         let a::Statement::Assign { target, operation, value } = statement else { return Ok(None) };
+        // `p.n = v` of a `p: &mut &mut Point`, written out.
+        let explicit = self.through(target);
+        let target = explicit.as_ref().unwrap_or(target);
         let Some((reference, fields)) = self.held_reference(target) else { return Ok(None) };
         let Some(Ty::Borrow { mutable, pointee }) = self.hint(reference) else { return Ok(None) };
         if !Self::place_syntax(reference) { return Err(error("a write through the reference a call gives needs it bound first, `let r = ...`, then `*r = ...`: written as one, the order of the call and the value would not show")); }

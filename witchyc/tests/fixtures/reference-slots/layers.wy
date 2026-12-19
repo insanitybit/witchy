@@ -1,0 +1,55 @@
+// Fields, methods, indexes and writes through two references, wherever they are written: in a
+// loop's test, inside an expression and through a `&mut` held behind another.
+import console
+import vec
+
+type Point:
+    n: U64
+    m: U64
+
+impl Point:
+    fn sum(self: &Self) -> U64:
+        return self.n + self.m
+    fn grow(self: &mut Self, by: U64):
+        self.n += by
+
+fn twice(p: &&Point) -> U64:
+    let mut i: U64 = 0
+    let mut t: U64 = 0
+    while i < p.n:
+        t += p.sum()
+        i += 1
+    return t
+
+fn raise(p: &mut &mut Point, by: U64) -> U64:
+    p.n += by
+    p.grow(1)
+    (**p).m = p.m + 10
+    return p.sum()
+
+fn first(v: &&Vec<U64>, a: &&[U64; 2], s: &&[U64]) -> U64:
+    return v[0] + a[1] * 10 + s[1] * 100 + v.len() * 1000
+
+fn seen(p: &&mut Point) -> U64:
+    return p.n + p.sum()
+
+fn pick(p: &Point) -> &Point:
+    return p
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut point = Point(2, 3)
+    let p = &point
+    console.print_int(twice(&p))
+    let copied = *pick(p)
+    console.print_int(copied.n + (*pick(&copied)).m)
+    let mut u = &mut point
+    console.print_int(raise(&mut u, 4))
+    console.print_int(seen(&u))
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 7)
+    let a: [U64; 2] = [1, 2]
+    let w = &v
+    let b = &a
+    let s = a.slice()
+    console.print_int(first(&w, &b, &s))
+    v.close()

@@ -1,0 +1,16 @@
+// Refused: `m` is still lent from `a` when `p.grow` changes it.
+import console
+type Point:
+    n: U64
+impl Point:
+    fn grow(self: &mut Self, by: U64):
+        self.n += by
+    fn me(self: &Self) -> &U64:
+        return &self.n
+fn main(console: Console<Write>):
+    let mut a = Point(1)
+    let mut r = &mut a
+    let p = &mut r
+    let m = p.me()
+    p.grow(1)
+    console.print_int(*m)

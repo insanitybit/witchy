@@ -865,6 +865,12 @@ fn opaque_captures(f: &a::Function) -> Option<a::Type> {
     Some(a::Type::Record(fields))
 }
 fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types, opaque: bool) -> Result<Reading> {
+    let read = read_as(f, params, result, shapes, layouts, opaque, false)?;
+    if read.invariant.is_empty() || read.declared.is_some() { return Ok(read); }
+    read_as(f, params, result, shapes, layouts, opaque, true)
+}
+/// `full`: write the parameters' types out though none looks like a place.
+fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types, opaque: bool, full: bool) -> Result<Reading> {
     if let Some(a::Made::Step { lent }) = f.made {
         let position = if lent { vec![Lifetime::Own(0), Lifetime::Inner(0)] } else { vec![Lifetime::Inner(0)] };
         // A generator's record holds what it was given: a value of any of its type parameters
@@ -900,7 +906,10 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // Each parameter's lifetimes.
     let mut named: Vec<Named> = Vec::new();
     let mut counter = 0;
-    let explicit: Vec<std::borrow::Cow<a::Type>> = f.parameters.iter().map(|(_, t)| super::declared::explicit_parameter(t, shapes, &mut counter)).collect();
+    // Written out in full only where a parameter may be a place (`declared`): most are not.
+    let bounded = !f.bounds.iter().all(Vec::is_empty);
+    let place = full || f.parameters.iter().any(|(_, t)| shapes.has_invariant(t, Var::Co, &f.generics, &|_| bounded, 0));
+    let explicit: Vec<std::borrow::Cow<a::Type>> = f.parameters.iter().map(|(_, t)| if place { super::declared::explicit_parameter(t, shapes, &mut counter) } else { std::borrow::Cow::Borrowed(t) }).collect();
     walk.counter = counter;
     for t in &explicit {
         let mut out = Named::default();
@@ -1054,6 +1063,8 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // Or a sum with one in a variant (`Result<&T, U64>` of `at`): what that reference's may.
     let referents: Vec<&a::Type> = if by_lifetime { Vec::new() } else { written.iter().flatten().filter_map(|t| match t { a::Type::Borrow { inner, .. } => Some(&**inner), _ => None }).collect() };
     let referent = match referents.as_slice() {
+        // One lifetime named in each, the reference's own: what it points at holds none.
+        [_, ..] if by_payload.iter().all(|out| out.parameters.is_empty() && out.spelled.is_empty() && out.lifetimes.iter().all(|(_, top)| *top)) => Some(Vec::new()),
         [_, ..] => {
             let mut out = Named::default();
             for inner in referents { walk.walk(inner, false, &mut out, 0); }
@@ -1283,7 +1294,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         }
         _ => None,
     };
-    let declared = (!invariant.is_empty()).then(|| {
+    let declared = (place && !invariant.is_empty()).then(|| {
         let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
         crate::image::Deferred::new(super::declared::declared(f, explicit.into_iter().map(std::borrow::Cow::into_owned).collect(), unique_result, bounds, &static_names, brands, shapes))
     });

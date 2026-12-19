@@ -1,0 +1,15 @@
+// Refused: nor written through.
+import console
+type Point:
+    n: U64
+impl Point:
+    fn grow(self: &mut Self, by: U64):
+        self.n += by
+    fn me(self: &Self) -> &U64:
+        return &self.n
+fn f(p: &&mut Point):
+    p.n = 4
+fn main(console: Console<Write>):
+    let mut a = Point(1)
+    let r = &mut a
+    f(&r)

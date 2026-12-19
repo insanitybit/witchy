@@ -1,0 +1,15 @@
+// Refused: one `&mut` lent on twice in a call.
+import console
+type Point:
+    n: U64
+impl Point:
+    fn grow(self: &mut Self, by: U64):
+        self.n += by
+    fn me(self: &Self) -> &U64:
+        return &self.n
+fn two(a: &mut Point, b: &mut Point):
+    a.n = b.n
+fn f(p: &mut &mut Point):
+    two(*p, *p)
+fn main(console: Console<Write>):
+    return

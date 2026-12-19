@@ -1,0 +1,13 @@
+// Refused: a reference made through `p` lasts as long as `p`'s own loan.
+import console
+type Point:
+    n: U64
+impl Point:
+    fn grow(self: &mut Self, by: U64):
+        self.n += by
+    fn me(self: &Self) -> &U64:
+        return &self.n
+fn f<'s, 'a>(p: &'s mut &'a mut Point) -> &'a U64:
+    return p.me()
+fn main(console: Console<Write>):
+    return

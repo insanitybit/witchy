@@ -60,7 +60,7 @@ impl Checker<'_> {
                 crate::compiler::logical_body::StaticOp::Freeze, Box::new(vector)));
         }
         if let Some(call) = self.celled(expr)? { return self.expr_inner(&call, expected); }
-        if let Some((reference, fields)) = self.held_reference(expr) {
+        if matches!(expr.kind, a::Expression::Unary("*", _) | a::Expression::Field(..)) && let Some((reference, fields)) = self.held_reference(expr) {
             let (t, kind) = self.read_through(reference, &fields)?;
             return self.finish_expression(t, kind);
         }
@@ -147,7 +147,7 @@ impl Checker<'_> {
             a::Expression::Name(name) if self.scope.get(name).is_some_and(|local| matches!(local.ty, Ty::Borrow { mutable: false, .. })) => {
                 // A shared reference is a value: a parameter's is lent on, a local's carries its loans.
                 let local = self.scope[name];
-                let inner = self.inner_of(local.id);
+                let inner = if self.rereads(local.ty) { self.inner_of(local.id) } else { None };
                 let read = if local.id < self.parameters {
                     self.loan(local.id, false)?;
                     self.carried.push(local.id);
@@ -263,7 +263,7 @@ impl Checker<'_> {
                 // Read out of a record's `'self` field, it points into the record's own heap
                 // contents (standing.rs).
                 self.standing_read(&place);
-                let inner = if place.projections.is_empty() && !place.pointer { self.inner_of(place.root) } else { None };
+                let inner = if place.projections.is_empty() && !place.pointer && self.rereads(place.ty) { self.inner_of(place.root) } else { None };
                 self.note_reread(&expr.span, place.ty, inner);
                 (place.ty, Value::ReadPlace(place))
             }
@@ -511,10 +511,12 @@ impl Checker<'_> {
                 (ty, Value::Repeat(Box::new(value), *count as u32))
             }
             a::Expression::Field(value, name) => {
-                let (saved, mark) = (self.lent(), self.carried.len());
+                let mark = self.carried.len();
+                // A value that is no reference ends no loan here: only a call gives one.
+                let saved = matches!(value.kind, a::Expression::Call(..)).then(|| self.lent());
                 let value = self.expr(value)?;
                 // `lent(&w).size`: a field of what the reference a call gives points at.
-                if let Ty::Borrow { pointee, .. } = value.ty && self.layouts.get(pointee.ty()).is_some_and(|layout| matches!(layout.kind, Kind::Record(_))) {
+                if let Ty::Borrow { pointee, .. } = value.ty && let Some(saved) = saved && self.layouts.get(pointee.ty()).is_some_and(|layout| matches!(layout.kind, Kind::Record(_))) {
                     let (t, kind) = self.read_given(value, &[name.as_str()], saved, mark)?;
                     return self.finish_expression(t, kind);
                 }

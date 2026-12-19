@@ -90,7 +90,7 @@ impl Checker<'_> {
     pub(super) fn note_reread(&mut self, at: &std::ops::Range<usize>, ty: Ty, inner: Option<Vec<u32>>) {
         self.reread = inner.filter(|_| self.rereads(ty)).map(|inner| (at.clone(), ty, inner));
     }
-    fn rereads(&self, ty: Ty) -> bool {
+    pub(super) fn rereads(&self, ty: Ty) -> bool {
         let one = |t: Ty| matches!(t, Ty::Borrow { mutable: false, pointee } if match pointee.ty() { Ty::Slice(id) => self.layouts.lends(self.layouts.slice_element(id)), t => self.layouts.lends(t) && !self.layouts.lends_unique(t) });
         one(ty) || self.layouts.sum(ty).is_some_and(|sum| sum.arms.iter().any(|t| one(*t)))
     }

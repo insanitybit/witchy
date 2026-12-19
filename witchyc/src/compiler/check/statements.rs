@@ -24,16 +24,11 @@ fn leaving_here(e: Diagnostic, at: Option<&std::ops::Range<usize>>) -> Diagnosti
 /// Whether an expression's own words lend a value with no name: `&make()`, or a method
 /// called on what a call gave (`make().len()`).
 fn lends_unnamed(value: &a::Expr) -> bool {
-    let mut found = false;
-    value.clone().visit_mut(&mut |e| {
-        match &e.kind {
-            a::Expression::Unary("&", inner) if matches!(inner.kind, a::Expression::Call(..)) => found = true,
-            a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(receiver, _) if matches!(receiver.kind, a::Expression::Call(..))) => found = true,
-            _ => {}
-        }
-        found
-    });
-    found
+    value.any(&|e| match &e.kind {
+        a::Expression::Unary("&", inner) => matches!(inner.kind, a::Expression::Call(..)),
+        a::Expression::Call(callee, _) => matches!(&callee.kind, a::Expression::Field(receiver, _) if matches!(receiver.kind, a::Expression::Call(..))),
+        _ => false,
+    })
 }
 /// Whether control may leave these statements for outside them: a `return`, or a `break` or
 /// `continue` of a loop that holds them.
@@ -306,6 +301,7 @@ impl Checker<'_> {
         let rewritten = crate::compiler::early_exit::rewrite(body)?;
         let body = rewritten.as_deref().unwrap_or(body);
         let saved = self.scope.clone();
+        let first = self.locals.len() as u32;
         let mut out = Vec::new();
         let mut returns = false;
         let mut watch: Vec<(usize, u32)> = Vec::new();
@@ -469,7 +465,7 @@ impl Checker<'_> {
                 }
                 _ => stmt,
             };
-            let held_store = self.held_store(stmt)?;
+            let held_store = if matches!(stmt, a::Statement::Assign { .. }) { self.held_store(stmt)? } else { None };
             let stmt = held_store.as_ref().unwrap_or(stmt);
             let rewritten;
             let stmt = if let Some(slice_store) = self.slice_store(stmt) {
@@ -1198,11 +1194,10 @@ impl Checker<'_> {
                     // the container may also change it once done with the element, as `at` asked again
                     // each step allows (decisions: "`for` re-asks the container").
                     let named = {
-                        let mut names = std::collections::BTreeSet::new();
-                        walked.clone().visit_mut(&mut |e| { if let a::Expression::Name(n) = &e.kind { names.insert(n.clone()); } false });
-                        let mut found = false;
-                        for statement in body { statement.clone().visit_exprs_mut(&mut |e| { if matches!(&e.kind, a::Expression::Name(n) if names.contains(n)) { found = true; } false }); }
-                        found
+                        let names = std::cell::RefCell::new(std::collections::BTreeSet::new());
+                        walked.any(&|e| { if let a::Expression::Name(n) = &e.kind { names.borrow_mut().insert(n.clone()); } false });
+                        let names = names.into_inner();
+                        body.iter().any(|statement| statement.any_expr(&|e| matches!(&e.kind, a::Expression::Name(n) if names.contains(n))))
                     };
                     let shared_slice = shared_slice && !named;
                     // A type with `elements(&self) -> &[T]`, its elements in order as one slice, walked
@@ -1384,11 +1379,8 @@ impl Checker<'_> {
             // One that owns nothing is gone with no disposal: a name that would keep a reference
             // to it is refused, as for one that owns (Rust: "temporary value dropped while
             // borrowed"; review of stage B1, `j11`).
-            // `let x = *call(&Point(..))` is checked as two statements (`deref_lets`), the second
-            // the read that ends the written one: the hidden name holds the reference only to it.
-            let read_next = matches!(&self.bound, Some((name, _)) if name.starts_with("deref#"));
             for held in self.lent_copies.split_off(lent_copies) {
-                let bound_later = (self.bound.is_some() && !read_next) || !self.opened_views.is_empty();
+                let bound_later = self.bound.is_some() || !self.opened_views.is_empty();
                 if (bound_later && self.carried.iter().any(|root| self.decode(*root).0 == held)) || self.holds.values().any(|kept| kept.loans.iter().any(|root| self.decode(*root).0 == held)) {
                     return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
                 }
@@ -1433,12 +1425,11 @@ impl Checker<'_> {
         }
         if !body.is_empty() { self.standing_settled(&watch, body.len() - 1)?; self.settle(&mut watch, body.len() - 1, body); }
         for (_, local) in watch { self.drop_holder(local); }
-        // Names surviving from the outer scope normally still point to the
-        // same slot. A renamed slot must be compared by identity as before.
-        let fresh = self.scope.iter().filter_map(|(name, local)| {
-            if saved.get(name).is_some_and(|outer| outer.id == local.id) { return None; }
-            (!saved.values().any(|outer| outer.id == local.id)).then_some(*local)
-        }).collect::<Vec<_>>();
+        // The slots made since the block began. Names from the outer scope normally still
+        // point to the same slots in the same order; a renamed one is looked for.
+        let mut outer = saved.values().map(|outer| outer.id).peekable();
+        let fresh = self.scope.values().filter(|local| local.id >= first
+            || outer.next_if_eq(&local.id).is_none() && !saved.values().any(|outer| outer.id == local.id)).copied().collect::<Vec<_>>();
         self.ending(&fresh)?;
         let expired = self.expire_locals(&fresh)?;
         if !expired.is_empty() { out.push(Stmt::Expire(expired)); }

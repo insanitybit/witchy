@@ -4,7 +4,8 @@ impl Checker<'_> {
     pub(super) fn array_receiver(&mut self, receiver: &a::Expr) -> Result<bool> {
         let mut visits = 0;
         let ty = self.infer_hint(receiver, None, 0, &mut visits)?;
-        let ty = match ty { Some(Ty::Borrow { pointee, .. }) => Some(pointee.ty()), other => other };
+        let mut ty = ty;
+        while let Some(Ty::Borrow { pointee, .. }) = ty { ty = Some(pointee.ty()); }
         Ok(ty.is_none_or(|ty| self.layouts.get(ty).is_some_and(|a| matches!(a.kind, Kind::Array(..)))))
     }
     /// `value[at] = new` on anything but a fixed array is `value.index_set(at, new)`. `+=` and `-=`
@@ -203,17 +204,12 @@ impl Checker<'_> {
     }
     /// Whether `e` takes `&mut counter` or calls a method on it anywhere: it may change it.
     pub(super) fn lends_counter(e: &a::Expr, counter: &str) -> bool {
-        let mut lent = false;
         // A method called on it may take it as `&mut self` (guarded.rs refuses the same).
-        e.clone().visit_mut(&mut |e| {
-            match &e.kind {
-                a::Expression::Unary("&mut", inner) if matches!(&inner.kind, a::Expression::Name(n) if n == counter) => lent = true,
-                a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Field(receiver, _) if matches!(&receiver.kind, a::Expression::Name(n) if n == counter)) => lent = true,
-                _ => {}
-            }
-            false
-        });
-        lent
+        e.any(&|e| match &e.kind {
+            a::Expression::Unary("&mut", inner) => matches!(&inner.kind, a::Expression::Name(n) if n == counter),
+            a::Expression::Call(callee, _) => matches!(&callee.kind, a::Expression::Field(receiver, _) if matches!(&receiver.kind, a::Expression::Name(n) if n == counter)),
+            _ => false,
+        })
     }
     /// `i < s.len()` (or `s.len() > i`) among the `&&` conjuncts of `e`, with `i` a U64 local and
     /// `s` a shared slice of Copy elements in scope: the pairs (counter, slice).

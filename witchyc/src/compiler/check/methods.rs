@@ -33,10 +33,40 @@ impl Checker<'_> {
     /// operand it need not read again for the call it writes.
     pub(super) fn method_call(&mut self, expr: &a::Expr) -> Result<Option<a::Expr>> {
         if self.hinting == 0 { self.hint_memo.clear(); }
+        let nearer = self.nearest_receiver(expr);
+        let expr = nearer.as_ref().unwrap_or(expr);
         self.hinting += 1;
         let written = self.method_call_once(expr);
         self.hinting -= 1;
-        written
+        Ok(written?.or(nearer))
+    }
+    /// `q.name()` or `q[i]` of a `q: &&Point`: called on `*q`, the reference nearest the value.
+    /// A shared one is copied; a `&mut` stays in its slot and is lent on from there (`held_unique`).
+    fn nearest_receiver(&self, expr: &a::Expr) -> Option<a::Expr> {
+        let receiver = match &expr.kind {
+            a::Expression::Call(callee, _) => match &callee.kind { a::Expression::Field(receiver, _) => receiver, _ => return None },
+            a::Expression::Index(receiver, _) => receiver,
+            _ => return None,
+        };
+        let a::Expression::Name(name) = &receiver.kind else { return None };
+        let Ty::Borrow { mut pointee, .. } = self.scope.get(name)?.ty else { return None };
+        let mut nearest = receiver.clone();
+        while let Ty::Borrow { pointee: inner, .. } = pointee.ty() {
+            nearest = Box::new(a::Expr { kind: a::Expression::Unary("*", nearest), span: receiver.span.clone() });
+            pointee = inner;
+        }
+        // An array's element is a place, reached as a field is (`through`).
+        let array = matches!(expr.kind, a::Expression::Index(..)) && self.layouts.get(pointee.ty()).is_some_and(|a| matches!(a.kind, Kind::Array(..)));
+        if array || matches!(nearest.kind, a::Expression::Name(_)) { return None; }
+        let kind = match &expr.kind {
+            a::Expression::Call(callee, arguments) => {
+                let a::Expression::Field(_, method) = &callee.kind else { unreachable!("matched above") };
+                a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(nearest, method.clone()), span: callee.span.clone() }), arguments.clone())
+            }
+            a::Expression::Index(_, at) => a::Expression::Index(nearest, at.clone()),
+            _ => unreachable!("matched above"),
+        };
+        Some(a::Expr { kind, span: expr.span.clone() })
     }
     /// `v[i]` in `for i in a..v.len():` (iteration.rs `COUNTED`) on a container `v` that is not a
     /// slice: the method `m` such that `v[i]` may be read as `v.m()[i]` with no test, or None,

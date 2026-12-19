@@ -921,7 +921,6 @@ fn check_bodies(
             // was refused before ("can fall through"), so no program that compiled changes meaning.
             let mut source_body = f.body.clone();
             checker.labels(&optional, &mut source_body,&mut assertion_sites,&f.name)?;
-            deref_lets(&mut source_body, &checker.scope);
             if sig.result != Ty::Unit || !sig.opaque_bounds.is_empty() || checker.infer_constant { source_body = tail(source_body); }
             // Only local bindings use a scope marker to end a loan. A parameter
             // with implicit discard therefore needs no marker on any exit.
