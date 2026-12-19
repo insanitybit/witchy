@@ -158,8 +158,8 @@ impl Body<'_, '_> {
         }
         let inst = self.fb.ins().call(reference, &args);
         if let Some(bits) = callee.result_fields {
-            // Only immutable, unaddressed scalar records with exclusively
-            // projected uses qualify. Restore logical positions for set().
+            // Restore logical positions for set() and match_sum(). All
+            // uses agree on this private mask, including packed arms.
             let mut words = vec![self.constant(0); result_lanes as usize];
             for (index, &word) in super::super::demand::fields(bits).zip(self.fb.inst_results(inst)) {
                 words[index] = word;

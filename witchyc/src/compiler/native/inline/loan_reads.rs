@@ -1,8 +1,8 @@
 //! Keep a private stack word in SSA while a callee reads it. Normally the
-//! stores and the borrow remain. For an isolated private reader whose sole
-//! caller is still pending, we can also pass the word directly. Recheck the
+//! stores and the borrow remain. For a private reader whose callers
+//! are all still pending, we can also pass the word directly. Recheck the
 //! emitted uses after inlining, including every forwarded block column.
-use super::super::{Function as Abi, alias::Flow, demand::Input};
+use super::super::{Function as Abi, alias::Flow, demand::Input, regions::Regions};
 use crate::compiler::{
     logical_body::{Pointee, Ty},
     scalar::Scalar,
@@ -14,10 +14,12 @@ use cranelift_codegen::ir::{
 use cranelift_module::FuncId;
 use std::collections::BTreeMap;
 
-// A source slot at every direct call must be an initialized plain local.
+// A direct call must name an initialized word of a local or a live
+// loan. Named fields use constant projections. Never follow a raw
+// address, an index with effects, or an arbitrary computed expression.
 // Keep this separate from Readers, which describes physical ABI columns.
 pub(in crate::compiler::native) struct Site {
-    pub caller: Option<usize>,
+    callers: Vec<usize>,
     pub slot: u8,
     valid: bool,
 }
@@ -32,7 +34,7 @@ impl Site {
             }
         )
         .then_some(Self {
-            caller: None,
+            callers: Vec::new(),
             slot: u8::try_from(slot).ok()?,
             valid: true,
         })
@@ -43,21 +45,65 @@ impl Site {
         caller: usize,
         args: &[crate::compiler::logical_body::Expr],
     ) {
-        use crate::compiler::logical_body::Value::Address;
+        use crate::compiler::{logical_body::Value::Address, logical_place::Projection};
         if !self.valid {
             return;
         }
-        self.valid = self.caller.is_none_or(|prev| prev == caller)
-            && args.get(usize::from(self.slot)).is_some_and(|a| {
-                matches!(&a.kind,
-                Address(p) if !p.pointer && p.projections.is_empty()
-                    && matches!(p.root_ty, Ty::Unsigned(Scalar::U64) | Ty::I64))
-            });
-        self.caller = self.valid.then_some(caller);
+        self.valid = args.get(usize::from(self.slot)).is_some_and(|a| {
+            matches!(&a.kind, Address(p) if (!p.pointer || !p.mutable)
+                && matches!(p.ty, Ty::Unsigned(Scalar::U64) | Ty::I64)
+                && p.projections.len() <= 8
+                && p.projections.iter().all(|q| matches!(q, Projection::Field { .. })))
+        });
+        // Source bodies are visited in order. Bound the fan-in per site
+        // and invalidate every caller if even one argument is unsuitable.
+        if self.valid && self.callers.last() != Some(&caller) {
+            if self.callers.len() == 8 {
+                self.valid = false;
+            } else {
+                self.callers.push(caller);
+            }
+        }
+    }
+
+    pub(in crate::compiler::native) fn pending(&self, callee: usize, functions: &[Abi]) -> Option<&[usize]> {
+        (self.valid && !self.callers.is_empty() && self.callers.iter().all(|&i|
+            i != callee && functions[i].passing == Passing::Pending
+        )).then_some(&self.callers)
     }
 }
 
-// A callee can publish a word ABI only before its sole caller is lowered.
+// Reverse discovery often puts a shared reader after a second caller.
+// Delay that caller just past the reader, without moving the reader
+// ahead of its own dependencies. Scheduling is only a hint. Cycles or
+// any early caller still fail pending() when the ABI is chosen.
+pub(in crate::compiler::native) fn order<T>(
+    rest: &mut [(usize, T)],
+    sites: &BTreeMap<usize, Site>,
+    functions: &[Abi],
+) {
+    if rest.len() > 512 {
+        return;
+    }
+    let mut delays = BTreeMap::new();
+    for (&target, site) in sites {
+        if site.callers.len() < 2 || site.pending(target, functions).is_none()
+            || rest.binary_search_by_key(&target, |r| r.0).is_err()
+        {
+            continue;
+        }
+        for &caller in &site.callers {
+            if caller > target {
+                delays.entry(caller).or_insert(target);
+            }
+        }
+    }
+    if !delays.is_empty() {
+        rest.sort_by_key(|&(i, _)| delays.get(&i).map_or((i, true), |&at| (at, false)));
+    }
+}
+
+// A callee can publish a word ABI only before any caller is lowered.
 // A previous caller, a cycle or an unused routine keeps the address ABI.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::compiler::native) enum Passing {
@@ -109,7 +155,7 @@ fn parameters(abi: &Abi, types: &[Ty]) -> u16 {
 }
 
 fn checked(f: &Function, flow: &Flow, allowed: u16) -> u16 {
-    inspect(f, flow, allowed, None)
+    inspect(f, flow, allowed, None, None)
 }
 
 // Ask for the actual loads only for a single column about to be
@@ -119,6 +165,7 @@ fn inspect(
     flow: &Flow,
     mut allowed: u16,
     mut loads: Option<&mut Vec<(Inst, Value)>>,
+    regions: Option<&Regions>,
 ) -> u16 {
     let d = &f.dfg;
     let entry = f.layout.entry_block().unwrap();
@@ -132,7 +179,9 @@ fn inspect(
             if allowed == 0 || d.user_stack_map_entries(i).is_some() {
                 return 0;
             }
-            if loads.is_some() && super::super::regions::clobber(d.insts[i].opcode()) {
+            if loads.is_some() && super::super::regions::clobber(d.insts[i].opcode())
+                && !regions.is_some_and(|facts| facts.read_only_call(f, i))
+            {
                 return 0;
             }
             match d.insts[i] {
@@ -216,7 +265,7 @@ impl Readers {
 
     // At the end of optimization the stored reader proof is only a filter.
     // Recheck every use in the actual emitted body. Reject any possible
-    // writer or call and any use of the argument besides a plain word load.
+    // writer, unknown call or use of the address besides plain word loads.
     // Task entry points and address-based inliner templates stay unchanged.
     pub(in crate::compiler::native) fn pass_word(
         &mut self,
@@ -224,6 +273,7 @@ impl Readers {
         abi: &Abi,
         slot: usize,
         candidates: &super::Candidates,
+        regions: &Regions,
     ) -> Option<usize> {
         let n = f.dfg.num_insts();
         if n > self.remaining.min(256)
@@ -245,7 +295,7 @@ impl Readers {
         self.remaining -= n;
         let flow = Flow::with_joins(f, true);
         let mut loads = Vec::new();
-        if inspect(f, &flow, 1 << column, Some(&mut loads)) == 0 {
+        if inspect(f, &flow, 1 << column, Some(&mut loads), Some(regions)) == 0 {
             return None;
         }
         let count = loads.len();
@@ -385,7 +435,7 @@ mod tests {
             assert_eq!(mask, u16::from(direct || usage == "other-store"), "{usage}");
             let mut loads = Vec::new();
             assert_eq!(
-                inspect(&f, &flow, 1, Some(&mut loads)),
+                inspect(&f, &flow, 1, Some(&mut loads), None),
                 u16::from(direct),
                 "{usage}"
             );

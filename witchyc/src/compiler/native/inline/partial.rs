@@ -11,8 +11,15 @@ pub(super) struct Path {
     pub frame: u32,
 }
 
+// Packing and immediately unpacking scalar carriers is common after
+// projecting a result. Count every instruction against expansion limits,
+// but allow up to sixteen of these adapters in a short straight-line arm.
+fn carrier(op: Op) -> bool {
+    matches!(op, Op::Splat | Op::Insertlane | Op::Extractlane)
+}
+
 fn total(op: Op) -> bool {
-    matches!(
+    carrier(op) || matches!(
         op,
         Op::Iconst
             | Op::Iadd
@@ -35,12 +42,16 @@ fn total(op: Op) -> bool {
 // Follow a straight-line return through at most two join blocks. A block
 // argument names exactly the value on the selected incoming edge.
 fn short(f: &Function, mut edge: ir::BlockCall) -> bool {
-    let mut size = 0;
+    let (mut size, mut adapters) = (0, 0);
     for _ in 0..3 {
         let b = edge.block(&f.dfg.value_lists);
         for inst in f.layout.block_insts(b) {
-            size += 1;
-            if size > 16 {
+            if carrier(f.dfg.insts[inst].opcode()) {
+                adapters += 1;
+            } else {
+                size += 1;
+            }
+            if size > 16 || adapters > 16 {
                 return false;
             }
             match f.dfg.insts[inst] {
@@ -66,9 +77,12 @@ fn project(
     let Data::Brif { arg, blocks, .. } = d.insts[branch] else {
         return None;
     };
-    if f.layout.block_insts(entry).count() > 12
+    let mut cost = 0;
+    if f.layout.block_insts(entry).count() > 20
         || f.layout.block_insts(entry).any(|i| {
-            i != branch && !total(d.insts[i].opcode()) && !regions::entry_read(f, roots, words, i)
+            cost += usize::from(!carrier(d.insts[i].opcode()));
+            cost > 12 || (i != branch && !total(d.insts[i].opcode())
+                && !regions::entry_read(f, roots, words, i))
         })
     {
         return None;

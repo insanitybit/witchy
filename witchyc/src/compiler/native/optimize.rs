@@ -1799,22 +1799,27 @@ impl Pipeline {
     }
 
     pub(super) fn loan_argument(
-        &mut self, i: usize, caller: usize, slot: u8, abi: &super::Function,
+        &mut self, i: usize, callers: &[usize], slot: u8, abi: &super::Function,
         candidates: &Candidates, f: &mut cranelift_codegen::ir::Function,
     ) -> super::Result<super::inline::loan_reads::Passing> {
         use super::inline::loan_reads::Passing;
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.loan_reads.remaining;
-        let removed = self.loan_reads.pass_word(f, abi, usize::from(slot), candidates);
+        let removed = self.loan_reads.pass_word(f, abi, usize::from(slot), candidates, &self.regions);
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let visits = before - self.loan_reads.remaining;
             let status = if removed.is_some() { "applied" } else { "address" };
-            let detail = format!("caller={caller},slot={slot}");
+            let detail = format!("callers={callers:?},slot={slot}");
             report.row(contracts::LOAN_VALUES, i, "private", &detail, format_args!(
                 "{i}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t0",
                 start.elapsed().as_nanos(), removed.unwrap_or(0))).map_err(error)?;
         }
-        Ok(if removed.is_some() { Passing::Word(slot) } else { Passing::Address })
+        Ok(if removed.is_some() {
+            self.regions.changed_reader(abi.id);
+            Passing::Word(slot)
+        } else {
+            Passing::Address
+        })
     }
 
     pub(super) fn demand(

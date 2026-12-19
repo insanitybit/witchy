@@ -571,6 +571,24 @@ impl Regions {
         Some(mapped)
     }
 
+    // These summaries use physical argument positions. Passing a word
+    // instead of an address invalidates any recorded read or returned
+    // projection. The transformation cannot introduce a writer.
+    pub(super) fn changed_reader(&mut self, id: FuncId) {
+        self.reads.remove(&id);
+        self.returned.remove(&id);
+    }
+
+    // Exact empty write set, including the callee's transitive calls.
+    // This proves stability only. The call can still trap or diverge.
+    pub(super) fn read_only_call(&self, f: &Function, inst: Inst) -> bool {
+        let Data::Call { func_ref, .. } = f.dfg.insts[inst] else { return false };
+        let ExternalName::User(name) = f.dfg.ext_funcs[func_ref].name else { return false };
+        let name = &f.params.user_named_funcs()[name];
+        name.namespace == 0 && self.writes.get(&FuncId::from_u32(name.index))
+            .is_some_and(|w| w.whole == 0 && w.spans.is_empty())
+    }
+
     pub(super) fn ordinary_writer(&self, f: &Function, inst: Inst) -> bool {
         let Data::Call { func_ref, .. } = f.dfg.insts[inst] else { return false };
         let ExternalName::User(name) = f.dfg.ext_funcs[func_ref].name else { return false };

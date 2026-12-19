@@ -813,6 +813,9 @@ fn object(
         });
     }
     drop(wrappers);
+    if demanded.reuse_stack && !demanded.word_sites.is_empty() {
+        inline::loan_reads::order(&mut rest, &demanded.word_sites, &functions);
+    }
     let mut deferred_filters = Vec::new();
     let ready = first.len() + predicates.len();
     // Source leaves cannot call a map helper. The early dependency
@@ -1018,14 +1021,13 @@ fn object(
         let function_id = function.id;
         functions[i].passing = if demanded.reuse_stack && i != plan.main as usize
             && let Some(site) = demanded.word_sites.get(&i)
-            && let Some(caller) = site.caller
-            && caller != i && functions[caller].passing == inline::loan_reads::Passing::Pending
+            && let Some(callers) = site.pending(i, &functions)
             && demanded.adapters.as_ref().is_some_and(|a| !a.contains(&i))
         {
-            let passing = optimizer.loan_argument(i, caller, site.slot, function, &candidates, &mut context.func)?;
+            let passing = optimizer.loan_argument(i, callers, site.slot, function, &candidates, &mut context.func)?;
             if let inline::loan_reads::Passing::Word(_) = passing {
                 // The last use of a local's address may have disappeared.
-                functions[caller].word_user = true;
+                for &caller in callers { functions[caller].word_user = true; }
             }
             passing
         } else {

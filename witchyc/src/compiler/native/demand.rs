@@ -26,8 +26,8 @@ pub(super) enum Input {
 }
 
 // Use the same low-to-high order for direct calls, task payloads and
-// parameter reconstruction. Only scalar records with at most 64 fields
-// can reach this path, so every bit corresponds to exactly one ABI word.
+// parameter reconstruction. Record bits denote scalar fields. A tagged
+// result uses bit zero for the tag and higher bits for packed union words.
 pub(super) fn fields(mut bits: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         if bits == 0 {
@@ -365,7 +365,11 @@ impl Private {
     ) -> BTreeSet<usize> {
         let mut ready = BTreeSet::new();
         for (caller, target) in std::mem::take(&mut self.guard_edges) {
-            if !functions[caller].small_tagged_slot() || target == plan.main as usize {
+            // Projection can remove the result slot. Still schedule the
+            // wrapper's direct guard before its other consumers.
+            if target == plan.main as usize
+                || (!functions[caller].small_tagged_slot() && functions[caller].result_fields.is_none())
+            {
                 continue;
             }
             let callee = &plan.instances[target];
@@ -381,7 +385,7 @@ impl Private {
     }
 
     // Reverse discovery puts shared helpers behind their later callers.
-    // Prefer short wrappers exposing a two-word leaf on any arm. Even
+    // Prefer wrappers exposing a short leaf or a projected tag. Even
     // when another arm calls a large helper, the caller may expose the
     // leaf's result and address through an ordinary stack argument.
     // This is an availability hint. Every use is still priced on CLIF.
@@ -408,7 +412,7 @@ impl Private {
             let wrapper = &functions[target];
             let slot = self.reuse_stack && wrapper.small_tagged_slot();
             if target >= caller || target == plan.main as usize
-                || (wrapper.signature.returns.len() != 2 && !slot)
+                || (wrapper.signature.returns.len() != 2 && !slot && wrapper.result_fields.is_none())
             {
                 continue;
             }
@@ -416,7 +420,7 @@ impl Private {
             if edges.get(at + 8).is_some_and(|e| e.0 == target)
                 || !edges[at..].iter().take_while(|e| e.0 == target).any(|&(_, leaf)| {
                     leaves[plan.instances[leaf].definition.0 as usize]
-                        && functions[leaf].signature.returns.len() == 2
+                        && (functions[leaf].signature.returns.len() == 2 || functions[leaf].result_fields.is_some())
                 })
             {
                 continue;
@@ -454,6 +458,7 @@ struct Demand {
     // A zero mask is meaningful only for a producer with a recorded caller.
     tracked: BTreeSet<usize>,
     scalar_return: bool,
+    tag_return: Option<Ty>,
     constructor: Option<usize>,
     returning: bool,
     projection: Option<u64>,
@@ -464,6 +469,7 @@ struct Demand {
     result_fuel: usize,
     reads: Vec<u64>,
     captures: Vec<(usize, usize)>,
+    payloads: Vec<(usize, usize)>,
     assignment: Option<usize>,
     // Extra nodes participate only in the constant meet, never in ABI liveness.
     locals: std::ops::Range<usize>,
@@ -575,6 +581,7 @@ pub(super) fn inputs(
         return_edges: BTreeMap::new(),
         tracked: BTreeSet::new(),
         scalar_return: false,
+        tag_return: None,
         constructor: None,
         returning: false,
         projection: None,
@@ -585,6 +592,7 @@ pub(super) fn inputs(
         result_fuel,
         reads: vec![],
         captures: vec![],
+        payloads: vec![],
         assignment: None,
         locals: 0..0,
         constants,
@@ -674,6 +682,10 @@ pub(super) fn inputs(
                 });
             d.scalar_return = d.result_fuel != 0 && i != d.main && !d.locals.is_empty()
                 && layout.scalar_record(f.result)? && layout.vector_pair(f.result)?.is_none();
+            // Only a direct, unchanged sum can relay a packed demand.
+            // Task entry points receive full demand from the adapter.
+            d.tag_return = (tag_limit != 0 && !f.suspends && matches!(f.result, Ty::Sum(_)))
+                .then_some(f.result);
             d.block(&f.body);
             debug_assert!(d.constructor.is_none());
             let exposed = |id: usize| f.locals[id].mutable || f.addressed.contains(&(id as u32));
@@ -708,6 +720,30 @@ pub(super) fn inputs(
                     {
                         d.result_fuel -= 1;
                         d.tracked.insert(target);
+                    }
+                }
+            }
+            // A direct match always needs the tag. Join payload demand
+            // across every arm and caller, after collecting all uses of
+            // their bindings. A copied or forwarded value may have hidden
+            // reads in the record demand graph, so keep the whole result.
+            for (target, local) in d.payloads.drain(..) {
+                let reads = d.reads[local];
+                if exposed(local) || d.local_results.contains_key(&local) {
+                    d.results[target] = u64::MAX;
+                } else if reads != 0 {
+                    let ty = f.locals[local].ty;
+                    if layout.lanes(ty)? == 1 {
+                        d.results[target] |= 2;
+                    } else if reads != u64::MAX && layout.scalar_record(ty)? {
+                        // Small fields may occupy the same physical word.
+                        let storage = layout.storage(ty)?;
+                        for field in fields(reads) {
+                            let bit = 1 + storage.cells[field].offset / 8;
+                            d.results[target] |= 1u64.checked_shl(bit).unwrap_or(u64::MAX);
+                        }
+                    } else {
+                        d.results[target] = u64::MAX;
                     }
                 }
             }
@@ -786,7 +822,12 @@ pub(super) fn inputs(
         if i != d.main
             && (bits != 0 || d.tracked.contains(&i))
             && bits.count_ones() <= super::DIRECT_RESULT_WORDS
-            && layout.scalar_record(ty)?
+            && (layout.scalar_record(ty)?
+                || tag_limit != 0 && matches!(ty, Ty::Sum(_)) && bits & 1 != 0
+                    && adapters.as_ref().is_some_and(|tasks| !tasks.contains(&i))
+                    && !plan.instances[i].function.suspends
+                    && layout.zero_arm(ty).is_none() && layout.is_plain_data(ty)
+                    && layout.lanes(ty)? > super::DIRECT_RESULT_WORDS)
             && layout.vector_pair(ty)?.is_none()
             && bits.count_ones() < layout.lanes(ty)?
         {
@@ -1373,7 +1414,7 @@ impl Visit for Demand {
         if self.result_fuel != 0
             && self.caller != self.main
             && let Stmt::Return(e, ..) = stmt
-            && matches!(e.ty, Ty::Aggregate(_))
+            && (matches!(e.ty, Ty::Aggregate(_)) || self.tag_return == Some(e.ty))
             && matches!(e.kind, Value::Call(_))
         {
             self.returning = true;
@@ -1433,7 +1474,19 @@ impl Visit for Demand {
             Stmt::StorePlace(_, p, _, _) | Stmt::Replace(_, p, _) => {
                 self.incoming(self.locals.start + p.root as usize, Consensus::Dynamic);
             }
-            Stmt::Match { arms, .. } => {
+            Stmt::Match { value, arms } => {
+                if self.tag_limit != 0 && arms.len() < self.result_fuel
+                    && matches!(value.ty, Ty::Sum(_))
+                    && let Value::Call(call) = &value.kind
+                    && let Some(target) = call.instance
+                {
+                    // The visitor enters this call first. Its arguments
+                    // and the statements in all arms are still visited.
+                    self.result_fuel -= 1 + arms.len();
+                    self.projection = Some(1);
+                    self.payloads.extend(arms.iter().filter_map(|a| a.binding)
+                        .map(|local| (target as usize, local as usize)));
+                }
                 for id in arms.iter().filter_map(|a| a.binding) {
                     self.incoming(self.locals.start + id as usize, Consensus::Dynamic);
                 }
@@ -1507,7 +1560,12 @@ impl Visit for Demand {
         } else if let Some(param) = self.argument.take() {
             self.consumers.push((param, target));
         } else if let Some(local) = self.assignment.take() {
-            self.captures.push((target, local));
+            if matches!(c.result, Ty::Sum(_)) {
+                // A named sum can escape, be retagged or be used later.
+                self.results[target] = u64::MAX;
+            } else {
+                self.captures.push((target, local));
+            }
         } else if let Some(bits) = self.projection.take() {
             if bits == 0 {
                 self.tracked.insert(target);

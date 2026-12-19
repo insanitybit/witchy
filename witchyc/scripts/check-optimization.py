@@ -11713,12 +11713,140 @@ fn main(out: Console<Write>):
         functions = inspected_functions(source, output, **options)
         assert "load.i64" in functions["classify"], functions["classify"]
 
-    # A second caller must leave both call sites on the address ABI.
-    source.write_text(source.read_text() + """    let x: U64 = 182
-    out.print_int(classify(41, &x, 4))
+    # Two pending callers can agree, even with a field in the second.
+    # An indexed address in just one caller keeps the address ABI for both.
+    prefix = source.read_text()
+    source.write_text(prefix + """    let x = Sample(17, 182)
+    out.print_int(classify(41, &x.value, 4))
+
+type Sample:
+    tag: U64
+    value: U64
 """)
-    functions = inspected_functions(source, output + f"{classify(182, 4)}\n".encode())
+    expected = output + f"{classify(182, 4)}\n".encode()
+    functions = inspected_functions(source, expected)
+    assert "load.i64" not in functions["classify"], functions["classify"]
+    source.write_text(prefix + """    let x: [U64; 2] = [182; 2]
+    out.print_int(classify(41, &x[1], 4))
+""")
+    functions = inspected_functions(source, expected)
     assert "load.i64" in functions["classify"], functions["classify"]
+
+
+def check_tag_demand():
+    source = Path(tmp) / "tag-demand.wy"
+    text = """import console
+
+type Response:
+    a: U64
+    b: U64
+    c: U64
+
+fn choose(n: U64, seen: &mut U64) -> Result<Response, Response>:
+    *seen += 1
+    if n < 4:
+        return Ok(Response(n, n + 4, n + 8))
+    return Err(Response(n + 9, n + 3, n + 7))
+
+fn use(n: U64, seen: &mut U64) -> U64:
+    match choose(n, seen):
+        Ok(rec):
+            return 11
+        Err(miss):
+            return 12
+
+fn main(out: Console<Write>):
+    let mut seen: U64 = 0
+    for i in 0..8:
+        out.print_int(use(i, &mut seen))
+        match choose(i, &mut seen):
+            Ok(item):
+                out.print_int(21)
+            Err(error):
+                out.print_int(22)
+    out.print_int(seen)
+"""
+    # Both branches run and update the counter. The unobserved words
+    # can disappear only when both callers agree.
+    for ok, err, words, expected in (
+        ("21", "22", 1, lambda i: 21 if i < 4 else 22),
+        ("item.c", "error.c", 2, lambda i: i + (8 if i < 4 else 7)),
+        ("item.a", "error.c", 4, lambda i: i if i < 4 else i + 7),
+    ):
+        source.write_text(text.replace("print_int(21)", f"print_int({ok})").replace(
+            "print_int(22)", f"print_int({err})"))
+        output = ("".join(f"{11 if i < 4 else 12}\n{expected(i)}\n" for i in range(8)) + "16\n").encode()
+        code = inspected_functions(source, output)["choose"]
+        sig = code.splitlines()[0]
+        assert (" -> " in sig) == (words <= 2), sig
+        if words <= 2:
+            assert sig.split(" -> ")[1].count("i64") == words, sig
+    source.write_text(text)
+    output = b"11\n21\n" * 4 + b"12\n22\n" * 4 + b"16\n"
+    for opts in (dict(WITCHY_NATIVE_OPT_DISABLE="tagcalls"), dict(WITCHY_NATIVE_OPT_BUDGET="1"),
+                 dict(WITCHY_NATIVE_CHECKED="1")):
+        code = inspected_functions(source, output, **opts)["choose"]
+        assert " -> " not in code.splitlines()[0], code
+
+
+    # A wrapper returning an unchanged tagged result should relay the
+    # mask to its callee. Keep the allocation path and its failure check.
+    source.write_text("""import console
+import vec
+
+type Packet:
+    timestamp: U64
+    a: U64
+    b: U64
+    count: U64
+
+fn record(queue: &mut Vec<Packet>, allocator: &Allocator, start: U64, stop: U64) -> U64:
+    let mut count: U64 = 0
+    for i in start..stop:
+        if let Err(back) = queue.push_mut(allocator, Packet(i, 1, 2, i * 2)):
+            return 0
+        count += 1
+    return count
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let mut queue: Vec<Packet> = Vec.new()
+    out.print_int(record(&mut queue, &allocator, 2, 19))
+    out.print_int(queue.len())
+    out.print_int(queue[13].count)
+    queue.close()
+""")
+    output = b"17\n17\n30\n"
+    functions = inspected_functions(source, output, "--allocator")
+    for name in ("Vec.push_mut", "Vec.push_spare_mut"):
+        assert " -> i64 " in functions[name].splitlines()[0], functions[name]
+    fast = functions["record"]
+    slow = inspected_functions(source, output, "--allocator", WITCHY_NATIVE_OPT_DISABLE="partial")["record"]
+    assert "call " in fast and fast.count("store") > slow.count("store"), (fast, slow)
+
+    # Two fields share one packed payload word. The third field starts
+    # in another word. The selected field index is not the word index.
+    source.write_text("""import console
+
+type Packed:
+    x: U32
+    y: U32
+    z: U64
+
+fn fetch(flag: Bool) -> Result<Packed, U64>:
+    if flag:
+        return Ok(Packed(12, 34, 56))
+    return Err(9)
+
+fn main(out: Console<Write>):
+    for i in 0..2:
+        match fetch(i == 0):
+            Ok(p):
+                out.print_int(U32.to_u64(p.y))
+            Err(code):
+                out.print_int(code)
+""")
+    code = inspected_functions(source, b"34\n9\n")["fetch"]
+    assert " -> i64, i64 " in code.splitlines()[0], code
 
 
 def check_loan_reads():
@@ -13849,7 +13977,7 @@ fn main(out: Console<Write>):
 
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
-CHECKS.extend([check_vector_helpers, check_array_moves])
+CHECKS.extend([check_vector_helpers, check_array_moves, check_tag_demand])
 
 
 def run_checks(checks, jobs):
