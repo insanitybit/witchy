@@ -90,6 +90,58 @@ fn stable_between(
     Some(false)
 }
 
+// Prove just the operand used in a comparison. A loop may have many
+// other parameters, including recurrences and effectful definitions.
+// Follow every incoming value of this one column, through nested joins
+// and latches. All seeds must be the same literal. A cycle is evidence
+// only of forwarding and does not supply its own initial value.
+fn carries_literal(
+    f: &Function, flow: &Flow, value: Value, bits: i64,
+    counts: &mut Counts, remaining: &mut usize,
+) -> Option<bool> {
+    let d = &f.dfg;
+    let mut pending = [value; 16];
+    let (mut seen, mut len) = (0, 1);
+    let mut edges = 0;
+    let mut seeded = false;
+    while seen < len {
+        let ValueDef::Param(block, column) = d.value_def(pending[seen]) else { return Some(false) };
+        if Some(block) == f.layout.entry_block() || column >= 64 { return Some(false) }
+        seen += 1;
+        let mut found = false;
+        for edge in flow.cfg.pred_iter(block) {
+            if edges == 64 { return Some(false) }
+            edges += 1;
+            if !counts.charge(remaining, edge.inst) { return None }
+            if !flow.domtree.is_reachable(edge.block) { continue }
+            let data = &d.insts[edge.inst];
+            if !matches!(data.opcode(), Op::Brif | Op::Jump) { return Some(false) }
+            // Either arm may reach the join, with independent arguments.
+            for dest in data.branch_destination(&d.jump_tables, &d.exception_tables) {
+                if dest.block(&d.value_lists) != block { continue }
+                let Some(arg) = dest.args(&d.value_lists).nth(column).and_then(|arg| arg.as_value())
+                    else { return Some(false) };
+                let v = d.resolve_aliases(arg);
+                found = true;
+                match d.value_def(v) {
+                    ValueDef::Result(i, 0) if matches!(d.insts[i], Data::UnaryImm {
+                        opcode: Op::Iconst, imm,
+                    } if imm.bits() == bits) => seeded = true,
+                    ValueDef::Param(..) => {
+                        if pending[..len].contains(&v) { continue }
+                        if len == pending.len() { return Some(false) }
+                        pending[len] = v;
+                        len += 1;
+                    }
+                    _ => return Some(false),
+                }
+            }
+        }
+        if !found { return Some(false) }
+    }
+    Some(seeded)
+}
+
 pub(super) fn simplify(
     f: &mut Function,
     flow: &Flow,
@@ -97,10 +149,13 @@ pub(super) fn simplify(
     remaining: &mut usize,
     across_joins: bool,
     checks: bool,
+    bound_inputs: bool,
 ) -> &'static str {
-    // No memory equality across writes, calls, atomics or reentry. Keep both
-    // loads and their possible faults. Only the second test is redundant.
+    // Keep both loads and their possible faults. Only the second test
+    // is redundant, and only if the location cannot have changed.
+    let bound_inputs = bound_inputs && across_joins && checks;
     let mut read_only = true;
+    let mut written = 0u64;
     let mut traps = Vec::new();
     let mut pending = Vec::new();
     for b in f.layout.blocks() {
@@ -116,6 +171,16 @@ pub(super) fn simplify(
             let op = f.dfg.insts[i].opcode();
             if clobber(op) {
                 read_only = false;
+                // Only plain writes with a trusted disjoint region can be
+                // ignored. All unknown effects fence every region.
+                if bound_inputs && written != u64::MAX {
+                    written |= match f.dfg.insts[i] {
+                        Data::Store { opcode: Op::Store, flags, .. } =>
+                            f.dfg.mem_flags[flags].alias_region()
+                                .and_then(|r| 1u64.checked_shl(r.as_u32())).unwrap_or(u64::MAX),
+                        _ => u64::MAX,
+                    };
+                }
             }
             if op == Op::Brif {
                 counts.branches += 1;
@@ -192,9 +257,28 @@ pub(super) fn simplify(
         let mut equal = |x, y| {
             if x == y { return true }
             if f.dfg.value_type(x) != f.dfg.value_type(y) { return false }
-            if let Some(c) = literal(x) { return Some(c) == literal(y) }
-            if !address(x).is_some_and(|place| Some(place) == address(y)) { return false }
+            let left = literal(x);
+            match (left, literal(y)) {
+                (Some(a), Some(b)) => return a == b,
+                (Some(bits), None) | (None, Some(bits)) => {
+                    if !bound_inputs || exhausted { return false }
+                    let param = if left.is_some() { y } else { x };
+                    if !matches!(f.dfg.value_def(param), ValueDef::Param(..)) { return false }
+                    return match carries_literal(f, flow, param, bits, counts, remaining) {
+                        Some(same) => same,
+                        None => { exhausted = true; false }
+                    };
+                }
+                _ => {}
+            }
+            let Some(place) = address(x) else { return false };
+            if Some(place) != address(y) { return false }
             if read_only { return true }
+            if bound_inputs && f.dfg.mem_flags[place.2].alias_region()
+                .and_then(|r| 1u64.checked_shl(r.as_u32())).is_some_and(|mask| mask & written == 0)
+            {
+                return true;
+            }
             if !across_joins || exhausted { return false }
             match stable_between(f, flow, x, y, counts, remaining) {
                 Some(same) => same,
@@ -393,6 +477,83 @@ mod tests {
     }
 
     #[test]
+    fn prove_one_loop_input_only_with_a_uniform_seed_and_all_backedges() {
+        for case in ["fixed", "reseed", "changed", "mixed", "disabled", "work"] {
+            let mut f = Function::new();
+            let [entry, header, body, exit] = [(); 4].map(|_| f.dfg.make_block());
+            for b in [entry, header, body, exit] { f.layout.append_block(b) }
+            let x = f.dfg.append_block_param(entry, I64);
+            let args = [(); 20].map(|_| f.dfg.append_block_param(header, I64));
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let cap = pos.ins().iconst(I64, 29);
+            let mut seed = [x.into(); 20];
+            seed[17] = cap.into();
+            pos.ins().jump(header, &seed);
+            pos.goto_bottom(header);
+            let pass = pos.ins().icmp(UnsignedLessThan, args[0], args[17]);
+            pos.ins().brif(pass, body, &[], exit, &[]);
+            pos.goto_bottom(body);
+            let again = pos.ins().iconst(I64, 29);
+            let fail = pos.ins().icmp(UnsignedLessThan.complement(), args[0], again);
+            let trap = pos.ins().trapnz(fail, cranelift_codegen::ir::TrapCode::unwrap_user(1));
+            let mut latch = args.map(Into::into);
+            latch[0] = pos.ins().iadd(args[0], x).into();
+            if case == "reseed" { latch[17] = again.into(); }
+            if case == "changed" { latch[17] = x.into(); }
+            let mut other = latch;
+            if case == "mixed" { other[17] = x.into(); }
+            pos.ins().brif(x, header, &latch, header, &other);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[]);
+            let flow = Flow::new(&f);
+            let mut counts = Counts::default();
+            let mut budget = 2048;
+            if case == "work" {
+                assert_eq!(carries_literal(&f, &flow, args[17], 29, &mut counts, &mut 1), None);
+                continue;
+            }
+            simplify(&mut f, &flow, &mut counts, &mut budget, true, true, case != "disabled");
+            assert_eq!(f.layout.inst_block(trap).is_none(), matches!(case, "fixed" | "reseed"), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_descriptor_reload_needs_a_separate_unmodified_region() {
+        for case in ["distinct", "same", "unknown", "fence", "disabled"] {
+            let mut f = Function::new();
+            let [entry, body, exit] = [(); 3].map(|_| f.dfg.make_block());
+            for b in [entry, body, exit] { f.layout.append_block(b) }
+            let [i, a, b] = [(); 3].map(|_| f.dfg.append_block_param(entry, I64));
+            let [first, second] = [0, 1].map(|user_id| {
+                let region = f.dfg.alias_regions.insert(cranelift_codegen::ir::AliasRegionData {
+                    user_id, description: "test region".into(),
+                });
+                MemFlagsData::new().with_alias_region(Some(region))
+            });
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let n = pos.ins().load(I64, first, a, 0);
+            let pass = pos.ins().icmp(UnsignedLessThan, i, n);
+            pos.ins().brif(pass, body, &[], exit, &[]);
+            pos.goto_bottom(body);
+            match case {
+                "same" => pos.ins().store(first, i, a, 0),
+                "unknown" => pos.ins().store(MemFlagsData::new(), i, b, 0),
+                "fence" => pos.ins().fence(),
+                _ => pos.ins().store(second, i, b, 0),
+            };
+            let n = pos.ins().load(I64, first, a, 0);
+            let fail = pos.ins().icmp(UnsignedLessThan.complement(), i, n);
+            let trap = pos.ins().trapnz(fail, cranelift_codegen::ir::TrapCode::unwrap_user(1));
+            pos.ins().jump(exit, &[]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[]);
+            let flow = Flow::new(&f);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut 512, true, true, case != "disabled");
+            assert_eq!(f.layout.inst_block(trap).is_none(), case == "distinct", "{case}");
+        }
+    }
+
+    #[test]
     fn predecessor_exhaustion_discards_pending_guards() {
         let mut f = Function::new();
         let [start, next, last, exit] = [(); 4].map(|_| f.dfg.make_block());
@@ -413,7 +574,7 @@ mod tests {
         for extra in [1, 2] {
             let mut budget = f.dfg.num_insts() + extra;
             let mut counts = Counts { sites: Some(String::new()), ..Default::default() };
-            let outcome = simplify(&mut f, &flow, &mut counts, &mut budget, true, true);
+            let outcome = simplify(&mut f, &flow, &mut counts, &mut budget, true, true, true);
             assert_eq!(budget, 0);
             let sites = counts.sites.unwrap();
             if extra == 1 {
@@ -459,7 +620,7 @@ mod tests {
             }
             let flow = Flow::new(&f);
             let mut budget = 100;
-            simplify(&mut f, &flow, &mut Counts::default(), &mut budget, true, true);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut budget, true, true, true);
             assert_eq!(f.dfg.insts[branch].opcode(), if outer { Op::Jump } else { Op::Brif });
         }
     }
@@ -496,7 +657,7 @@ mod tests {
             super::super::scalar::run(&mut f, &flow, &mut values, &mut 512, true, false);
             assert_eq!(values.branches + values.pruned, 0);
             assert_eq!(f.dfg.resolve_aliases(second) == first, !distinct);
-            simplify(&mut f, &flow, &mut Counts::default(), &mut 512, true, true);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut 512, true, true, true);
             assert_eq!(f.dfg.insts[branch].opcode(), if distinct { Op::Brif } else { Op::Jump });
         }
     }
@@ -544,7 +705,7 @@ mod tests {
                 flow.refresh_scalar(&f, refresh);
                 assert_eq!(flow.invariant(input) == root, canonical && !changed);
             }
-            simplify(&mut f, &flow, &mut Counts::default(), &mut 4096, true, true);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut 4096, true, true, true);
             let expected = if canonical && !changed { Op::Jump } else { Op::Brif };
             assert_eq!(f.dfg.insts[branch].opcode(), expected);
         }
@@ -589,7 +750,7 @@ mod tests {
             let flow = Flow::new(&f);
             let mut count = Counts::default();
             let mut budget = if case == "budget" { f.dfg.num_insts() + 4 } else { 512 };
-            let status = simplify(&mut f, &flow, &mut count, &mut budget, true, case != "disabled");
+            let status = simplify(&mut f, &flow, &mut count, &mut budget, true, case != "disabled", true);
             assert_eq!(status == "budget", case == "budget", "{case}");
             for inst in [first, flag] { assert!(f.layout.inst_block(inst).is_some()); }
             assert_eq!(f.layout.inst_block(redundant).is_none(), matches!(case, "same" | "across"), "{case}");
@@ -672,7 +833,7 @@ mod tests {
                 let flow = Flow::new(&f);
                 let mut counts = Counts::default();
                 let mut budget = if case == "budget" { 4 } else { 100 };
-                let status = simplify(&mut f, &flow, &mut counts, &mut budget, true, true);
+                let status = simplify(&mut f, &flow, &mut counts, &mut budget, true, true, true);
                 assert_eq!(status == "budget", case == "budget");
                 let stable = matches!(case, "same" | "inverse" | "swapped" | "dead-write"
                     | "later-write" | "other-arm");

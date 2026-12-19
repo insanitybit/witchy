@@ -251,6 +251,7 @@ pub(super) struct Pipeline {
     executable: bool,
     across_joins: bool,
     pub(super) guard_checks: bool,
+    bound_inputs: bool,
     sparse: bool,
     revisit: bool,
     revisit_budget: usize,
@@ -400,6 +401,7 @@ impl Pipeline {
         let mut executable = literals;
         let mut across_joins = literals;
         let mut guard_checks = literals;
+        let mut bound_inputs = literals;
         let mut revisit = literals;
         let mut relations = literals;
         let mut residual = literals;
@@ -628,6 +630,7 @@ impl Pipeline {
                 "unroll" => unroll = Some(1),
                 "guards" => guards = false,
                 "guardchecks" => guard_checks = false,
+                "boundinputs" => bound_inputs = false,
                 "literals" => literals = false,
                 _ => return Err(error(format!("unknown native optimization {name}"))),
             }
@@ -804,6 +807,7 @@ impl Pipeline {
             executable: executable && scalar,
             across_joins,
             guard_checks,
+            bound_inputs: bound_inputs && joined,
             sparse: sparse && executable && revisit,
             revisit: revisit && executable && scalar,
             revisit_budget: if revisit && executable && scalar { cap(1 << 18) } else { 0 },
@@ -2449,7 +2453,7 @@ impl Pipeline {
             _ if !self.guards => "disabled",
             None => "no-flow",
             Some(_) if f.dfg.num_insts() < 3 => "tiny",
-            Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins, self.guard_checks),
+            Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins, self.guard_checks, self.bound_inputs),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             report.row(contracts::GUARDS, index, "simplify", counts.sites.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
@@ -2553,7 +2557,7 @@ impl Pipeline {
                     pending.before_values(f, current, true);
                     let mut budget = self.guard_budget.min(self.revisit_budget);
                     let outcome = super::guards::simplify(
-                        f, current, &mut guards, &mut budget, true, self.guard_checks,
+                        f, current, &mut guards, &mut budget, true, self.guard_checks, self.bound_inputs,
                     );
                     self.guard_budget -= guards.visits;
                     self.revisit_budget -= guards.visits;

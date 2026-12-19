@@ -461,10 +461,10 @@ pub(super) const REVISIT: Contract = Contract {
 pub(super) const GUARDS: Contract = Contract {
     name: "guards",
     requires: "current flow",
-    reads: "dominance,predicates,barriers",
+    reads: "dominance,predicates,barriers,alias regions,edge arguments",
     writes: "successors,conditional traps",
     invalidates: "flow,joins,loops,reachable writes,uses",
-    charges: "instructions,dominance predecessor visits",
+    charges: "instructions,dominance predecessor visits,bound inputs",
     consumers: "regions,induction,columns,revisit",
 };
 
