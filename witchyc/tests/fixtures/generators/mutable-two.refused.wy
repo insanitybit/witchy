@@ -1,0 +1,22 @@
+// Refused: two generators hold one `&mut`.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn f(p: &mut P) -> U64:
+    p.bump()
+    yield p.n
+fn main(console: Console<Write>):
+    let mut a = P(1, 2)
+    let mut g = f(&mut a)
+    let mut h = f(&mut a)
+    for x in g:
+        console.print_int(x)
+    for x in h:
+        console.print_int(x)

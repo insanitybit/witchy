@@ -343,7 +343,7 @@ impl Parser {
             for (method, _) in methods.iter_mut() {
                 method.module = module;
                 for (name, ty) in owned {
-                    if capability(ty) { continue; }
+                    if capability(ty) || matches!(ty, Type::Borrow { .. }) { continue; }
                     let receiver = Expr { kind: Expression::Name(name.clone()), span: at.clone() };
                     let callee = Expr { kind: Expression::Field(Box::new(receiver), crate::ast::GIVE_UP.into()), span: at.clone() };
                     method.body.push(Statement::Dispose { name: name.clone(), call: Expr { kind: Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });
@@ -414,6 +414,9 @@ impl Parser {
                 Some(t) if self.copied_record(t, 0) => captures.push((name.clone(), t.clone())),
                 // What the body moves, it takes over: the closure is then called once.
                 Some(t) if !scalar(t) && !matches!(t, Type::Borrow { .. }) && by_value(&text, name) => owned.push((name.clone(), t.clone())),
+                // A `&mut` is taken over too, however the body uses it: one called more than
+                // once would lend it from `&self`, which gives no `&mut`.
+                Some(t @ Type::Borrow { mutable: true, .. }) if once => owned.push((name.clone(), t.clone())),
                 Some(t) if capability(t) => held.push((name.clone(), t.clone())),
                 Some(_) => return Err(refuse(&at, format!("`{name}` is captured by a closure, which holds numbers, Bools, shared references and capabilities that need no finishing in this first version"))),
                 None => return Err(refuse(&at, format!("`{name}` is captured by a closure: give it a type where it is declared (`let {name}: Type = ...`)"))),
@@ -499,9 +502,6 @@ impl Parser {
         captures: Vec<(String, Type)>, held: Vec<(String, Type)>, owned: Vec<(String, Type)>, generic: Generic) -> Result<Expression, Diagnostic> {
         let arity = parameters.len();
         if arity > 8 { return Err(refuse(&at, "a closure takes at most 8 arguments".into())); }
-        if captures.iter().any(|(_, t)| matches!(t, Type::Borrow { .. })) {
-            return Err(refuse(&at, "a closure that takes over an owner holds no reference in this first version".into()));
-        }
         self.call_arities.insert(ONCE - arity);
         // `once fn` that captures nothing: a record has a field.
         let nothing = ("witchy_nothing".to_string(), Type::Named("Bool".into(), Vec::new()));
@@ -555,9 +555,9 @@ impl Parser {
             for (method, _) in methods.iter_mut() {
                 method.module = module;
                 if method.name == "discard" {
-                    // A capability needs no finishing; anything else is given up.
+                    // A capability or a reference needs no finishing; anything else is given up.
                     for (name, ty) in &owned {
-                        if capability(ty) { continue; }
+                        if capability(ty) || matches!(ty, Type::Borrow { .. }) { continue; }
                         let receiver = Expr { kind: Expression::Name(name.clone()), span: at.clone() };
                         let callee = Expr { kind: Expression::Field(Box::new(receiver), crate::ast::GIVE_UP.into()), span: at.clone() };
                         method.body.push(Statement::Dispose { name: name.clone(), call: Expr { kind: Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });
@@ -577,7 +577,7 @@ impl Parser {
         self.extra.push(discard);
         let name = |n: &String| Expr { kind: Expression::Name(n.clone()), span: at.clone() };
         let values = if empty { vec![Expr { kind: Expression::Bool(false), span: at.clone() }] } else { captures.iter().map(|(n, _)| name(n))
-            .chain(held.iter().chain(&owned).map(|(n, _)| Expr { kind: Expression::Unary("move", Box::new(name(n))), span: at.clone() })).collect() };
+            .chain(held.iter().chain(&owned).map(|(n, t)| if matches!(t, Type::Borrow { .. }) { name(n) } else { Expr { kind: Expression::Unary("move", Box::new(name(n))), span: at.clone() } })).collect() };
         Ok(Expression::Call(Box::new(Expr { kind: Expression::Name(record), span: at.clone() }), values))
     }
 }

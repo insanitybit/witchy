@@ -1,0 +1,18 @@
+// A generator holds a `&mut`: each step lends it on from there, and the caller has it back after.
+import console
+import vec
+type P:
+    n: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn stepper(p: &mut P) -> U64:
+    p.bump()
+    yield p.n
+    p.bump()
+    yield p.n
+fn main(console: Console<Write>):
+    let mut a = P(1)
+    for x in stepper(&mut a):
+        console.print_int(x)
+    console.print_int(a.n)

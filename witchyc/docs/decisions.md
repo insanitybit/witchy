@@ -8576,3 +8576,13 @@ The [Cores guide](cores.md) describes the public operations.
   inside an expression was the alternative; the native passes learn a local's facts from `Set`
   alone and would not have seen it. `&mut` through one still needs the reference bound first,
   as a write does (`references/part*.wy`).
+- **Generators and `once fn` closures hold `&mut`** (2026-12-19). Both refused it from before a
+  record could hold one. A generator's record now holds its `&mut` parameter as any record
+  does. A step binds the parameter to `&mut *self.p`, so a reference yielded or kept over a
+  `yield` borrows the record, and the checker's ordinary rules refuse a later step that writes
+  beside it. A generator that yields a reference while it holds a `&mut` is a
+  `LendingIterator`. A `once fn` takes the `&mut` over and may hold `&` beside what it owns;
+  `'static` on every API that starts a task or a thread keeps both out of work that outlives
+  the call. A closure called more than once still holds no `&mut`: it is called through
+  `&self`. That needs a third call trait, `&mut self`, and no program here asked for one
+  (`generators/mutable-*.wy`, `closures/once-mutable*.wy`).

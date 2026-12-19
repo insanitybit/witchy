@@ -1,0 +1,21 @@
+// A reference into a held `&mut` may be kept over a `yield`, until what it points at changes.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn f(p: &mut P) -> U64:
+    let q: &U64 = &p.n
+    yield *q
+    yield *q + 1
+    p.bump()
+fn main(console: Console<Write>):
+    let mut a = P(1, 2)
+    for x in f(&mut a):
+        console.print_int(x)
+    console.print_int(a.n)

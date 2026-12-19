@@ -1,0 +1,22 @@
+// Refused: a step writes a shorter-lived reference through the slot.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn f(slot: &mut &U64, x: &U64) -> U64:
+    *slot = x
+    yield 1
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let mut s = &o
+    if true:
+        let t: U64 = 5
+        for x in f(&mut s, &t):
+            console.print_int(x)
+    console.print_int(*s)

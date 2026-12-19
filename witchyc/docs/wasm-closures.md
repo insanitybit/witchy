@@ -308,7 +308,10 @@ a value of its type: a number or a record of numbers needs nothing, an owner has
 Where the end of a scope has no way, the type's own method `discard` is called, as `Socket`
 has one. A type with neither is not taken over (`once-no-discard.refused.wy`). So what a
 closure takes over needs what a declared record of the same fields needs, and no more.
-It holds no reference in this first version. It may take
+It may hold references too. A `once fn` takes over a `&mut` its body uses, however it uses it:
+the caller has what it lends back once the closure is run or given up (`once-mutable*.wy`). A
+plain `fn` does not: it is called through `&self`, which gives no `&mut`. Work that may outlive
+the call or go to another thread is bounded `'static`, so it holds none. It may take
 arguments: `fn(extra: U64) -> U64: total(numbers, extra)` is a `once fn(U64) -> U64`, called
 `work.call_once(100)` (`once-argument.wy`); only one with none can be a task's work.
 One with no arguments may give back any owned type, not only a number: a

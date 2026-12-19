@@ -1,0 +1,36 @@
+// What a step lends out of a held `&mut` borrows the generator, for a `for` to write through.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn cells(p: &mut [U64]) -> &mut U64:
+    let mut i: U64 = 0
+    while i < p.len():
+        yield &mut p[i]
+        i += 1
+gen fn nested(p: &mut P, k: U64) -> U64:
+    for i in 0..k:
+        if i == 1:
+            continue
+        p.n += i
+        yield p.n
+    p.m = 50
+fn main(console: Console<Write>):
+    let mut a: [U64; 3] = [1, 2, 3]
+    for x in cells(a.slice_mut()):
+        *x = *x * 10
+    console.print_int(a[0] + a[1] + a[2])
+    let mut p = P(1, 2)
+    for x in nested(&mut p, 4):
+        console.print_int(x)
+    console.print_int(p.m)
+    for x in nested(&mut p, 4):
+        if x > 6:
+            break
+    console.print_int(p.m + p.n)

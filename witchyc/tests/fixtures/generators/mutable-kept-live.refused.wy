@@ -1,0 +1,20 @@
+// Refused: `q` is kept over a `yield` and read after `p` changed.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn f(p: &mut P) -> U64:
+    let q: &U64 = &p.n
+    yield *q
+    p.bump()
+    yield *q
+fn main(console: Console<Write>):
+    let mut a = P(1, 2)
+    for x in f(&mut a):
+        console.print_int(x)

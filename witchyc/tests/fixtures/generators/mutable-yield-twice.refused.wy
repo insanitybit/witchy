@@ -1,0 +1,27 @@
+// Refused: two steps' `&mut` to one field at once.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn parts(p: &mut P) -> &mut U64:
+    yield &mut p.n
+    yield &mut p.n
+fn main(console: Console<Write>):
+    let mut a = P(1, 2)
+    let mut g = parts(&mut a)
+    match g.next():
+        Some(x):
+            match g.next():
+                Some(y):
+                    *x = 3
+                    *y = 4
+                None:
+                    return
+        None:
+            return

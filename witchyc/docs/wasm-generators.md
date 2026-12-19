@@ -60,7 +60,8 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   parameter read as `()` (`generic-capability.refused.wy`). Arguments may also be shared references
   and slices: `gen fn evens(items: &[U64]) -> U64` walks a container, and the generator then
   keeps what it borrows lent while it is in use (`generators/over-slice.wy`, `over-vec.wy`,
-  `over-slice-changed.refused.wy`, `over-slice-escape.refused.wy`). What the record keeps
+  `over-slice-changed.refused.wy`, `over-slice-escape.refused.wy`). One may be a `&mut`: the
+  record holds it, and each step lends it on from there (`generators/mutable-*.wy`). What the record keeps
   holds no capability as written (`generators/*.refused.wy`); a function value it is given
   may (below). Arguments may be owners:
   `gen fn above(items: Vec<U64>, limit: U64)` holds the Vec, its steps borrow it, and
@@ -205,6 +206,12 @@ parameter, or a method of one called on it) lends from its own record: it is a
 `LendingIterator`, not an `Iterator`, and each item is in use only until the next step
 (`iterators/generator-points-in.refused.wy`, `lending-generator-map.refused.wy`). One that
 yields what its parameters borrow is an `Iterator`.
+
+One that holds a `&mut` and yields a reference lends from its own record too, whatever the
+reference points at: the next step may write there (`generators/mutable-yield-live.refused.wy`).
+A step may write a reference through a `&mut &'a T` parameter only where the record's one
+lifetime shows it lives long enough. It does not for another parameter's `&'a T`, though both
+name `'a`, so that is refused (a limit of the record, not of the rule).
 
 A parameter may be a function value: `f: fn(U64) -> U64 nosuspend`, `each: &fn(U64) -> ()
 nosuspend`, or a type parameter bounded by a function type. The record is generic over the

@@ -1,0 +1,18 @@
+// Refused: work bounded `'static` holds no reference.
+import console
+type P:
+    n: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+fn take(p: &mut P) -> U64:
+    p.bump()
+    return p.n
+fn run(f: once fn() -> U64) -> U64:
+    return f()
+fn start<F: Any + once fn() -> U64 + 'static>(f: F) -> U64:
+    return f()
+fn main(console: Console<Write>):
+    let mut a = P(1)
+    let r: &mut P = &mut a
+    console.print_int(start(once fn() -> U64: take(r)))

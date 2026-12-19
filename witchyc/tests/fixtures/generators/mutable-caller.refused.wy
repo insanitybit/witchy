@@ -1,0 +1,20 @@
+// Refused: the caller uses what the generator holds.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn f(p: &mut P) -> U64:
+    p.bump()
+    yield p.n
+fn main(console: Console<Write>):
+    let mut a = P(1, 2)
+    let mut g = f(&mut a)
+    console.print_int(a.n)
+    for x in g:
+        console.print_int(x)

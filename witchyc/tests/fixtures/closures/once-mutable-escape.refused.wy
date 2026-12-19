@@ -1,0 +1,22 @@
+// Refused: its result points into `b`, which ends first.
+import console
+type P:
+    n: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+fn take(p: &mut P) -> U64:
+    p.bump()
+    return p.n
+fn run(f: once fn() -> U64) -> U64:
+    return f()
+fn main(console: Console<Write>):
+    let mut a = P(1)
+    let mut kept = &a
+    let o = P(3)
+    if true:
+        let mut b = P(2)
+        let r: &mut P = &mut b
+        let f = once fn() -> &P: r
+        kept = f()
+    console.print_int(kept.n)

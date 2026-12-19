@@ -1,0 +1,18 @@
+// Refused: the closure holds what `r` lends.
+import console
+type P:
+    n: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+fn take(p: &mut P) -> U64:
+    p.bump()
+    return p.n
+fn run(f: once fn() -> U64) -> U64:
+    return f()
+fn main(console: Console<Write>):
+    let mut a = P(1)
+    let r: &mut P = &mut a
+    let f = once fn() -> U64: take(r)
+    r.bump()
+    console.print_int(run(f))

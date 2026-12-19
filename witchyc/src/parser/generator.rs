@@ -743,11 +743,11 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     if !f.requires.is_empty() || !f.ensures.is_empty() { return Err(refuse(&span, "a `gen fn` states no contract yet")); }
     // A generator is stepped many times; the brand of an opening is given once, to one call.
     if f.bounds.iter().flatten().any(|b| b == "Fresh") { return Err(refuse(&span, "a `gen fn` makes no new numbering: a `Fresh` type parameter belongs to a function opened once by `with`")); }
-    // The record keeps the arguments between steps: numbers, Bools, and shared references or
-    // slices. With one, the record is a view that keeps the loan while the generator is in use;
-    // `next` reads its parameters and never writes them, as a `&mut` to a view requires
-    // (docs/design-references-to-views.md, step 2). No capability or owner.
-    if f.parameters.iter().any(|(_, ty)| matches!(ty, Type::Borrow { mutable: true, .. })) { return Err(refuse(&span, "a parameter of a `gen fn` is a number, a Bool, a shared reference (`&T`, `&[T]`) or an owner")); }
+    // The record keeps the arguments between steps: numbers, Bools, references and slices. With a
+    // reference, the record is a view that keeps the loan while the generator is in use
+    // (docs/design-references-to-views.md, step 2). A `&mut` stays in the record, as in any
+    // field: a step lends it on from there, so what it yields out of it borrows the generator.
+    let unique = |ty: &Type| matches!(ty, Type::Borrow { mutable: true, .. });
     // Owners may be handed in (`gen fn serve(socket: Socket, buffer: Vec<U8>)`): the generator
     // holds them, its steps borrow them, and `finish` hands them back, one as itself and several
     // as an anonymous record of them (docs/wasm-generators.md).
@@ -861,8 +861,10 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     for (name, ty) in &f.parameters {
         // A sequence stepped where it is kept.
         if sources.contains(name) { continue; }
-        // An owner stays in the record; a step borrows it.
-        let (ty, value) = if owned.iter().any(|(n, _)| n == name) {
+        // An owner stays in the record; a step borrows it. So does a `&mut`.
+        let (ty, value) = if unique(ty) {
+            (ty.clone(), flat.expr(Expression::Unary("&mut", Box::new(flat.expr(Expression::Unary("*", Box::new(flat.field(name))))))))
+        } else if owned.iter().any(|(n, _)| n == name) {
             (Type::borrow(false, ty.clone()), flat.expr(Expression::Unary("&", Box::new(flat.field(name)))))
         } else { (ty.clone(), flat.field(name)) };
         body.push(Statement::Bind { mutable: false, name: name.clone(), ty: Some(ty), value, proof: None });
@@ -892,7 +894,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // `LendingIterator`, not an `Iterator`, whose items outlive the step (LIFETIMES-DESIGN §5.1).
     // Only a reference, or a value of a type that may hold one, can point into what it holds:
     // a value of one of its type parameters was given to it, not made of its owners.
-    let lends = may_lend(&element, &f.generics) && (!owned.is_empty() || pointing);
+    let lends = may_lend(&element, &f.generics) && (!owned.is_empty() || pointing || f.parameters.iter().any(|(_, ty)| unique(ty)));
     let made = Made::Step { lent: lends };
     let next = Function {
         const_fn: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),

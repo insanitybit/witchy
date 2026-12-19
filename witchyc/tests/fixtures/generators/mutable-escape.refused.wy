@@ -1,0 +1,21 @@
+// Refused: the generator outlives what it holds.
+import console
+import vec
+import iter
+import string
+type P:
+    n: U64
+    m: U64
+impl P:
+    fn bump(self: &mut Self):
+        self.n += 1
+gen fn f(p: &mut P) -> U64:
+    yield p.n
+fn main(console: Console<Write>):
+    let mut o = P(1, 1)
+    let mut g = f(&mut o)
+    if true:
+        let mut a = P(1, 2)
+        g = f(&mut a)
+    for x in g:
+        console.print_int(x)
