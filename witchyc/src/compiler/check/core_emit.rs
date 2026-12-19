@@ -1773,6 +1773,13 @@ impl<'e, 'p> Body<'e, 'p> {
         let module = self.f.module;
         match &callee.kind {
             a::Expression::Name(n) if self.lookup(n).is_some() => out("call of a function value", n.clone()),
+            // `#static_utf8_literal(i)`: the bytes of a text literal, which last the whole run and
+            // borrow nothing (calls.rs). It is the text literal the core already has.
+            a::Expression::Name(n) if n == "#static_utf8_literal" => {
+                let t = self.e.layouts.str_borrow();
+                let f = self.e.op("text");
+                self.temp(format!("(call {f})"), t)
+            }
             a::Expression::Name(n) => {
                 if self.e.layouts.is_variant(n) || matches!(n.as_str(), "Ok" | "Err") || (self.e.layouts.has_record(n) && !self.e.signatures.contains_key(n.as_str())) { return self.construct(n, args, expected); }
                 let key = self.resolve(n, module).ok_or_else(|| Out { reason: "callee without a signature", detail: n.clone() })?;
@@ -1837,6 +1844,18 @@ impl<'e, 'p> Body<'e, 'p> {
                 }
                 if let Ty::Borrow { mutable, pointee: Pointee::Slice(id) } = rt { return self.slice_method(rv, mutable, id, method, args); }
                 let owner_ty = match rt { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+                // `clock.now_ms()`, `random.next_u64()`: a number read from a host handle, which is
+                // lent for the call and not kept (calls.rs, the raw host operations).
+                if args.is_empty() && matches!((method.as_str(), owner_ty), ("now_ms", Ty::Host(crate::compiler::host::Host::Clock)) | ("next_u64", Ty::Host(crate::compiler::host::Host::Rand))) {
+                    let lent = match (&rv, rt) {
+                        (Val::Place(p, _), Ty::Host(_)) => { let ty = self.borrow_ty(false, rt)?; let s = format!("(& {})", self.place_text(p)); self.temp(s, ty)? }
+                        (Val::Place(..), Ty::Borrow { mutable: false, .. }) => rv,
+                        _ => return out("receiver", format!("{method} on {}", self.e.show(rt))),
+                    };
+                    let handle = self.operand(lent, Use::Pass)?;
+                    let f = self.e.op("host-read");
+                    return self.temp(format!("(call {f} {handle})"), Ty::U64);
+                }
                 let Some(owner) = self.e.layouts.impl_owner(owner_ty).map(|c| c.into_owned()) else { return out("method", format!("on {}", self.e.show(rt))) };
                 let key = format!("{owner}.{method}");
                 if matches!(rt, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool) && self.resolve(&key, module).is_none() { return self.number_op(method, Some(rv), args); }
@@ -2411,6 +2430,7 @@ impl Emitter<'_> {
         let (name, params, result) = match which {
             "neg" => ("op-unary", "(params (x int))", "int"),
             "text" => ("text-literal", "(params)", "(& static int)"),
+            "host-read" => ("host-read", "(lt a) (params (h (& a int)))", "int"),
             "print-bytes" => ("console-print-bytes", "(lt a b) (params (console (& a int)) (bytes (& b int)))", "int"),
             "print" => ("console-print", "(lt a) (params (console (& a int)) (x int))", "int"),
             // A slice's own operations (calls.rs): what is lent is lent from the slice.

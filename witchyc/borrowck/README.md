@@ -527,6 +527,9 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
 - `*c.at`, a `&mut` in a field behind a reference, lends the whole record and gives back a loan
   of the field's referent, which is stricter than the compiler, never looser;
 - a value's disposal at its scope's end is a call of its `discard`, where the checker put it;
+- the bytes of a text literal (`#static_utf8_literal`) are the core's text literal, which borrows
+  nothing; `clock.now_ms()` and `random.next_u64()` lend the handle for the call and give a
+  number, as the checker's rule for them says (`host-read`);
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
@@ -632,11 +635,12 @@ accepts and that reads freed memory.
 
 `loans fixtures --coverage FILE` also says how far the comparison goes. It is a report and never
 fails a run: `t/test borrowck` writes it beside its cache, prints the summary, and says what
-changed since the report that was there. The numbers below are of 2026-12-19, at `c8a55619`.
+changed since the report that was there. The numbers below are of 2026-12-19, with the text
+literal's bytes and the host's clock and random reads lowered.
 
-- **Functions inside.** Of the 17418 functions the compiler judged, 11254 are inside the model
-  (64.6%); 765 more it never reached. The headline above counts those 765 too.
-- **Outside, by kind of reason.** 4446 for reading a callee or a signature (a trait's method on
+- **Functions inside.** Of the 17418 functions the compiler judged, 11301 are inside the model
+  (64.9%); 765 more it never reached. The headline above counts those 765 too.
+- **Outside, by kind of reason.** 4399 for reading a callee or a signature (a trait's method on
   a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1396 for a
   place or where a value is kept (an index, a pattern, an anonymous record), 120 for another
   lowering, 202 for something that is not about loans. A reason the tool does not know is
@@ -647,7 +651,7 @@ changed since the report that was there. The numbers below are of 2026-12-19, at
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 2235 of the functions inside (19.9%) call an operation that
+- **Inside by an assumption.** 2237 of the functions inside (19.8%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
@@ -661,7 +665,7 @@ changed since the report that was there. The numbers below are of 2026-12-19, at
   references it judges written through a place (`write_into`) in each function, and `emit-core`
   writes them as `;; loans NAME SHARED UNIQUE WRITES`. A call's arguments and a method's
   receiver are loans too, so this is every function that lends anything. Of the 10145 that do,
-  5635 are inside the model (55.5%): less than of all functions, as the functions outside are
+  5645 are inside the model (55.6%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
 
