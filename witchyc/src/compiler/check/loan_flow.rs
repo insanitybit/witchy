@@ -390,6 +390,8 @@ impl Checker<'_> {
         // `nodes: &'a Arena<Node<'a>>`), judged by the parameter's own lifetime. (Of a `&mut`
         // one, `return` says what the result must name, below.)
         if self.decode(root).1 == [VIEW_ITSELF, 0] { return false; }
+        // `&w.s` of a part that holds references (`storage_loan`): this frame's, as `&w` is.
+        if let [_, .., VIEW_ITSELF] = self.decode(root).1 { return false; }
         if self.decode(root).1 == [VIEW_ITSELF] { let id = self.decode(root).0; return id < self.parameters && matches!(self.locals[id as usize].ty, Ty::Borrow { mutable: false, .. }); }
         // What a reference parameter points through is the caller's, and so is what a
         // parameter given by value carries at a lifetime position of its type.

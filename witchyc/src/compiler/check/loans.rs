@@ -79,6 +79,9 @@ impl Checker<'_> {
     pub(super) fn overlaps(&self, a: u32, b: u32) -> bool {
         let _loan_time = crate::compiler::loan_time::span();
         let ((la, pa), (lb, pb)) = (self.decode(a), self.decode(b));
+        // A part's own storage (`storage_loan`) is where its path leads.
+        let place = |path: &'_ [u32]| if path.len() > 1 && path.last() == Some(&VIEW_ITSELF) { path.len() - 1 } else { path.len() };
+        let (pa, pb) = (&pa[..place(pa)], &pb[..place(pb)]);
         // What a parameter's referent borrows (`THROUGH`, always a shared loan) is the caller's,
         // beyond the referent: changing the referent, or lending it, never reaches it.
         if (pa.first() == Some(&THROUGH)) != (pb.first() == Some(&THROUGH)) { return false; }
@@ -107,6 +110,17 @@ impl Checker<'_> {
         let entry = (place.identity, path);
         let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
         FIELD_LOAN + index as u32
+    }
+    /// The loan `&place` takes on the place itself. A part of a local that holds references is
+    /// storage of this frame like any other, and the path alone does not say so: it also stands
+    /// for what a `&mut` there points at (`reborrow_field`). `VIEW_ITSELF` ends the path of the
+    /// storage, so what the part holds may outlive the frame and a reference to the part may not.
+    pub(super) fn storage_loan(&mut self, place: &Place) -> u32 {
+        let loan = self.loan_id(place);
+        if place.pointer || place.projections.is_empty() || !self.layouts.view(place.root_ty) || !self.layouts.lends(place.ty) { return loan; }
+        let mut path = self.decode(loan).1.to_vec();
+        path.push(VIEW_ITSELF);
+        self.path_loan(place.identity, path)
     }
     /// The loan id of a path of a local, made where it is first asked for.
     pub(super) fn path_loan(&mut self, local: u32, path: Vec<u32>) -> u32 {

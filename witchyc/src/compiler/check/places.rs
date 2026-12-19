@@ -301,7 +301,7 @@ impl Checker<'_> {
                 self.parted = Some((expr.span.clone(), Held { variants: None, ..held.clone() }));
             }
         } else {
-            let id = self.loan_id(&place);
+            let id = self.storage_loan(&place);
             self.loan(id, mutable)?;
             // `&x` of a value of a type parameter (or a part of one that is): the reference
             // points into this frame, and what it reaches holds what `x` carries, the caller's

@@ -8521,3 +8521,9 @@ The [Cores guide](cores.md) describes the public operations.
   is the value, a reborrow of the field and the store, in that order. A step through a
   reference inside `Place` would also allow `&view.item.size`; it would change every pass that
   reads a place, the alias analyses included, to save one name, so it was not done.
+- **A part of a view is storage of its frame** (2026-12-18). `&w.s`, where the part `w.s` holds
+  references itself, took a loan on the path `w.s`. A path also stands for what a `&mut` held
+  there points at, so `return &w.s` was judged to be the caller's data and returned a pointer
+  into the dead frame (`references/part-returned*.refused.wy`). The loan on such a part now
+  ends in the marker a whole view's loan has (`storage_loan`). A call whose result keeps only
+  what the part holds ends the loan on the part itself, as it does for a whole view.

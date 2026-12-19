@@ -1,0 +1,22 @@
+// Refused: `&w.s` points into this function's frame, though what `w.s` holds is the caller's.
+import console
+type R<'a>:
+    r: &'a U64
+    n: U64
+type W<'a>:
+    s: R<'a>
+    k: U64
+fn part<'a>(x: &'a U64) -> &'a R<'a>:
+    let w = W(R(x, 41), 1)
+    return &w.s
+fn clobber(a: U64) -> U64:
+    let t: [U64; 8] = [a, a + 1, a + 2, a + 3, a + 4, a + 5, a + 6, a + 7]
+    let mut s: U64 = 0
+    for i in 0..8:
+        s += t[i]
+    return s
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let p = part(&x)
+    console.print_int(clobber(100))
+    console.print_int(p.n)

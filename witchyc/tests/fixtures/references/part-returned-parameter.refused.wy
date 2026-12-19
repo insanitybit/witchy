@@ -1,0 +1,9 @@
+// Refused: the same of a parameter given by value.
+type R<'a>:
+    r: &'a U64
+type W<'a>:
+    s: R<'a>
+fn part<'a>(w: W<'a>) -> &'a R<'a>:
+    return &w.s
+fn main():
+    return

@@ -1,0 +1,18 @@
+// Refused: `kept` outlives the block `w` is declared in.
+import console
+type R<'a>:
+    r: &'a U64
+    n: U64
+type W<'a>:
+    s: R<'a>
+    k: U64
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let first = R(&x, 1)
+    let mut kept = &first
+    let mut go = true
+    while go:
+        let w = W(R(&x, 41), 1)
+        kept = &w.s
+        go = false
+    console.print_int(kept.n)

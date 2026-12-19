@@ -518,10 +518,8 @@ impl Checker<'_> {
             let entry = (place.identity, vec![VIEW_ITSELF]);
             match self.paths.iter().position(|known| *known == entry) { Some(at) => FIELD_LOAN + at as u32, None => return }
         } else {
-            // A part of a local that itself holds a reference has no loan of its own to end.
-            if !place.pointer && self.layouts.lends(place.ty) { return; }
             let place = place.clone();
-            self.loan_id(&place)
+            self.storage_loan(&place)
         };
         let root = if mutable { own | UNIQUE } else { own };
         if !self.free_carried(mark, root) { return; }
@@ -593,7 +591,7 @@ impl Checker<'_> {
             // At a reference parameter whose own lifetime the result does not name, the place
             // lent is not made into the result; what it holds is.
             let own_free = (matches!(sig.params[p], Ty::Borrow { .. }) && !sig.reading.allows(Lifetime::Own(p))) || free.contains(&p);
-            let lent = match &args[p].kind { Value::Address(place) if own_free && !place.pointer => Some(self.loan_id(&place.clone())), _ => None };
+            let lent = match &args[p].kind { Value::Address(place) if own_free && !place.pointer => Some(self.storage_loan(&place.clone())), _ => None };
             // What a place lent here holds: nothing to check where its type holds no reference
             // (a value of this function's type parameter there was checked where it was made);
             // else what its local holds, or what a parameter it is reached through holds.
