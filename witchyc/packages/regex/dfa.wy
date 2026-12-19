@@ -729,6 +729,12 @@ fn wade_bytes(program: &Program, dfa: &Dfa, text: &[U8], from: U64, first: U64) 
             return Glide(at, row, CALM)
     return Glide(at, row, 0)
 
+// How long what led to an action is: a byte, or the sequence it begins if the byte alone did not.
+fn size_at(classes: &[U8], table: &[U32], row: U64, byte: U64) -> U64:
+    if U32.to_u64(table[row + U8.to_u64(classes[byte])]) != DECODE:
+        return 1
+    return if byte < 224: 2 else: if byte < 240: 3 else: 4
+
 // Few arguments, and an inner loop that does nothing but go along, so that all the loop uses
 // stays in registers.
 fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, soon: Bool) -> Glide:
@@ -763,10 +769,8 @@ fn glide(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, first: U64, s
             if entry == 0:
                 return Glide(at, row, 0)
             if entry >= ACTION:
-                // Whether it was a byte or a sequence that did it.
-                let byte = U8.to_u64(text[at])
-                if !(*program).bytes && U32.to_u64(table[row + U8.to_u64(classes[byte])]) == DECODE:
-                    size = if byte < 224: 2 else: if byte < 240: 3 else: 4
+                if !(*program).bytes:
+                    size = size_at(classes, table, row, U8.to_u64(text[at]))
         if entry < ACTION:
             return Glide(at, row, entry)
         let next = act(dfa, entry - ACTION, at)
@@ -1177,7 +1181,7 @@ pub fn dismiss(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchore
     if first == 0 || (*dfa).skips || !(*dfa).usable:
         return UNSURE
     let table = (*dfa).table.as_slice()
-    let stop = U64.min(text.len(), from + MOST_DISMISSED)
+    let stop = U64.min(text.len(), from + MOST_QUICK)
     let far = ride((*program).tables.as_slice(), table, text.part(0, stop), from, first)
     let mut entry = far.entry
     if entry == 0 && far.at == text.len():
@@ -1192,11 +1196,92 @@ pub fn dismiss(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchore
     (*dfa).registers[GOT_TO] = far.at
     return UNSURE
 
+// A search of few bytes by the table alone, with the same result as `run`. Where something else is
+// needed, as a state not made yet, it gives UNFINISHED and the next `run` goes on from there. To set up
+// `run` takes longer than most short texts and matches do. `text` is to be searched to its end.
+pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored: Bool, soon: Bool, slots: &mut [U64]) -> U64:
+    if (*dfa).skips || !(*dfa).usable || ((*dfa).tags == 0 && slots.len() != 0):
+        return UNFINISHED
+    let mut row = (*dfa).registers[GOT_ROW]
+    let mut at = from
+    if row != 0:
+        // `dismiss` has been here.
+        at = (*dfa).registers[GOT_TO]
+        (*dfa).registers[GOT_ROW] = 0
+    else:
+        let left = if (*dfa).care == 0: 0 else: before(program, text, from)
+        let key = (left & (*dfa).care) + (if anchored: 128 else: 0)
+        row = U32.to_u64((*dfa).starts[key])
+        if row == 0:
+            return UNFINISHED
+    (*dfa).registers[ACCEPT] = 0
+    let classes = (*program).tables.as_slice()
+    while true:
+        let table = (*dfa).table.as_slice()
+        let mut entry: U64 = 0
+        // Where nothing happens for longer `run` has better ways to go on.
+        let stop = U64.min(text.len(), at + CALM_AFTER)
+        let near = U64.min(stop, at + 12)
+        while at < near:
+            entry = U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))])
+            if entry >= SPECIAL:
+                break
+            row = entry
+            at += 1
+        if entry < SPECIAL && at < stop:
+            let far = ride(classes, table, text.part(0, stop), at, row)
+            at = far.at
+            row = far.row
+            entry = far.entry
+        let mut size: U64 = 1
+        if entry == DECODE && !(*program).bytes:
+            let far = wade(classes, table, (*dfa).block.as_slice(), (*dfa).pages.as_slice(), text.part(0, stop), at, row)
+            at = far.at
+            row = far.row
+            entry = far.entry
+            if entry >= ACTION:
+                size = size_at(classes, table, row, U8.to_u64(text[at]))
+        let last = at == text.len()
+        if last:
+            entry = U32.to_u64(table[row + (*program).classes])
+        if entry == DEAD:
+            break
+        if entry < ACTION || !affords(dfa, entry - ACTION):
+            if last && entry < SPECIAL:
+                break
+            (*dfa).registers[GOT_ROW] = row
+            (*dfa).registers[GOT_TO] = at
+            return UNFINISHED
+        row = act(dfa, entry - ACTION, at)
+        if last || row == DEAD || (soon && (*dfa).registers[ACCEPT] != 0):
+            break
+        if row >= SPECIAL:
+            // What `run` makes of this it has to see for itself, and it can only look at whole bytes.
+            return UNFINISHED
+        at += size
+    return conclude(dfa, NONE, slots)
+
+// Pay for the registers an action moves, if what is left allows it.
+fn affords(dfa: &mut Dfa, action: U64) -> Bool:
+    let moved = U32.to_u64((*dfa).acts[action + 3]) - U32.to_u64((*dfa).acts[action + 2])
+    let left = (*dfa).registers[LEFT]
+    if moved == 0 || left == UNSET:
+        return true
+    if left <= moved + ACT_COST:
+        return false
+    (*dfa).registers[LEFT] = left - moved - ACT_COST
+    return true
+
+// In a longer text it pays to see how the search is getting on.
+const MOST_QUICK: U64 = 256
+pub const UNFINISHED: U64 = 4294967292
+
 pub const UNSURE: U64 = 0
 pub const ABSENT: U64 = 1
 pub const PRESENT: U64 = 2
 
-// As `dismiss` for a pattern that only matches at the end of a text, by the last few bytes of it.
+// Whether a pattern that only matches at the end of a text does, if the last few bytes of it tell.
+// PRESENT only with `soon`, when any match will do.
 pub fn dismiss_end(rear: &Rear, text: &[U8], soon: Bool) -> U64:
     if (*rear).dfas.len() == 0:
         return UNSURE
@@ -1224,9 +1309,6 @@ fn last_few(classes: &[U8], table: &[U32], text: &[U8], first: U64, edge: U64) -
         row = entry
     return if at == 0: U32.to_u64(table[row + edge]) else: 0
 
-// In a longer text it pays to see how the search is getting on.
-const MOST_DISMISSED: U64 = 256
-
 // As the PikeVM's search, with slots[0] and slots[1] the match and the rest its groups when
 // the automaton has tags for them. GAVE_UP when the PikeVM should do it.
 pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], from: U64, to: U64, anchored: Bool, soon: Bool, slots: &mut [U64]) -> U64:
@@ -1239,8 +1321,9 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
     let mut at = from
     let mut row: U64 = 0
     let mut idle = true
-    (*dfa).registers[ACCEPT] = 0
-    if (*dfa).registers[GOT_ROW] != 0:
+    if (*dfa).registers[GOT_ROW] == 0:
+        (*dfa).registers[ACCEPT] = 0
+    else:
         row = (*dfa).registers[GOT_ROW]
         at = (*dfa).registers[GOT_TO]
         (*dfa).registers[GOT_ROW] = 0
@@ -1346,6 +1429,10 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
         idle = entry == IDLE
         row = entry
         at += size
+    return conclude(dfa, found, slots)
+
+// What a search found, once it is over.
+fn conclude(dfa: &mut Dfa, found: U64, slots: &mut [U64]) -> U64:
     let end = settle(dfa, found, slots)
     if end != NONE && slots.len() > 1 && (*dfa).registers[LEFT] != UNSET:
         // With more than the whole match to learn, going back is followed by going over it again.

@@ -193,6 +193,18 @@ fn dismissed(regex: &Regex, cache: &mut Cache, which: U64, input: Input, soon: B
     (*dfa).skipped = (*dfa).skipped + input.to
     return ABSENT
 
+// Whether `quick` can be asked: nothing is to be done before the automaton looks at the text. Where
+// `quick` stops `seek` goes on, so this has to be false wherever that would not ask the automaton.
+fn is_plain(regex: &Regex, cache: &Cache, input: Input) -> Bool:
+    if input.to != input.text.len() || (*cache).apart || input.to - input.from < (*regex).least:
+        return false
+    if (*regex).rooted:
+        return input.from == 0
+    let filter = (*regex).filter.cell(0)
+    if !input.anchored && ((*regex).tailed || (*filter).exact):
+        return false
+    return input.from == 0 || (*regex).utf8 || !wants_scalars((*regex).program.cell(0))
+
 // Search with the automaton, or the PikeVM when that gives up.
 // `seen`: whether `sighted` has been asked already.
 fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, soon: Bool, slots: &mut [U64]) -> U64:
@@ -359,6 +371,10 @@ impl Regex:
         if input.from > input.to:
             return false
         let mut none: [U64; 1] = [0]
+        if is_plain(self, cache, input):
+            let found = quick((*self).program.cell(0), (*cache).dfas.cell_mut(0), input.text, input.from, input.anchored || (*self).rooted, true, none.slice_mut().part(0, 0))
+            if found != UNFINISHED:
+                return found != NONE
         return seek(self, cache, 0, input, false, true, none.slice_mut().part(0, 0)) != NONE
 
     pub fn find(self: &Regex, cache: &mut Cache, text: &[U8]) -> Option<Match>:
@@ -375,7 +391,11 @@ impl Regex:
         if input.from > input.to:
             return None
         let mut slots: [U64; 2] = [0; 2]
-        let found = seek(self, cache, 0, input, false, false, slots.slice_mut())
+        let mut found = UNFINISHED
+        if is_plain(self, cache, input):
+            found = quick((*self).program.cell(0), (*cache).dfas.cell_mut(0), input.text, input.from, input.anchored || (*self).rooted, false, slots.slice_mut())
+        if found == UNFINISHED:
+            found = seek(self, cache, 0, input, false, false, slots.slice_mut())
         if found == NONE:
             return None
         return Some(Match(slots[0], slots[1], found))
@@ -396,6 +416,12 @@ impl Regex:
         if input.from > input.to:
             return None
         let which = (*cache).dfas.len() - 1
+        if is_plain(self, cache, input):
+            let told = quick((*self).program.cell(0), (*cache).dfas.cell_mut(which), input.text, input.from, input.anchored || (*self).rooted, false, (*cache).slots.as_mut_slice())
+            if told == NONE:
+                return None
+            if told != UNFINISHED:
+                return Some(Match((*cache).slots[0], (*cache).slots[1], told))
         let mut seen = false
         let filter = (*self).filter.cell(0)
         if is_useful(filter) && !input.anchored && !(*self).rooted && !(*self).tailed:
