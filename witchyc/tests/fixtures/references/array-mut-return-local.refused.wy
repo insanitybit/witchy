@@ -1,0 +1,9 @@
+// Refused: an element would outlive what it points at.
+fn make<'a>(p: &'a mut U64) -> [&'a mut U64; 2]:
+    let mut y: U64 = 2
+    return [p, &mut y]
+
+fn main():
+    let mut x: U64 = 1
+    let mut a = make(&mut x)
+    *a[1] = 3

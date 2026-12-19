@@ -735,4 +735,9 @@ The generated corpus adds nested shared reads, loops, record wrappers and
 assignments during live slot loans to every 64th seed from 2000 onward. To every
 eighth it adds `check_holders`, up to 14 steps drawn freely over two holders, references to
 them, references read out or lent through those, and a `&mut` in a slot, with conflicting
-writes between: 2250 functions, of which both checkers accept about half.
+writes between: 2250 functions, of which both checkers accept about half. To another eighth it
+adds `check_arrays`, up to 10 steps over an array of `&mut`: reads, writes and reborrows
+through literal and variable indexes, and uses of what it borrows. An array is a `struct`
+whose elements share the lifetimes of its one element type. `*a[i]` of an index that is no
+literal, or of an array behind a reference, is an extern that takes a loan of the whole array
+and gives one of what some element points at.

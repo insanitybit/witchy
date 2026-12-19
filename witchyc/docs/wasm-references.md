@@ -326,17 +326,24 @@ for r in &best:
     total += **r
 ```
 
-An array holds `&` references and values that hold them, as a `Vec` does. It keeps lent what
+An array holds references and records that hold them; a `Vec` holds `&` references only. It keeps lent what
 any of its elements borrows, until its last use (`references/array-*.wy`): an index is in
 general known only as the program runs, so the elements' loans are one set. What it still
 refuses:
 
-- A `&mut` element. An implementation limit, shared with `Vec`: two indexes would have to be
-  proved different before two elements could be used at once.
+- Two elements through variable indexes at once. A soundness rule: `a[i]` may be any element, so
+  a loan through it is a loan of the whole array. `a[0]` beside `a[1]` is allowed.
+- A `&mut` repeated (`[&mut x; 2]`), moved out (`let r = a[0]`) or assigned in place
+  (`a[0] = &mut z`). The first two would give it two holders. The third is not built;
+  `replace.replace(&mut a[0], &mut z)` does it and gives back the old one.
 - A reference to a capability, at any depth. A choice, shared with `Vec`: containers store data,
   so authority stays visible in the types of records and parameters.
 - `for r in [&a, &b]`, an array written in the loop's header: give it a name first. An
   implementation limit.
+
+An array of `&mut` is moved, not copied, and is written through where the array itself may be
+written: `*a[i] = v`, `*a[i].at += 1` of a record that holds one, and `for r in &mut a`
+(`references/array-mut*.wy`).
 
 The slot of a reference, a field or an element, is lent like any place: `&rec.r` is a
 `&&'a T` and `&mut rec.r` a `&mut &'a T`, which a callee may retarget

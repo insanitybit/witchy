@@ -1,0 +1,7 @@
+// Refused: a `&` to a slot writes through none.
+fn main():
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&mut x, &mut y]
+    let slot = &a[0]
+    **slot = 5

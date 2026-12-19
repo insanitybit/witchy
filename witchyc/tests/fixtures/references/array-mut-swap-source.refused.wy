@@ -1,0 +1,11 @@
+// Refused: what is put in a slot is lent by the array.
+import replace
+
+fn main():
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut z: U64 = 3
+    let mut a = [&mut x, &mut y]
+    let old = replace.replace(&mut a[0], &mut z)
+    z = 5
+    *a[0] = 8

@@ -1,0 +1,5 @@
+// Refused: a repeated element is a copy, and a `&mut` has one holder.
+fn main():
+    let mut x: U64 = 1
+    let mut a = [&mut x; 2]
+    *a[0] = 7

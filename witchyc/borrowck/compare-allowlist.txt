@@ -21,4 +21,5 @@ tests/fixtures/references/by-value-forwarded.refused.wy main compiler-accepts-mo
 # header comment; Rust accepts each).
 tests/fixtures/borrowed/past-through-local.refused.wy main compiler-refuses-model-accepts  # a `&mut` held in a local lends the view and what the view borrows as one
 tests/fixtures/references/borrows-unbuilt.refused.wy choose compiler-refuses-model-accepts  # a returned sum not built at the `return` is held to every variant's lifetime
+tests/fixtures/references/array-mut-assign-slot.refused.wy main compiler-refuses-model-accepts  # the same, of an array's element
 tests/fixtures/references/field-mut-reassigned.refused.wy main compiler-refuses-model-accepts  # a reference is bound once and not reassigned (strong updates are not implemented)

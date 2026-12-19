@@ -298,6 +298,33 @@ impl<'p> Emitter<'p> {
             return Ok(Adt { name: name.clone(), nlts: n, record: true,
                 variants: vec![(name, vec![("value".into(), t, true)])] });
         }
+        // A fixed array is a flat record in the core. Its elements share the lifetimes of the
+        // one element type, as `[&'a mut T; 2]` says and as the checker keeps one set of loans
+        // for the array: what one element holds, every element may.
+        if let Ty::Aggregate(i) = t
+            && let Some((element, fields)) = self.layouts.get(t).and_then(|a| match a.kind { super::super::semantic_types::Kind::Array(element, _) => Some((element, a.fields.clone())), _ => None })
+        {
+            let one = self.slots(element)?;
+            let mut variants = Vec::new();
+            let mut core_fields = Vec::new();
+            for field in fields {
+                let names: Vec<String> = (0..one).map(|k| format!("p{k}")).collect();
+                let leaf = match self.shape(field.ty)? {
+                    Shape::Ref { .. } | Shape::Int => self.with_names(field.ty, &names),
+                    Shape::Adt(..) => return out("array element holding a record", self.show(field.ty)),
+                };
+                core_fields.push((field.name, field.ty, true, leaf));
+            }
+            let name = self.fresh_name(&format!("Array{}", i));
+            let lts: Vec<String> = (0..one).map(|k| format!("p{k}")).collect();
+            let mut decl = format!("(struct {name}");
+            if !lts.is_empty() { let _ = write!(decl, " (lt {})", lts.join(" ")); }
+            for (fname, _, _, leaf) in &core_fields { let _ = write!(decl, " ({} {leaf})", atom(fname)); }
+            decl.push(')');
+            self.adt_text.push(decl);
+            variants.push((name.clone(), core_fields.into_iter().map(|(n, t, s, _)| (n, t, s)).collect()));
+            return Ok(Adt { name, nlts: lts.len(), record: true, variants });
+        }
         let shown = self.show(t);
         let Some(nominal) = self.layouts.nominal(t).map(str::to_string) else { return out("anonymous record or sum", shown) };
         let args = self.layouts.arguments(t);
@@ -452,6 +479,11 @@ impl<'p> Emitter<'p> {
                 }
                 for (ast_arg, sem) in type_args.into_iter().zip(sem_args) { self.walk(ast_arg, sem, env, names)?; }
                 Ok(())
+            }
+            (a::Type::Array { element, .. }, Shape::Adt(..)) if matches!(t, Ty::Aggregate(_)) => {
+                let element_ty = self.layouts.get(t).and_then(|a| match a.kind { super::super::semantic_types::Kind::Array(e, _) => Some(e), _ => None })
+                    .ok_or_else(|| Out { reason: "array", detail: self.show(t) })?;
+                self.walk(element, element_ty, env, names)
             }
             _ => out("type written another way", format!("{} for {}", ast.render(), self.show(t))),
         }
@@ -1003,6 +1035,48 @@ impl<'e, 'p> Body<'e, 'p> {
         Ok(Some((format!("(call {name} {arg})"), result)))
     }
 
+    /// A place about to be lent, `&mut` where `mutable`.
+    fn lent_place(&mut self, e: &a::Expr, mutable: bool) -> R<Option<(CPlace, Ty)>> {
+        // Only an array's element is reached by a loan of its own; a slot's reborrow is chosen
+        // where it is written (`rvalue_typed`).
+        let element = matches!(&e.kind, a::Expression::Unary("*", inner) if matches!(inner.kind, a::Expression::Index(..)));
+        self.writes = mutable && element;
+        let place = self.try_place(e);
+        self.writes = false;
+        place
+    }
+
+    /// What the `&mut` in an element of a named array points at, `*a[i]`: the array is lent whole
+    /// and gives back a loan of one element's referent. Which element is not said, so the model
+    /// treats it as any of them. A literal index into a local array is a place of its own.
+    fn lent_element(&mut self, element: &a::Expr) -> R<Option<(CPlace, Ty)>> {
+        let a::Expression::Index(base, index) = &element.kind else { return Ok(None) };
+        let a::Expression::Name(name) = &base.kind else { return Ok(None) };
+        let Some(l) = self.lookup(name) else { return Ok(None) };
+        let (array, deref) = match self.locals[l].2 { Ty::Borrow { pointee, .. } => (pointee.ty(), true), t => (t, false) };
+        let Some(super::super::semantic_types::Kind::Array(held, _)) = self.e.layouts.get(array).map(|a| a.kind.clone()) else { return Ok(None) };
+        let Ty::Borrow { mutable: true, pointee } = held else { return Ok(None) };
+        if !deref && matches!(index.kind, a::Expression::Integer(_)) { return Ok(None); }
+        if self.e.slots(held)? != 1 { return Ok(None); }
+        // The index is read, whatever is done with the element.
+        let mutable = std::mem::take(&mut self.writes);
+        let op = if mutable { "&mut" } else { "&" };
+        let Some(whole) = Pointee::from_ty(array) else { return Ok(None) };
+        let (param, result) = (Ty::Borrow { mutable, pointee: whole }, Ty::Borrow { mutable, pointee });
+        let input = self.e.with_names(param, &["s".into(), "a".into()]);
+        let output = self.e.with_names(result, &["s".into()]);
+        let extern_name = self.e.fresh_name("lend-element");
+        let decl = format!("(extern {extern_name} (lt s a) (outlives (a s)) (params (p {input}) (i int)) (result {output}))");
+        self.e.externs.insert(extern_name.clone(), (extern_name.clone(), decl));
+        let at = self.expr(index, Some(Ty::U64))?;
+        let at = self.operand(at, Use::Pass)?;
+        let place = self.place_text(&CPlace { root: l, pf: None, deref, qf: None });
+        let arg = self.temp(format!("({op} {place})"), param)?;
+        let arg = self.operand(arg, Use::Pass)?;
+        let Val::Temp(root, _) = self.temp(format!("(call {extern_name} {arg} {at})"), result)? else { unreachable!() };
+        Ok(Some((CPlace { root, pf: None, deref: true, qf: None }, pointee.ty())))
+    }
+
     /// A right-hand side for an assignment of a whole local: a borrow or a call made in place, or
     /// an operand.
     fn rvalue_typed(&mut self, value: &a::Expr, expected: Option<Ty>) -> R<(String, Ty)> {
@@ -1013,7 +1087,7 @@ impl<'e, 'p> Body<'e, 'p> {
             && let Some(l) = self.lookup(n)
             && let Some(lent) = self.reborrow_slot(l, *op == "&mut")? { return Ok(lent); }
         if let a::Expression::Unary(op @ ("&" | "&mut"), inner) = &value.kind
-            && let Some((p, t)) = self.try_place(inner)? {
+            && let Some((p, t)) = self.lent_place(inner, *op == "&mut")? {
             let mutable = *op == "&mut";
             let ty = self.borrow_ty(mutable, t)?;
             return Ok((format!("({op} {})", self.borrow_place(&p, t)?), ty));
@@ -1070,6 +1144,7 @@ impl<'e, 'p> Body<'e, 'p> {
         match &e.kind {
             a::Expression::Name(n) => Ok(self.lookup(n).map(|l| (CPlace { root: l, pf: None, deref: false, qf: None }, self.locals[l].2))),
             a::Expression::Unary("*", inner) => {
+                if let Some(lent) = self.lent_element(inner)? { return Ok(Some(lent)); }
                 let Some((p, t)) = self.try_place(inner)? else {
                     // `*call()`: the reference the call gave, in a temporary.
                     let v = self.expr(inner, None)?;
@@ -1129,6 +1204,29 @@ impl<'e, 'p> Body<'e, 'p> {
                     Ok(Some((CPlace { pf: Some(fname), ..p }, field.ty)))
                 }
             }
+            a::Expression::Index(inner, index) => {
+                let a::Expression::Integer(index) = index.kind else { return Ok(None); };
+                let Ok(index) = usize::try_from(index) else { return Ok(None); };
+                let Some((p, t)) = self.try_place(inner)? else { return Ok(None) };
+                let (p, t) = match t {
+                    Ty::Borrow { pointee, .. } => {
+                        if p.deref { return out("place too deep", "a place through two references"); }
+                        (CPlace { deref: true, ..p }, pointee.ty())
+                    }
+                    t => (p, t),
+                };
+                let Some(agg) = self.e.layouts.get(t).cloned() else { return Ok(None) };
+                if !matches!(agg.kind, super::super::semantic_types::Kind::Array(..)) { return Ok(None); }
+                let Some(field) = agg.fields.get(index) else { return Ok(None) };
+                let name = index.to_string();
+                if p.deref {
+                    if p.qf.is_some() { return out("place too deep", "two fields behind a reference"); }
+                    Ok(Some((CPlace { qf: Some(name), ..p }, field.ty)))
+                } else {
+                    if p.pf.is_some() { return out("place too deep", "a field of a field"); }
+                    Ok(Some((CPlace { pf: Some(name), ..p }, field.ty)))
+                }
+            }
             a::Expression::Unary("move", inner) => self.try_place(inner),
             _ => Ok(None),
         }
@@ -1143,7 +1241,7 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Float(_) => Ok(Val::Const(0)),
             a::Expression::Unary(op @ ("&" | "&mut"), inner) => {
                 let mutable = *op == "&mut";
-                match self.try_place(inner)? {
+                match self.lent_place(inner, mutable)? {
                     Some((p, t)) => { let ty = self.borrow_ty(mutable, t)?; self.temp(format!("({op} {})", self.borrow_place(&p, t)?), ty) }
                     None => {
                         if mutable { return out("borrow of a value with no name", "&mut of a temporary"); }
@@ -1182,7 +1280,31 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Field(..) => out("field", "a field the core cannot reach"),
             a::Expression::Index(..) => out("index", ""),
             a::Expression::Record(_) | a::Expression::Inject(..) => out("anonymous record or sum", "value"),
-            a::Expression::Array(_) | a::Expression::Repeat(..) => out("array", ""),
+            a::Expression::Array(items) => {
+                let mut made = Vec::new();
+                let t = match expected {
+                    Some(t @ Ty::Aggregate(_)) => t,
+                    _ => {
+                        let Some(first) = items.first() else { return out("array", "an empty array with no written type"); };
+                        let v = self.expr(first, None)?;
+                        let element = self.val_ty(&v);
+                        made.push(v);
+                        self.e.layouts.array(element, items.len() as u64).map_err(|e| Out { reason: "array", detail: e.message.to_string() })?
+                    }
+                };
+                let element = self.e.layouts.get(t).and_then(|a| match a.kind { super::super::semantic_types::Kind::Array(element, _) => Some(element), _ => None })
+                    .ok_or_else(|| Out { reason: "array", detail: self.e.show(t) })?;
+                let adt = self.e.adt(t)?;
+                let mut ops = Vec::new();
+                for item in items.iter().skip(made.len()) {
+                    made.push(self.expr(item, Some(element))?);
+                }
+                for v in made {
+                    ops.push(self.operand(v, Use::Pass)?);
+                }
+                self.temp(format!("(con {} {})", adt.name, ops.join(" ")), t)
+            }
+            a::Expression::Repeat(..) => out("array", "a repeated element"),
             a::Expression::Try(_) | a::Expression::Conditional(..) | a::Expression::Matches(..) => out("expression form", "try or conditional"),
             a::Expression::Labelled(..) => out("expression form", "labelled argument"),
             a::Expression::SourceSite(_) | a::Expression::Forall { .. } | a::Expression::SpecCase { .. } => out("expression form", "specification"),
@@ -1560,7 +1682,7 @@ impl<'e, 'p> Body<'e, 'p> {
 
     fn assign(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
         // Through a `&mut` in a slot: the value first, then the reborrow the write is made through.
-        if let a::Expression::Unary("*", inner) = &target.kind && matches!(inner.kind, a::Expression::Unary("*", _)) {
+        if let a::Expression::Unary("*", inner) = &target.kind && matches!(inner.kind, a::Expression::Unary("*", _) | a::Expression::Index(..)) {
             let whole = a::Expr { kind: a::Expression::Binary(match operation { "+=" => "+", "-=" => "-", _ => "*" }, Box::new(target.clone()), Box::new(value.clone())), span: target.span.clone() };
             let v = self.expr(if operation == "=" { value } else { &whole }, None)?;
             let t = self.val_ty(&v);

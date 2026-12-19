@@ -8586,3 +8586,12 @@ The [Cores guide](cores.md) describes the public operations.
   the call. A closure called more than once still holds no `&mut`: it is called through
   `&self`. That needs a third call trait, `&mut self`, and no program here asked for one
   (`generators/mutable-*.wy`, `closures/once-mutable*.wy`).
+- **An array holds `&mut`** (2026-12-19). It was refused with `Vec`, whose methods copy and move
+  elements in library code. An array has no such code: a literal writes each element, and an
+  element is reached only as a place. So the rules for a `&mut` in a record field apply to an
+  element unchanged (`held_unique`, `held_reference`), and no new loan rule was added. All of an
+  array's elements hold one set of loans, as `[&'a mut T; N]` has one lifetime, and a variable
+  index lends the whole array; only literal indexes are told apart. A `&mut` element is never
+  copied, moved out or assigned in place. Its slot is lent like a `&`'s, so `replace.replace`
+  puts a new one in and gives the old one back, and the array then keeps both loans. Sums in
+  records, `Vec`, `Box` and maps still refuse a `&mut` (`references/array-mut*.wy`).

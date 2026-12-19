@@ -179,6 +179,34 @@ fn holders(seed: u64) -> String {
     body
 }
 
+/// An array of `&mut`: read, written and reborrowed through literal and variable indexes, and
+/// what it borrows used beside it.
+fn arrays(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "let # = &mut *a[0]", "let # = &mut *a[1]", "let # = &mut *a[i]", "let # = &*a[0]", "let # = &*a[i]",
+        "*a[0] = 5", "*a[1] = t", "*a[i] = 6", "*a[i] = *a[0] + 1", "t = t + *a[0]", "t = t + *a[i]",
+        "t = t + *@", "t = t + *@", "t = t + *@", "i = 1", "x = 7", "y = 8", "t = t + x", "t = t + y",
+        "if t > 3:\n        *a[i] = 2", "if t > 3:\n        t = t + *@", "while t < 3:\n        t = t + 1 + *a[i]",
+    ];
+    let mut random = Random::new(seed);
+    let mut made = 0;
+    let mut body = String::from("\nfn check_arrays() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut t: U64 = 0\n    let mut i: U64 = 0\n    let mut a = [&mut x, &mut y]\n");
+    let mut steps = 4 + random.below(7);
+    while steps > 0 {
+        let text = STEPS[random.below(STEPS.len())];
+        // What the array borrows is used less often, so that many are accepted.
+        if (text.ends_with(" x") || text.ends_with(" y") || text.starts_with("x =") || text.starts_with("y =")) && random.below(4) > 0 { continue; }
+        if text.contains('@') && made == 0 { continue; }
+        let mut line = text.to_owned();
+        if text.contains('@') { line = text.replace('@', &format!("r{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
+        if text.contains('#') { line = text.replace('#', &format!("r{made}")); made += 1; }
+        body.push_str(&format!("    {line}\n"));
+        steps -= 1;
+    }
+    body.push_str("    return t\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -204,6 +232,7 @@ pub fn generate(seed: u64) -> Program {
         program.text.push_str(&body);
     }
     if seed >= 2000 && seed % 8 == 4 { program.text.push_str(&holders(seed)); }
+    if seed >= 2000 && seed % 8 == 2 { program.text.push_str(&arrays(seed)); }
     program
 }
 

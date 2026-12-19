@@ -82,7 +82,10 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     // An array holds them as a Vec does; what one element borrows, the array keeps lent.
     checked("fn run(point: &Point) -> U64:\n    let pair: [Seen; 2] = [Seen(point, 1), Seen(point, 2)]\n    return pair[1].n\n").unwrap();
     refused("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let pair: [Seen; 2] = [Seen(&point, 1), Seen(&point, 2)]\n    bump(&mut point)\n    return sum(pair[0])\n", "this value is lent");
-    refused("fn run(a: U64) -> U64:\n    let mut b = a\n    let pair = [&mut b]\n    return 0\n", "a `&mut` reference, or a value that holds one, is not stored in a container");
+    // A `&mut` too, written out once for each element (`references/array-mut*.wy`).
+    checked("fn run(a: U64) -> U64:\n    let mut b = a\n    let mut pair = [&mut b]\n    *pair[0] = 2\n    return b\n").unwrap();
+    refused("fn run(a: U64) -> U64:\n    let mut b = a\n    let mut pair = [&mut b]\n    b = 1\n    *pair[0] = 2\n    return b\n", "this value is lent");
+    refused("fn run(a: U64) -> U64:\n    let mut b = a\n    let pair = [&mut b; 2]\n    return 0\n", "a repeated array element is copied");
     // A record may hold a reference to a value that holds references, its own type too
     // (docs/decisions.md, 2026-12-11); reading through both levels keeps both lent.
     checked("type Loop<'a>:\n    next: &'a Loop<'a>\n    n: U64\n\nfn run() -> U64:\n    return 0\n").unwrap();

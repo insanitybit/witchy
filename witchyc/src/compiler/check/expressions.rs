@@ -507,6 +507,9 @@ impl Checker<'_> {
                             }
                         });
                 let value = self.expr_expected(value, expected_element)?;
+                if self.layouts.lends_unique(value.ty) {
+                    return Err(error("a repeated array element is copied, so it cannot hold a `&mut` reference: write every element separately"));
+                }
                 let ty = self.layouts.array(value.ty, *count)?;
                 (ty, Value::Repeat(Box::new(value), *count as u32))
             }

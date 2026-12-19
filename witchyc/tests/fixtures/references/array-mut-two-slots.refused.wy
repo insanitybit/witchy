@@ -1,0 +1,11 @@
+// Refused: two variable indexes may name one element.
+fn both(p: &mut U64, q: &mut U64):
+    *p = *q
+
+fn main():
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&mut x, &mut y]
+    let i: U64 = 0
+    let j: U64 = 0
+    both(&mut *a[i], &mut *a[j])

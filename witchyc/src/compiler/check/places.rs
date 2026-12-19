@@ -271,7 +271,10 @@ impl Checker<'_> {
         // stage 4, `q1`). A field or element that is a `&` itself is such a part: what is lent is
         // its slot. What it points at is reached through it.
         let view_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && self.layouts.lends(place.ty)
-            && self.layouts.holds_loans_itself(place.ty) && !self.layouts.lends_unique(place.root_ty);
+            && (self.layouts.holds_loans_itself(place.ty)
+                // The slot of a `&mut` to a value that holds no reference: lent whole, so nothing
+                // else reaches what it points at meanwhile, and it is never assigned in place.
+                || matches!(place.ty, Ty::Borrow { mutable: true, pointee } if !self.layouts.lends(pointee.ty())));
         if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part && !view_part {
             return Err(error("a part of a value that holds a reference is read, not borrowed: bind it with `let` first"));
         }
@@ -326,13 +329,13 @@ impl Checker<'_> {
         self.reread = inner.map(|inner| (expr.span.clone(), expected, inner));
         Ok(Expr { ty: expected, kind: Value::Address(place) })
     }
-    /// A `&mut` reference held in a record field or behind another reference, written as the
+    /// A `&mut` reference held in a record field, an array's element or behind another reference, written as the
     /// place (`cursor.buffer`, `self.buffer`, `*slot` of a `slot: &&mut T`) or reborrowed in full (`&mut *cursor.buffer`, `&*cursor.buffer`): the field.
     pub(super) fn held_unique<'e>(&self, expr: &'e a::Expr) -> Option<&'e a::Expr> {
         let field = match &expr.kind {
-            a::Expression::Field(..) | a::Expression::Unary("*", _) => expr,
+            a::Expression::Field(..) | a::Expression::Index(..) | a::Expression::Unary("*", _) => expr,
             a::Expression::Unary("&" | "&mut", inner) => match &inner.kind {
-                a::Expression::Unary("*", field) if matches!(field.kind, a::Expression::Field(..) | a::Expression::Unary("*", _)) => field,
+                a::Expression::Unary("*", field) if matches!(field.kind, a::Expression::Field(..) | a::Expression::Index(..) | a::Expression::Unary("*", _)) => field,
                 _ => return None,
             },
             _ => return None,
@@ -485,7 +488,7 @@ impl Checker<'_> {
                 a::Expression::Unary("*", reference) if !matches!(reference.kind, a::Expression::Name(_)) => { fields.reverse(); return Some((reference, fields)); }
                 a::Expression::Field(inner, name) => {
                     fields.push(name.as_str());
-                    if matches!(inner.kind, a::Expression::Field(..) | a::Expression::Call(..)) && matches!(self.hint(inner), Some(Ty::Borrow { .. })) { fields.reverse(); return Some((inner, fields)); }
+                    if matches!(inner.kind, a::Expression::Field(..) | a::Expression::Index(..) | a::Expression::Call(..)) && matches!(self.hint(inner), Some(Ty::Borrow { .. })) { fields.reverse(); return Some((inner, fields)); }
                     at = inner;
                 }
                 _ => return None,

@@ -1,0 +1,8 @@
+// Refused: a lent slot keeps what it points at lent.
+fn main():
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&mut x, &mut y]
+    let slot = &mut a[0]
+    x = 5
+    **slot = 7

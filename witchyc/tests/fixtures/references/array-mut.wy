@@ -1,0 +1,46 @@
+// An array holds `&mut` references, and records that hold them: written through a literal or a
+// variable index, walked, lent to a function, kept in a record, and one slot replaced.
+import console
+import replace
+type Cursor<'a>:
+    at: &'a mut U64
+    step: U64
+type Pair<'a>:
+    items: [&'a mut U64; 2]
+fn bump(a: &mut [&mut U64; 2]):
+    *a[0] = *a[0] + 1
+    *a[1] += 1
+fn both<'a>(p: &'a mut U64, q: &'a mut U64) -> [&'a mut U64; 2]:
+    return [p, q]
+fn pick<'s, 'a>(a: &'s mut [&'a mut U64; 2], i: U64) -> &'s mut U64:
+    return &mut *a[i]
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut z: U64 = 3
+    let mut a = both(&mut x, &mut y)
+    bump(&mut a)
+    for i in 0..2:
+        *a[i] = *a[i] * 10
+    for r in &mut a:
+        **r += 1
+    let slot = &mut a[0]
+    **slot += 100
+    let one = pick(&mut a, 1)
+    *one += 200
+    console.print_int(x)
+    console.print_int(y)
+    let mut b = [&mut x, &mut y]
+    let old = replace.replace(&mut b[0], &mut z)
+    *old = 7
+    *b[0] = 8
+    console.print_int(x)
+    console.print_int(z)
+    let mut cursors = [Cursor(&mut x, 10), Cursor(&mut y, 20)]
+    for i in 0..2:
+        *cursors[i].at += cursors[i].step
+    console.print_int(x)
+    console.print_int(y)
+    let mut pair = Pair([&mut x, &mut y])
+    *pair.items[1] = 9
+    console.print_int(y)

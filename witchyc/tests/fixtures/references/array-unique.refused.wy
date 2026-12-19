@@ -1,6 +1,0 @@
-// Refused: an array holds no `&mut`.
-import console
-fn main(console: Console<Write>):
-    let mut x: U64 = 1
-    let a = [&mut x]
-    return

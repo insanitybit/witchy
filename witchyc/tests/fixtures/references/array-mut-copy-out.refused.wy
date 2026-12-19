@@ -1,0 +1,9 @@
+// Refused: an element is not moved out of its array.
+fn main():
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut a = [&mut x, &mut y]
+    let r = a[0]
+    let s = a[0]
+    *r = 1
+    *s = 2

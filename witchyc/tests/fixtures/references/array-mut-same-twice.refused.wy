@@ -1,0 +1,6 @@
+// Refused: two elements would point at one value.
+fn main():
+    let mut x: U64 = 1
+    let mut a = [&mut x, &mut x]
+    *a[0] = 7
+    *a[1] = 8

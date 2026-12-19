@@ -1,0 +1,10 @@
+// Refused: a reborrow of an element does not outlive what it points at.
+fn first<'a>(p: &'a mut U64) -> &'a mut U64:
+    let mut y: U64 = 2
+    let mut a = [p, &mut y]
+    return &mut *a[1]
+
+fn main():
+    let mut x: U64 = 1
+    let r = first(&mut x)
+    *r = 3

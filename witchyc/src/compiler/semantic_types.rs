@@ -1580,9 +1580,6 @@ impl Types {
         if self.element_layouts.iter().skip(elements).any(|b| self.lends_unique(b.element)) {
             return Err(error("stored values cannot contain references, including inside nested sums: a Vec, a box or an allocation stores `&` references and values that hold them, not a `&mut` reference or a value that holds one"));
         }
-        if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends_unique(f.ty))) {
-            return Err(error("stored values cannot contain references, including inside nested sums: an array holds `&` references and values that hold them, not a `&mut` reference or a value that holds one"));
-        }
         // Stored data, never authority: what an allocation refuses (`element_layout_id`), through a
         // reference too.
         if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty) && self.authority_in(f.ty, 0))) {
@@ -2063,7 +2060,13 @@ impl Types {
     pub fn array(&mut self,element:Ty,n:u64)->Result<Ty> {
         if n==0 || n>256 { return Err(error("fixed array length must be 1..256")); }
         if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: an array's elements move with it and are copied in and out of it; hold each in a `let`, a field of a `!Move` record or a `Box`", self.type_name(element).unwrap_or_default()))); }
-        self.copy_storage(element)?;
+        // An array literal writes every element by itself, so a `&mut`, or a record that holds one,
+        // has one holder in each: nothing is copied. A sum that holds a reference has no stored form.
+        match element {
+            Ty::Borrow { mutable: true, pointee } if !matches!(pointee.ty(), Ty::Token(..)) => {}
+            Ty::Aggregate(_) if self.lends_unique(element) && !self.holds_token(element) => {}
+            _ => self.copy_storage(element)?,
+        }
         let kind=Kind::Array(element,n as u32);
         if let Some(&id) = self.arrays.get(&(element, n as u32)) { return Ok(Ty::Aggregate(id)); }
         let fields=(0..n).map(|i| Field { name:i.to_string(),ty:element }).collect();

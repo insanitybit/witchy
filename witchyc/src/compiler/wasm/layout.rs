@@ -117,7 +117,8 @@ impl Layouts {
             // One that is moved though every field is copied: `GhostToken` and `GhostCell`, which
             // the semantic types keep from being copied (`Types::unique`).
             Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty)
-                || (!self.properties(ty).copy && self.get(ty).is_some_and(|layout| matches!(layout.kind, Kind::Record(_)))),
+                // So is an array of `&mut`, or of records that hold one.
+                || (!self.properties(ty).copy && self.get(ty).is_some()),
             Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)) || self.owner_by_discard(ty),
             _ => false,
         }
@@ -301,7 +302,9 @@ impl Layouts {
             let capability = matches!(ty, Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_));
             // A `&mut` field is a pointer, moved with its record (stage 5).
             if !self.properties(ty).copy && !capability && !matches!(ty, Ty::Borrow { .. }) {
-                if !matches!(kind, Kind::Record(_)) || !self.supported_linear(ty) {
+                // An array's element may be moved, never an owner: a record that holds a `&mut`.
+                let element = !matches!(kind, Kind::Record(_));
+                if element && !self.properties(ty).implicit_discard || !self.supported_linear(ty) {
                     return Err(error("aggregate owner fields require one supported record spine"));
                 }
             }
