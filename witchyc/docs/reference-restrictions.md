@@ -15,7 +15,6 @@ Each row was tried against the compiler on 2026-12-19. A restriction is one of t
 | Two elements lent `&mut` by indexes not known apart (`&mut v[i], &mut v[j]`) | Soundness | `i` may be `j`. Split the slice. |
 | References in work that starts a task or a thread | Soundness | The work may outlive the call: it is bounded `'static`. |
 | `&mut` in a `Vec`, a `Box` or a map | Not built | Containers have methods that copy an element, and seventeen use-after-free programs came of an earlier rule for `&mut` held by value ([decisions](decisions.md), "A place inside a parameter given by value"). It needs the containers checked for `T: Any` alone and the model extended first. Use `GhostCell` or indexes. |
-| A record field of type `Option<&mut T>` | Not built | The same: the record would be a second holder of the sum's loan. Hold the `&mut` directly, or keep the `Option` in a local. |
 | Assigning a `&mut` field (`m.at = &mut b`) | Not built | A reference field is bound once, so a record's loans are fixed where it is made. Build a new record. |
 | `&mut view.item.n`, `*f(&mut a) = v` | Not built | A write needs its reference bound first, so the order of the call and the value shows. `&view.item.n` is lent, and `view.item.n` read, as written. |
 | `view.cells[i]` of `cells: &[T; N]` | Not built | Bind it: `let cells = view.cells`. |

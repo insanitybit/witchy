@@ -1,0 +1,14 @@
+// Refused: what is put in the field would be borrowed for too short a time.
+import option
+
+type Holder<'a>:
+    item: Option<&'a mut U64>
+
+fn put<'a>(h: &mut Holder<'a>, r: &mut U64):
+    h.item = Some(r)
+
+fn main():
+    let mut n: U64 = 1
+    let mut h = Holder(Some(&mut n))
+    let mut y: U64 = 2
+    put(&mut h, &mut y)

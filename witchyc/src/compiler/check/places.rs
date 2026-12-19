@@ -271,10 +271,7 @@ impl Checker<'_> {
         // stage 4, `q1`). A field or element that is a `&` itself is such a part: what is lent is
         // its slot. What it points at is reached through it.
         let view_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && self.layouts.lends(place.ty)
-            && (self.layouts.holds_loans_itself(place.ty)
-                // The slot of a `&mut` to a value that holds no reference: lent whole, so nothing
-                // else reaches what it points at meanwhile, and it is never assigned in place.
-                || matches!(place.ty, Ty::Borrow { mutable: true, pointee } if !self.layouts.lends(pointee.ty())));
+            && self.layouts.holds_one_layer(place.ty);
         if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part && !view_part {
             return Err(error("a part of a value that holds a reference is read, not borrowed: bind it with `let` first"));
         }

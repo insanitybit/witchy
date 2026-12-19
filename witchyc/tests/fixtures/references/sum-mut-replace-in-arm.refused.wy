@@ -1,0 +1,15 @@
+// Refused: the field is not assigned while an arm holds what is in it.
+import option
+
+type Holder<'a>:
+    item: Option<&'a mut U64>
+
+fn main():
+    let mut n: U64 = 1
+    let mut h = Holder(Some(&mut n))
+    match &mut h.item:
+        Some(r):
+            h.item = None
+            **r = 2
+        None:
+            return

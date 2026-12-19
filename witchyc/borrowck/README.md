@@ -512,7 +512,7 @@ it to avoid starting the compiler once per program:
 The emitter (`src/compiler/check/core_emit.rs`) reads each body as the checker read it (the
 checker records it when `emit-core` runs, so a build pays nothing) and lowers it as far as
 the core can say it. Where it cannot, it writes nothing for that function and gives a fixed
-reason (`record field holding a record`, `reference to a reference`, `compiler operation`,
+reason (`a part lent beside another field`, `reference to a reference`, `compiler operation`,
 `for loop`, ...): never an approximate translation. What it maps:
 
 - numbers, `Bool`, and a value holding no reference that the core does not see into (a
@@ -740,4 +740,11 @@ adds `check_arrays`, up to 10 steps over an array of `&mut`: reads, writes and r
 through literal and variable indexes, and uses of what it borrows. An array is a `struct`
 whose elements share the lifetimes of its one element type. `*a[i]` of an index that is no
 literal, or of an array behind a reference, is an extern that takes a loan of the whole array
-and gives one of what some element points at.
+and gives one of what some element points at. To another it adds `check_sums`: a record whose field
+is a sum that holds a `&mut`, matched through `&`, `&mut` and by value, its part lent and kept.
+
+A record or sum in a field is kept behind a `&'static` the extern `store` makes and `take` opens
+(`Emitter::held`). `h.item` as a place is the extern `part`, from a loan of `h` to a loan of the
+field; `a part lent beside another field` counts the functions where that would be less exact
+than the compiler's loan of the field alone. `match` of a reference to a sum asks `variant`
+which arm it is and names what `payload` lends in it.

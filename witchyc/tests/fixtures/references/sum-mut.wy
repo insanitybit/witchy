@@ -1,0 +1,68 @@
+// A record's `Option` or `Result` holds a `&mut`, or a record that holds one: matched through `&`,
+// `&mut` and by value, taken out and
+// lent to a function.
+import console
+import option
+import replace
+type Holder<'a>:
+    item: Option<&'a mut U64>
+type Fallible<'a>:
+    item: Result<&'a mut U64, U64>
+type Cursor<'a>:
+    at: &'a mut U64
+    step: U64
+type Walking<'a>:
+    cursor: Option<Cursor<'a>>
+    steps: U64
+fn bump(h: &mut Holder):
+    match &mut h.item:
+        Some(r):
+            **r += 1
+        None:
+            return
+fn read(h: &Holder) -> U64:
+    match &h.item:
+        Some(r):
+            return **r
+        None:
+            return 0
+fn advance(w: &mut Walking):
+    match &mut w.cursor:
+        Some(c):
+            *c.at += c.step
+            c.step += 1
+        None:
+            return
+    w.steps += 1
+fn main(console: Console<Write>):
+    let mut n: U64 = 1
+    let mut h = Holder(Some(&mut n))
+    bump(&mut h)
+    bump(&mut h)
+    console.print_int(read(&h))
+    let old = replace.replace(&mut h.item, None)
+    console.print_int(read(&h))
+    match old:
+        Some(r):
+            *r = 10
+        None:
+            return
+    console.print_int(n)
+    let mut f = Fallible(Ok(&mut n))
+    match &mut f.item:
+        Ok(r):
+            **r = 20
+        Err(code):
+            return
+    let Fallible(item) = f
+    match item:
+        Ok(r):
+            *r += 1
+        Err(code):
+            return
+    console.print_int(n)
+    let mut w = Walking(Some(Cursor(&mut n, 5)), 0)
+    advance(&mut w)
+    advance(&mut w)
+    console.print_int(w.steps)
+    console.print_int(n)

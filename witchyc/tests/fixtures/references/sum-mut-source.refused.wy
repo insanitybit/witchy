@@ -1,0 +1,15 @@
+// Refused: what the `&mut` points at is lent while the record is used.
+import option
+
+type Holder<'a>:
+    item: Option<&'a mut U64>
+
+fn main():
+    let mut n: U64 = 1
+    let mut h = Holder(Some(&mut n))
+    n = 5
+    match &mut h.item:
+        Some(r):
+            **r = 2
+        None:
+            return

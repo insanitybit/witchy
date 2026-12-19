@@ -1313,6 +1313,27 @@ impl Types {
         }
         true
     }
+    /// Whether every reference in a value of this type, `&` or `&mut`, points at a value that
+    /// holds none: a part of this type is lent on its path, and what it carries is what the whole
+    /// holds. A `&mut` in it is reached through that loan alone, and never assigned in place.
+    pub fn holds_one_layer(&self, t: Ty) -> bool {
+        let _loan_time = super::loan_time::span();
+        let mut pending = vec![t];
+        let mut seen = Vec::new();
+        while let Some(t) = pending.pop() {
+            if seen.contains(&t) { continue; }
+            seen.push(t);
+            match t {
+                Ty::Borrow { pointee, .. } => if self.lends(pointee.ty()) { return false; },
+                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
+                Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                Ty::Token(_, i) => pending.extend(self.token_holds(i)),
+                _ => {}
+            }
+        }
+        true
+    }
     pub fn lends_unique(&self, t: Ty) -> bool {
         match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) => {}, _ => return false }
         if let Some(answer) = self.recalled(t, Walk::Unique) { return answer; }
@@ -1576,7 +1597,6 @@ impl Types {
     fn reference_storage(&self, [elements, aggregates, _]: [usize; 3]) -> Result<()> {
         // A named view may hold shared references or nested views. Sums carrying
         // references live in locals, where matching them preserves loan origins.
-        let invalid_field = |t: &Ty| matches!(t, Ty::Sum(_)) && self.lends_unique(*t);
         if self.element_layouts.iter().skip(elements).any(|b| self.lends_unique(b.element)) {
             return Err(error("stored values cannot contain references, including inside nested sums: a Vec, a box or an allocation stores `&` references and values that hold them, not a `&mut` reference or a value that holds one"));
         }
@@ -1584,9 +1604,6 @@ impl Types {
         // reference too.
         if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty) && self.authority_in(f.ty, 0))) {
             return Err(error("an array does not hold a capability, or a value that reaches one"));
-        }
-        if self.aggregates.iter().skip(aggregates).any(|a| matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| invalid_field(&f.ty))) {
-            return Err(error("stored values cannot contain references, including inside nested sums"));
         }
         for (index, a) in self.aggregates.iter().enumerate().skip(aggregates) {
             // A reference given as a type argument (`Vec<&T>`) is not read by the invariants,
@@ -1956,9 +1973,6 @@ impl Types {
         // `&'a mut Vec<&'b T>`) or a sum that holds `&` references (`Option<&'a Node<'a>>`, as a
         // generator's kept `Option` of a copy is). A sum that holds a `&mut` is not stored: the
         // record would be a second holder of its loan.
-        if fields.iter().any(|f| matches!(f.ty, Ty::Sum(_)) && self.lends_unique(f.ty)) {
-            return Err(error("a record field is no `Option` or `Result` (a sum) that holds a `&mut` reference: a `&mut` field is held by its record directly"));
-        }
         let recursive=self.aggregates[found].recursive;
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
         // A `!Move` record is never copied: a copy is a move that leaves the value behind. One

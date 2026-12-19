@@ -1,0 +1,19 @@
+// Refused: a sum matched by value gives its `&mut` away once.
+import option
+
+type Holder<'a>:
+    item: Option<&'a mut U64>
+
+fn main():
+    let mut n: U64 = 1
+    let mut h = Holder(Some(&mut n))
+    match h.item:
+        Some(r):
+            *r = 2
+        None:
+            return
+    match h.item:
+        Some(r):
+            *r = 3
+        None:
+            return

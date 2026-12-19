@@ -1,0 +1,17 @@
+// Refused: a `&` to the record writes through none.
+import option
+
+type Holder<'a>:
+    item: Option<&'a mut U64>
+
+fn set(h: &Holder):
+    match &h.item:
+        Some(r):
+            **r = 2
+        None:
+            return
+
+fn main():
+    let mut n: U64 = 1
+    let mut h = Holder(Some(&mut n))
+    set(&h)

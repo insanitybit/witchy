@@ -345,6 +345,11 @@ An array of `&mut` is moved, not copied, and is written through where the array 
 written: `*a[i] = v`, `*a[i].at += 1` of a record that holds one, and `for r in &mut a`
 (`references/array-mut*.wy`).
 
+A record's field may be a sum that holds a `&mut`, or a record that holds one
+(`item: Option<&'a mut T>`, `references/sum-mut*.wy`). `match &mut h.item` names a `&mut &'a mut T`
+in its arm and `match &h.item` a `&`; the sum is matched by value once, or taken out with
+`replace.replace(&mut h.item, None)`.
+
 The slot of a reference, a field or an element, is lent like any place: `&rec.r` is a
 `&&'a T` and `&mut rec.r` a `&mut &'a T`, which a callee may retarget
 (`references/reference-slot*.wy`). The slot is storage of the frame that holds the record, so

@@ -1,0 +1,24 @@
+// Refused: what is written through both layers must live as long as the view says.
+import option
+
+type View<'a>:
+    at: &'a U64
+
+type Holder<'h, 'a>:
+    item: Option<&'h mut View<'a>>
+
+fn put<'h, 'a>(h: &mut Holder<'h, 'a>, r: &U64):
+    match &mut h.item:
+        Some(v):
+            (**v).at = r
+        None:
+            return
+
+fn main():
+    let x: U64 = 1
+    let mut v = View(&x)
+    let mut h = Holder(Some(&mut v))
+    let mut y: U64 = 2
+    put(&mut h, &y)
+    y = 3
+    let z = *v.at

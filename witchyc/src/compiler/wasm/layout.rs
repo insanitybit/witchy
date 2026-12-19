@@ -119,7 +119,8 @@ impl Layouts {
             Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty)
                 // So is an array of `&mut`, or of records that hold one.
                 || (!self.properties(ty).copy && self.get(ty).is_some()),
-            Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)) || self.owner_by_discard(ty),
+            // Or one that is moved for the `&mut` in it (`Option<&mut T>`).
+            Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty) || matches!(ty, Ty::Borrow { mutable: true, .. })) || self.owner_by_discard(ty),
             _ => false,
         }
     }

@@ -1,0 +1,13 @@
+// Refused: the sum would outlive what its `&mut` points at.
+import option
+
+type Holder<'a>:
+    item: Option<&'a mut U64>
+
+fn make<'a>(p: &'a mut U64) -> Holder<'a>:
+    let mut y: U64 = 2
+    return Holder(Some(&mut y))
+
+fn main():
+    let mut x: U64 = 1
+    let h = make(&mut x)

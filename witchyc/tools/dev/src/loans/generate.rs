@@ -207,6 +207,39 @@ fn arrays(seed: u64) -> String {
     body
 }
 
+/// A record whose field is a sum that holds a `&mut`: matched through `&`, `&mut` and by value,
+/// lent to functions, its part lent and kept, and what it borrows used beside it.
+fn sums(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "match &mut h.item:\n        Full(r):\n            **r = 3\n        Empty:\n            t = 1",
+        "match &mut h.item:\n        Full(r):\n            t = t + x\n            **r = 3\n        Empty:\n            t = 1",
+        "match &mut h.item:\n        Full(r):\n            **r = 3\n            t = t + **r\n        Empty:\n            x = 4",
+        "match &h.item:\n        Full(r):\n            t = t + **r\n        Empty:\n            t = 2",
+        "let # = &h.item", "let # = &h.item", "let # = &mut h.item",
+        "match @:\n        Full(r):\n            t = t + **r\n        Empty:\n            t = 5",
+        "match @:\n        Full(r):\n            t = t + **r\n        Empty:\n            t = 5",
+        "t = t + look_kept(&h)", "change_kept(&mut h)", "x = 7", "t = t + x",
+    ];
+    let mut random = Random::new(seed);
+    let mut made = 0;
+    let mut body = String::from("\ntype Filling<'a>:\n    Full(&'a mut U64)\n    Empty\n\ntype Kept<'a>:\n    item: Filling<'a>\n\nfn look_kept(h: &Kept) -> U64:\n    match &h.item:\n        Full(r):\n            return **r\n        Empty:\n            return 0\n\nfn change_kept(h: &mut Kept):\n    match &mut h.item:\n        Full(r):\n            **r = 9\n        Empty:\n            return\n\nfn check_sums() -> U64:\n    let mut x: U64 = 1\n    let mut t: U64 = 0\n    let mut h = Kept(Full(&mut x))\n");
+    let mut steps = 3 + random.below(6);
+    while steps > 0 {
+        let text = STEPS[random.below(STEPS.len())];
+        // What the record borrows is used less often, so that many are accepted.
+        if (text == "x = 7" || text.contains("t + x")) && random.below(4) > 0 { continue; }
+        if text.contains('@') && made == 0 { continue; }
+        let mut line = text.to_owned();
+        if text.contains('@') { line = text.replace('@', &format!("p{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
+        if text.contains('#') { line = text.replace('#', &format!("p{made}")); made += 1; }
+        body.push_str(&format!("    {line}\n"));
+        steps -= 1;
+    }
+    if random.below(2) == 0 { body.push_str("    let Kept(last) = h\n    match last:\n        Full(r):\n            *r = 8\n        Empty:\n            return t\n"); }
+    body.push_str("    return t\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -233,6 +266,7 @@ pub fn generate(seed: u64) -> Program {
     }
     if seed >= 2000 && seed % 8 == 4 { program.text.push_str(&holders(seed)); }
     if seed >= 2000 && seed % 8 == 2 { program.text.push_str(&arrays(seed)); }
+    if seed >= 2000 && seed % 8 == 6 { program.text.push_str(&sums(seed)); }
     program
 }
 

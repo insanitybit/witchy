@@ -8595,3 +8595,17 @@ The [Cores guide](cores.md) describes the public operations.
   copied, moved out or assigned in place. Its slot is lent like a `&`'s, so `replace.replace`
   puts a new one in and gives the old one back, and the array then keeps both loans. Sums in
   records, `Vec`, `Box` and maps still refuse a `&mut` (`references/array-mut*.wy`).
+- **A record's sum holds `&mut`** (2026-12-19). `Option<&'a mut T>` in a field was refused because
+  the record "would be a second holder of the sum's loan". It is the holder: the sum is moved
+  into it, as a `&mut` field is. Two refusals went and no rule was added. A part is now lent
+  where every reference in it points at a value that holds none (`Types::holds_one_layer`),
+  whether `&` or `&mut`; that took the place of a test that named arrays' slots
+  (`references/sum-mut*.wy`).
+- **The model reads a record or sum in a field** (2026-12-19). The core's fields are numbers and
+  references, and nesting them would have meant a new notion of place in the whole soundness
+  proof. The translation keeps such a value behind a `&'static` made by an extern that borrows
+  nothing: the field then holds the same lifetimes with the same variance, and no loan of its
+  own. A part is lent by lending the record whole. The compiler lends the part alone, so a
+  function that writes a sibling field beside such a loan is left outside, not approximated. A
+  `match` through a reference became a test and a projection for each arm. The functions of the
+  fixtures inside the model went from 43.6% to 55.2%, and nothing new disagreed.

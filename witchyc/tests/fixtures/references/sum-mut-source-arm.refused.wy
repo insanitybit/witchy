@@ -1,0 +1,15 @@
+// Refused: and while an arm holds it.
+import option
+
+type Holder<'a>:
+    item: Option<&'a mut U64>
+
+fn main():
+    let mut n: U64 = 1
+    let mut h = Holder(Some(&mut n))
+    match &mut h.item:
+        Some(r):
+            n = 5
+            **r = 2
+        None:
+            return
