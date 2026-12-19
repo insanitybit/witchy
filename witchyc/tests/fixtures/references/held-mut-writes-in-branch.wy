@@ -1,0 +1,16 @@
+// The same on one path, with the reference used after the paths meet.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let y: U64 = 9
+    let mut w = W(1, &x)
+    let m = &mut w
+    if y > x:
+        (*m).f = &y
+    (*m).n = 4
+    console.print_int(*w.f)

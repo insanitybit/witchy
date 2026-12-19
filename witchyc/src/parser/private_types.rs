@@ -8,6 +8,10 @@
 //!   (so a library's own uses never change meaning when a program adds a type of the same
 //!   name); with two, it stays as written and is refused as unknown: name the one meant.
 //!
+//! A type declared with lifetimes whose name another file gives a type parameter (`type V<'a>`
+//! beside a library's `Entry<K, V>`) is made its file's own too: the two are never the same, and a
+//! `V` in that library is never asked for the lifetimes of the program's.
+//!
 //! A private type is never named from another file (`Program::private`), so only `pub`
 //! ones are reached by these rules.
 use super::{Kind, Token, constant::Sites};
@@ -46,6 +50,11 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
     // and what its `from NAME import A, B` lines name bare.
     let mut imports: BTreeMap<(usize, String), usize> = BTreeMap::new();
     let mut from: BTreeMap<(usize, String), String> = BTreeMap::new();
+    // The types declared with a lifetime.
+    let mut lent: Vec<(String, usize)> = Vec::new();
+    // Where each declaration's list of parameters opens.
+    let mut lists: Vec<usize> = Vec::new();
+    let word = |tokens: &[Token], at: usize, words: &[&str]| matches!(&tokens[at].kind, Kind::Name(w) if words.contains(&w.as_str()));
     let mut depth = 0usize;
     let mut module_constants = Sites::default();
     let line_start = |tokens: &[Token], at: usize| at == 0 || matches!(tokens[at - 1].kind, Kind::Newline | Kind::Dedent);
@@ -54,6 +63,7 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
             Kind::Name(word) if depth == 0 && matches!(word.as_str(), "let" | "const") => module_constants.declarations.push(at),
             Kind::Indent => depth += 1,
             Kind::Dedent => depth = depth.saturating_sub(1),
+            Kind::Symbol("<") => if at > 1 && word(&tokens, at - 2, &["fn", "type", "trait"]) || at > 0 && word(&tokens, at - 1, &["impl"]) { lists.push(at); },
             Kind::Name(word) if word == "import" && line_start(&tokens, at) => {
                 module_constants.imports.push(at);
                 if depth != 0 { continue; }
@@ -87,13 +97,15 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
                 while before > 0 && matches!(&tokens[before - 1].kind, Kind::Name(w) if matches!(w.as_str(), "sealed" | "grantable" | "pub")) { before -= 1; }
                 let Some(Kind::Name(name)) = tokens.get(at + 1).map(|t| &t.kind) else { continue };
                 if !line_start(&tokens, before) { continue; }
+                if matches!(tokens.get(at + 3).map(|t| &t.kind), Some(Kind::Lifetime(_))) { lent.push((name.clone(), file(tokens[at].span.start))); }
                 declared.entry(name.clone()).or_default().insert(file(tokens[at].span.start));
             }
             _ => {}
         }
     }
     super::library::tables(&declared);
-    let shared: Shared = declared.into_iter().filter(|(_, files)| files.len() > 1).collect();
+    let beside = parameters_elsewhere(&tokens, &lists, &lent, file);
+    let shared: Shared = declared.into_iter().filter(|(name, files)| files.len() > 1 || beside.contains(name.as_str())).collect();
     // What each file reaches through its imports, at any depth: a library file may use a type
     // its own import brings (`heap` uses `Vec` through `string`).
     let mut reaches: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
@@ -108,6 +120,30 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
         reaches.insert(start, seen);
     }
     Ok((Renamer { shared, imports, from, reaches, modules: modules.to_vec() }, tokens, module_constants))
+}
+
+/// Which of these types, each with the file that declares it, share their name with a type
+/// parameter another file declares (`fn f<V>`, `type Entry<K, V>`, `impl<V>`).
+fn parameters_elsewhere<'t>(tokens: &[Token], lists: &[usize], lent: &'t [(String, usize)], file: impl Fn(usize) -> usize) -> BTreeSet<&'t str> {
+    let mut found = BTreeSet::new();
+    if lent.is_empty() { return found; }
+    for at in lists {
+        let mut next = *at;
+        // The names straight after the list's `<` and its own commas; a bound may have a list too.
+        let mut depth = 0usize;
+        while let Some(token) = tokens.get(next) {
+            match &token.kind {
+                Kind::Symbol("<") => depth += 1,
+                Kind::Symbol(">") => { depth -= 1; if depth == 0 { break; } }
+                Kind::Newline | Kind::Indent | Kind::Dedent => break,
+                _ => {}
+            }
+            if depth == 1 && matches!(token.kind, Kind::Symbol("<" | ",")) && let Some(Kind::Name(name)) = tokens.get(next + 1).map(|t| &t.kind)
+                && let Some((name, _)) = lent.iter().find(|(own, declaring)| own == name && *declaring != file(token.span.start)) { found.insert(name.as_str()); }
+            next += 1;
+        }
+    }
+    found
 }
 
 impl Renamer {

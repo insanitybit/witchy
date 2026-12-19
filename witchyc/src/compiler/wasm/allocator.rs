@@ -52,7 +52,8 @@ pub(super) const HANDLE: u32 = 2;
 pub(super) const METADATA_MEMORY: u8 = 1;
 /// The helpers are the last defined functions of a module that has a heap.
 pub(super) const HELPERS: u32 = 2;
-pub(super) const ELEMENT_CARRIERS: usize = 30;
+/// A function that stores an element takes its numbers and two more: the place and the index.
+pub(super) const ELEMENT_CARRIERS: usize = crate::compiler::semantic_types::MOST_SLOTS - 2;
 const ALIGNMENT_SHIFT: u64 = 32;
 const STRIDE_MASK: u64 = u32::MAX as u64;
 const LAYOUT_MASK: u64 = (3 << ALIGNMENT_SHIFT) | STRIDE_MASK;

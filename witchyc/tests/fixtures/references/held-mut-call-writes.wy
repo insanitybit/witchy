@@ -1,0 +1,17 @@
+// The same by a call given the local.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn put<'a>(m: &mut W<'a>, u: &'a U64):
+    (*m).f = u
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let y: U64 = 9
+    let mut w = W(1, &x)
+    let m = &mut w
+    put(m, &y)
+    console.print_int(*w.f)

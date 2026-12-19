@@ -46,7 +46,7 @@ def inspected_functions(src, expected, *flags, **options):
         r"; ([\w.]+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
 
 
-def reported_body(source, name, phase, stage="post-simplify", *, decision="", **options):
+def reported_body(source, name, phase, stage="post-simplify", *, decision="", related=None, **options):
     report = source.with_suffix(f".{name}.{phase}.tsv")
     code = body(source, name, WITCHY_NATIVE_OPT_REPORT=str(report), **options)
     image = exe.read_bytes()
@@ -55,7 +55,12 @@ def reported_body(source, name, phase, stage="post-simplify", *, decision="", **
                 if r["pass"] == phase and r["stage"] == stage and r["instance_key"].startswith(name + "@")
                 and decision in r["decisions"]]
     report.unlink()  # The compiler creates a fresh report for each configuration.
-    assert body(source, name, **options) == code and exe.read_bytes() == image
+    if related is None:
+        plain = body(source, name, **options)
+    else:
+        related.update(inspected_functions(source, source.with_suffix(".expected").read_bytes(), **options))
+        plain = related[name]
+    assert plain == code and exe.read_bytes() == image
     return code, row["decisions"]
 
 
@@ -5999,20 +6004,22 @@ fn main(out: Console<Write>, heap: Allocator):
     with report.open() as stream:
         entries = list(csv.DictReader(stream, delimiter="\t"))
     rows = {r["pass"]: r for r in entries if r["instance_key"].startswith("walk@")}
-    # A promoted temporary makes the aggregate return cheap enough to
-    # inline. Both the successful pop and the empty case supply the fields.
+    # Keeping a whole take in scalar lanes makes the aggregate return
+    # cheap enough for regular inlining. All nine words are forwarded.
     site, = (r for r in entries if r["instance_key"].startswith("main@") and r["pass"] == "specialize")
-    assert "promoted-leaf" in site["decisions"] and int(site["forwarded"]) >= 9, site
+    assert any(r["pass"] == "aggregates" and r["instance_key"].startswith("Vec.take_last_mut@")
+               and "=take(8)" in r["decisions"] for r in entries)
+    assert int(site["forwarded"]) >= 9, site
     # Share the control build. Only main consumes the promoted leaf, and
     # the table assertions below inspect separate functions.
-    tables = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="dispatch,promotedleaves")
+    tables = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="dispatch,promotedleaves,payloads")
     assert combined["main"].count("call ") < tables["main"].count("call ")
     # The first edge walk cannot thread the result until a later pass
     # removes the other work in the test block.
     fill = {r["pass"]: r for r in entries if r["instance_key"].startswith("Vec.filled@")}
     assert fill["edges"]["status"] == "no-dispatch" and fill["lateedges"]["status"] == "applied", fill
     row = rows["statewords"]
-    assert row["status"] == "applied" and "fields=2" in row["decisions"], row
+    assert row["status"] == "applied" and "fields=3 refreshes=6 deferred=0" in row["decisions"], row
     bounds = rows["loopbounds"]
     assert bounds["status"] == "applied" and "revalidate=2" in bounds["decisions"], bounds
     assert rows["dispatch"]["branches"] == "2" and rows["dispatch"]["decisions"].count("wide=true") == 2
@@ -6022,16 +6029,24 @@ fn main(out: Console<Write>, heap: Allocator):
     assert tables["weight"].count("br_table ") == 1
     # Compare promotion on the original CFG. Versioning would count
     # the additional cold copy of loads and stores as well.
-    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch")
-    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="statewords,loopbounds,dispatch")
+    # With the temporary present, promotion still exposes the same leaf.
+    earlier = Path(tmp) / "promoted.tsv"
+    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch,payloads",
+                               WITCHY_NATIVE_OPT_REPORT=str(earlier))
+    with earlier.open() as stream:
+        promoted, = (r for r in csv.DictReader(stream, delimiter="\t")
+                     if r["instance_key"].startswith("main@") and r["pass"] == "specialize")
+    assert "promoted-leaf" in promoted["decisions"] and int(promoted["forwarded"]) >= 9, promoted
+    assert fast["main"].count("call ") < tables["main"].count("call ")
+    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="statewords,loopbounds,dispatch,payloads")
     slow = inspected_functions(src, expected, "--allocator", **disabled)
-    # Both fields survive dispatch. Reacquire their current values from
-    # the record after recursive work and buffer growth.
+    # The cursor, length and allocation handle survive dispatch. Reacquire
+    # all three after recursive work and buffer growth.
     assert "br_table " in fast["walk"] and "call " in fast["walk"], fast["walk"]
     assert fast["walk"].count("load.i64") < slow["walk"].count("load.i64")
     assert fast["walk"].count("store") == slow["walk"].count("store")
     isolated = dict(WITCHY_NATIVE_INLINING="off")
-    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch", **isolated)
+    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch,payloads", **isolated)
     slow = inspected_functions(src, expected, "--allocator", **isolated, **disabled)
     # Returning the eight-word owner needs no intermediate copy after
     # updating the vector length, even when the call is retained.
@@ -7915,7 +7930,7 @@ fn main(out: Console<Write>):
         assert stopped.returncode != 0 and not stopped.stdout, stopped
 
 
-def check_short_returns():
+def short_return_program():
     # A rare slow path reads the same state as the short return. Both
     # the selected writes and the cold call must occur exactly once.
     source = Path(tmp) / "returns.wy"
@@ -7967,16 +7982,20 @@ fn main(out: Console<Write>):
             seed = (seed * 19 + i + 1) % 997
         return seed
 
-    def expect(tick):
+    def expect(tick, limit=253, update=False):
         total, calls, last = 0, 0, 7
         for i in range(2048):
             calls += tick
             x = i % 256
-            if x < 253:
+            if x < limit:
                 last, answer = x, x
             else:
                 calls += 1
-                a = mix(x, last)
+                seed = last
+                if update:
+                    seed += limit
+                    limit = 240 + x % 14
+                a = mix(x, seed)
                 b = mix(x + 2, a)
                 if a < 19 or a == 123:
                     last, answer = b, b + 99
@@ -7990,9 +8009,17 @@ fn main(out: Console<Write>):
     def inspect(**options):
         return reported_body(source, "visit", "specialize", stage="inline", **options)
 
+    return source, text, expect, inspect
+
+
+def check_short_returns():
+    source, text, expect, inspect = short_return_program()
     expect(0)
-    code, decision = inspect()
-    assert "short-return" in decision and "call " in code and "store" in code, (decision, code)
+    parts = {}
+    code, decision = inspect(related=parts)
+    assert "short-return-resume" in decision and "call " in code and "store" in code, (decision, code)
+    first = re.split(r"\nblock\d+[:(]", parts["adjust.resume"], maxsplit=2)[1]
+    assert "load." not in first and "brif" not in first and "jump " in first, first
     for opts in (dict(WITCHY_NATIVE_OPT_DISABLE="partial"), dict(WITCHY_NATIVE_OPT_BUDGET="1"),
                  dict(WITCHY_NATIVE_OPT="off")):
         assert "short-return" not in inspect(**opts)[1]
@@ -8001,6 +8028,28 @@ fn main(out: Console<Write>):
     source.write_text(text.replace("    if x < s.limit:", "    s.calls += 1\n    if x < s.limit:"))
     expect(1)
     assert "short-return" not in inspect()[1]
+
+
+def check_resumed_guards():
+    source, text, expect, inspect = short_return_program()
+    # A constant sentinel behind a descriptor equality should not cost
+    # the caller a fresh load and test on each ordinary lookup.
+    source.write_text(text.replace("if x < s.limit:\n        s.last = x\n        return x",
+                                   "if s.limit == 0:\n        return 0"))
+    expect(0, limit=0)
+    code, decision = inspect()
+    assert "guard-cost" in decision and "load." not in code, (decision, code)
+    assert "short-return" in inspect(WITCHY_NATIVE_OPT_DISABLE="resume")[1]
+    # Keep the original guard value even when the slow path overwrites
+    # the tested field before using it. The next call sees the new limit.
+    source.write_text(text.replace("    if x < s.limit:", "    let tested = s.limit\n    if x < tested:")
+                      .replace("    let a = mix(x, s.last)",
+                               "    s.limit = 240 + x % 14\n    let a = mix(x, s.last + tested)"))
+    expect(0, update=True)
+    expected = source.with_suffix(".expected").read_bytes()
+    resume = inspected_functions(source, expected)["adjust.resume"]
+    assert "(i64, i64, i64) -> i64" in resume.splitlines()[0], resume
+    inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE="resume")
 
 
 def check_register_results():
@@ -8223,6 +8272,7 @@ type Window:
     code: {ty}
 
 fn append(heap: &Allocator, windows: &mut Vec<Window>):
+    windows.clear_mut()
     for i in 0..20:
         if let Err(_) = windows.push_mut(heap, Window(i, i + 1, i + 2, 9)):
             unreachable
@@ -8252,6 +8302,7 @@ fn main(out: Console<Write>, heap: Allocator):
     out.print_int({show})
     arena.discard()
     let mut windows: Vec<Window> = Vec.new()
+    append(&heap, &mut windows)
     append(&heap, &mut windows)
     let mut total: U64 = 0
     for window in windows.as_slice():
@@ -8285,14 +8336,18 @@ fn main(out: Console<Write>, heap: Allocator):
             if paired:
                 assert bodies["append"].count("iconcat") == 2, bodies["append"]
                 row, = (r for r in entries if r["instance_key"].startswith("append@") and r["pass"] == "specialize")
-                assert "short-return" in row["decisions"], row
+                assert "short-return-resume" in row["decisions"], row
+                # The first call grows the vector several times. The second
+                # clears it and uses only the existing spare capacity.
+                state, = (r for r in entries if r["instance_key"].startswith("append@") and r["pass"] == "statewords")
+                assert "fields=3 refreshes=3 deferred=1" in state["decisions"], state
                 # Pricing the transient vector adapters makes the leaf small
                 # enough. Its inlined capacity test and length update then
                 # become visible to field forwarding and loop simplification.
                 fill = [r for r in entries if r["instance_key"].startswith("fill@")]
                 assert any("forwarded-lanes" in r["decisions"] for r in fill), fill
                 assert "call " not in bodies["fill"], bodies["fill"]
-                assert any(r["pass"] == "statewords" and "fields=2" in r["decisions"] for r in fill), fill
+                assert any(r["pass"] == "statewords" and "fields=3 refreshes=0 deferred=1" in r["decisions"] for r in fill), fill
                 assert any(r["stage"] == "post-state" and "=recurrence(" in r["decisions"] for r in fill), fill
 
 
@@ -8312,6 +8367,59 @@ def check_token_reads():
     for fixture in ("teardown-reverse", "teardown-sizes"):
         ir = drain(fixture)
         assert "brif" in ir and "load" in ir and "call " in ir, ir
+
+
+def check_owned_cleanup():
+    src = fixtures / "slots" / "consume.wy"
+    report = Path(tmp) / "cleanup.tsv"
+    expected = src.with_suffix(".expected").read_bytes()
+    parts = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_REPORT=str(report))
+    with report.open() as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    # Only the traversal with silent element cleanup can disappear.
+    drains = [r for r in rows if r["pass"] == "traversals" and r["instance_key"].startswith("Slots.discard@")]
+    assert len(drains) == 2 and sum(r["status"] == "applied" for r in drains) == 1, drains
+    # Moving the owned field into the destructor needs no physical copy.
+    handoff = parts["consume"]
+    assert handoff.count("call ") == 1 and "stack_addr" not in handoff, handoff
+    # A narrow first field leaves padding before four complete words.
+    if arm_counts and sys.byteorder == "little":
+        assert any(r["pass"] == "pairs" and r["instance_key"].startswith("Vec.push_spare_mut@")
+                   and "initialized=2" in r["decisions"] for r in rows)
+
+    def delayed(code):
+        # One tag read precedes the conditional. The three data reads share
+        # a successor block, so an absent interval never reads those words.
+        blocks = dict(re.findall(r"\n(block\d+)[^\n]*\n((?:    [^\n]*\n)+)", code))
+        for test in blocks.values():
+            edge = re.search(r"(v\d+) = icmp(?:\.i64)? eq (v\d+), \w+[^\n]*\n"
+                             r"    brif \1, (block\d+), (block\d+)", test)
+            if not edge:
+                continue
+            for dest in edge.groups()[2:]:
+                reads = re.findall(r"load\.i64 [^\n]*? (v\d+)\+(\d+)", blocks[dest])
+                if len(reads) == 3 and len({base for base, _ in reads}) == 1:
+                    base = reads[0][0]
+                    tag = re.search(rf"    {edge[2]} = load\.i64 [^\n]* {base}\+8\n", code)
+                    if {k for _, k in reads} == {"16", "24", "32"} and tag:
+                        return True
+        return False
+
+    assert delayed(parts["total"]), parts["total"]
+    # A caller that traps on failure needs just the tag. The failed
+    # release that hands the collection back must still return it.
+    finish = parts["SlotDrain.finish"]
+    assert " -> i64 " in finish.splitlines()[0] and finish.count("call ") == 2, finish
+    assert " -> " not in parts["Slots.try_release"].splitlines()[0]
+    baseline = Path(tmp) / "cleanup-disabled.tsv"
+    before = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_REPORT=str(baseline),
+                                 WITCHY_NATIVE_OPT_DISABLE="traversals,payloads,traptags,widepairs")
+    with baseline.open() as stream:
+        assert not any(r["pass"] == "pairs" and r["instance_key"].startswith("Vec.push_spare_mut@")
+                       and "initialized=" in r["decisions"] for r in csv.DictReader(stream, delimiter="\t"))
+    assert not delayed(before["total"]), before["total"]
+    assert " -> " not in before["SlotDrain.finish"].splitlines()[0]
+    inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_CHECKED="1")
 
 
 def check_guarded_results():
@@ -10075,6 +10183,8 @@ fn main(console: Console<Write>):
     assert "fill(56,8)" in sites["floating"]
     assert "copy(512)" in sites["edge"] and code["edge"].count("load.i8x16") == 32
     assert not sites["too_big"] and not sites["borrowed"]
+    # A record copy must not pack a local array after the size check declined it.
+    assert "load.i8x16" not in code["too_big"], code["too_big"]
     for options in (dict(WITCHY_NATIVE_OPT_DISABLE="arraymoves"), dict(WITCHY_NATIVE_OPT_BUDGET="1"),
                     dict(WITCHY_NATIVE_CHECKED="1")):
         original = inspected_functions(src, expected, **options)
@@ -13179,7 +13289,7 @@ fn main(out: Console<Write>, heap: Allocator):
     assert outcomes[0] == outcomes[1]
 
 
-def check_shared_table_inputs():
+def routing_program():
     src = Path(tmp) / "routing.wy"
     program = """import console
 import int
@@ -13238,6 +13348,11 @@ fn main(out: Console<Write>, heap: Allocator):
     b.close()
 """
     expected = b"1\n10\n16\n23\n34\n43\n"
+    return src, program, expected
+
+
+def check_shared_table_inputs():
+    src, program, expected = routing_program()
 
     def checks(text, **options):
         src.write_text(text)
@@ -13276,6 +13391,52 @@ fn main(out: Console<Write>, heap: Allocator):
     assert checks(late) == ref - 1
     use = "    let dst = work.as_mut_slice()"
     assert checks(program.replace(use, "    if work.len() == 0:\n        unreachable\n" + use)) == ref - 1
+
+
+def check_linked_table_inputs():
+    src, program, expected = routing_program()
+    # Reading a runtime-built row supplies an index for another owner.
+    # The original row argument still needs its own check.
+    linked = program.replace("Vec.filled(heap, 5, [2;", "Vec.filled(heap, 15, [2;")
+    linked = linked.replace("    dst[b] =", "    let _ = r.outputs.cell(a)\n    dst[b] =")
+
+    def traps(text, **opts):
+        src.write_text(text)
+        code = inspected_functions(src, expected, "--allocator", **opts)["process"]
+        return code.count("trap user1")
+
+    assert traps(linked, WITCHY_NATIVE_OPT_DISABLE="linkedtables") == 3
+    assert traps(linked) == 1
+    # Mutation of the length leaves the element bound intact. It still
+    # invalidates both checks that relied on the original length.
+    ret = "    return Routing(inputs, outputs)"
+    assert traps(linked.replace(ret, "    let _ = outputs.take_last_mut()\n" + ret)) == 3
+
+    # Use the shortest guaranteed extent. Index 14 needs a check
+    # when either producer supplies only fourteen cells.
+    def another(n):
+        factory = linked[linked.index("fn origin"):linked.index("fn process")]
+        alternate = factory.replace("fn origin", "fn alternate").replace("heap, 15,", f"heap, {n},")
+        extra = """    let other = alternate(&heap)
+    let _ = fill(&heap, &other, 5)
+    let Routing(x, y) = other
+    x.close()
+    y.close()
+"""
+        return linked.replace("fn process", alternate + "fn process").replace(
+            "    let Routing(a,b) = routes", extra + "    let Routing(a,b) = routes")
+
+    assert traps(another(17)) == 1
+    assert traps(another(14)) == 2  # Both row reads share the first bounds check.
+    src.write_text(another(14).replace("(*x)[row % 3]", "(*x)[2]"))
+    failures = []
+    for disabled in ("", "linkedtables"):
+        run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=disabled)
+        stopped = subprocess.run([exe, "--output", "--allocator"], capture_output=True, timeout=10)
+        assert stopped.returncode, stopped
+        failures.append((stopped.returncode, stopped.stdout))
+    assert failures[0] == failures[1]
 
 
 def check_bound_inputs():
@@ -15378,6 +15539,9 @@ fn main(out: Console<Write>):
 CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_dispatch_state, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 CHECKS.extend([check_loop_bounds, check_extent_guards, check_ordered_extrema, check_remainder_bounds, check_forwarded_words, check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_choices])
+
+
+CHECKS.extend([check_linked_table_inputs, check_resumed_guards, check_owned_cleanup])
 
 
 def run_checks(checks, jobs):

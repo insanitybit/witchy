@@ -527,6 +527,27 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
 - `*c.at`, a `&mut` in a field behind a reference, lends the whole record and gives back a loan
   of the field's referent, which is stricter than the compiler, never looser;
 - a value's disposal at its scope's end is a call of its `discard`, where the checker put it;
+- the bytes of a text literal (`#static_utf8_literal`) are the core's text literal, which borrows
+  nothing; `clock.now_ms()`, `random.next_u64()`, `input.next_byte()` and `input.next_run()`
+  lend the handle for the call and give a number, as the checker's rule for them says
+  (`host-read`); `discard(value)` takes a value that holds no owner and leaves it; the
+  allocator a constant's initializer is given (`#static_allocator`) borrows nothing;
+- `Task.spawn(&allocator, bytes, work)` and its form with a function and an input lend the
+  allocator, whose loan ends before the other arguments are read (the input may take the
+  allocator itself), and move the work or the input, which holds no references, into the task
+  or give it back (`task-spawn`, an assumed operation with no lifetime in its result);
+- a closure's record (`Closure#N`), which the compiler makes and which declares no lifetimes,
+  has one lifetime for each reference it captured. The closure's body was checked where the
+  references were captured, with what was known there of how their lifetimes compare, and the
+  record does not say that; so a closure that holds a `&mut` to references, the one case where
+  it matters (what is written through it must live as long as what was there), stays outside
+  as `elided lifetime`;
+- a generator's record (the one whose `next` is the generator's step) is declared the same way,
+  after its type arguments' lifetimes. Its step is an ordinary function where the item borrows
+  nothing and the generator holds no `&mut`. Otherwise it stays outside as `generator step`: an
+  item that borrows does so from what the generator holds, by a rule of the checker's own, and
+  a step takes a held `&mut` out of `self` beside the other fields, which the core's loan of
+  the whole of `*self` does not allow (`generators/mutable-lends.wy`);
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
@@ -552,7 +573,18 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   a call has it already. `grow-put` is emitted with its body, the model checks it, and a refusal
   of it is an `emit-error`. The step changes nothing the program does: it returns what it was
   given, and `&mut s`, whose evaluation only takes an address, is written after it
-  (`Body::grow`, `tests/grow.core`).
+  (`Body::grow`, `tests/grow.core`);
+- the same for a record or a variant whose type ties its fields (`H(&mut w, &y)` of `type H<'m,
+  'a>`): `w` grows by what `y` is lent for, and the value is made by a function of its fields,
+  `build-H`, emitted with its body, which tells the fields' lifetimes apart as a call does;
+- a write or a call through a held reference (`let m = &mut w`, then `(*m).f = &y`) ends `m`,
+  grows `w` and takes `m` again, along the whole chain of reborrows `m` was made by. After a
+  branch or on a loop's next round the reference is taken again, so its loans are one set on
+  every path (`Body::joined`, `Body::retaken`). Where another reference made through `m` is
+  still in use, the core cannot end `m` and the function is outside (`value written through a
+  reference in use beside another`), as it is when `m` is in a record;
+- a tuple or an unnamed record is a `struct` whose fields each have lifetimes of their own, and a
+  variant of several fields is a variant of several fields.
 
 `loans fixtures PATH...` runs `emit-core` on every `.wy` file under the paths, checks
 the core with `witchy-borrowck`, and puts each function in one category: `agree-accept`,
@@ -589,6 +621,10 @@ On 2026-12-19, with sums and containers of `&mut`, and methods, indexes and loop
 the checker's own rewriting: 4095 programs and 18183 functions, 11254 inside (61.9%). 10778
 agree-accept, 469 agree-refuse, 7 allowed disagreements, no emit errors.
 
+Later that day, with tuples, variants of several fields, `&'a mut W<'a>` refused and the model's
+rule for a value that holds no `&mut`: 4128 programs and 18237 functions, 11419 inside (62.6%).
+10938 agree-accept, 477 agree-refuse, 4 allowed disagreements, each the compiler being stricter.
+
 **What is left out.** Of the 6929 functions outside, about 1500 were refused before their bodies
 or for something other than loans. The rest, by what the core lacks:
 
@@ -608,19 +644,23 @@ A place may be given what a lifetime that outlives its own borrows: a parameter'
 `tests/outlives-write.core`). The proof reads the bound as one on what the two stand for
 (`ExtOutl`), so this is no assumption of its own.
 
-The allowed disagreements on the fixtures are of three kinds:
+The allowed disagreements on the fixtures are all of the compiler being stricter, by rules each
+pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, a returned
+sum held to every variant, and no reassigned references. The model accepts every function the
+compiler accepts that the translation can write. Three were listed the other way until 2026-12-19:
 
-- The model is stricter about a reborrow through a shared reference: every borrow carries a
-  loan on its own site, so `&(*p).x` is not "only what the place already borrows" when it
-  is written through `&mut` (`while-condition-loan-unnamed.refused.wy`'s `addp`, which the
-  compiler accepts and refuses `main` for). Passing `p` itself is accepted.
-- The model is stricter at an invariant result position, and about `&'a mut W<'a>`: it wants
-  `Err(1)` at `Result<&'p mut Peek<'a>, U64>` to borrow exactly `'a`
-  (`sum-reference-to-view.wy`'s `pick`), and, as Rust, keeps `w` lent for all of `'a` after
-  `mid(H(&mut w), ..)` (`by-value-forwarded.refused.wy`'s `main`); the compiler ends that loan
-  at the call, as a `&mut` is never stored after its record is built.
-- The compiler is stricter, by rules each pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, a returned sum held
-  to every variant, and no reassigned references.
+- `put(s, &(*p).x)` writes a reborrow through a shared reference into a `&mut` place. The core
+  gives every borrow a loan on its own site, so the translation makes it by a function it emits
+  with a body (`read-field`, `Body::read_past`): the result borrows what `p` borrows, as a field
+  read through a shared reference does, and the model checks that body.
+- `Err(1)` at `Result<&'p mut Peek<'a>, U64>` was held to borrow exactly `'a`. A value that holds
+  no `&mut`, because nothing is lent at any lifetime a `&mut` in it could have, has no place to
+  write through, and is now asked nothing (`holdsNoMut` in `Check.lean`, for a returned value and
+  for an argument; `holdsNoMut_spec` in `Proof/Call.lean`, `tests/empty-variant.core`). It is the
+  set of the `&mut` itself that must be empty: `&'p mut Peek<'static>` borrows nothing inside, and
+  is still refused at `&'p mut Peek<'a>`.
+- `&'a mut W<'a>` keeps the value lent for good in the model and did not in the compiler. The
+  model was right, and the compiler refuses the type now (decisions.md, 2026-12-19).
 
 The probes add one more kind, model stricter: a shared result position is covariant in the
 compiler and not checked in the callee (`fn widen<'r, 'b, 'c>(x: &'r Slot1<&'c U64>, y: &'b
@@ -632,33 +672,98 @@ accepts and that reads freed memory.
 
 `loans fixtures --coverage FILE` also says how far the comparison goes. It is a report and never
 fails a run: `t/test borrowck` writes it beside its cache, prints the summary, and says what
-changed since the report that was there. The numbers below are of 2026-12-19, at `c8a55619`.
+changed since the report that was there. The numbers below are of 2026-12-19, with the text
+literal's bytes, the host's clock and random reads, and closure and generator records lowered.
 
-- **Functions inside.** Of the 17418 functions the compiler judged, 11254 are inside the model
-  (64.6%); 765 more it never reached. The headline above counts those 765 too.
-- **Outside, by kind of reason.** 4446 for reading a callee or a signature (a trait's method on
-  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1396 for a
-  place or where a value is kept (an index, a pattern, an anonymous record), 120 for another
-  lowering, 202 for something that is not about loans. A reason the tool does not know is
+- **Functions inside.** Of the 17549 functions the compiler judged, 11850 are inside the model
+  (67.5%); 778 more it never reached. The headline above counts those 778 too.
+- **Outside, by kind of reason.** 4013 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1299 for a
+  place or where a value is kept (an index, a pattern), 174 for another lowering, 213 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 463 of 2240 (20.7%). In 644 the function
+  hole a review found. The model confirms the refusal in 480 of 2259 (21.2%). In 636 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 2235 of the functions inside (19.9%) call an operation that
+- **Inside by an assumption.** 2406 of the functions inside (20.3%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
   `lend-field` and `reborrow-slot`. The model checks every use against the signature. That the
   signature is what the language does there is the comparison's own assumption: the semantics
   stops at a call of a function with no body (`callFn`), so the theorem says nothing of a run
-  past one. A helper written with a body (`grow-*`, `pack-*`) is checked by the model and is not
+  past one. A helper written with a body (`grow-*`, `pack-*`, `build-*`,
+  `read-field`) is checked by the model and is not
   counted, and neither is a callee the program declares, whose signature is the one the compiler
   reads.
-- **Functions that take loans.** Reported when the compiler writes a `;; loans` line for each
-  function, and as missing until then. It is not counted as none.
+- **Functions that take loans.** The checker counts the loans it takes (`Checker::loan`) and the
+  references it judges written through a place (`write_into`) in each function, and `emit-core`
+  writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
+  receiver are loans too, so this is every function that lends anything. Of the 10234 that do,
+  5905 are inside the model (57.7%): less than of all functions, as the functions outside are
+  the ones that borrow more. The written report gives the count for each outside reason. A
+  compiler that writes no such line is reported as missing, not as none.
+- **Functions that move or dispose of an owner.** A use after a move and a container closed
+  under a reference are refusals too, and a function may risk them without lending anything.
+  The checker counts the owners it moves away (where it marks one consumed) and those it
+  disposes of at a scope's end, the last two numbers of the line. Of the 4910 functions that do
+  either, 3138 are inside the model (63.9%).
+
+**The assumed operations, each with what it is assumed to do and a refusal that leans on it.**
+The fixture named is a refused one where the model confirms the refusal in a function that
+calls the operation and, unless said, no other assumed one: were the signature too loose
+there, the model would accept what the compiler refuses and the run would fail. It is the
+smallest such fixture, not a proof that the signature is right. The count is of such functions.
+`S`, `F` and `E` stand for the record, field and element types of the place.
+
+- `store`: `(x S) -> & static S`, a value put in a field, with its lifetimes kept. 76;
+  `references/sum-mut-escape.refused.wy` (`make`).
+- `take`: `(x (& static S)) -> S`, the value read back out of a field. 89;
+  `composed-links/release-twice.refused.wy` (`main`).
+- `part`: `(x (& s (S d))) -> & s (F d)` with `d` outliving `s`: a part of a value lent, for no
+  longer than the loan. 29; `references/part-returned-parameter.refused.wy` (`part`).
+- `payload`: `(x (&mut s S)) -> &mut s F`, what a variant holds. 7;
+  `match/through-mut-replaced.refused.wy` (`step`).
+- `lend-field` and `reborrow-slot`: `(p (&mut s (Slot a))) -> &mut s F` with `a` outliving `s`:
+  a reference kept in a field, lent on. 8 and 4;
+  `references/container-vec-mut-too-long.refused.wy` (`keep`) and
+  `reference-slots/readonly.refused.wy` (`set`).
+- `lend-element`: `(p (&mut s (Array a))) (i int) -> &mut s E`. 2;
+  `references/array-mut-through-shared.refused.wy` (`set`).
+- `array-slice`: `(p (&mut s (Array a))) -> &mut s (Elements a)`. 2;
+  `references/container-slice-mut-source.refused.wy` (`main`).
+- `slice-lend` and `slice-lend-mut`: `(s (& a int)) (i int) -> & a int`, and the same with
+  `&mut`: an element for as long as the slice. 2 and 2;
+  `messages/write-through-shared.refused.wy` (`walk`) and, with `element-slice-lend-mut`
+  beside it, `references/call-argument-twice.refused.wy` (`main`).
+- `element-slice-lend` and `element-slice-lend-mut`: `(s (& a (Elements p))) (i int) ->
+  & a (Slot p)` with `p` outliving `a`, and the same with `&mut`. 2 and 2;
+  `references/read-out-slot.refused.wy` (`f`) and
+  `references/container-loop-mut-kept.refused.wy` (`longest`, with `slice-lend-mut`).
+- `try-box` and `unbox`: `(g (& s int)) (x E) -> Result<Box<E>, E>` and `(b (Elements a)) -> E`,
+  both keeping `E`'s lifetimes. 1 each, together:
+  `references/container-box-mut-source.refused.wy` (`main`).
+- `slice-part` and `slice-bytes`: `(s (& a int)) (i int) (j int) -> & a int` and
+  `(s (& a int)) -> & a int`: a range of a slice, or a text's bytes, for as long as the slice.
+  `slices/part-of-other-lifetime.refused.wy` (`pick`) and
+  `slices/bytes-of-other-lifetime.refused.wy` (`bytes`) return one under another's lifetime.
+- `slice-part-mut` and `element-slice-part-mut`: the same range through `&mut`, of numbers and
+  of references. `slices/mut-parts-both-used.refused.wy` and
+  `slices/element-mut-parts-both-used.refused.wy` (`both`) use one part after taking a second.
+- `element-slice-read`: `(s (& a (Elements p))) (i int) -> E` with `p`'s lifetimes: a reference
+  copied out of a slice. `slices/element-read-outlives.refused.wy` (`first`) returns it under a
+  lifetime the elements do not have.
+- `task-spawn`: `(n int) (w W) -> Result<Task, W>` where `W` holds no reference, so nothing
+  borrowed comes out of it and there is no lifetime to get wrong.
+
+**Every judged place is read.** The checker records where each place it judges is written
+(`place_inner`), and the lowering marks each expression it reads. A function with a judged
+place the lowering never read is outside as `unlowered borrow operation`: a borrow, a read or
+a write the model would not be shown. No fixture is, today. It is what keeps a new form of
+place that the lowering does not know from being passed over in silence. It says the lowering
+looked at the place, not that it read it rightly.
 
 ### Generated programs
 
@@ -705,12 +810,12 @@ message where it refuses. A compiler hole, which no class may cover, is listed s
 (`seed N FUNCTION CATEGORY # why`) until it is fixed, and such an entry that no longer
 happens among the seeds run fails the run.
 
-On seeds 0 to 19999 (2026-12-19): 20000 programs and 92603 functions, 92590 of them inside the
-model (13 lend a `&mut` on from a slot held in a slot). 79296 agree-accept and 13219
-agree-refuse. The model accepts every function the compiler accepts. The 75 disagreements left
-are all of the compiler being stricter: a reference read in a loop or a nested statement in a
-way its last use does not yet follow (44), a reference field of a record assigned (30), and a
-reference to a block's local that outlives the block unread (1).
+On seeds 0 to 19999 (2026-12-19): 20000 programs and 121851 functions, 120251 of them inside the
+model (98.7%; most of the rest are elements lent in a `for` or a `match` the core has no form for).
+102788 agree-accept and 17334 agree-refuse. The model accepts every function the compiler
+accepts. The 129 disagreements left are all of the compiler being stricter: a reference read in a
+loop or a nested statement in a way its last use does not yet follow (127), and a reference to a
+block's local that outlives the block unread (2).
 
 Before the `grow` step, and before a holder's loans ended at its last use inside a statement, on
 the same seeds (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
@@ -799,7 +904,10 @@ through literal and variable indexes, and uses of what it borrows. An array is a
 whose elements share the lifetimes of its one element type. `*a[i]` of an index that is no
 literal, or of an array behind a reference, is an extern that takes a loan of the whole array
 and gives one of what some element points at. To another it adds `check_sums`: a record whose field
-is a sum that holds a `&mut`, matched through `&`, `&mut` and by value, its part lent and kept.
+is a sum that holds a `&mut`, matched through `&`, `&mut` and by value, its part lent and kept. To
+another, `check_ties`: writes and calls through a `&mut` a local holds, on branches and in loops,
+and records, variants and tuples of a `&mut` beside a reference, built, opened, matched and given
+to functions, with an empty variant in their place.
 
 A record or sum in a field is kept behind a `&'static` the extern `store` makes and `take` opens
 (`Emitter::held`). `h.item` as a place is the extern `part`, from a loan of `h` to a loan of the

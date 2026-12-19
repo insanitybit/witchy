@@ -386,11 +386,33 @@ def upClosure (sig : Sig) (b : Nat) : List Nat :=
     sig.outlives.foldl (fun acc (a, c) => if acc.contains c && !acc.contains a then acc ++ [a] else acc) acc
   (List.range (sig.nlts + 1)).foldl (fun acc _ => step acc) [b]
 
-/-- Contributions of the arguments to the callee's lifetimes, with each one's variance. -/
+/-- No `&mut` to a record or sum is in a value of `b`, or reached from one through shared
+references: each such place is at a lifetime `S` has no loan for, and a reference that nothing is
+lent for does not exist. Out of `fuel`, the answer is no. -/
+def noMutIn (adts : List AdtDecl) (S : Lt → LSet) : Nat → Nat → List Lt → Bool
+  | 0, _, _ => false
+  | fuel + 1, b, as =>
+    (adtFields adts b).all fun f =>
+      match f with
+      | .ref .mut lt (.adt _ _) => (S (lt.subst as)).isEmpty
+      | .ref .shr _ (.adt b' as') => noMutIn adts S fuel b' (as'.map (Lt.subst as))
+      | _ => true
+
+/-- The value holds no `&mut` to a record or sum, by its loan sets (`Err(1)` of
+`Result<&'p mut Peek<'a>, U64>`), so nothing can be written through it. -/
+def holdsNoMut (adts : List AdtDecl) (av : AV) : Bool :=
+  match av.ty with
+  | .leaf (.ref .shr _ (.adt b as)) => noMutIn adts av.set (adts.length + 1) b as
+  | .leaf _ => false
+  | .adt b as => noMutIn adts av.set (adts.length + 1) b as
+
+/-- Contributions of the arguments to the callee's lifetimes, with each one's variance. An
+argument that holds no `&mut` by its loan sets asks for no position exactly: the callee
+can write through nothing in it. -/
 def argContribs (adts : List AdtDecl) (sig : Sig) (avs : List AV) : Option (List (Lt × LSet × Bool)) :=
   ((sig.params.zip avs).mapM fun ((pty : Ty), (av : AV)) =>
     (transfer pty av.ty).map fun (pairs : List (Lt × Lt)) =>
-      (pairs.zip (pty.occ adts)).map fun (x : (Lt × Lt) × (Lt × Bool)) => (x.1.1, av.set x.1.2, x.2.2))
+      (pairs.zip (pty.occ adts)).map fun (x : (Lt × Lt) × (Lt × Bool)) => (x.1.1, av.set x.1.2, x.2.2 && !holdsNoMut adts av))
   |>.map List.flatten
 
 def unionAll (ss : List LSet) : LSet := ss.foldl LSet.union []
@@ -493,7 +515,7 @@ def checkReturn (env : Env) (st : AState) (o : Operand) : Except String Unit := 
   let some pairs := transfer sig.result av.ty
     | throw "returned value does not have the result type"
   if pairs.all fun (rl, sl) => (av.set sl).all (retLoanOK env sig rl) then
-    if retInvOK env sig.result av pairs then checkNoTokens env st1
+    if retInvOK env sig.result av pairs || holdsNoMut env.adts av then checkNoTokens env st1
     else throw "lifetime may not live long enough: a position behind `&mut` in the result must \
       borrow exactly its own lifetime: the caller may write through it a value that borrows \
       only that lifetime"

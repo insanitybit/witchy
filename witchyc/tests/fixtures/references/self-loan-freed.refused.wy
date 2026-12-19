@@ -1,0 +1,25 @@
+// Refused: the same with the value's own heap storage, which would be read after `gone.close()`.
+import console
+import vec
+
+type W<'a>:
+    data: Vec<U64>
+    f: &'a U64
+
+fn tie<'a>(m: &'a mut W<'a>):
+    let r = &(*m).data[0]
+    (*m).f = r
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let mut data: Vec<U64> = Vec.with_capacity(&allocator, 3)?
+    data.put_back(41)
+    let mut w = W(data, &x)
+    tie(&mut w)
+    let W(gone, f) = w
+    gone.close()
+    let mut other: Vec<U64> = Vec.with_capacity(&allocator, 3)?
+    other.put_back(99)
+    console.print_int(*f)
+    other.close()
+    return Ok(())

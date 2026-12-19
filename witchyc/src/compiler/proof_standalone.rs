@@ -1,6 +1,7 @@
 //! Fresh Lean processes bound to a checked operator installation.
 use super::{Goal, Result, audit_dependencies, batches, digest, error, failing, io, validate_output};
 use crate::compiler::proof_module::{self, Namespace};
+use crate::compiler::proof_deadline::{Deadline, Expired};
 use crate::compiler::proof_measure::Measurements;
 use std::{
     fs,
@@ -109,7 +110,7 @@ impl Sdk {
             .stdout(output_file)
             .stderr(error_file)
             .spawn())?;
-        let start = Instant::now();
+        let deadline = Deadline::start(child.id());
         let status = loop {
             if super::super::compiler_session::cancelled() {
                 break Err(error("standalone Lean proof check cancelled by compiler session shutdown"));
@@ -123,11 +124,14 @@ impl Sdk {
             if output.len() > 65536 || errors.len() > 65536 {
                 break Err(error("standalone Lean proof checker exceeded its 65,536-byte output limit"));
             }
-            if start.elapsed() > Duration::from_secs(10) {
-                break Err(error("standalone Lean proof checker exceeded its 10-second deadline"));
-            }
+            // One that has finished is judged by its answer, however long it waited for a core.
             if let Some(status) = status {
                 break Ok(status);
+            }
+            match deadline.expired() {
+                Some(Expired::Cpu) => break Err(error("standalone Lean proof checker exceeded its limit of 10 seconds of CPU time")),
+                Some(Expired::Elapsed) => break Err(error("standalone Lean proof checker did not finish within 60 seconds")),
+                None => (),
             }
             std::thread::sleep(Duration::from_millis(5));
         }.inspect_err(|_| {

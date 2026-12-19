@@ -132,7 +132,7 @@ fn parameters(abi: &Abi, types: &[Ty]) -> u16 {
     for (ty, input) in types.iter().zip(&abi.inputs) {
         match input {
             Input::Omit | Input::Constant(_) => continue,
-            Input::Fields(_) => return 0,
+            Input::Fields(_) | Input::Address => return 0,
             Input::All => {}
         }
         match ty {

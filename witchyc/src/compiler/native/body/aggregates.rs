@@ -19,6 +19,8 @@ struct Range {
     definitions: u32,
     places: u32,
     index_reads: u32,
+    taken: bool,
+    projected: bool,
 }
 
 #[derive(Default)]
@@ -27,6 +29,8 @@ pub(in crate::compiler::native) struct Plan {
     pub extra: u32,
     pub bundles: bool,
     pub field_loads: bool,
+    pub payloads: bool,
+    pub moved_input: bool,
     pub split: usize,
     pub nested: usize,
     pub reused: usize,
@@ -81,8 +85,12 @@ impl Survey {
 impl Visit for Survey {
     fn statement(&mut self, s: &Stmt) {
         match s {
-            Stmt::Set(id, _) => {
-                self.touch(*id).definitions += 1;
+            Stmt::Set(id, value) => {
+                let range = self.touch(*id);
+                range.definitions += 1;
+                range.taken |= matches!(value.kind, Logical::Storage {
+                    op: crate::compiler::operations::StorageOp::TakeUnchecked, ..
+                });
             }
             Stmt::StorePlace(_, p, _, _) | Stmt::Replace(_, p, _)
                 if matches!(p.projections.as_slice(), [Projection::Index { value, .. }]
@@ -115,6 +123,7 @@ impl Visit for Survey {
         let nested = self.nested;
         let range = self.touch(p.root);
         range.places += 1;
+        range.projected |= !p.projections.is_empty();
         match p.projections.as_slice() {
             [] | [Projection::Field { .. }] if !p.pointer => {}
             [Projection::Index { value, length, .. }] if !p.pointer => {
@@ -216,6 +225,8 @@ pub(in crate::compiler::native) fn analyze(
     nested: bool,
     bundles: bool,
     array_moves: bool,
+    payloads: bool,
+    direct_result: bool,
     mut sites: Option<&mut String>,
 ) -> Result<Plan> {
     macro_rules! record {
@@ -229,7 +240,8 @@ pub(in crate::compiler::native) fn analyze(
     }
 
     let mut plan = Plan { bundles, ..Plan::default() };
-    let first = if bundles { 0 } else { f.params.len() };
+    let inputs = payloads && direct_result;
+    let first = if bundles || inputs { 0 } else { f.params.len() };
     let cost = f.checked_nodes.saturating_add(f.locals.len());
     if cost > *budget
         || cost > 8192
@@ -241,7 +253,7 @@ pub(in crate::compiler::native) fn analyze(
             .any(|l| matches!(l.ty, Ty::Aggregate(_))
                 && (!f.addressed.contains(&l.id) || (array_moves
                     && layout.types.get(l.ty).is_some_and(|a| matches!(a.kind, Kind::Array(..)))))
-                && (l.id as usize >= f.params.len() || super::lanes::carrier(layout, l.ty).is_some()))
+                && (l.id as usize >= f.params.len() || inputs || super::lanes::carrier(layout, l.ty).is_some()))
     {
         return Ok(plan);
     }
@@ -272,7 +284,14 @@ pub(in crate::compiler::native) fn analyze(
         plan.choices[id].bulk = array_moves && !r.fixed_store && (!r.fixed_index || r.indexed);
         // Parameters are live from entry and can never share storage
         // with locals even when their first read occurs late in the body.
-        if id < f.params.len() && (r.indexed || super::lanes::carrier(layout, l.ty).is_none()) {
+        // A whole owner can pass directly to a consuming call. Leave
+        // indirect results to joint input and return-slot promotion.
+        // Pricing just the input makes the full fallback look cheap.
+        let moved_input = inputs && id < f.params.len() && r.definitions == 0
+            && !layout.is_plain_data(l.ty);
+        let transferred = payloads && !r.projected && !l.mutable && !r.exposed
+            && (moved_input || r.taken && r.definitions == 1);
+        if id < f.params.len() && !transferred && (r.indexed || super::lanes::carrier(layout, l.ty).is_none()) {
             continue;
         }
         if r.exposed || f.addressed.contains(&l.id) {
@@ -289,6 +308,20 @@ pub(in crate::compiler::native) fn analyze(
             continue;
         }
         let lanes = layout.lanes(l.ty)?;
+        // A whole-record move only needs to carry the original lanes.
+        // This includes a tagged payload or an owner. No address, field
+        // assignment, binding or projection can expose a physical copy.
+        if transferred && (2..=remaining.min(16)).contains(&lanes) {
+            remaining -= lanes;
+            record!("local{id}={}({lanes})", if r.taken { "take" } else { "input" });
+            plan.choices[id].storage = Choice::Nested;
+            plan.moved_input |= moved_input;
+            plan.split += 1;
+            continue;
+        }
+        if id < f.params.len() && super::lanes::carrier(layout, l.ty).is_none() {
+            continue;
+        }
         match layout.aggregate(l.ty)?.kind {
             Kind::Record(_) if lanes > 2 && layout.scalar_record(l.ty)? => {}
             Kind::Array(Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64, _) if lanes > 0 => {}

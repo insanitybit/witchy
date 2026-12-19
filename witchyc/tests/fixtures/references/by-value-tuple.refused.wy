@@ -19,7 +19,7 @@ type V<'a>:
 type W<'a>:
     f: &'a V<'a>
 
-fn set<'a>(h: (&'a mut W<'a>, U64), u: &'a V<'a>):
+fn set<'m, 'a>(h: (&'m mut W<'a>, U64), u: &'a V<'a>):
     let (m, n) = h
     (*m).f = u
 

@@ -8624,3 +8624,63 @@ The [Cores guide](cores.md) describes the public operations.
   translation lowers that. A slice, a `Box` or an `Allocation` whose elements hold references
   has their lifetimes as its own. The fixtures inside the model went from 55.2% to 62%. What
   stays outside is named in borrowck/README.md ("What is left out").
+- **`&'a mut W<'a>` is refused** (2026-12-19). The compiler ended a call's loans when the call
+  returned nothing that borrows, which is right for every signature but one: `fn tie<'a>(m: &'a
+  mut W<'a>)` may store in the value a reference into the value, and the value was then written,
+  closed and read through the stored reference (`references/self-loan*.refused.wy`). Rust keeps
+  such a value lent for good, so it can never be used again. The type is refused where it is
+  written instead: the error is then at the cause and names the fix (`'m` beside `'a`), and no
+  function in the libraries wrote one. This closed a difference from the model that had been
+  listed as the model being strict.
+- **A constructor ties what its type ties** (2026-12-19). A record with `m: &'m mut W<'a>` and
+  `u: &'a U64` lets any holder store `u` through `m`. Calls checked that and construction did
+  not. The constructor is now read as the signature of a function of its fields and held to the
+  rule a call is (`Shapes::constructor`, `check/calls/places.rs`), and not to one written for it.
+- **The model asks nothing of a value that holds no `&mut`** (2026-12-19). Its rule at an
+  invariant position wanted exact loans even of `Err(1)` or `None`. The exception is stated of
+  the loans and not of the variant, so it needs no pattern of its own, and it is proved: the
+  reference would need a witness in an empty set.
+- **A library's type parameter and a program's type may share a name** (2026-12-19). `type V<'a>`
+  beside `import hashmap` was asked for lifetimes inside `Entry<K, V>`. Such a type is made its
+  file's own, as two types of one name already were.
+
+## A record holds up to 256 numbers (2026-12-19)
+
+A record, a sum, a parameter list and a result each held at most 32 numbers, because every one of
+them travels as flattened values. An array on its own already held 256. The limit now is one
+constant, `MOST_SLOTS`, and is 256 for all of them. What is stored on the heap may have 254, as
+the functions that store it take two numbers more. A record still has at most 32 fields.
+
+Why: the regex package kept its program, its filter and its automaton each in a `Vec` of one, as
+the records that own them would have had too many numbers. Nothing in the passes depended on 32.
+
+What it does not do: a large record passed by value is still copied on WebAssembly, where the
+stack is 1 KiB unless `--stack-bytes` says otherwise.
+
+## Native passes large records by address (2026-12-19)
+
+A record of more than eight words that its callee would keep in memory is now passed as one
+address. Before, its words went through registers and the stack and were stored again by the
+callee. No program can tell: a parameter is never assigned, so the callee only reads it.
+
+The caller gives the address of its own local when nothing can change that local before the call
+returns, and of a temporary copy otherwise:
+
+- A moved record has no loan left. A copied one that is lent somewhere (its address was taken) is
+  copied if another argument could lend it on, or if a later argument is more than a plain read.
+- `b = step(b)` copies `b`, as the result is written where the argument would be read.
+- The elements of a `Vec`, and what a `Box` holds, are always copied: only locals are lent.
+
+What keeps the old way: `main`, a function that may suspend, what a task starts with, programs
+with C bindings, and records whose fields are each passed as a word (`Input::Fields`).
+
+Temporary copies are slots that only one call uses. The tail-call pass knows them, so a loop of
+self calls that makes a record for another function in each pass is still a loop.
+
+A copy that stays is done 16 bytes at a time without its padding, and a record literal is built
+where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` turns both off.
+- **A proof request is limited by CPU time** (2026-12-19). The checker's 10 seconds were elapsed
+  time, so on a machine running several builds a 3-second proof could be refused for waiting for a
+  core. A request may now use 10 seconds of CPU time, and is stopped after 60 elapsed seconds in
+  case the checker hangs (`proof_deadline.rs`). Both the standalone and the resident checker
+  follow it.

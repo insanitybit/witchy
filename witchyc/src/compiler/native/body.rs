@@ -12,6 +12,7 @@ mod extent;
 mod memory;
 mod numbers;
 mod packed;
+mod records;
 mod recurrences;
 pub(super) mod pairs;
 mod shared;
@@ -51,6 +52,8 @@ enum Local {
     Nested(usize, usize),
     Bundle(usize, usize, Type),
     Stack(StackSlot, Ty),
+    /// A parameter in its caller's storage. Never written here.
+    Address(Value),
     Table(cranelift_codegen::ir::GlobalValue),
     Scalar(Variable, Type),
     VectorPair(Variable, Type),
@@ -71,7 +74,9 @@ struct Body<'a, 'b> {
     choices: &'b aggregates::Plan,
     contents: &'b contents::Bounds,
     lookups: Vec<super::ranges::Lookup>,
+    relations: super::ranges::Relations,
     accessible_cells: usize,
+    takes: Vec<super::regions::payload::Take>,
     pairs: &'b mut pairs::Pairs,
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
@@ -91,6 +96,9 @@ struct Body<'a, 'b> {
     locals: Vec<Local>,
     words: Vec<Variable>,
     return_slot: Option<Value>,
+    /// Every slot made to hold a record argument, and those no call is using.
+    argument_slots: Vec<StackSlot>,
+    spare_slots: Vec<(Ty, StackSlot)>,
     index_mask: Option<Value>,
     path_mask: Option<Value>,
     filtered: Option<super::input::filtered::Site>,
@@ -120,6 +128,8 @@ pub(super) struct Lowered {
     /// Individual descriptor words that may be reread in an effect-free
     /// entry guard. No disjointness or stability beyond that guard.
     pub entry_words: Vec<(Value, u64)>,
+    /// Slots that only hold a record for the call they were made for.
+    pub argument_slots: Vec<StackSlot>,
     /// Direct, initialized integer fields of exclusive record loans.
     /// Bit n names the word at byte offset 8 * n.
     pub mutable_words: Vec<(Value, u64)>,
@@ -131,7 +141,9 @@ pub(super) struct Lowered {
     pub numbers: super::alias::NumericInputs,
     pub bounds: Vec<(Value, u64, u64)>,
     pub lookups: Vec<super::ranges::Lookup>,
+    pub relations: super::ranges::Relations,
     pub accessible_cells: usize,
+    pub takes: Vec<super::regions::payload::Take>,
 }
 
 pub(super) fn lower(
@@ -149,6 +161,7 @@ pub(super) fn lower(
     entry_function: bool,
     check_allocations: bool,
     price_guards: bool,
+    resume_guards: bool,
     promote_fields: bool,
     carry_state: bool,
     choices: &aggregates::Plan,
@@ -171,7 +184,9 @@ pub(super) fn lower(
         choices,
         contents,
         lookups: Vec::new(),
+        relations: Default::default(),
         accessible_cells: 0,
+        takes: Vec::new(),
         pairs,
         loops,
         reuse: Default::default(),
@@ -191,6 +206,8 @@ pub(super) fn lower(
         locals: Vec::with_capacity(function.locals.len()),
         words: Vec::new(),
         return_slot,
+        argument_slots: Vec::new(),
+        spare_slots: Vec::new(),
         index_mask: None,
         path_mask: None,
         filtered: None,
@@ -220,6 +237,10 @@ pub(super) fn lower(
     for local in &function.locals {
         let count = layout.lanes(local.ty)?;
         let storage = if count == 0 {
+            Local::Unit
+        } else if abi.inputs.get(local.id as usize) == Some(&super::demand::Input::Address) {
+            // Replaced by its address when the parameters are bound below.
+            body.charge_frame(count)?;
             Local::Unit
         } else if let aggregates::Choice::Table(index) = choices.choice(local.id) {
             body.charge_frame(count)?;
@@ -282,6 +303,7 @@ pub(super) fn lower(
     let mut mutable_words = Vec::new();
     let mut state_words = Vec::new();
     let mut fields_left = 64usize;
+    let mut guard_fields = 32usize;
     let mut views = Vec::new();
     let mut numbers = super::alias::NumericInputs::default();
     let mut bounds = Vec::new();
@@ -302,6 +324,20 @@ pub(super) fn lower(
                     words[field] = args.next().ok_or_else(|| error("missing record field"))?;
                 }
                 body.set(i as u32, &words)?;
+                continue;
+            }
+            super::demand::Input::Address => {
+                let value = args.next().ok_or_else(|| error("missing record address"))?;
+                body.locals[i] = Local::Address(value);
+                // Like a shared loan: nothing writes the record while the
+                // call runs, and loans of it may be among the arguments.
+                let shared = crate::compiler::logical_body::Pointee::from_ty(*ty)
+                    .map(|pointee| Ty::Borrow { mutable: false, pointee });
+                if let Some(shared) = shared
+                    && let Some(root) = alias_root(layout, shared, &mut alias_fields)?
+                {
+                    roots.push((value, root));
+                }
                 continue;
             }
             super::demand::Input::All => {}
@@ -342,6 +378,9 @@ pub(super) fn lower(
         match (values.as_slice(), *ty) {
             ([value], Ty::U64) => numbers.insert(*value),
             ([value], Ty::Borrow { mutable: false, pointee }) => {
+                for &(slot, offset, low, high) in &contents.fields {
+                    if slot == i { body.relations.fields.push((*value, offset, low, high)) }
+                }
                 if let Some(a) = layout.types.get(pointee.ty())
                     && let crate::compiler::semantic_types::Kind::Array(element, n) = a.kind
                 {
@@ -383,6 +422,16 @@ pub(super) fn lower(
             }
             roots.push((*value, root));
         } else if let Ty::Borrow { mutable, pointee } = *ty {
+            // An exclusive record can own elements containing other
+            // owners. Its direct scalar fields are still initialized.
+            // Passing such a guard to a continuation grants no alias
+            // region for the record and no access through the owner.
+            if resume_guards && mutable && entry_words.len() < 8
+                && let [base] = values.as_slice()
+            {
+                let mask = record_words(layout, pointee.ty(), 0, 0, &mut guard_fields)?;
+                if mask != 0 { entry_words.push((*base, mask)); }
+            }
             // A shared record can contain interior-mutable cells. It
             // need not qualify for an alias region. Only record exact
             // physical words, excluding all padding and indirect data.
@@ -461,6 +510,7 @@ pub(super) fn lower(
         requires_aws_lc: body.requires_aws_lc,
         foreign: body.foreign,
         roots,
+        argument_slots: body.argument_slots,
         entry_words,
         mutable_words,
         state_words,
@@ -468,7 +518,9 @@ pub(super) fn lower(
         numbers,
         bounds,
         lookups: body.lookups,
+        relations: body.relations,
         accessible_cells: body.accessible_cells,
+        takes: body.takes,
     })
 }
 
@@ -615,6 +667,7 @@ impl Body<'_, '_> {
     fn local_address(&mut self, id: u32) -> Result<Value> {
         let slot = match self.locals[id as usize] {
             Local::Stack(slot, _) => slot,
+            Local::Address(value) => return Ok(value),
             // A local that takes no bytes (a tuple or record of permission tokens alone): no
             // access reads through its address, so any word stands for it.
             Local::Unit => return Ok(self.fb.ins().iconst(I64, 0)),
@@ -702,6 +755,7 @@ impl Body<'_, '_> {
         let location = match self.locals[local as usize] {
             Local::Unit => return Ok(()),
             Local::Table(_) => return Err(error("unexpected assignment to a constant table")),
+            Local::Address(..) => return Err(error("unexpected assignment to a parameter in its caller's storage")),
             Local::Stack(_, ty) => Location::Address(self.local_address(local)?, ty),
             Local::Bundle(start, end, ty) => Location::Bundle(start, end, ty),
             Local::Scalar(var, ty) => Location::Scalar(var, ty),
@@ -1033,6 +1087,9 @@ impl Body<'_, '_> {
                     if self.pairs.snapshots && self.numeric_snapshot(*local, value)? {
                         continue;
                     }
+                    if self.record_into_local(*local, value, true)? {
+                        continue;
+                    }
                     if self.result_into_local(*local, value, true)? {
                         continue;
                     }
@@ -1057,6 +1114,11 @@ impl Body<'_, '_> {
                     }
                     if self.pairs.array_moves && op.is_none() && !place.pointer
                         && place.projections.is_empty() && self.array_move(place.root, value)?
+                    {
+                        continue;
+                    }
+                    if op.is_none() && !place.pointer && place.projections.is_empty()
+                        && self.record_into_local(place.root, value, false)?
                     {
                         continue;
                     }

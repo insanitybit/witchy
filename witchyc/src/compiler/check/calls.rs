@@ -1,5 +1,6 @@
 mod memory;
 mod named;
+mod places;
 
 use super::diagnostics::read_only;
 use super::*;
@@ -159,6 +160,9 @@ impl Checker<'_> {
                 if args.len() == 1 { self.result_payload(expr, ty, arm, payload); }
                 let payload = self.expect(payload, payload_ty)?;
                 if args.len() == 1 && let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
+                let payload = [payload];
+                self.built_places(ty, Some(arm as usize), &expr.span, &payload, &[self.carried[mark..].to_vec()])?;
+                let [payload] = payload;
                 // A sum with several lifetime parameters: the payload's loans are at the
                 // positions the variant's declared type names (§4.1).
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && let Some(part) = table.parts.get(arm as usize) {
@@ -209,13 +213,24 @@ impl Checker<'_> {
                         Ok(value)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                let taken: Vec<Vec<u32>> = each.iter().map(|(loans, _)| loans.clone()).collect();
+                self.built_places(ty, None, &expr.span, &values, &taken)?;
                 if standing { self.standing_values(ty, args, &each.iter().map(|(loans, _)| loans.clone()).collect::<Vec<_>>())?; }
                 if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each.iter().map(|(loans, _)| loans.clone()).collect())); }
                 // A type with several lifetime parameters: each field's loans are at the
                 // positions its declared type names (§4.1).
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && table.parts.len() == each.len() {
                     let mut positions: Vec<Vec<u32>> = vec![Vec::new(); table.count];
-                    for ((loans, inner), part) in each.iter().zip(&table.parts) {
+                    for (((loans, inner), part), value) in each.iter().zip(&table.parts).zip(&values) {
+                        // `&mut w`: the loan on `w` is at the reference's own lifetime, and what
+                        // `w` holds is at those its type names.
+                        if let (Some((own, inside)), Value::Address(at)) = (&part.lent, &value.kind) && !at.pointer && at.root >= self.parameters {
+                            let held = self.holds.get(&at.root).map(Held::everywhere).unwrap_or_default();
+                            for loan in loans {
+                                if held.iter().any(|h| h & !UNIQUE == loan & !UNIQUE) { for k in inside { positions[*k].push(*loan); } } else { positions[*own].push(*loan); }
+                            }
+                            continue;
+                        }
                         match (inner, &part.inner) {
                             (Some(inner), Some(map)) if inner.len() == map.len() => for (loans, outer) in inner.iter().zip(map) { for k in outer { positions[*k].extend(loans.iter().copied()); } },
                             _ => for k in &part.named { positions[*k].extend(loans.iter().copied()); },

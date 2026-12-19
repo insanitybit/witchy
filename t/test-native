@@ -14,6 +14,10 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 : "${WITCHY_WASM_LEAN_ROOT:?set WITCHY_WASM_LEAN_ROOT to the pinned Lean SDK (t/bootstrap --proofs)}"
+# Programs built here are for this run only, so they may reuse the proofs earlier test runs kept.
+# `WITCHY_PROOF_CACHE` alone does not reach them: without a ready checker the compiler reads only
+# this one, and would otherwise prove every program again.
+export WITCHY_TEST_PROOF_CACHE="${WITCHY_TEST_PROOF_CACHE-${WITCHY_PROOF_CACHE:-$(t/dev-cache-dir)/proof-cache}}"
 crypto=
 for candidate in "${WITCHY_NATIVE_AWS_LC_ROOT:+$WITCHY_NATIVE_AWS_LC_ROOT/lib/}"libaws_lc_fips_*_crypto.* \
     "$root"/witchyc/target/release/libaws_lc_fips_*_crypto.*; do

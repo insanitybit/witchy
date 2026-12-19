@@ -1,5 +1,5 @@
 //! Keep initialized fields of an exclusive loan in SSA across dispatch
-//! and nested loops. Stores stay visible at their original sites. At a
+//! and nested loops. Publish before an observer or retain each store. At a
 //! call that could modify the field, end the old value's lifetime. Keep
 //! the first subsequent read or refresh on a live outgoing edge.
 use super::super::Regions;
@@ -14,12 +14,15 @@ use cranelift_codegen::{
 };
 use cranelift_module::FuncId;
 use std::collections::{BTreeMap, BTreeSet};
+mod publish;
 
 pub(in crate::compiler::native) struct Loans<'a> {
     pub roots: &'a [(Value, Root)],
     pub views: &'a [(Value, Root)],
     pub numbers: NumericInputs,
     pub words: &'a [(Value, u64)],
+    pub descriptors: bool,
+    pub publish: bool,
     pub synchronous: &'a dyn Fn(FuncId) -> bool,
 }
 
@@ -31,11 +34,16 @@ impl Loans<'_> {
             && f.dfg.num_insts() <= budget
     }
 
-    fn selected(&self, base: Value, cell: Field) -> bool {
+    fn selected(&self, base: Value, cell: Field, root: &Root) -> bool {
         cell.ty == I64
             && cell.start % 8 == 0
             && cell.end <= 512
-            && self.words.iter().any(|&(v, mask)| v == base && mask & (1 << (cell.start / 8)) != 0)
+            && self.words.iter().any(|&(v, mask)| v == base
+                && (mask & (1 << (cell.start / 8)) != 0
+                    // Only direct allocations of plain elements are
+                    // admitted on exclusive roots. Forward the handle,
+                    // never a load through it or an inactive variant.
+                    || self.descriptors && root.mutable && root.owners.contains(&cell.start)))
     }
 }
 
@@ -184,7 +192,7 @@ impl Accesses {
                                 return None;
                             }
                         }
-                        if !store && !loans.selected(base, cell) {
+                        if !store && !loans.selected(base, cell, root) {
                             continue;
                         }
                         let mode = d.mem_flags[cell.flags?].with_alias_region(None);
@@ -197,7 +205,7 @@ impl Accesses {
                         if mode != MemFlagsData::new() {
                             return None;
                         }
-                        if in_loop && loans.selected(base, cell) {
+                        if in_loop && loans.selected(base, cell, root) {
                             if let Some(c) = fields.iter_mut().find(|c| c.field == cell) {
                                 c.loads += usize::from(!store);
                                 c.changed |= store;
@@ -272,7 +280,8 @@ impl Edits {
         on_cycle.then_some(edits)
     }
 
-    fn plan(f: &Function, flow: &Flow, graph: &Graph, accesses: &Accesses, cell: Field) -> Option<Self> {
+    fn plan(f: &Function, flow: &Flow, graph: &Graph, accesses: &Accesses, cell: Field,
+        sibling: Option<&Self>) -> Option<Self> {
         let mut edits = Self::default();
         let mut last = BTreeMap::new();
         for &(b, i, ref ev) in &accesses.events {
@@ -316,23 +325,36 @@ impl Edits {
                 }
             }
         }
+        // A conditional refill can replace the allocation and every
+        // adjacent word at once. It pays for one refresh per word only
+        // on the slow edge. Look for a sibling already carried across
+        // these same calls and a loop path that can bypass each one.
+        let guarded = sibling.is_some_and(|prior| {
+            !edits.refresh.is_empty() && edits.refresh.is_subset(&prior.refresh)
+                && edits.refresh.iter().all(|&b| {
+                    graph.headers.iter().any(|&h| flow.domtree.block_dominates(h, b)
+                        && flow.cfg.pred_iter(h).any(|p| flow.domtree.block_dominates(h, p.block)
+                            && !flow.domtree.block_dominates(b, p.block)))
+                })
+        });
         if !edits.live.is_disjoint(&graph.table_joins)
             || !graph.headers.iter().any(|h| edits.live.contains(h))
             || edits.refresh.len() > 4
             // An entry read runs once. Count the refreshes on the
             // cycle against the remaining reads after value numbering.
             // Allow equal static size when work leaves the loop.
-            || edits.reads.len() <= edits.refresh.len()
+            || (edits.reads.len() <= edits.refresh.len() && !guarded)
             // With only a single read site, require an existing
             // definition on every path into the live range.
-            || edits.reads.len() == 1 && edits.live.contains(&f.layout.entry_block()?)
+            || edits.reads.len() == 1 && edits.live.contains(&f.layout.entry_block()?) && !guarded
         {
             return None;
         }
         Some(edits)
     }
 
-    fn apply(mut self, f: &mut Function, graph: &Graph, candidate: &Candidate) {
+    fn apply(mut self, f: &mut Function, graph: &Graph, candidate: &Candidate,
+        publication: Option<&mut publish::Plan>) {
         let entry = f.layout.entry_block().unwrap();
         let flags = f.dfg.mem_flags[candidate.field.flags.unwrap()];
         let load = |f: &mut Function, before| {
@@ -343,7 +365,7 @@ impl Edits {
                 candidate.field.start as i32,
             )
         };
-        let initial = if !candidate.changed || self.live.contains(&entry) {
+        let initial = if publication.is_some() || self.writes.is_empty() || self.live.contains(&entry) {
             load(f, f.layout.first_inst(entry).unwrap())
         } else {
             // No incoming state: the SSA builder uses only the word type.
@@ -355,7 +377,11 @@ impl Edits {
             let inst = f.dfg.value_def(value).unwrap_inst();
             self.writes.insert(inst, value);
         }
-        carry_field(f, entry, initial, &graph.incoming, &self.writes, &self.reads, Some(&self.live));
+        // An observer can use the last value even when no subsequent
+        // load in this function is live. Thread it along every edge.
+        let live = publication.is_none().then_some(&self.live);
+        carry_field(f, entry, initial, &graph.incoming, &self.writes, &self.reads,
+            live, publication.map(|p| &mut p.observers));
     }
 }
 
@@ -364,6 +390,8 @@ pub(in crate::compiler::native) struct Counts {
     pub fields: usize,
     pub reads: usize,
     pub refreshes: usize,
+    pub deferred: usize,
+    pub exits: usize,
 }
 
 pub(in crate::compiler::native) fn forward(
@@ -379,10 +407,21 @@ pub(in crate::compiler::native) fn forward(
     let mut plans: Vec<(&Candidate, Edits)> = vec![];
     let mut counts = Counts::default();
     for candidate in &accesses.fields {
+        let descriptor = loans.descriptors && loans.roots.iter()
+            .any(|(v, r)| *v == candidate.base && r.mutable && !r.owners.is_empty());
+        if plans.len() == 2 && (!descriptor || candidate.changed
+            || !plans.iter().all(|(c, _)| c.base == candidate.base)) {
+            continue;
+        }
         let edits = if candidate.changed {
-            Edits::plan(f, flow, &graph, &accesses, candidate.field)
-        } else if plans.iter().any(|(c, _)| c.base == candidate.base) {
-            Edits::invariant(flow, &graph, &accesses, candidate.field)
+            Edits::plan(f, flow, &graph, &accesses, candidate.field, None)
+        } else if let Some((_, prior)) = plans.iter().find(|(c, _)| c.changed && c.base == candidate.base) {
+            Edits::invariant(flow, &graph, &accesses, candidate.field).or_else(|| {
+                if !descriptor || prior.refresh.is_empty() {
+                    return None;
+                }
+                Edits::plan(f, flow, &graph, &accesses, candidate.field, Some(prior))
+            })
         } else {
             None
         };
@@ -391,13 +430,22 @@ pub(in crate::compiler::native) fn forward(
             counts.reads += edits.reads.len();
             counts.refreshes += edits.refresh.len();
             plans.push((candidate, edits));
-            if plans.len() == 2 {
+            if plans.len() == 3 {
                 break;
             }
         }
     }
-    for (candidate, edits) in plans {
-        edits.apply(f, &graph, candidate);
+    let mut publication = if loans.publish && plans.len() >= 2 {
+        let (candidate, edits) = &plans[0];
+        publish::plan(f, flow, loans, &graph, candidate, edits)
+    } else {
+        None
+    };
+    for (index, (candidate, edits)) in plans.into_iter().enumerate() {
+        edits.apply(f, &graph, candidate, publication.as_mut().filter(|_| index == 0));
+    }
+    if let Some(plan) = publication {
+        plan.apply(f, &mut counts);
     }
     Some(counts)
 }
@@ -453,6 +501,8 @@ fn one_read_needs_a_definition_and_only_a_stable_live_sibling_can_move() {
             views: &[],
             numbers: Default::default(),
             words: &[(record, if case == "untyped" { 2 } else { 6 })],
+            descriptors: true,
+            publish: true,
             synchronous: &|_| false,
         };
         let counts =
@@ -478,7 +528,7 @@ fn one_read_needs_a_definition_and_only_a_stable_live_sibling_can_move() {
 fn private_state_keeps_all_stores_and_requires_independent_destinations() {
     use cranelift_codegen::ir::AbiParam;
     use cranelift_codegen::settings;
-    for case in ["payload", "view", "unknown", "exchange", "partial", "fence", "shared"] {
+    for case in ["payload", "view", "unknown", "exchange", "partial", "fence", "shared", "scalar"] {
         let mut f = Function::new();
         f.signature.params.resize(2, AbiParam::new(I64));
         f.signature.returns.push(AbiParam::new(I64));
@@ -499,7 +549,7 @@ fn private_state_keeps_all_stores_and_requires_independent_destinations() {
         let old = c.ins().load(I64, flags, record, 8);
         let ptr = c.ins().load(I64, flags, record, 0);
         let side = match case {
-            "payload" => c.ins().store(flags, old, ptr, 0),
+            "payload" | "scalar" => c.ins().store(flags, old, ptr, 0),
             "exchange" => c.ins().store(flags, input, record, 0),
             "partial" => c.ins().istore8(flags, old, record, 9),
             "fence" => c.ins().fence(),
@@ -521,12 +571,17 @@ fn private_state_keeps_all_stores_and_requires_independent_destinations() {
             views: &views,
             numbers: Default::default(),
             words: &[(record, 2)],
+            descriptors: case != "scalar",
+            publish: true,
             synchronous: &|_| false,
         };
         let counts =
             forward(&mut f, &flow, &loans, &Regions::default(), FuncId::from_u32(0)).unwrap_or_default();
-        if matches!(case, "payload" | "view") {
-            assert_eq!(counts.reads, 2, "{case}");
+        if matches!(case, "payload" | "view" | "scalar") {
+            let scalar = case == "scalar";
+            assert_eq!(counts.reads, if scalar { 2 } else { 3 }, "{case}");
+            let pointer = f.dfg.value_def(f.dfg.resolve_aliases(ptr)).unwrap_inst();
+            assert_eq!(f.layout.inst_block(pointer), Some(if scalar { body } else { entry }));
             assert_eq!(f.layout.inst_block(side), Some(body));
             assert_eq!(f.layout.inst_block(update), Some(body));
         } else {

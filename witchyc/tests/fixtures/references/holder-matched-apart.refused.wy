@@ -1,0 +1,22 @@
+// Refused: the same, of a record in an `Option`.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type H<'m, 'a, 'b>:
+    m: &'m mut W<'a>
+    u: &'b U64
+
+fn go<'m, 'a, 'b>(h: Option<H<'m, 'a, 'b>>):
+    if let Some(k) = h:
+        let H(m, u) = k
+        (*m).f = u
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let y: U64 = 9
+    let mut w = W(1, &x)
+    go(Some(H(&mut w, &y)))
+    console.print_int(*w.f)

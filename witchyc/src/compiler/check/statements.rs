@@ -775,10 +775,12 @@ impl Checker<'_> {
                     }
                     let boxed_immovable = |this: &Self, ty: Ty| matches!(ty, Ty::OwnedBox(id) if this.layouts.immovable_type(this.layouts.element_layouts()[id as usize].element));
                     if self.layouts.any_immovable() && self.scope.get(name).is_some_and(|local| self.layouts.immovable_type(local.ty)) {
-                        if self.to_drop(name) { self.dispose_in_place(&mut out, name, &call.span)?; }
+                        if self.to_drop(name) { super::core_emit::record_loan(super::core_emit::Counted::Dispose); self.dispose_in_place(&mut out, name, &call.span)?; }
                     } else if self.layouts.any_immovable() && self.scope.get(name).is_some_and(|local| boxed_immovable(self, local.ty) && self.flow.held(local.id) == Some(true)) {
+                        super::core_emit::record_loan(super::core_emit::Counted::Dispose);
                         self.dispose_box_in_place(&mut out, name, &call.span)?;
                     } else if self.to_drop(name) {
+                        super::core_emit::record_loan(super::core_emit::Counted::Dispose);
                         let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone());
                         let local = self.scope[name];
                         let way = self.drop_way(local.ty, 0);

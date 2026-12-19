@@ -223,15 +223,64 @@ impl<T: Any> Slots<T>:
                 return Ok(memory.mut_unchecked(&mut (*self).data, index))
         return Err(1)
 
-// Dispose of the occupied cells from low index to high, then release both arrays.
+// A consuming traversal has exclusive ownership of both allocations.
+// The prefix is vacant. Only the suffix still uses its control bytes.
+// Advancing this boundary avoids clearing tags or rescanning for vacancy.
+sealed type SlotDrain<T>:
+    data: Allocation<T>
+    tags: Allocation<U8>
+    capacity: Usize
+    extent: Usize
+    at: U64
+    invariant capacity == memory.capacity(data)
+    invariant extent == memory.capacity(tags)
+    invariant capacity <= extent
+    invariant at <= capacity
+    invariant forall j in (0, extent): memory.initialized(tags, j)
+    invariant forall j in (0, capacity): memory.initialized(data, j) == (at <= j && !memory.cell(tags, j, 0))
+
+impl<T: Any> SlotDrain<T>:
+    fn begin(table: Slots<T>) -> SlotDrain<T>:
+        ensures result.at == 0
+        proof:
+            auto
+        let Slots(data, tags, capacity, extent) = table
+        return SlotDrain(data, tags, capacity, extent, 0)
+
+    fn step(self: &mut SlotDrain<T>) -> Result<T, U64>:
+        ensures true
+        proof:
+            auto
+        let i = (*self).at
+        if i == (*self).capacity:
+            return Err(1)
+        let tag = memory.get_unchecked(&(*self).tags, i)
+        (*self).at = i + 1
+        if tag != 0:
+            return Ok(memory.take_unchecked(&mut (*self).data, i))
+        return Err(2)
+
+    fn finish(self: SlotDrain<T>) -> Result<(), SlotDrain<T>>:
+        ensures true
+        proof:
+            auto
+        if self.at != self.capacity:
+            return Err(self)
+        let SlotDrain(data, bytes, capacity, extent, at) = self
+        let mut controls = bytes
+        memory.take_prefix_unchecked(&mut controls, extent)
+        memory.release_allocation(controls, extent)
+        memory.release_allocation(data, capacity)
+        return Ok(())
+
 impl<T: Any + Discard> Discard for Slots<T>:
     fn discard(self: Slots<T>):
-        let mut table = self
-        for index in 0..table.capacity():
-            if let Ok(value) = table.take(index):
-                value.discard()
-        match table.try_release():
+        let mut cursor = SlotDrain.begin(self)
+        while cursor.at < cursor.capacity:
+            if let Ok(item) = cursor.step():
+                item.discard()
+        match cursor.finish():
             Ok:
                 return
-            Err(still_live):
+            Err(rest):
                 unreachable

@@ -23,6 +23,31 @@ pub(super) enum Input {
     Constant(u64),
     Fields(u64),
     All,
+    // The address of storage that holds the whole value. Nothing writes it
+    // during the call, and no result slot of the call overlaps it.
+    Address,
+}
+
+// A record that would take more words than there are argument registers.
+const ADDRESS_WORDS: u32 = 8;
+
+// Pass a record that its callee keeps in memory by the address of the
+// caller's copy. A parameter is never assigned in the source language, so
+// the callee only reads it. Task adapters copy their payload word by word,
+// and a suspended callee can outlive an ordinary caller's frame. A record
+// whose fields are passed in words of their own (`Fields`) stays as it is.
+pub(super) fn by_address(plan: &Plan, layout: &super::layout::Layout<'_>, private: &mut Private) -> super::Result<()> {
+    let Some(adapters) = &private.adapters else { return Ok(()) };
+    for (i, instance) in plan.instances.iter().enumerate() {
+        let f = &instance.function;
+        if i == plan.main as usize || f.suspends || adapters.contains(&i) { continue; }
+        for (&ty, input) in f.params.iter().zip(&mut private.inputs[i]) {
+            if *input == Input::All && matches!(ty, Ty::Aggregate(_)) && layout.lanes(ty)? > ADDRESS_WORDS {
+                *input = Input::Address;
+            }
+        }
+    }
+    Ok(())
 }
 
 // Use the same low-to-high order for direct calls, task payloads and
@@ -457,6 +482,9 @@ struct Demand {
     literal_returns: Vec<(usize, std::sync::Arc<str>)>,
     literal_sources: Vec<(usize, usize, usize)>,
     results: Vec<u64>,
+    // Every call must immediately match this sum. Every non-unit arm
+    // must trap before doing anything with its binding, including drop.
+    trap_only: Vec<bool>,
     return_edges: BTreeMap<usize, Vec<ResultEdge>>,
     // A zero mask is meaningful only for a producer with a recorded caller.
     tracked: BTreeSet<usize>,
@@ -514,6 +542,7 @@ pub(super) fn inputs(
     call_ranges: bool,
     literal_limit: usize,
     tag_limit: usize,
+    trap_tags: bool,
     zero_fields: bool,
     word_limit: usize,
     order_budget: usize,
@@ -586,6 +615,7 @@ pub(super) fn inputs(
         literal_returns: Vec::new(),
         literal_sources: Vec::new(),
         results: vec![0; plan.instances.len()],
+        trap_only: if trap_tags && tag_limit != 0 { vec![true; plan.instances.len()] } else { vec![] },
         return_edges: BTreeMap::new(),
         tracked: BTreeSet::new(),
         scalar_return: false,
@@ -834,7 +864,8 @@ pub(super) fn inputs(
                 || tag_limit != 0 && matches!(ty, Ty::Sum(_)) && bits & 1 != 0
                     && adapters.as_ref().is_some_and(|tasks| !tasks.contains(&i))
                     && !plan.instances[i].function.suspends
-                    && layout.zero_arm(ty).is_none() && layout.is_plain_data(ty)
+                    && layout.zero_arm(ty).is_none()
+                    && (layout.is_plain_data(ty) || bits == 1 && d.trap_only.get(i) == Some(&true))
                     && layout.lanes(ty)? > super::DIRECT_RESULT_WORDS)
             && layout.vector_pair(ty)?.is_none()
             && bits.count_ones() < layout.lanes(ty)?
@@ -1493,6 +1524,10 @@ impl Visit for Demand {
                     // and the statements in all arms are still visited.
                     self.result_fuel -= 1 + arms.len();
                     self.projection = Some(1);
+                    if let Some(only) = self.trap_only.get_mut(target as usize) {
+                        *only &= arms.iter().all(|arm| arm.payload == Ty::Unit
+                            || matches!(arm.body.as_slice(), [Stmt::Trap(_)]));
+                    }
                     self.payloads.extend(arms.iter().filter_map(|a| a.binding)
                         .map(|local| (target as usize, local as usize)));
                 }
@@ -1545,6 +1580,11 @@ impl Visit for Demand {
             return;
         }
         let target = c.instance.expect("specialized call") as usize;
+        // A value returned through another function, retained in a
+        // local, or passed as an argument can still own a live payload.
+        if self.projection != Some(1) && let Some(only) = self.trap_only.get_mut(target) {
+            *only = false;
+        }
         // Reuse the mandatory argument visit. A truncated graph cannot
         // identify cycles, so discard the entire scheduling hint on overflow.
         if self.call_limit != 0 {

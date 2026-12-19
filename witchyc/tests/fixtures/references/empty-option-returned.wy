@@ -1,0 +1,19 @@
+// `None` where a `&mut` would be: it holds nothing to write through.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn none<'m, 'a>(m: &'m mut W<'a>, t: Bool) -> Option<&'m mut W<'a>>:
+    if t:
+        return None
+    return Some(m)
+
+fn main(console: Console<Write>):
+    let y: U64 = 9
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    if let Some(m) = none(&mut w, false):
+        (*m).f = &y
+    console.print_int(*w.f)

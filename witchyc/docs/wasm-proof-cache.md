@@ -18,6 +18,11 @@ installation, not the proof.
 Without the variable nothing changes: every obligation is checked afresh, and
 the fixture runner still insists on that unless given `--proof-cache`.
 
+Standalone checking (`WITCHY_WASM_LEAN_ROOT` without a ready binding) does not
+read `WITCHY_PROOF_CACHE`. It reuses proofs only from `WITCHY_TEST_PROOF_CACHE`,
+which is for test runs. `t/test-native` sets it, so the Coven and Grimoire
+programs a suite builds are not proved again on each run.
+
 ## What an entry means
 
 One entry per obligation, keyed by a SHA-256 of:

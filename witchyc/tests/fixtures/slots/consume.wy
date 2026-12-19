@@ -1,0 +1,73 @@
+import console
+import interior
+import slots
+import vec
+
+type Notice<'a>:
+    code: U64
+    log: &'a Cell<U64>
+
+impl<'a> Discard for Notice<'a>:
+    fn discard(self: Notice<'a>):
+        let Notice(code, log) = self
+        log.set(log.get() * 100 + code)
+
+type Batch<'a>:
+    items: Slots<Notice<'a>>
+    active: Bool
+
+fn consume(batch: Batch):
+    let Batch(items, active) = batch
+    items.discard()
+
+type Range:
+    left: U64
+    right: U64
+    offset: U64
+
+type Event:
+    kind: Bool
+    interval: Option<Range>
+
+fn total(events: &mut Vec<Event>) -> U64:
+    let mut sum: U64 = 0
+    while let Ok(value) = events.take_last_mut():
+        match value.interval:
+            Some(r):
+                sum += r.right - r.left + r.offset
+            None:
+                sum += 1
+    return sum
+
+fn main(out: Console<Write>, heap: Allocator):
+    // A failed release preserves ownership. Destruction visits the occupied
+    // indices in ascending order, skipping the gap and the control padding.
+    let log = Cell.new(0)
+    let Ok(mut list): Slots<Notice> = Slots.with_control_padding(&heap, 9, 7) else Err(e):
+        unreachable
+    let Ok(_) = list.insert(8, Notice(11, &log)) else Err(item):
+        unreachable
+    let Ok(_) = list.insert(1, Notice(19, &log)) else Err(item):
+        unreachable
+    let Err(live) = list.try_release() else Ok:
+        unreachable
+    consume(Batch(live, true))
+    out.print_int(log.get())
+    let Ok(mut small): Slots<U64> = Slots.with_capacity(&heap, 9) else Err(e):
+        unreachable
+    let Ok(_) = small.insert(3, 2) else Err(item):
+        unreachable
+    small.discard()
+
+    // A moved optional payload may be absent on any iteration.
+    let mut items: Vec<Event> = Vec.new()
+    for i in 0..9:
+        if i % 3 == 0:
+            if let Err(back) = items.push_mut(&heap, Event(true, Some(Range(i, i + 11, 1)))):
+                unreachable
+        else:
+            if let Err(back) = items.push_mut(&heap, Event(false, None)):
+                unreachable
+    out.print_int(total(&mut items))
+    out.print_int(total(&mut items))
+    items.release_empty()

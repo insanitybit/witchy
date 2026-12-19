@@ -29,6 +29,8 @@ enum Fact {
     #[default]
     Unknown,
     Upper(u64),
+    Exact(u64),
+    Descriptor(usize),
     Read(usize),
     Object(usize, View),
     First(usize, View),
@@ -37,6 +39,14 @@ enum Fact {
 }
 use Fact::*;
 use View::*;
+
+impl Fact {
+    // Most consumers only need an upper bound. A loop counter bounded
+    // by n cannot supply a constant field in an exported descriptor.
+    fn bounded(self) -> Self {
+        if let Exact(n) = self { Upper(n) } else { self }
+    }
+}
 
 struct Scan<'a> {
     plan: &'a Plan,
@@ -49,7 +59,8 @@ struct Scan<'a> {
     members: Vec<(usize, u32, usize, u32)>,
     // Store the use until all writes have been examined. A duplicated
     // check site cannot provide a unique identity for lowering.
-    sites: Vec<(CheckSite, Option<usize>)>,
+    sites: Vec<(CheckSite, Option<usize>, Option<usize>)>,
+    descriptors: Option<shared::Descriptors>,
 }
 
 struct Frame<'a> {
@@ -68,8 +79,8 @@ impl Frame<'_> {
         }
         // Scalar copies used in a store or as an index must be stable.
         *slot = Some(match value {
-            Upper(_) | Read(_) if !matches!(local.ty, Ty::Unsigned(_)) => Unknown,
-            Upper(_) | Read(_) | Other if local.mutable || self.function.addressed.contains(&id) => Unknown,
+            Upper(_) | Exact(_) | Read(_) if !matches!(local.ty, Ty::Unsigned(_)) => Unknown,
+            Upper(_) | Exact(_) | Read(_) | Other if local.mutable || self.function.addressed.contains(&id) => Unknown,
             _ => value,
         });
         Some(())
@@ -91,7 +102,7 @@ fn loop_copy(frame: &Frame, test: &Expr, body: &[Stmt]) -> Option<(u32, u64)> {
     let limit = match right.kind {
         V::U64(n) => n,
         _ => match frame.locals.get(root(right)? as usize)? {
-            Some(Upper(n)) => *n,
+            Some(Upper(n) | Exact(n)) => *n,
             _ => return None,
         },
     };
@@ -100,7 +111,10 @@ fn loop_copy(frame: &Frame, test: &Expr, body: &[Stmt]) -> Option<(u32, u64)> {
 
 impl<'a> Scan<'a> {
     fn new(plan: &'a Plan, layout: &'a Layout<'a>, left: usize) -> Self {
-        Self { plan, layout, left, nesting: 0, roots: vec![], classes: [0; 16], sites: vec![], members: vec![] }
+        Self {
+            plan, layout, left, nesting: 0, roots: vec![], classes: [0; 16], sites: vec![],
+            members: vec![], descriptors: None,
+        }
     }
 
     fn spend(&mut self, amount: usize) -> Option<()> {
@@ -123,6 +137,9 @@ impl<'a> Scan<'a> {
     }
 
     fn forget(&mut self, fact: Fact) {
+        if let Descriptor(id) = fact && let Some(words) = &mut self.descriptors {
+            words.invalidate(id);
+        }
         if let Object(id, view) | First(id, view) | Both(id, view) = fact {
             self.roots[id] = Some(u64::MAX);
             if view == Record {
@@ -156,17 +173,21 @@ impl<'a> Scan<'a> {
     }
 
     fn write(&mut self, id: usize, value: Fact) {
-        let high = if let Upper(n) = value { n } else { u64::MAX };
+        let high = if let Upper(n) = value.bounded() { n } else { u64::MAX };
         self.roots[id] = Some(high.max(self.roots[id].unwrap_or(0)));
     }
 
-    fn index(&mut self, frame: &mut Frame, e: &Expr, site: CheckSite) -> Option<()> {
+    fn index(&mut self, frame: &mut Frame, e: &Expr, site: CheckSite, source: Fact) -> Option<()> {
         let value = self.expr(frame, e)?;
         if frame.depth == 0 && !matches!(site, CheckSite::Array(u32::MAX) | CheckSite::Slice(u32::MAX)) {
             if self.sites.len() == 64 {
                 return None;
             }
-            self.sites.push((site, if let Read(id) = value { Some(id) } else { None }));
+            let element = match source {
+                Object(id, Array | Slice) => Some(id),
+                _ => None,
+            };
+            self.sites.push((site, if let Read(id) = value { Some(id) } else { None }, element));
         }
         Some(())
     }
@@ -176,7 +197,7 @@ impl<'a> Scan<'a> {
         for step in &p.projections {
             self.spend(1)?;
             if let Projection::Index { value, site, .. } = step {
-                self.index(frame, value, CheckSite::Array(*site))?;
+                self.index(frame, value, CheckSite::Array(*site), fact)?;
             }
             fact = match (fact, step) {
                 (Object(id, Record), Projection::Field { ordinal }) => self
@@ -189,6 +210,7 @@ impl<'a> Scan<'a> {
                 (Object(id, Owner(field)), Projection::Field { ordinal }) if field == *ordinal => {
                     Object(id, Buffer)
                 }
+                (Object(id, Owner(_)), Projection::Field { .. }) if self.descriptors.is_some() => Descriptor(id),
                 (Object(id, Array), Projection::Index { .. }) => Object(id, Cell),
                 _ => Unknown,
             };
@@ -220,7 +242,7 @@ impl<'a> Scan<'a> {
                     } else {
                         self.forget(target);
                         self.forget(value);
-                        if matches!(target, Upper(_) | Read(_)) {
+                        if matches!(target, Upper(_) | Exact(_) | Read(_)) {
                             return None;
                         }
                     }
@@ -235,6 +257,8 @@ impl<'a> Scan<'a> {
                         (Some(a), b) if a == b => a,
                         (Some(a @ First(..)), Other) | (Some(Other), a @ First(..)) => a,
                         (Some(Both(a, x)), Both(b, y)) if x == y && x != Record => {
+                            self.forget(Descriptor(a));
+                            self.forget(Descriptor(b));
                             self.unite(a, b);
                             Both(a, x)
                         }
@@ -370,15 +394,26 @@ impl<'a> Scan<'a> {
     fn evaluate(&mut self, frame: &mut Frame, e: &Expr) -> Option<Fact> {
         self.spend(1)?;
         let fact = match &e.kind {
-            V::U64(n) if matches!(e.ty, Ty::Unsigned(_)) => Upper(*n),
+            V::U64(n) if matches!(e.ty, Ty::Unsigned(_)) => {
+                if self.descriptors.is_some() { Exact(*n) } else { Upper(*n) }
+            }
             V::ReadPlace(p) | V::Move { place: p, .. } | V::Extract { place: p, .. } => {
                 let place = self.place(frame, p)?;
                 match place {
                     Object(id, Cell) if matches!(e.ty, Ty::Unsigned(_)) => Read(id),
+                    Descriptor(_) => Unknown,
                     _ => place,
                 }
             }
-            V::Address(p) => self.place(frame, p)?,
+            V::Address(p) => {
+                let place = self.place(frame, p)?;
+                if let Descriptor(_) = place {
+                    self.forget(place);
+                    Unknown
+                } else {
+                    place
+                }
+            }
             V::SliceOf(p, _) => match self.place(frame, p)? {
                 Object(id, Array) => Object(id, Slice),
                 _ => Unknown,
@@ -386,7 +421,7 @@ impl<'a> Scan<'a> {
             V::SliceIndex(xs, i, _) | V::SliceAt(xs, i, _) => {
                 let source = self.expr(frame, xs)?;
                 if let V::SliceIndex(_, _, Some(site)) | V::SliceAt(_, _, Reach::Trap(site)) = e.kind {
-                    self.index(frame, i, CheckSite::Slice(site))?;
+                    self.index(frame, i, CheckSite::Slice(site), source)?;
                 } else {
                     self.expr(frame, i)?;
                 }
@@ -401,14 +436,14 @@ impl<'a> Scan<'a> {
             }
             V::Index(a, i, _, site) => {
                 let source = self.expr(frame, a)?;
-                self.index(frame, i, CheckSite::Array(*site))?;
+                self.index(frame, i, CheckSite::Array(*site), source)?;
                 if let Object(id, Array) = source { Read(id) } else { Unknown }
             }
             V::Widen(x) => self.expr(frame, x)?,
             V::Binary(_, op, a, b) => {
                 let lhs = self.expr(frame, a)?;
                 let rhs = self.expr(frame, b)?;
-                match (op, lhs, rhs) {
+                match (op, lhs.bounded(), rhs.bounded()) {
                     (Binary::Div, Upper(a), _)
                         if let V::U64(b) = b.kind
                             && b != 0 =>
@@ -425,7 +460,7 @@ impl<'a> Scan<'a> {
             V::Bits(_, op, args) => {
                 let mut limit = u64::MAX;
                 for arg in args {
-                    if let Upper(n) = self.expr(frame, arg)? {
+                    if let Upper(n) = self.expr(frame, arg)?.bounded() {
                         limit = limit.min(n);
                     }
                 }
@@ -433,7 +468,7 @@ impl<'a> Scan<'a> {
             }
             V::Repeat(element, _) => {
                 let fact = self.expr(frame, element)?;
-                if let Upper(n) = fact
+                if let Upper(n) = fact.bounded()
                     && matches!(element.ty, Ty::Unsigned(_))
                 {
                     self.fresh(Some(n), Array)?
@@ -447,8 +482,15 @@ impl<'a> Scan<'a> {
                 let array = matches!(kind, Kind::Array(Ty::Unsigned(_), _));
                 let mut high = 0;
                 let mut owner = Unknown;
+                let mut words = Vec::new();
                 for (ordinal, field) in fields.iter().enumerate() {
-                    match self.expr(frame, field)? {
+                    let fact = self.expr(frame, field)?;
+                    if let Exact(n) = fact && !array && ordinal < 16
+                        && matches!(field.ty, Ty::Unsigned(s) if s.layout().size == 8)
+                    {
+                        words.push((ordinal as u32, n));
+                    }
+                    match fact.bounded() {
                         Upper(n) => high = high.max(n),
                         Object(id, Buffer) if matches!(kind, Kind::Record(_)) && owner == Unknown => {
                             owner = Object(id, Owner(ordinal as u32))
@@ -471,6 +513,9 @@ impl<'a> Scan<'a> {
                             high = u64::MAX;
                         }
                     }
+                }
+                if let Object(id, Owner(_)) = owner && let Some(d) = &mut self.descriptors {
+                    d.record(id, words);
                 }
                 if array && high < u64::MAX { self.fresh(Some(high), Array)? } else { owner }
             }
@@ -508,7 +553,15 @@ impl<'a> Scan<'a> {
                 let left = self.place(frame, a)?;
                 let right = self.place(frame, b)?;
                 match (left, right) {
-                    (Object(i, v), Object(j, w)) if v == w && v != Record && a.ty == b.ty => self.unite(i, j),
+                    (Object(i, v), Object(j, w)) if v == w && v != Record && a.ty == b.ty => {
+                        self.forget(Descriptor(i));
+                        self.forget(Descriptor(j));
+                        self.unite(i, j);
+                    }
+                    (Descriptor(i), Descriptor(j)) => {
+                        self.forget(Descriptor(i));
+                        self.forget(Descriptor(j));
+                    }
                     (Unknown, Unknown) => {}
                     _ => return None,
                 }
@@ -523,7 +576,10 @@ impl<'a> Scan<'a> {
                 for arg in [old, len, requested] {
                     self.expr(frame, arg)?;
                 }
-                if let Object(id, Buffer) = owner { Both(id, Buffer) } else { Unknown }
+                if let Object(id, Buffer) = owner {
+                    self.forget(Descriptor(id));
+                    Both(id, Buffer)
+                } else { Unknown }
             }
             V::Storage { op, receiver, index, value, .. } => {
                 let buffer = self.expr(frame, receiver)?;
@@ -585,7 +641,11 @@ impl<'a> Scan<'a> {
 }
 
 #[derive(Default)]
-pub(in crate::compiler::native) struct Bounds(Vec<(CheckSite, u64)>);
+pub(in crate::compiler::native) struct Bounds {
+    indices: Vec<(CheckSite, u64)>,
+    elements: Vec<(CheckSite, u64)>,
+    pub(super) fields: Vec<(usize, u32, u64, u64)>,
+}
 
 impl Bounds {
     pub(super) fn covers(&self, site: u32, length: u32) -> bool {
@@ -593,11 +653,19 @@ impl Bounds {
     }
 
     pub(super) fn limit(&self, site: CheckSite) -> Option<u64> {
-        self.0.iter().find_map(|&(key, n)| (key == site).then_some(n))
+        self.indices.iter().find_map(|&(key, n)| (key == site).then_some(n))
+    }
+
+    pub(super) fn element(&self, site: CheckSite) -> Option<u64> {
+        self.elements.iter().find_map(|&(key, n)| (key == site).then_some(n))
     }
 
     pub(in crate::compiler::native) fn count(&self) -> usize {
-        self.0.len()
+        self.indices.len()
+    }
+
+    pub(in crate::compiler::native) fn linked(&self) -> (usize, usize) {
+        (self.elements.len(), self.fields.len())
     }
 }
 
@@ -637,14 +705,20 @@ pub(in crate::compiler::native) fn analyze(
     if result.is_none() {
         return Bounds::default();
     }
-    let mut safe = vec![];
+    let mut safe = Bounds::default();
+    for input in inputs {
+        input.fields(f, layout, &mut safe.fields);
+    }
     scan.sites.sort_unstable();
     for group in scan.sites.chunk_by(|a, b| a.0 == b.0) {
-        if let &[(site, Some(id))] = group
-            && let Some(high) = scan.high(id).filter(|&n| n != u64::MAX)
-        {
-            safe.push((site, high));
+        let &[(site, index, source)] = group else { continue };
+        let high = |id| scan.high(id).filter(|&n| n != u64::MAX);
+        if let Some(n) = index.and_then(high) {
+            safe.indices.push((site, n));
+        }
+        if !safe.fields.is_empty() && let Some(n) = source.and_then(high) {
+            safe.elements.push((site, n));
         }
     }
-    Bounds(safe)
+    safe
 }

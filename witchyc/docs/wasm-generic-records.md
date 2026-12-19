@@ -56,13 +56,13 @@ parameter occupies at least one scalar slot. It does not manufacture layouts
 using arbitrary parameter choices and does not assert that every possible
 specialization satisfies the limits. Concrete requested specializations must
 also pass the complete existing flat-shape and storage-layout checks. An unused
-`Pair<T>` can be valid while a later `Pair<[U8; 17]>` exceeds the 32-slot bound.
+`Pair<T>` can be valid while a later `Pair<[U8; 129]>` exceeds the 256-slot bound.
 
 Template limits are eight parameters, 1..32 fields, nesting depth 16 and 4096
 type visits per selected template. Concrete source-type nesting is bounded by
 16, and the existing active-record nesting bound remains 16. An array on its own
 holds 1..256 elements; a record or sum, and a function's parameters and result, hold at most
-32 numbers.
+256 numbers.
 At most 128 concrete aggregate descriptors exist across records and arrays;
 this also bounds record specialization count. Limits fail closed before emission.
 

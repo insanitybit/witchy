@@ -55,8 +55,7 @@ fn main():
     let mut other: [U8; 200] = [0; 200]
     pairs(other.slice_mut())
 ";
-        // A constant reference has no hidden function result and can supply
-        // more than the target ABI's 32 scalar returns.
+        // A constant reference has no hidden function result.
         crate::wasm::compile(source).unwrap();
         for target in [Target::Wasm, Target::Native] {
             let program = checked(source, &[], target).unwrap();

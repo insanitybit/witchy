@@ -10,6 +10,7 @@ use cranelift_module::FuncId;
 use std::collections::BTreeMap;
 pub(super) mod cycle;
 pub(super) mod motion;
+pub(super) mod payload;
 pub(super) mod reload;
 pub(super) mod schedule;
 
@@ -113,7 +114,7 @@ pub(super) fn plain_place(
 
 // A syntactic projection alone confers no alias or access rights.
 // Clients must check the loan, extent and permitted storage class.
-fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Option<(Value, u64, i64)> {
+pub(super) fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Option<(Value, u64, i64)> {
     let d = &f.dfg;
     let base_of = |v| flow.map_or_else(|| d.resolve_aliases(v), |flow| flow.resolved(f, v));
     let mut delta = 0i64;
@@ -151,7 +152,9 @@ pub(super) fn entry_read(
     };
     let Some((base, root, delta)) = direct_place(f, None, arg) else { return false };
     let ty = f.dfg.value_type(f.dfg.first_result(i));
-    if f.dfg.mem_flags[flags].with_alias_region(None) != cranelift_codegen::ir::MemFlagsData::new() {
+    let mode = f.dfg.mem_flags[flags].with_alias_region(None);
+    if mode != cranelift_codegen::ir::MemFlagsData::new()
+        && mode != cranelift_codegen::ir::MemFlagsData::new().with_notrap() {
         return false;
     }
     let Some(field) = Field::new((root, delta), offset.into(), ty, flags) else { return false };

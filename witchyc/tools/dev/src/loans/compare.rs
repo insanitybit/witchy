@@ -45,12 +45,13 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"sealed type|a type with an invariant|a type invariant over elements|named by a shared view invariant|of a sealed type|inside a sealed type", "sealed types and invariants"),
         (r"proofs, assertions and guards|loop invariants require|a function with a contract|contract speaks of memory|memory contract|`requires`|`ensures`|needs a proof that the value there", "proofs and contracts"),
         (r"is not a type argument|it is a type argument for a type parameter declared", "type arguments"),
-        (r"duplicate or shadowed local|duplicate match arm|function can fall through|a function is at most", "program form"),
+        (r"duplicate or shadowed local|duplicate match arm|function can fall through|a function is at most|evaluated in alphabetical label order", "program form"),
         (r"capability", "capabilities"),
         (r"assignment requires a mutable root|declared with `let mut`|bound without `mut`", "mutability"),
         (r"a value with no name owns something|makes a value with no name that owns something", "disposal of a value with no name"),
         (r"implementation is not general enough|function value|function type", "function types"),
         (r"this `Result` is dropped|`Cell<T>`|which is not copied", "use of a value's type"),
+        (r"drops a value that holds no owner|a task's work gives nothing back", "what a value or a task may be given to"),
         (r"still holds an owner when (it goes out of scope|its arm ends)|is taken over by this closure, which gives up|a `using` value is moved away on some paths|which `using` needs|the sequence this `for` takes holds an owner and has no `Discard`", "owners left at a scope's end"),
         (r"`\*` of what a call gives is read as a whole `let` value", "expression form"),
     ]
@@ -60,9 +61,10 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 });
 static FUNCTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^;; function (\S+) (core|outside)=(\S+)(?: \((.*)\))? compiler=(\S+)(?: (.*))?$").unwrap());
-/// `;; loans NAME SHARED UNIQUE WRITES`: the loans the checker took in a function and the
-/// references it judged written through a place, where the compiler reports them.
-static LOANS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^;; loans (\S+) (\d+) (\d+) (\d+)$").unwrap());
+/// `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`: the loans the checker took in a
+/// function, the references it judged written through a place, and the owners it moved away
+/// and disposed of, where the compiler reports them. An older compiler leaves out the last two.
+static LOANS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^;; loans (\S+) (\d+) (\d+) (\d+)(?: (\d+) (\d+))?$").unwrap());
 static VERDICT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\S+): (accepted|refused: (.*))$").unwrap());
 
 /// One function's comparison.
@@ -77,6 +79,8 @@ pub struct Row {
     /// The loans the checker took (shared, unique) and the reference writes it judged, when the
     /// compiler reports them.
     pub loans: Option<[u32; 3]>,
+    /// The owners the checker moved away and disposed of, when the compiler reports them.
+    pub owners: Option<[u32; 2]>,
     /// The operations the function's core calls that have a signature and no body anywhere:
     /// what `emit-core` wrote to stand for a part of the language the core lacks.
     pub assumed: Vec<String>,
@@ -84,7 +88,7 @@ pub struct Row {
 
 impl Row {
     fn new(function: &str, category: impl Into<String>, detail: &str) -> Self {
-        Self { function: function.to_owned(), category: category.into(), detail: detail.to_owned(), refused: false, not_loans: false, loans: None, assumed: Vec::new() }
+        Self { function: function.to_owned(), category: category.into(), detail: detail.to_owned(), refused: false, not_loans: false, loans: None, owners: None, assumed: Vec::new() }
     }
 
     fn refused(mut self, message: &str) -> Self {
@@ -162,10 +166,18 @@ impl Comparer {
             .map(|((rows, cores), output)| {
                 let emitted = output.as_ref().map_or("", |output| output.stdout.as_str());
                 let mut rows = if cores.is_empty() { rows } else { verdicts(rows, &cores, &checked.next().unwrap(), &assumed_operations(emitted)) };
-                let loans: HashMap<&str, [u32; 3]> =
-                    emitted.lines().filter_map(|line| LOANS.captures(line)).map(|m| (m.get(1).unwrap().as_str(), [2, 3, 4].map(|i| m[i].parse().unwrap_or(u32::MAX)))).collect();
+                let loans: HashMap<&str, ([u32; 3], Option<[u32; 2]>)> = emitted
+                    .lines()
+                    .filter_map(|line| LOANS.captures(line))
+                    .map(|m| {
+                        let count = |i: usize| m[i].parse().unwrap_or(u32::MAX);
+                        (m.get(1).unwrap().as_str(), ([2, 3, 4].map(count), m.get(5).map(|_| [5, 6].map(count))))
+                    })
+                    .collect();
                 for row in &mut rows {
-                    row.loans = loans.get(row.function.as_str()).copied();
+                    let counted = loans.get(row.function.as_str());
+                    row.loans = counted.map(|(loans, _)| *loans);
+                    row.owners = counted.and_then(|(_, owners)| *owners);
                 }
                 rows
             })

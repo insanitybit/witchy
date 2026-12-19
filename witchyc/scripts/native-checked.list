@@ -4,7 +4,7 @@
 arithmetic/array-index-order.wy differs `a[bump(&mut a)]` reads the array after the index has changed it on native (line 3 is 70, not 41): a difference between the targets to be decided, not checked mode's
 arithmetic/array-large-frame.refused.wy accepted the 1024-byte stack is the Wasm build's
 arithmetic/unused-locals.refused.wy accepted the 256 scalar locals are the Wasm emitter's limit
-arithmetic/unused-parameters.refused.wy accepted the 32 scalar parameters are the Wasm emitter's limit
+arithmetic/unused-parameters.refused.wy accepted the 256 scalar parameters are the Wasm emitter's limit
 capabilities/policy.wy launch-refused native I/O requires valid resolvable endpoint or directory grants
 console/read-exact.wy launch-refused --input=PATH requires a regular file
 console/read-frame.wy launch-refused --input=PATH requires a regular file

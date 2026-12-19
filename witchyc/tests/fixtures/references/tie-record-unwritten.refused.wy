@@ -1,0 +1,23 @@
+// Refused: the same with nothing stored. The type alone lets any holder of `k` store it, and
+// what `H<'m, 'a>` says is what the caller goes by.
+import console
+import vec
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type H<'m, 'a>:
+    m: &'m mut W<'a>
+    u: &'a U64
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let x: U64 = 7
+    let mut w = W(1, &x)
+    let mut v: Vec<U64> = Vec.with_capacity(&allocator, 1)?
+    v.put_back(41)
+    let k = H(&mut w, &v[0])
+    console.print_int(*k.u)
+    v.close()
+    console.print_int(*w.f)
+    return Ok(())

@@ -325,6 +325,7 @@ impl Checker<'_> {
                     self.access(local.id, true)?;
                     let place = self.place(value)?;
                     self.flow.consume(local.id).map_err(|d| moved_named(d, name, earlier))?; // consumes WHOLE wrapper, Copy remainder discarded
+                    super::core_emit::record_loan(super::core_emit::Counted::Move);
                     self.moved_at.insert(local.id, if value.span.start > 0 { value.span.start } else { self.at.start });
                     // A `&mut` taken out of a record keeps what the record held (stage 5).
                     if self.layouts.carries(place.ty) { self.inherit_place(&place, &value.span); }
@@ -356,6 +357,7 @@ impl Checker<'_> {
                 self.access(local.id, true)?;
                 let place = self.place(value)?;
                 self.flow.consume(local.id).map_err(|d| moved_named(d, name, earlier))?;
+                super::core_emit::record_loan(super::core_emit::Counted::Move);
                 self.moved_at.insert(local.id, if value.span.start > 0 { value.span.start } else { self.at.start });
                 self.inherit_place(&place, &expr.span);
                 (local.ty, Value::Move { slot: local.id, place })

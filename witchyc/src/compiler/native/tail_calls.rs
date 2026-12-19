@@ -315,6 +315,8 @@ fn emit(
 pub(super) fn run(
     f: &mut Function,
     id: FuncId,
+    // Slots that only hold a record for the one call they were made for.
+    argument_slots: &[cranelift_codegen::ir::StackSlot],
     budget: &mut usize,
     room: &mut usize,
     sites: Option<&mut String>,
@@ -332,7 +334,7 @@ pub(super) fn run(
         return ("budget", 0);
     }
     *budget -= cost;
-    if !f.sized_stack_slots.is_empty()
+    if f.sized_stack_slots.keys().any(|slot| !argument_slots.contains(&slot))
         || !f.dynamic_stack_slots.is_empty()
         || !f.global_values.is_empty()
     {
@@ -355,6 +357,12 @@ pub(super) fn run(
             continue;
         }
         if let Some(t) = tail(f, id, ret) {
+            // The next invocation would fill the slot it reads from.
+            if d.inst_args(t.call).iter().any(|&v| matches!(d.value_def(d.resolve_aliases(v)),
+                cranelift_codegen::ir::ValueDef::Result(i, _) if matches!(d.insts[i], Data::StackAddr { .. })))
+            {
+                return ("storage", 0);
+            }
             if let Some(a) = t.combine
                 && let Some(prior) = combine.replace(a)
                 && (prior.op != a.op

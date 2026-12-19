@@ -1,0 +1,26 @@
+// The same, matched through a `&mut`.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+type H<'m, 'a>:
+    m: &'m mut W<'a>
+    u: &'a U64
+
+fn go<'h, 'm, 'a>(h: &'h mut Option<H<'m, 'a>>):
+    match h:
+        Some(k):
+            let u = k.u
+            (*k.m).f = u
+        None:
+            return
+
+fn main(console: Console<Write>):
+    let x: U64 = 7
+    let y: U64 = 9
+    let mut w = W(1, &x)
+    let mut h: Option<H> = Some(H(&mut w, &y))
+    go(&mut h)
+    console.print_int(*w.f)

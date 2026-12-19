@@ -610,10 +610,13 @@ fn object(
     let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
     let infer_ranges = !checked_mode && range_mode != "off";
     let table_inputs = if infer_ranges && range_mode != "no-guards" && optimizer.shared_tables > 0 {
-        body::contents::shared::incoming(&plan, &layout, &mut demanded, optimizer.shared_tables)
+        body::contents::shared::incoming(&plan, &layout, &mut demanded, optimizer.shared_tables, optimizer.linked_tables)
     } else {
         Default::default()
     };
+    if optimizer.record_addresses {
+        demand::by_address(&plan, &layout, &mut demanded)?;
+    }
     let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget, optimizer.byte_path_budget, optimizer.prefix_keys);
     let mut functions = plan
         .instances
@@ -676,6 +679,10 @@ fn object(
                         demand::Input::Omit | demand::Input::Constant(_) => continue,
                         demand::Input::Fields(bits) => {
                             signature.params.extend(demand::fields(bits).map(|_| AbiParam::new(I64)));
+                            continue;
+                        }
+                        demand::Input::Address => {
+                            signature.params.push(AbiParam::new(I64));
                             continue;
                         }
                         demand::Input::All => {}
@@ -849,6 +856,7 @@ fn object(
         && !rest.is_empty() { ready } else { 0 };
     let phase = Instant::now();
     let mut pipeline = emit::Pipeline::new(isa, plan.instances.len(), cache);
+    let mut resumptions = std::collections::BTreeMap::new();
     times.codegen_ns += phase.elapsed().as_nanos();
     let early = predicates.into_iter().map(|i| (i, &plan.instances[i]));
     for (position, (i, instance)) in first.into_iter().chain(early).chain(rest.into_iter().rev()).enumerate() {
@@ -890,7 +898,7 @@ fn object(
         } else {
             Default::default()
         };
-        let mut choices = optimizer.aggregates(i, source, &layout)?;
+        let mut choices = optimizer.aggregates(i, source, &layout, !function.indirect_result())?;
         choices.extra = extra;
         choices.bundles |= normalized.is_some();
         let mut pairs = optimizer.pairs(source.checked_nodes);
@@ -912,6 +920,7 @@ fn object(
             i == plan.main as usize,
             check_allocations,
             price_guards,
+            price_guards && optimizer.resume,
             optimizer.field_cycle_budget != 0 && !source.suspends,
             optimizer.state_words_budget != 0 && !source.suspends,
             &choices,
@@ -921,6 +930,7 @@ fn object(
             &mut loops,
         )?;
         optimizer.field_loads(i, lowered.accessible_cells)?;
+        optimizer.payloads(i, &mut context.func, Some(&lowered.takes))?;
         optimizer.finish_divisions(i, lowered.divisions)?;
         optimizer.charge_pairs(&pairs);
         let lane_count = loops.lane_counts != 0;
@@ -935,7 +945,7 @@ fn object(
         let folded = candidates.selective()
             && !function.indirect_result()
             && demanded.reuse_stack
-            && optimizer.tail_calls(function.id, &mut context.func, i)?;
+            && optimizer.tail_calls(function.id, &mut context.func, &lowered.argument_slots, i)?;
         optimizer.repeated(&plan, &functions, &mut context.func, &lowered.roots, i)?;
         let early = candidates.enabled() && i != plan.main as usize
             && optimizer.early_fields(&context.func, &lowered.roots);
@@ -947,6 +957,10 @@ fn object(
         let mut calls = optimizer.prepare_calls(&candidates, &mut context.func);
         calls.stream = stream;
         calls.takes = takes;
+        calls.moved_input = choices.moved_input;
+        // A tag-only return can strand a private copy of the consumed
+        // record even when the function contained no inlinable calls.
+        calls.projected = function.result_fields == Some(1) && matches!(function.result, super::logical_body::Ty::Sum(_));
         calls.word_user = function.word_user;
         if i != plan.main as usize {
             let before = optimizer.special_leaf_budget;
@@ -1023,7 +1037,7 @@ fn object(
         if infer_ranges {
             ranges::eliminate_with_tables(&mut context.func, flow.as_ref().unwrap(), &range_mode,
                 &mut optimizer.descending_budget, &mut optimizer.choice_budget,
-                &lowered.bounds, optimizer.call_ranges, &tables, &lowered.lookups);
+                &lowered.bounds, optimizer.call_ranges, &tables, &lowered.lookups, &lowered.relations);
         }
         if alias_enabled {
             let outcome = alias::annotate_with(&mut context.func, &lowered.roots, &lowered.views, lowered.numbers, flow.as_ref().unwrap());
@@ -1043,9 +1057,11 @@ fn object(
             &mut placement, function.id, &lowered.mutable_words, print, regions::cycle::state::Loans {
                 roots: &lowered.roots, views: &lowered.views, numbers: lowered.numbers,
                 words: &lowered.state_words,
+                descriptors: optimizer.descriptors,
+                publish: optimizer.publish && layout.is_plain_data(function.result),
                 // Only a checked synchronous call returning plain data can
                 // end an exclusive reborrow and permit an immediate refresh.
-                synchronous: &|id| functions.binary_search_by_key(&id, |func| func.id)
+                synchronous: &|id| functions.binary_search_by_key(resumptions.get(&id).unwrap_or(&id), |func| func.id)
                     .is_ok_and(|j| !plan.instances[j].function.suspends
                         && layout.is_plain_data(functions[j].result)),
             })?;
@@ -1061,6 +1077,10 @@ fn object(
             optimizer.late_counts(&mut context.func, i)?;
         }
         optimizer.word_loops(&mut context.func, i)?;
+        if expanded || !lowered.takes.is_empty() {
+            optimizer.traversals(i, &mut context.func)?;
+            optimizer.payloads(i, &mut context.func, None)?;
+        }
         optimizer.schedule_reads(&mut context.func, &lowered.roots, i)?;
         if expanded {
             optimizer.reloads(&mut context.func, i)?;
@@ -1082,10 +1102,9 @@ fn object(
         } else {
             inline::loan_reads::Passing::Address
         };
-        // Save fallback calls only after the private argument convention is final.
-        if price_guards {
-            candidates.partial(function_id, &context.func, frame, &lowered.roots,
-                &lowered.entry_words, &mut optimizer.partial_budget);
+        if price_guards && !optimizer.resume {
+            candidates.partial(function_id, &mut context.func, frame, &lowered.roots,
+                &lowered.entry_words, &mut optimizer.partial_budget, &mut module, false, &mut optimizer.expansion)?;
         }
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
@@ -1096,7 +1115,7 @@ fn object(
         if expanded && !folded && candidates.selective() && frame <= body::MAX_FRAME_BYTES / 3 {
             optimizer.branch_base(function_id, &mut context, i)?;
         }
-        let continuation = if folded && frame <= body::MAX_FRAME_BYTES / 2 {
+        let mut continuation = if folded && frame <= body::MAX_FRAME_BYTES / 2 {
             optimizer.recursive_entry(function_id, &mut context.func, i, &mut module)?
         } else {
             None
@@ -1106,6 +1125,17 @@ fn object(
         }
         // Loop versioning and field promotion still need the table.
         optimizer.dispatch(&mut context.func, i)?;
+        // Split only after the private convention, all late edits and
+        // their analyses are final. Never split a recursive entry twice.
+        let mut suffix = "nonleaf";
+        if price_guards && optimizer.resume && continuation.is_none() {
+            continuation = candidates.partial(function_id, &mut context.func, frame, &lowered.roots,
+                &lowered.entry_words, &mut optimizer.partial_budget, &mut module, true, &mut optimizer.expansion)?;
+            if let Some((id, _)) = &continuation {
+                resumptions.insert(*id, function_id);
+            }
+            suffix = "resume";
+        }
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = dump_clif.as_deref().filter(|&want| instance.function.name.contains(want)) {
@@ -1115,10 +1145,10 @@ fn object(
             eprintln!("; {} after Cranelift's mid-end\n{}", instance.function.name, optimized.func.display());
             if let Some((_, work)) = &continuation {
                 let name = &instance.function.name;
-                eprintln!("; {want}: {name}.nonleaf as lowered\n{}", work.func.display());
+                eprintln!("; {want}: {name}.{suffix} as lowered\n{}", work.func.display());
                 let mut optimized = cranelift_codegen::Context::for_function(work.func.clone());
                 optimized.optimize(module.isa(), &mut Default::default()).map_err(error)?;
-                eprintln!("; {name}.nonleaf after Cranelift's mid-end\n{}", optimized.func.display());
+                eprintln!("; {name}.{suffix} after Cranelift's mid-end\n{}", optimized.func.display());
             }
         }
         if let Some((id, mut work)) = continuation {

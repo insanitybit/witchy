@@ -1,0 +1,14 @@
+// `None` beside a borrow of `y`: the callee has nothing to store it through.
+import console
+
+type W<'a>:
+    n: U64
+    f: &'a U64
+
+fn look<'m, 'a>(o: Option<&'m mut W<'a>>, u: &'a U64) -> U64:
+    return *u
+
+fn main(console: Console<Write>):
+    let y: U64 = 9
+    let x: U64 = 7
+    console.print_int(look(None, &y))

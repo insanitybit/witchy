@@ -84,6 +84,7 @@ struct Reason {
     functions: usize,
     loans: usize,
     unique: usize,
+    owners: usize,
     refused: usize,
 }
 
@@ -95,6 +96,9 @@ pub struct Coverage {
     /// Whether any function came with the checker's loan counts.
     counted: bool,
     inside_loans: usize,
+    /// Whether any function came with the checker's counts of owners moved and disposed of.
+    owned: bool,
+    inside_owners: usize,
     assumed: usize,
     assumed_kinds: Counts,
     reasons: BTreeMap<String, Reason>,
@@ -110,6 +114,8 @@ impl Coverage {
             let takes = row.loans.map(|[shared, unique, writes]| (shared + unique + writes != 0, unique != 0));
             self.counted |= takes.is_some();
             let (loans, unique) = takes.unwrap_or_default();
+            self.owned |= row.owners.is_some();
+            let owners = row.owners.is_some_and(|[moves, disposals]| moves + disposals != 0);
             let kind = match row.category.as_str() {
                 NOT_CHECKED => {
                     self.not_checked += 1;
@@ -130,11 +136,13 @@ impl Coverage {
                     reason.functions += 1;
                     reason.loans += usize::from(loans);
                     reason.unique += usize::from(unique);
+                    reason.owners += usize::from(owners);
                     reason.refused += usize::from(row.refused && !row.not_loans);
                 }
                 None => {
                     self.inside += 1;
                     self.inside_loans += usize::from(loans);
+                    self.inside_owners += usize::from(owners);
                     if !row.assumed.is_empty() && matches!(row.category.as_str(), AGREE_ACCEPT | AGREE_REFUSE) {
                         self.assumed += 1;
                         row.assumed.iter().for_each(|kind| self.assumed_kinds.add(kind));
@@ -173,6 +181,10 @@ impl Coverage {
             metrics.push(("loan-taking functions inside".to_owned(), self.inside_loans));
             metrics.push(("loan-taking functions outside".to_owned(), self.reasons.iter().filter(|(reason, _)| group(reason) != 3).map(|(_, r)| r.loans).sum()));
         }
+        if self.owned {
+            metrics.push(("functions moving or disposing of an owner, inside".to_owned(), self.inside_owners));
+            metrics.push(("functions moving or disposing of an owner, outside".to_owned(), self.reasons.iter().filter(|(reason, _)| group(reason) != 3).map(|(_, r)| r.owners).sum()));
+        }
         for (i, name) in GROUPS.iter().enumerate() {
             metrics.push((format!("outside, {name}"), self.reasons.iter().filter(|(reason, _)| group(reason) == i).map(|(_, r)| r.functions).sum()));
         }
@@ -193,6 +205,10 @@ impl Coverage {
         } else {
             let _ = writeln!(text, "  loan-taking functions: missing (this compiler writes no `;; loans` lines)");
         }
+        if self.owned {
+            let outside: usize = self.reasons.iter().filter(|(reason, _)| group(reason) != 3).map(|(_, r)| r.owners).sum();
+            let _ = writeln!(text, "  {} of {} functions that move or dispose of an owner are inside ({:.1}%)", self.inside_owners, self.inside_owners + outside, percent(self.inside_owners, self.inside_owners + outside));
+        }
         let _ = writeln!(text, "  {} of {files} refused fixtures have their refusal confirmed by the model ({:.1}%); in {} the refusing function is outside it", refusals[0], percent(refusals[0], files), refusals[4]);
         text
     }
@@ -202,14 +218,15 @@ impl Coverage {
     fn report(&self) -> String {
         let mut text = self.summary();
         let loans = |count: usize| if self.counted { count.to_string() } else { "-".to_owned() };
+        let owners = |count: usize| if self.owned { count.to_string() } else { "-".to_owned() };
         for (i, name) in GROUPS.iter().enumerate() {
             let mut reasons: Vec<_> = self.reasons.iter().filter(|(reason, _)| group(reason) == i).collect();
             reasons.sort_by_key(|(_, r)| std::cmp::Reverse((r.loans, r.refused, r.functions)));
             let total = |count: fn(&Reason) -> usize| reasons.iter().map(|(_, r)| count(r)).sum::<usize>();
-            let _ = writeln!(text, "\noutside, {name} (functions / taking a loan / taking a unique loan / refused for loans):");
-            let _ = writeln!(text, "  all: {} / {} / {} / {}", total(|r| r.functions), loans(total(|r| r.loans)), loans(total(|r| r.unique)), total(|r| r.refused));
+            let _ = writeln!(text, "\noutside, {name} (functions / taking a loan / taking a unique loan / moving or disposing of an owner / refused for loans):");
+            let _ = writeln!(text, "  all: {} / {} / {} / {} / {}", total(|r| r.functions), loans(total(|r| r.loans)), loans(total(|r| r.unique)), owners(total(|r| r.owners)), total(|r| r.refused));
             for (reason, r) in reasons {
-                let _ = writeln!(text, "  {reason}: {} / {} / {} / {}", r.functions, loans(r.loans), loans(r.unique), r.refused);
+                let _ = writeln!(text, "  {reason}: {} / {} / {} / {} / {}", r.functions, loans(r.loans), loans(r.unique), owners(r.owners), r.refused);
             }
         }
         let _ = writeln!(text, "\ninside only by an assumed operation, by operation:");
@@ -279,6 +296,7 @@ mod tests {
             refused: refused.is_some(),
             not_loans: refused == Some(false),
             loans,
+            owners: None,
             assumed: assumed.iter().map(|kind| (*kind).to_owned()).collect(),
         }
     }
@@ -308,6 +326,17 @@ mod tests {
         coverage.add("q.wy", &[row("f", AGREE_ACCEPT, None, Some([1, 0, 0]), &[]), row("g", "outside: index", None, Some([0, 2, 0]), &[]), row("h", "outside: brand", None, Some([0, 0, 0]), &[])]);
         assert!(coverage.summary().contains("1 of 2 loan-taking functions are inside (50.0%)"));
         assert_eq!((coverage.reasons["index"].loans, coverage.reasons["index"].unique, coverage.reasons["brand"].loans), (1, 1, 0));
+    }
+
+    #[test]
+    fn owners_moved_or_disposed_of_are_counted_where_the_compiler_reports_them() {
+        let owning = |function: &str, category: &str, owners: [u32; 2]| Row { owners: Some(owners), ..row(function, category, None, Some([0, 0, 0]), &[]) };
+        let mut coverage = Coverage::default();
+        coverage.add("p.wy", &[row("f", AGREE_ACCEPT, None, Some([1, 0, 0]), &[])]);
+        assert!(!coverage.summary().contains("owner"));
+        coverage.add("q.wy", &[owning("f", AGREE_ACCEPT, [1, 0]), owning("g", "outside: index", [0, 2]), owning("h", "outside: brand", [0, 0])]);
+        assert!(coverage.summary().contains("1 of 2 functions that move or dispose of an owner are inside (50.0%)"));
+        assert_eq!((coverage.reasons["index"].owners, coverage.reasons["brand"].owners), (1, 0));
     }
 
     #[test]

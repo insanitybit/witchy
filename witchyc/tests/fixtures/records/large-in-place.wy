@@ -1,0 +1,98 @@
+// Large records that share storage between a caller and what it calls: each line is a way for a
+// function to read a record after something else has been written over it.
+import console
+
+type Part:
+    words: [U64; 12]
+    n: U64
+
+type Pair:
+    left: Part
+    m: U64
+    right: Part
+
+fn part(n: U64) -> Part:
+    let mut words: [U64; 12] = [n; 12]
+    for i in 0..12:
+        words[i] = n * 10 + i
+    return Part(words, n)
+
+fn pair(n: U64) -> Pair:
+    return Pair(part(n), n, part(n + 1))
+
+fn hash_part(p: Part) -> U64:
+    let mut h = p.n
+    for i in 0..12:
+        h = (h * 31 + p.words[i]) % 1000003
+    return h
+
+fn hash(p: Pair) -> U64:
+    return (hash_part(p.left) * 3 + hash_part(p.right) * 5 + p.m) % 1000003
+
+// The result goes where the argument came from.
+fn turned(p: Pair, x: U64) -> Pair:
+    if x % 7 == 0:
+        return p
+    return Pair(p.right, p.m + p.left.n, p.left)
+
+fn picked(p: Pair, q: Pair, x: U64) -> Pair:
+    if x % 2 == 0:
+        return Pair(q.right, p.m, p.left)
+    return Pair(p.right, q.m, q.left)
+
+fn part_of(p: Part, x: U64) -> Part:
+    let mut next = p
+    next.words[x % 12] = p.words[(x + 1) % 12] + p.n
+    return next
+
+// Each invocation makes its argument of the parts of the one before it.
+fn spun(p: Pair, x: U64) -> U64:
+    if x == 0:
+        return (p.left.words[1] * 3 + p.right.words[2] * 5 + p.m) % 1000003
+    return spun(Pair(p.right, p.m * 3 % 1000003 + p.left.words[0], p.left), x - 1)
+
+// A record made for one call, in a function that then calls itself.
+fn first(p: Pair) -> U64:
+    return (p.left.words[1] + p.right.n + p.m) % 1000003
+
+fn summed(x: U64, total: U64) -> U64:
+    if x == 0:
+        return total
+    let one = first(Pair(Part([x; 12], total), x % 100, Part([total; 12], x)))
+    return summed(x - 1, (total + one) % 1000003)
+
+fn changed(p: &mut Pair, x: U64) -> U64:
+    (*p).left.words[0] += x
+    (*p).right.n += 1
+    return x
+
+fn seen(p: Pair, x: U64) -> U64:
+    return (p.left.words[0] * 3 + p.right.n + x) % 1000003
+
+// The first argument is a copy, and the second lends what it was copied from.
+fn beside(p: Pair, q: &mut Pair, r: Pair) -> U64:
+    let before = hash(p)
+    (*q) = Pair(p.right, before, r.left)
+    return (before * 3 + hash(p) * 5 + hash(r) * 7) % 1000003
+
+fn main(console: Console<Write>):
+    let mut a = pair(3)
+    let mut b = pair(8)
+    for i in 1..6:
+        a = turned(a, i)
+        b = picked(b, a, i)
+        a = picked(a, turned(a, i + 1), i)
+        a.left = part_of(a.left, i)
+        b.right = part_of(a.right, i)
+        b = Pair(b.right, b.left.n + 1, b.left)
+        console.print("${hash(a)} ${hash(b)}")
+    a = turned(turned(turned(a, 1), 7), 2)
+    console.print("turned ${hash(a)}")
+    console.print("spun ${spun(a, 1)} ${spun(a, 2)} ${spun(pair(5), 9)}")
+    console.print("summed ${summed(60, 1)}")
+    let mut c = pair(2)
+    console.print("later ${seen(c, changed(&mut c, 5))} ${seen(c, 5)}")
+    console.print("beside ${beside(c, &mut c, c)} ${hash(c)}")
+    let same = seen(c, 1) == seen(c, 1)
+    c.left.words[0] += 1
+    console.print("again ${same} ${seen(c, 1)}")

@@ -190,7 +190,9 @@ fn draw(random: &mut Random, body: &mut String, steps: &[&str], count: usize, pr
         if text.contains('@') && made == 0 { continue; }
         let mut line = text.to_owned();
         if text.contains('@') { line = text.replace('@', &format!("{prefix}{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
-        if text.contains('#') { line = text.replace('#', &format!("{prefix}{made}")); made += 1; }
+        if text.contains("let # =") { line = line.replace('#', &format!("{prefix}{made}")); made += 1; }
+        // A name a step uses for itself alone.
+        line = line.replace('#', &left.to_string());
         body.push_str(&format!("    {line}\n"));
         left -= 1;
     }
@@ -287,6 +289,29 @@ fn maps(seed: u64) -> String {
     body
 }
 
+/// Writes and calls through a `&mut` held by a local, which grow what its target borrows; and
+/// records and variants whose type ties a `&mut` to a reference beside it, built, opened, matched
+/// and handed over, with what they borrow used beside them.
+fn ties(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "let # = &mut w", "let # = &mut w", "let # = &mut w", "(*@).f = &y", "(*@).f = &z", "(*@).n = 4", "keep(@, &y)", "keep(@, &z)",
+        "if t > 3:\n        (*@).f = &y", "if t > 3:\n        keep(@, &z)\n    else:\n        t = t + 1", "while t < 3:\n        t = t + 1\n        (*@).f = &y",
+        "let q# = &mut *@\n    (*q#).f = &z", "let q# = &mut (*@).n\n    (*@).f = &y\n    *q# = 5",
+        "w.f = &y", "w.f = &z", "keep(&mut w, &z)", "t = t + *w.f", "t = t + *w.f", "t = t + w.n",
+        "let mut k# = Tie(&mut w, &y)\n    (*k#.m).f = k#.u", "let k# = Tie(&mut w, &z)\n    t = t + *k#.u", "let k# = Tie(&mut w, &z)\n    give(k#)", "let k# = (&mut w, &z)\n    t = t + *k#.1",
+        "let k# = Tie(&mut w, &y)\n    let Tie(m#, u#) = k#\n    (*m#).f = u#", "let k# = Tie(&mut w, &y)\n    y = 8\n    t = t + *k#.u",
+        "let k#: Pick = Both(&mut w, &z)\n    match k#:\n        Both(m, u):\n            (*m).f = u\n        Neither:\n            t = 1",
+        "let k#: Pick = Neither\n    t = t + look(k#, &y)", "t = t + look(Neither, &z)", "t = t + look(Both(&mut w, &z), &y)", "let k# = pick(&mut w, t)\n    t = t + look(k#, &y)",
+        "x = 7", "y = 8", "z = 9", "t = t + y", "t = t + z",
+    ];
+    let mut random = Random::new(seed);
+    let mut body = String::from("\ntype Peek<'a>:\n    n: U64\n    f: &'a U64\n\ntype Tie<'m, 'a>:\n    m: &'m mut Peek<'a>\n    u: &'a U64\n\ntype Pick<'m, 'a>:\n    Both(&'m mut Peek<'a>, &'a U64)\n    Neither\n\nfn keep<'a>(m: &mut Peek<'a>, u: &'a U64):\n    (*m).f = u\n\nfn give<'m, 'a>(h: Tie<'m, 'a>):\n    let Tie(m, u) = h\n    (*m).f = u\n\nfn look<'m, 'a>(p: Pick<'m, 'a>, u: &'a U64) -> U64:\n    match p:\n        Both(m, v):\n            (*m).f = u\n            return *v\n        Neither:\n            return *u\n\nfn pick<'m, 'a>(m: &'m mut Peek<'a>, n: U64) -> Pick<'m, 'a>:\n    if n > 3:\n        return Neither\n    let u = (*m).f\n    return Both(m, u)\n\nfn check_ties() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut t: U64 = 0\n    let mut w = Peek(1, &x)\n");
+    let count = 3 + random.below(6);
+    draw(&mut random, &mut body, STEPS, count, "r", |text| ["x =", "y =", "z ="].iter().any(|s| text.starts_with(s)) || text.contains("y = 8"));
+    body.push_str("    t = t + *w.f\n    return t\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -315,6 +340,7 @@ pub fn generate(seed: u64) -> Program {
     if seed >= 2000 && seed % 8 == 2 { program.text.push_str(&arrays(seed)); }
     if seed >= 2000 && seed % 8 == 6 { program.text.push_str(&sums(seed)); }
     if seed >= 2000 && seed % 8 == 1 { program.text.push_str(&vectors(seed)); }
+    if seed >= 2000 && seed % 8 == 5 { program.text.push_str(&ties(seed)); }
     if seed >= 2000 && seed % 32 == 3 {
         program.text = program.text.replacen("import vec\n", "import vec\nimport hashmap\n", 1);
         program.text.push_str(&maps(seed));

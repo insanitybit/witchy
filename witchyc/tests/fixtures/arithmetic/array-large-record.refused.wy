@@ -1,7 +1,8 @@
-// Within a record the limit of 32 numbers holds: a record travels as its numbers.
+// A record holds at most 256 numbers in all, counting those in its arrays and records.
 type Line:
     length: U64
-    bytes: [U8; 40]
+    bytes: [U8; 250]
+    ends: [U64; 6]
 
 fn main():
     return

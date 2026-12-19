@@ -70,6 +70,7 @@ impl Checker<'_> {
         };
         // What the matched value borrowed passes to the binders that hold a reference:
         // for a call whose function says what each variant borrows, only that variant's.
+        let declared = self.declared_value(&value);
         let split = self.split.take();
         let inner = self.reread_of(&matched_at, value.ty);
         let lent = std::mem::take(&mut self.carried);
@@ -253,7 +254,7 @@ impl Checker<'_> {
             let own = parts.as_ref().map(|parts| parts[tag].as_slice()).unwrap_or(&lent);
             let outer_try = self.try_exit.clone();
             if arm.expect("checked above").binding.as_deref() == Some(crate::compiler::early_exit::ERROR) { self.try_exit = Some(try_site.clone()); }
-            let checked = self.match_arm(arm.expect("checked above"), payloads[tag], own, inner.as_ref().filter(|_| through.is_none()), covered[tag]);
+            let checked = self.match_arm(arm.expect("checked above"), payloads[tag], own, inner.as_ref().filter(|_| through.is_none()), declared.as_ref().and_then(|t| self.declared_payload(t, tag)), covered[tag]);
             self.try_exit = outer_try;
             let (arm, arm_returns) = checked?;
             self.restore_jumped(jumped_mark, arm_returns);

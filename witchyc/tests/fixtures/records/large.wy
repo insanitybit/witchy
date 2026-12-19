@@ -1,0 +1,156 @@
+// Records of more numbers than registers hold, passed, returned, replaced by their own
+// successor, changed where they were copied to, moved, stored and matched.
+import console
+import vec
+
+type Part:
+    words: [U64; 20]
+    flag: Bool
+    small: U8
+
+type Big:
+    a: Part
+    b: Part
+    c: Part
+    n: U64
+
+impl Discard for Big:
+    fn discard(self: Big):
+        return
+
+type Owned:
+    part: Part
+    other: Part
+    items: Vec<U64>
+
+fn part(n: U64) -> Part:
+    let mut words: [U64; 20] = [0; 20]
+    for i in 0..20:
+        words[i] = n * 100 + i
+    return Part(words, n % 2 == 1, U8.truncate(n))
+
+fn big(n: U64) -> Big:
+    return Big(part(n), part(n + 1), part(n + 2), n)
+
+fn sum_part(p: &Part) -> U64:
+    let mut total = U8.to_u64((*p).small)
+    for i in 0..20:
+        total += (*p).words[i]
+    if (*p).flag:
+        total += 1
+    return total
+
+fn sum(b: &Big) -> U64:
+    return sum_part(&(*b).a) + 3 * sum_part(&(*b).b) + 7 * sum_part(&(*b).c) + (*b).n
+
+// Only reads its parameter.
+fn read(b: Big, i: U64) -> U64:
+    if i == 0:
+        return b.c.words[19] + b.n
+    return read(b, i - 1) + b.a.words[i]
+
+// Changes its own copy: the caller's value stays as it was.
+fn written(given: Big, i: U64) -> U64:
+    let mut b = given
+    b.a.words[3] += i
+    b.c = b.a
+    b.n = 5
+    if i > 0:
+        return written(b, i - 1) + b.a.words[3]
+    return sum(&b)
+
+// Lends its copy to a function that writes it.
+fn bump(b: &mut Big):
+    (*b).b.words[7] += 1000
+    (*b).b.flag = !(*b).b.flag
+
+fn lent(given: Big) -> U64:
+    let mut b = given
+    bump(&mut b)
+    return sum(&b)
+
+// Reads the old value after it wrote part of the new one, in the order a shared place would break.
+fn rotated(b: Big) -> Big:
+    return Big(b.c, b.a, b.b, b.n + 1)
+
+fn swapped(left: Big, right: Big, n: U64) -> Big:
+    if n == 0:
+        return right
+    return swapped(right, left, n - 1)
+
+fn same(b: Big) -> Big:
+    return b
+
+// The value is copied before the second argument lends it.
+fn both(b: Big, other: &mut Big) -> U64:
+    (*other).a.words[0] += 10000
+    (*other).n = 99
+    return b.a.words[0] + b.n
+
+fn later(b: &mut Big) -> U64:
+    (*b).a.words[0] += 10000
+    return 1
+
+fn after(b: Big, n: U64) -> U64:
+    return b.a.words[0] + n
+
+fn owned(allocator: &Allocator, n: U64) -> Owned:
+    let mut items: Vec<U64> = Vec.new()
+    if let Err(_) = items.push_mut(allocator, n):
+        console_full()
+    return Owned(part(n), part(n + 1), items)
+
+fn console_full():
+    return
+
+fn handed(o: Owned, n: U64) -> Owned:
+    if n == 0:
+        return o
+    let mut next = o
+    next.part.words[n] += 1
+    return handed(next, n - 1)
+
+fn maybe(n: U64) -> Result<Big, U64>:
+    if n > 5:
+        return Err(n)
+    return Ok(big(n))
+
+fn tried(n: U64) -> Result<U64, U64>:
+    let b = maybe(n)?
+    return Ok(read(b, 2))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut b = big(3)
+    let first = sum(&b)
+    console.print("${first} ${read(b, 5)} ${written(b, 4)} ${lent(b)}")
+    console.print("unchanged ${sum(&b) == first}")
+    for _ in 0..4:
+        b = rotated(b)
+    console.print("rotated ${sum(&b)} ${b.n} ${b.a.small} ${b.b.small} ${b.c.small}")
+    let mut other = big(8)
+    other = swapped(b, other, 3)
+    console.print("swapped ${sum(&other) == sum(&b)} ${sum(&swapped(b, big(8), 2)) == sum(&big(8))}")
+    b = same(same(b))
+    console.print("same ${sum(&b)}")
+    console.print("both ${both(b, &mut b)} ${b.n} ${b.a.words[0]}")
+    console.print("later ${after(b, later(&mut b))} ${b.a.words[0]}")
+    let o = handed(handed(owned(&allocator, 4), 6), 3)
+    console.print("owned ${sum_part(&o.part)} ${sum_part(&o.other)} ${o.items[0]}")
+    o.items.discard()
+    match tried(2):
+        Ok(v):
+            console.print("ok ${v}")
+        Err(e):
+            console.print("err ${e}")
+    match tried(6):
+        Ok(v):
+            console.print("ok ${v}")
+        Err(e):
+            console.print("err ${e}")
+    let mut many: Vec<Big> = Vec.new()
+    for i in 0..6:
+        if let Err(_) = many.push_mut(&allocator, big(i)):
+            console.print("full")
+    many[2] = rotated(many[4])
+    console.print("vec ${sum(&many[2])} ${read(many[4], 1)} ${written(many[4], 1)} ${sum(&many[4])}")
+    many.discard()

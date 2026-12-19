@@ -20,7 +20,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn same<'a>(p: &'a mut Peek<'a>) -> &'a mut Peek<'a>:
+fn same<'m, 'a>(p: &'m mut Peek<'a>) -> &'m mut Peek<'a>:
     return p
 
 fn main(console: Console<Write>, allocator: Allocator):

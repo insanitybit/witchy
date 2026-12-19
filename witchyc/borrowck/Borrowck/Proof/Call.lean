@@ -247,7 +247,7 @@ theorem checkReturn_ok {st : AState} {o : Operand} (h : checkReturn env st o = .
     ∃ av st1 pairs, evalOperand env st o.uses o = .ok (av, st1) ∧
       transfer env.fn.sig.result av.ty = some pairs ∧
       (∀ p ∈ pairs, ∀ L ∈ av.set p.2, retLoanOK env env.fn.sig p.1 L = true) ∧
-      retInvOK env env.fn.sig.result av pairs = true := by
+      (retInvOK env env.fn.sig.result av pairs || holdsNoMut env.adts av) = true := by
   simp only [checkReturn] at h
   exsimp at h
   obtain ⟨⟨av, st1⟩, he, h⟩ := h
@@ -579,6 +579,65 @@ theorem ret_B {stk L st1 m} {av : AV} {v : Val} {pairs : List (Lt × Lt)} (hI : 
       have hp' := (hI.outl j hj a haj).2 _ _ _ hp.1
       exact ⟨_, hS, hp', fun h => hdisj _ (hI.ground.pin_mem hmlen hp') h⟩
 
+/-- A value that holds no `&mut` to a record or sum by its loan sets has no such leaf: the loan of
+one would be witnessed by a member of an empty set, and the heap holds only numbers. -/
+theorem holdsNoMut_spec {m : Mem} {av : AV} {v : Val} (h : holdsNoMut env.adts av = true)
+    (hv : ValOK env fr ext m av.set av.ty v) {b as a l} : ¬ MutAt env.adts av.ty v (.adt b as) a l := by
+  intro hm
+  unfold holdsNoMut at h
+  cases hty : av.ty with
+  | leaf t =>
+    rw [hty] at hm
+    cases t with
+    | base bb => exact hm
+    | ref k lt p => cases k <;> simp_all [MutAt]
+  | adt c args =>
+    rw [hty] at hm hv
+    simp only [hty, noMutIn, List.all_eq_true] at h
+    obtain ⟨tag, fs, d, vr, i, lt, p, hd, hvr, hve, hf, hp, hfs⟩ := hm
+    obtain ⟨tag', fs', d', vr', hd', hvr', hve', hlen, hall⟩ := hv
+    rw [hd] at hd'; cases hd'
+    rw [hve] at hve'; cases hve'
+    rw [hvr] at hvr'; cases hvr'
+    cases p with
+    | base bb => simp [Pointee.subst] at hp
+    | adt a' as' =>
+      have hmem := mem_adtFields hd (List.mem_of_getElem? hvr) (List.mem_of_getElem? hf)
+      have hempty := h _ hmem
+      simp only [List.isEmpty_iff] at hempty
+      obtain ⟨h1, h1e⟩ := List.getElem?_eq_some_iff.mp hf
+      obtain ⟨h2, h2e⟩ := List.getElem?_eq_some_iff.mp hfs
+      have hl := hall i h1 h2
+      rw [h1e, h2e] at hl
+      simp only [Leaf.subst, LVOK] at hl
+      obtain ⟨a0, l0, r0, -, -, -, -, -, -, ht⟩ := hl
+      rcases ht with ⟨L, _, _, _, hL, _⟩ | ⟨hpt, _⟩
+      · rw [hempty] at hL; cases hL
+      · simp [Pointee.subst] at hpt
+
+theorem holdsNoMut_W {Fs : List SFrame} {m : Mem} {av : AV} {v : Val} {e2 : Env} {f2 : Frame} {x2 : Ext}
+    {S' : Lt → LSet} {td : Ty} (h : holdsNoMut env.adts av = true) (hadts : e2.adts = env.adts)
+    (he : td.erase = av.ty.erase) (hv : ValOK env fr ext m av.set av.ty v) : ValW Fs m e2 f2 x2 S' td v := by
+  intro pt a l r hmut _ _ _ _ _ _ _ _ _ _ i lh _ h1
+  rw [hadts] at hmut
+  obtain ⟨pt', hmut', -, hpe⟩ := MutAt_transfer_occ hmut he
+  cases pt with
+  | base b => simp [Pointee.lts] at h1
+  | adt b as =>
+    cases pt' with
+    | base b => simp [Pointee.erase] at hpe
+    | adt b' as' => exact absurd hmut' (holdsNoMut_spec h hv)
+
+theorem holdsNoMut_B {Fs : List SFrame} {m : Mem} {av : AV} {v : Val} {e2 : Env} {f2 : Frame} {x2 : Ext}
+    {S' : Lt → LSet} {td : Ty} (h : holdsNoMut env.adts av = true) (hadts : e2.adts = env.adts)
+    (he : td.erase = av.ty.erase) (hv : ValOK env fr ext m av.set av.ty v) : ValB Fs m e2 f2 x2 S' td v := by
+  intro b as a l r hmut
+  rw [hadts] at hmut
+  obtain ⟨pt', hmut', -, hpe⟩ := MutAt_transfer_occ hmut he
+  cases pt' with
+  | base b => simp [Pointee.erase] at hpe
+  | adt b' as' => exact absurd hmut' (holdsNoMut_spec h hv)
+
 theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
     (hsig : ∀ lt ∈ env.fn.sig.result.lts, ltOK env.fn.sig.nlts lt = true)
     (hok : opOK env.N o = true) (hu : ∀ y ∈ o.uses, y ∈ L)
@@ -587,6 +646,18 @@ theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
   obtain ⟨av, st1, pairs, he, ht, hall, hinv⟩ := checkReturn_ok hret
   refine Safe.mono (evalOperand_sound hI hu (fun y hy => hy) hok he) ?_
   rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -, hvw, htg, hte, -, -, hvb, -⟩
+  have hte' : env.fn.sig.result.erase = av.ty.erase := by
+    by_cases hne : env.fn.sig.result.erase = av.ty.erase
+    · exact hne
+    · simp [transfer, hne] at ht
+  have hW : ValW stk m1 env noFrame ext (initSets env.fn.sig) env.fn.sig.result v := by
+    rcases Bool.or_eq_true _ _ |>.mp hinv with hi | hn
+    · exact ret_W hI1 hsig hvw ht hall hi
+    · exact holdsNoMut_W hn rfl hte' hv
+  have hB : ValB stk m1 env noFrame ext (initSets env.fn.sig) env.fn.sig.result v := by
+    rcases Bool.or_eq_true _ _ |>.mp hinv with hi | hn
+    · exact ret_B hI1 hsig hvb ht hi
+    · exact holdsNoMut_B hn rfl hte' hv
   obtain ⟨f1, -, -, f4, -⟩ := freeAll_spec fr.la m1
   have htm : ∀ {S t} {w : Val}, ValOK env fr ext m1 S t w → ValOK env fr ext (freeAll m1 fr.la) S t w :=
     fun h => ValOK_tokmap (m := m1) (m' := freeAll m1 fr.la) f1 (fun pos p _ h => (RefAt_freeAll _ h).1)
@@ -598,19 +669,15 @@ theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
     exact DeepOK.congr (cellAt_freeAll _ _) f1
       (fun _ _ _ _ _ _ hok => TgtVal_tokmap f1 (fun pos p _ h => (RefAt_freeAll _ h).1) hok)
       (htg b as a l r hrl hr ha hra)
-  have he : env.fn.sig.result.erase = av.ty.erase := by
-    unfold transfer at ht; split at ht
-    · assumption
-    · cases ht
   have hmb : isMutB (Sem.freeAll m1 fr.la) = isMutB m1 := by funext p; simp only [isMutB, f1]
   have hml : mutLoans (Sem.freeAll m1 fr.la) [v] = mutLoans m1 [v] := by simp only [mutLoans, hmb]
   have hd : Deact m1.loans (Sem.freeAll m1 fr.la).loans := by rw [f1]; exact Deact.refl _
   refine ⟨hI1.outer, hI1.mem.global, hI1.las, hI1.mem.la_lt,
     ret_value hI1.mem.la_len (fun pos p h => (RefAt_freeAll _ h).2) hsig hv' ht hall, hI1.tok, hmv.2.1, hI1.refs,
-    hun.freeAll fr.la, hI1.hinv, hI1.w.tail, ret_W hI1 hsig hvw ht hall hinv, hI1.b.tail, ret_B hI1 hsig hvb ht hinv,
+    hun.freeAll fr.la, hI1.hinv, hI1.w.tail, hW, hI1.b.tail, hB,
     ret_tgt hI1.mem.la_len (fun pos p h => (RefAt_freeAll _ h).2) hsig htg' ht hall, fun p hp => ?_⟩
   refine ((hte p (hml ▸ hp)).deact hd).mono fun l hl => ?_
-  have := TgtLoan_transfer hl he
+  have := TgtLoan_transfer hl hte'
   simpa only [TgtLoan, cellAt_freeAll, f1, LoanBelow.congr (cellAt_freeAll fr.la m1) f1] using this
 
 /-! Instantiation: the checker's side of a call. -/
@@ -671,7 +738,7 @@ theorem argContribs_mem {sig : Sig} {avs : List AV} {cs} (h : argContribs env.ad
     obtain ⟨j, hj, hje⟩ := List.mem_iff_getElem.mp hds
     have hjo : j < (sig.params[i].occ env.adts).length := by
       rw [occ_length]; simp at hj; omega
-    refine ⟨(sig.params[i].occ env.adts)[j].2, List.mem_flatten.mpr ⟨_, hy, ?_⟩⟩
+    refine ⟨(sig.params[i].occ env.adts)[j].2 && !holdsNoMut env.adts avs[i], List.mem_flatten.mpr ⟨_, hy, ?_⟩⟩
     rw [List.mem_map]
     refine ⟨((dl, sl), (sig.params[i].occ env.adts)[j]), ?_, rfl⟩
     rw [List.mem_iff_getElem]
@@ -792,7 +859,8 @@ variance. -/
 theorem argContribs_mem_at {sig : Sig} {avs : List AV} {cs} (h : argContribs env.adts sig avs = some cs)
     {i : Nat} (h1 : i < sig.params.length) (h2 : i < avs.length) {j : Nat} {dl sl : Lt} {inv : Bool}
     (hd : sig.params[i].lts[j]? = some dl) (hs : avs[i].ty.lts[j]? = some sl)
-    (ho : (sig.params[i].occ env.adts)[j]? = some (dl, inv)) : (dl, avs[i].set sl, inv) ∈ cs := by
+    (ho : (sig.params[i].occ env.adts)[j]? = some (dl, inv)) :
+    (dl, avs[i].set sl, inv && !holdsNoMut env.adts avs[i]) ∈ cs := by
   simp only [argContribs, Option.map_eq_some_iff] at h
   obtain ⟨parts, hparts, rfl⟩ := h
   have hmem : (sig.params[i], avs[i]) ∈ sig.params.zip avs := by
@@ -2127,10 +2195,12 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     have hw := (All2_iff.mp hvw).2 i hia
     obtain ⟨he, -⟩ := argContribs_mem hcs h2 hia
     have hlts := tyOK_lts (hsig.1.1 _ (List.getElem_mem h2))
+    by_cases hn : holdsNoMut env.adts avs[i] = true
+    · exact holdsNoMut_W (e2 := sigEnv P fd) hn henvP.symm he (hvall i hia)
     refine ValW.conv (env := env) (e2 := sigEnv P fd) (fun _ => True) henvP.symm he
       (fun _ _ _ _ _ _ _ _ _ _ => trivial) ?_ ?_ hw
     · intro k dl sl hk1 hk2 hk3
-      have hc := argContribs_mem_at hcs h2 hia hk1 hk2 (by rw [henvP]; exact hk3)
+      have hc := argContribs_mem_at hcs h2 hia hk1 hk2 (by rw [henvP]; exact hk3); simp only [hn, Bool.not_false, Bool.and_true] at hc
       cases dl with
       | static =>
         rw [contrib_static hok hc]
@@ -2158,10 +2228,12 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     have hb := (All2_iff.mp hvb).2 i hia
     obtain ⟨he, -⟩ := argContribs_mem hcs h2 hia
     have hlts := tyOK_lts (hsig.1.1 _ (List.getElem_mem h2))
+    by_cases hn : holdsNoMut env.adts avs[i] = true
+    · exact holdsNoMut_B (e2 := sigEnv P fd) hn henvP.symm he (hvall i hia)
     refine ValB.conv (env := env) (e2 := sigEnv P fd) henvP.symm he ?_
       ⟨fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩ hb
     intro k dl sl hk1 hk2 hk3
-    have hc := argContribs_mem_at hcs h2 hia hk1 hk2 (by rw [henvP]; exact hk3)
+    have hc := argContribs_mem_at hcs h2 hia hk1 hk2 (by rw [henvP]; exact hk3); simp only [hn, Bool.not_false, Bool.and_true] at hc
     cases dl with
     | static =>
       rw [contrib_static hok hc]

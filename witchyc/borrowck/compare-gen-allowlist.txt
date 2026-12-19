@@ -13,15 +13,8 @@
 # otherwise at the end of the last statement that names it. The model, as Rust, ends a loan at
 # the last use itself.
 compiler-refuses-model-accepts /this value is lent: a reference into it is still in use/  # a last use the compiler does not follow into the statement; Rust and the model end the loan at the use itself
-# Assigning a reference field of a record local (`s.r = &b`) is checked as a write into what
-# the record borrows: a holder of several lifetimes that borrows the same value refuses it.
-compiler-refuses-model-accepts /a record with several lifetime parameters is assigned only a value that borrows, at each of them/  # a field write into a record local is read as a write through what it borrows
 # A reference local declared outside a block and assigned in it a reference to one of the
 # block's own locals is refused where the block ends, even when it is not used after it (the
 # weak update keeps the loan, and the end of the block counts as a use). The model ends the
 # loan where the local is last used, as Rust does.
 compiler-refuses-model-accepts /is declared in a block that ends here, and `[^`]+`, declared outside it, still holds a reference into it/  # a reference assigned in a block holds its loan past the block though it is never used again
-# A reference local assigned in one arm of a `match` keeps what the arm gave it after the
-# `match`, though it is not used again; a later `&mut` of that value is refused, with the
-# message of a call's arguments.
-compiler-refuses-model-accepts /overlapping unique call-argument loans/  # a reference assigned in an arm keeps its loan after its last use

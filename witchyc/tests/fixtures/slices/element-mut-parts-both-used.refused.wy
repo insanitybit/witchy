@@ -1,0 +1,8 @@
+// Refused: two parts of one unique slice of references, the first used after the second is taken.
+fn both<'x>(s: &mut [&'x mut U64]) -> U64:
+    let a = s.part(0, 1)
+    let b = s.part(1, 2)
+    return a.len() + b.len()
+
+fn main():
+    let n: U64 = 0

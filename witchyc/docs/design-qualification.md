@@ -189,7 +189,8 @@ this machine is user-mode emulation in a container, and two things stop there:
 1. The Lean checker has a fixed 10-second deadline, and under emulation it does not meet
    it: every fixture with obligations was refused with `standalone Lean proof checker
    exceeded its 10-second deadline` (`borrowed-tasks/scope.wy` after 56 s). The 23 running
-   fixtures of the seven directories tried were all refused this way.
+   fixtures of the seven directories tried were all refused this way. (The limit has since
+   become 10 seconds of CPU time with a 60-second elapsed ceiling. This was not tried again.)
 2. A program without obligations builds (`examples/native-scalar.wy`, 0.4 s) and then
    refuses to start: `native sandbox Landlock ABI query: Function not implemented`. The
    emulator does not implement Landlock, and the launcher fails closed.

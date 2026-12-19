@@ -60,7 +60,7 @@ second canonical source-name formatter.
 
 Parameter/result/local/descriptor/frame target limits are validated after semantic
 checking and before proof, emission or publication. Storage operations record
-element-width obligations in their logical function. The lowerer checks <=30
+element-width obligations in their logical function. The lowerer checks <=254
 element carriers before constructing physical Result shapes, retaining the
 operation-specific width refusal for valid read/take payloads. A source containing
 both a wide type and an invalid payload may fail semantic type/name checking

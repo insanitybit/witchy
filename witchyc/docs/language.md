@@ -696,10 +696,10 @@ settings. [Wasm memory limits](wasm-memory-sizes.md) · [Native target](native-b
 | Declarations in a program | 4096 | |
 | Record, array, sum and pointee layouts (every instance of a generic type counts) | 4096 | fewer distinct instances |
 | Fields of a record | 32 | nest a record |
-| Numbers a record holds in all (a slot each: an array field counts per element) | 32 | keep a long array beside the record, or in a `Vec` |
+| Numbers a record holds in all (a slot each: an array field counts per element) | 256 | keep a long array in a `Vec` |
 | Elements of a fixed array | 256 | a `Vec` |
-| Numbers a sum value holds, tag included | 32 | box the large variant, or hold a `Vec` |
-| Numbers in a function's parameters, and in its result | 32 each | pass a reference; return through `&mut` |
+| Numbers a sum value holds, every variant's and the tag | 256 | box the large variant, or hold a `Vec` |
+| Numbers in a function's parameters, and in its result | 256 each | pass a reference; return through `&mut` |
 | Locals outside the frame | 256 numbers | index a large array in place |
 | Nesting of blocks and expressions | about 60 levels | name the inner part |
 | Module the engine loads by default | 64 KiB (`--module-bytes`) | |

@@ -2,6 +2,7 @@
 //! invariant on the header's incoming edges. Only bypass a latch after proving it
 //! finite, effect free and preserving every observed exit value.
 mod stride;
+pub(super) mod unused;
 use super::alias::Flow;
 use cranelift_codegen::{
     ir::{

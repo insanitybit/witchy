@@ -894,30 +894,8 @@ impl<K: Any + Discard, V: Any + Discard> Discard for Entry<K, V>:
         key.discard()
         value.discard()
 
-// Removing one item does not affect any other control in the batch.
-// Wasm has a smaller loop for taking the entries one at a time.
-fn hashmap_discard_entries<K: Any + Hash + Eq + Discard, V: Any + Discard>(map: &mut HashMap<K, V>):
-    let capacity = (*map).cells.capacity()
-    static if target.backend == .Native:
-        let mut start: U64 = 0
-        while start < capacity:
-            let mut bits = occupied_lanes((*map).cells.padded_controls(), start)
-            while bits != 0:
-                let slot = start | U64.trailing_zeros(bits)
-                bits = bits & (bits - 1)
-                let Ok(entry) = (*map).cells.take(slot) else Err(empty):
-                    unreachable
-                entry.discard()
-            start += GROUP_WIDTH
-    else:
-        for index in 0..capacity:
-            if let Ok(entry) = (*map).cells.take(index):
-                entry.discard()
-    (*map).count = 0
-
 impl<K: Any + Hash + Eq + Discard, V: Any + Discard> Discard for HashMap<K, V>:
     fn discard(self: HashMap<K, V>):
-        let mut rest = self
-        if rest.len() != 0:
-            hashmap_discard_entries(&mut rest)
-        rest.release()
+        // Slots disposes of entries in ascending order, key before value.
+        let HashMap(buffer, count, mode) = self
+        buffer.discard()

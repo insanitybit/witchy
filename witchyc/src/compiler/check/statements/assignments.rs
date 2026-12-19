@@ -137,7 +137,7 @@ impl Checker<'_> {
             self.finish_operands(watch, index, &[target]);
             self.access(id, true).map_err(|_| refused)?;
         }
-        if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); self.write_into(&place, &value, &written)?; }
+        if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); if self.write_into(&place, &value, &written)? { super::super::core_emit::record_grown(&target.span, 0); } }
         // A value of a type parameter (or a record of one) assigned another: the name keeps
         // what either borrowed. (A value that holds references has joined it in `write_into`.)
         if !rebound && !written_into && !kept && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
