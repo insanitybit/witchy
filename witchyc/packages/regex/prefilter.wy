@@ -39,14 +39,16 @@ pub type Prefilter derive(Discard):
     second: U64
     third: U64
     places: U64
+    // The size of the shortest sequence. A place tested may be past its end, and then any byte passes
+    // there as far as it is concerned.
+    least: U64
     // What it is expected to take for a block, in tenths of a cycle.
     cost: F64
     // What may be at each place, in any sequence, is a byte or two that differ in a bit.
     pair: Bool
-    mask0: U64
-    byte0: U64
-    mask1: U64
-    byte1: U64
+    // A byte each, from the lowest: the mask and what is left under it, at the first place, and then
+    // at the second.
+    masks: U64
     // What was found may come after a part of the match that has no sequences worth testing
     // for. Such a part is at most `back_most` bytes, all of them in the set `back`.
     back: Vec<U64>
@@ -318,7 +320,7 @@ pub fn is_useful(p: &Prefilter) -> Bool:
     return (*p).places > 0
 
 pub fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 1.0, false, 0, 0, 0, 0, Vec.new(), 0, NONE, false, false, Vec.new())
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 0, 1.0, false, 0, Vec.new(), 0, NONE, false, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
 fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
@@ -428,43 +430,50 @@ const MOST_EXACT: U64 = 16
 fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = given
     let count = found.ends.len()
-    let mut shortest = if count == 1: DEEPEST_ALONE else: DEEPEST
+    let deepest = if count == 1: DEEPEST_ALONE else: DEEPEST
+    let mut shortest = deepest
+    let mut longest: U64 = 0
     for i in 0..count:
-        shortest = U64.min(shortest, end_of(&found, i) - start_of(&found, i))
+        let size = end_of(&found, i) - start_of(&found, i)
+        longest = U64.max(longest, U64.min(size, deepest))
+        shortest = U64.min(shortest, size)
     if count == 0 || shortest == 0:
         return Ok(none_useful())
 
     // What every place that passes costs, for a block.
     let mut a_hit = F64.from_u64((after + TO_CHECK + (if count > 1: TO_CHECK_ONE * count else: 0)) * 16)
     let mut rates: Vec<F64> = Vec.filled(allocator, count, 1.0)?
-    let mut weights: Vec<F64> = Vec.with_capacity(allocator, count * shortest)?
+    let mut weights: Vec<F64> = Vec.with_capacity(allocator, count * longest)?
     // Sequences may have much in common, and then not each adds its own to what passes.
-    let mut either: Vec<U64> = Vec.filled(allocator, shortest * 4, 0)?
+    let mut either: Vec<U64> = Vec.filled(allocator, longest * 4, 0)?
     for i in 0..count:
         let from = start_of(&found, i)
-        for place in 0..shortest:
-            if let Err(_) = weights.push_spare_mut(weigh(&found.sets, from + place, ends_scalar(&found.sets, from + place, end_of(&found, i)))):
+        let end = end_of(&found, i)
+        for place in 0..longest:
+            // Past its end a sequence says nothing.
+            let weight = if from + place < end: weigh(&found.sets, from + place, ends_scalar(&found.sets, from + place, end)) else: 1.0
+            if let Err(_) = weights.push_spare_mut(weight):
                 return Err(MEMORY)
-        for word in 0..shortest * 4:
-            either[word] = either[word] | found.sets[from * 4 + word]
-    let mut unions: Vec<F64> = Vec.with_capacity(allocator, shortest)?
-    for place in 0..shortest:
-        if let Err(_) = unions.push_spare_mut(weigh(&either, place, ends_scalar(&either, place, shortest))):
+            for word in 0..4:
+                either[place * 4 + word] = either[place * 4 + word] | word_of(&found, i, place, word)
+    let mut unions: Vec<F64> = Vec.with_capacity(allocator, longest)?
+    for place in 0..longest:
+        if let Err(_) = unions.push_spare_mut(weigh(&either, place, ends_scalar(&either, place, longest))):
             return Err(MEMORY)
     // Take the place that leaves the least, up to three times, while that lowers the cost.
     let mut chosen: [U64; 3] = [0; 3]
     let mut places: U64 = 0
     let mut rate = 1.0
     let mut joint = 1.0
-    while places < 3 && places < shortest:
+    while places < 3 && places < longest:
         let mut best = 2.0 * F64.from_u64(count)
         let mut best_at: U64 = 0
-        for place in 0..shortest:
+        for place in 0..longest:
             if places > 0 && (place == chosen[0] || (places > 1 && place == chosen[1])):
                 continue
             let mut sum = 0.0
             for i in 0..count:
-                sum += rates[i] * weights[i * shortest + place]
+                sum += rates[i] * weights[i * longest + place]
             sum = lesser(sum, joint * unions[place])
             if sum < best:
                 best = sum
@@ -472,7 +481,7 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         if places > 0 && (rate - best) * a_hit < F64.from_u64(BY_TABLE):
             break
         for i in 0..count:
-            rates[i] = rates[i] * weights[i * shortest + best_at]
+            rates[i] = rates[i] * weights[i * longest + best_at]
         joint = joint * unions[best_at]
         chosen[places] = best_at
         places += 1
@@ -491,6 +500,7 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
     made.second = if places > 1: chosen[1] else: chosen[0]
     made.third = if places > 2: chosen[2] else: made.second
     made.places = places
+    made.least = shortest
     made.cost = F64.from_u64(BY_TABLE * places) + rate * a_hit
     find_pair(&either, &unions, shortest, a_hit, &mut made)
     // Sequences alike at the first place tested go together.
@@ -499,17 +509,17 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
     let mut shapes: [U64; 24] = [0; 24]
     let mut homes: Vec<U8> = Vec.filled(allocator, count, 0)?
     for i in 0..count:
-        let head = (start_of(&found, i) + made.first) * 4
+        let own: [U64; 4] = [word_of(&found, i, made.first, 0), word_of(&found, i, made.first, 1), word_of(&found, i, made.first, 2), word_of(&found, i, made.first, 3)]
         let mut bucket = heads.len() / 4
         if count > 8:
             bucket = closest(&found, i, &made, &mut shapes)
         for b in 0..heads.len() / 4:
-            if heads[b * 4] == found.sets[head] && heads[b * 4 + 1] == found.sets[head + 1] && heads[b * 4 + 2] == found.sets[head + 2] && heads[b * 4 + 3] == found.sets[head + 3]:
+            if heads[b * 4] == own[0] && heads[b * 4 + 1] == own[1] && heads[b * 4 + 2] == own[2] && heads[b * 4 + 3] == own[3]:
                 bucket = b
                 break
         if count <= 8 && bucket == heads.len() / 4:
             for w in 0..4:
-                push(&mut heads, allocator, found.sets[head + w])?
+                push(&mut heads, allocator, own[w])?
         let from = start_of(&found, i)
         let size = end_of(&found, i) - from
         let mut all = true
@@ -525,10 +535,9 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         homes[i] = U8.truncate(bucket)
         for t in 0..3:
             let place = if t == 0: made.first else: if t == 1: made.second else: made.third
-            let set = (start_of(&found, i) + place) * 4
             let bit = U8.truncate(1 << bucket)
             for b in 0..256:
-                if (found.sets[set + b / 64] >> (b % 64)) & 1 != 0:
+                if (word_of(&found, i, place, b / 64) >> (b % 64)) & 1 != 0:
                     tables[t * 32 + b % 16] = tables[t * 32 + b % 16] | bit
                     tables[t * 32 + 16 + b / 16] = tables[t * 32 + 16 + b / 16] | bit
     // Where the sequences of each bucket begin, and then they, the better first.
@@ -552,11 +561,16 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
     memory.exchange(&mut made.sequences, &mut found)
     return Ok(made)
 
-// Which low and which high halves a set of bytes has: 16 bits of each.
-fn halves(sets: &Vec<U64>, at: U64) -> U64:
+// A word of the set a sequence has at a place. Past its end that is any byte.
+fn word_of(found: &Sequences, i: U64, place: U64, word: U64) -> U64:
+    let at = start_of(found, i) + place
+    return if at < end_of(found, i): (*found).sets[at * 4 + word] else: NONE_NEAR
+
+// Which low and which high halves the set of a sequence at a place has: 16 bits of each.
+fn halves(found: &Sequences, i: U64, place: U64) -> U64:
     let mut shape: U64 = 0
     for w in 0..4:
-        let mut bits = sets[at * 4 + w]
+        let mut bits = word_of(found, i, place, w)
         while bits != 0:
             let b = w * 64 + U64.trailing_zeros(bits)
             shape = shape | (1 << (b & 15)) | (65536 << (b >> 4))
@@ -567,8 +581,7 @@ fn halves(sets: &Vec<U64>, at: U64) -> U64:
 // half. So put each sequence where that lets the fewest more through. `shapes` has the halves of
 // each bucket at each place.
 fn closest(found: &Sequences, i: U64, made: &Prefilter, shapes: &mut [U64; 24]) -> U64:
-    let from = start_of(found, i)
-    let own: [U64; 3] = [halves(&(*found).sets, from + (*made).first), halves(&(*found).sets, from + (*made).second), halves(&(*found).sets, from + (*made).third)]
+    let own: [U64; 3] = [halves(found, i, (*made).first), halves(found, i, (*made).second), halves(found, i, (*made).third)]
     let mut best: U64 = 0
     let mut least = NONE
     for b in 0..8:
@@ -642,10 +655,7 @@ fn find_pair(either: &Vec<U64>, unions: &Vec<F64>, shortest: U64, a_hit: F64, ma
     (*made).first = first
     (*made).second = second
     (*made).third = second
-    (*made).mask0 = mask0
-    (*made).byte0 = byte0
-    (*made).mask1 = mask1
-    (*made).byte1 = byte1
+    (*made).masks = mask0 | (byte0 << 8) | (mask1 << 16) | (byte1 << 24)
 
 // The size of the first sequence of some buckets that is at a place, or 0.
 fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> U64:
@@ -708,36 +718,36 @@ pub fn step_back(p: &Prefilter, text: &[U8], from: U64, found: U64, most: U64) -
     return at
 
 pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
-    let reach = U64.max((*p).first, U64.max((*p).second, (*p).third)) + 16
-    if text.len() >= reach:
-        // The last block ends with the last place a sequence can start at.
-        let last = text.len() - reach
-        let mut at = from
-        if at > last:
-            at = last
-        // Lines are short and mostly hold nothing, so find that out at little cost.
-        if last - at < 64:
-            let text0 = text.part(at + (*p).first, last + (*p).first + 16)
-            let text1 = text.part(at + (*p).second, last + (*p).second + 16)
-            let any = if (*p).pair: glance_pair(text0, text1, (*p).mask0, (*p).byte0, (*p).mask1, (*p).byte1) else: glance((*p).tables.as_slice(), text0, text1)
-            if !any:
-                return Found(text.len(), 0)
-        let found = if (*p).pair: pairs(p, text, from, last) else: blocks(p, text, from, last, text.len())
-        return if found.size == 0: Found(text.len(), 0) else: found
-    // Less than a block: test it with zeros after it.
-    let at = from
-    if at >= text.len():
-        return Found(text.len(), 0)
-    if !peek((*p).tables.as_slice(), text, at, (*p).first, (*p).second):
-        return Found(text.len(), 0)
-    // It is shorter than `reach`, so no load goes past twice DEEPEST_ALONE.
-    let rest = text.len() - at
     let far = U64.max((*p).first, U64.max((*p).second, (*p).third))
-    if rest <= far:
+    let least = (*p).least
+    let mut at = from
+    if text.len() >= far + 16:
+        // The last block ends with the last place all that is tested can come after.
+        let last = text.len() - far - 16
+        let mut any = true
+        // Lines are short and mostly hold nothing, so find that out at little cost.
+        if last < U64.min(from, last) + 64:
+            let start = U64.min(from, last)
+            let text0 = text.part(start + (*p).first, last + (*p).first + 16)
+            let text1 = text.part(start + (*p).second, last + (*p).second + 16)
+            any = if (*p).pair: glance_pair(text0, text1, (*p).masks) else: glance((*p).tables.as_slice(), text0, text1)
+        if any:
+            let found = if (*p).pair: pairs(p, text, from, last) else: blocks(p, text, from, last, text.len())
+            if found.size != 0:
+                return found
+        if least > far:
+            return Found(text.len(), 0)
+        at = U64.max(from, last + 16)
+    // Less than a block: test it with zeros after it.
+    if at + least > text.len():
         return Found(text.len(), 0)
+    if least > far && !peek((*p).tables.as_slice(), text, at, (*p).first, (*p).second):
+        return Found(text.len(), 0)
+    // It is shorter than `far` and a block, so no load goes past twice DEEPEST_ALONE.
+    let rest = text.len() - at
     let mut tail: [U8; 64] = [0; 64]
     tail.slice_mut().part(0, rest).copy_from(text.part(at, text.len()))
-    let found = blocks(p, tail.slice(), 0, rest - 1 - far, rest)
+    let found = blocks(p, tail.slice(), 0, rest - U64.min(least, far + 1), rest)
     return if found.size == 0: Found(text.len(), 0) else: Found(at + found.at, found.size)
 
 // Whether so many places in so few bytes passed the tests but were none of the sequences, that the
@@ -751,10 +761,10 @@ fn in_vain(p: &Prefilter, failed: U64, gone: U64) -> Bool:
 // Where hits are many the next is near, so a few blocks are looked at one by one, before going on
 // several at a time. What does either calls nothing, to keep its vectors in registers.
 fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
-    let mask0 = U8x16.splat(U8.truncate((*p).mask0))
-    let mask1 = U8x16.splat(U8.truncate((*p).mask1))
-    let byte0 = U8x16.splat(U8.truncate((*p).byte0))
-    let byte1 = U8x16.splat(U8.truncate((*p).byte1))
+    let mask0 = U8x16.splat(U8.truncate((*p).masks))
+    let mask1 = U8x16.splat(U8.truncate((*p).masks >> 16))
+    let byte0 = U8x16.splat(U8.truncate((*p).masks >> 8))
+    let byte1 = U8x16.splat(U8.truncate((*p).masks >> 24))
     let first = (*p).first
     let second = (*p).second
     // Of a single sequence, which is mostly short, one look at its card tells.
@@ -987,11 +997,11 @@ fn glance(tables: &[U8], text0: &[U8], text1: &[U8]) -> Bool:
         step += 16
     return false
 
-fn glance_pair(text0: &[U8], text1: &[U8], first_mask: U64, first_byte: U64, second_mask: U64, second_byte: U64) -> Bool:
-    let mask0 = U8x16.splat(U8.truncate(first_mask))
-    let byte0 = U8x16.splat(U8.truncate(first_byte))
-    let mask1 = U8x16.splat(U8.truncate(second_mask))
-    let byte1 = U8x16.splat(U8.truncate(second_byte))
+fn glance_pair(text0: &[U8], text1: &[U8], masks: U64) -> Bool:
+    let mask0 = U8x16.splat(U8.truncate(masks))
+    let byte0 = U8x16.splat(U8.truncate(masks >> 8))
+    let mask1 = U8x16.splat(U8.truncate(masks >> 16))
+    let byte1 = U8x16.splat(U8.truncate(masks >> 24))
     let last = text0.len() - 16
     let mut step: U64 = 0
     while step < last + 16:

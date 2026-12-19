@@ -525,6 +525,15 @@ test fn a_set_of_words_shares_them(allocator: &Allocator) -> Result<(), Failure>
     return set_finds(&set, &mut cache, "streets".as_bytes(), "10001")
 
 test fn many_words_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
+    // The short ones end before the places that the others are tested at, also at the text's end.
+    for size in 0..40:
+        let dots = repeated(allocator, ".", size, "shop; shoppe, # sho, shoppe")?
+        agrees(allocator, "#|shoppe", dots.as_slice())?
+        let ends = repeated(allocator, "shopp", size, "#")?
+        agrees(allocator, "#|shoppe", ends.as_slice())?
+        agrees(allocator, "(#|se|shoppe)", ends.as_slice())?
+    finds(allocator, "#|shoppe", "shoppe and shop and more of the same shops #", "0-6;43-44;")?
+    finds(allocator, "#|se|shoppe", "shopse", "4-6;")?
     // Found by the one byte they share.
     finds(allocator, "(?:cat|dog)@", "dog@ cat@ cow@ dog@", "0-4;5-9;15-19;")?
     // More than have a bucket of their own, some of which begin as others do.
