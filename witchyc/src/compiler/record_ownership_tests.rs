@@ -288,13 +288,18 @@ fn controls_and_payload_have_distinct_cell_types_in_either_field_order() {
             assert!(goal.statement.contains("Nat → Option Nat"), "{name}");
             assert!(goal.statement.contains(".getD 256"), "{name}");
         }
-        // The checked release must still be justified for both allocations.
-        let bad = text.replace("memory.release_allocation(data, capacity)", "memory.release_allocation(data, 0)");
-        let changed = prepared(&bad).unwrap();
         fn release(goals: &[Goal]) -> &str {
             &goals.iter().find(|g| g.source.as_ref().is_some_and(|s| s.function == "Slots.try_release"))
                 .unwrap().statement
         }
-        assert_ne!(release(&goals), release(&changed));
+        // Only the control allocation includes padding. Changing either
+        // release to use the other allocation's length must change its proof.
+        for (buffer, length, wrong) in [("data", "count", "extent"), ("tags", "extent", "count")] {
+            let call = format!("memory.release_allocation({buffer}, {length})");
+            assert_eq!(text.matches(&call).count(), 1, "expected one {call}");
+            let bad = text.replace(&call, &format!("memory.release_allocation({buffer}, {wrong})"));
+            let changed = prepared(&bad).unwrap();
+            assert_ne!(release(&goals), release(&changed), "{buffer} release length");
+        }
     }
 }
