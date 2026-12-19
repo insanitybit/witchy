@@ -2,15 +2,6 @@
 # (`loans fixtures --allow`, borrowck/README.md "Comparing with the compiler").
 # PROGRAM FUNCTION CATEGORY  # why
 #
-# The model is stricter. In the model a value written through `&mut` must carry exactly the
-# loans the place already holds: the compiler joins the loans of two places passed `&mut` at
-# one invariant lifetime (each takes what the other borrows), as Rust's one `'a` for both does.
-tests/fixtures/lifetimes/invariant-arguments-joined.wy main compiler-accepts-model-refuses  # the compiler joins `sa` and `sb` at the call (stage 5); the model keeps each local's loans apart
-tests/fixtures/lifetimes/invariant-arguments-generic-joined.wy main compiler-accepts-model-refuses  # as invariant-arguments-joined, through a generic callee
-tests/fixtures/references/view-mut-generic-joined.wy main compiler-accepts-model-refuses  # the compiler joins what generic code writes through `&mut` into the caller's view (stage 5)
-tests/fixtures/reference-slots/retarget.wy main compiler-accepts-model-refuses  # Same invariant join as view-mut-generic-joined. The caller keeps both targets lent. retarget-live.refused.wy checks the replacement and shorter.refused.wy checks the callee.
-tests/fixtures/declared-places/other-position.refused.wy main compiler-accepts-model-refuses  # the same join, in the caller; both refuse the fixture's callee `g`
-tests/fixtures/declared-places/two-places.refused.wy main compiler-accepts-model-refuses  # the same join, in the caller; both refuse the fixture's callee `g`
 # The model is stricter: every borrow carries a loan on its own site, so `&(*p).x` through a
 # shared parameter is not "only what the place already borrows" at an invariant position,
 # where Rust (and the compiler) take it at `p`'s lifetime.

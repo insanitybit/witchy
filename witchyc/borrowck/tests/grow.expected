@@ -1,0 +1,6 @@
+put: accepted
+grow: accepted
+not_grown: refused: lifetime may not live long enough: an argument of `put` borrows a loan that the place passed as `&mut` does not already borrow; a value written through `&mut` must borrow only what is already there
+grown: accepted
+grown_then_write: refused: cannot assign to `b` because it is borrowed: `b` is borrowed (line 50) and the loan is held by `s`, which is used later
+grown_while_lent: refused: cannot move out of `s` because it is borrowed: `s` is borrowed (line 66) and the loan is held by `rs`, which is used later

@@ -4,12 +4,8 @@
 # where the compiler accepts, and against the compiler's message where it refuses.
 # `seed N FUNCTION CATEGORY  # why` names one generated function.
 #
-# The model is stricter: a value written through `&mut` must carry only the loans the place
-# already holds, and each borrow site is a loan of its own. The compiler joins what the
-# argument borrows into the place's loans (stage 5), as Rust's region inference does for
-# `put(&mut s, &x)` with `s: Ref1<'a>` and `x: &'a U64`. Pinned on the fixtures by
-# `invariant-arguments-joined.wy` and its generic forms.
-compiler-accepts-model-refuses /an argument of `[^`]+` borrows a loan that the place passed as `&mut` does not already borrow/  # the compiler joins the argument's loans into the place passed `&mut`; the model keeps each borrow site apart
+# No class covers compiler-accepts-model-refuses: the model accepts every generated function the
+# compiler accepts.
 #
 # The compiler is stricter (a refusal never lets a bad program through; each class was read
 # on minimised programs, borrowck/README.md). A holder keeps its loans to the end of the last

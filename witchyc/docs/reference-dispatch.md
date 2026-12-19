@@ -102,9 +102,11 @@ can still fall outside the model. Run the executable fixtures on both targets
 as well as the loan comparison.
 
 The model requires a loan written by a callee to be in the caller's mutable
-place at entry. The compiler can also join the replacement into a local slot
-at the call. This accounts for the explicit exception for the caller in
-`retarget.wy`. The callee still has to meet its signature. See
+place at entry. The compiler joins the replacement into a local slot at the
+call, as Rust shortens the lifetime in the slot's type. The exporter writes that
+step as a call of an identity function the model also checks
+([borrowck/README.md](../borrowck/README.md), "Comparing with the compiler"), so
+`retarget.wy` is no exception. The callee still has to meet its signature. See
 `retarget-live.refused.wy` for an attempt to overwrite the replacement
 while the retargeted reference is live.
 

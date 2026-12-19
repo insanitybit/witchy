@@ -1,0 +1,69 @@
+; A place lent `&mut` takes a value that borrows something new once its own lifetime was made
+; short enough for it: `grow`, an identity function, is how the core says that step. It is what
+; `witchyc emit-core` writes before a call that may store loans (README, "Comparing with the
+; compiler").
+(struct Slot (lt a) (item (& a int)))
+
+(fn put (lt a b) (params (v (&mut b (Slot a))) (x (& a int))) (result int)
+  (body
+    (<- (. (* v) item) (copy x))
+    (return 0)))
+
+(fn grow (lt a b) (params (s (Slot a)) (x (& a int))) (result (Slot a))
+  (body (return (move s))))
+
+; Without the step: refused.
+(fn not_grown (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o))) (u int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let s (con Slot (copy ra)))
+    (let rb (& b))
+    (let rs (&mut s))
+    (let u (call put (move rs) (copy rb)))
+    (return (copy (* (. s item))))))
+
+; With it: accepted.
+(fn grown (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o))) (u int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let s (con Slot (copy ra)))
+    (let rb (& b))
+    (let s (call grow (move s) (copy rb)))
+    (let rs (&mut s))
+    (let u (call put (move rs) (copy rb)))
+    (return (copy (* (. s item))))))
+
+; The slot now borrows `b` too, so `b` stays lent while the slot is used: refused.
+(fn grown_then_write (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o))) (u int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let s (con Slot (copy ra)))
+    (let rb (& b))
+    (let s (call grow (move s) (copy rb)))
+    (let rs (&mut s))
+    (let u (call put (move rs) (copy rb)))
+    (let b 5)
+    (return (copy (* (. s item))))))
+
+; The step moves the slot, so it is no way round a `&mut` that still reaches it: refused.
+(fn grown_while_lent (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o))) (u int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let s (con Slot (copy ra)))
+    (let rb (& b))
+    (let rs (&mut s))
+    (let s (call grow (move s) (copy rb)))
+    (let u (call put (move rs) (copy rb)))
+    (return (copy (* (. s item))))))

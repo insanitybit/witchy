@@ -357,6 +357,7 @@ a bad state. For refused functions, the runs show the bad state that the refusal
 | `nll-problem-case-3.core` | NLL problem case #3 (`first_or_fill` accepted; the version that keeps the first borrow refused) |
 | `cursor-loop.core` | Walking a list with a reassigned `&mut` cursor (accepted); keeping a reborrow of the first node across the walk (refused) |
 | `invariance.core` | Invariance through `&mut`: storing a value of another lifetime, in the callee and at the call; the join case below |
+| `grow.core` | Storing a new borrow through `&mut` after the place's lifetime was made short enough (accepted); without that step, with the value written while the place borrows it, and with the place already lent (refused) |
 | `pair-lifetimes.core` | `Pair<'a, 'b>`: one field's loans only; returning `'b` as `'a` with and without `'b: 'a`; a dangling return |
 | `flatten.core` | Two items of one iterator held at once, flatten over inner items (accepted); the same with a lending `next` (refused) |
 | `ghostcell.core` | GhostCell `borrow`, `borrow_mut`, `borrow_mut2`: a long-lived token with a short-lived cell is refused through each; the token cannot be lent twice |
@@ -532,7 +533,16 @@ reason (`record field holding a record`, `reference to a reference`, `compiler o
 - each value with no name is a local of its own, ended where the checker ends it: at the
   end of its statement, of the `match` it is matched by, or of the `let` a `?` or `let ...
   else` became; `let x = *call(..)` ends its temporaries after the read;
-- a `&mut` local passed on is lent on (`(&mut (* r))`), as the compiler reborrows it.
+- a `&mut` local passed on is lent on (`(&mut (* r))`), as the compiler reborrows it;
+- before a call that may write loans into a local passed `&mut` (`put(&mut s, &x)`, recorded by
+  the checker), `(let s (call grow-put (move s) (copy t)))`, where `grow-put` takes the slot
+  and the value at the lifetimes `put` writes for them and returns the slot. Rust shortens
+  the lifetime in `s`'s type there, and the compiler joins `x`'s loan into `s`. The model keeps
+  the set of a place lent `&mut` exact and has no rule for that step, but a value moved through
+  a call has it already. `grow-put` is emitted with its body, the model checks it, and a refusal
+  of it is an `emit-error`. The step changes nothing the program does: it returns what it was
+  given, and `&mut s`, whose evaluation only takes an address, is written after it
+  (`Body::grow`, `tests/grow.core`).
 
 `loans fixtures PATH...` runs `emit-core` on every `.wy` file under the paths, checks
 the core with `witchy-borrowck`, and puts each function in one category: `agree-accept`,
@@ -562,16 +572,16 @@ stages B1 to S2 (2281 programs, 15736 functions) 9478 were inside (60.2%).
 
 On 2026-12-18: 3879 programs and 17593 functions, of which 7613 are inside the model (43.3%):
 7382 agree-accept, 218 agree-refuse, 13 allowed disagreements, no emit errors, 760 not checked.
+Later that day, with the `grow` step and arrays of references: 3941 programs, 17745 functions,
+7685 inside (43.3%), 7455 agree-accept, 223 agree-refuse, 7 allowed disagreements.
 
-The allowed disagreements on the fixtures are of four kinds:
+A place may be given what a lifetime that outlives its own borrows: a parameter's slot for
+`'a` starts with every lifetime the signature says outlives `'a` (`initialState`,
+`tests/outlives-write.core`). The proof reads the bound as one on what the two stand for
+(`ExtOutl`), so this is no assumption of its own.
 
-- The model is stricter where the compiler joins loans at one invariant lifetime: two
-  places passed `&mut` to one `'a` each take what the other borrows in the compiler
-  (`invariant-arguments-joined.wy` and its generic forms), and the model keeps each local's
-  loans apart and requires equal sets. A place may be given what a lifetime that outlives its
-  own borrows: a parameter's slot for `'a` starts with every lifetime the signature says
-  outlives `'a` (`initialState`, `tests/outlives-write.core`). The proof reads the bound as one
-  on what the two stand for (`ExtOutl`), so this is no assumption of its own.
+The allowed disagreements on the fixtures are of three kinds:
+
 - The model is stricter about a reborrow through a shared reference: every borrow carries a
   loan on its own site, so `&(*p).x` is not "only what the place already borrows" when it
   is written through `&mut` (`while-condition-loan-unnamed.refused.wy`'s `addp`, which the
@@ -636,12 +646,17 @@ message where it refuses. A compiler hole, which no class may cover, is listed s
 (`seed N FUNCTION CATEGORY # why`) until it is fixed, and such an entry that no longer
 happens among the seeds run fails the run.
 
-On seeds 0 to 19999 (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
+On seeds 0 to 19999 (2026-12-18): 20000 programs and 90353 functions, all inside the model.
+77312 agree-accept and 12506 agree-refuse. The model accepts every function the compiler
+accepts. The 535 disagreements left are all of the compiler being stricter, in the classes
+below (495, 29 and 11).
+
+Before the `grow` step, on the same seeds (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
 inside the model (6 are outside: a reference to a reference). 76853 agree-accept and 12390
 agree-refuse; for `main` alone 8809 agree-accept and 10378 agree-refuse, so the programs sit
 near the boundary. The 823 disagreements fall into these classes:
 
-- **Model stricter (310):** a value passed to a `&mut` place at an invariant lifetime
+- **Model stricter (310, none now):** a value passed to a `&mut` place at an invariant lifetime
   (`put(&mut s, &x)`) carries a loan the place does not hold yet; the compiler joins it into
   the place, as Rust does, and the model wants it there already. The class the fixtures'
   `invariant-arguments-joined.wy` shows.
@@ -660,7 +675,7 @@ near the boundary. The 823 disagreements fall into these classes:
   release it again where the `match` ends. A shared count falls to zero while another holder
   still borrows the value. Built and run, the minimised programs print a value written while
   it was borrowed; `Vec`-based, a read of a closed `Vec`'s cell prints what another `Vec` put
-  there (on Wasm and native). Listed seed by seed in the allowlist until it is fixed.
+  there (on Wasm and native). Fixed since.
 - **Emitter mistranslations (fixed):** a reference argument that the compiler checks after the
   others (`items.push_mut(allocator, items.len())`, wasm-borrow-order.md) was lent first in
   the core; and a place read for its value (`f(s.r, &mut s)`) was read after the arguments

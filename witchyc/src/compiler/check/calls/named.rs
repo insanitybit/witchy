@@ -322,6 +322,9 @@ impl Checker<'_> {
                 // A reference to a value that holds none (`t: &mut GhostToken<G>`) gives nothing
                 // to write there.
                 if pointed && matches!(params[*other], Ty::Borrow { pointee, .. } if !self.layouts.carries(pointee.ty()) && !matches!(pointee.ty(), Ty::Param { .. })) { continue; }
+                // (A loan the place already holds may be another borrow of the same value, which the
+                // model counts apart.)
+                if !inner.is_empty() { super::super::core_emit::record_grown(call_span, *place); }
                 let mut fitted = false;
                 let mut refused = None;
                 if !itself_other && let (Some(t), Some(theirs)) = (&typed, &sig.reading.declared) {

@@ -8533,3 +8533,10 @@ The [Cores guide](cores.md) describes the public operations.
   refusal of `&mut` elements and of capabilities included. A bare `[&console]` would have been
   the one container to hide authority, so the capability check was added with it. `&rec.r` and
   `&a[i]` of a reference lend its slot, and `lent(&w).size` reads through a call's reference.
+- **The model follows a lifetime made shorter at a call** (2026-12-18). `put(&mut s, &x)` was the
+  one kind of generated program the compiler accepted and the model refused (310 of 90,072
+  functions, and 6 fixtures). The rule in the model is right as it stands: a set behind `&mut`
+  must be exact. What was missing was the step before it. `emit-core` now writes that step as a
+  call of an identity function at the callee's lifetimes. No rule of the model and no theorem
+  changed, and the function is checked, not assumed. The model now accepts every generated
+  function the compiler accepts, so one it refuses is a defect in the compiler or the emitter.

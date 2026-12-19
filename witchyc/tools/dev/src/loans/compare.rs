@@ -311,6 +311,13 @@ fn verdicts(mut rows: Vec<Row>, cores: &[Core], checked: &Output) -> Vec<Row> {
         };
         rows.push(Row::new(&core.function, category, detail));
     }
+    // A function `emit-core` wrote of its own (`Emitter::grower`) is called by its signature, so a
+    // body the model refuses would leave the callers' verdicts standing on nothing.
+    for (name, reason) in &verdicts {
+        if let Some(reason) = reason && !cores.iter().any(|core| core.core == *name) {
+            rows.push(Row::new(name, EMIT_ERROR, &format!("a function the emitter wrote is refused: {reason}")));
+        }
+    }
     rows
 }
 

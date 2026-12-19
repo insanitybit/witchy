@@ -24,6 +24,9 @@ struct Recorded {
     outcomes: BTreeMap<String, std::result::Result<(), Diagnostic>>,
     /// The values of the matches a refutable `let` or a `?` became (`early_exit::guarded`).
     guards: BTreeSet<(usize, usize)>,
+    /// The calls that may write loans into a place passed `&mut`, and which argument each place
+    /// was: a local lent there has its lifetime made short enough for them (`Body::grow`).
+    grown: BTreeMap<(usize, usize), BTreeSet<usize>>,
 }
 
 /// Whether `emit-core` is collecting the checker's bodies and verdicts.
@@ -37,6 +40,9 @@ pub(super) fn record_declarations(layouts: &Types, signatures: &BTreeMap<String,
 }
 pub(super) fn record_body(name: &str, body: Vec<a::Statement>) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.bodies.insert(name.to_string(), body); });
+}
+pub(super) fn record_grown(call: &std::ops::Range<usize>, place: usize) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.grown.entry((call.start, call.end)).or_default().insert(place); });
 }
 pub(super) fn record_outcome(name: &str, outcome: &Result<()>) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
@@ -79,7 +85,7 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     let expanded = match prepare(&syntax) { Ok(p) => p, Err(e) => { let _ = writeln!(text, ";; program refused before checking: {} {}", e.code, one_line(&e.message)); return text; } };
     let user = |module: u32| syntax.packages.get(module as usize).is_none_or(|p| !p.1) && !standard.get(module as usize).copied().unwrap_or(false);
     let mut emitter = recorded.declarations.map(|(layouts, signatures, shapes)|
-        Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards));
+        Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards, recorded.grown));
     let mut lines = Vec::new();
     for declaration in &expanded.declarations {
         let a::Declaration::Function(f) = declaration else { continue };
@@ -111,6 +117,14 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
         for decl in emitter.externs.values() { text.push_str(&decl.1); text.push('\n'); }
     }
     for (_, _, lowered) in &lines { if let Ok(core) = lowered { text.push_str(&core.1); text.push('\n'); } }
+    text
+}
+
+/// `(lt ..)` and `(outlives ..)` of a core signature, where there are any.
+fn lifetimes_text(lts: &[String], outlives: &[(String, String)]) -> String {
+    let mut text = String::new();
+    if !lts.is_empty() { let _ = write!(text, " (lt {})", lts.join(" ")); }
+    if !outlives.is_empty() { let _ = write!(text, " (outlives {})", outlives.iter().map(|(a, b)| format!("({a} {b})")).collect::<Vec<_>>().join(" ")); }
     text
 }
 
@@ -180,10 +194,11 @@ struct Emitter<'p> {
     /// Core names of the functions emitted with bodies, by Witchy name.
     bodies: BTreeMap<String, String>,
     guards: BTreeSet<(usize, usize)>,
+    grown: BTreeMap<(usize, usize), BTreeSet<usize>>,
 }
 
 impl<'p> Emitter<'p> {
-    fn new(program: &'p a::Program, layouts: Types, signatures: BTreeMap<String, Signature>, shapes: std::rc::Rc<super::lifetimes::Shapes>, guards: BTreeSet<(usize, usize)>) -> Self {
+    fn new(program: &'p a::Program, layouts: Types, signatures: BTreeMap<String, Signature>, shapes: std::rc::Rc<super::lifetimes::Shapes>, guards: BTreeSet<(usize, usize)>, grown: BTreeMap<(usize, usize), BTreeSet<usize>>) -> Self {
         let mut functions = BTreeMap::new();
         let mut records = BTreeMap::new();
         let mut sums = BTreeMap::new();
@@ -198,7 +213,7 @@ impl<'p> Emitter<'p> {
             }
         }
         let used = ["int", "raw", "pt", "range", "atok", "alloc", "Parts", "Halves", "CellSplit", "static"].iter().map(|s| s.to_string()).collect();
-        Emitter { layouts, shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards }
+        Emitter { layouts, shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown }
     }
 
     fn fresh_name(&mut self, wanted: &str) -> String {
@@ -569,6 +584,15 @@ impl<'p> Emitter<'p> {
         let shown: Vec<String> = targs.iter().map(|t| self.show(*t)).collect();
         let id = if shown.is_empty() { key.to_string() } else { format!("{key}<{}>", shown.join(",")) };
         if let Some((name, _)) = self.externs.get(&id) { return Ok(name.clone()); }
+        let (lts, outlives, ptys, rty) = self.callee_signature(key, targs)?;
+        let name = self.fresh_name(&id);
+        let decl = format!("(extern {name}{} (params {}) (result {rty}))", lifetimes_text(&lts, &outlives), ptys.iter().enumerate().map(|(i, t)| format!("(x{i} {t})")).collect::<Vec<_>>().join(" "));
+        self.externs.insert(id, (name.clone(), decl));
+        Ok(name)
+    }
+
+    /// A callee's signature in the core with these type arguments, as `signature_with` gives it.
+    fn callee_signature(&mut self, key: &str, targs: &[Ty]) -> R<(Vec<String>, Vec<(String, String)>, Vec<String>, String)> {
         let Some(sig) = self.signatures.get(key).cloned() else { return out("callee without a signature", key) };
         let Some(f) = self.functions.get(key).copied() else { return out("callee without a signature", key) };
         let mut params = Vec::new();
@@ -581,15 +605,40 @@ impl<'p> Emitter<'p> {
             let n = self.slots(*t)?;
             generics.push((g.clone(), *t, (0..n).map(|k| format!("g{}_{k}", generics.len())).collect::<Vec<_>>()));
         }
-        let (lts, outlives, ptys, rty) = self.signature_with(f, &params, result, &generics)?;
-        let name = self.fresh_name(&id);
-        let mut decl = format!("(extern {name}");
-        if !lts.is_empty() { let _ = write!(decl, " (lt {})", lts.join(" ")); }
-        if !outlives.is_empty() { let _ = write!(decl, " (outlives {})", outlives.iter().map(|(a, b)| format!("({a} {b})")).collect::<Vec<_>>().join(" ")); }
-        let _ = write!(decl, " (params {})", ptys.iter().enumerate().map(|(i, t)| format!("(x{i} {t})")).collect::<Vec<_>>().join(" "));
-        let _ = write!(decl, " (result {rty}))");
+        self.signature_with(f, &params, result, &generics)
+    }
+
+    /// The identity function that lets the local passed `&mut` at `place` live as short as the
+    /// callee's signature needs (`Body::grow`): it takes the local's value and, beside it, each
+    /// other argument that may borrow, and gives the value back. It has a body, which the model
+    /// checks, so it is no assumption. Gives its name and the arguments it takes.
+    fn grower(&mut self, key: &str, targs: &[Ty], place: usize) -> R<Option<(String, Vec<usize>)>> {
+        let shown: Vec<String> = targs.iter().map(|t| self.show(*t)).collect();
+        let (mut lts, outlives, ptys, _) = self.callee_signature(key, targs)?;
+        // `(& L T)` or `(&mut L T)`, as its lifetime and `T`.
+        let parts = |text: &str| text.strip_prefix("(&mut ").or_else(|| text.strip_prefix("(& ")).and_then(|t| t.strip_suffix(')')).and_then(|t| t.split_once(' ')).map(|(l, t)| (l.to_string(), t.to_string()));
+        let Some((_, held)) = ptys.get(place).filter(|t| t.starts_with("(&mut ")).and_then(|t| parts(t)) else { return Ok(None) };
+        if held == "int" { return Ok(None); }
+        let mut params = format!("(x {held})");
+        let mut taken = Vec::new();
+        for (i, ty) in ptys.iter().enumerate() {
+            if i == place || ty == "int" { continue; }
+            // A shared reference is given as it is; anything else is lent for the call.
+            let lent = if ty.starts_with("(& ") { ty.clone() } else {
+                let inner = if ty.starts_with("(&mut ") { parts(ty).map(|p| p.1).unwrap_or_default() } else { ty.clone() };
+                let own = format!("w{i}");
+                lts.push(own.clone());
+                format!("(& {own} {inner})")
+            };
+            let _ = write!(params, " (x{i} {lent})");
+            taken.push(i);
+        }
+        let id = format!("{key}<{}> grows {place}", shown.join(","));
+        if let Some((name, _)) = self.externs.get(&id) { return Ok(Some((name.clone(), taken))); }
+        let name = self.fresh_name(&format!("grow-{key}"));
+        let decl = format!("(fn {name}{} (params {params}) (result {held}) (locals ) (body (return (move x))))", lifetimes_text(&lts, &outlives));
         self.externs.insert(id, (name.clone(), decl));
-        Ok(name)
+        Ok(Some((name, taken)))
     }
 
     /// One function: its core name and text.
@@ -697,11 +746,13 @@ struct Body<'e, 'p> {
     loops: Vec<usize>,
     /// `let x = match`: the local of each name being chosen, innermost last.
     chosen: Vec<(String, Option<a::Type>, Option<usize>)>,
+    /// Where each call being lowered was written, innermost last.
+    calls: Vec<(usize, usize)>,
 }
 
 impl<'e, 'p> Body<'e, 'p> {
     fn new(e: &'e mut Emitter<'p>, f: &'e a::Function, sig: &Signature) -> Self {
-        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), deferred: Vec::new(), loops: Vec::new(), chosen: Vec::new() }
+        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), deferred: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new() }
     }
     fn unique(&mut self, wanted: &str) -> String {
         let base = atom(wanted);
@@ -1101,7 +1152,12 @@ impl<'e, 'p> Body<'e, 'p> {
                 self.temp(format!("(call {f} {o})"), t)
             }
             a::Expression::Binary(op, l, r) => self.binary(op, l, r, expected),
-            a::Expression::Call(callee, args) => self.call(callee, args, expected),
+            a::Expression::Call(callee, args) => {
+                self.calls.push((e.span.start, e.span.end));
+                let made = self.call(callee, args, expected)?;
+                self.calls.pop();
+                Ok(made)
+            }
             a::Expression::Name(n) => {
                 // A variant with nothing in it.
                 if self.e.layouts.is_variant(n) { return self.construct(n, &[], expected); }
@@ -1293,6 +1349,7 @@ impl<'e, 'p> Body<'e, 'p> {
         if sig.required { return out("trait method", key.to_string()); }
         if !sig.view.is_empty() { return out("view receiver", key.to_string()); }
         if !sig.keeps.is_empty() { return out("keeps clause", key.to_string()); }
+        let grown = self.calls.last().and_then(|at| self.e.grown.get(at)).cloned().unwrap_or_default();
         let given = args.len() + receiver.is_some() as usize;
         if given != sig.params.len() { return out("call arguments", format!("{key}: {given} of {}", sig.params.len())); }
         let owner = sig.definition;
@@ -1432,8 +1489,57 @@ impl<'e, 'p> Body<'e, 'p> {
             ops.push(self.operand(v, Use::Pass)?);
         }
         let result = sub(self.e, sig.result)?;
+        self.grow(key, &targs, &grown, base, &ops)?;
         let name = self.e.callee(key, &targs)?;
         self.temp(format!("(call {name} {})", ops.join(" ")), result)
+    }
+
+    /// `put(&mut s, &x)` with `put<'a>(s: &mut Slot<'a>, x: &'a U64)`: the compiler, as Rust, lets
+    /// `s` hold a lifetime short enough for `x` too, from the call on. The model keeps the set of a
+    /// place lent `&mut` as it was, and has no such step of its own; but a value's lifetime grows
+    /// shorter where it is handed through a function, so the step is written as one: `s = grow(s,
+    /// &x)` with an identity `grow` (`Emitter::grower`), just before `&mut s` is taken. The program
+    /// does what it did before: taking a local's address has no effect and gives one address
+    /// wherever it is taken, so it is taken after the other arguments.
+    fn grow(&mut self, key: &str, targs: &[Ty], grown: &BTreeSet<usize>, base: usize, ops: &[String]) -> R<()> {
+        // The arguments that are `&mut` of a whole local, written in this call: the temporary the
+        // reference is in, and the local.
+        let mut whole: BTreeMap<usize, (String, String)> = BTreeMap::new();
+        for (i, op) in ops.iter().enumerate() {
+            let Some(temp) = op.strip_prefix("(move ").and_then(|t| t.strip_suffix(')')) else { continue };
+            let made = self.pending[base..].iter().find_map(|line| line.strip_prefix(&format!("(let {temp} (&mut ")).and_then(|t| t.strip_suffix("))")));
+            if let Some(local) = made.filter(|l| !l.contains(['(', ' '])) { whole.insert(i, (temp.to_string(), local.to_string())); }
+        }
+        let mut steps = Vec::new();
+        for place in grown {
+            let Some((_, local)) = whole.get(place).cloned() else { continue };
+            let Some((name, taken)) = self.e.grower(key, targs, *place)? else { continue };
+            let mut given = vec![format!("(move {local})")];
+            for i in taken {
+                let value = ops[i].strip_prefix("(move ").or_else(|| ops[i].strip_prefix("(copy ")).and_then(|t| t.strip_suffix(')')).unwrap_or(&ops[i]).to_string();
+                let Some(t) = self.e.callee_signature(key, targs)?.2.get(i).cloned() else { continue };
+                if t.starts_with("(& ") { given.push(format!("(copy {value})")); continue; }
+                let target = match whole.get(&i) { Some((_, other)) => other.clone(), None if t.starts_with("(&mut ") => format!("(* {value})"), None => value };
+                let temp = self.unique("w");
+                let inner = if t.starts_with("(&mut ") { t[6..t.len() - 1].split_once(' ').map(|p| p.1.to_string()).unwrap_or_default() } else { t };
+                // `(Name a b)` as a local's type: a lifetime of its own at each position.
+                let inner = match inner.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+                    Some(adt) => format!("({})", adt.split(' ').enumerate().map(|(k, word)| if k == 0 { word.to_string() } else { format!("l{k}") }).collect::<Vec<_>>().join(" ")),
+                    None => inner,
+                };
+                self.locals.push((temp.clone(), format!("(& l0 {inner})"), Ty::Unit));
+                steps.push(format!("(let {temp} (& {target}))"));
+                given.push(format!("(move {temp})"));
+            }
+            steps.push(format!("(let {local} (call {name} {}))", given.join(" ")));
+        }
+        if steps.is_empty() { return Ok(()); }
+        let taken: Vec<String> = whole.values().map(|(temp, local)| format!("(let {temp} (&mut {local}))")).collect();
+        let early: Vec<String> = self.pending.split_off(base).into_iter().filter(|line| !taken.contains(line)).collect();
+        self.pending.extend(early);
+        self.pending.extend(steps);
+        self.pending.extend(taken);
+        Ok(())
     }
 
     fn assign(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
