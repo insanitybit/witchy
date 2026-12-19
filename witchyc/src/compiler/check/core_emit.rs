@@ -781,7 +781,9 @@ impl<'p> Emitter<'p> {
         // A function type whose arguments and result are type parameters or numbers is read: what
         // the function value borrows outlives what a `&mut` argument's type or the result's type
         // can hold (`function_bound`), which is those two rules said as `outlives`.
-        if f.bounds.iter().flatten().any(|b| matches!(function_bound(b, &f.generics), Some(None)) || ((b.contains("fn(") || b.contains("fn (")) && !plain(b))) {
+        // A function value given a type that carries no loans has nothing to write or give back.
+        let holds = |i: usize| f.generics.get(i).and_then(|g| generics.iter().find(|(name, ..)| name == g)).is_none_or(|(_, _, names)| !names.is_empty());
+        if f.bounds.iter().enumerate().any(|(i, bounds)| holds(i) && bounds.iter().any(|b| matches!(function_bound(b, &f.generics), Some(None)) || ((b.contains("fn(") || b.contains("fn (")) && !plain(b)))) {
             return out("function type bound", f.name.clone());
         }
         // A brand (`G: Brand`, `Fresh`) is a type, not a value with loans, and ties nothing: what a

@@ -558,8 +558,10 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   back (wasm-references.md). The fixtures written for the first
   (`lifetimes/function-bound-writes-held*.refused.wy`,
   `lifetimes/shared-update-closure-writes-held.refused.wy`) are refused by the model through
-  it. A function type of another form (a reference in its result, a declared type as an
-  argument) stays outside as `function type bound`, and any other bound naming a lifetime as
+  it. A function value given a type that carries no loans (`W: 'static`) has nothing to write
+  or give back, so its bound is read whatever its form. Otherwise a function type of another
+  form (a reference in its result, a declared type as an argument) stays outside as
+  `function type bound`, and any other bound naming a lifetime as
   `bound naming a lifetime`;
 - `brand value as name:` (`#open(value)`) is the value: the brand its `Fresh` type parameter
   gets is a type and carries no loans, and a `Brand` or `Fresh` bound ties nothing. What a
