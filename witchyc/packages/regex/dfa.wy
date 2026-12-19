@@ -1246,7 +1246,17 @@ pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored:
             entry = U32.to_u64(table[row + (*program).classes])
         if entry == DEAD:
             break
-        if entry < ACTION || !affords(dfa, entry - ACTION):
+        let mut goes = entry >= ACTION
+        if goes:
+            let action = entry - ACTION
+            let moves = (*dfa).acts[action + 2] != (*dfa).acts[action + 3]
+            let stays = !soon && size == 1 && !last && U32.to_u64((*dfa).acts[action]) == row
+            if moves:
+                goes = affords(dfa, action)
+            else if stays:
+                // The bytes after it that do the same leave nothing but the place of the last.
+                at = last_alike(classes, (*dfa).table.as_slice(), text.part(0, stop), at, row, entry)
+        if !goes:
             if last && entry < SPECIAL:
                 break
             (*dfa).registers[GOT_ROW] = row
@@ -1261,11 +1271,20 @@ pub fn quick(program: &Program, dfa: &mut Dfa, text: &[U8], from: U64, anchored:
         at += size
     return conclude(dfa, NONE, slots)
 
+// The last of the bytes from a place on that all have the same entry as that one.
+fn last_alike(classes: &[U8], table: &[U32], text: &[U8], from: U64, row: U64, entry: U64) -> U64:
+    let mut at = from + 1
+    while at < text.len():
+        if U32.to_u64(table[U64.wrapping_add(row, U8.to_u64(classes[U8.to_u64(text[at])]))]) != entry:
+            break
+        at += 1
+    return at - 1
+
 // Pay for the registers an action moves, if what is left allows it.
 fn affords(dfa: &mut Dfa, action: U64) -> Bool:
     let moved = U32.to_u64((*dfa).acts[action + 3]) - U32.to_u64((*dfa).acts[action + 2])
     let left = (*dfa).registers[LEFT]
-    if moved == 0 || left == UNSET:
+    if left == UNSET:
         return true
     if left <= moved + ACT_COST:
         return false
