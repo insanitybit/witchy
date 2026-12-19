@@ -570,6 +570,8 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   parameter's loans to another's, either way. The signature says the most that can be: a `U`
   and a `T` carry the same lifetimes. A bound with a declared type or a reference among its
   arguments stays outside as `bound with type arguments`;
+- a `Text` or `&Text` given where a `&str` is taken is its `as_str()`, the call the checker
+  reads it as (`text_as_str`);
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,

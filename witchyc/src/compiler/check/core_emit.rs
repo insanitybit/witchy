@@ -2632,6 +2632,15 @@ impl<'e, 'p> Body<'e, 'p> {
             } else if self.e.layouts.concrete(pt) { Some(pt) } else { None };
             let v = self.expr(arg, want)?;
             let t = self.val_ty(&v);
+            // A `Text` or `&Text` given where a `&str` is taken is its `as_str()` (`text_as_str`).
+            let text = |e: &Emitter, t: Ty| e.layouts.nominal(t) == Some("Text");
+            let (v, t) = if want == Some(self.e.layouts.str_borrow()) && (text(self.e, t) || matches!(t, Ty::Borrow { pointee, .. } if text(self.e, pointee.ty())))
+                && let Some(as_str) = self.resolve("Text.as_str", self.f.module) {
+                self.receiver = Some((arg.clone(), start));
+                let v = self.invoke(&as_str, Some(v), &[], want)?;
+                let t = self.val_ty(&v);
+                (v, t)
+            } else { (v, t) };
             // A place read for its value (`s.r`, `*r`, `p.a`) is read where it is written, before
             // the arguments after it lend what it is read from (`f(s.r, &mut s)`).
             let v = match v {
