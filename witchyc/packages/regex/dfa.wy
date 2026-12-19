@@ -54,7 +54,9 @@ const LEFT: U64 = 203
 const DROPPED_AT: U64 = 204
 // For a set, whether the states leave out patterns that the last search had found.
 const PRUNED: U64 = 205
-const TAKEN: U64 = 206
+// How often the states to go back by were dropped for the starts that registers would have told.
+const REFILLS: U64 = 206
+const TAKEN: U64 = 207
 const MOST_STATES: U64 = 32768
 const HASHES: U64 = 65536
 
@@ -188,6 +190,7 @@ impl Dfa:
         let mut registers: Vec<U64> = Vec.filled(allocator, TAKEN + tags, UNSET)?
         registers[DROPPED_AT] = 0
         registers[PRUNED] = 0
+        registers[REFILLS] = 0
         if limited:
             registers[LEFT] = START_LEFT
         let block: Vec<U16> = Vec.filled(allocator, if (*program).bytes: 0 else: FAR_BASE + 1, 0)?
@@ -810,8 +813,9 @@ fn heat(program: &Program, dfa: &Dfa, maker: &mut Maker, text: &[U8], from: U64,
             still = still && stays(dfa, first, U8.to_u64((*program).tables[U8.to_u64(text[at])]))
         if still:
             watch(program, dfa, maker, first)
-    for b in 0..256:
-        let class = U8.to_u64((*program).tables[b])
+    // There are far fewer classes than bytes.
+    let mut of_class: [U64; 256] = [0; 256]
+    for class in 0..(*program).classes:
         let mut bits = ELSEWHERE << ELSEWHERE
         for i in 0..9:
             let mut to = ELSEWHERE
@@ -821,7 +825,9 @@ fn heat(program: &Program, dfa: &Dfa, maker: &mut Maker, text: &[U8], from: U64,
                     if (*maker).hot[HOT_ROWS + j] == entry:
                         to = j * 6
             bits = bits | (to << (i * 6))
-        (*maker).hot[b] = bits
+        of_class[class & 255] = bits
+    for b in 0..256:
+        (*maker).hot[b] = of_class[U8.to_u64((*program).tables[b])]
 
 // Whether a class leads from a state to itself and moves nothing.
 fn stays(dfa: &Dfa, row: U64, class: U64) -> Bool:
@@ -972,6 +978,26 @@ pub fn lighten(dfa: &mut Dfa, maker: &mut Maker):
     (*dfa).drops = 0
     forget_fresh(maker)
     forget(dfa, maker)
+
+// The start of a match that ends at `to`, for an automaton without registers. To make states costs
+// far more than to move registers, so when that takes making all of them again and again, do with
+// registers after all, and for good.
+pub fn start_for(program: &Program, rear: &mut Rear, dfa: &mut Dfa, maker: &mut Maker, text: &[U8], from: U64, to: U64) -> U64:
+    if (*rear).dfas.len() == 0:
+        return GAVE_UP
+    let before = drops_of((*rear).dfas.cell(0))
+    let start = start_of(program, rear, text, from, to, false)
+    let now = drops_of((*rear).dfas.cell(0))
+    (*dfa).registers[REFILLS] = (*dfa).registers[REFILLS] + now - before
+    if (*dfa).registers[REFILLS] > 1:
+        (*dfa).tags = 1
+        (*dfa).drops = 0
+        forget_fresh(maker)
+        forget(dfa, maker)
+    return start
+
+fn drops_of(dfa: &Dfa) -> U64:
+    return (*dfa).drops
 
 fn forget_fresh(maker: &mut Maker):
     for i in 0..FRESH_LISTS:
@@ -1155,11 +1181,11 @@ pub fn run(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut Dfa
             if !anchored && (*dfa).skips:
                 let next = if awake: at else: next_candidate(filter, program, rear, window, at)
                 awake = false
+                (*dfa).skipped = (*dfa).skipped + next - at
                 if next == to:
                     // A pattern with a prefilter matches nothing empty.
                     return NONE
                 (*dfa).stops = (*dfa).stops + 1
-                (*dfa).skipped = (*dfa).skipped + next - at
                 at = next
                 // Waking costs about as much as the table does for this many bytes.
                 if (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * 24:
@@ -1358,10 +1384,10 @@ pub fn run_all(program: &Program, filter: &Prefilter, rear: &mut Rear, dfa: &mut
             idle = false
             if !anchored && (*dfa).skips:
                 let next = next_candidate(filter, program, rear, text, at)
+                (*dfa).skipped = (*dfa).skipped + next - at
                 if next == to:
                     break
                 (*dfa).stops = (*dfa).stops + 1
-                (*dfa).skipped = (*dfa).skipped + next - at
                 at = next
                 if (*dfa).stops > 64 && (*dfa).skipped < (*dfa).stops * 24:
                     (*dfa).skips = false

@@ -173,10 +173,8 @@ fn sighted(regex: &Regex, dfa: &mut Dfa, rear: &mut Rear, text: &[U8], from: U64
     if !(*dfa).skips:
         return from
     let next = next_candidate((*regex).filter.cell(0), (*regex).program.cell(0), rear, text.part(0, to), from)
-    if next == to:
-        return NONE
     (*dfa).skipped = (*dfa).skipped + next - from
-    return next
+    return if next == to: NONE else: next
 
 // Search with the automaton, or the PikeVM when that gives up.
 // `seen`: whether `sighted` has been asked already.
@@ -225,9 +223,9 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
     if (*dfa).skips && !input.anchored:
         if !seen:
             let next = next_candidate(filter, program, rear, input.text.part(0, input.to), input.from)
+            (*dfa).skipped = (*dfa).skipped + next - input.from
             if next == input.to:
                 return NONE
-            (*dfa).skipped = (*dfa).skipped + next - input.from
             input.from = next
         (*dfa).awake = !cut
     if !cut:
@@ -240,7 +238,7 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
             lighten(dfa, maker)
             found = run(program, filter, rear, dfa, maker, input.text, input.from, input.to, input.anchored, soon, slots)
         if found < TOO_HEAVY && slots.len() > 0 && (*dfa).tags == 0:
-            let start = start_of(program, rear, input.text, input.from, slots[1], false)
+            let start = start_for(program, rear, dfa, maker, input.text, input.from, slots[1])
             if start < TOO_HEAVY:
                 slots[0] = start
                 return found

@@ -46,8 +46,9 @@ pub type Prefilter derive(Discard):
     cost: F64
     // What may be at each place, in any sequence, is a byte or two that differ in a bit.
     pair: Bool
-    // A byte each, from the lowest: the mask and what is left under it, at the first place, and then
-    // at the second.
+    // So compare bytes first, and go by the tables only where that stops too often. A byte each, from
+    // the lowest: the mask and what is left under it, at one place, and then at another, and then
+    // those places, which are the same if one will do.
     masks: U64
     // What was found may come after a part of the match that has no sequences worth testing
     // for. Such a part is at most `back_most` bytes, all of them in the set `back`.
@@ -59,6 +60,8 @@ pub type Prefilter derive(Discard):
     led: Bool
     // The sequences are the whole pattern, the better first: what is found is the match.
     exact: Bool
+    // Every sequence is one byte, and the tables tell all such from the rest.
+    sure: Bool
     // CARD bytes for each sequence, to check sixteen of its places at once: their masks, what
     // is left under those, and whether that says all there is to say of them.
     cards: Vec<U8>
@@ -320,7 +323,7 @@ pub fn is_useful(p: &Prefilter) -> Bool:
     return (*p).places > 0
 
 pub fn none_useful() -> Prefilter:
-    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 0, 1.0, false, 0, Vec.new(), 0, NONE, false, false, Vec.new())
+    return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 0, 1.0, false, 0, Vec.new(), 0, NONE, false, false, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
 fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
@@ -429,7 +432,7 @@ const MOST_EXACT: U64 = 16
 // costs once it has been checked. None is useful that costs more than `limit` a block.
 fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = given
-    let count = found.ends.len()
+    let mut count = found.ends.len()
     let deepest = if count == 1: DEEPEST_ALONE else: DEEPEST
     let mut shortest = deepest
     let mut longest: U64 = 0
@@ -442,7 +445,16 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
 
     // What every place that passes costs, for a block.
     let mut a_hit = F64.from_u64((after + TO_CHECK + (if count > 1: TO_CHECK_ONE * count else: 0)) * 16)
-    let mut rates: Vec<F64> = Vec.filled(allocator, count, 1.0)?
+    // Texts are mostly of one script. One that is not Latin is all over a text or not in it at all,
+    // so when a pattern asks for others too, as `\d` does, those for it are taken to matter little.
+    let mut foreign: U64 = 0
+    for i in 0..count:
+        foreign += if is_foreign(&found, i): 1 else: 0
+    let mixed = foreign > 0 && foreign < count
+    let mut rates: Vec<F64> = Vec.with_capacity(allocator, count)?
+    for i in 0..count:
+        if let Err(_) = rates.push_spare_mut(if mixed && is_foreign(&found, i): 0.02 else: 1.0):
+            return Err(MEMORY)
     let mut weights: Vec<F64> = Vec.with_capacity(allocator, count * longest)?
     // Sequences may have much in common, and then not each adds its own to what passes.
     let mut either: Vec<U64> = Vec.filled(allocator, longest * 4, 0)?
@@ -486,12 +498,24 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
         chosen[places] = best_at
         places += 1
         rate = best
-    // A script other than Latin is all over a text or not in it at all, and a search finds out which.
-    let mut hope = 0.0
-    for i in 0..count:
-        let lead = found.sets[start_of(&found, i) * 4 + 3]
-        hope += if lead != 0 && found.sets[start_of(&found, i) * 4] == 0 && found.sets[start_of(&found, i) * 4 + 1] == 0: rates[i] / 50.0 else: rates[i]
-    hope = lesser(hope, rate)
+    // If the pattern asks for nothing else a search finds out whether the text has any.
+    let hope = if foreign == count: rate / 50.0 else: rate
+    // What comes after the places tested is only worth comparing when there are no more sequences for
+    // it, unless they are to say where a match ends.
+    if after > 0 && count > 1:
+        let mut deep: U64 = 0
+        for t in 0..places:
+            deep = U64.max(deep, chosen[t] + 1)
+        let fewest = heads_of(&found, deep)
+        if fewest < count:
+            while deep < longest && heads_of(&found, deep + 1) == fewest:
+                deep += 1
+            let mut less = cut_to(&found, deep, allocator)?
+            memory.exchange(&mut found, &mut less)
+            count = found.ends.len()
+            shortest = U64.min(shortest, deep)
+            longest = U64.min(longest, deep)
+            a_hit = F64.from_u64((after + TO_CHECK + (if count > 1: TO_CHECK_ONE * count else: 0)) * 16)
     if F64.from_u64(BY_BYTE) + hope * a_hit > limit:
         return Ok(none_useful())
 
@@ -502,7 +526,6 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
     made.places = places
     made.least = shortest
     made.cost = F64.from_u64(BY_TABLE * places) + rate * a_hit
-    find_pair(&either, &unions, shortest, a_hit, &mut made)
     // Sequences alike at the first place tested go together.
     let mut tables: Vec<U8> = Vec.filled(allocator, 96, 0)?
     let mut heads: Vec<U64> = Vec.new()
@@ -550,15 +573,116 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
                 if let Err(_) = made.bucket.push_mut(allocator, U16.truncate(i)):
                     return Err(MEMORY)
         made.bucket[b + 1] = U16.truncate(made.bucket.len() - 9)
-    if count > 8 && !made.pair:
+    let mut spared = (rate - hope) * a_hit
+    if count > 8:
+        // What buckets let through beside their own is of any script, so it counts in full.
         made.cost = passes(&tables, made.places) * a_hit + F64.from_u64(BY_TABLE * made.places)
-        hope = made.cost
-    else:
-        hope = made.cost - (rate - hope) * a_hit
-    if hope > limit:
+        spared = 0.0
+    find_pair(&either, &unions, shortest, a_hit, &mut made)
+    if made.cost - spared > limit:
         return Ok(none_useful())
+    if longest == 1 && !made.pair:
+        made.sure = tell_bytes(&either, &mut tables)
     memory.exchange(&mut made.tables, &mut tables)
     memory.exchange(&mut made.sequences, &mut found)
+    return Ok(made)
+
+// Make the tables of the first place tell the bytes of a set from all others: high halves that have
+// the same low halves share a bit. False when it takes more than eight, and then nothing is done.
+fn tell_bytes(set: &Vec<U64>, tables: &mut Vec<U8>) -> Bool:
+    let mut lows: [U64; 8] = [0; 8]
+    let mut highs: [U64; 8] = [0; 8]
+    let mut groups: U64 = 0
+    for high in 0..16:
+        let low = ((*set)[high / 4] >> (high % 4 * 16)) & 65535
+        if low == 0:
+            continue
+        let mut group: U64 = 0
+        while group < groups && lows[group] != low:
+            group += 1
+        if group == 8:
+            return false
+        if group == groups:
+            groups += 1
+        lows[group] = low
+        highs[group] = highs[group] | (1 << high)
+    for i in 0..16:
+        let mut low: U64 = 0
+        let mut high: U64 = 0
+        for group in 0..groups:
+            low = low | (((lows[group] >> i) & 1) << group)
+            high = high | (((highs[group] >> i) & 1) << group)
+        // All three places are the same one.
+        for t in 0..3:
+            (*tables)[t * 32 + i] = U8.truncate(low)
+            (*tables)[t * 32 + 16 + i] = U8.truncate(high)
+    return true
+
+// The first place at or after `from` whose byte is one that the tables tell, or the text's length.
+fn find_byte_of(tables: &[U8], text: &[U8], from: U64) -> U64:
+    let low = U8x16.load(tables, 0)
+    let high = U8x16.load(tables, 16)
+    let half = U8x16.splat(15)
+    let nothing = U8x16.splat(0)
+    let mut at = from
+    while at + 16 <= text.len():
+        let x = U8x16.load(text, at)
+        let hits = low.swizzle(x.bit_and(half)).bit_and(high.swizzle(high_half(x)))
+        if hits.any():
+            return at + U64.trailing_zeros(65535 ^ hits.cmp_eq(nothing).bitmask())
+        at += 16
+        while at + 32 <= text.len():
+            let y = U8x16.load(text, at)
+            let z = U8x16.load(text, at + 16)
+            let a = low.swizzle(y.bit_and(half)).bit_and(high.swizzle(high_half(y)))
+            let b = low.swizzle(z.bit_and(half)).bit_and(high.swizzle(high_half(z)))
+            if a.bit_or(b).any():
+                break
+            at += 32
+    while at < text.len():
+        let byte = U8.to_u64(text[at])
+        if tables[byte & 15] & tables[16 + (byte >> 4)] != 0:
+            return at
+        at += 1
+    return at
+
+// Whether a sequence has a place that no ASCII byte can be at.
+fn is_foreign(found: &Sequences, i: U64) -> Bool:
+    for at in start_of(found, i)..end_of(found, i):
+        if (*found).sets[at * 4] == 0 && (*found).sets[at * 4 + 1] == 0:
+            return true
+    return false
+
+// Whether a sequence begins as the one before it does, up to `deep`.
+fn goes_on(found: &Sequences, i: U64, deep: U64) -> Bool:
+    if i == 0:
+        return false
+    let size = U64.min(end_of(found, i) - start_of(found, i), deep)
+    if U64.min(end_of(found, i - 1) - start_of(found, i - 1), deep) != size:
+        return false
+    for word in 0..size * 4:
+        if (*found).sets[start_of(found, i) * 4 + word] != (*found).sets[start_of(found, i - 1) * 4 + word]:
+            return false
+    return true
+
+// How many sequences are left when they are cut to a size, and those alike next to each other are
+// one. Those with the same beginning were mostly made next to each other.
+fn heads_of(found: &Sequences, deep: U64) -> U64:
+    let mut count: U64 = 0
+    for i in 0..(*found).ends.len():
+        count += if goes_on(found, i, deep): 0 else: 1
+    return count
+
+fn cut_to(found: &Sequences, deep: U64, allocator: &Allocator) -> Result<Sequences, U64>:
+    let mut made = new_sequences()
+    for i in 0..(*found).ends.len():
+        if goes_on(found, i, deep):
+            continue
+        let from = start_of(found, i)
+        for word in from * 4..U64.min(end_of(found, i), from + deep) * 4:
+            push(&mut made.sets, allocator, (*found).sets[word])?
+        if let Err(_) = made.ends.push_mut(allocator, U32.truncate(made.sets.len() / 4)):
+            return Err(MEMORY)
     return Ok(made)
 
 // A word of the set a sequence has at a place. Past its end that is any byte.
@@ -643,19 +767,16 @@ fn find_pair(either: &Vec<U64>, unions: &Vec<F64>, shortest: U64, a_hit: F64, ma
     let two = F64.from_u64(BY_BYTE * 2) + rate0 * rate1 * a_hit
     let alone = second == NONE || one < two
     let least = if alone: one else: two
-    if least > (*made).cost:
+    // Going by how common bytes are, it may be some times as dear and yet be cheaper in some text.
+    if least > (*made).cost * 8.0:
         return
     if alone:
         second = first
     let (mask0, byte0) = masked(either, first)
     let (mask1, byte1) = masked(either, second)
     (*made).pair = true
-    (*made).places = if alone: 1 else: 2
-    (*made).cost = least
-    (*made).first = first
-    (*made).second = second
-    (*made).third = second
-    (*made).masks = mask0 | (byte0 << 8) | (mask1 << 16) | (byte1 << 24)
+    (*made).cost = lesser((*made).cost, least)
+    (*made).masks = mask0 | (byte0 << 8) | (mask1 << 16) | (byte1 << 24) | (first << 32) | (second << 40)
 
 // The size of the first sequence of some buckets that is at a place, or 0.
 fn check(p: &Prefilter, text: &[U8], at: U64, buckets: U64) -> U64:
@@ -718,7 +839,10 @@ pub fn step_back(p: &Prefilter, text: &[U8], from: U64, found: U64, most: U64) -
     return at
 
 pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
-    let far = U64.max((*p).first, U64.max((*p).second, (*p).third))
+    if (*p).sure:
+        let at = find_byte_of((*p).tables.as_slice(), text, from)
+        return Found(at, if at < text.len(): 1 else: 0)
+    let far = U64.max(U64.max((*p).first, U64.max((*p).second, (*p).third)), U64.max(((*p).masks >> 32) & 255, ((*p).masks >> 40) & 255))
     let least = (*p).least
     let mut at = from
     if text.len() >= far + 16:
@@ -728,11 +852,13 @@ pub fn next_sequence(p: &Prefilter, text: &[U8], from: U64) -> Found:
         // Lines are short and mostly hold nothing, so find that out at little cost.
         if last < U64.min(from, last) + 64:
             let start = U64.min(from, last)
-            let text0 = text.part(start + (*p).first, last + (*p).first + 16)
-            let text1 = text.part(start + (*p).second, last + (*p).second + 16)
+            let first = if (*p).pair: ((*p).masks >> 32) & 255 else: (*p).first
+            let second = if (*p).pair: ((*p).masks >> 40) & 255 else: (*p).second
+            let text0 = text.part(start + first, last + first + 16)
+            let text1 = text.part(start + second, last + second + 16)
             any = if (*p).pair: glance_pair(text0, text1, (*p).masks) else: glance((*p).tables.as_slice(), text0, text1)
         if any:
-            let found = if (*p).pair: pairs(p, text, from, last) else: blocks(p, text, from, last, text.len())
+            let found = if (*p).pair: pairs(p, text, from, last, text.len()) else: blocks(p, text, from, last, text.len())
             if found.size != 0:
                 return found
         if least > far:
@@ -760,13 +886,13 @@ fn in_vain(p: &Prefilter, failed: U64, gone: U64) -> Bool:
 //
 // Where hits are many the next is near, so a few blocks are looked at one by one, before going on
 // several at a time. What does either calls nothing, to keep its vectors in registers.
-fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
+fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64, room: U64) -> Found:
     let mask0 = U8x16.splat(U8.truncate((*p).masks))
     let mask1 = U8x16.splat(U8.truncate((*p).masks >> 16))
     let byte0 = U8x16.splat(U8.truncate((*p).masks >> 8))
     let byte1 = U8x16.splat(U8.truncate((*p).masks >> 24))
-    let first = (*p).first
-    let second = (*p).second
+    let first = ((*p).masks >> 32) & 255
+    let second = ((*p).masks >> 40) & 255
     // Of a single sequence, which is mostly short, one look at its card tells.
     let cards = (*p).cards.as_slice()
     let size = U32.to_u64((*p).sequences.ends[0]) & ~OPEN
@@ -783,20 +909,25 @@ fn pairs(p: &Prefilter, text: &[U8], from: U64, last: U64) -> Found:
                 return Found(place, size)
             let checked = check(p, text, place, 255)
             failed += 1
-            if checked > 0 || in_vain(p, failed, place - from):
-                return Found(place, U64.max(checked, 1))
+            if checked > 0:
+                return Found(place, checked)
             at = place + 1
+            // By then each stop has cost more than the tables do for the bytes between them.
+            if failed >= 4 && at - from < failed * DENSE:
+                return blocks(p, text, at, last, room)
             continue
         at += NEAR_BYTES
         if at + 48 <= last:
             let text0 = text.part(at + first, last + first + 16)
-            if (*p).places == 1:
+            if first == second:
                 at += ones_apart(text0, mask0, byte0)
             else:
                 at += pairs_apart(text0, text.part(at + second, last + second + 16), mask0, mask1, byte0, byte1)
     return Found(at, 0)
 
 const NEAR_BYTES: U64 = 64
+// How many bytes the tables test in the time it takes to stop at one place.
+const DENSE: U64 = 128
 const NONE_NEAR: U64 = 18446744073709551615
 
 // The first place in the next NEAR_BYTES that passes both tests and the sequence's card, or only

@@ -534,6 +534,15 @@ test fn many_words_are_told_apart(allocator: &Allocator) -> Result<(), Failure>:
         agrees(allocator, "(#|se|shoppe)", ends.as_slice())?
     finds(allocator, "#|shoppe", "shoppe and shop and more of the same shops #", "0-6;43-44;")?
     finds(allocator, "#|se|shoppe", "shopse", "4-6;")?
+    // Single bytes, alone in a text at every place.
+    for size in 0..70:
+        let dots = repeated(allocator, ".", size, "`")?
+        let place = size
+        let mut want = testing.set_up(String.new(allocator))?
+        testing.set_up(want.push_format(allocator, "${place}-${place + 1};"))?
+        find_bytes(allocator, "[()<>`]", dots.as_slice(), Options.new(), want.as_str())?
+        find_bytes(allocator, "[\\x00-\\x1f\"`]", dots.as_slice(), Options.new(), want.as_str())?
+    finds(allocator, "[&<\\x7f]", "6f<&Fv,Lo?/", "2-3;3-4;")?
     // Found by the one byte they share.
     finds(allocator, "(?:cat|dog)@", "dog@ cat@ cow@ dog@", "0-4;5-9;15-19;")?
     // More than have a bucket of their own, some of which begin as others do.
