@@ -8549,3 +8549,8 @@ The [Cores guide](cores.md) describes the public operations.
   counts to be added up. An assignment checks its target again once its operands have ended. For
   a call, the arguments that read the holder become statements of their own, only where it ends
   there and borrows from what the call may lend.
+- **An assignment is checked against what its value's temporaries still hold** (2026-12-18). In
+  `n = Seen(&n, v).get() + 5` the `Seen` has no name and is disposed of where the statement ends,
+  after the write, and its `discard` read `n` through a loan the compiler had checked `n` against
+  before the value was worked out. A call's arguments were held to it already. Now refused
+  (`flow/last-use-temporary*.refused.wy`).

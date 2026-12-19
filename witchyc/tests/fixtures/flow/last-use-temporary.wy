@@ -1,0 +1,30 @@
+// The value bound first: the temporary is gone before the write. And one that borrows elsewhere.
+import console
+import vec
+
+type Seen<'a>:
+    of: &'a U64
+    held: Vec<U64>
+
+impl Discard for Seen<'_>:
+    fn discard(self: Self):
+        let Seen(of, held) = self
+        let mut mine = held
+        if *of > 9:
+            unreachable
+        mine.close()
+
+impl Seen<'_>:
+    fn get(self: &Self) -> U64:
+        let of = self.of
+        return *of
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let mut n: U64 = 5
+    let next = Seen(&n, v).get() + 5
+    n = next
+    let mut m: U64 = 0
+    let other: U64 = 4
+    m = Seen(&other, Vec.new()).get() + n
+    console.print_int(n + m)

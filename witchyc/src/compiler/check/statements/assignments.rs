@@ -48,6 +48,16 @@ impl Checker<'_> {
         Some(a::Statement::Block(statements))
     }
 
+    /// After the value of `place = value`: a value with no name made on the way (a temporary since
+    /// `from`) is disposed of where the statement ends, after the write, and one whose disposal
+    /// reads what it borrows may not borrow the place.
+    fn unread_after_write(&self, place: u32, from: usize) -> Result<()> {
+        let held = |holder: u32| self.temporaries.get(from..).unwrap_or(&[]).iter().any(|name| self.scope.get(name).is_some_and(|local| local.id == holder));
+        if self.scope_kept.iter().any(|(holder, loan)| held(*holder) && self.overlaps(*loan & !UNIQUE, place)) {
+            return Err(error("a value with no name borrows what is assigned, and is disposed of after the write, which reads what it borrows: bind what it gives with `let` first, and assign that"));
+        }
+        Ok(())
+    }
     pub(super) fn assign(&mut self, out: &mut Vec<Stmt>, ending: (&mut Vec<(usize, u32)>, usize), target: &a::Expr, operation: &str, value: &a::Expr) -> Result<()> {
         // A refusal here is about the target (adversarial review round 13).
         self.at = target.span.clone();
@@ -114,6 +124,7 @@ impl Checker<'_> {
         let written = value.span.clone();
         self.parted = None;
         let value = self.expect(value, place.ty)?;
+        self.unread_after_write(id, temporaries)?;
         if let Err(refused) = lent {
             if self.modelled() { return Err(refused); }
             let (watch, index) = ending;
@@ -223,7 +234,10 @@ impl Checker<'_> {
         let mark = self.carried.len();
         let written = value.span.clone();
         self.parted = None;
+        let temporaries = self.temporaries.len();
         let value = self.expect(value, local.ty)?;
+        let id = self.loan_id(&place);
+        self.unread_after_write(id, temporaries)?;
         let mark = mark.min(self.carried.len());
         if reference { self.kill_through(local.id); }
         let mark = mark.min(self.carried.len());

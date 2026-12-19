@@ -1,0 +1,1 @@
+a value with no name borrows what is assigned, and is disposed of after the write

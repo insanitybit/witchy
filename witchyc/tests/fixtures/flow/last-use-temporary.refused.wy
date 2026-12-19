@@ -1,0 +1,27 @@
+// Refused: a value with no name is disposed of when its statement ends, after the write, and its
+// disposal reads what it borrows.
+import console
+import vec
+
+type Seen<'a>:
+    of: &'a U64
+    held: Vec<U64>
+
+impl Discard for Seen<'_>:
+    fn discard(self: Self):
+        let Seen(of, held) = self
+        let mut mine = held
+        if *of > 9:
+            unreachable
+        mine.close()
+
+impl Seen<'_>:
+    fn get(self: &Self) -> U64:
+        let of = self.of
+        return *of
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let mut n: U64 = 5
+    n = Seen(&n, v).get() + 5
+    console.print_int(n)
