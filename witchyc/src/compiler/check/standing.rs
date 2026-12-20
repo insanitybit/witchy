@@ -68,9 +68,9 @@ impl Checker<'_> {
         if borrowed { return Ok(Some(value)); }
         let heap = self.path_loan(local.id, vec![DEREF]);
         let mut moved = Vec::new();
-        for loan in &mut self.carried[mark..] {
-            if *loan & !UNIQUE == local.id { moved.push(*loan); *loan = heap | (*loan & UNIQUE); }
-        }
+        // A value that holds references is lent as itself, apart from what they point at.
+        let whole: Vec<bool> = self.carried[mark..].iter().map(|loan| { let (root, path) = self.decode(*loan); root == local.id && (path.is_empty() || path == [VIEW_ITSELF]) }).collect();
+        for (loan, _) in self.carried[mark..].iter_mut().zip(whole).filter(|(_, whole)| *whole) { moved.push(*loan); *loan = heap | (*loan & UNIQUE); }
         self.release(&moved);
         self.lend_again(&moved.iter().map(|loan| heap | (loan & UNIQUE)).collect::<Vec<_>>());
         Ok(Some(value))
@@ -98,7 +98,8 @@ impl Checker<'_> {
             if !self.stable_deref(local.ty) { continue; }
             let field = &fields[owner as usize];
             let dependents: Vec<(usize, &a::Expr)> = standing.iter().filter(|(_, o)| *o == owner).filter_map(|(d, _)| args.get(*d as usize).map(|a| (*d as usize, a))).collect();
-            let holders: Vec<u32> = self.holds.iter().filter(|(_, held)| held.loans.iter().any(|loan| self.overlaps(*loan, local.id))).map(|(holder, _)| *holder).collect();
+            // A parameter that holds references holds its caller's as a loan on itself: they move with it.
+            let holders: Vec<u32> = self.holds.iter().filter(|(holder, held)| **holder != local.id && held.loans.iter().any(|loan| self.overlaps(*loan, local.id))).map(|(holder, _)| *holder).collect();
             let mut count = (0, 0);
             for holder in &holders {
                 let shown = self.local_name(*holder).map_or_else(|| "a value with no name".to_string(), |n| format!("`{n}`"));
@@ -160,14 +161,18 @@ impl Checker<'_> {
         }
     }
     /// After the values of such a literal are checked: a value given to a `'self` field carries
-    /// no loan of its own (the record's loans are on its own field), and neither does a value
-    /// given to a field others borrow.
+    /// no loan of its own (the record's loans are on its own field), unless the field names a
+    /// lifetime or a type parameter of the record: what is left is then the holder's, as any
+    /// field's is, held to the signature where the record leaves.
     pub(super) fn standing_values(&self, ty: Ty, args: &[a::Expr], each: &[Vec<u32>]) -> Result<()> {
         let standing = self.layouts.standing(ty);
         let fields: Vec<String> = self.layouts.get(ty).map(|r| r.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
         let record = self.layouts.record_name(ty).unwrap_or_default().split('@').next().unwrap_or_default().to_string();
         for (dependent, owner) in standing {
             for (at, what) in [(*dependent, "borrows only the heap contents of"), (*owner, "is borrowed by a sibling: it owns what it holds and borrows nothing beside")] {
+                // What a field others borrow holds is its holder's, as any field's.
+                if at == *owner && !standing.iter().any(|(d, _)| d == owner) && self.layouts.get(ty).is_some_and(|r| self.layouts.lends(r.fields[at as usize].ty)) { continue; }
+                if standing.iter().any(|(d, _)| *d == at) && self.layouts.standing_outer(ty, at) { continue; }
                 let Some(loan) = each.get(at as usize).and_then(|loans| loans.first()) else { continue };
                 let lent = self.local_name(self.decode(*loan & !UNIQUE).0).map_or_else(|| "a value".to_string(), |n| format!("`{n}`"));
                 return Err(Diagnostic::new("W0401", args[at as usize].span.clone(), format!("the value given for `{}` borrows {lent}: the field `{}` of `{record}` {what} `{}`, given in the same literal (`{}.deref()`)", fields[at as usize], fields[at as usize], fields[*owner as usize], fields[*owner as usize])));
@@ -299,6 +304,9 @@ impl Checker<'_> {
             self.lend_again(&[heap]);
             let held_loans = self.holds.entry(*held).or_insert_with(|| Held::whole(Vec::new()));
             held_loans.loans.push(heap);
+            // At which of its type's lifetimes is not told apart.
+            for position in held_loans.positions.iter_mut().flatten() { position.push(heap); }
+            for variant in held_loans.variants.iter_mut().flatten() { variant.push(heap); }
             if !self.opened_views.iter().any(|(_, local)| local == held) { self.opened_views.push((name.clone(), *held)); }
         }
     }

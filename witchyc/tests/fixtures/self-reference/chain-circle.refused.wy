@@ -1,0 +1,54 @@
+// Refused: fields that borrow each other could not be disposed of in any order.
+import console
+import option
+import span
+import string
+import vec
+
+fn text(allocator: &Allocator, s: &str) -> String:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        unreachable
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return t
+
+type Two<'a, 'b>:
+    a: &'a str
+    b: &'b str
+
+type Mixed<'b>:
+    text: String
+    two: Two<'self.text, 'b>
+
+type First<T>:
+    items: Vec<T>
+    first: &'self.items T
+
+type Chain:
+    text: String
+    words: Vec<&'self.text str>
+    view: &'self.words [&'self.text str]
+
+fn mixed<'b>(allocator: &Allocator, b: &'b str) -> Mixed<'b>:
+    let t = text(allocator, "hello")
+    let two = Two(t.deref(), b)
+    return Mixed(t, two)
+
+fn first<T: Any>(items: Vec<T>) -> First<T>:
+    let all = items.deref()
+    let first = &all[0]
+    return First(items, first)
+
+fn chain(allocator: &Allocator) -> Chain:
+    let t = text(allocator, "some words here")
+    let mut words: Vec<&str> = Vec.new()
+    let _ = words.push_mut(allocator, t.deref())
+    let view = words.deref()
+    return Chain(t, words, view)
+
+type Ring:
+    a: Vec<&'self.b U64>
+    b: Vec<&'self.a U64>
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

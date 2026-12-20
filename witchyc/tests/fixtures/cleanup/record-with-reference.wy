@@ -1,0 +1,42 @@
+// A record that owns something and holds a reference is disposed of where its scope ends, field by
+// field: the reference ends by doing nothing, and what it points at stays lent until then.
+import console
+import vec
+
+type Mark<'a>:
+    n: U64
+    items: Vec<U64>
+    log: &'a mut U64
+
+type Named<'a>:
+    items: Vec<U64>
+    name: &'a str
+
+type Loud<'a>:
+    seen: &'a Vec<U64>
+    items: Vec<U64>
+
+impl<'a> Discard for Loud<'a>:
+    fn discard(self: Loud<'a>):
+        let Loud(seen, items) = self
+        if seen.len() != 1:
+            unreachable
+        items.discard()
+
+type Holds<'a>:
+    loud: Loud<'a>
+    other: &'a U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for round in 0..100:
+        let mut n: U64 = 0
+        let m: U64 = 5
+        let Ok(kept): Vec<U64> = Vec.filled(&allocator, 1, 3) else Err(code):
+            return
+        let a = Mark(1, Vec.new(), &mut n)
+        *a.log = 3
+        let b = Named(Vec.new(), "x")
+        let c = Holds(Loud(&kept, Vec.new()), &m)
+        if round == 99:
+            console.print_int(*c.other + b.name.len())
+    console.print_int(1)

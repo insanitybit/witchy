@@ -50,8 +50,11 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
                 let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
                 // A field that borrows a sibling's heap contents (`'self.text`) is discarded
                 // before the fields it borrows: its discard may read them.
-                let owning: Vec<&str> = fields.iter().filter(|(_, t)| !shared_only(t) && !t.self_owners().is_empty())
-                    .chain(fields.iter().filter(|(_, t)| !shared_only(t) && t.self_owners().is_empty())).map(|(f, _)| f.as_str()).collect();
+                let borrows: Vec<(u32, u32)> = fields.iter().enumerate().flat_map(|(k, (_, t))| t.self_owners().into_iter().filter_map(move |o| Some((k as u32, fields.iter().position(|(n, _)| *n == o)? as u32)))).collect();
+                // The first declared first, as ever, among those that may go.
+                let last = fields.len() as u32;
+                let turned: Vec<(u32, u32)> = borrows.iter().map(|(d, o)| (last - 1 - d, last - 1 - o)).collect();
+                let owning: Vec<&str> = crate::ast::disposal_order(fields.len(), &turned).into_iter().map(|k| &fields[fields.len() - 1 - k]).filter(|(_, t)| !shared_only(t)).map(|(f, _)| f.as_str()).collect();
                 // A type parameter named only behind shared references (a brand `G` in
                 // `Option<&'a GhostCell<G, Node<'a, G>>>`) is never discarded: it needs no bound.
                 let held = |g: &String| fields.iter().any(|(_, ty)| !shared_only(ty) && format!("{ty:?}").contains(&format!("Named({g:?}")));

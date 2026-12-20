@@ -1,0 +1,23 @@
+// The borrowed field is a parameter that holds references: what its caller lent moves with it.
+import console
+import vec
+
+type First<T>:
+    items: Vec<T>
+    first: &'self.items T
+
+fn hold<'b>(items: Vec<&'b U64>) -> First<&'b U64>:
+    let all = items.deref()
+    let first = &all[0]
+    return First(items, first)
+
+fn read<'b>(f: &First<&'b U64>) -> U64:
+    return **f.first
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let n: U64 = 9
+    let mut items: Vec<&U64> = Vec.new()
+    let _ = items.push_mut(&allocator, &n)
+    let f = hold(items)
+    console.print_int(read(&f))
+    console.print_int(**f.first)

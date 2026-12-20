@@ -1,0 +1,68 @@
+// A `'self` field, and the field it borrows, name the record's own lifetimes and type parameters:
+// the record holds the loan on the sibling, and its holder carries the rest. A sibling may borrow
+// another (`Chain`).
+import console
+import option
+import span
+import string
+import vec
+
+fn text(allocator: &Allocator, s: &str) -> String:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        unreachable
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return t
+
+type Two<'a, 'b>:
+    a: &'a str
+    b: &'b str
+
+type Mixed<'b>:
+    text: String
+    two: Two<'self.text, 'b>
+
+type First<T>:
+    items: Vec<T>
+    first: &'self.items T
+
+type Chain:
+    text: String
+    words: Vec<&'self.text str>
+    view: &'self.words [&'self.text str]
+
+fn mixed<'b>(allocator: &Allocator, b: &'b str) -> Mixed<'b>:
+    let t = text(allocator, "hello")
+    let two = Two(t.deref(), b)
+    return Mixed(t, two)
+
+fn first<T: Any>(items: Vec<T>) -> First<T>:
+    let all = items.deref()
+    let first = &all[0]
+    return First(items, first)
+
+fn chain(allocator: &Allocator) -> Chain:
+    let t = text(allocator, "some words here")
+    let mut words: Vec<&str> = Vec.new()
+    let _ = words.push_mut(allocator, t.deref())
+    let view = words.deref()
+    return Chain(t, words, view)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let b = text(&allocator, "world!")
+    let m = mixed(&allocator, b.deref())
+    console.print_int(m.two.a.len() * 10 + m.two.b.len())
+    let Mixed(t, two) = m
+    console.print_int(two.a.len() * 10 + two.b.len())
+    let mut items: Vec<&str> = Vec.new()
+    let _ = items.push_mut(&allocator, b.deref())
+    let f = first(items)
+    console.print_int((*f.first).len())
+    let mut nums: Vec<U64> = Vec.new()
+    let _ = nums.push_mut(&allocator, 42)
+    let g = first(nums)
+    console.print_int(*g.first)
+    let c = chain(&allocator)
+    console.print_int(c.view.len())
+    let moved = c
+    console.print_int(moved.words.len())

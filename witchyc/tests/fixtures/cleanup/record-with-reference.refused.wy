@@ -1,0 +1,23 @@
+// Refused: what such a record borrows is not ended before the record is.
+import console
+import vec
+
+type Loud<'a>:
+    seen: &'a Vec<U64>
+    items: Vec<U64>
+
+impl<'a> Discard for Loud<'a>:
+    fn discard(self: Loud<'a>):
+        let Loud(seen, items) = self
+        items.discard()
+
+type Holds<'a>:
+    loud: Loud<'a>
+    other: &'a U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let m: U64 = 5
+    let kept: Vec<U64> = Vec.new()
+    let c = Holds(Loud(&kept, Vec.new()), &m)
+    kept.close()
+    console.print_int(1)

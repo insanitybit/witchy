@@ -135,10 +135,7 @@ impl Checker<'_> {
         let names: Vec<String> = (0..fields.len()).map(|k| format!("?field{}.{k}", local.id)).collect();
         let whole = a::Expr { kind: a::Expression::Unary("move", Box::new(named(name))), span: at.clone() };
         let mut apart = vec![a::Statement::Open { record, names: names.clone(), value: whole }];
-        let standing = self.layouts.standing(local.ty).to_vec();
-        let order: Vec<&String> = names.iter().enumerate().rev().filter(|(k, _)| standing.iter().any(|(d, _)| *d as usize == *k))
-            .chain(names.iter().enumerate().rev().filter(|(k, _)| !standing.iter().any(|(d, _)| *d as usize == *k))).map(|(_, n)| n).collect();
-        for field in order {
+        for field in self.layouts.disposal_order(local.ty).into_iter().map(|k| &names[k]) {
             let callee = a::Expr { kind: a::Expression::Field(Box::new(named(field)), crate::compiler::using::DROP.into()), span: at.clone() };
             apart.push(a::Statement::Dispose { name: field.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });
         }
@@ -193,10 +190,7 @@ impl Checker<'_> {
             out.push(a::Statement::Expr(a::Expr { kind: a::Expression::Call(Box::new(callee), vec![lent]), span: at.clone() }));
         }
         let fields: Vec<(String, Ty)> = self.layouts.get(ty).map(|r| r.fields.iter().map(|f| (f.name.clone(), f.ty)).collect()).unwrap_or_default();
-        let standing = self.layouts.standing(ty).to_vec();
-        let order: Vec<usize> = (0..fields.len()).rev().filter(|k| standing.iter().any(|(d, _)| *d as usize == *k))
-            .chain((0..fields.len()).rev().filter(|k| !standing.iter().any(|(d, _)| *d as usize == *k))).collect();
-        for k in order {
+        for k in self.layouts.disposal_order(ty) {
             let (field, field_ty) = fields[k].clone();
             if !self.layouts.immovable_type(field_ty) { continue; }
             let inner = a::Expr { kind: a::Expression::Field(Box::new(place.clone()), field), span: at.clone() };
@@ -235,10 +229,8 @@ impl Checker<'_> {
         // it: disposed of as what it holds is, wherever it ends.
         if !anonymous && ((!self.sealed_reach(ty) && !self.layouts.generator(ty)) || self.layouts.invariants(ty).is_some()) { return DropWay::Cannot; }
         let fields: Vec<Ty> = self.layouts.get(ty).map(|record| record.fields.iter().map(|field| field.ty).collect()).unwrap_or_default();
-        // A `!Move` record is taken apart in place (`dispose_in_place`): a shared reference in
-        // it (a `'self` field's) ends by doing nothing.
-        let immovable = self.layouts.any_immovable() && self.layouts.immovable_type(ty);
-        if fields.into_iter().all(|field| (immovable && matches!(field, Ty::Borrow { mutable: false, .. })) || self.drop_way(field, depth + 1) != DropWay::Cannot) { DropWay::Fields } else { DropWay::Cannot }
+        // A reference in it ends by doing nothing, as a local that holds one does.
+        if fields.into_iter().all(|field| matches!(field, Ty::Borrow { .. }) || self.drop_way(field, depth + 1) != DropWay::Cannot) { DropWay::Fields } else { DropWay::Cannot }
     }
     /// At `index`: scope-end disposals, one at least of them asked for after the value that
     /// leaves and that would be made, then the `return`, or the value given to a `let x =
@@ -880,10 +872,7 @@ impl Checker<'_> {
                             // A field that borrows a sibling's heap contents goes before the
                             // fields it borrows (`'self.field`, standing.rs): its disposal may
                             // read them.
-                            let standing = self.layouts.standing(local.ty).to_vec();
-                            let order: Vec<&String> = names.iter().enumerate().rev().filter(|(k, _)| standing.iter().any(|(d, _)| *d as usize == *k))
-                                .chain(names.iter().enumerate().rev().filter(|(k, _)| !standing.iter().any(|(d, _)| *d as usize == *k))).map(|(_, n)| n).collect();
-                            for field in order {
+                            for field in self.layouts.disposal_order(local.ty).into_iter().map(|k| &names[k]) {
                                 let receiver = a::Expr { kind: a::Expression::Name(field.clone()), span: at.clone() };
                                 let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
                                 apart.push(a::Statement::Dispose { name: field.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });

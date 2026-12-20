@@ -1,0 +1,56 @@
+// Refused: What a `'self` field borrows outside the record is lent while the record is.
+import console
+import option
+import span
+import string
+import vec
+
+fn text(allocator: &Allocator, s: &str) -> String:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        unreachable
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return t
+
+type Two<'a, 'b>:
+    a: &'a str
+    b: &'b str
+
+type Mixed<'b>:
+    text: String
+    two: Two<'self.text, 'b>
+
+type First<T>:
+    items: Vec<T>
+    first: &'self.items T
+
+type Chain:
+    text: String
+    words: Vec<&'self.text str>
+    view: &'self.words [&'self.text str]
+
+fn mixed<'b>(allocator: &Allocator, b: &'b str) -> Mixed<'b>:
+    let t = text(allocator, "hello")
+    let two = Two(t.deref(), b)
+    return Mixed(t, two)
+
+fn first<T: Any>(items: Vec<T>) -> First<T>:
+    let all = items.deref()
+    let first = &all[0]
+    return First(items, first)
+
+fn chain(allocator: &Allocator) -> Chain:
+    let t = text(allocator, "some words here")
+    let mut words: Vec<&str> = Vec.new()
+    let _ = words.push_mut(allocator, t.deref())
+    let view = words.deref()
+    return Chain(t, words, view)
+
+fn out(allocator: &Allocator) -> U64:
+    let b = text(allocator, "world!")
+    let m = mixed(allocator, b.deref())
+    b.discard()
+    return m.two.b.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

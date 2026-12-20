@@ -867,3 +867,17 @@ pub(crate) fn visit_scoped(body: &mut [Statement], names: &mut Vec<String>,
     }
     names.truncate(outer);
 }
+
+/// The order `count` fields are disposed of in, where each `(field, sibling)` borrows the sibling's
+/// heap contents: the last first, but a field before every one it borrows, since its disposal
+/// may read them. Fields that borrow each other in a circle are left out.
+pub fn disposal_order(count: usize, borrows: &[(u32, u32)]) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::with_capacity(count);
+    // Those that borrow something first, where they may be, as before there were chains.
+    loop {
+        let ready = |k: &usize| !out.contains(k) && borrows.iter().all(|(d, o)| *o as usize != *k || out.contains(&(*d as usize)));
+        let borrower = |k: &usize| borrows.iter().any(|(d, _)| *d as usize == *k);
+        let Some(next) = (0..count).rev().filter(borrower).find(ready).or_else(|| (0..count).rev().find(ready)) else { return out };
+        out.push(next);
+    }
+}

@@ -93,9 +93,14 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
 #[derive(witchy_library_image::Image)]
 struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool, interior: bool,
     /// Fields whose type names `'self.field` (OWNERSHIP-DESIGN §8): (the field, the sibling whose
-    /// heap contents it borrows), by position. Such a field is the record's own: its loans are
-    /// none of a holder's, so the walks below (`lends` and the rest) pass it by.
+    /// heap contents it borrows), by position. Those loans are the record's own, none of a
+    /// holder's, so the walks below (`lends` and the rest) pass such a field by, but for what
+    /// `outer` says it names besides.
     standing: Vec<(u32, u32)>,
+    /// Of those fields, each that also names a lifetime or a type parameter of the record: what
+    /// it borrows there its holder carries, as for any field. By position; with the type
+    /// parameters it names, or `None` where it names a lifetime, and the field is read whole.
+    outer: Vec<(u32, Option<Vec<u32>>)>,
     /// The aggregate for a record without type arguments, including during construction.
     plain: Option<u32> }
 #[derive(Clone, Copy)]
@@ -413,7 +418,7 @@ impl Types {
                     return Err(error("duplicate or reserved record name"));
                 }
                 let unique = noncopy.contains(name);
-                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name), standing: Vec::new(), plain: None });
+                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name), standing: Vec::new(), outer: Vec::new(), plain: None });
             }
         }
         for d in &program.declarations {
@@ -455,10 +460,11 @@ impl Types {
                     }
                 }
                 let resolved = fields.iter().map(|(n, t)| Ok((n.clone(), types.resolve(t, &params)?))).collect::<Result<Vec<_>>>()?;
-                let standing = standing_fields(name, generics, fields)?;
+                let (standing, outer) = standing_fields(name, generics, fields)?;
                 types.definitions[types.names[name]].fields = resolved;
                 types.any_standing |= !standing.is_empty();
                 types.definitions[types.names[name]].standing = standing;
+                types.definitions[types.names[name]].outer = outer;
             }
         }
         for d in &program.declarations {
@@ -1448,13 +1454,29 @@ impl Types {
         }
         false
     }
-    /// The types of a record's fields that carry its holder's loans: all of them, but a field
-    /// that borrows a sibling's heap contents (`'self.text`), which carries the record's own.
+    /// The types in a record that carry its holder's loans: its fields', but of a field that
+    /// borrows a sibling's heap contents (`'self.text`), which holds the record's own loans,
+    /// only what it names of the record's parameters (`Definition::outer`).
     fn loan_fields(&self, i: u32) -> impl Iterator<Item = Ty> + '_ {
         let record = &self.aggregates[i as usize];
-        let standing = record.origin.as_ref().map_or(&[][..], |(id, _)| self.definitions[*id].standing.as_slice());
-        record.fields.iter().enumerate().filter(move |(k, _)| !standing.iter().any(|(field, _)| *field as usize == *k)).map(|(_, f)| f.ty)
+        let origin = record.origin.as_ref().map(|(id, arguments)| (&self.definitions[*id], arguments));
+        let standing = origin.map_or(&[][..], |(definition, _)| definition.standing.as_slice());
+        let outer = origin.map_or(&[][..], |(definition, _)| definition.outer.as_slice());
+        let read = move |k: usize| !standing.iter().any(|(field, _)| *field as usize == k) || outer.iter().any(|(field, named)| *field as usize == k && named.is_none());
+        record.fields.iter().enumerate().filter(move |(k, _)| read(*k)).map(|(_, f)| f.ty)
+            .chain(outer.iter().filter_map(|(_, named)| named.as_ref()).flatten().filter_map(move |at| origin.and_then(|(_, arguments)| arguments.get(*at as usize)).copied()))
     }
+    /// Whether the field `k` of a record, one that borrows a sibling, carries loans of its
+    /// holder's too: it names a lifetime of the record, or a type parameter given a type that
+    /// holds a reference.
+    pub fn standing_outer(&self, t: Ty, k: u32) -> bool {
+        let Ty::Aggregate(i) = t else { return false };
+        let Some((id, arguments)) = self.aggregates[i as usize].origin.as_ref() else { return false };
+        self.definitions[*id].outer.iter().any(|(field, named)| *field == k && named.as_ref().is_none_or(|named| named.iter().any(|at| arguments.get(*at as usize).is_some_and(|t| self.lends(*t)))))
+    }
+    /// The order a record's fields are disposed of in: the last declared first, but each that
+    /// borrows a sibling before that sibling (`standing_fields` refuses a circle).
+    pub fn disposal_order(&self, t: Ty) -> Vec<usize> { a::disposal_order(self.get(t).map_or(0, |r| r.fields.len()), self.standing(t)) }
     /// Of a record that names `'self.field` in a field's type: (the field, the sibling whose heap
     /// contents it borrows), by position. Empty for any other type.
     /// A declared record's `'self` fields, by its name: (the field, the sibling it borrows).
@@ -2819,29 +2841,34 @@ impl Types {
 }
 
 /// A record's fields that name `'self.field` (OWNERSHIP-DESIGN §8): (the field, a sibling it
-/// borrows), a pair for each sibling named. Each names siblings that borrow nothing, not itself,
-/// through `&` only. A holder's loans pass these fields by, so neither such a field nor a sibling
-/// it borrows names a lifetime or a type parameter of the record: what that carried would be
-/// held by no one. The record's other fields may. That the sibling's type is `StableDeref` is
-/// checked where impls are known (check/bodies.rs).
-fn standing_fields(record: &str, generics: &[String], fields: &[(String, a::Type)]) -> Result<Vec<(u32, u32)>> {
+/// borrows), a pair for each sibling named. A sibling may itself borrow another, never in a
+/// circle. A holder's loans pass these fields by, but for what they name of the record's
+/// own lifetimes and type parameters, which the second list says (`Definition::outer`). That
+/// the sibling's type is `StableDeref` is checked where impls are known (check/bodies.rs).
+#[allow(clippy::type_complexity)]
+fn standing_fields(record: &str, generics: &[String], fields: &[(String, a::Type)]) -> Result<(Vec<(u32, u32)>, Vec<(u32, Option<Vec<u32>>)>)> {
     let shown = record.split('@').next().unwrap_or(record);
-    let mut out = Vec::new();
+    let (mut out, mut outer) = (Vec::new(), Vec::new());
     for (k, (name, t)) in fields.iter().enumerate() {
-        for owner in t.self_owners() {
+        let owners = t.self_owners();
+        if owners.is_empty() { continue; }
+        for owner in owners {
             let Some(at) = fields.iter().position(|(n, _)| *n == owner) else { return Err(error(format!("`'self.{owner}` in the field `{name}` of `{shown}` names no field of `{shown}`: `'self.field` is a sibling field's heap contents"))); };
             if at == k { return Err(error(format!("the field `{name}` of `{shown}` names `'self.{owner}`, itself: it borrows a sibling's heap contents"))); }
-            if !fields[at].1.self_owners().is_empty() { return Err(error(format!("the field `{owner}` of `{shown}` borrows a sibling's heap contents, and `{name}` borrows its own: a field that others borrow from owns what it holds and borrows nothing"))); }
-            for (part, of) in [(t, name), (&fields[at].1, &owner)] {
-                let mut written = Vec::new();
-                part.lifetimes_written(&mut written);
-                let other = written.into_iter().find(|l| !l.starts_with("'self.")).or_else(|| generics.iter().find(|g| crate::compiler::check::type_mentions(part, g)).cloned());
-                if let Some(other) = other { return Err(error(format!("the field `{name}` of `{shown}` borrows `{owner}`'s heap contents, and `{of}` names `{other}` too: the record holds these loans itself, and nothing would hold what `{other}` borrows. Keep what names `{other}` in a field of its own, which no `'self` names"))); }
-            }
             out.push((k as u32, at as u32));
         }
+        let mut written = Vec::new();
+        t.lifetimes_written(&mut written);
+        if written.iter().any(|l| !l.starts_with("'self.") && l != "'static") { outer.push((k as u32, None)); continue; }
+        let named: Vec<u32> = generics.iter().enumerate().filter(|(_, g)| crate::compiler::check::type_mentions(t, g)).map(|(at, _)| at as u32).collect();
+        if !named.is_empty() { outer.push((k as u32, Some(named))); }
     }
-    Ok(out)
+    // What borrows a field reads it when it is disposed of, so it goes first: there is a first.
+    if a::disposal_order(fields.len(), &out).len() < fields.len() {
+        let names: Vec<String> = out.iter().map(|(d, o)| format!("`{}` borrows `{}`", fields[*d as usize].0, fields[*o as usize].0)).collect();
+        return Err(error(format!("the fields of `{shown}` borrow each other in a circle ({}): none could be disposed of before the one it borrows", names.join(", "))));
+    }
+    Ok((out, outer))
 }
 // Forget cached answers about graph walks. Only the graph is semantic.
 impl crate::image::Image for Walked {

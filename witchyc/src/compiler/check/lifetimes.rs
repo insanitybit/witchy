@@ -327,10 +327,13 @@ impl Shapes {
             }
         }
         // A field that borrows a sibling's heap contents (`words: Vec<&'self.text str>`) is the
-        // record's own, held to the record (§8): a signature's lifetimes never reach it.
+        // record's own, held to the record (§8): a signature's lifetimes never reach it. One that
+        // also names the record's own lifetimes or type parameters is read as any field is, for
+        // those; `'self.text` in it is no lifetime of a signature, and what is read there carries
+        // a loan on the record (standing.rs, `standing_read`).
         let hidden: BTreeMap<String, Shape> = shapes.types.iter().filter_map(|(name, shape)| match &shape.body {
-            Body::Fields(fields) if fields.iter().any(|(_, t)| !t.self_owners().is_empty()) => Some((name.clone(), Shape {
-                body: Body::Fields(fields.iter().map(|(n, t)| (n.clone(), if t.self_owners().is_empty() { t.clone() } else { a::Type::Unit })).collect()),
+            Body::Fields(fields) if fields.iter().any(|(_, t)| own_only(t, &shape.generics)) => Some((name.clone(), Shape {
+                body: Body::Fields(fields.iter().map(|(n, t)| (n.clone(), if own_only(t, &shape.generics) { a::Type::Unit } else { t.clone() })).collect()),
                 ..shape.clone() })),
             _ => None,
         }).collect();
@@ -550,20 +553,25 @@ impl Shapes {
     }
     /// What building a value of the type `name` asks of its fields (or of `variant`'s payload):
     /// read as the signature of a function given them, with the type's own parameters. None for
-    /// a type the compiler wrote, or one with a field that borrows a sibling.
+    /// a type the compiler wrote.
     pub(super) fn constructor(&self, name: &str, variant: Option<usize>, layouts: &Types) -> Option<std::rc::Rc<Constructor>> {
         let key = (name.to_string(), variant);
         if let Some(known) = self.constructors.borrow().get(&key) { return known.clone(); }
         let read = || -> Option<std::rc::Rc<Constructor>> {
             let shape = self.types.get(name)?;
-            if shape.made || shape.parts().iter().any(|t| !t.self_owners().is_empty()) { return None; }
+            if shape.made { return None; }
             let parameters: Vec<(String, a::Type)> = match (&shape.body, variant) {
                 (Body::Fields(fields), None) => fields.clone(),
                 (Body::Variants(variants), Some(tag)) => vec![(variants.get(tag)?.0.clone(), variants.get(tag)?.1.clone()?)],
                 _ => return None,
             };
+            // `'self.text` is a lifetime of its own here: what is lent of the value given for `text`.
+            let mut written = Vec::new();
+            for (_, t) in &parameters { t.lifetimes_written(&mut written); }
+            let mut names = shape.lifetimes.clone();
+            for l in written { if l.starts_with("'self.") && !names.contains(&l) { names.push(l); } }
             let f = a::Function { name: format!("{name}#constructor"), generics: shape.generics.clone(), any: vec![true; shape.generics.len()], bounds: vec![Vec::new(); shape.generics.len()],
-                nosuspend: vec![false; shape.generics.len()], lifetimes: a::Lifetimes { names: shape.lifetimes.clone(), ..Default::default() }, defaults: vec![None; parameters.len()], parameters, const_fn: false, inherited: 0, required: false, module: 0, public: false, sealed: false, pure: false, nopanic: None, span: 0..0,
+                nosuspend: vec![false; shape.generics.len()], lifetimes: a::Lifetimes { names: names.clone(), ..Default::default() }, defaults: vec![None; parameters.len()], parameters, const_fn: false, inherited: 0, required: false, module: 0, public: false, sealed: false, pure: false, nopanic: None, span: 0..0,
                 suspends: false, quiet: Vec::new(), result: a::Type::Unit, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), made: None };
             let reading = read_once(&f, &vec![Ty::Unit; f.parameters.len()], Ty::Unit, self, layouts, false).ok()?;
             let lent = f.parameters.iter().enumerate().map(|(p, (_, t))| match reading.declared.as_ref().and_then(|d| d.params.get(p)) { Some(t) => matches!(t, a::Type::Borrow { .. }), None => matches!(t, a::Type::Borrow { .. }) }).collect();
@@ -704,6 +712,14 @@ fn implied_in(t: &a::Type, shapes: &Shapes, implied: &BTreeMap<String, Vec<(usiz
         a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { inner(t, out); },
         a::Type::Unit | a::Type::Lifetime(_) => {}
     }
+}
+/// Whether a field's type borrows siblings of its record (`'self.text`) and names nothing of the
+/// record's own lifetimes and type parameters besides.
+fn own_only(t: &a::Type, generics: &[String]) -> bool {
+    if t.self_owners().is_empty() { return false; }
+    let mut written = Vec::new();
+    t.lifetimes_written(&mut written);
+    written.iter().all(|l| l.starts_with("'self.") || l == "'static") && !generics.iter().any(|g| type_mentions(t, g))
 }
 impl Shape {
     fn parts(&self) -> Vec<a::Type> {
