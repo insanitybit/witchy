@@ -1208,6 +1208,45 @@ fn region_budgets_and_overflow_leave_the_entire_function_untagged() {
 }
 
 #[test]
+fn heap_tags_keep_all_distinct_exclusions_beyond_the_inline_set() {
+    for expected in [9, 3, -1, 0] {
+        let (mut f, entry) = function(4);
+        let p = f.dfg.block_params(entry)[0];
+        let [join, yes, no, a, b, c] = [(); 6].map(|_| f.dfg.make_block());
+        for block in [c, b, a, join, yes, no] { f.layout.append_block(block); }
+        let lane = f.dfg.append_block_param(join, I64);
+        let tag = f.dfg.append_block_param(join, I64);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let zero = pos.ins().iconst(I64, 0);
+        let live = pos.ins().iconst(I64, 9);
+        pos.ins().brif(p, join, &[p.into(), live.into()], a, &[]);
+        for (j, (start, next, k)) in [(a, b, 3), (b, c, -1), (c, join, 3)].into_iter().enumerate() {
+            pos.goto_bottom(start);
+            let condition = pos.func.dfg.block_params(entry)[j + 1];
+            let value = pos.ins().iconst(I64, k);
+            let empty: [ir::BlockArg; 2] = [zero.into(), zero.into()];
+            let rest = if next == join { &empty[..] } else { &[] };
+            pos.ins().brif(condition, join, &[zero.into(), value.into()], next, rest);
+        }
+        pos.goto_bottom(join);
+        let wanted = pos.ins().iconst(I64, expected);
+        let selected = pos.ins().icmp(ir::condcodes::IntCC::Equal, tag, wanted);
+        pos.ins().brif(selected, yes, &[], no, &[]);
+        pos.goto_bottom(yes);
+        let value = buffer(&mut pos, lane);
+        pos.ins().return_(&[value]);
+        pos.goto_bottom(no);
+        pos.ins().return_(&[zero]);
+        let full = Flow::new(&f);
+        let Some(Tagged { tags, .. }) = full.same.lanes.get(&lane) else { panic!() };
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].1.as_slice(), &[-1, 0, 3]);
+        assert!(Flow::for_scalars(&f).same.lanes.is_empty());
+        assert_eq!(annotate(&mut f, &[(p, root(false))]).is_ok(), expected == 9);
+    }
+}
+
+#[test]
 fn deep_address_and_wide_tagged_join_give_up_without_partial_tags() {
     let (mut f, entry) = function(1);
     let p = f.dfg.block_params(entry)[0];
@@ -1243,7 +1282,7 @@ fn deep_address_and_wide_tagged_join_give_up_without_partial_tags() {
         pos.goto_bottom(join);
         pos.ins().return_(&[lane]);
         let flow = Flow::new(&f);
-        assert_eq!(matches!(flow.same.get(&lane), Some(Join::Tagged { .. })), keep);
+        assert_eq!(flow.same.lanes.contains_key(&lane), keep);
         assert_eq!(flow.invariant(independent), p);
     }
 }

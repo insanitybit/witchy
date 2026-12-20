@@ -356,7 +356,8 @@ impl Returned {
         if n > 1536 || f.dfg.num_values() > 4096 || f.dfg.num_blocks() > 384 || f.dfg.ext_funcs.len() > 256 {
             return "size";
         }
-        if !publish && (self.known.is_empty() || !Candidates::calls(f).any(|id| self.known.contains_key(&id))) {
+        let consumes = !self.known.is_empty() && Candidates::calls(f).any(|id| self.known.contains_key(&id));
+        if !publish && !consumes {
             return "no-pair";
         }
         if *budget < n { return "budget" }
@@ -365,11 +366,12 @@ impl Returned {
         let mut callers = Vec::new();
         for b in f.layout.blocks() {
             for i in f.layout.block_insts(b) {
-                if let Some(source) = target(f, i).and_then(|callee| self.known.get(&callee)) {
+                if consumes && let Some(source) = target(f, i).and_then(|callee| self.known.get(&callee)) {
                     if callers.len() < 16 { callers.push((i, source)); }
                 } else if publish && reads::barrier(f, i) && !private_store(f, i)
                     && !regions.read_only_call(f, i)
                 {
+                    if !consumes { return "no-source" }
                     publish = false;
                 }
                 let op = f.dfg.insts[i].opcode();
@@ -384,7 +386,7 @@ impl Returned {
         let charge = n + exits.len() * 48 + callers.len() * 64;
         if *budget < charge { return "budget" }
         *budget -= charge;
-        let body = Body { f, flow: Flow::with_joins(f, true), roots, summaries: self };
+        let body = Body { f, flow: Flow::for_scalars(f), roots, summaries: self };
         let mut edits = BTreeMap::new();
         for (call, source) in callers {
             if f.layout.inst_block(call).is_some_and(|block| body.flow.domtree.is_reachable(block)) {

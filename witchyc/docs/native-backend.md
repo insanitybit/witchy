@@ -2600,6 +2600,13 @@ and byte comparisons, and removed loads. The analysis considers up to
 charges a module budget. Use `WITCHY_NATIVE_OPT_DISABLE=retguards` to
 disable it.
 
+Scalar and return checks follow unconditional value equivalences on
+reachable edges. A packed table maps forwarded parameters to their
+providers. A refresh clears the entries and reuses the storage. Heap
+annotation separately checks every predecessor and records conditional
+lanes with the tag values that exclude other arms. An exhausted tag
+budget discards all conditional lanes for the function.
+
 The compiler first tries to redirect edges with known outcomes after
 inlining. Scalar simplification and field forwarding can then remove
 the last load or calculation before a tag test. Before converting

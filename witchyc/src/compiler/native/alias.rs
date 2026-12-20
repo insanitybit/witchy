@@ -64,6 +64,8 @@ use super::regions::Regions;
 use cranelift_codegen::ir::{self, AliasRegionData, InstructionData, Opcode, Value};
 use cranelift_codegen::dominator_tree::DominatorTree;
 use cranelift_codegen::flowgraph::ControlFlowGraph;
+use cranelift_codegen::entity::{SecondaryMap, packed_option::PackedOption};
+use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An owner field's size (a pointer), and the widest store: a store overlapping an owner field
@@ -131,7 +133,7 @@ pub(super) type Outcome = std::result::Result<usize, String>;
 pub(super) struct Flow {
     pub(super) cfg: ControlFlowGraph,
     pub(super) domtree: DominatorTree,
-    same: BTreeMap<Value, Join>,
+    same: Joins,
     canonical: bool,
 }
 
@@ -143,6 +145,15 @@ impl Flow {
 
     pub(super) fn with_joins(function: &ir::Function, canonical: bool) -> Self {
         Self::control_only(function).with_arguments(function, canonical)
+    }
+
+    // Late scalar clients have no heap annotation to perform. They
+    // only consume equivalences on executable edges, never tagged lanes.
+    pub(super) fn for_scalars(function: &ir::Function) -> Self {
+        let mut flow = Self::control_only(function);
+        flow.canonical = true;
+        flow.refresh_scalar(function, false);
+        flow
     }
 
     // The control graph must already describe this function. Threading
@@ -179,15 +190,17 @@ impl Flow {
     pub(super) fn refresh(&mut self, function: &ir::Function, edges_changed: bool, reachable_only: bool) {
         if edges_changed {
             self.refresh_control(function);
+        } else {
+            self.same.clear();
         }
-        self.same = same(function, &self.cfg, reachable_only.then_some(&self.domtree), self.canonical);
+        populate(&mut self.same, function, &self.cfg, reachable_only.then_some(&self.domtree), self.canonical);
     }
 
     // Control-only clients cannot query incoming-value equivalences.
     pub(super) fn control_only(function: &ir::Function) -> Self {
         let cfg = ControlFlowGraph::with_function(function);
         let domtree = DominatorTree::with_function(function, &cfg);
-        Self { cfg, domtree, same: BTreeMap::new(), canonical: false }
+        Self { cfg, domtree, same: Joins::default(), canonical: false }
     }
 
     // Value numbering can replace the incoming definition after the
@@ -195,17 +208,14 @@ impl Flow {
     // of use. Argument or successor edits still require a refresh.
     pub(super) fn resolved(&self, f: &ir::Function, value: Value) -> Value {
         let v = f.dfg.resolve_aliases(value);
-        if !matches!(f.dfg.value_def(v), ir::ValueDef::Param(..)) {
-            return v;
-        }
         let root = self.invariant(v);
         if root == v || !self.canonical { root } else { f.dfg.resolve_aliases(root) }
     }
 
     pub(super) fn invariant(&self, mut value: Value) -> Value {
         for _ in 0..if self.canonical { 1 } else { 16 } {
-            let Some(Join::One(next)) = self.same.get(&value) else { break };
-            value = *next;
+            let Some(next) = self.same.one[value].expand() else { break };
+            value = next;
         }
         value
     }
@@ -425,7 +435,7 @@ struct Analysis<'a> {
     function: &'a ir::Function,
     cfg: &'a ControlFlowGraph,
     domtree: &'a DominatorTree,
-    same: &'a BTreeMap<Value, Join>,
+    same: &'a Joins,
     roots: &'a BTreeMap<Value, (u32, &'a Root)>,
     numbers: NumericInputs,
     /// For a tagged join's lane: the blocks where the tag has been tested (computed once).
@@ -449,15 +459,15 @@ impl Analysis<'_> {
         // that receives the lane on every edge is in a block the lane's join dominates, and `at`
         // is in one that block dominates, so every path from the join's last entry to `at` passes
         // the parameter's block: the test at `at` covers the value the parameter received.
-        for _ in 0..=self.same.len() {
-            match self.same.get(&value) {
-                Some(Join::One(next)) => value = dfg.resolve_aliases(*next),
-                Some(Join::Tagged { value: next, .. }) if self.tested(value, at) => {
-                    value = dfg.resolve_aliases(*next);
-                    break;
-                }
-                _ => break,
+        for _ in 0..=self.same.count {
+            if let Some(next) = self.same.one[value].expand() {
+                value = dfg.resolve_aliases(next);
+                continue;
             }
+            if let Some(lane) = self.same.lanes.get(&value) && self.tested(value, lane, at) {
+                value = dfg.resolve_aliases(lane.value);
+            }
+            break;
         }
         value
     }
@@ -466,8 +476,7 @@ impl Analysis<'_> {
     /// every path from the join to `at` (that does not enter the join again), the tag was tested
     /// equal to a value no other arm gives it. The tag is the join's own parameter, so the test
     /// saw the arm of the same entry into the join that gave the lane.
-    fn tested(&self, lane: Value, at: ir::Block) -> bool {
-        let Some(Join::Tagged { join, tags, .. }) = self.same.get(&lane) else { return false };
+    fn tested(&self, lane: Value, Tagged { join, tags, .. }: &Tagged, at: ir::Block) -> bool {
         if !self.domtree.block_dominates(*join, at) || at == *join {
             return false;
         }
@@ -499,7 +508,7 @@ impl Analysis<'_> {
     /// The blocks entered only when one of `tags` (a tag of `join`, and the values the arms the
     /// lane was not resolved from give it) tested equal to something else: each has one
     /// predecessor, which ends in a two-way branch on that test.
-    fn tests(&self, join: ir::Block, tags: &[(Value, BTreeSet<i64>)]) -> BTreeSet<ir::Block> {
+    fn tests(&self, join: ir::Block, tags: &[(Value, Constants)]) -> BTreeSet<ir::Block> {
         let dfg = &self.function.dfg;
         let mut found = BTreeSet::new();
         for block in self.function.layout.blocks() {
@@ -516,7 +525,7 @@ impl Analysis<'_> {
             let condition = self.condition(arg);
             for (tested, equal, target) in condition.into_iter().flat_map(|(v, k, eq)| [(v, k, if eq { then } else { other })]) {
                 let only = self.cfg.pred_iter(target).count() == 1;
-                if only && tags.iter().any(|(tag, others)| *tag == tested && !others.contains(&equal)) {
+                if only && tags.iter().any(|(tag, others)| *tag == tested && others.binary_search(&equal).is_err()) {
                     found.insert(target);
                 }
             }
@@ -641,16 +650,45 @@ impl Analysis<'_> {
 
 }
 
-/// What a block parameter stands for.
-#[derive(Debug)]
-enum Join {
-    /// It only ever receives this value (or itself).
-    One(Value),
-    /// The lane of a tagged join: some arms give it `value`, and on each other arm
-    /// each of `tags` (other parameters of `join`) receives a constant. Where the use of the lane
-    /// is reached only through a test that a tag equals none of its other arms' constants, the
-    /// lane is `value` (`Analysis::tested`). Nothing is assumed of the lane on the other arms.
-    Tagged { value: Value, join: ir::Block, tags: Vec<(Value, BTreeSet<i64>)> },
+// Most excluded tag sets are singletons. Keep them inline and
+// preserve logarithmic membership checks for large dispatches.
+type Constants = SmallVec<[i64; 2]>;
+
+/// A lane of a tagged join. Some arms give it `value`, and on each
+/// other arm each parameter in `tags` receives a constant. Use `value`
+/// only where a tag excludes every such constant (see `Analysis::tested`).
+struct Tagged {
+    value: Value,
+    join: ir::Block,
+    tags: Vec<(Value, Constants)>,
+}
+
+/// Single-input equivalences are queried for almost every operand.
+/// Use one packed value per SSA number up to the last forwarded parameter,
+/// reusing that allocation across refreshes. Keep rare tagged lanes separate.
+#[derive(Default)]
+struct Joins {
+    one: SecondaryMap<Value, PackedOption<Value>>,
+    count: usize,
+    lanes: BTreeMap<Value, Tagged>,
+}
+
+impl Joins {
+    fn clear(&mut self) {
+        self.one.clear();
+        self.count = 0;
+        self.lanes.clear();
+    }
+
+    // Resolve only unconditional equivalences. No tagged lane can
+    // justify another, even when processing a chain of forwarded arguments.
+    fn root(&self, mut value: Value) -> Option<Value> {
+        for _ in 0..=self.count {
+            let Some(next) = self.one[value].expand() else { return Some(value) };
+            value = next;
+        }
+        None
+    }
 }
 
 /// Block parameters that only ever receive one value (or themselves), and the lanes of tagged
@@ -660,12 +698,12 @@ enum Join {
 /// classified only after the single-value parameters, so no lane is classified through another.
 /// A parameter may still stand for a lane (it receives the lane on every edge); `resolve` follows
 /// it to the lane and takes the lane's step only where its test covers the use (see `resolve`).
-fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&DominatorTree>, canonical: bool) -> BTreeMap<Value, Join> {
+fn populate(same: &mut Joins, function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&DominatorTree>, canonical: bool) {
     let dfg = &function.dfg;
     // Keep handles into the immutable branch argument lists. A single
     // predecessor instruction can carry distinct tuples on both arms.
-    let mut arrivals = Vec::new();
-    let mut edges = BTreeMap::new();
+    let mut arrivals = SmallVec::<[ir::BlockCall; 8]>::new();
+    let mut edges = SmallVec::<[(ir::Block, std::ops::Range<usize>); 8]>::new();
     for block in function.layout.blocks() {
         if dfg.block_params(block).is_empty() {
             continue;
@@ -684,9 +722,14 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             }
         }
         if start != arrivals.len() {
-            edges.insert(block, start..arrivals.len());
+            edges.push((block, start..arrivals.len()));
         }
     }
+    if edges.is_empty() { return }
+    // The worklist is ordered by block identity, independent of layout.
+    // Iterate by position and keep the incoming calls contiguous.
+    edges.sort_unstable_by_key(|(b, _)| *b);
+    let has_inputs = |b| edges.binary_search_by_key(&b, |(block, _)| *block).is_ok();
     let argument = |call: &ir::BlockCall, index| {
         call.args(&dfg.value_lists).nth(index)?.as_value().map(|v| dfg.resolve_aliases(v))
     };
@@ -697,36 +740,24 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
         },
         _ => None,
     };
-    // Resolve an incoming argument through the current equivalences.
-    let resolve = |same: &BTreeMap<Value, Join>, arg: Option<Value>| -> Option<Value> {
-        let mut value = arg?;
-        for _ in 0..=same.len() {
-            match same.get(&value) {
-                Some(Join::One(next)) => value = *next,
-                Some(Join::Tagged { .. }) => return None,
-                None => return Some(value),
-            }
-        }
-        None
-    };
     // Process each column once in the original block order. Two distinct
     // non-self inputs disprove equivalence until one of their roots changes.
     // Subscribe only to those witnesses. A missing argument never changes.
-    let mut same: BTreeMap<Value, Join> = BTreeMap::new();
     let mut links = Vec::new();
-    let mut readers = BTreeMap::<Value, BTreeSet<(ir::Block, usize)>>::new();
+    let mut readers = BTreeMap::<Value, BTreeSet<(usize, usize)>>::new();
     let mut pending = BTreeSet::new();
-    let mut first = edges.keys().flat_map(|&block| {
-        (0..dfg.block_params(block).len()).map(move |index| (0usize, block, index))
+    let mut first = edges.iter().enumerate().flat_map(|(row, &(block, _))| {
+        (0..dfg.block_params(block).len()).map(move |index| (0usize, row, index))
     });
-    'column: while let Some((round, block, index)) = first.next().or_else(|| pending.pop_first()) {
-        let param = dfg.block_params(block)[index];
-        if same.contains_key(&param) {
+    'column: while let Some((round, row, index)) = first.next().or_else(|| pending.pop_first()) {
+        let (block, range) = &edges[row];
+        let param = dfg.block_params(*block)[index];
+        if same.one[param].is_some() {
             continue;
         }
         let mut candidate = None;
-        for call in &arrivals[edges[&block].clone()] {
-            let Some(value) = resolve(&same, argument(call, index)) else {
+        for call in &arrivals[range.clone()] {
+            let Some(value) = argument(call, index).and_then(|v| same.root(v)) else {
                 continue 'column;
             };
             if value == param {
@@ -735,9 +766,9 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             if let Some(previous) = candidate && previous != value {
                 for root in [previous, value] {
                     if let ir::ValueDef::Param(owner, _) = dfg.value_def(root)
-                        && edges.contains_key(&owner)
+                        && has_inputs(owner)
                     {
-                        readers.entry(root).or_default().insert((block, index));
+                        readers.entry(root).or_default().insert((row, index));
                     }
                 }
                 continue 'column;
@@ -746,16 +777,17 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
         }
         let Some(value) = candidate.filter(|&v| constant(v).is_none()) else { continue };
         if canonical && let ir::ValueDef::Param(owner, _) = dfg.value_def(value)
-            && edges.contains_key(&owner)
+            && has_inputs(owner)
         {
             links.push((param, value));
         }
-        same.insert(param, Join::One(value));
+        same.one[param] = value.into();
+        same.count += 1;
         if let Some(waiting) = readers.remove(&param) {
             for (owner, slot) in waiting {
                 // Preserve the dense sweep's deterministic choice of
                 // representatives, even for cyclic forwarding chains.
-                let later = (owner, slot) > (block, index);
+                let later = (owner, slot) > (row, index);
                 pending.insert((round + usize::from(!later), owner, slot));
             }
         }
@@ -765,14 +797,14 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
     // reverse walk resolves the entire forest without a depth search.
     // Tagged lanes are classified separately and never bypassed.
     for (param, target) in links.into_iter().rev() {
-        if let Some(&Join::One(root)) = same.get(&target) {
-            same.insert(param, Join::One(root));
+        if let Some(root) = same.one[target].expand() {
+            same.one[param] = root.into();
         }
     }
     // Only heap annotation consumes tagged lanes. They never feed
     // back into the single-value fixed point above.
     if live.is_some() {
-        return same;
+        return;
     }
     // A tagged lane: one value that is no constant, and on every other arm a constant for some
     // other parameter of the join.
@@ -782,13 +814,14 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
     // are independent of the optional lanes and remain usable.
     let mut remaining = MAX_TAG_INPUTS;
     let mut lanes = BTreeMap::new();
-    let mut given = Vec::new();
-    let mut values = Vec::new();
+    let mut given = SmallVec::<[Value; 8]>::new();
+    let mut values = SmallVec::<[Value; 8]>::new();
+    let mut others = SmallVec::<[usize; 8]>::new();
     for (block, range) in edges {
         let arrivals = &arrivals[range];
         let params = dfg.block_params(block);
         'lane: for (index, &param) in params.iter().enumerate() {
-            if same.contains_key(&param) {
+            if same.one[param].is_some() {
                 continue;
             }
             // The value may not be a block parameter of the body: one entry into the join can
@@ -803,7 +836,7 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             given.clear();
             values.clear();
             for call in arrivals {
-                let Some(v) = resolve(&same, argument(call, index)) else { continue 'lane };
+                let Some(v) = argument(call, index).and_then(|v| same.root(v)) else { continue 'lane };
                 given.push(v);
                 if v != param && constant(v).is_none() && fixed(v) {
                     values.push(v);
@@ -816,24 +849,29 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             let mut found = None;
             for &value in &values {
                 let cost = params.len().saturating_mul(arrivals.len());
-                let Some(left) = remaining.checked_sub(cost) else { return same };
+                let Some(left) = remaining.checked_sub(cost) else { return };
                 remaining = left;
                 // Every edge that does not give `value` is another arm, including one that carries
                 // the lane back unchanged: it may set the tag afresh while the lane keeps what an
                 // earlier entry gave it. Only an edge that carries the tag back unchanged as well
                 // keeps the two together, and needs no constant.
-                let others: Vec<usize> = (0..arrivals.len()).filter(|&e| given[e] != value).collect();
-                let tags: Vec<(Value, BTreeSet<i64>)> = params
+                others.clear();
+                others.extend((0..arrivals.len()).filter(|&e| given[e] != value));
+                let tags: Vec<(Value, Constants)> = params
                     .iter()
                     .enumerate()
                     .filter(|&(i, _)| i != index)
                     .filter_map(|(i, &tag)| {
-                        let constants: Option<BTreeSet<i64>> = others
+                        let constants: Option<Constants> = others
                             .iter()
                             .filter(|&&e| !(given[e] == param && argument(&arrivals[e], i) == Some(tag)))
                             .map(|&e| argument(&arrivals[e], i).and_then(constant))
                             .collect();
-                        constants.map(|c| (tag, c))
+                        constants.map(|mut c| {
+                            c.sort_unstable();
+                            c.dedup();
+                            (tag, c)
+                        })
                     })
                     .collect();
                 if !tags.is_empty() {
@@ -842,7 +880,7 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
                         found = None;
                         break;
                     }
-                    found = Some(Join::Tagged { value, join: block, tags });
+                    found = Some(Tagged { value, join: block, tags });
                 }
             }
             if let Some(join) = found {
@@ -850,8 +888,7 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             }
         }
     }
-    same.extend(lanes);
-    same
+    same.lanes = lanes;
 }
 
 #[cfg(test)]
