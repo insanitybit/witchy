@@ -1,0 +1,43 @@
+// Of a record in a sum that was given.
+import console
+
+type P:
+    x: U64
+type Seen<'a>:
+    p: &'a P
+    n: U64
+type Hold<'a>:
+    o: Option<&'a mut U64>
+    k: U64
+type Either<'a>:
+    Left(Seen<'a>)
+    Right(U64)
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn f(e: Either, n: U64) -> U64:
+    requires n < 10
+    proof:
+        auto
+    match e:
+        Left(s):
+            if s.p.x < 50:
+                return small(s.p.x)
+            return 0
+        Right(k):
+            return small(n)
+
+fn a(p: &mut P) -> U64:
+    requires p.x < 50
+    proof:
+        auto
+    return f(Left(Seen(&*p, 3)), 2)
+
+fn main(console: Console<Write>):
+    let mut p = P(4)
+    console.print_int(a(&mut p))

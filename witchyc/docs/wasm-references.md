@@ -80,6 +80,11 @@ of the same kind, so the element is borrowed from the container, which stays len
 reference is used. `v.at(i)` is the form that gives `Err` instead of trapping.
 (`tests/fixtures/vec-access/lend-element*`, `element-borrow-*`.)
 
+An element that is itself a `&mut` (`Vec<&mut T>`) is not copied out. What it points at is
+reached through the same two methods: `*v[i]` and `v[i].x` are read and written, `&*v[i]` and
+`&mut *v[i]` lend it on, and `see(v[i])` does where a reference is asked for. In a write the
+position runs first and then the value. (`references/element-mut-*`.)
+
 ## Borrowing a value that has no name
 
 `double(&21)`, `area(&Square(5))` and `Point(3, 4).sum()` are accepted. The
@@ -307,13 +312,19 @@ owner is not Copy. The loans end with the read, unless the copy holds a referenc
 value runs first, then the field is reborrowed and the value stored
 (`references/held-write*.wy`). The record must be one that may be written.
 
-Three forms still take a `let`:
+A part of what it points at is lent as it is read, `&view.item.size` or `&mut view.item.size`,
+and so is an element of an array or a slice it points at: `view.cells[i]`, `view.cells[i].n = 3`,
+`&mut view.cells[i]` (`references/held-array-*.wy`, `held-part*.wy`). Two fields lent this way
+are two places, and two elements by indexes not known apart are one. It lasts no longer than the
+references it goes through: `&mut d.view.item.n` of `d: &'s mut Deep<'m, 'a>` is an `&'s mut`
+(`lent-out-two-deep.refused.wy`), while an `&'a` copied out from there is still an `&'a`
+(`copied-out-two-deep.wy`), from behind `&`s as from behind `&mut`s
+(`copied-out-two-shared*.wy`, `copied-out-three-shared.wy`).
 
-- `&view.item.size`, and an index into what a held reference points at
-  (`view.table[i]` of an array). An implementation limit: a place reaches through one
-  reference, held in a local.
-- `*f(...) = v`. A choice: it would hide whether the call or the value runs first.
-- A read of a type that is not Copy. Soundness: it would leave two owners.
+`*f(...) = v` runs `v` first, then the call, then the write, as every assignment through a
+reference with no name does (`references/write-through-call.wy`).
+
+A read of a type that is not Copy takes a `let`. Soundness: it would leave two owners.
 
 In a function with a proof the value read is an unknown number, and no clause may name it.
 
@@ -333,9 +344,9 @@ refuses:
 
 - Two elements through variable indexes at once. A soundness rule: `a[i]` may be any element, so
   a loan through it is a loan of the whole array. `a[0]` beside `a[1]` is allowed.
-- A `&mut` repeated (`[&mut x; 2]`), moved out (`let r = a[0]`) or assigned in place
-  (`a[0] = &mut z`). The first two would give it two holders. The third is not built;
-  `replace.replace(&mut a[0], &mut z)` does it and gives back the old one.
+- A `&mut` repeated (`[&mut x; 2]`) or moved out (`let r = a[0]`): it would have two holders.
+  Assigned in place (`a[0] = &mut z`) it has one, and the old one ends.
+  `replace.replace(&mut a[0], &mut z)` gives the old one back.
 - A reference to a capability, at any depth. A choice, shared with `Vec`: containers store data,
   so authority stays visible in the types of records and parameters.
 - `for r in [&a, &b]`, an array written in the loop's header: give it a name first. An
@@ -361,7 +372,7 @@ The slot of a reference, a field or an element, is lent like any place: `&rec.r`
 `&&'a T` and `&mut rec.r` a `&mut &'a T`, which a callee may retarget
 (`references/reference-slot*.wy`). The slot is storage of the frame that holds the record, so
 `return &rec.r` is refused even where the reference in it may be returned. A function with a
-contract lends none: a proof reads no record that holds a reference.
+contract lends one too, unless its proof is about an `Allocation` or a record's fields.
 
 `f(...).size` reads a field through the reference a call gives.
 
@@ -424,7 +435,8 @@ bytes.close()                       // after the cursor's last use
   to the binding (`references/field-mut-*.wy`).
 - `&mut *c.buffer`, and a method call through the field, reborrow through the record: a child
   loan, after whose last use the record is used again. A field reached through `&` of the
-  record, or of one bound without `mut`, is not borrowed mutably.
+  record is not borrowed mutably. A record bound without `mut` lends what its `&mut` points at,
+  as a name that is a `&mut` does; its own fields are not assigned (`references/holder-let*.wy`).
 - A reference to a local never leaves the function in a record or container, and a record
   that would hold an owner and a reference into the owner itself is refused where the owner
   moves in: the record's own locals are lent while it moves
@@ -450,11 +462,10 @@ whose own file changes it through `&self` with a memory primitive (`cell_set`, `
 
 [Nested references](reference-dispatch.md) distinguish a slot loan from the
 reference stored in it. A move-only function parameter (`T: Any`) can take a unique
-loan. Storage restrictions still apply to unique container elements, a field holding
-a sum with a unique loan (a tuple holds unique references as a record does, which is how
-`split_at_mut` gives two unique slices); `memory.exchange` of values that hold references; a `&mut` field reassigned (it is
-bound once); a reference field assigned in a function with a contract (a proof reads a
-reference as the value it points at). A walk over a `Vec<&T>` lends each slot as `&&T`
+loan, and so can a record, a tuple (which is how `split_at_mut` gives two unique slices), a sum,
+an array, and a `Vec`, `Box` or map. Two such values are
+exchanged through a function (`replace.replace`, or any `swap<T: Any>(a: &mut T, b: &mut T)`:
+`exchange/holder*.wy`). A walk over a `Vec<&T>` lends each slot as `&&T`
 (`reference-slots/vector.wy`). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
 
@@ -513,9 +524,33 @@ through it, at an invariant position (inside a `Shared`, `GhostCell`, `Arena` or
 record holding one, or behind `&mut`). A value written there could borrow anything, and the
 record would hold it as `F`'s (`written-*.refused.wy`).
 
-Not yet: such a record with type or lifetime parameters; `&'self.text mut` (`unique.refused.wy`);
-a field that names `'self` of two owners, or `'self` and another lifetime; `'self` in a sum
-or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
+**Parameters, and several owners.** Such a record may have type and lifetime parameters, named by
+its other fields (`parameters.wy`). A `'self` field and the fields it borrows name none of them:
+a holder of the record carries no loan for those fields, so nothing would hold what `T` or `'a`
+borrows there (`parameter-in-*.refused.wy`, `lifetime-in-*.refused.wy`). A field may borrow two
+siblings (`both: Both<'self.first, 'self.second>`, `two-siblings.wy`); taken apart, it keeps both
+lent (`two-siblings-*.refused.wy`).
+
+**Writing the sibling's contents.** `rest: &'self.items mut [U64]` borrows them uniquely, from
+`items.deref_mut()` of a `Vec` or a `Box` (a `String` lends its text for reading only):
+
+```witchy
+type Writer:
+    items: Vec<U64>
+    cursor: Cursor<'self.items>          // at: &'a mut [U64], index: U64
+
+self.cursor.at[self.cursor.index] = value
+self.cursor.index += 1
+```
+
+While the record exists its contents are reached through that field alone: `items` is not even
+read, and no other field borrows it. What the field points at is written, and so is a part of the
+field that holds no reference (`index`). The field itself is not assigned or lent `&mut`, since
+something that borrows elsewhere could be put there. Taken apart, the owner stays lent while the
+`&mut` is in use (`unique-*.wy`).
+
+Not accepted ([restrictions](reference-restrictions.md)): `'self` in a sum or a signature
+(`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
 
 ## Values that never move: `!Move`
 
@@ -538,9 +573,9 @@ another `!Move` record, or in a box: `memory.try_box_with(&allocator, fn() -> No
 allocates first and makes the value only then, in the box (`Result<Box<Node>, ()>`); the work
 may be a closure kept in a local (`let make = fn() -> Node: ...`), called through a loan
 (`box-with-local.wy`). A
-function that returns one makes it in its caller's place, and so has one form of `return`:
-`return Node(...)`. Returning a local would move it; returning another call's result is not
-built yet (`return-local.refused.wy`, `return-call.refused.wy`). Nothing can learn a value's
+function that returns one makes it in its caller's place, and so has two forms of `return`:
+`return Node(...)`, and `return node(1)`, a call that gives one (`return-call.wy`). Returning a
+local would move it (`return-local.refused.wy`). Nothing can learn a value's
 address before it is in its place, so the record literal is built as any is and lands there.
 
 **Never moved.** A `!Move` value is lent (`&`, `&mut`), never passed by value: a parameter of
@@ -574,9 +609,14 @@ not given one (`move-generic*.refused.wy`).
 `memory.box_into_word` is. The scheduler's list uses it and the trusted library reads the
 word back as a box. Two values' addresses tell them apart; the word is nothing more.
 
-Not yet: a `'self.field` that borrows a `!Move` record's own inline field (`self-inline.refused.wy`:
-a reference field holds a reference from the start, and the record's place is known only once
-it is made; link by address instead); a generator that keeps a reference into its own state
+**Pointing at its own field.** `at: Option<&'self.value U64>` may borrow a sibling kept in the record
+itself, which stays where the record does. The place is known only once the record is made, so the
+field starts `None` and is assigned after: `c.at = Some(&c.value)`, or in a method `self.at =
+Some(&self.value)`. What is assigned borrows that field of the same value and nothing else, and the
+field it points at is never written. What is read out of `at` borrows the record
+(`self-inline*.wy`).
+
+Not accepted ([restrictions](reference-restrictions.md)): a generator that keeps a reference into its own state
 across a `yield` (a generator is a value that moves: refused, and a reference into an owner's
 heap contents is kept instead); a `!Move` local in a `gen fn` kept past a `yield` (its state
 is a value that moves: refused where the generator is declared, naming the local,
@@ -629,6 +669,17 @@ the head and what it held at any `break`. A reference pushed into a `Vec` on one
 still held when a later pass closes, grows or changes what it points into
 (`tests/fixtures/flow/loop-*.refused.wy`).
 
+A field or an element that is a `&mut` is assigned as one that is an `&`: `c.at = &mut b`,
+`a[i] = &mut b`, `(*c).at = r` (`references/mut-field-assigned*.wy`). The holder borrows the new
+place too, and goes on borrowing the old one, since an assignment to a part is a weak update.
+So is a part that is an `Option<&mut T>`, or any other value that holds a `&mut` and no owner
+(`references/option-mut-assign-*.wy`).
+
+What is written into what a parameter points at is read by the caller after the function returns.
+So it stays lent until then, on every path from the write: `(*d).q = v` and then `*v = 3`, or
+`(*d).s = v`, is refused, and so is the same by a call, through a name for `v`, or the next time
+round a loop (`references/kept-by-caller-*.refused.wy`). Two fields of `*v` are two places.
+
 A name a pattern binds (`Ok(n):`, `if let`, `while let`) lives in its arm's block: a value
 outside it may not keep a reference to it past that block.
 
@@ -638,13 +689,13 @@ borrows stays lent while that place is in use. A function value whose `call` tie
 arguments' lifetimes is not given for a function type that leaves them apart ("implementation
 is not general enough"); name one lifetime in both places of the bound.
 
-## Not yet
+## Passing on what a call returns
 
 A reference that a call returns may be
 passed straight on: `f(names.at(0))`. Functions with
-a contract can call `Vec.at` and read what it returns as an unknown value; they
-cannot yet hold a `&mut` reference as a value, so not `Vec.at_mut` or
-`HashMap.get_mut`. `&mut` cell references are not taken inside a proved loop.
+a contract can call `Vec.at` and `Vec.at_mut` and hold what they return; what a container's
+element holds is an unknown value to a proof over numbers. A proof about an `Allocation`
+holds no `&mut` reference as a value.
 
 ## What a `&mut` result keeps lent
 
@@ -827,9 +878,8 @@ the compiler writes (a closure's, a generator's) declares none: its references h
 lifetime of their own, and a result of such a type carries every parameter's lifetimes, as an
 `impl Trait` result captures every lifetime in scope.
 
-Holding still has one set of loans per value: a `Pair<'a, 'b>` in a local keeps what both
-lifetimes name lent (`tests/pending/lifetimes/pair.wy`); a call's result is split by
-variant, not yet by lifetime.
+A value holds its loans by lifetime as well as by variant: of a `Pair<'a, 'b>`, read `p.a` out
+and only what `'a` names stays lent, for a local and for a call's result.
 
 A value built at a `return` is held to the result part by part where the result's parts name
 different lifetimes: a record inside a variant, an `Option` or an alias of an anonymous
@@ -1128,13 +1178,11 @@ the program's functions in that language, each with the compiler's verdict, and
 `loans fixtures` checks them with the model: `t/test borrowck` (and `t/test` when
 Lean 4.37.0 is installed, `t/bootstrap --proofs`) fails when the two disagree on a fixture
 in a way `borrowck/compare-allowlist.txt` does not explain. A function the core cannot say
-(a record inside a record, a reference to a reference, arrays, `for` loops, the compiler's
-memory operations, bounds that tie lifetimes) is left out with a reason; on the fixtures
-about 44% of the program's own functions are inside. Where they differ, the model is the
+(some callees' signatures, some of the compiler's memory operations) is left out with a reason;
+on the fixtures about 70% of the functions are inside (`borrowck/README.md`, "What the comparison
+reaches"). Where they differ, the model is the
 stricter on joined `&mut` arguments and on reborrows through a shared reference written
 through `&mut`, and the compiler on the five rules its allowlisted fixtures pin
 (`borrowck/README.md`, "Comparing with the compiler"). The same comparison runs on programs
-`loans generated` writes from fixed seeds (2000 in `t/test borrowck`); on 20000 of them it
-found one hole in the compiler, not yet fixed: a name last used in a `match`, read in a later
-arm and not in an earlier one, gives back its loan twice, so what another name still borrows
-can be changed or closed (`borrowck/README.md`, "Generated programs").
+`loans generated` writes from fixed seeds (2000 in `t/test borrowck`); what
+they found, all of it fixed, is in `borrowck/README.md`, "Generated programs".

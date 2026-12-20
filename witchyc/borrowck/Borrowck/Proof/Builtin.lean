@@ -437,7 +437,7 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
         Option.getD_some, h.allocs _ (hK _ (List.getElem_mem hx'))]
     rw [hc] at hv
     rw [h.loans] at hlr
-    exact DeepOK.move h.loans (fun pos p _ hr => h.refs pos p hr)
+    exact DeepOK.move h.loans (fun l _ => NoNew.of_pos (fun pos p _ hr => h.refs pos p hr) l)
       (fun l r hr _ _ => h.cells _ (hF.mem.global.aid_lt l r hr))
       (h.cells _ (by rw [← hra]; exact hF.mem.global.aid_lt l r hlr)) (hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra)
 

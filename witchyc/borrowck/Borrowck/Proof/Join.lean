@@ -454,4 +454,155 @@ theorem joinOpt_okW {live a b c} (h : joinOpt env live a b = .ok c) (hwa : ∀ s
       · cases hs; exact ⟨sc, rfl, h2⟩
       · cases ht; exact joinStates_wf hsc wa
 
+/-- A `&mut` leaf of a value at a type equal up to lifetimes to another: the same leaf there,
+each pointee lifetime at a position of the two types that is invariant in the first. -/
+theorem MutAt_transfer_occ {adts : List AdtDecl} {td ts : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (hm : MutAt adts td v pt a l) (he : td.erase = ts.erase) :
+    ∃ pt' : Pointee, MutAt adts ts v pt' a l ∧ (∀ (i : Nat) dl, pt.lts[i]? = some dl → ∃ sl, pt'.lts[i]? = some sl ∧
+      ((∃ k : Nat, td.lts[k]? = some dl ∧ ts.lts[k]? = some sl ∧ (td.occ adts)[k]? = some (dl, true)) ∨
+        (dl = .static ∧ sl = .static))) ∧ pt'.erase = pt.erase := by
+  cases td with
+  | leaf t =>
+    cases ts with
+    | adt _ _ => simp [Ty.erase] at he
+    | leaf t' =>
+      cases t with
+      | base b => exact hm.elim
+      | ref k ld pd =>
+        cases k
+        · exact hm.elim
+        · obtain ⟨rfl, rfl⟩ := hm
+          cases t' with
+          | base b => simp [Ty.erase, Leaf.erase] at he
+          | ref k' ls ps =>
+            simp only [Ty.erase, Leaf.erase, Ty.leaf.injEq, Leaf.ref.injEq, true_and] at he
+            obtain ⟨rfl, hpe⟩ := he
+            refine ⟨ps, ⟨rfl, rfl⟩, fun i dl hi => ?_, hpe.symm⟩
+            cases pt with
+            | base b => simp [Pointee.lts] at hi
+            | adt a1 as1 =>
+              cases ps with
+              | base b => simp [Pointee.erase] at hpe
+              | adt a2 as2 =>
+                simp only [Pointee.erase, Pointee.adt.injEq] at hpe
+                have hlen : as1.length = as2.length := by simpa using congrArg List.length hpe.2
+                simp only [Pointee.lts] at hi ⊢
+                obtain ⟨hi1, rfl⟩ := List.getElem?_eq_some_iff.mp hi
+                refine ⟨as2[i], List.getElem?_eq_getElem (hlen ▸ hi1), Or.inl ⟨i + 1, ?_, ?_, ?_⟩⟩
+                · simp [Ty.lts, Leaf.lts, Pointee.lts, hi1]
+                · simp [Ty.lts, Leaf.lts, Pointee.lts, hlen ▸ hi1]
+                · simp only [Ty.occ, List.getElem?_cons_succ, getElem?_enumL_map, hi1, dite_true]
+                  simp
+  | adt b das =>
+    cases ts with
+    | leaf _ => simp [Ty.erase] at he
+    | adt b' sas =>
+      simp only [Ty.erase, Ty.adt.injEq] at he
+      obtain ⟨rfl, hle⟩ := he
+      have hlen : das.length = sas.length := by simpa using congrArg List.length hle
+      obtain ⟨tag, fs, d, vr, i', lt, p, hd, hvr, hv, hf, rfl, hfs⟩ := hm
+      refine ⟨p.subst sas, ⟨tag, fs, d, vr, i', lt, p, hd, hvr, hv, hf, rfl, hfs⟩, fun i dl hi => ?_,
+        by cases p <;> simp [Pointee.subst, Pointee.erase]⟩
+      cases p with
+      | base bb => simp [Pointee.subst, Pointee.lts] at hi
+      | adt a' as' =>
+        simp only [Pointee.subst, Pointee.lts, List.getElem?_map] at hi ⊢
+        cases h0 : as'[i]? with
+        | none => simp [h0] at hi
+        | some lt0 =>
+          simp only [h0, Option.map_some, Option.some.injEq] at hi ⊢
+          subst hi
+          refine ⟨_, rfl, ?_⟩
+          cases lt0 with
+          | static => exact Or.inr ⟨rfl, rfl⟩
+          | v j =>
+            simp only [Lt.subst, List.getD_eq_getElem?_getD]
+            by_cases hj : j < das.length
+            · left
+              rw [List.getElem?_eq_getElem hj, List.getElem?_eq_getElem (hlen ▸ hj)]
+              refine ⟨j, by simp [Ty.lts, hj], by simp [Ty.lts, hlen ▸ hj], ?_⟩
+              simp only [Ty.occ, getElem?_enumL_map, hj, dite_true, Option.getD_some, Option.some.injEq,
+                Prod.mk.injEq, true_and]
+              simp only [adtInv, List.any_eq_true]
+              refine ⟨_, mem_adtFields hd (List.mem_of_getElem? hvr) (List.mem_of_getElem? hf), ?_⟩
+              simp only [Pointee.lts, List.contains_iff_mem]
+              exact List.mem_of_getElem? h0
+            · right
+              rw [List.getElem?_eq_none (Nat.le_of_not_lt hj), List.getElem?_eq_none (hlen ▸ Nat.le_of_not_lt hj)]
+              exact ⟨rfl, rfl⟩
+
+/-- `WInc` for the pins at positions `Ok` only. -/
+def WIncOn (Ok : Addr → Prop) (env : Env) (fr : Frame) (ext : Ext) (S : LSet) (env' : Env) (fr' : Frame)
+    (ext' : Ext) (S' : LSet) : Prop :=
+  (∀ L ∈ S, ∀ k a pt, Wit env fr ext L k a pt → ∃ L' ∈ S', Wit env' fr' ext' L' k a pt) ∧
+  (∀ L ∈ S, ∀ rp rd pos, Ok pos → PinW env fr ext L rp rd pos → ∃ L' ∈ S', PinW env' fr' ext' L' rp rd pos)
+
+theorem WInc.on {env' : Env} {fr' : Frame} {ext' : Ext} {S S' : LSet} (Ok : Addr → Prop)
+    (h : WInc env fr ext S env' fr' ext' S') : WIncOn Ok env fr ext S env' fr' ext' S' :=
+  ⟨h.1, fun L hL rp rd pos _ hp => h.2 L hL rp rd pos hp⟩
+
+/-- `ValW` moved to another view and a type equal up to lifetimes: at each invariant position,
+the sets include each other's witnesses (the pins only where the frames' sets can pin). -/
+theorem ValW.conv {Fs m S ts v} {e2 : Env} {f2 : Frame} {x2 : Ext} {S' : Lt → LSet} {td : Ty}
+    (Ok : Addr → Prop) (hadts : e2.adts = env.adts) (he : td.erase = ts.erase)
+    (hOk : ∀ Z ∈ Fs, ∀ z lt L, L ∈ (getH Z.st z).set lt → ∀ rp rd pos,
+      PinW Z.env Z.fr Z.ext L rp rd pos → Ok pos)
+    (hmap : ∀ (k : Nat) dl sl, td.lts[k]? = some dl → ts.lts[k]? = some sl → (td.occ e2.adts)[k]? = some (dl, true) →
+      WInc e2 f2 x2 (S' dl) env fr ext (S sl) ∧ WIncOn Ok env fr ext (S sl) e2 f2 x2 (S' dl))
+    (hst : WInc e2 f2 x2 (S' .static) env fr ext (S .static) ∧
+      WIncOn Ok env fr ext (S .static) e2 f2 x2 (S' .static))
+    (h : ValW Fs m env fr ext S ts v) : ValW Fs m e2 f2 x2 S' td v := by
+  intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+  rw [hadts] at hmut
+  obtain ⟨pt', hmut', hidx, -⟩ := MutAt_transfer_occ hmut he
+  obtain ⟨sl, hsl, hpair⟩ := hidx i lh h1
+  obtain ⟨hf, hb⟩ := h pt' a l r hmut' hr ha hra Z hZ z hz hza hzl hzi i sl lz hsl h2
+  have key : WInc e2 f2 x2 (S' lh) env fr ext (S sl) ∧ WIncOn Ok env fr ext (S sl) e2 f2 x2 (S' lh) := by
+    rcases hpair with ⟨k, hk1, hk2, hk3⟩ | ⟨rfl, rfl⟩
+    · exact hmap k lh sl hk1 hk2 (hadts ▸ hk3)
+    · exact hst
+  refine ⟨key.1.trans hf, fun j hj hinv => ?_⟩
+  have hb' := hb j hj hinv
+  exact ⟨fun L hL k a pt hw => let ⟨L2, h2L, hw2⟩ := hb'.1 L hL k a pt hw; key.2.1 L2 h2L k a pt hw2,
+    fun L hL rp rd pos hp => let ⟨L2, h2L, hp2⟩ := hb'.2 L hL rp rd pos hp
+      key.2.2 L2 h2L rp rd pos (hOk Z hZ z lz L hL rp rd pos hp) hp2⟩
+
+/-- `ValB` moved to another view and a type equal up to lifetimes: at each invariant position,
+the new set's witnesses and pins are the old set's. -/
+theorem ValB.conv {Fs m S ts v} {e2 : Env} {f2 : Frame} {x2 : Ext} {S' : Lt → LSet} {td : Ty}
+    (hadts : e2.adts = env.adts) (he : td.erase = ts.erase)
+    (hmap : ∀ (k : Nat) dl sl, td.lts[k]? = some dl → ts.lts[k]? = some sl → (td.occ e2.adts)[k]? = some (dl, true) →
+      WInc e2 f2 x2 (S' dl) env fr ext (S sl))
+    (hst : WInc e2 f2 x2 (S' .static) env fr ext (S .static))
+    (h : ValB Fs m env fr ext S ts v) : ValB Fs m e2 f2 x2 S' td v := by
+  intro b as a l r hmut hr ha hra G hG y hy hyl hyi vy hvy pt' a' q rq hmq hrq haq hraq hq hql
+  rw [hadts] at hmut
+  obtain ⟨pt0, hmut', hidx, hpe⟩ := MutAt_transfer_occ hmut he
+  obtain ⟨as0, rfl⟩ : ∃ as0, pt0 = .adt b as0 := by
+    cases pt0 with
+    | base bb => simp [Pointee.erase] at hpe
+    | adt b' as0 => simp only [Pointee.erase, Pointee.adt.injEq] at hpe; exact ⟨as0, by rw [hpe.1]⟩
+  obtain ⟨as2, h1, h2⟩ := h b as0 a l r hmut' hr ha hra G hG y hy hyl hyi vy hvy pt' a' q rq hmq hrq haq hraq hq hql
+  refine ⟨as2, h1, fun μ => ?_⟩
+  have key : WInc e2 f2 x2 (S' (μ.subst as)) env fr ext (S (μ.subst as0)) := by
+    cases μ with
+    | static => exact hst
+    | v i =>
+      cases hi : as[i]? with
+      | none =>
+        have hlen : as0.length = as.length := by
+          simpa [Pointee.erase, Pointee.lts] using congrArg (fun p => (Pointee.lts p).length) hpe
+        have hi0 : as0[i]? = none := by
+          rw [List.getElem?_eq_none_iff] at hi ⊢; omega
+        simp only [Lt.subst, List.getD_eq_getElem?_getD, hi, hi0, Option.getD_none]
+        exact hst
+      | some dl =>
+        obtain ⟨sl, hsl, hpair⟩ := hidx i dl (by simpa [Pointee.lts] using hi)
+        simp only [Pointee.lts] at hsl
+        simp only [Lt.subst, List.getD_eq_getElem?_getD, hi, hsl, Option.getD_some]
+        rcases hpair with ⟨k, hk1, hk2, hk3⟩ | ⟨rfl, rfl⟩
+        · exact hmap k dl sl hk1 hk2 (hadts ▸ hk3)
+        · exact hst
+  exact key.trans (h2 μ)
+
 end Borrowck.Proof

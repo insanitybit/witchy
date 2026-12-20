@@ -67,6 +67,15 @@ impl Checker<'_> {
     pub(super) fn static_self(&self, name: &str, at: &std::ops::Range<usize>) -> Option<Ty> {
         self.static_selves.get(&(at.start, at.end)).filter(|(function, _)| function == name).map(|(_, this)| *this)
     }
+    /// This function's own type parameter for each of a closure record's, where it has one of that name.
+    pub(super) fn closure_arguments(&self, parameters: &[String]) -> Vec<Option<Ty>> {
+        parameters.iter().map(|p| self.generics.iter().position(|g| g == p).map(|index| Ty::Param { owner: self.definition, index: index as u32 })).collect()
+    }
+    /// `closure_arguments` of the closure record `name`; nothing of any other record.
+    pub(super) fn closure_given(&self, name: &str) -> Vec<Option<Ty>> {
+        if !name.starts_with("Closure#") { return Vec::new(); }
+        self.layouts.record_parameters(name).map(|p| self.closure_arguments(p)).unwrap_or_default()
+    }
     /// The type of a closure made here whose record has type parameters: a closure written in a
     /// generic function is generic over the type parameters of that function it names
     /// (parser/closure.rs), under their own names, and where it is made each is this function's
@@ -74,11 +83,12 @@ impl Checker<'_> {
     pub(super) fn closure_type(&mut self, name: &str) -> Result<Option<Ty>> {
         if !name.starts_with("Closure#") { return Ok(None); }
         let Some(parameters) = self.layouts.record_parameters(name).map(<[String]>::to_vec) else { return Ok(None) };
-        let mut arguments = Vec::with_capacity(parameters.len());
-        for parameter in &parameters {
-            let index = self.generics.iter().position(|g| g == parameter).ok_or_else(|| error("a closure names a type parameter of the function it is written in"))?;
-            arguments.push(Ty::Param { owner: self.definition, index: index as u32 });
-        }
+        // One that stands for a captured type no source can write (parser/closure.rs, `Told`) is
+        // settled by the value captured, unless this is inside a closure given it.
+        let Some(arguments) = self.closure_arguments(&parameters).into_iter().collect::<Option<Vec<_>>>() else {
+            if parameters.iter().all(|p| p.starts_with("#Captured") || self.generics.contains(p)) { return Ok(None); }
+            return Err(error("a closure names a type parameter of the function it is written in"));
+        };
         self.layouts.record_applied(name, &arguments).map(Some)
     }
     /// A variant written where a value is built: `Io`, or `Right.Io` naming its type. The

@@ -89,6 +89,8 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
                 let before = if at > 0 && matches!(&tokens[at - 1].kind, Kind::Name(w) if w == "pub") { at - 1 } else { at };
                 if !line_start(&tokens, before) { continue; }
                 let Some(Kind::Name(function)) = tokens.get(at + 2).map(|t| &t.kind) else { continue };
+                // One that names lifetimes may have a type that does (generator.rs).
+                if matches!(tokens.get(at + 4).map(|t| &t.kind), Some(Kind::Lifetime(_))) { lent.push((super::generator::type_name(function), file(tokens[at].span.start))); }
                 declared.entry(super::generator::type_name(function)).or_default().insert(file(tokens[at].span.start));
             }
             Kind::Name(word) if depth == 0 && matches!(word.as_str(), "type" | "trait" | "capability") => {

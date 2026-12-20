@@ -13,6 +13,15 @@ installer as `WITCHY_WASM_LEAN_ROOT`. The installed Grimoire uses that SDK in
 new shells. Keep the SDK at its installation path, or set
 `WITCHY_WASM_LEAN_ROOT` to select another trusted installation of the pinned SDK.
 
+On Apple Silicon, `t/bootstrap --proofs` also builds a reusable proof checker, which
+proves several times faster than starting Lean for each build. To use it in the
+installed Grimoire, add
+`WITCHY_WASM_READY_BINDING="$(t/dev-cache-dir proof-checker)/ready-binding.txt"` to the
+installer's environment. The installer records its path beside the compiler, so keep
+that checker in place too. A macOS update can make it unusable. Builds then say so and
+use the SDK until you build the checker again and reinstall. Setting
+`WITCHY_WASM_LEAN_ROOT` for a build selects that SDK over the recorded checker.
+
 ```sh
 lean_bin=$(t/bootstrap --native)
 prefix="$HOME/.local/witchy-native"

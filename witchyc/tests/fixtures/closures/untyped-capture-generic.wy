@@ -1,0 +1,19 @@
+// In a generic function the type told names its type parameter.
+trait Same:
+    fn same(self: &Self, other: &Self) -> Bool
+
+impl Same for U64:
+    fn same(self: &Self, other: &Self) -> Bool:
+        *self == *other
+
+fn id<T>(x: &T) -> &T:
+    x
+
+fn go<T: Same>(a: T, b: T) -> Bool:
+    let c = id(&b)
+    let same = fn(x: &T) -> Bool: x.same(c)
+    same(&a)
+
+fn main(console: Console<Write>):
+    console.print_int(if go(3, 3): 1 else: 0)
+    console.print_int(if go(3, 4): 1 else: 0)

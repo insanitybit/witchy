@@ -1,0 +1,15 @@
+// Refused: `i` is lent through the record while `r` is used.
+type Item:
+    n: U64
+    m: U64
+
+type View<'a>:
+    item: &'a mut Item
+    k: U64
+
+fn main():
+    let mut i = Item(1, 2)
+    let mut view = View(&mut i, 0)
+    let r = &mut view.item.m
+    i.n = 4
+    *r = 9

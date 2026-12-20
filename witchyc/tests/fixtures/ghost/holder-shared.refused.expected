@@ -1,0 +1,1 @@
+the record that holds the `&mut` is reached through a shared reference

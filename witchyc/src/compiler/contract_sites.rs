@@ -11,7 +11,7 @@ impl Walk<'_>{
             Value::TryAlloc{allocator,capacity,..}=>{self.value(allocator);self.value(capacity);},
             Value::Storage{receiver,index,value,..}=>{self.value(receiver);self.value(index);if let Some(v)=value{self.value(v);}},
             Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{self.value(a);self.value(b);},
-            Value::SliceOf(p,_)=>self.place(p),Value::SliceLen(v)|Value::Deref(v, _)|Value::Part(v, _)=>self.value(v),
+            Value::SliceOf(p,_)=>self.place(p),Value::SliceLen(v)|Value::Deref(v, _)|Value::Part(v, _)|Value::SliceWhole(v, _)=>self.value(v),
             Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{self.value(a);self.value(b);self.value(c);},
             Value::Compile(_, v) | Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v),
             Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, _, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v);},Value::Print(p,v,_)=>{self.place(p);self.value(v);},Value::Read(p,_)=>self.place(p),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p);}for v in vs{self.value(v);}},Value::Exchange(a,b)=>{self.place(a);self.place(b);}

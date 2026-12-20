@@ -1,0 +1,28 @@
+// A field, of a slice.
+import console
+import vec
+
+type P:
+    x: U64
+
+type Seen<'a>:
+    n: &'a U64
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut p = P(3)
+    let mut v: Vec<&mut P> = Vec.with_capacity(allocator, 2)?
+    let _ = v.push_mut(allocator, &mut p)
+    let s = v.as_mut_slice()
+    s[0].x = 6
+    v.discard()
+    console.print_int(p.x)
+    return Ok(())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match go(&console, &allocator):
+        Ok(_):
+            console.print_int(99)
+        Err(e):
+            console.print_int(e)

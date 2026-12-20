@@ -1,0 +1,17 @@
+// Two fields of `p` are two places: each may be kept by the caller.
+import console
+
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+
+type P:
+    n: U64
+    m: U64
+
+fn go<'m, 'a>(d: &'m mut C<'a>, p: &'a mut P):
+    (*d).q = &mut p.n
+    (*d).s = &mut p.m
+
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -130,13 +130,20 @@ that writes one is refused and told the spelling, as it is for any name that beg
   variable or a decimal number (`fn(n: U64): by * n + 1`); a block that returns nothing gives
   `()`. A bare integer (`fn(): 7`), a call, or a block ending in a value states it
   (`closures/inferred-*.wy`).
-- What a closure captures has a declared type: a parameter,
-  a typed `let`/`let mut`, or one whose value plainly says its type (a number, a decimal, a
-  comparison, arithmetic of a typed name: `let by = 3`, `closures/captures-inferred.wy`; a call
-of a plain function whose signature names a number, Bool or F64: `closures/captures-calls.wy`), `let shared =
-  allocator.share()` (also on a clock or random source) and `let b = a` or `let b = a` of a
-  typed variable (`packages/httpd-app.wy`); anything else needs `let name: Type = ...`
-  (`untyped-capture.refused.wy`).
+- What a closure captures needs no type written. The closure's record has a field of each
+  captured variable's type. The parser writes it where the variable's type is written or its
+  value plainly says it (a number, a comparison, arithmetic of a typed name, a call of a plain
+  function: `closures/captures-inferred.wy`, `captures-calls.wy`). Otherwise the closure asks:
+  the function it is made in is checked as far as that, and the program is parsed again, told
+  the type (`src/compiler/mod.rs`, `parsed`; `untyped-capture*.wy`). The first check is
+  thrown away and the program is checked whole, so nothing rests on it. Only a program with
+  such a closure is read again, once for each closure inside another and for each whose
+  captures need an earlier one's result.
+- A type no source can write, a brand or what an `impl Trait` result hides, is a type parameter
+  of the closure's record, with the bounds that are known of it, settled by the value captured
+  (`untyped-capture-opaque.wy`, `untyped-capture-brand.wy`).
+- A closure of numbers and shared references is copied, so another closure may capture it
+  (`captures-closure.wy`).
 - A function type is a parameter's or a result's own type, not inside `&` or another
   type. A function may return a closure (`fn adder(by: U64) -> fn(U64) -> U64`,
   `closures/returned.wy`) when every `return` gives the same closure literal: its result
@@ -146,11 +153,10 @@ of a plain function whose signature names a number, Bool or F64: `closures/captu
 - Any local holding a closure is called like a function: the checker reads `add10(5)` as
   `add10.call(5)` when `add10` is a local (`src/compiler/check/methods.rs`, `method_call`).
 - A closure of another shape is refused where one is expected (`wrong-shape.refused.wy`).
-- What is captured is what is in scope where the closure is made: parameters, typed
-  `let`/`let mut` bindings, a typed `let Ok(x): T = ... else` (`closures/guard-capture.wy`)
-  and a counted loop's counter (`closures/scopes.wy`); a name a finished block bound is
-  not. A `match` arm's or container `for`'s binding is not captured yet (refused; copy it
-  into a typed `let`).
+- What is captured is what is in scope where the closure is made: parameters and
+  whatever a `let`, `let ... else` (`closures/guard-capture.wy`), `match`, `if let`, `while let`,
+  `using`, `brand` or `for` binds (`closures/scopes.wy`, `untyped-capture-bound.wy`,
+  `untyped-capture-items.wy`); a name a finished block bound is not.
 - A call trait may be implemented by hand for a program's own type, which is then callable
   where a function type is expected, beside closures of the same shape
   (`closures/callable-record.wy`). The type may have type parameters of its own, which

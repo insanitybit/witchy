@@ -13,6 +13,7 @@ use cranelift_codegen::{
 
 #[derive(Default)]
 pub(super) struct Counts {
+    pub calls: Vec<Block>,
     pub visits: usize,
     pub oriented: Vec<Inst>,
     pub headers: usize,
@@ -387,7 +388,15 @@ pub(super) fn dead_cycles(
 pub(super) enum Columns {
     All,
     AfterInduction,
+    PrivateAddresses,
     Reachable,
+}
+
+#[derive(Default)]
+pub(super) struct ColumnChanges {
+    pub visits: usize,
+    pub removed: usize,
+    pub exposed_frame: bool,
 }
 
 // Coalesce columns that agree on every incoming edge. No transitive
@@ -400,10 +409,10 @@ pub(super) fn merge_columns(
     mut log: Option<&mut String>,
     candidates: Option<&[Block]>,
     mode: Columns,
-) -> (usize, usize) {
+) -> ColumnChanges {
     let n = f.dfg.num_insts();
     if !(3..=2048).contains(&n) || n > *remaining {
-        return (0, 0);
+        return ColumnChanges::default();
     }
     let mut visits = n;
     *remaining -= n;
@@ -412,7 +421,8 @@ pub(super) fn merge_columns(
     let order = flow.domtree.cfg_postorder();
     let blocks = candidates.unwrap_or(order);
     let reachable = mode == Columns::Reachable;
-    let forward = mode == Columns::AfterInduction;
+    let forward = matches!(mode, Columns::AfterInduction | Columns::PrivateAddresses);
+    let mut exposed_frame = false;
     let minimum = if forward { 1 } else { 2 };
     // When consulting incoming equivalences, finish every query against
     // one argument revision before detaching any column.
@@ -457,15 +467,23 @@ pub(super) fn merge_columns(
             // the same SSA value on every arm, including dead predecessors.
             if forward {
                 let value = join.inputs[0].values[b];
+                // Inlining can leave a local address threaded through
+                // a fallback even when the callee now takes its value.
+                // Forward only the exact SSA address. Whether the word
+                // still escapes or is initialized is a separate check.
+                let address = matches!(f.dfg.value_def(value), ValueDef::Result(i, 0)
+                    if f.dfg.insts[i].opcode() == Op::StackAddr);
                 let owner = match f.dfg.value_def(value) {
                     ValueDef::Result(i, _) => f.layout.inst_block(i),
                     ValueDef::Param(owner, _) => Some(owner),
                     ValueDef::Union(..) => None,
                 };
-                if owner.is_some_and(|p| p != block && flow.domtree.block_dominates(p, block))
+                if (address || mode == Columns::AfterInduction)
+                    && owner.is_some_and(|p| p != block && flow.domtree.block_dominates(p, block))
                     && join.inputs.iter().all(|edge| edge.values[b] == value)
                 {
                     edits.push((b, value));
+                    exposed_frame |= address;
                     forwarded += 1;
                     continue;
                 }
@@ -504,7 +522,7 @@ pub(super) fn merge_columns(
     for (join, edits) in deferred {
         join.apply(f, &edits);
     }
-    (visits, removed)
+    ColumnChanges { visits, removed, exposed_frame }
 }
 
 fn literal(f: &Function, v: Value) -> Option<u64> {
@@ -1057,6 +1075,22 @@ pub(super) fn run(
     let mut check_frame = (1..=4).contains(&f.sized_stack_slots.len());
     for lp in loops.loops().take(32) {
         stats.headers += 1;
+        // A nested call is a cost for its containing loops too. Do not
+        // extend values through that call, even if its effects are known.
+        if !stats.calls.is_empty() {
+            let charge = stats.calls.len();
+            if charge > fuel {
+                return "budget";
+            }
+            fuel -= charge;
+            *remaining -= charge;
+            stats.visits += charge;
+            if stats.calls.iter().any(|&b| loops.is_in_loop(b, lp)) {
+                stats.declined += 1;
+                record!("{}=crosses-call", loops.loop_header(lp));
+                continue;
+            }
+        }
         let Some(header) = Header::discover(f, flow, &loops, lp) else {
             record!("{}=unsupported-header", loops.loop_header(lp));
             stats.declined += 1;
@@ -1414,7 +1448,7 @@ mod tests {
             let flow = Flow::new(&f);
             let mut fuel = if case == "budget" { f.dfg.num_insts() + 1 } else { 128 };
             let mode = if case == "ordinary" { Columns::All } else { Columns::AfterInduction };
-            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None, mode);
+            let removed = merge_columns(&mut f, &flow, &mut fuel, None, None, mode).removed;
             assert_eq!(removed, if case == "same" { 2 } else { 0 }, "{case}");
             assert_eq!(f.layout.inst_block(check), Some(arm));
             if removed != 0 {
@@ -1423,6 +1457,49 @@ mod tests {
             } else {
                 assert_eq!(f.display().to_string(), initial);
             }
+            cranelift_codegen::verify_function(&f, &flags).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_forwarded_address_still_requires_a_private_initialized_field() {
+        use crate::compiler::native::inline::{Fields, captures};
+        use cranelift_codegen::ir::{MemFlagsData, StackSlotData, StackSlotKind};
+        let flags = settings::Flags::new(settings::builder());
+        for case in ["private", "different", "escape", "bypass", "budget"] {
+            let mut f = Function::new();
+            f.signature.params.resize(2, AbiParam::new(I64));
+            f.signature.returns.push(AbiParam::new(I64));
+            let [entry, init, join] = std::array::from_fn(|_| {
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                b
+            });
+            let seed = f.dfg.append_block_param(entry, I64);
+            let other = f.dfg.append_block_param(entry, I64);
+            let address = f.dfg.append_block_param(join, I64);
+            let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+            let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+            let ptr = c.ins().stack_addr(I64, slot, 0);
+            if case == "bypass" {
+                c.ins().brif(seed, init, &[], join, &[ptr.into()]);
+            } else {
+                c.ins().jump(init, &[]);
+            }
+            c.goto_bottom(init);
+            c.ins().store(MemFlagsData::new(), seed, ptr, 0);
+            let second = if case == "different" { other } else { ptr };
+            c.ins().brif(seed, join, &[ptr.into()], join, &[second.into()]);
+            c.goto_bottom(join);
+            let word = c.ins().load(I64, MemFlagsData::new(), address, 0);
+            c.ins().return_(&[if case == "escape" { address } else { word }]);
+            assert_eq!(captures(&mut f, Fields::Typed, None), 0);
+            let flow = Flow::new(&f);
+            let mut fuel = if case == "budget" { f.dfg.num_insts() } else { 128 };
+            let result = merge_columns(&mut f, &flow, &mut fuel, None, None, Columns::PrivateAddresses);
+            assert_eq!(result.exposed_frame, !matches!(case, "different" | "budget"), "{case}");
+            assert_eq!(result.removed, usize::from(result.exposed_frame));
+            assert_eq!(captures(&mut f, Fields::Typed, None), usize::from(case == "private"), "{case}");
             cranelift_codegen::verify_function(&f, &flags).unwrap();
         }
     }
@@ -1488,7 +1565,7 @@ mod tests {
                 cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
                 continue;
             }
-            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None, Columns::All);
+            let removed = merge_columns(&mut f, &flow, &mut fuel, None, None, Columns::All).removed;
             match mode {
                 "budget" => {
                     assert_eq!(removed, 0);
@@ -1622,7 +1699,7 @@ mod tests {
 
     #[test]
     fn forwarded_invariants_require_all_paths_and_sufficient_fuel() {
-        for case in ["stable", "changed", "other", "entry", "disabled", "fuel"] {
+        for case in ["stable", "changed", "other", "entry", "disabled", "fuel", "exit-call", "body-call"] {
             let mut sig = Signature::new(CallConv::SystemV);
             sig.params.push(AbiParam::new(I64));
             let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
@@ -1669,6 +1746,11 @@ mod tests {
                 512
             };
             let mut counts = Counts::default();
+            match case {
+                "exit-call" => counts.calls.push(exit),
+                "body-call" => counts.calls.push(fork),
+                _ => {}
+            }
             run(
                 false,
                 case != "disabled",
@@ -1677,8 +1759,9 @@ mod tests {
                 &mut fuel,
                 &mut counts,
             );
-            assert_eq!(counts.merged, usize::from(case == "stable"), "{case}");
-            if case == "stable" {
+            let accepted = matches!(case, "stable" | "exit-call");
+            assert_eq!(counts.merged, usize::from(accepted), "{case}");
+            if accepted {
                 assert_eq!(f.dfg.resolve_aliases(carried), seed);
             }
             cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder()))

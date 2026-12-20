@@ -1,0 +1,10 @@
+// The field starts empty, so it is an `Option`.
+import console
+
+type Node:
+    value: U64
+    at: &'self.value U64
+impl !Move for Node
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

@@ -1,0 +1,18 @@
+// Refused: a task may outlive what its input borrows.
+import console
+import tasks
+
+type Slot<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn work(held: Slot) suspends:
+    pause(1)
+    *held.at += 10
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut x: U64 = 1
+    let Ok(t): Task = Task.spawn(&allocator, 2048, work, Slot(&mut x, 1)) else Err(given):
+        return
+    t.close()
+    console.print_int(x)

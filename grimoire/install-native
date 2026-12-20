@@ -55,6 +55,11 @@ mkdir -p -- "$bin"
 cp -- "$compiler" "$bin/witchyc"
 # The installed compiler reads the selected SDK's path from beside itself.
 printf '%s' "$WITCHY_WASM_LEAN_ROOT" > "$bin/lean-root"
+# It also uses the reusable proof checker selected here, and the SDK when that no longer fits.
+if [ -n "${WITCHY_WASM_READY_BINDING:-}" ]; then
+    ready=$(realpath -- "$WITCHY_WASM_READY_BINDING")
+    printf '%s' "$ready" > "$bin/ready-binding"
+fi
 # Each program builds on its own: list them all, then build them side by side.
 {
     printf '%s\0%s\0%s\0-\0' "$source/cli.wy" "$bin/grimoire" "$source/cli.grants.toml"

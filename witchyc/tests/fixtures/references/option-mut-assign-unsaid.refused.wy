@@ -1,0 +1,14 @@
+// Refused: nothing says how long `x` lives.
+import console
+
+type H<'a>:
+    at: Option<&'a mut U64>
+    n: U64
+
+fn put(h: &mut H, x: &mut U64):
+    (*h).at = Some(x)
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    console.print_int(y)

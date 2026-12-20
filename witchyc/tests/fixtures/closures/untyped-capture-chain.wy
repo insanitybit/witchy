@@ -1,0 +1,12 @@
+// Each closure's result is what the next captures.
+fn id<T>(x: T) -> T:
+    x
+
+fn main(console: Console<Write>):
+    let a = id(3)
+    let f = fn(): a + 1
+    let b = id(f())
+    let g = fn(): b * a
+    let c = id(g())
+    let h = once fn(): c - b
+    console.print_int(h())

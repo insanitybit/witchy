@@ -1,4 +1,4 @@
-// Refused: an element that is a `&mut` is not assigned in place.
+// Refused: what is put in an element must outlive the call.
 fn put(all: &mut [&mut U64]):
     let mut n: U64 = 1
     all[0] = &mut n

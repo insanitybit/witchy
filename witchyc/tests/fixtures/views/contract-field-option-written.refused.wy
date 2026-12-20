@@ -1,0 +1,42 @@
+// Refused: it was written after the test.
+import console
+
+type P:
+    x: U64
+type Seen<'a>:
+    p: &'a P
+    n: U64
+type Hold<'a>:
+    o: Option<&'a mut U64>
+    k: U64
+type Either<'a>:
+    Left(Seen<'a>)
+    Right(U64)
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn f(o: Option<&mut U64>) -> U64:
+    requires 1 < 2
+    proof:
+        auto
+    if let Some(m) = o:
+        if *m < 100:
+            *m = 500
+            return small(*m)
+    return 0
+
+fn a(p: &mut P) -> U64:
+    requires p.x < 50
+    proof:
+        auto
+    let mut z: U64 = 5
+    return f(Some(&mut z))
+
+fn main(console: Console<Write>):
+    let mut p = P(4)
+    console.print_int(a(&mut p))

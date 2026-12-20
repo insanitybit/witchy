@@ -14,9 +14,10 @@ pub(super) use stack::{field_address, scaled};
 mod literals;
 pub(super) mod loan_reads;
 pub(super) mod schedule;
-pub(super) use literals::carry_field;
+pub(super) use literals::{Fields, carry_field};
 mod recursion;
 mod partial;
+use partial::PathKind;
 pub(super) use recursion::cheap_entry;
 pub(super) mod specialize;
 use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};
@@ -74,6 +75,7 @@ pub(super) struct Hints {
 enum LeafPrice {
     Original,
     Promoted,
+    Resolved,
     ForwardedLanes,
 }
 
@@ -203,7 +205,7 @@ impl Candidates {
                     let id = FuncId::from_u32(n.index);
                     calls += 1;
                     if slot && let Some(path) = self.paths.get(&id) {
-                        if guarded || path.decline { return None; }
+                        if guarded || !matches!(path.kind, PathKind::Short | PathKind::Resume) { return None; }
                         guarded = true;
                         size += path.body.dfg.num_insts();
                         bytes = bytes.checked_add(path.frame)?;
@@ -378,6 +380,46 @@ impl Candidates {
         self.registered(id);
     }
 
+    // An abstraction can become a leaf only after its callees have
+    // been inlined. A declaration is not an executed call. Reconsider
+    // small, direct results before attaching any function-local alias
+    // regions. Leave already affordable candidates and recursive edges
+    // alone. Keep the allocated instruction count for caller charging.
+    pub(super) fn consider_resolved(
+        &mut self, id: FuncId, body: &ir::Function, frame: u32, word_pairs: bool, budget: &mut usize,
+    ) {
+        let d = &body.dfg;
+        let size = d.num_insts();
+        if !self.selective() || size > (*budget).min(128)
+            || !(1..=6).contains(&d.ext_funcs.len()) || d.num_values() > 256
+            || !body.global_values.is_empty() || !body.sized_stack_slots.is_empty()
+            || d.alias_regions.len() != 0 || body.signature.params.len() > 16
+            // Tagged results and vector helpers have separate, caller-
+            // sensitive policies. A generic leaf must not bypass them.
+            || body.signature.returns.len() > 1 || body.signature.returns.iter().any(|p| p.value_type.is_vector())
+            || frame > MAX_FRAME_BYTES / 4 || self.recursive.contains(&id)
+            || self.bodies.get(&id).is_some_and(|old| old.generated || old.indirect_result
+                || old.min_budget.0 != 0 || old.body.dfg.num_insts() <= old.limit)
+        {
+            return;
+        }
+        *budget -= size;
+        let mut live = 0;
+        for block in body.layout.blocks() {
+            for i in body.layout.block_insts(block) {
+                live += 1;
+                if live > SMALL_LEAF || d.insts[i].opcode().is_call() {
+                    return;
+                }
+            }
+        }
+        self.bodies.insert(id, Candidate {
+            price: LeafPrice::Resolved, body: body.clone(), word_pairs, generated: false,
+            frame, limit: size, min_budget: (0, 0), indirect_result: false,
+        });
+        // No outgoing call can add an edge to the recursion graph.
+    }
+
     /// Note which candidates the new one `id` puts on a cycle. Only a candidate that an
     /// earlier body already calls (or that calls itself) can close one, so most cost nothing.
     fn registered(&mut self, id: FuncId) {
@@ -484,18 +526,28 @@ impl<'a> Caller<'a> {
             && work.clones < work.limit && path.frame <= self.frame
             && path.body.dfg.num_insts() <= self.instructions
             && work.visits + path.body.dfg.num_insts() <= work.budget
+            && (!matches!(path.kind, PathKind::Tested { .. }) || specialize::tests_result(caller, site))
         {
             let cost = path.body.dfg.num_insts();
             work.attempts += 1;
             work.visits += cost;
-            if path.decline {
-                work.record(site, "guard-cost");
-                return InlineCommand::KeepCall;
-            }
+            let decision = match path.kind {
+                PathKind::Declined => {
+                    work.record(site, "guard-cost");
+                    return InlineCommand::KeepCall;
+                }
+                PathKind::Short => "short-return",
+                PathKind::Resume => "short-return-resume",
+                PathKind::Tested { word_pairs } => {
+                    self.stats.word_pairs |= word_pairs;
+                    "tested-return"
+                }
+            };
             work.clones += 1;
             work.growth += cost;
-            work.record(site, path.decision);
+            work.record(site, decision);
             self.frame -= path.frame;
+            self.stats.copied_frame += path.frame;
             self.instructions -= cost;
             let stack = arguments.iter().any(|&v| stack_address(&caller.dfg, v).is_some());
             self.stats.capture_candidate |= stack;
@@ -536,6 +588,7 @@ impl Inline for Caller<'_> {
                 work.growth += body.dfg.num_insts();
                 work.record(site, decision);
                 self.frame -= *frame;
+                self.stats.copied_frame += *frame;
                 self.instructions -= body.dfg.num_insts();
                 return InlineCommand::Inline { callee: Cow::Borrowed(body), visit_callee: false };
             }
@@ -629,15 +682,18 @@ impl Inline for Caller<'_> {
             self.stats.expansion += cost;
             *self.exposed_stack = true;
         }
-        *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER;
+        *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER && *price != LeafPrice::Resolved;
         self.stats.capture_candidate |= exposes_stack;
         self.stats.word_pairs |= *word_pairs;
         if let Some(slot) = private_slot {
             self.stats.result_slots.push(slot);
         }
-        if *price == LeafPrice::Promoted || lanes {
+        if *price == LeafPrice::Promoted || *price == LeafPrice::Resolved || lanes {
             self.stats.repriced_leaf = true;
-            self.stats.special.record(site, if lanes { "forwarded-lanes" } else { "promoted-leaf" });
+            let reason = if lanes { "forwarded-lanes" } else if *price == LeafPrice::Resolved {
+                "resolved-leaf"
+            } else { "promoted-leaf" };
+            self.stats.special.record(site, reason);
         }
         if self.stats.special.measure && min_budget.0 > 0 && !*indirect_result
             && self.candidates.vector_wrapper(body)
@@ -651,11 +707,12 @@ impl Inline for Caller<'_> {
         }
         self.instructions -= cost;
         self.frame -= frame;
+        self.stats.copied_frame += frame;
         InlineCommand::Inline {
             callee: chosen,
             // A candidate's body is registered as lowered, with its own calls standing, so the
             // calls a copied body brings are considered here, against the same budgets.
-            visit_callee: true,
+            visit_callee: *price != LeafPrice::Resolved,
         }
     }
 }
@@ -810,6 +867,50 @@ mod tests {
         assert_eq!(f.dfg.inst_args(before), &[two]);
         assert_eq!(f.dfg.inst_args(after), &[known]);
         cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+    }
+
+    #[test]
+    fn reprice_surviving_leaf_with_original_frame_and_instruction_costs() {
+        use cranelift_codegen::{cursor::FuncCursor, settings};
+        use crate::compiler::native::optimize::Stats;
+        let mut list = candidates(&[]);
+        let leaf = FuncId::from_u32(1);
+        let helper = FuncId::from_u32(2);
+        list.consider(leaf, &body(1, &[]), 40, false, Hints::default(), &mut 0);
+        let mut wrapper = body(2, &[1]);
+        let block = wrapper.layout.entry_block().unwrap();
+        let last = wrapper.layout.last_inst(block).unwrap();
+        let mut p = FuncCursor::new(&mut wrapper).at_inst(last);
+        for n in 0..18 { p.ins().iconst(I64, n); }
+        list.consider(helper, &wrapper, 16, false, Hints::default(), &mut 0);
+        let original = list.bodies[&helper].limit;
+        assert_eq!(original, SMALL_WRAPPER);
+        // A live call still makes this a wrapper.
+        list.consider_resolved(helper, &wrapper, 16, false, &mut 256);
+        assert_eq!(list.bodies[&helper].limit, original);
+        let mut cx = Context::for_function(wrapper);
+        let mut stats = Stats::default();
+        list.inline(&mut cx, 16, helper, &BTreeMap::new(), &mut stats).unwrap();
+        assert_eq!(stats.copied_frame, 40);
+        let total = 16 + stats.copied_frame;
+        let cost = cx.func.dfg.num_insts();
+        assert!(!cx.func.dfg.ext_funcs.is_empty());
+        list.consider_resolved(helper, &cx.func, total, false, &mut (cost - 1));
+        assert_eq!(list.bodies[&helper].limit, original);
+        let mut fuel = cost;
+        list.consider_resolved(helper, &cx.func, total, false, &mut fuel);
+        assert_eq!(fuel, 0);
+        assert_eq!(list.bodies[&helper].limit, cost);
+        assert_eq!(list.bodies[&helper].frame, 56);
+        for free in [55, 56] {
+            let mut caller = Context::for_function(body(3, &[2]));
+            let mut stats = Stats::default();
+            list.inline(&mut caller, MAX_FRAME_BYTES - free, FuncId::from_u32(3),
+                &BTreeMap::new(), &mut stats).unwrap();
+            assert_eq!(stats.repriced_leaf, free == 56);
+            assert_eq!(caller.func.display().to_string().contains("call fn"), free < 56);
+            cranelift_codegen::verify_function(&caller.func, &settings::Flags::new(settings::builder())).unwrap();
+        }
     }
 
     #[test]
@@ -976,10 +1077,10 @@ mod tests {
 
 // Once direct callbacks have been inlined their private environment can
 // become visible across loop back edges. Keep the original call order.
-pub(super) fn captures(f: &mut ir::Function, typed: bool, reuse: bool, local_fields: bool, sites: Option<&mut String>) -> usize {
-    let loads = literals::promote_fields(f, 64, typed, reuse, local_fields, sites);
+pub(super) fn captures(f: &mut ir::Function, fields: Fields, sites: Option<&mut String>) -> usize {
+    let loads = literals::promote_fields(f, 64, fields, sites);
     if loads != 0 {
-        remove_unobserved_stack_stores(f, typed);
+        remove_unobserved_stack_stores(f, fields != Fields::Words);
     }
     loads
 }
@@ -1005,5 +1106,5 @@ pub(super) fn sparse_candidate(f: &ir::Function) -> bool {
 }
 
 pub(super) fn sparse_fields(f: &mut ir::Function, sites: Option<&mut String>) -> usize {
-    literals::promote_fields(f, 512, true, false, false, sites)
+    literals::promote_fields(f, 512, Fields::Typed, sites)
 }

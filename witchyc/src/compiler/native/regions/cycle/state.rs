@@ -34,7 +34,7 @@ impl Loans<'_> {
             && f.dfg.num_insts() <= budget
     }
 
-    fn selected(&self, base: Value, cell: Field, root: &Root) -> bool {
+    pub(in crate::compiler::native::regions) fn selected(&self, base: Value, cell: Field, root: &Root) -> bool {
         cell.ty == I64
             && cell.start % 8 == 0
             && cell.end <= 512

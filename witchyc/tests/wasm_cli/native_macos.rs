@@ -932,7 +932,8 @@ fn macos_native_data_directory_stages_writes_and_refuses_protected_names() {
     let concurrent = launch();
     assert!(concurrent.status.success(), "{concurrent:?}");
     assert_eq!(fs::read(&temporary).unwrap(), b"in flight");
-    drop(held);
+    // Not by closing it: a process another test is starting may share the open file.
+    held.unlock().unwrap();
 
     let run = launch();
     assert!(run.status.success(), "{run:?}");

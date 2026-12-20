@@ -1,0 +1,15 @@
+// An `Option<&mut T>` in a record is given another.
+import console
+
+type Box2<'a>:
+    at: Option<&'a mut U64>
+    n: U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut b = Box2(None, 1)
+    b.at = Some(&mut x)
+    if let Some(at) = &mut b.at:
+        **at = 6
+    console.print_int(x)

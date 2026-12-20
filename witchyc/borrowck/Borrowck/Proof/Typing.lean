@@ -125,9 +125,17 @@ theorem ChainOK.keep {m m' W l} (ht : LoanTree m) (hc : ChainOK env fr ext m W l
   rw [hs p hpc] at hrp
   exact hpin p rp hp hrp hk pos (hpos d hd rd p hrd hp ⟨rp, hrp, hk⟩ pos hr)
 
-/-- The same loan table, and no new holder. -/
-theorem ChainOK.congr {m m' W l} (hlo : m'.loans = m.loans)
-    (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p) (hc : ChainOK env fr ext m W l) :
+/-- No `&mut` parent on `l`'s chain gains a holder from `m` to `m'`. -/
+def NoNew (m m' : Mem) (l : Nat) : Prop :=
+  ∀ e ∈ chainOf m l, ∀ re p, m.loans e = some re → re.parent = some p → MutL m p →
+    ∀ pos, RefAt m' pos p → RefAt m pos p
+
+theorem NoNew.of_pos {m m' : Mem} (h : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p) (l : Nat) :
+    NoNew m m' l := fun _ _ _ p _ _ hm pos hr => h pos p hm hr
+
+/-- The same loan table, and no new holder of a `&mut` parent on the chain. -/
+theorem ChainOK.congr' {m m' W l} (hlo : m'.loans = m.loans)
+    (hpos : NoNew m m' l) (hc : ChainOK env fr ext m W l) :
     ChainOK env fr ext m' W l := by
   intro d hd
   rw [chainOf_congr hlo] at hd
@@ -135,7 +143,12 @@ theorem ChainOK.congr {m m' W l} (hlo : m'.loans = m.loans)
   refine ⟨rd, by rw [hlo]; exact hrd, ha, hcov.imp_right fun h hp => h (Pure.congr hlo.symm hp),
     fun p rp hp hrp hk pos hr => ?_⟩
   rw [hlo] at hrp
-  exact hpin p rp hp hrp hk pos (hpos pos p ⟨rp, hrp, hk⟩ hr)
+  exact hpin p rp hp hrp hk pos (hpos d hd rd p hrd hp ⟨rp, hrp, hk⟩ pos hr)
+
+/-- The same loan table, and no new holder. -/
+theorem ChainOK.congr {m m' W l} (hlo : m'.loans = m.loans)
+    (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p) (hc : ChainOK env fr ext m W l) :
+    ChainOK env fr ext m' W l := hc.congr' hlo (NoNew.of_pos hpos l)
 
 /-- Every chain in force for sets whose sites satisfy `C` keeps its records, and no cell gains a
 reference. -/
@@ -552,15 +565,15 @@ theorem ValOK_toks_alive {m S} {t : Ty} {v : Val} (h : ValOK env fr ext m S t v)
       exact LVOK_tok this
     | _ => rw [hfi] at hlx; simp at hlx
 
-theorem LVOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
-    {t : Leaf} {lv : LV}
+theorem LVOK_tokmap' {m m' S} (hlo : m'.loans = m.loans)
+    {t : Leaf} {lv : LV} (hpos : ∀ a l, lv = .ref a l → NoNew m m' l)
     (h : ∀ x, lv = .tok x → ∀ r, m.toks x = some r → r.alive = true →
       ∃ r', m'.toks x = some r' ∧ r'.alive = true ∧ r'.kind = r.kind)
     (hv : LVOK env fr ext m S t lv) : LVOK env fr ext m' S t lv := by
   cases t with
   | ref k lt pt =>
     obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, hw⟩ := hv
-    exact ⟨a, l, r, h1, by rw [hlo]; exact h2, h3, h4, h5, h6.congr hlo hpos, hw.imp_right (·.congr hlo)⟩
+    exact ⟨a, l, r, h1, by rw [hlo]; exact h2, h3, h4, h5, h6.congr' hlo (hpos a l h1), hw.imp_right (·.congr hlo)⟩
   | base b =>
     cases b <;> simp only [LVOK, BaseVal, TokVal] at hv ⊢
     all_goals first
@@ -569,22 +582,31 @@ theorem LVOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL 
          obtain ⟨r', h1', h2', h3'⟩ := h x rfl r h1 h2
          exact ⟨x, r', rfl, h1', h2', h3'.trans h3⟩)
 
-theorem ValOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
-    {t : Ty} {v : Val}
+theorem ValOK_tokmap' {m m' S} (hlo : m'.loans = m.loans)
+    {t : Ty} {v : Val} (hpos : ∀ l ∈ v.loans, NoNew m m' l)
     (h : ∀ x ∈ v.toks, ∀ r, m.toks x = some r → r.alive = true →
       ∃ r', m'.toks x = some r' ∧ r'.alive = true ∧ r'.kind = r.kind)
     (hv : ValOK env fr ext m S t v) : ValOK env fr ext m' S t v := by
   cases t with
   | leaf l =>
     obtain ⟨lv, rfl, hlv⟩ := hv
-    refine ⟨lv, rfl, LVOK_tokmap hlo hpos (fun x hx => h x (by subst hx; simp [Val.toks])) hlv⟩
+    refine ⟨lv, rfl, LVOK_tokmap' hlo (fun a l e => hpos l (by subst e; simp [Val.loans]))
+      (fun x hx => h x (by subst hx; simp [Val.toks])) hlv⟩
   | adt a args =>
     obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := hv
-    refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => LVOK_tokmap hlo hpos ?_ (h5 i hi1 hi2)⟩
+    refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => LVOK_tokmap' hlo
+      (fun a l e => hpos l (refOf_mem_loans hi2 e)) ?_ (h5 i hi1 hi2)⟩
     intro x hx
     apply h x
     simp only [Val.toks, List.mem_filterMap]
     exact ⟨fs[i], List.getElem_mem hi2, by rw [hx]⟩
+
+theorem ValOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
+    {t : Ty} {v : Val}
+    (h : ∀ x ∈ v.toks, ∀ r, m.toks x = some r → r.alive = true →
+      ∃ r', m'.toks x = some r' ∧ r'.alive = true ∧ r'.kind = r.kind)
+    (hv : ValOK env fr ext m S t v) : ValOK env fr ext m' S t v :=
+  ValOK_tokmap' hlo (fun l _ => NoNew.of_pos hpos l) h hv
 
 /-- The type of a value depends only on the loan and token tables and the cells. -/
 theorem ValOK_congr {m m' S} (hlo : m'.loans = m.loans) (htk : m'.toks = m.toks)

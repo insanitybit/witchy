@@ -33,7 +33,7 @@ pub(in crate::compiler::native) fn candidate(
             .is_some_and(|i| f.dfg.insts[i].opcode() == Op::Jump)
 }
 
-fn field(f: &Function, flow: &Flow, i: Inst) -> Option<(Value, Field)> {
+pub(super) fn field(f: &Function, flow: &Flow, i: Inst) -> Option<(Value, Field)> {
     let d = &f.dfg;
     let (value, addr, offset, flags) = match d.insts[i] {
         Data::Load {

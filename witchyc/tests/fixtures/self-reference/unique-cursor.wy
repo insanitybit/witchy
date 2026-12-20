@@ -1,0 +1,47 @@
+// A buffer and a cursor that writes it, in one record: the cursor's own numbers change too.
+import console
+import vec
+
+type Cursor<'a>:
+    at: &'a mut [U64]
+    index: U64
+
+impl<'a> Cursor<'a>:
+    fn put(self: &mut Cursor<'a>, value: U64):
+        self.at[self.index] = value
+        self.index += 1
+
+type Writer:
+    items: Vec<U64>
+    cursor: Cursor<'self.items>
+
+impl Writer:
+    fn put(self: &mut Writer, value: U64) -> Bool:
+        if self.cursor.index >= self.cursor.at.len():
+            return false
+        self.cursor.at[self.cursor.index] = value
+        self.cursor.index += 1
+        return true
+
+impl Discard for Writer:
+    fn discard(self: Writer):
+        let Writer(items, cursor) = self
+        items.close()
+
+fn writer(allocator: &Allocator) -> Writer:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..4:
+        let _ = items.push_mut(allocator, i + 1)
+    let cursor = Cursor(items.deref_mut(), 0)
+    return Writer(items, cursor)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut w = writer(&allocator)
+    for i in 0..6:
+        if !w.put(i * 10):
+            break
+    let Writer(items, cursor) = w
+    console.print_int(cursor.index)
+    for i in 0..4:
+        console.print_int(items[i])
+    items.close()

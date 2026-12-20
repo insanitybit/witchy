@@ -1,0 +1,17 @@
+// Refused: lent across the pause.
+import console
+import tasks
+
+type Slot<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn work(seed: U64) suspends:
+    let mut x: U64 = seed
+    let held = Slot(&mut x, 1)
+    x = 4
+    pause(1)
+    *held.at += 10
+
+fn main(console: Console<Write>):
+    console.print_int(1)

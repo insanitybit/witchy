@@ -22,7 +22,17 @@
 use super::{logical_body::Function, proof_body::Prepared};
 use std::collections::{BTreeMap, BTreeSet};
 
-struct Entry { name: String, definition: u32, standard: bool, calls: Vec<u32>, required: bool }
+/// Which of the program's files are the standard library's (`Catalog::of`).
+pub(super) fn standard_files(source: &str, syntax: &crate::ast::Program) -> Vec<bool> {
+    let files = syntax.starts.len();
+    (0..files).map(|file| {
+        let (start, end) = (syntax.starts[file], syntax.starts.get(file + 1).copied().unwrap_or(source.len()));
+        syntax.packages.len() == files && syntax.packages[file].1
+            && source.get(start..end).is_some_and(super::files::standard_text)
+    }).collect()
+}
+
+struct Entry { name: String, definition: u32, standard: bool, calls: Vec<u32>, required: bool, unchecked: bool }
 /// Each function's name, definition, call edges and whether its file is the standard library's:
 /// taken before instance planning consumes the checked program.
 pub(super) struct Catalog { functions: Vec<Entry> }
@@ -31,16 +41,11 @@ impl Catalog {
     /// came in through `import NAME`) and its text in `source` is, line for line, a file the
     /// compiler ships (files.rs `standard_text`): a program's file, a test adapter's or a package's
     /// is never taken for one, whatever its imports say.
-    pub(super) fn of(source: &str, syntax: &crate::ast::Program, functions: &[Function]) -> Self {
-        let files = syntax.starts.len();
-        let standard: Vec<bool> = (0..files).map(|file| {
-            let (start, end) = (syntax.starts[file], syntax.starts.get(file + 1).copied().unwrap_or(source.len()));
-            syntax.packages.len() == files && syntax.packages[file].1
-                && source.get(start..end).is_some_and(super::files::standard_text)
-        }).collect();
-        Self { functions: functions.iter().map(|f| Entry {
+    pub(super) fn of(source: &str, syntax: &crate::ast::Program, functions: &[Function], effects: &[super::effects::Facts]) -> Self {
+        let standard = standard_files(source, syntax);
+        Self { functions: functions.iter().zip(effects).map(|(f, facts)| Entry {
             name: f.name.clone(), definition: f.definition.0, standard: standard.get(f.module as usize).copied().unwrap_or(false),
-            calls: f.calls.iter().map(|edge| edge.definition.0).collect(), required: f.required,
+            calls: f.calls.iter().map(|edge| edge.definition.0).collect(), required: f.required, unchecked: f.unchecked && facts.contracted,
         }).collect() }
     }
     pub(super) fn unreached_by_plan(&self, plan: &super::instances::Plan) -> Unreached {
@@ -82,6 +87,7 @@ impl Catalog {
         for (name, entries) in by_name {
             if entries.iter().all(|index| !kept[*index]) {
                 unreached.names.insert(name.to_string());
+                if entries.iter().any(|index| self.functions[*index].unchecked) { unreached.unchecked.insert(name.to_string()); }
                 unreached.definitions.extend(entries.iter().map(|index| self.functions[*index].definition));
             }
         }
@@ -92,7 +98,9 @@ impl Catalog {
 /// Standard-library functions no emitted function can call: their obligations are not sent, and
 /// the report names each one that had any.
 #[derive(Default, Clone)]
-pub(super) struct Unreached { names: BTreeSet<String>, definitions: BTreeSet<u32> }
+pub(super) struct Unreached { names: BTreeSet<String>, definitions: BTreeSet<u32>,
+    /// Those of `names` with a contract and a body this build did not check, so with no goals.
+    unchecked: BTreeSet<String> }
 /// The definition under `scalar_vc`'s `*_PROVED` flags, which take bits 29 and up.
 const DEFINITION: u32 = (1 << 29) - 1;
 impl Unreached {
@@ -101,7 +109,7 @@ impl Unreached {
     /// after the obligations (empty when none was).
     pub(super) fn select(&self, mut prepared: Prepared) -> (Prepared, String) {
         if self.names.is_empty() { return (prepared, String::new()); }
-        let mut left = BTreeSet::new();
+        let mut left = self.unchecked.clone();
         prepared.goals.retain(|goal| match &goal.source {
             Some(identity) if self.names.contains(&identity.function) => { left.insert(identity.function.clone()); false }
             _ => true,
@@ -134,7 +142,7 @@ mod tests {
         let logical = super::super::check::program(&syntax).unwrap();
         let prepared = super::super::source_vc::prepare_with_sites(&logical).unwrap();
         let all = names(&prepared.goals);
-        let catalog = super::Catalog::of(&source, &syntax, &logical.functions);
+        let catalog = super::Catalog::of(&source, &syntax, &logical.functions, &logical.effects);
         let plan = super::super::instances::prepare(logical).unwrap();
         let (kept, left_out) = catalog.unreached_by_plan(&plan).select(prepared);
         let kept = names(&kept.goals);
@@ -205,7 +213,7 @@ mod tests {
     #[test]
     fn a_name_left_out_is_only_ever_the_librarys_and_unreached() {
         let entry = |name: &str, definition: u32, standard: bool, calls: &[u32], required: bool| super::Entry {
-            name: name.into(), definition, standard, calls: calls.to_vec(), required };
+            name: name.into(), definition, standard, calls: calls.to_vec(), required, unchecked: false };
         let catalog = super::Catalog { functions: vec![
             entry("shared", 0, true, &[], false), entry("shared", 1, false, &[], false), // a program's function of a library function's name
             entry("twice", 2, true, &[], false), entry("twice", 3, true, &[], false),    // one of two reached

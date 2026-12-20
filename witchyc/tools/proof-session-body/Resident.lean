@@ -66,10 +66,9 @@ private structure Request where
   bytes : Nat
   marker : String
   deriving BEq
-private def request (input : IO.FS.Stream) (binding nonce : String) (seq : Nat) (nextQueue : Option Nat := none) : IO Request := do
+private def request (input : IO.FS.Stream) (binding nonce : String) (seq : Nat) : IO Request := do
   let j ← readFrame input
   let op ← checked (j.getObjValAs? String "op")
-  let seq := if op == "QUEUE" then nextQueue.getD 0 else seq
   require ((← checked (j.getObjValAs? Nat "v")) == 2 &&
     (← checked (j.getObjValAs? String "binding")) == binding &&
     (← checked (j.getObjValAs? String "nonce")) == nonce &&
@@ -300,13 +299,18 @@ private def elaborate (base : Environment) (nonce : String) (seq : Nat)
       messages := messages ++ state.messages
   return (env, messages)
 
+-- The compiler limits a request by its CPU time and stops this process itself. This alarm counts
+-- elapsed time, so it is the compiler's elapsed ceiling (proof_deadline.rs): a shorter one would
+-- refuse a sound proof for waiting on a busy machine.
+private def ceiling : UInt32 := 60
+
 -- The task manager is bounded; process collects diagnostics from all command snapshots.
 @[export witchy_resident_main]
 unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
   setRuntimeMemory (2048 * 1024 * 1024)
   require (Lean.versionString == "4.37.0" && hex binding 64 && hex nonce 32) "entry identity refused"
   let input ← IO.getStdin
-  deadline 10
+  deadline ceiling
   let load ← request input binding nonce 0
   require (load.op == "LOAD" && emptyPayload load) "LOAD required"
   let file := System.FilePath.mk root / "fixed-header.snap"
@@ -324,36 +328,16 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
   reply binding nonce load "loaded-untrusted"
   deadline 0
   let mut installed : Option (String × Environment × Bool) := none
-  let mut queued : Array (Request × String × Task (Except IO.Error (Environment × MessageLog))) := #[]
-  let mut queueStart := 1
   let operationLimit := 16
   for seq in [1:operationLimit + 2] do
-    if queued.isEmpty then queueStart := seq
-    let mut r ← request input binding nonce seq (some (queueStart + queued.size))
-    while r.op == "QUEUE" do
-      deadline 10
-      require ((← useFixedHeader) && seq == queueStart && queued.size < 8 && r.seq ≤ operationLimit &&
-        r.context == load.context && r.body == zero && installed.isNone) "queued check state refused"
-      let body ← readModule input r "WitchyScalar"
-      let ticket := r
-      let start ← IO.monoMsNow
-      let task ← IO.asTask do
-        let result ← elaborate imported nonce ticket.seq "WitchyScalar" ticket.marker body localsOnly
-        require ((← IO.monoMsNow) - start ≤ 10000) "queued check deadline"
-        return result
-      queued := queued.push (ticket, body, task)
-      reply binding nonce r "queued"
-      -- An unresponsive client must not leave a speculative task running.
-      deadline 10
-      r ← request input binding nonce seq (some (queueStart + queued.size))
-
+    let r ← request input binding nonce seq
     require (r.context == load.context) "context mismatch"
     if r.op == "STOP" then
-      require (emptyPayload r && queued.isEmpty) "STOP payload or outstanding checks refused"
+      require (emptyPayload r) "STOP payload refused"
       reply binding nonce r "closed"
       return 0
     require (seq ≤ operationLimit && (r.op == "INSTALL_BODY" || r.op == "CHECK")) "operation/STOP reservation refused"
-    deadline 10
+    deadline ceiling
     let isInstall := r.op == "INSTALL_BODY"
     let mut base := imported
     let mut reuseInline := false
@@ -367,15 +351,11 @@ unsafe def residentMain (root binding nonce : String) : IO UInt32 := do
     let scope := if isInstall then "WitchyBody_" ++ r.body else "WitchyScalar"
     let body ← readModule input r scope
     reply binding nonce r "begin"
-    let (env, messages) ← if let some (q, original, task) := queued[seq - queueStart]? then do
-      require ({q with op := "CHECK"} == r && original == body) "queued check identity mismatch"
-      IO.ofExcept task.get
-    else elaborate base nonce seq scope r.marker body localsOnly (reuseInline := reuseInline)
+    let (env, messages) ← elaborate base nonce seq scope r.marker body localsOnly (reuseInline := reuseInline)
     let okay ← auditMessages messages scope r.marker isInstall
     let okay := okay && env.header.trustLevel == 0 && (!isInstall || installInventory env scope localsOnly)
     reply binding nonce r (if okay then "ok" else "error")
-    if seq + 1 == queueStart + queued.size then queued := #[]
-    deadline (if queued.isEmpty then 0 else 10)
+    deadline 0
     if !okay then return 1 -- sticky terminal failure; no later request/fallback
     if isInstall then installed := some (r.body, env, r.marker == s!"WITCHY_RING_SUPPORT_INSTALL_V2:{r.body}:1")
     -- CHECK env deliberately discarded. ZERO always used imported, not library.

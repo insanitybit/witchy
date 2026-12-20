@@ -1,0 +1,15 @@
+// Refused: it is lent.
+import console
+
+type H<'a>:
+    at: Option<&'a mut U64>
+    n: U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut h = H(Some(&mut x), 1)
+    if let Some(at) = &mut h.at:
+        h.at = Some(&mut y)
+        **at = 4
+    console.print_int(h.n)

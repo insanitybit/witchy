@@ -1,0 +1,72 @@
+// Refused: what a `&mut` in a record writes is not seen by this proof.
+import console
+
+type Span<'a>:
+    start: &'a U64
+    limit: U64
+type Hand<'a>:
+    limit: &'a mut U64
+
+sealed type Scratch<T>:
+    backing: Allocation<T>
+    used: U64
+    limit: U64
+    invariant memory.prefix(backing, used, limit)
+
+fn clear_prefix<T>(backing: &mut Allocation<T>, used: U64, limit: U64):
+    requires memory.prefix(backing, used, limit)
+    ensures memory.prefix(backing, 0, limit)
+    proof:
+        auto
+    memory.take_prefix_unchecked(backing, used)
+
+fn cleared<T>(input: Scratch<T>) -> Scratch<T>:
+    ensures result.used == 0
+    ensures result.limit == old(input.limit)
+    proof:
+        auto
+    let used = input.used
+    let mut limit = input.limit
+    let mut backing = input.backing
+    let hand = Hand(&mut limit)
+    *hand.limit = 0
+    clear_prefix(&mut backing, used, limit)
+    return Scratch(backing, 0, limit)
+
+fn seed<T>(allocator: &Allocator, first: T, second: T) -> Result<Scratch<T>, U64>:
+    ensures match result:
+        Ok(storage):
+            storage.used == 2
+            storage.limit == 3
+        Err(code):
+            true
+    proof:
+        auto
+    let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, 3)
+    let Ok(input) = made else Err(code):
+        return Err(code)
+    let mut backing = input
+    memory.init_unchecked(&mut backing, 0, first)
+    memory.init_unchecked(&mut backing, 1, second)
+    return Ok(Scratch(backing, 2, 3))
+
+fn release<T>(input: Scratch<T>):
+    ensures memory.released(old(input.backing))
+    proof:
+        auto
+    let used = input.used
+    let limit = input.limit
+    let mut backing = input.backing
+    clear_prefix(&mut backing, used, limit)
+    memory.release_allocation(backing, limit)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let seven: U8 = 7
+    let nine: U8 = 9
+    let made = seed(&allocator, seven, nine)
+    let Ok(full) = made else Err(_):
+        console.print_int(995)
+        return
+    let clean = cleared(full)
+    console.print_int(clean.used)
+    release(clean)

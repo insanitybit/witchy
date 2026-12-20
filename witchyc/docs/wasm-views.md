@@ -58,8 +58,8 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    until nothing changes ([flow-sensitive loans](wasm-references.md#flow-sensitive-loans)).
    A view whose disposal reads what it borrows, or one in a function with a
    contract, is still assigned only a value that borrows from what it already
-   borrows. A reference field is never assigned, and neither is a view inside a
-   record.
+   borrows. A field that is a reference, or a view inside a record, is assigned as well; the
+   view keeps what it borrowed before.
 4. **Opened, each name keeps every loan.** `let Two(a, b) = pair` gives each
    name that holds a reference every loan the opened value carries, kept to that
    name's own last use, as a field read does: longer than needed, never shorter
@@ -145,8 +145,9 @@ number, a copied record, a `&U`, a `&str` or slice, a view (`Span`), a generator
 borrowed container, a closure that captured a reference, a sum that holds `&` references
 (`Option<&T>`, `Result<Span, U64>`). With `Any` it may also be an owner, or a record or sum
 that owns one thing and borrows another; the value is moved and ended once, as under `Any`.
-A reference to a view is one too (`&Seen`). Never: a `&mut U` or a value that holds one, a
-capability. Until 2026-12-10 a parameter took one only where it was declared `Borrowed`;
+A reference to a view is one too (`&Seen`). A `&mut U`, or a value that
+holds one, is given for a parameter bounded `Any`, which moves its values, and never for a
+plain `T`, which copies them. A capability is never a type argument. Until 2026-12-10 a parameter took one only where it was declared `Borrowed`;
 that kind is gone (docs/decisions.md).
 
 `T: 'static` says the type holds no reference that could end: a type parameter so bounded
@@ -247,9 +248,28 @@ calls, matches, returns. Views use those paths unchanged. What was added:
 
 ## Proofs
 
-No proof reads a view. A function with a contract cannot have one as a
-parameter, a result or a value, and a type that holds a reference states no
-invariant. A view's own claims, such as `from <= to` for `Span`, hold by
+A proof over numbers follows a view as it does any record: one may be given,
+made, copied, taken apart, held in a sum and given back. A clause names its
+numbers, and what its references point at: `*view.n`, `view.point.x`,
+`*outer.view.n`.
+
+    fn next(view: View) -> U64:
+        requires *view.n < 100
+        ensures result == old(*view.n) + 1
+
+What is known of `*view.n` is kept under the path from the local that holds the
+view. Nothing writes behind an `&` while it is in use, so that stays known until
+the local or the field is assigned. Behind a `&mut` field a write in place (`*r.n = v`, `r.point.x += 1`)
+is followed, and what is known ends at a reborrow that is kept and at a call given the record or
+the field, after which the callee's `ensures` says. Two views of
+one place are two paths, and what is known of one is not known of the other. A
+number behind a reference to what holds a cell or a pool is not followed.
+Fixtures: `views/contract-field*.wy`.
+
+The proofs about an `Allocation` and about a record's buffers follow a view of `&` references
+(`views/proof-buffer*.wy`). One that holds a `&mut` is refused there: those proofs keep one value
+for each place and would not see a write through a second name. A
+type that holds a reference states no invariant. A view's own claims, such as `from <= to` for `Span`, hold by
 construction in a sealed type's file and are not checked.
 
 ## What is trusted
@@ -298,17 +318,3 @@ Strings while one of them is cleared.
 
 This rule is in the borrow checker (`src/compiler/check/statements.rs`, `Choose` and `Yield`) and
 is tested, not proved.
-
-## Not yet
-
-- `&view.reference.field`, and an index into what a held reference points at: bind the
-  reference with `let` first. A place reaches through one reference, held in a local. A read
-  or a write does not need the name ([references](wasm-references.md#through-a-reference-no-name-holds)).
-- A reference to a value of a type parameter that is itself a bare reference (the
-  limits under "A view as a type argument" above).
-- A field that points at a view (`&'a mut Vec<&'b T>`): a record
-  holds `&'a mut T` of a value that holds no reference (`lifetimes/cursor-field.wy`,
-  [references](wasm-references.md#references-held-in-records-and-containers)).
-- One set of loans per lifetime of a value held in a local: a `Pair<'a, 'b>` keeps
-  what both name lent (`tests/pending/lifetimes/pair.wy`).
-- `for item in view`.

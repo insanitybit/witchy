@@ -34,7 +34,8 @@ impl Checker<'_> {
     pub(super) fn deref_call(&mut self, expr: &a::Expr, expected: Option<Ty>) -> Result<Option<Expr>> {
         let a::Expression::Call(callee, arguments) = &expr.kind else { return Ok(None) };
         let a::Expression::Field(receiver, method) = &callee.kind else { return Ok(None) };
-        if method != "deref" || !arguments.is_empty() { return Ok(None); }
+        let unique = method == "deref_mut";
+        if !(unique || method == "deref") || !arguments.is_empty() { return Ok(None); }
         let a::Expression::Name(name) = &receiver.kind else { return Ok(None) };
         let Some(local) = self.scope.get(name).copied() else { return Ok(None) };
         let (owner, borrowed) = match local.ty {
@@ -43,18 +44,23 @@ impl Checker<'_> {
         };
         if !self.stable_deref(owner) { return Ok(None); }
         let boxed = matches!(owner, Ty::OwnedBox(_));
+        // `x.deref_mut()` is what `for item in &mut x` walks (`elements_mut`).
+        let method = if unique { "elements_mut" } else { "deref" };
         // The method is the standard library's, not one a program wrote under the name.
         if !boxed {
             let Some(owner) = self.layouts.nominal(owner).map(str::to_string) else { return Ok(None) };
-            let key = crate::compiler::methods::name(&owner, "deref");
-            if !self.signatures.get(&key).is_some_and(|sig| self.reach.packages.is_empty() || self.reach.standard(sig.module)) { return Ok(None); }
+            let key = crate::compiler::methods::name(&owner, method);
+            if !self.signatures.get(&key).is_some_and(|sig| self.reach.packages.is_empty() || self.reach.standard(sig.module)) {
+                return if unique { Err(error(format!("a `{}` lends what it keeps on the heap for reading only (`.deref()`)", owner.split('@').next().unwrap_or(&owner)))) } else { Ok(None) };
+            }
         }
         let call = if boxed {
-            let lent = if borrowed { (**receiver).clone() } else { a::Expr { kind: a::Expression::Unary("&", receiver.clone()), span: receiver.span.clone() } };
-            let function = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name("memory".into()), span: callee.span.clone() }), "box_ref".into()), span: callee.span.clone() };
+            let lent = if borrowed { (**receiver).clone() } else { a::Expr { kind: a::Expression::Unary(if unique { "&mut" } else { "&" }, receiver.clone()), span: receiver.span.clone() } };
+            let function = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name("memory".into()), span: callee.span.clone() }), (if unique { "box_mut" } else { "box_ref" }).into()), span: callee.span.clone() };
             a::Expr { kind: a::Expression::Call(Box::new(function), vec![lent]), span: expr.span.clone() }
         } else {
-            let Some(written) = self.method_call(expr)? else { return Ok(None) };
+            let named = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(receiver.clone(), method.into()), span: callee.span.clone() }), Vec::new()), span: expr.span.clone() };
+            let Some(written) = self.method_call(&named)? else { return Ok(None) };
             written
         };
         let mark = self.carried.len();
@@ -63,14 +69,16 @@ impl Checker<'_> {
         let heap = self.path_loan(local.id, vec![DEREF]);
         let mut moved = Vec::new();
         for loan in &mut self.carried[mark..] {
-            if *loan == local.id { *loan = heap; moved.push(local.id); }
+            if *loan & !UNIQUE == local.id { moved.push(*loan); *loan = heap | (*loan & UNIQUE); }
         }
         self.release(&moved);
-        self.lend_again(&vec![heap; moved.len()]);
+        self.lend_again(&moved.iter().map(|loan| heap | (loan & UNIQUE)).collect::<Vec<_>>());
         Ok(Some(value))
     }
     /// Whether a loan is on what `local` keeps on the heap, and nothing else of it.
-    pub(super) fn on_heap(&self, loan: u32, local: u32) -> bool { loan & UNIQUE == 0 && self.decode(loan) == (local, &[DEREF][..]) }
+    pub(super) fn on_heap(&self, loan: u32, local: u32) -> bool { loan & UNIQUE == 0 && self.in_heap(loan, local) }
+    /// The same, whether the loan is shared or unique (`x.deref_mut()`).
+    fn in_heap(&self, loan: u32, local: u32) -> bool { self.decode(loan) == (local, &[DEREF][..]) }
     /// Before the values of a literal of a record with `'self` fields are checked: each owner
     /// field given a local that values borrow takes it only where every loan on it is on its
     /// heap contents and every holder of one is moved into a field that names `'self` of that
@@ -86,17 +94,19 @@ impl Checker<'_> {
             let a::Expression::Name(name) = &arg.kind else { continue };
             let Some(local) = self.scope.get(name).copied() else { continue };
             if matches!(local.ty, Ty::Borrow { .. }) || !self.kept(local.id) { continue; }
+            // Kept in the record itself: nothing borrows it before it is there.
+            if !self.stable_deref(local.ty) { continue; }
             let field = &fields[owner as usize];
             let dependents: Vec<(usize, &a::Expr)> = standing.iter().filter(|(_, o)| *o == owner).filter_map(|(d, _)| args.get(*d as usize).map(|a| (*d as usize, a))).collect();
             let holders: Vec<u32> = self.holds.iter().filter(|(_, held)| held.loans.iter().any(|loan| self.overlaps(*loan, local.id))).map(|(holder, _)| *holder).collect();
-            let mut count = 0;
+            let mut count = (0, 0);
             for holder in &holders {
                 let shown = self.local_name(*holder).map_or_else(|| "a value with no name".to_string(), |n| format!("`{n}`"));
                 for loan in self.holds[holder].loans.iter().copied().filter(|loan| self.overlaps(*loan, local.id)) {
-                    if !self.on_heap(loan, local.id) {
+                    if !self.in_heap(loan, local.id) {
                         return Err(Diagnostic::new("W0401", arg.span.clone(), format!("`{name}` is moved into `{record}` while {shown} borrows `{name}` itself, not only what it keeps on the heap: a field of `{record}` may borrow `{field}`'s heap contents, which stay where they are when `{name}` moves, and nothing else of it. Borrow them with `{name}.deref()`")));
                     }
-                    count += 1;
+                    if loan & UNIQUE == 0 { count.0 += 1 } else { count.1 += 1 }
                 }
                 let moved_in = dependents.iter().any(|(_, a)| matches!(&a.kind, a::Expression::Name(n) if self.scope.get(n).is_some_and(|l| l.id == *holder)));
                 if !moved_in {
@@ -105,7 +115,7 @@ impl Checker<'_> {
                 }
             }
             let (shared, unique) = self.related(local.id);
-            if unique != 0 || shared != count || self.carried.iter().any(|loan| self.overlaps(*loan, local.id)) {
+            if (shared, unique) != count || self.carried.iter().any(|loan| self.overlaps(*loan, local.id)) {
                 // The lowering's own record (parser/generator.rs), which no source names.
                 if record.contains(crate::parser::generator::KEPT_RECORD) {
                     let held: Vec<String> = dependents.iter().filter_map(|(_, a)| match &a.kind { a::Expression::Name(n) => Some(format!("`{n}`")), _ => None }).collect();
@@ -114,7 +124,7 @@ impl Checker<'_> {
                 return Err(Diagnostic::new("W0401", arg.span.clone(), format!("`{name}` is moved into `{record}` while it is lent elsewhere than to values given to the record's `'self.{field}` fields: end that loan first")));
             }
             for holder in holders {
-                let ended: Vec<u32> = self.holds[&holder].loans.iter().copied().filter(|loan| self.on_heap(*loan, local.id)).collect();
+                let ended: Vec<u32> = self.holds[&holder].loans.iter().copied().filter(|loan| self.in_heap(*loan, local.id)).collect();
                 let held = self.holds.get_mut(&holder).expect("listed");
                 held.loans.retain(|loan| !ended.contains(loan));
                 for position in held.positions.iter_mut().flatten() { position.retain(|loan| !ended.contains(loan)); }
@@ -127,10 +137,27 @@ impl Checker<'_> {
                 // next step takes the record apart into names of its own (parser/generator.rs
                 // `Flattener::slot`).
                 let lowered = record.contains(crate::parser::generator::KEPT_RECORD);
-                if self.layouts.properties(self.locals[holder as usize].ty).copy && !lowered { self.standing_copies.push(holder); }
+                if (self.layouts.properties(self.locals[holder as usize].ty).copy || matches!(self.locals[holder as usize].ty, Ty::Borrow { .. })) && !lowered { self.standing_copies.push(holder); }
             }
         }
         Ok(())
+    }
+    /// A `&mut` local given by name to a `'self` field is lent on, as any is, which puts a loan on
+    /// the local itself. Where the local gave its loans to this literal (`standing_literal`) it is
+    /// used up here (`standing_settled`), and that loan ends. A parameter's stays: it stands for
+    /// what the caller lent.
+    pub(super) fn standing_given(&mut self, ty: Ty, args: &[a::Expr], mark: usize, each: &mut [(Vec<u32>, Option<Vec<Vec<u32>>>)]) {
+        for (dependent, _) in self.layouts.standing(ty).to_vec() {
+            let Some(a::Expression::Name(name)) = args.get(dependent as usize).map(|arg| &arg.kind) else { continue };
+            let Some(local) = self.scope.get(name).copied() else { continue };
+            if local.id < self.parameters || !matches!(local.ty, Ty::Borrow { mutable: true, .. }) || !self.standing_copies.contains(&local.id) { continue; }
+            let own: Vec<u32> = self.carried[mark..].iter().copied().filter(|loan| self.decode(*loan).0 == local.id).collect();
+            let mut at = 0;
+            let carried = std::mem::take(&mut self.carried);
+            self.carried = carried.into_iter().filter(|loan| { at += 1; at <= mark || !own.contains(loan) }).collect();
+            self.release(&own);
+            each[dependent as usize].0.retain(|loan| !own.contains(loan));
+        }
     }
     /// After the values of such a literal are checked: a value given to a `'self` field carries
     /// no loan of its own (the record's loans are on its own field), and neither does a value
@@ -146,6 +173,39 @@ impl Checker<'_> {
                 return Err(Diagnostic::new("W0401", args[at as usize].span.clone(), format!("the value given for `{}` borrows {lent}: the field `{}` of `{record}` {what} `{}`, given in the same literal (`{}.deref()`)", fields[at as usize], fields[at as usize], fields[*owner as usize], fields[*owner as usize])));
             }
         }
+        Ok(())
+    }
+    /// Whether `place` is a `'self` field of a `!Move` record that borrows a sibling kept in the
+    /// record itself. No value made before the record can borrow that, so the field is made
+    /// empty and assigned (`c.at = Some(&c.value)`, `standing_tied`).
+    pub(super) fn standing_inline(&mut self, place: &Place) -> bool {
+        if !self.layouts.any_immovable() || !self.layouts.properties(place.ty).copy { return false; }
+        let Some((level, ty, ordinal, true)) = self.standing_step(place) else { return false };
+        if level + 1 != place.projections.len() || !self.layouts.immovable_type(ty) { return false; }
+        let fields: Vec<Ty> = self.layouts.get(ty).map(|r| r.fields.iter().map(|f| f.ty).collect()).unwrap_or_default();
+        let owners: Vec<u32> = self.layouts.standing(ty).iter().filter(|(d, _)| *d == ordinal).map(|(_, o)| *o).collect();
+        owners.into_iter().all(|owner| !self.stable_deref(fields[owner as usize]))
+    }
+    /// What such a field is given borrows the sibling it names, of the same record, shared, and
+    /// nothing else. The record stays where it is and that sibling is never written, so the
+    /// loans are the record's own from here: what is read out of the field borrows the record.
+    pub(super) fn standing_tied(&mut self, place: &Place, mark: usize) -> Result<()> {
+        let Some((_, ty, ordinal, _)) = self.standing_step(place) else { return Ok(()) };
+        let at = self.loan_id(place);
+        let (root, path) = { let (root, path) = self.decode(at); (root, path.to_vec()) };
+        let within = path.len().saturating_sub(1);
+        let owners: Vec<u32> = self.layouts.standing(ty).iter().filter(|(d, _)| *d == ordinal).map(|(_, o)| *o).collect();
+        for loan in &self.carried[mark..] {
+            let (of, reached) = self.decode(*loan);
+            let own = loan & UNIQUE == 0 && path.last() == Some(&ordinal) && of == root && reached.len() > within && reached[..within] == path[..within] && owners.contains(&reached[within]);
+            if !own {
+                let fields = &self.layouts.get(ty).expect("a record").fields;
+                let named: Vec<String> = owners.iter().map(|o| format!("`{}`", fields[*o as usize].name)).collect();
+                return Err(error(format!("`{}` borrows {} of its own record and nothing else: a reference given to it is made from that field of the same value (`c.{} = Some(&c.{})`)", fields[ordinal as usize].name, named.join(" or "), fields[ordinal as usize].name, fields[owners[0] as usize].name)));
+            }
+        }
+        let own = self.carried.split_off(mark);
+        self.release(&own);
         Ok(())
     }
     /// Before the statement at `index` of a block is settled: a copied holder that gave its
@@ -173,10 +233,29 @@ impl Checker<'_> {
         }
         None
     }
+    /// The field that borrows `ordinal` of `ty` uniquely (`&'self.items mut [T]`), if one does:
+    /// while the record exists its owner is reached through that field alone.
+    pub(super) fn standing_unique(&self, ty: Ty, ordinal: u32) -> Option<u32> {
+        let fields = &self.layouts.get(ty)?.fields;
+        self.layouts.standing(ty).iter().find(|(d, o)| *o == ordinal && self.layouts.lends_unique(fields[*d as usize].ty)).map(|(d, _)| *d)
+    }
+    /// Whether a loan path by fields passes through a `'self` field of a value of type `ty`.
+    pub(super) fn standing_path(&self, mut ty: Ty, path: &[u32]) -> bool {
+        if !self.layouts.any_standing { return false; }
+        for step in path {
+            if self.layouts.standing(ty).iter().any(|(d, _)| d == step) { return true; }
+            let Some(field) = self.layouts.get(ty).and_then(|r| r.fields.get(*step as usize)) else { return false };
+            ty = field.ty;
+        }
+        false
+    }
     /// A write into, a `&mut` lend of, or a move out of a place: refused where it reaches a
     /// `'self` field or a field others borrow. Moving or replacing the whole record is not.
     pub(super) fn standing_write(&self, place: &Place, what: &str) -> Result<()> {
         let Some((_, ty, ordinal, dependent)) = self.standing_step(place) else { return Ok(()) };
+        // A part of a `'self` field that holds no reference (a cursor's index): nothing written
+        // there borrows anything. A field others borrow is never written, in any part.
+        if dependent && !self.layouts.carries(place.ty) && self.layouts.properties(place.ty).copy { return Ok(()); }
         let record = self.layouts.record_name(ty).unwrap_or_default().split('@').next().unwrap_or_default().to_string();
         let fields: Vec<String> = self.layouts.get(ty).map(|r| r.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
         let standing = self.layouts.standing(ty);
@@ -207,7 +286,7 @@ impl Checker<'_> {
             return vec![place.root];
         }
         let fields: Option<Vec<u32>> = place.projections[..=level].iter().map(|p| match p { Projection::Field { ordinal } => Some(*ordinal), _ => None }).collect();
-        vec![match fields { Some(path) => self.path_loan(place.identity, path), None => place.identity }]
+        vec![match fields { Some(path) => self.path_loan(place.identity, path), None if place.identity == place.root => self.path_loan(place.root, vec![VIEW_ITSELF]), None => place.identity }]
     }
     /// A record with `'self` fields taken apart (`let Parsed(text, words) = p`): each name bound
     /// to a `'self` field borrows the heap contents of the name bound to the field it names.
@@ -216,7 +295,7 @@ impl Checker<'_> {
             let Some((_, held, name)) = bound.iter().find(|(ordinal, _, _)| *ordinal == dependent) else { continue };
             let Some((_, owned, _)) = bound.iter().find(|(ordinal, _, _)| *ordinal == owner) else { continue };
             if !self.layouts.carries(self.locals[*held as usize].ty) { continue; }
-            let heap = self.path_loan(*owned, vec![DEREF]);
+            let heap = self.path_loan(*owned, vec![DEREF]) | if self.layouts.lends_unique(self.locals[*held as usize].ty) { UNIQUE } else { 0 };
             self.lend_again(&[heap]);
             let held_loans = self.holds.entry(*held).or_insert_with(|| Held::whole(Vec::new()));
             held_loans.loans.push(heap);

@@ -426,7 +426,7 @@ impl Readers {
             return 0;
         }
         self.remaining -= n;
-        super::literals::promote_selected(f, 64, true, false, false, Some(self), sites)
+        super::literals::promote_selected(f, 64, super::Fields::Typed, Some(self), sites)
     }
 }
 

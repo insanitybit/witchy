@@ -707,6 +707,7 @@ dependencies = [
  "mimalloc",
  "miniz_oxide",
  "sha2",
+ "smallvec",
  "target-lexicon",
  "witchy-library-image",
 ]

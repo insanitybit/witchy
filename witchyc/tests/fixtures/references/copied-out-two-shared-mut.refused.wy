@@ -1,0 +1,25 @@
+// Refused: a `&'a mut` is not copied out from behind a `&`, so what it lends is there for `'m`.
+import console
+
+type Item:
+    n: U64
+    m: U64
+type View<'a>:
+    item: &'a Item
+    k: U64
+type Shown<'m, 'a>:
+    view: &'m View<'a>
+    own: &'m U64
+type Three<'x, 'm, 'a>:
+    shown: &'x Shown<'m, 'a>
+
+type W<'a>:
+    r: &'a mut U64
+type SW<'m, 'a>:
+    w: &'m W<'a>
+    o: &'m U64
+fn get<'s, 'm, 'a>(d: &'s SW<'m, 'a>) -> &'a U64:
+    return &*d.w.r
+
+fn main(console: Console<Write>):
+    console.print_int(1)

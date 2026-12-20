@@ -1,0 +1,13 @@
+// Refused: one brand's token does not read another's cell, through a closure too.
+import ghost
+import console
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    brand GhostToken.new() as token:
+        brand GhostToken.new() as other:
+            let cell = GhostCell.new(&token, x)
+            let c = &cell
+            let t = &other
+            let f = fn() -> U64: *c.borrow(t)
+            console.print_int(f())

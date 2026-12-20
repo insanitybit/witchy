@@ -327,15 +327,42 @@ impl Checker<'_> {
         for step in &place.projections {
             t = match (step, t) {
                 (Projection::Index { .. }, a::Type::Array { element, .. }) => *element,
-                (Projection::Field { ordinal }, a::Type::Record(fields)) => fields.into_iter().nth(*ordinal as usize)?.1,
-                (Projection::Field { ordinal }, a::Type::Named(name, arguments)) => match self.shapes.parts_of(&name, &arguments)? {
-                    Body::Fields(fields) => explicit(&fields.into_iter().nth(*ordinal as usize)?.1, &self.shapes, &mut { 1 << 20 }, 0),
-                    _ => return None,
-                },
+                (Projection::Field { ordinal }, t) => self.declared_field(t, *ordinal)?,
                 _ => return None,
             };
         }
         Some(t)
+    }
+    /// What a `&` copied out from behind several references (`f.cur.r`) borrows, where its
+    /// declared type names only lifetimes of one parameter's referent: what that parameter was
+    /// given at those, as a field read from the parameter itself carries. The references on the
+    /// way are read through and not kept.
+    pub(super) fn copied_out(&mut self, value: &Expr) -> Option<Vec<u32>> {
+        if self.own.through.is_empty() || !matches!(value.ty, Ty::Borrow { mutable: false, .. }) { return None; }
+        let t = self.declared_value(value)?;
+        let a::Type::Borrow { mutable: false, .. } = t else { return None };
+        let own = self.own.declared.as_ref()?;
+        let names = own.names_of(&t);
+        if names.is_empty() || names.iter().any(|n| n.starts_with(['#', '?']) || n.starts_with("'#")) { return None; }
+        let found = own.params.iter().enumerate().find_map(|(p, t)| {
+            let a::Type::Borrow { inner, .. } = t else { return None };
+            let a::Type::Named(_, arguments) = &**inner else { return None };
+            if !self.own.through.keys().any(|(q, _)| *q == p) { return None; }
+            let lifetimes: Vec<&String> = arguments.iter().filter_map(|t| match t { a::Type::Lifetime(l) => Some(l), _ => None }).collect();
+            names.iter().map(|n| lifetimes.iter().position(|l| *l == n)).collect::<Option<Vec<_>>>().map(|at| (p as u32, at))
+        });
+        let (p, at) = found?;
+        Some(at.into_iter().map(|k| self.path_loan(p, vec![THROUGH, PART + k as u32])).collect())
+    }
+    fn declared_field(&self, t: a::Type, ordinal: u32) -> Option<a::Type> {
+        match t {
+            a::Type::Record(fields) => Some(fields.into_iter().nth(ordinal as usize)?.1),
+            a::Type::Named(name, arguments) => match self.shapes.parts_of(&name, &arguments)? {
+                Body::Fields(fields) => Some(explicit(&fields.into_iter().nth(ordinal as usize)?.1, &self.shapes, &mut { 1 << 20 }, 0)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
     /// The declared type of what a match arm names: the value of variant `tag` of a sum of the
     /// declared type `t`, or a reference to it where the sum is matched through one.
@@ -354,7 +381,17 @@ impl Checker<'_> {
     /// The declared type of a value, where it has one.
     pub(super) fn declared_value(&self, value: &Expr) -> Option<a::Type> {
         match &value.kind {
-            Value::ReadPlace(place) | Value::Move { place, .. } => self.declared_place(place),
+            Value::ReadPlace(place) | Value::Move { place, .. } => match self.declared_place(place)? {
+                // A `&mut` reached through a reference is not copied out but lent on, so it lasts
+                // no longer than that reference (`&*(*d).q` of `d: &'m mut D<'a>`).
+                a::Type::Borrow { mutable: true, inner, .. } if place.pointer => {
+                    let own = self.own.declared.as_ref()?;
+                    let root = if place.root < self.parameters { own.params.get(place.root as usize)? } else { self.declared_locals.get(&place.root)? };
+                    let a::Type::Borrow { lifetime, .. } = root else { return None };
+                    Some(a::Type::Borrow { mutable: matches!(value.ty, Ty::Borrow { mutable: true, .. }), lifetime: lifetime.clone(), inner })
+                }
+                t => Some(t),
+            },
             Value::Address(place) if place.pointer => {
                 let Ty::Borrow { mutable, .. } = value.ty else { return None };
                 let own = self.own.declared.as_ref()?;
@@ -362,6 +399,21 @@ impl Checker<'_> {
                 let a::Type::Borrow { lifetime, .. } = root else { return None };
                 Some(a::Type::Borrow { mutable, lifetime: lifetime.clone(), inner: Box::new(self.declared_place(place)?) })
             }
+            // What fields lead to from a reference no name holds: lent for that reference's
+            // lifetime, as is a `&mut` found there; a `&` found there is copied out.
+            Value::Part(reference, path) | Value::Deref(reference, path) => {
+                let a::Type::Borrow { mutable, lifetime, inner } = self.declared_value(reference)? else { return None };
+                let found = path.iter().try_fold(*inner, |t, ordinal| self.declared_field(t, *ordinal))?;
+                match (&value.kind, found) {
+                    (Value::Part(..), t) => Some(a::Type::Borrow { mutable, lifetime, inner: Box::new(t) }),
+                    (_, a::Type::Borrow { mutable: true, inner, .. }) => Some(a::Type::Borrow { mutable: mutable && matches!(value.ty, Ty::Borrow { mutable: true, .. }), lifetime, inner }),
+                    (_, t) => Some(t),
+                }
+            }
+            Value::SliceWhole(reference, _) => match self.declared_value(reference)? {
+                a::Type::Borrow { mutable, lifetime, inner } => match *inner { a::Type::Array { element, .. } => Some(a::Type::Borrow { mutable, lifetime, inner: Box::new(a::Type::Slice(element)) }), _ => None },
+                _ => None,
+            },
             Value::SliceAt(slice, ..) => match self.declared_value(slice)? {
                 a::Type::Borrow { mutable, lifetime, inner } => match *inner { a::Type::Slice(element) => Some(a::Type::Borrow { mutable, lifetime, inner: element }), _ => None },
                 _ => None,

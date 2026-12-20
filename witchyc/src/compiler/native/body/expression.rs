@@ -278,6 +278,13 @@ impl Body<'_, '_> {
                 let len = self.fb.ins().iconst(I64, i64::from(*length));
                 return Ok(vec![addr, len]);
             }
+            Logical::SliceWhole(reference, length) => {
+                let Ty::Borrow { pointee, .. } = reference.ty else { return Err(error("a slice of a value that is no reference")) };
+                self.layout.array(pointee.ty(), *length)?;
+                let addr = self.one(reference)?;
+                let len = self.fb.ins().iconst(I64, i64::from(*length));
+                return Ok(vec![addr, len]);
+            }
             Logical::Deref(reference, path) | Logical::Part(reference, path) => {
                 let Ty::Borrow { pointee, .. } = reference.ty else { return Err(error("a read through a value that is no reference")) };
                 let mut addr = self.one(reference)?;

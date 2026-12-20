@@ -3,17 +3,19 @@
 //! assume a guard, or speculate a possibly failing access.
 use super::{
     Data, Field, FieldJoin, Flow, Function, Inst, Op, Regions, Root, Value, ValueDef, clobber,
-    crowded_call, place,
+    crowded_call, cycle::state::Loans, place,
 };
+use crate::compiler::native::{alias, reads};
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
-    ir::{Block, InstBuilder},
+    ir::{Block, InstBuilder, MemFlagsData},
     loop_analysis::{Loop, LoopAnalysis},
 };
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct Counts {
     pub hoisted: usize,
+    pub descriptors: usize,
     pub loads: usize,
     pub arithmetic: usize,
 }
@@ -89,11 +91,56 @@ impl Context<'_> {
             && (!op.is_call() || !crowded_call(f, i, &mut self.fuel))
     }
 
+    // The handle and scalar metadata of a live exclusive record are
+    // initialized even if none of its elements are. Use the same word
+    // inventory as state forwarding. Never speculate a payload load.
+    fn descriptor(&self, f: &Function, i: Inst, loans: &Loans) -> Option<Field> {
+        let (base, field) = super::cycle::field(f, self.flow, i)?;
+        let (_, root) = self.roots.iter().find(|(v, _)| *v == base)?;
+        (root.mutable
+            && !root.owners.is_empty()
+            && field.end <= i64::from(root.bytes)
+            && loans.selected(base, field, root)
+            && f.dfg.mem_flags[field.flags?].with_alias_region(None) == MemFlagsData::new())
+        .then_some(field)
+    }
+
+    // A write through a checked payload loan cannot resize or exchange
+    // its owner. Any direct record store, call or unknown destination
+    // keeps the original descriptor loads. Check every latch together.
+    fn stable_records(&mut self, f: &Function, loans: &Loans, writes: &[Inst]) -> bool {
+        let mut stores = Vec::new();
+        for &i in writes {
+            let Data::Store {
+                opcode: Op::Store,
+                args: [_, addr],
+                flags,
+                ..
+            } = f.dfg.insts[i]
+            else {
+                return false;
+            };
+            if f.dfg.mem_flags[flags].with_alias_region(None) != MemFlagsData::new() {
+                return false;
+            }
+            stores.push((i, addr));
+        }
+        alias::outside_records(
+            f,
+            self.flow,
+            self.roots,
+            loans.views,
+            loans.numbers,
+            &stores,
+        )
+    }
+
     fn hoist(
         &mut self,
         f: &mut Function,
         loops: &LoopAnalysis,
         lp: Loop,
+        loans: Option<&Loans>,
         stats: &mut Counts,
     ) -> Option<()> {
         let header = loops.loop_header(lp);
@@ -110,6 +157,7 @@ impl Context<'_> {
         }
         let at = jump?;
         let mut reads = Vec::new();
+        let mut descriptors = Vec::new();
         let mut writes = Vec::new();
         // Check every block of the natural loop, including nested loops
         // and all latches. Reject side entrances and unknown effects.
@@ -131,6 +179,9 @@ impl Context<'_> {
             }
             for i in f.layout.block_insts(block) {
                 self.visit()?;
+                if reads::ordered(f, i) {
+                    return None;
+                }
                 let op = f.dfg.insts[i].opcode();
                 if clobber(op) {
                     if writes.len() == 16 {
@@ -142,7 +193,35 @@ impl Context<'_> {
                     && let Some((field, _)) = self.access(f, i)
                 {
                     reads.push((i, field));
+                } else if op == Op::Load
+                    && descriptors.len() < 8
+                    && let Some(loans) = loans
+                    && let Some(field) = self.descriptor(f, i, loans)
+                {
+                    descriptors.push((i, field));
                 }
+            }
+        }
+        // Prefer groups of related reads. Limit additional register
+        // pressure independently of the ordinary plain-field budget.
+        if descriptors.len() >= 2
+            && let Some(loans) = loans
+            && self.stable_records(f, loans, &writes)
+        {
+            let mut words = Vec::new();
+            for (i, field) in descriptors {
+                let v = if let Some(&(_, v)) = words.iter().find(|(other, _)| *other == field) {
+                    v
+                } else if words.len() < 4 {
+                    let v = emit(f, at, field);
+                    words.push((field, v));
+                    v
+                } else {
+                    continue;
+                };
+                replace(f, i, v);
+                stats.hoisted += 1;
+                stats.descriptors += 1;
             }
         }
         let mut available = Vec::new();
@@ -328,13 +407,14 @@ impl Context<'_> {
 pub(in crate::compiler::native) fn run(
     f: &mut Function,
     flow: &Flow,
-    roots: &[(Value, Root)],
+    loans: &Loans,
     regions: &Regions,
     remaining: &mut usize,
     lift: bool,
     pre: bool,
     stats: &mut Counts,
 ) -> &'static str {
+    let roots = loans.roots;
     let n = f.dfg.num_insts();
     if n < 7 || n > 768 || roots.len() > 16 || f.layout.blocks().nth(2).is_none() {
         return "shape";
@@ -349,10 +429,11 @@ pub(in crate::compiler::native) fn run(
         roots,
         fuel: limit - n,
     };
+    let owners = loans.descriptors
+        && !loans.words.is_empty()
+        && roots.iter().any(|(_, r)| r.mutable && !r.owners.is_empty());
     if lift
-        && roots
-            .iter()
-            .any(|(_, r)| r.bytes > 0 && super::readable(r))
+        && (owners || roots.iter().any(|(_, r)| r.bytes > 0 && super::readable(r)))
         && f.layout.blocks().any(|b| {
             flow.cfg
                 .pred_iter(b)
@@ -365,7 +446,7 @@ pub(in crate::compiler::native) fn run(
             if ctx.fuel == 0 || stats.hoisted >= 6 {
                 break;
             }
-            ctx.hoist(f, &loops, lp, stats);
+            ctx.hoist(f, &loops, lp, owners.then_some(loans), stats);
         }
     }
     if pre {
@@ -385,5 +466,109 @@ pub(in crate::compiler::native) fn run(
         "budget"
     } else {
         "no-match"
+    }
+}
+
+#[test]
+fn exclusive_descriptors_cross_payload_updates_only() {
+    use cranelift_codegen::{
+        ir::{AbiParam, ExtFuncData, ExternalName, Signature, types::I64},
+        settings,
+    };
+    for case in [
+        "payload", "record", "exchange", "untyped", "unknown", "volatile", "fence", "call",
+        "disabled", "budget",
+    ] {
+        let mut f = Function::new();
+        f.signature.params.resize(2, AbiParam::new(I64));
+        let [entry, head, body, exit] = std::array::from_fn(|_| {
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            b
+        });
+        let record = f.dfg.append_block_param(entry, I64);
+        let other = f.dfg.append_block_param(entry, I64);
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        let flags = MemFlagsData::new();
+        c.ins().jump(head, &[]);
+        c.goto_bottom(head);
+        let count = c.ins().load(I64, flags, record, 8);
+        c.ins().brif(count, body, &[], exit, &[]);
+        c.goto_bottom(body);
+        let data = c.ins().load(I64, flags, record, 0);
+        // Even when the handle moves, the first element may not be
+        // initialized (or even allocated) on the zero-trip path.
+        let first = c.ins().load(I64, flags, data, 0);
+        let dest = match case {
+            "record" => {
+                c.ins().store(flags, other, record, 8);
+                data
+            }
+            "exchange" => record,
+            "unknown" => other,
+            "fence" => {
+                c.ins().fence();
+                data
+            }
+            "call" => {
+                let convention = c.func.signature.call_conv;
+                let signature = c.func.import_signature(Signature::new(convention));
+                let callee = c.func.import_function(ExtFuncData {
+                    name: ExternalName::testcase("change"),
+                    signature,
+                    colocated: false,
+                    patchable: false,
+                });
+                c.ins().call(callee, &[]);
+                data
+            }
+            _ => data,
+        };
+        let update = c
+            .ins()
+            .store(flags.with_volatile(case == "volatile"), first, dest, 0);
+        c.ins().jump(head, &[]);
+        c.goto_bottom(exit);
+        c.ins().return_(&[]);
+        let flow = Flow::new(&f);
+        let loans = Loans {
+            roots: &[(
+                record,
+                Root {
+                    mutable: true,
+                    owners: [0].into(),
+                    bytes: 16,
+                },
+            )],
+            views: &[],
+            numbers: Default::default(),
+            words: &[(record, if case == "untyped" { 0 } else { 2 })],
+            descriptors: case != "disabled",
+            publish: false,
+            synchronous: &|_| false,
+        };
+        let mut stats = Counts::default();
+        let mut budget = if case == "budget" { 1 } else { 2048 };
+        run(
+            &mut f,
+            &flow,
+            &loans,
+            &Regions::default(),
+            &mut budget,
+            true,
+            false,
+            &mut stats,
+        );
+        let home = |v| {
+            f.layout
+                .inst_block(f.dfg.value_def(f.dfg.resolve_aliases(v)).unwrap_inst())
+        };
+        let moved = case == "payload";
+        assert_eq!(stats.descriptors, if moved { 2 } else { 0 }, "{case}");
+        assert_eq!(home(count), Some(if moved { entry } else { head }));
+        assert_eq!(home(data), Some(if moved { entry } else { body }));
+        assert_eq!(home(first), Some(body));
+        assert_eq!(f.layout.inst_block(update), Some(body));
+        cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
     }
 }

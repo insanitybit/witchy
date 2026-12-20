@@ -1,4 +1,5 @@
 pub(super) mod library;
+pub(super) mod reached;
 use super::invariants::{element_clauses, guarded_names, invariant_clauses, invariant_escape};
 use super::diagnostics::missing_main;
 use super::*;
@@ -155,13 +156,14 @@ pub(super) fn checked_program(
     target: crate::parser::Target,
     mut cache: Option<&mut BodyCache>,
     library: Option<&crate::compiler::standard::Library>,
+    source: Option<&str>,
 ) -> Result<Program> {
     let mut expanded = prepare(program)?;
     let _remembered = super::lifetimes::Remembered::begin();
     loop {
         let mut required = BTreeSet::new();
         let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
-        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut(), library);
+        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut(), library, source);
         if let Some(started) = started { crate::compiler::loan_time::check(started.elapsed()); }
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
@@ -251,23 +253,30 @@ fn headers(
     // Only the standard library implements `StableDeref` (the parser refuses any other impl).
     let stable: BTreeSet<&str> = program.implements.iter().filter(|i| i.trait_name == "StableDeref").map(|i| i.target.as_str()).collect();
     for declaration in &program.declarations {
-        let a::Declaration::Record { name, fields, span, .. } = declaration else { continue };
+        let a::Declaration::Record { name, generics, fields, span, .. } = declaration else { continue };
         if fields.iter().all(|(_, t)| t.self_owners().is_empty()) { continue; }
         let shown = name.split('@').next().unwrap_or(name);
-        let record = layouts.ty_in(&a::Type::Named(name.clone(), Vec::new()), IMPL, &[]).map_err(|mut e| { if e.span == (0..0) { e.span = span.clone(); } e })?;
+        let record = layouts.ty_in(&a::Type::Named(name.clone(), generics.iter().map(|g| a::Type::Named(g.clone(), Vec::new())).collect()), IMPL, generics).map_err(|mut e| { if e.span == (0..0) { e.span = span.clone(); } e })?;
         let types: Vec<Ty> = layouts.get(record).map(|r| r.fields.iter().map(|f| f.ty).collect()).unwrap_or_default();
         for (field, owner) in layouts.standing(record).to_vec() {
             let (owner_name, owner_ty) = (&fields[owner as usize].0, types[owner as usize]);
             let owner_type = &fields[owner as usize].1;
             let stable_deref = matches!(owner_ty, Ty::OwnedBox(_)) || matches!(owner_type, a::Type::Named(n, _) if stable.contains(n.as_str()));
+            // A sibling kept in a `!Move` record stays where it is too. The record is made before
+            // anything can borrow it, so the field starts empty (standing.rs, `standing_inline`).
             if !stable_deref && layouts.immovable_type(record) {
-                return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows `{owner_name}` itself, in the record: `{shown}` is `!Move`, so that would stay valid, but no such record can be made yet (a reference field holds a reference from the start, and the record's own place is known only once it is made). Link by address (`memory.address`), as `Waiter` does (library/wasm-scheduler.wy), or keep `{owner_name}` on the heap")));
+                let held = types[field as usize];
+                if matches!(held, Ty::Borrow { .. }) || layouts.lends_unique(held) || !layouts.properties(held).copy {
+                    return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` borrows `{owner_name}`, kept in the record itself, whose place is known only once the record is made: it starts empty and is given the reference after, so it is an `Option<&'self.{owner_name} {}>` (`c.{} = Some(&c.{owner_name})`)", fields[field as usize].0, owner_type.render(), fields[field as usize].0)));
+                }
+                continue;
             }
             if !stable_deref {
                 return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows the heap contents of `{owner_name}`, a `{}`, which is not `StableDeref`: a field may borrow only what a `String`, a `Vec` or a `Box` keeps in an allocation of its own, which stays where it is when the record moves", owner_type.render())));
             }
-            if layouts.lends_unique(types[field as usize]) {
-                return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` holds a `&mut` reference: a field borrows a sibling's heap contents shared; a unique one is not built yet", fields[field as usize].0)));
+            // One field that may write it, and no other that reads it beside.
+            if layouts.lends_unique(types[field as usize]) && let Some((other, _)) = layouts.standing(record).iter().find(|(d, o)| *o == owner && *d != field) {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` may write the heap contents of `{owner_name}`, and `{}` borrows them too: a `&'self.{owner_name} mut` is the only borrow of them. Hold both in one field, made from two halves (`split_at_mut`)", fields[field as usize].0, fields[*other as usize].0)));
             }
         }
     }
@@ -322,11 +331,12 @@ fn headers(
             return Err(Diagnostic::new("W0401", f.span.clone(), "a function has one `Fresh` type parameter: an opening makes one new numbering, so a second would be the same one. Open twice for two"));
         }
         // A function whose result is `!Move` makes it in its caller's place: each `return` gives
-        // a literal of the record (OWNERSHIP-DESIGN §8, case 3).
+        // a literal of the record (OWNERSHIP-DESIGN §8, case 3), or a call that gives one: that
+        // callee made it under this same rule, and no one has learned an address for it yet.
         if let a::Type::Named(result, arguments) = &f.result && arguments.is_empty() && program.immovable.iter().any(|(name, _)| name == result) {
             let shown = result.split('@').next().unwrap_or(result);
             if let Some(at) = immovable_return(&f.body, result) {
-                return Err(Diagnostic::new("W0401", at, format!("`{shown}` is `!Move`, so a function returning one makes it in its caller's place: `return {shown}(...)` is the one form of `return` it has (a local would be moved, and a call's result passed on is not built yet)")));
+                return Err(Diagnostic::new("W0401", at, format!("`{shown}` is `!Move`, so a function returning one makes it in its caller's place: `return {shown}(...)`, or `return` of a call that gives one (a local would be moved)")));
             }
         }
         for (index, bounds) in f.bounds.iter().enumerate() {
@@ -372,6 +382,7 @@ fn check_bodies(
     target: crate::parser::Target,
     cache: Option<&mut BodyCache>,
     library: Option<&crate::compiler::standard::Library>,
+    source: Option<&str>,
 ) -> Result<Program> {
     let collecting = super::generators::collecting();
     let exact = cache.as_ref().and_then(|c| c.saved.as_deref())
@@ -489,7 +500,8 @@ fn check_bodies(
     }
     // A prefix restored without its read history keeps the entire table.
     let literal_prefix = std::cell::Cell::new(if start == 0 { 0 } else { program.text_literals.len() });
-    if start == 0 && !collecting && !has_opaque_returns && !super::core_emit::recording()
+    // A build that checks only what is reached has less to do than reading every body back.
+    if start == 0 && source.is_none() && !collecting && !has_opaque_returns && !super::core_emit::recording()
         && let Some(library) = library
         && let Some(saved) = library::restore(library,program,&mut layouts,&signatures,&reach,&impls) {
         start = saved.boundary.index;
@@ -517,13 +529,19 @@ fn check_bodies(
     if has_opaque_returns {
         opaque_first.extend(declarations().filter(|(_, declaration)| opaque_declaration(declaration)));
     }
-    let mut ordinary = declarations().filter(|(_, declaration)| {
-        !has_opaque_returns || !opaque_declaration(declaration)
+    // The library functions nothing has named yet (`reached.rs`): each is checked once something does.
+    let mut waiting = source.filter(|_| start == 0 && cache.is_none() && checkpoint.is_none() && !collecting && !super::core_emit::recording())
+        .and_then(|source| reached::Waiting::new(source, program, &signatures, opaque_declaration));
+    let set_aside = waiting.as_ref().map_or(Vec::new(), |w| w.slots.clone());
+    let mut ordinary = declarations().filter(|(slot, declaration)| {
+        (!has_opaque_returns || !opaque_declaration(declaration)) && !set_aside.get(*slot).copied().unwrap_or(false)
     });
     let mut deferred = 0;
     let mut recursive_seeds = BTreeMap::new();
     let mut resume = 0;
-    while let Some((slot, declaration)) = opaque_first.pop_front().or_else(|| ordinary.next()) {
+    while let Some((slot, declaration)) = opaque_first.pop_front().or_else(|| ordinary.next())
+        .or_else(|| waiting.as_mut()?.next().map(|slot| (slot, &program.declarations[slot])))
+    {
         if slot < resume { continue; }
         if first.is_none() && required.is_empty() {
             if !restored && home == Some(slot) {
@@ -596,7 +614,7 @@ fn check_bodies(
         let a::Declaration::Function(f) = declaration else {
             continue;
         };
-        if collecting && !f.name.contains(crate::parser::generator::BODY) { continue; }
+        if collecting && !super::generators::wanted(f, opaque_declaration(declaration)) { continue; }
         *at = (f.span != (0..0)).then(|| f.span.clone());
         let span = at.clone();
         // One function at a time: a refusal is kept and the rest are still checked, so one
@@ -652,7 +670,6 @@ fn check_bodies(
                 memory_proof: false,
                 returning: false,
                 scalar_proof: false,
-                view_parameters: BTreeSet::new(),
                 brief_lend: false,
                 memory_element: None,
                 record_proof: None,
@@ -673,7 +690,7 @@ fn check_bodies(
                 element_limits: Vec::new(),
                 next_check_site: 0,
                 steps: BTreeSet::new(),
-                overwrites: BTreeSet::new(),
+                overwrites: BTreeSet::new(), lent_elements: BTreeMap::new(),
                 guarded: crate::compiler::guarded::counters(&f.body),
                 open_numbers: false,
                 result: seed.unwrap_or(sig.result),
@@ -720,6 +737,7 @@ fn check_bodies(
                 killed: Vec::new(),
                 try_exit: None,
                 clause_limit: std::cell::RefCell::new(None),
+                observed: Default::default(),
                 adopt: Vec::new(),
                 opened_views: Vec::new(),
                 standing_copies: Vec::new(),
@@ -784,13 +802,12 @@ fn check_bodies(
                     definition: sig.definition,
                     type_parameters: vec![TypeParameter{ty:Ty::Param{owner:sig.definition,index:0},name:"Self".into(),family:ParameterFamily::AnyStorage,work:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::once_bound(b))),bounded:true,calls:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::call_bound(b)))}],
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
-                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
+                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, unchecked: false, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });
                 return Ok(());
             }
             for ((name, _), t) in f.parameters.iter().zip(&sig.params) {
                 let local = checker.new_local(*t, false, None)?;
-                if checker.layouts.views(*t) { checker.view_parameters.insert(local.id); }
                 if checker.layouts.carries(*t) && !matches!(t, Ty::Borrow { .. }) {
                     // A by-value sum can carry references supplied by the caller.
                     // Its parameter identity stands for those external origins, not
@@ -1010,13 +1027,14 @@ fn check_bodies(
             }
             let expired = checker.expire_visible()?;
             if !expired.is_empty() { body.push(Stmt::Expire(expired)); }
+            if let Some(waiting) = &mut waiting { waiting.named(checker.calls.iter().map(|c| c.definition).chain(checker.observed.take())); }
             entry.extend(body);
             let body = entry;
             effects.last_mut().expect("pushed above").sites = std::mem::take(&mut checker.sites);
             functions.push(Function {
                 const_fn: f.const_fn,
                 definition: sig.definition,
-                type_parameters: sig.generics.iter().enumerate().map(|(index,name)|TypeParameter{ty:Ty::Param{owner:sig.definition,index:index as u32},name:name.clone(),family:if sig.any[index]{ParameterFamily::AnyStorage}else{ParameterFamily::CopyStorage},work:sig.bounds[index].iter().any(|b|crate::compiler::methods::once_bound(b)),bounded:!sig.bounds[index].is_empty(),calls:sig.bounds[index].iter().any(|b|crate::compiler::methods::call_bound(b))}).collect(),
+                type_parameters: reached::type_parameters(sig),
                 calls: checker.calls,
                 contract,
                 name: f.name.clone(),
@@ -1034,6 +1052,7 @@ fn check_bodies(
                 call_spans: checker.call_spans,
                 span: (f.span.start, f.span.end),
                 required: false,
+                unchecked: false,
                 nopanic: f.nopanic.clone(),
                 module: f.module,
                 pure: f.pure,
@@ -1100,7 +1119,10 @@ fn check_bodies(
     }
     *at = None;
     if let Some(first) = first { return Err(first); }
-    if has_opaque_returns {
+    if let Some(waiting) = &waiting {
+        for (function, facts) in waiting.left(program, &signatures) { functions.push(function); effects.push(facts); }
+    }
+    if has_opaque_returns || waiting.is_some() {
         let mut checked = functions.into_iter().zip(effects).collect::<Vec<_>>();
         checked.sort_by_key(|(function, _)| function.definition.0);
         (functions, effects) = checked.into_iter().unzip();
@@ -1167,8 +1189,8 @@ fn immovable_return(body: &[a::Statement], record: &str) -> Option<std::ops::Ran
     for statement in body {
         let found = match statement {
             a::Statement::Return(Some(value), keyword) => {
-                let literal = matches!(&value.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n == record));
-                if literal { None } else { Some(if value.span != (0..0) { value.span.clone() } else { keyword.clone() }) }
+                let made = matches!(&value.kind, a::Expression::Call(..));
+                if made { None } else { Some(if value.span != (0..0) { value.span.clone() } else { keyword.clone() }) }
             }
             a::Statement::If { yes, no, .. } => immovable_return(yes, record).or_else(|| immovable_return(no, record)),
             a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => immovable_return(body, record),

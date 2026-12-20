@@ -1,0 +1,12 @@
+// A closure of numbers is copied, so another may hold it.
+fn id<T>(x: T) -> T:
+    x
+
+fn apply(f: fn(U64) -> U64, n: U64) -> U64:
+    f(n)
+
+fn main(console: Console<Write>):
+    let by = id(3)
+    let add = fn(n: U64) -> U64: n + by
+    let twice = fn(n: U64) -> U64: add(add(n))
+    console.print_int(apply(twice, 1))

@@ -1,0 +1,20 @@
+// Two `Option<&mut T>`s: what was lent to one is written through the other.
+import console
+import replace
+
+type Seen<'a>:
+    n: &'a U64
+
+fn swap<T: Any>(a: &mut T, b: &mut T):
+    memory.exchange(a, b)
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut s: Option<&mut U64> = Some(&mut a)
+    let mut t: Option<&mut U64> = Some(&mut b)
+    swap(&mut s, &mut t)
+    if let Some(p) = s:
+        *p = 7
+    console.print_int(a)
+    console.print_int(b)

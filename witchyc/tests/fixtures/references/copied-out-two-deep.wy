@@ -1,0 +1,15 @@
+// An `&'a` copied out from behind two references lasts for `'a`, not for the references.
+import console
+
+type Cur<'a>:
+    q: &'a mut U64
+    r: &'a U64
+
+type Far<'f, 'a>:
+    cur: &'f mut Cur<'a>
+
+fn go<'m, 'f, 'a>(f: &'m mut Far<'f, 'a>) -> &'a U64:
+    return f.cur.r
+
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -1,0 +1,16 @@
+// Refused: one field lent `&mut` twice.
+type Item:
+    n: U64
+    m: U64
+
+type View<'a>:
+    item: &'a mut Item
+
+fn both(x: &mut U64, y: &mut U64):
+    *x = *x + *y
+    *y = 0
+
+fn main():
+    let mut i = Item(1, 2)
+    let mut view = View(&mut i)
+    both(&mut view.item.n, &mut view.item.n)

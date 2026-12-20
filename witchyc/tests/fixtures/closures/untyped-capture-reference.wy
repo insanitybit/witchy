@@ -1,0 +1,13 @@
+// A reference a function gave is captured.
+type P:
+    a: U64
+    b: U64
+
+fn pick(p: &P) -> &U64:
+    &(*p).b
+
+fn main(console: Console<Write>):
+    let p = P(1, 9)
+    let r = pick(&p)
+    let f = fn() -> U64: *r
+    console.print_int(f())

@@ -1,0 +1,21 @@
+// Refused: the pool holds a `&mut` to it.
+import console
+import pool
+
+type Slot<'a> derive(Discard):
+    at: &'a mut U64
+    n: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut x: U64 = 1
+    brand Id.pool<Slot>() as mut slots:
+        let Ok(id) = slots.insert(&allocator, Slot(&mut x, 3)) else Err(back):
+            return
+        x = 2
+        match slots.get_mut(id):
+            Some(slot):
+                *slot.at = 9
+                slot.n += 1
+            None:
+                console.print_int(99)
+    console.print_int(x)

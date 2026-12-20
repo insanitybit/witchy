@@ -1,0 +1,1 @@
+`items` is lent to `rest`, which may write what it keeps on the heap

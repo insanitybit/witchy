@@ -707,16 +707,15 @@ settings. [Wasm memory limits](wasm-memory-sizes.md) · [Native target](native-b
 [Nested references and concrete dispatch](reference-dispatch.md) covers borrowing a slot,
 implicit receiver reads, shared projections and exact generic cases.
 
-Not built yet, each refused with a message that says what to write instead:
+A closure that holds a capability is not given to generic code as a type argument: the generic
+signature would not show what it may do. So an adapter over an adapter whose closure holds one is
+refused; step the inner one where it is made
+(`iterators/adapter-capability-chained.refused.wy`).
 
-| Not yet | Write |
-|---|---|
-| A reference, or a value that holds one, in an array | a `Vec`, or a tuple |
-| An adapter over an adapter whose closure holds a capability | step the inner one where it is made |
-
-A proved function cannot yet take or hold a record that holds a reference (a `Span`):
-read what the proof needs outside it (`text.len()`, once) and pass the number in
-(docs/decisions.md, 2026-11-22, has the plan for lifting this).
+A proved function may take, make and give back a record that holds references, and name what they
+point at (`requires *view.n < 100`). A method whose answer the proof should know of, as
+`text.len()` of a `Span`, is called once and bound with `let`
+([views in proofs](wasm-views.md#proofs)).
 
 ## A server with state
 

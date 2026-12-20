@@ -23,6 +23,7 @@ fn compare_with_cache(
             target,
             Some((cache, &mut parser)),
             library,
+            false,
         )
     };
     let control = run(None, &mut BodyCache::default());

@@ -1,0 +1,31 @@
+// A `&mut` in a record, and another given in its place, across pauses.
+import console
+import tasks
+
+type Slot<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn work(seed: U64) suspends:
+    let mut x: U64 = seed
+    let mut y: U64 = 2
+    let mut held = Slot(&mut x, 1)
+    pause(1)
+    *held.at += 10
+    held.at = &mut y
+    pause(2)
+    *held.at += 10
+    report(x)
+    report(y)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 2048, work, 7) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                console.print_int(token)
+    t.close()

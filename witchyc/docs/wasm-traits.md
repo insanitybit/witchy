@@ -117,8 +117,9 @@ The suspension check reads the trait's arguments too (`src/compiler/effects.rs`)
 impls where one may pause, a `nosuspend` bound or block refuses the call whose arguments
 name that one and takes the other (`effects/impl-arguments*.wy`). Where an argument is
 still a type parameter of the function the call is in, the call may do what any of the
-type's impls of the trait may. `wasm-caps` reads no arguments: a trait call on a type
-reaches every impl of that trait the type has (`traits/impl-arguments-caps.wy`).
+type's impls of the trait may. `wasm-caps` reads them too: a trait call on a type reaches
+each impl whose arguments a type given there fits, and every impl of that trait the type has
+where an argument is not known (`traits/impl-arguments-caps.wy`).
 
 An impl is used where its file is in reach, each impl by its own file: a file that imports
 one of a type's two impls calls that one and is refused the other
@@ -216,7 +217,7 @@ record field is not an `I.Item`; it is a parameter of the record (`Skip<I>` abov
 A trait method's contract may be stated beside an associated type, in the vocabulary
 contracts have (numbers, the result, argument-free pure methods of `self`): `fn rank(self:
 &Self, item: Self.Item) -> U64: ensures result <= self.len()` is proved by each impl with
-its own `Item` (`traits/contract-associated-type.wy`). A clause does not yet read a value
+its own `Item` (`traits/contract-associated-type.wy`). A clause reads no value
 of `Self.Item` itself, since a pure method in a clause takes only its receiver.
 
 Fixtures: `traits/associated-type*.wy`, `traits/associated-constant.refused.wy`,
@@ -322,9 +323,10 @@ and for a method that takes its receiver by value. The prelude implements `Disca
 kinds, doing nothing, which is how a container of references is discarded
 (`references/impl-for-reference*.wy`).
 
-## Not yet
+## What traits leave out
 
-No trait objects. A trait
+No trait objects: every call names the body it runs, so its cost and what it may do are known where
+it is compiled. A trait
 method's contract speaks of its numbers, its result and pure methods of `self` ("Contracts on
 trait methods" below).
 

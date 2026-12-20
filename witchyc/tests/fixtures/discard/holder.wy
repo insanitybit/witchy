@@ -1,0 +1,20 @@
+// A disposal that writes through the `&mut` the value holds.
+import console
+
+type Guard<'a>:
+    at: &'a mut U64
+    by: U64
+
+impl Discard for Guard:
+    fn discard(self: Guard):
+        let Guard(at, by) = self
+        *at += by
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    using held = Guard(&mut x, 5):
+        *held.at = 10
+    console.print_int(x)
+    let again = Guard(&mut x, 100)
+    again.discard()
+    console.print_int(x)

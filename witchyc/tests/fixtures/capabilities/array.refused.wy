@@ -1,0 +1,7 @@
+// Refused: an array holds data, never authority. Its methods are generic over the element, and the
+// capability report reads what a function holds from its types.
+import console
+
+fn main(console: Console<Write>):
+    let cs = [console]
+    cs[0].print_int(1)

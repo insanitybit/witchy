@@ -34,7 +34,7 @@ impl Inventory{
         Value::TryAlloc{allocator,capacity,..}=>{self.value(allocator,program);self.value(capacity,program);},
         Value::Binary(_, op,a,b) if matches!(op,Binary::Add|Binary::Sub|Binary::Mul)=>{self.arithmetic.insert(e as *const Expr as usize);self.value(a,program);self.value(b,program);},
         Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{self.value(a,program);self.value(b,program);},
-        Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)|Value::Deref(v, _)|Value::Part(v, _)=>self.value(v,program),
+        Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)|Value::Deref(v, _)|Value::Part(v, _)|Value::SliceWhole(v, _)=>self.value(v,program),
         Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
         Value::Compile(_, v) | Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, _, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},

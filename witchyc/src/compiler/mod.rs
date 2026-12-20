@@ -223,7 +223,7 @@ pub fn compile_measured(source: &str) -> Result<(Vec<u8>, String, Measurements),
 /// Parsed source as this backend reads it: methods are already functions.
 /// One file's source, with no file bounds: tests and single-file tools.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn parse(source: &str) -> Result<crate::ast::Program, Diagnostic> { methods::lift(lower_generators(crate::parser::parse(source)?)?) }
+pub(crate) fn parse(source: &str) -> Result<crate::ast::Program, Diagnostic> { parsed(|| crate::parser::parse(source)) }
 /// A test library's declarations as they would be written to be imported: types, traits,
 /// functions and methods (outside trait blocks) marked `pub`.
 #[cfg(test)]
@@ -238,7 +238,54 @@ pub(crate) fn exported(text: &str) -> String {
 }
 pub(crate) const VECTOR_LIBRARY: &str = include_str!("../../library/wasm-vec.wy");
 
-pub(crate) fn parse_modules(source: &str, modules: &[usize]) -> Result<crate::ast::Program, Diagnostic> { methods::lift(lower_generators(crate::parser::parse_modules(source, modules)?)?) }
+pub(crate) fn parse_modules(source: &str, modules: &[usize]) -> Result<crate::ast::Program, Diagnostic> { parsed(|| crate::parser::parse_modules(source, modules)) }
+
+/// A parsed program as the checker reads it. A closure that captures a variable whose type is not
+/// evident where it is bound asks for it (parser/closure.rs, `Asking`): the function that makes
+/// the closure is checked as far as that, and the program is parsed again, told the type. Nothing
+/// of that check is kept: the program is checked whole afterwards, as any other. Each reading
+/// tells the types one closure deeper, so there are as many as closures written inside closures.
+pub(super) fn parsed(mut parse: impl FnMut() -> Result<crate::ast::Program, Diagnostic>) -> Result<crate::ast::Program, Diagnostic> {
+    use crate::parser::closure::Answering;
+    let answering = Answering::begin();
+    let mut program = parse()?;
+    // All that was asked, each with what it was told last.
+    let mut asked = Vec::new();
+    loop {
+        let more = answering.asked();
+        let Some(first) = more.first().cloned() else { break };
+        let before = asked.len();
+        asked.extend(more);
+        let refuse = |asked: &crate::parser::closure::Asked, why: String| {
+            let name = &asked.name;
+            Err(Diagnostic::new("W0100", asked.closure..asked.closure + 2, format!("`{name}` is captured by a closure: {why}")))
+        };
+        // A deferred generator's body is read as `lower_generators` reads it.
+        let mut read = program.clone();
+        let mut next = 0;
+        for d in &mut std::mem::take(&mut read.deferred_generators) {
+            d.first_mark = next;
+            let (body, end) = crate::parser::generator::shadow(d)?;
+            next = end;
+            read.declarations.push(crate::ast::Declaration::Function(body));
+        }
+        let (told, parameters, found) = check::generators::captures(&methods::lift(read)?, asked.clone());
+        let mut types = Vec::with_capacity(told.len());
+        for (asked, ty) in told {
+            let Some(ty) = ty else { return refuse(&asked, "its type nests too deeply".into()) };
+            types.push((asked, ty));
+        }
+        // Nothing new was reached: what stopped the check is the refusal.
+        if !types.iter().any(|(t, _)| asked[before..].iter().any(|a| a.closure == t.closure && a.name == t.name)) {
+            found?;
+            return refuse(&first, format!("give it a type where it is declared (`let {}: Type = ...`)", first.name));
+        }
+        if let Err(twice) = answering.tell(&types, parameters) { return refuse(&twice, format!("it has several types here: give it one where it is declared (`let {}: Type = ...`)", twice.name)); }
+        program = parse()?;
+    }
+    drop(answering);
+    methods::lift(lower_generators(program)?)
+}
 
 /// A `gen fn` that keeps a value other than a number between steps is lowered once its body is
 /// checked (docs/wasm-generators.md, "What a `gen fn` keeps"): the parser wrote stand-ins for

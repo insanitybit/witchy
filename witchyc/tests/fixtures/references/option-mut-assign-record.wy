@@ -1,0 +1,15 @@
+// A record that holds one, in an array.
+import console
+
+type Box2<'a>:
+    at: Option<&'a mut U64>
+    n: U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut b = [Box2(None, 1), Box2(Some(&mut y), 2)]
+    b[0] = Box2(Some(&mut x), 4)
+    if let Some(at) = &mut b[0].at:
+        **at = 6
+    console.print_int(x)

@@ -430,8 +430,8 @@ pub(super) const EFFECTS: Contract = Contract {
 
 pub(super) const PRESSURE: Contract = Contract {
     name: "pressure",
-    requires: "one straight-line update,plain loans with exclusive writes",
-    reads: "field extents,uses,store order,live read intervals",
+    requires: "block-local update,plain loans with exclusive writes",
+    reads: "live instructions,field extents,uses,store order,live read intervals",
     writes: "instruction order,paired fields",
     invalidates: "instruction positions,definitions,uses",
     charges: "instructions",
@@ -461,10 +461,10 @@ pub(super) const LITERALS: Contract = Contract {
 pub(super) const SPECIALIZE: Contract = Contract {
     name: "specialize",
     requires: "private callee",
-    reads: "arguments,reachable blocks,result tests,recursive edges,promoted fields",
+    reads: "arguments,reachable blocks,result tests,recursive edges,promoted fields,live calls",
     writes: "inlined residual,entry continuation,wrapper or recursive step,joined return values",
     invalidates: "flow,uses,call costs,roots",
-    charges: "callee visits,clones,growth",
+    charges: "callee visits,clones,growth,nested logical frames",
     consumers: "captures,edges",
 };
 

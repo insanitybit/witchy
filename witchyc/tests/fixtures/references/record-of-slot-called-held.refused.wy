@@ -1,0 +1,19 @@
+// Refused: what the slot held is lent while a value of its lifetime is used.
+import console
+
+type Slot<'a, 's>:
+    at: &'s mut &'a U64
+    x: &'a U64
+
+fn slot<'a, 's>(slot: &'s mut &'a U64, x: &'a U64) -> Slot<'a, 's>:
+    return Slot(slot, x)
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut z: U64 = 3
+    let q = &x
+    let mut s = &z
+    let c = slot(&mut s, q)
+    let v = c.x
+    z = 3
+    console.print_int(*v)

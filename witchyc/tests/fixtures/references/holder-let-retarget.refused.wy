@@ -1,0 +1,13 @@
+// Refused: the `&mut` itself.
+import console
+
+type H<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let h = H(&mut x, 1)
+    h.at = &mut y
+    console.print_int(x)

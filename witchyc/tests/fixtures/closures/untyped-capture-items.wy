@@ -1,0 +1,10 @@
+// An item of a `for` over a slice is captured: a reference to it.
+fn main(console: Console<Write>):
+    let cells = [3, 5, 8]
+    let s = cells.slice()
+    for x in s:
+        let f = fn(a: U64) -> U64: a + *x
+        console.print_int(f(1))
+    for i, x in s:
+        let f = fn(a: U64) -> U64: a + *x * i
+        console.print_int(f(1))

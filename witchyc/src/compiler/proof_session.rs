@@ -1,8 +1,8 @@
 //! Bounded native checker; production use requires an explicit trusted builder record.
 use super::{proof_deadline::Deadline, proof_digest as digest, proof_measure::Measurements};
 use crate::diagnostic::Diagnostic;
-use std::{collections::BTreeMap, fs, io::{Read, Write}, os::unix::process::CommandExt,
-    path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio}, sync::mpsc, thread::JoinHandle, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, VecDeque}, fs, io::{Read, Write}, os::unix::process::CommandExt,
+    path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio}, sync::{mpsc, Mutex}, thread::JoinHandle, time::{Duration, Instant}};
 type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(text: &'static str) -> Diagnostic { Diagnostic::new("W0402", 0..0, text) }
 thread_local! {
@@ -59,6 +59,39 @@ impl Drop for Quiet { fn drop(&mut self) { QUIET.set(self.0); } }
 fn spares_open() -> bool { SPARES.with_borrow(Option::is_some) }
 fn spares_refused() -> bool { SPARES.with_borrow(|pool| pool.as_ref().is_some_and(|pool| pool.refused && pool.kept.is_empty())) }
 fn keep_spares(natives: Vec<Native>) { SPARES.with_borrow_mut(|pool| if let Some(pool) = pool { pool.kept.extend(natives) }); }
+/// Helpers that check one build's independent requests side by side, each one request at a time.
+/// Checks that share a process wait on one lock: Lean's runtime takes it to free a `Task`, and
+/// every lookup of an imported constant makes one.
+const LANES: usize = 4;
+/// The requests of a wave that no helper has taken, largest first, so that a long one does not
+/// start last. After a refusal only those before it are taken: the first refusal in request
+/// order is the one reported, whichever came first.
+struct Waiting { largest_first: Vec<usize>, end: usize }
+impl Waiting {
+    fn new(sizes: impl Iterator<Item = usize>) -> Self {
+        let sizes = sizes.collect::<Vec<_>>();
+        let mut largest_first = (0..sizes.len()).collect::<Vec<_>>();
+        largest_first.sort_by_key(|&request| std::cmp::Reverse(sizes[request]));
+        Self { end: sizes.len(), largest_first }
+    }
+    fn any(&self) -> bool { self.largest_first.iter().any(|&request| request < self.end) }
+    fn take(&mut self) -> Option<usize> {
+        let at = self.largest_first.iter().position(|&request| request < self.end)?;
+        Some(self.largest_first.remove(at))
+    }
+    fn refused(&mut self, request: usize) { self.end = self.end.min(request); }
+}
+/// A wave's reply to one request. A refusal keeps the helper that gave it, for its evidence.
+struct Answer { marker: String, reply: std::result::Result<String, (Diagnostic, Option<Native>)>, took: Duration }
+/// The replies of a wave the caller has yet to ask for, in request order up to the first refusal.
+#[derive(Default)]
+struct Answers {
+    context: String, sdk: String, helper_id: String,
+    waiting: VecDeque<Answer>,
+    /// Requests after the first refusal that had already passed.
+    beside: Vec<(usize, String)>,
+}
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|e| e.into_inner()) }
 fn io<T>(r: std::io::Result<T>) -> Result<T> { r.map_err(|_| error("native diagnostic session I/O refused")) }
 // An uncertain writer remains owned here; it is never silently detached or reused.
 static OUTSTANDING_WRITERS: std::sync::Mutex<Vec<(u32, PathBuf, JoinHandle<()>)>> = std::sync::Mutex::new(Vec::new());
@@ -83,6 +116,8 @@ pub(super) struct Session {
     installed_body: Option<String>,
     pending_body: Option<(String, String, String)>,
     independent: Vec<(String, String)>,
+    answers: Answers,
+    took: Option<Duration>,
     body_install_ns: u128,
     selected_body: Option<String>,
     used_cached_proofs: bool,
@@ -115,7 +150,7 @@ struct Native {
     /// A full SDK snapshot taken after this helper's LOAD matched `sdk` (see `verify`).
     verified: bool,
 }
-impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, early_scan: None, early_compiler_hash: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false, keys: Default::default() } } }
+impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, early_scan: None, early_compiler_hash: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), answers: Answers::default(), took: None, body_install_ns: 0, selected_body: None, used_cached_proofs: false, keys: Default::default() } } }
 fn bound_context(context: &str, generation: Option<&str>) -> String {
     generation.map_or_else(|| context.into(), |sdk|
         format!("{context}:selected_readonly_generation_no_concurrent_mutation:{sdk}"))
@@ -242,11 +277,7 @@ impl Native {
     /// is of content, so it serves every helper whose LOAD came before it.
     fn verify(natives: &mut [&mut Native], m: &mut Measurements) -> Result<()> {
         let Some(first) = natives.first() else { return Ok(()) };
-        let phase = Instant::now();
-        let sdk_after = io(digest::installation(&first.root))?;
-        m.installation_hash_b_ns += phase.elapsed().as_nanos();
-        m.installation_snapshots += 1;
-        let helper_after = io(digest::file(&first.helper))?;
+        let (sdk_after, helper_after) = Native::snapshot(&first.root, &first.helper, m)?;
         for native in natives.iter() {
             if native.root != first.root || native.helper != first.helper || sdk_after != native.sdk || helper_after != native.helper_id {
                 return Err(error("native diagnostic startup identity changed"));
@@ -254,6 +285,14 @@ impl Native {
         }
         for native in natives.iter_mut() { native.verified = true; }
         Ok(())
+    }
+    /// The SDK and helper file as they are now, for the check after a LOAD.
+    fn snapshot(root: &Path, helper: &Path, m: &mut Measurements) -> Result<(String, String)> {
+        let phase = Instant::now();
+        let sdk = io(digest::installation(root))?;
+        m.installation_hash_b_ns += phase.elapsed().as_nanos();
+        m.installation_snapshots += 1;
+        Ok((sdk, io(digest::file(helper))?))
     }
     fn exchange(&mut self, op: &str, module: &str, marker: &str, expected: &str, claim: &str) -> Result<String> {
         check_owner()?;
@@ -272,9 +311,8 @@ impl Native {
         let header = if self.v2 { request.header().ok_or_else(|| error("body diagnostic request identity refused"))? } else { format!("{{\"binding\":\"{}\",\"nonce\":\"{}\",\"op\":\"{op}\",\"seq\":{}{extra}}}\n", self.binding, self.nonce, self.seq) };
         if header.len() > 4096 || module.len() > 65536 { return Err(error("native diagnostic input bound")); }
         // Retain exact bounded frames/modules and raw replies for Root's independent evidence.
-        let record = if op == "QUEUE" { "queue" } else { "request" };
-        io(fs::write(self.path.join(format!("{record}-{}.json", self.seq)), &header))?;
-        if !module.is_empty() { io(fs::write(self.path.join(format!("{record}-{}.lean", self.seq)), module))?; }
+        io(fs::write(self.path.join(format!("request-{}.json", self.seq)), &header))?;
+        if !module.is_empty() { io(fs::write(self.path.join(format!("request-{}.lean", self.seq)), module))?; }
         let mut bytes = header.into_bytes();
         bytes.extend_from_slice(module.as_bytes());
         let mut input = self.input.take().ok_or_else(|| error("native diagnostic input unavailable"))?;
@@ -572,17 +610,11 @@ impl Session {
     pub(super) fn note_cached_proofs(&mut self) { self.used_cached_proofs = true; }
     pub(super) fn cache_identity(&self) -> Option<&str> { self.ready.as_ref().map(|binding| binding.identity.as_str()) }
     pub(super) fn poisoned(&self) -> bool { self.poisoned }
-    pub(super) fn packed_check_slots(&self) -> Option<usize> {
-        self.ready.as_ref().filter(|binding| binding.fixed_header && binding.queue_waves)?;
-        // Leave the same INSTALL slot as available(), including on a new helper.
-        let used = self.native.as_ref().map_or(0, |native| native.seq);
-        Some((BODY_OPERATIONS - usize::from(self.installed_body.is_none())).saturating_sub(used))
-    }
     pub(super) fn available(&self) -> bool {
         // Reserve a possible INSTALL before planning the next source, plus STOP.
         // This prevents a late first generic body from turning a clean budget end into a protocol refusal.
         let limit = BODY_OPERATIONS - usize::from(self.installed_body.is_none());
-        !self.poisoned && self.native.as_ref().is_none_or(|n| n.seq < limit)
+        !self.poisoned && (!self.answers.waiting.is_empty() || self.native.as_ref().is_none_or(|n| n.seq < limit))
     }
     /// Renew only a healthy, exhausted production helper. The original operator
     /// selection belongs to the whole build loop, not to individual helpers.
@@ -685,20 +717,19 @@ impl Session {
         if result.is_err() { self.refuse(); }
         result
     }
-    pub(super) fn request(&mut self, id: &str, source: &str) { self.request = format!("{id}:{source}"); self.source = source.into(); self.selected_body = None; }
-    /// Queue bounded groups of independent checks. Older packed helpers can
-    /// queue only before their first check.
-    pub(super) fn queue_independent(&mut self, requests: &[(String, String, usize)]) -> usize {
-        let seq = self.native.as_ref().map_or(0, |native| native.seq);
-        let queue_limit = self.ready.as_ref().map_or(0, |binding| binding.queue_limit);
-        let count = requests.len().min(queue_limit).min((BODY_OPERATIONS - 1).saturating_sub(seq));
+    pub(super) fn request(&mut self, id: &str, source: &str) { self.request = format!("{id}:{source}"); self.source = source.into(); self.selected_body = None; self.independent.clear(); self.answers = Answers::default(); }
+    /// Check these requests side by side once the first of them is run; the caller still runs
+    /// each in order. Only a checker whose imports are packed loads fast enough to start several.
+    pub(super) fn check_together(&mut self, requests: &[(String, String, usize)]) {
         if self.pending_body.is_none() && self.selected_body.is_none() && self.installed_body.is_none()
-            && self.ready.as_ref().is_some_and(|b| b.fixed_header && (seq == 0 || b.queue_waves)) && count >= 2 {
-            self.independent = requests.iter().take(count).map(|(m, k, _)| (m.clone(), k.clone())).collect();
-            return count;
+            && self.ready.as_ref().is_some_and(|binding| binding.fixed_header) && requests.len() >= 2 {
+            self.independent = requests.iter().map(|(module, marker, _)| (module.clone(), marker.clone())).collect();
         }
-        0
     }
+    /// How long the last request ran.
+    pub(super) fn took(&self) -> Duration { self.took.unwrap_or_default() }
+    /// After a refusal: the later requests that had passed, by their distance after it.
+    pub(super) fn passed_beside(&mut self) -> Vec<(usize, String)> { std::mem::take(&mut self.answers.beside) }
     pub(super) fn run(&mut self, module: &str, marker: &str, context: &str, m: &mut Measurements) -> Result<(String, String, String)> {
         self.run_post_check::<fn() -> Result<()>>(module, marker, context, m, None)
     }
@@ -709,7 +740,10 @@ impl Session {
         if self.poisoned || !OUTSTANDING_WRITERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return Err(error("native diagnostic session poisoned or outstanding writer retained"));
         }
+        self.took = None;
+        let began = Instant::now();
         let result = self.run_inner(module, marker, context, m, post_check);
+        self.took.get_or_insert_with(|| began.elapsed());
         if result.is_err() {
             SPARES.with_borrow_mut(|pool| if let Some(pool) = pool { pool.refused = true });
             self.refuse();
@@ -733,6 +767,7 @@ impl Session {
         let context = bound_context(context, self.expected_generation.as_deref());
         let phase = Instant::now();
         if let Some(binding) = &self.ready { binding.validate()?; }
+        if !self.answers.waiting.is_empty() { return self.answer(marker, &context); }
         let configured = match &self.ready { Some(binding) => binding.root.clone(), None =>
             crate::compiler::lean_root::configured().ok_or_else(|| error("native diagnostic requires trusted Lean root"))? };
         let helper = match &self.ready { Some(binding) => binding.helper.clone(), None => Native::configured_helper()? };
@@ -766,7 +801,8 @@ impl Session {
             }
         }
         let phase = Instant::now();
-        let sdk = if self.native.is_none() || per_request_scans || staged {
+        let scanned = self.native.is_none() || per_request_scans || staged;
+        let sdk = if scanned {
             let (digest, duration) = if staged && let Some(early) = self.early_scan.take().filter(|scan| scan.root == root) {
                 early.result.recv().map_err(|_| error("staged SDK scan worker failed"))?
             } else {
@@ -794,12 +830,17 @@ impl Session {
                 Native::verify_kept(Some(native), spares, m)?;
             }
         }
-        let native = self.native.as_mut().unwrap();
+        let native = self.native.as_ref().unwrap();
         if native.root_setting != configured || native.root != root || helper != native.helper
             || native.sdk != sdk || native.context != context || io(digest::file(&native.helper))? != native.helper_id {
             return Err(error("native diagnostic pinned inputs changed"));
         }
         if native.seq >= if self.body_mode { BODY_OPERATIONS } else { 8 } { return Err(error("native diagnostic request cap; restart")); }
+        if !self.independent.is_empty() {
+            self.check_wave(&context, scanned, m)?;
+            return self.answer(marker, &context);
+        }
+        let native = self.native.as_mut().unwrap();
         // Every exchange of this request; nothing it replied leaves this call before the checks below.
         let result = (|| {
             if self.body_mode {
@@ -815,16 +856,6 @@ impl Session {
                     self.installed_body = Some(key);
                 }
                 native.body = self.selected_body.clone().unwrap_or_else(|| super::proof_wire2::ZERO.into());
-            }
-            if !self.independent.is_empty() {
-                if native.body != super::proof_wire2::ZERO { return Err(error("independent check state refused")); }
-                let consumed = native.seq;
-                for (ordinal, (text, key)) in std::mem::take(&mut self.independent).into_iter().enumerate() {
-                    native.seq = consumed + ordinal + 1;
-                    native.exchange("QUEUE", &text, &key, "queued", "")?;
-                    native.idle(false)?;
-                }
-                native.seq = consumed;
             }
             native.seq += 1;
             let phase = Instant::now();
@@ -893,6 +924,134 @@ impl Session {
         let output = result?; // Preserve the primary protocol/proof error before late idle observations.
         native.idle(native.stopped || native.seq == 8)?;
         Ok((sdk, output, native.helper_id.clone()))
+    }
+    /// The reply a wave already has for the next request.
+    fn answer(&mut self, marker: &str, context: &str) -> Result<(String, String, String)> {
+        let answer = self.answers.waiting.pop_front().ok_or_else(|| error("independent check was not answered"))?;
+        if answer.marker != marker || self.answers.context != context { return Err(error("independent check identity mismatch")); }
+        self.took = Some(answer.took);
+        match answer.reply {
+            Ok(output) => Ok((self.answers.sdk.clone(), output, self.answers.helper_id.clone())),
+            Err((error, refused)) => {
+                // Its evidence is the request's, as if this session's own helper had refused.
+                if refused.is_some() { self.native = refused; }
+                Err(error)
+            }
+        }
+    }
+    /// Check the independent requests with up to `LANES` helpers: this session's and others
+    /// launched like it, which end with the wave. The launch bracket is `Spares`': one snapshot
+    /// before any of these launches, and one after the last LOAD, before a reply leaves this call.
+    fn check_wave(&mut self, context: &str, scanned: bool, m: &mut Measurements) -> Result<()> {
+        let requests = std::mem::take(&mut self.independent);
+        let first = self.native.take().expect("a launched helper");
+        if !first.v2 || first.keep { return Err(error("independent check state refused")); }
+        let (sdk, helper_id) = (first.sdk.clone(), first.helper_id.clone());
+        let (root, root_setting, helper) = (first.root.clone(), first.root_setting.clone(), first.helper.clone());
+        if !scanned {
+            let phase = Instant::now();
+            let before = digest::installation(&root);
+            m.installation_hash_a_ns += phase.elapsed().as_nanos();
+            m.installation_snapshots += 1;
+            if io(before)? != sdk { return Err(error("trusted generation differs from expected startup identity")); }
+        }
+        let source = &self.source;
+        let waiting = Mutex::new(Waiting::new(requests.iter().map(|(module, _)| module.len())));
+        let answers = Mutex::new(requests.iter().map(|_| None).collect::<Vec<Option<Answer>>>());
+        // Returns the lane's live helper, why it could not start one, and why one did not close.
+        let lane = |mut native: Option<Native>, keep: bool| {
+            let close = |mut native: Native| native.close_checked().inspect_err(|_| native.retain_failure()).err();
+            let mut unstarted = None;
+            while locked(&waiting).any() {
+                if let Some(full) = native.take_if(|native| native.seq >= BODY_OPERATIONS - 1) && let Some(error) = close(full) {
+                    return (None, unstarted, Some(error));
+                }
+                let helper = match &mut native {
+                    Some(native) => native,
+                    none => match Native::launch(sdk.clone(), root.clone(), root_setting.clone(), helper.clone(), context, true, false) {
+                        Ok(launched) => none.insert(launched),
+                        Err(error) => { unstarted = Some(error); break; }
+                    },
+                };
+                let Some(request) = locked(&waiting).take() else { break };
+                let (module, marker) = &requests[request];
+                (helper.source, helper.body) = (source.clone(), super::proof_wire2::ZERO.into());
+                helper.seq += 1;
+                let began = Instant::now();
+                let reply = helper.exchange("CHECK", module, marker, "ok", "")
+                    .and_then(|output| helper.idle(false).map(|()| output));
+                let took = began.elapsed();
+                let reply = reply.map_err(|error| {
+                    locked(&waiting).refused(request);
+                    (error, native.take())
+                });
+                locked(&answers)[request] = Some(Answer { marker: marker.clone(), reply, took });
+            }
+            let unclosed = if keep { None } else { native.take().and_then(close) };
+            (native, unstarted, unclosed)
+        };
+        let lanes = std::thread::available_parallelism().map_or(1, |cores| cores.get()).min(LANES).min(requests.len());
+        let owner = super::compiler_session::owner();
+        let finished = std::thread::scope(|scope| {
+            let others = (1..lanes).filter_map(|_| std::thread::Builder::new().name("proof-lane".into()).spawn_scoped(scope, || {
+                super::compiler_session::adopt(owner.clone());
+                let _quiet = Quiet::on();
+                super::compiler_session::capture_diagnostics(|| lane(None, false))
+            }).ok()).collect::<Vec<_>>();
+            let mut finished = vec![Ok(lane(Some(first), true))];
+            for other in others {
+                finished.push(other.join().map_err(|_| error("independent check worker panicked")).map(|(finished, said)| {
+                    for line in said.lines() { super::compiler_diagnostic!("{line}"); }
+                    finished
+                }));
+            }
+            finished
+        });
+        let (mut unstarted, mut failed) = (None, None);
+        for lane in finished {
+            match lane {
+                Ok((native, start, close)) => {
+                    if native.is_some() { self.native = native; }
+                    unstarted = unstarted.or(start);
+                    failed = failed.or(close);
+                }
+                Err(error) => failed = failed.or(Some(error)),
+            }
+        }
+        let mut answers = answers.into_inner().unwrap_or_else(|e| e.into_inner());
+        let mut natives = self.native.iter_mut().chain(answers.iter_mut().flatten()
+            .filter_map(|answer| answer.reply.as_mut().err()?.1.as_mut())).collect::<Vec<_>>();
+        // Until this passes nothing they replied may be read, not even a refusal's evidence.
+        for native in &mut natives { native.verified = false; }
+        check_owner()?;
+        if let Some(error) = failed { return Err(error); }
+        match Native::snapshot(&root, &helper, m) {
+            Ok((sdk_after, helper_after)) if sdk_after == sdk && helper_after == helper_id => for native in &mut natives { native.verified = true; },
+            changed => {
+                for native in &mut natives { native.retain_failure(); }
+                return Err(changed.err().unwrap_or_else(|| error("native diagnostic startup identity changed")));
+            }
+        }
+        for took in answers.iter().flatten().map(|answer| answer.took.as_nanos()) {
+            m.child_spawn_to_exit_ns += took;
+            m.slowest_request_ns = m.slowest_request_ns.max(took);
+        }
+        self.answers = Answers { context: context.into(), sdk, helper_id, ..Answers::default() };
+        let mut refused = None;
+        for (request, (answer, (_, marker))) in answers.into_iter().zip(&requests).enumerate() {
+            match (refused, answer) {
+                (None, answer) => {
+                    // Only a helper that would not start leaves a request before the first refusal.
+                    let answer = answer.unwrap_or_else(|| Answer { marker: marker.clone(), took: Duration::ZERO,
+                        reply: Err((unstarted.take().unwrap_or_else(|| error("independent check was not answered")), None)) });
+                    if answer.reply.is_err() { refused = Some(request); }
+                    self.answers.waiting.push_back(answer);
+                }
+                (Some(refused), Some(Answer { reply: Ok(output), .. })) => self.answers.beside.push((request - refused, output)),
+                (Some(_), _) => (),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1103,6 +1262,84 @@ done
         assert_eq!(take_last_failure().as_ref(), Some(&evidence));
         assert!(evidence.join("stdout").is_file());
         fs::remove_dir_all(evidence).unwrap();
+    }
+
+    /// A session about to check one request per marker, each longer than the one before it.
+    fn together(toolchain: &Toolchain, markers: &[String]) -> (Session, Vec<(String, String, usize)>) {
+        let mut binding = toolchain.binding.clone();
+        binding.fixed_header = true;
+        let mut session = Session::for_binding(binding).unwrap();
+        session.request("test", &"a".repeat(64));
+        let requests = markers.iter().enumerate()
+            .map(|(n, marker)| ("theorem t : True := trivial\n".repeat(n + 1), marker.clone(), 1)).collect::<Vec<_>>();
+        session.check_together(&requests);
+        (session, requests)
+    }
+    #[test]
+    fn the_largest_waiting_request_is_taken_first_and_none_after_a_refusal() {
+        let mut waiting = Waiting::new([5, 9, 1, 9, 7].into_iter());
+        assert_eq!((waiting.take(), waiting.take()), (Some(1), Some(3)));
+        waiting.refused(3);
+        waiting.refused(4);
+        assert!(waiting.any());
+        assert_eq!((waiting.take(), waiting.take(), waiting.take()), (Some(0), Some(2), None));
+        assert!(!waiting.any());
+    }
+    #[test]
+    fn requests_checked_together_are_answered_in_order_past_one_helpers_budget() {
+        let toolchain = Toolchain::new("together");
+        let markers = (0..LANES * BODY_OPERATIONS + 3).map(|n| format!("PASS:{n}")).collect::<Vec<_>>();
+        let (mut session, requests) = together(&toolchain, &markers);
+        let mut m = Measurements::default();
+        for (module, marker, _) in &requests {
+            assert!(session.available());
+            session.run(module, marker, "context", &mut m).unwrap();
+        }
+        // One snapshot before every launch and one after, however many helpers there were.
+        assert_eq!(m.installation_snapshots, 2);
+        assert!(toolchain.loads() >= 2);
+        // A second group on the same session has its own bracket.
+        session.check_together(&requests[..3]);
+        for (module, marker, _) in &requests[..3] { session.run(module, marker, "context", &mut m).unwrap(); }
+        assert!((4..=5).contains(&m.installation_snapshots));
+        session.finish().unwrap();
+    }
+    #[test]
+    fn the_first_refusal_in_request_order_is_reported_with_its_own_evidence() {
+        let toolchain = Toolchain::new("first-refusal");
+        // Later requests are longer, so the last ones are checked, and refused, first.
+        let markers = (0..12).map(|n| format!("{}:{n}", if n == 2 || n >= 7 { "FAIL" } else { "PASS" })).collect::<Vec<_>>();
+        let (mut session, requests) = together(&toolchain, &markers);
+        let mut m = Measurements::default();
+        for (module, marker, _) in &requests[..2] { session.run(module, marker, "context", &mut m).unwrap(); }
+        assert!(take_last_failure().is_none());
+        assert!(session.run(&requests[2].0, "FAIL:2", "context", &mut m).is_err());
+        assert!(session.poisoned());
+        let evidence = take_last_failure().unwrap();
+        let stdout = fs::read_to_string(evidence.join("stdout")).unwrap();
+        assert!(stdout.lines().last().unwrap().contains("\"marker\":\"FAIL:2\"") && stdout.contains("\"status\":\"error\""), "{stdout}");
+        fs::remove_dir_all(evidence).unwrap();
+        assert!(session.passed_beside().iter().all(|(later, _)| (1..=4).contains(later)));
+    }
+    #[test]
+    fn an_sdk_changed_while_another_helper_loads_refuses_every_reply_unread() {
+        let toolchain = Toolchain::new("together-change");
+        toolchain.change_sdk_at_load(2);
+        let markers = (0..8).map(|n| format!("{}:{n}", if n == 7 { "FAIL" } else { "PASS" })).collect::<Vec<_>>();
+        let (mut session, requests) = together(&toolchain, &markers);
+        let error = session.run(&requests[0].0, "PASS:0", "context", &mut Measurements::default()).unwrap_err();
+        assert!(error.message.contains("identity changed"), "{error:?}");
+        assert!(session.poisoned() && session.passed_beside().is_empty() && take_last_failure().is_none());
+    }
+    #[test]
+    fn a_reply_is_given_only_to_the_request_it_answers() {
+        let toolchain = Toolchain::new("together-identity");
+        let (mut session, requests) = together(&toolchain, &["PASS:0".into(), "PASS:1".into()]);
+        let mut m = Measurements::default();
+        session.run(&requests[0].0, "PASS:0", "context", &mut m).unwrap();
+        let error = session.run(&requests[0].0, "PASS:0", "context", &mut m).unwrap_err();
+        assert!(error.message.contains("identity mismatch"));
+        assert!(session.poisoned());
     }
 
     #[test]

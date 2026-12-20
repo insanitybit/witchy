@@ -217,6 +217,8 @@ impl Lower<'_> {
             // `&[T]` is two words: a reference to the first element, then the count.
             s::Value::SliceOf(p,n)=>{ let first=self.layouts.flat(ty)[0];
                 c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Address(self.place(p,locals)?)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n as u64)}]) },
+            s::Value::SliceWhole(v,n)=>{ let first=self.layouts.flat(ty)[0];
+                c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Part(Box::new(self.expr(*v,locals)?),0)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n as u64)}]) },
             s::Value::Deref(v,path)|s::Value::Part(v,path)=>{
                 let s::Ty::Borrow{pointee,..}=v.ty else { return Err(error("a read through a value that is no reference")) };
                 let mut at=self.ty(pointee.ty())?; let mut offset=0u64;

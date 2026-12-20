@@ -1,0 +1,30 @@
+// The same of one that was given.
+import console
+
+type View<'a>:
+    n: &'a U64
+    k: U64
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn same<'a>(v: View<'a>) -> View<'a>:
+    requires v.k < 50
+    ensures result.k == old(v.k)
+    proof:
+        auto
+    return v
+
+fn make<'a>(n: &'a U64, k: U64) -> View<'a>:
+    let v = View(n, 3)
+    return same(v)
+
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let v = View(&x, 3)
+    let w = same(v)
+    console.print_int(small(w.k))

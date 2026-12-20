@@ -1,0 +1,21 @@
+// Refused: what a cell holds is not known from an earlier read.
+import console
+import ghost
+
+type Seen<'a, G>:
+    cell: &'a GhostCell<G, U64>
+    n: &'a mut U64
+
+fn count<'a, G: Brand>(seen: &Seen<'a, G>, token: &mut GhostToken<G>) -> U64:
+    ensures result <= 4
+    let read = (*seen).cell.borrow(token)
+    let before = *read
+    if before > 4:
+        return 0
+    let written = (*seen).cell.borrow_mut(token)
+    *written = 100
+    let again = (*seen).cell.borrow(token)
+    return *again
+
+fn main(console: Console<Write>):
+    console.print_int(1)

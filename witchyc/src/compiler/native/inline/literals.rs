@@ -85,7 +85,17 @@ impl Candidates {
 // Only an ordinary, unaliased word initialized once in the entry block.
 // Reject other uses of its address including passing it as a block argument.
 pub(super) fn promote(f: &mut ir::Function, sites: Option<&mut String>) -> usize {
-    promote_fields(f, 8, false, false, false, sites)
+    promote_fields(f, 8, Fields::Words, sites)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::compiler::native) enum Fields {
+    Words,
+    Typed,
+    Reused { local: bool },
+    // Allow single-definition fields with sparse live ranges even
+    // when a surrounding loop makes the caller large.
+    Temporaries,
 }
 
 // A capture record may contain several words. Each must be initialized
@@ -93,12 +103,10 @@ pub(super) fn promote(f: &mut ir::Function, sites: Option<&mut String>) -> usize
 pub(super) fn promote_fields(
     f: &mut ir::Function,
     max_bytes: u32,
-    typed: bool,
-    reuse: bool,
-    local_fields: bool,
+    fields: Fields,
     sites: Option<&mut String>,
 ) -> usize {
-    promote_selected(f, max_bytes, typed, reuse, local_fields, None, sites)
+    promote_selected(f, max_bytes, fields, None, sites)
 }
 
 // For an observed stack word the caller still has to materialize the
@@ -107,12 +115,13 @@ pub(super) fn promote_fields(
 pub(super) fn promote_selected(
     f: &mut ir::Function,
     max_bytes: u32,
-    typed: bool,
-    reuse: bool,
-    local_fields: bool,
+    fields: Fields,
     readers: Option<&super::loan_reads::Readers>,
     mut sites: Option<&mut String>,
 ) -> usize {
+    let typed = fields != Fields::Words;
+    let reuse = matches!(fields, Fields::Reused { .. });
+    let local_fields = matches!(fields, Fields::Reused { local: true });
     // Keep formatting and traversal of diagnostic operands off the
     // ordinary path. A refusal for one access rejects its entire slot.
     macro_rules! record {
@@ -393,8 +402,14 @@ pub(super) fn promote_selected(
         // through the entire caller. For small bodies count the actual
         // live edges, retaining the original total edge budget.
         let sparse = updates.len() > 4 || edges * updates.len() > 128;
+        // A temporary rebuilt on every iteration usually has just one
+        // definition per field. Charge only edges between that definition
+        // and its reads. Keep the larger live-input walk to four fields
+        // and retain the same total bound on added arguments.
+        let local_record = fields == Fields::Temporaries && updates.len() <= 4 && f.dfg.num_insts() <= 768
+            && updates.iter().all(|(key, writes)| late.contains(key) && writes.len() == 1);
         if incoming.contains_key(&entry)
-            || (sparse && (!typed || updates.len() > 12 || f.dfg.num_insts() > 256))
+            || (sparse && (!typed || updates.len() > 12 || (f.dfg.num_insts() > 256 && !local_record)))
         {
             record!("skip=joins(entry={}/fields={}/edges={edges})", incoming.contains_key(&entry), updates.len());
             return 0;
@@ -703,7 +718,7 @@ fn promotion_requires_exact_private_field_accesses() {
         pos.ins().return_(&[read]);
         let expected = matches!(case, "byte" | "half" | "scaled" | "mixed" | "late");
         assert_eq!(
-            promote_fields(&mut f, 64, true, false, false, None),
+            promote_fields(&mut f, 64, Fields::Typed, None),
             usize::from(expected),
             "{case}"
         );
@@ -761,7 +776,7 @@ fn local_definitions_cover_each_read_including_the_last_byte() {
         }
         let settings = settings::Flags::new(settings::builder());
         verify_function(&f, &settings).unwrap();
-        let count = promote_fields(&mut f, 64, true, true, case != "disabled", None);
+        let count = promote_fields(&mut f, 64, Fields::Reused { local: case != "disabled" }, None);
         verify_function(&f, &settings).unwrap();
         if case == "arms" {
             assert_eq!(count, 3);
@@ -804,12 +819,63 @@ fn late_initialization_requires_coverage_on_both_arms() {
         let value = pos.ins().load(I8, flags, ptr, 0);
         pos.ins().return_(&[value]);
         let mut sites = String::new();
-        assert_eq!(promote_fields(&mut f, 64, true, false, false, Some(&mut sites)), usize::from(both));
+        assert_eq!(promote_fields(&mut f, 64, Fields::Typed, Some(&mut sites)), usize::from(both));
         let decision = if both { "carry(reads=1/updates=2)" } else { "uninitialized" };
         assert_eq!(sites, format!("{slot}+0={decision}"));
         assert_eq!(f.dfg.block_params(join).len(), usize::from(both));
         if both {
             assert_eq!(f.dfg.resolve_aliases(value), f.dfg.block_params(join)[0]);
         }
+    }
+}
+
+#[test]
+fn private_record_in_a_large_loop_charges_only_its_live_edges() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, types::I8};
+    for bypass in [false, true] {
+        let mut f = ir::Function::new();
+        let [entry, write, read, exit] = std::array::from_fn(|_| {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            block
+        });
+        let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3));
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        let ptr = c.ins().stack_addr(I64, slot, 0);
+        let cond = c.ins().iconst(I8, 1);
+        let flags = MemFlagsData::new();
+        // Many unrelated blocks inflate the cost of threading every field
+        // through every edge. None should need a new block parameter.
+        for k in 0..48 {
+            let next = c.func.dfg.make_block();
+            c.func.layout.append_block(next);
+            for j in 0..5 {
+                c.ins().iconst(I64, k * 5 + j);
+            }
+            c.ins().jump(next, &[]);
+            c.goto_bottom(next);
+        }
+        c.ins().brif(cond, write, &[], if bypass { read } else { exit }, &[]);
+        c.goto_bottom(write);
+        for k in 0..3 {
+            let value = c.ins().iconst(I64, k as i64);
+            c.ins().store(flags, value, ptr, k * 8);
+        }
+        c.ins().jump(read, &[]);
+        c.goto_bottom(read);
+        for k in 0..3 {
+            c.ins().load(I64, flags, ptr, k * 8);
+        }
+        c.ins().brif(cond, write, &[], exit, &[]);
+        c.goto_bottom(exit);
+        c.ins().return_(&[]);
+        assert_eq!(super::captures(&mut f, Fields::Typed, None), 0);
+        let removed = super::captures(&mut f, Fields::Temporaries, None);
+        assert_eq!(removed, if bypass { 0 } else { 3 });
+        assert_eq!(f.display().to_string().contains("store"), bypass);
+        assert!(f.layout.blocks().all(|b| f.dfg.block_params(b).is_empty()));
+        cranelift_codegen::verify_function(&f, &cranelift_codegen::settings::Flags::new(
+            cranelift_codegen::settings::builder())).unwrap();
     }
 }

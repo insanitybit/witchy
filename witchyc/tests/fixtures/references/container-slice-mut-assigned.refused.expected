@@ -1,1 +1,1 @@
-a reference is bound once with `let`
+borrowed value does not live long enough

@@ -1,1 +1,1 @@
-a reference is bound once with `let`; it cannot be assigned
+lifetime may not live long enough (an invariant position)

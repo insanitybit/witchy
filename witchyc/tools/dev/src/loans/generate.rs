@@ -190,7 +190,7 @@ fn draw(random: &mut Random, body: &mut String, steps: &[&str], count: usize, pr
         if text.contains('@') && made == 0 { continue; }
         let mut line = text.to_owned();
         if text.contains('@') { line = text.replace('@', &format!("{prefix}{}", if random.below(3) > 0 { made - 1 } else { random.below(made) })); }
-        if text.contains("let # =") { line = line.replace('#', &format!("{prefix}{made}")); made += 1; }
+        if text.contains("let # =") || text.contains("let mut # =") { line = line.replace('#', &format!("{prefix}{made}")); made += 1; }
         // A name a step uses for itself alone.
         line = line.replace('#', &left.to_string());
         body.push_str(&format!("    {line}\n"));
@@ -227,11 +227,14 @@ fn sums(seed: u64) -> String {
         "match @:\n        Full(r):\n            t = t + **r\n        Empty:\n            t = 5",
         "match @:\n        Full(r):\n            t = t + **r\n        Empty:\n            t = 5",
         "t = t + look_kept(&h)", "change_kept(&mut h)", "x = 7", "t = t + x",
+        "h.item = Full(&mut y)", "h.item = Empty", "h = Kept(Full(&mut y))", "y = 6", "t = t + y",
+        "if let Full(r) = &mut h.item:\n        **r = 5", "if let Full(r) = &h.item:\n        t = t + **r",
+        "*only.at = 4", "t = t + *only.at", "let # = &mut *only.at\n    *# = 6\n    t = t + *only.at", "z = 3", "t = t + z",
     ];
     let mut random = Random::new(seed);
-    let mut body = String::from("\ntype Filling<'a>:\n    Full(&'a mut U64)\n    Empty\n\ntype Kept<'a>:\n    item: Filling<'a>\n\nfn look_kept(h: &Kept) -> U64:\n    match &h.item:\n        Full(r):\n            return **r\n        Empty:\n            return 0\n\nfn change_kept(h: &mut Kept):\n    match &mut h.item:\n        Full(r):\n            **r = 9\n        Empty:\n            return\n\nfn check_sums() -> U64:\n    let mut x: U64 = 1\n    let mut t: U64 = 0\n    let mut h = Kept(Full(&mut x))\n");
+    let mut body = String::from("\ntype Filling<'a>:\n    Full(&'a mut U64)\n    Empty\n\ntype Kept<'a>:\n    item: Filling<'a>\n\ntype Only<'a>:\n    at: &'a mut U64\n\nfn look_kept(h: &Kept) -> U64:\n    match &h.item:\n        Full(r):\n            return **r\n        Empty:\n            return 0\n\nfn change_kept(h: &mut Kept):\n    match &mut h.item:\n        Full(r):\n            **r = 9\n        Empty:\n            return\n\nfn check_sums() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut t: U64 = 0\n    let only = Only(&mut z)\n    let mut h = Kept(Full(&mut x))\n");
     let count = 3 + random.below(6);
-    draw(&mut random, &mut body, STEPS, count, "p", |text| text == "x = 7" || text.contains("t + x"));
+    draw(&mut random, &mut body, STEPS, count, "p", |text| text == "x = 7" || text.contains("t + x") || beside(text) || text.ends_with("+ y") || text.ends_with("+ z") || text.starts_with("z ="));
     if random.below(2) == 0 { body.push_str("    let Kept(last) = h\n    match last:\n        Full(r):\n            *r = 8\n        Empty:\n            return t\n"); }
     body.push_str("    return t\n");
     body
@@ -245,7 +248,7 @@ const CONTAINER: &str = "(allocator: &Allocator) -> U64:
 ";
 fn beside(text: &str) -> bool { text.contains("t + x") || text.contains("&mut y") || text.starts_with("x =") || text.starts_with("y =") }
 
-/// A `Vec` of `&mut`: its elements lent, walked, lent as a slice, put in and taken out, and what
+/// A `Vec` of `&mut`: its elements written and read through by index, lent, walked, lent as a slice, put in and taken out, and what
 /// they borrow used beside it.
 fn vectors(seed: u64) -> String {
     const STEPS: &[&str] = &[
@@ -258,6 +261,9 @@ fn vectors(seed: u64) -> String {
         "for r in &mut v:\n        **r = 4", "for r in &v:\n        t = t + **r", "for r in &mut v:\n        t = t + x\n        **r = 4",
         "let # = v.elements()", "let # = v.elements_mut()", "t = t + read_each(@)", "t = t + read_each(@)", "bump_each(@)",
         "t = t + read_each(v.elements())", "bump_each(v.elements_mut())", "v.put_back(&mut y)", "x = 7", "t = t + x", "t = t + v.len()",
+        "*v[0] = 5", "*v[0] = x", "t = t + *v[0]", "*v[t] = *v[0] + 1", "t = t + *v[0] + x",
+        "if t < 99:\n        let p = &mut *v[0]\n        *p = 6", "if t < 99:\n        let p = &mut *v[0]\n        t = t + *v[0]\n        *p = 6",
+        "if t < 99:\n        let p = &*v[0]\n        *v[0] = 6\n        t = t + *p", "if t < 99:\n        let p = &*v[0]\n        t = t + *p + *v[0]",
     ];
     let mut random = Random::new(seed);
     let mut body = format!("\nfn read_each(all: &[&mut U64]) -> U64:\n    let mut t: U64 = 0\n    for r in all:\n        t = t + **r\n    return t\n\nfn bump_each(all: &mut [&mut U64]):\n    for r in all:\n        **r = **r + 1\n\nfn check_vectors{CONTAINER}    let made: Result<Vec<&mut U64>, U64> = Vec.with_capacity(allocator, 9)\n    let mut v = match made:\n        Ok(v):\n            v\n        Err(e):\n            return e\n    v.put_back(&mut x)\n");
@@ -312,6 +318,109 @@ fn ties(seed: u64) -> String {
     body
 }
 
+/// A function whose parameter holds `&mut`s: its fields assigned, read, lent on and returned
+/// through the parameter, through a second reference and by an index not known.
+fn cursors(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "(*d).q = v", "(*d).q = w", "(*d).r = u", "(*d).r = &*(*d).q", "(*d).q = &mut *(*d).s", "(*d).s = &mut *(*d).q", "(*d).item = p",
+        "let # = &mut *(*d).q", "let # = &mut *(*d).s", "let # = &mut d.item.n", "let # = &mut d.item.n", "let # = &mut d.item.m", "let # = &mut d.cells[i]", "let # = &mut d.cells[0]",
+        "let # = f.cur\n    t = t + 1", "let # = &mut f.cur.item.n", "let # = &mut *f.cur.q",
+        "*@ = 3", "*@ = *@ + 1", "t = t + *@", "t = t + *@",
+        "d.item.n = 4", "d.item.m = 5", "*d.q = 6", "d.cells[i] = 2", "d.cells[1] = d.cells[i] + 1", "d.k = 1",
+        "f.cur.item.n = 4", "f.cur.q = v", "f.cur.r = u", "*f.cur.s = 5", "f.cur.cells[i] = 3",
+        "*lend(v) = 7", "*lend(&mut d.item.n) = t", "*lend(&mut *d.q) = 8", "t = t + *lend(&mut t)",
+        "if t > 3:\n        (*d).q = v\n    else:\n        (*d).r = u", "while t < 3:\n        t = t + 1\n        d.item.n = t",
+        "t = t + *d.q", "t = t + *d.r", "t = t + *d.s", "t = t + d.item.n", "t = t + d.cells[i]", "t = t + d.cells.len()", "t = t + f.cur.item.m", "t = t + *u",
+    ];
+    const ENDS: &[(&str, &str)] = &[
+        ("U64", "t"), ("U64", "t"), ("U64", "t"), ("U64", "t"), ("&'m mut U64", "&mut d.item.n"), ("&'a mut U64", "&mut d.item.n"), ("&'m U64", "&d.item.m"), ("&'a U64", "&d.item.m"),
+        ("&'m mut U64", "&mut d.cells[i]"), ("&'a mut U64", "&mut d.cells[i]"), ("&'a U64", "d.r"), ("&'m mut U64", "&mut *d.q"), ("&'a mut U64", "&mut *d.q"), ("&'m mut U64", "&mut f.cur.item.m"), ("&'a U64", "f.cur.r"),
+    ];
+    let mut random = Random::new(seed);
+    let (result, end) = random.choice(ENDS);
+    let mut body = format!("\ntype Parts:\n    n: U64\n    m: U64\n\ntype Cur<'a>:\n    q: &'a mut U64\n    r: &'a U64\n    s: &'a mut U64\n    item: &'a mut Parts\n    cells: &'a mut [U64; 3]\n    k: U64\n\ntype Far<'f, 'a>:\n    cur: &'f mut Cur<'a>\n\nfn lend(x: &mut U64) -> &mut U64:\n    return x\n\nfn check_cursors<'m, 'f, 'a>(d: &'m mut Cur<'a>, f: &'m mut Far<'f, 'a>, v: &'a mut U64, w: &'m mut U64, u: &'a U64, p: &'a mut Parts, i: U64) -> {result}:\n    let mut t: U64 = 0\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, STEPS, count, "r", |text| ["= w", "&*(*d)", "&mut *(*d).s\n", "= v", "= p"].iter().any(|s| text.contains(s)));
+    body.push_str(&format!("    return {end}\n"));
+    // The same from where the record is made: what the fields held before and hold after is used.
+    const OUTER: &[&str] = &[
+        "c.q = &mut z", "c.q = &mut y", "c.r = &z", "c.item = &mut o", "*c.q = 4", "c.item.n = 5", "c.cells[j] = 6", "t = t + *c.q", "t = t + *c.r", "t = t + c.item.n", "t = t + c.cells[j]",
+        "x = 7", "y = 8", "t = t + y", "t = t + z", "h.n = 2", "t = t + a[0]",
+        "let # = &mut c.item.n", "let # = &mut c.cells[j]", "let # = &mut *c.s", "*@ = 2", "t = t + *@", "let # = &mut Far(&mut c)\n    t = t + 1",
+        "let k# = &mut c\n    (*k#).q = &mut z\n    *k#.q = 3",
+    ];
+    body.push_str("\nfn check_made() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut g: U64 = 4\n    let mut t: U64 = 0\n    let j: U64 = 2\n    let mut h = Parts(1, 2)\n    let mut o = Parts(3, 4)\n    let mut a: [U64; 3] = [1, 2, 3]\n    let mut c = Cur(&mut x, &y, &mut g, &mut h, &mut a, 0)\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, OUTER, count, "r", |text| ["x =", "y =", "h.n", "+ a[", "&mut y"].iter().any(|s| text.contains(s)));
+    body.push_str("    return t + *c.q + *c.r\n");
+    body
+}
+
+/// Functions that copy references out from behind shared references, and closures that capture
+/// what has no type written: numbers, references and records that a generic function, a `match`
+/// or a tuple gives, while what they borrow is written.
+fn captures(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "let # = d.view.item", "let # = d.view.item", "let # = d.own", "let # = &d.view.k", "let # = &d.view.parts.n", "let # = e.shown.view.item",
+        "let h# = d.view\n    let # = h#.item", "t = t + *@", "t = t + *@", "t = t + d.view.k", "t = t + d.view.parts.m", "t = t + *e.shown.own",
+    ];
+    const ENDS: &[(&str, &str)] = &[
+        ("U64", "t"), ("&'a U64", "d.view.item"), ("&'a U64", "d.view.item"), ("&'a U64", "d.own"), ("&'m U64", "d.own"), ("&'a U64", "&d.view.k"), ("&'m U64", "&d.view.k"),
+        ("&'a U64", "&d.view.parts.n"), ("&'a U64", "e.shown.view.item"), ("&'a U64", "e.shown.own"), ("&'s U64", "d.view.item"), ("&'a Parts", "d.view.parts"),
+    ];
+    let mut random = Random::new(seed);
+    let (result, end) = random.choice(ENDS);
+    let mut body = format!("\ntype Parts:\n    n: U64\n    m: U64\n\ntype View<'a>:\n    item: &'a U64\n    parts: &'a Parts\n    k: U64\n\ntype Shown<'m, 'a>:\n    view: &'m View<'a>\n    own: &'m U64\n\ntype Over<'x, 'm, 'a>:\n    shown: &'x Shown<'m, 'a>\n\nfn same<T>(x: T) -> T:\n    return x\n\nfn inner<'s, 'm, 'a>(d: &'s Shown<'m, 'a>) -> &'a U64:\n    return d.view.item\n\nfn check_copied<'s, 'x, 'm, 'a>(d: &'s Shown<'m, 'a>, e: &'s Over<'x, 'm, 'a>) -> {result}:\n    let mut t: U64 = 0\n");
+    let count = 1 + random.below(4);
+    draw(&mut random, &mut body, STEPS, count, "r", |_| false);
+    body.push_str(&format!("    return {end}\n"));
+    const MAKES: &[&str] = &[
+        "let # = fn(n: U64) -> U64: n + a", "let # = fn(n: U64) -> U64: n + *r", "let # = fn(n: U64) -> U64: n * *q + a", "let # = fn(n: U64): n + a", "let # = fn(n: U64) -> U64: n + *inner(&s)",
+        "t = t + @(2)", "t = t + @(t)", "t = t + @(2)", "x = 7", "y = 8", "a = 3", "t = t + *q", "t = t + *r", "t = t + x", "z = t",
+        "let i# = same(&x)\n    let # = fn(n: U64) -> U64: n + *i#", "let i# = inner(&s)\n    let # = fn(n: U64) -> U64: n + *i#",
+        "let (i#, j#) = (a, 4)\n    let # = fn(n: U64) -> U64: n * i# + j#", "let i# = same(a)\n    let # = fn(n: U64) -> U64:\n        let m = same(n)\n        let g = fn(k: U64) -> U64: k + m + i#\n        return g(2)",
+        "if let Some(i#) = o:\n        let g = fn(n: U64) -> U64: n + i#\n        t = t + g(1)", "if let Some(i#) = w:\n        let g = fn(n: U64) -> U64: n + *i#\n        x = 9\n        t = t + g(1)",
+    ];
+    body.push_str("\nfn check_captured() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut t: U64 = 0\n    let mut a = same(x)\n    let p = Parts(4, 5)\n    let v = View(&y, &p, 6)\n    let s = Shown(&v, &z)\n    let r = same(&x)\n    let q = inner(&s)\n    let o: Option<U64> = Some(a)\n    let w: Option<&U64> = Some(&x)\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, MAKES, count, "c", |text| ["x =", "y =", "z ="].iter().any(|s| text.contains(s)));
+    body.push_str("    return t + y\n");
+    body
+}
+
+/// Records built of a reference to a reference beside what may be stored through it, by hand and
+/// as a generator's, whose steps write one parameter's reference through another.
+fn steps(seed: u64) -> String {
+    const MAKES: &[&str] = &[
+        "return Slot(slot, x)", "return Slot(slot, x)", "return Slot(slot, *slot)", "let made = Slot(slot, x)\n    return made", "*slot = x\n    return Slot(slot, x)",
+        "let mut made = Slot(slot, x)\n    *made.at = made.x\n    return made", "return Slot(slot, &*x)",
+    ];
+    const READS: &[(&str, &str)] = &[
+        ("&'a U64", "return made.x"), ("&'a U64", "return *made.at"), ("&'s U64", "return made.x"), ("&'s U64", "return &**made.at"), ("&'a U64", "return &**made.at"),
+        ("&'s mut &'a U64", "return made.at"), ("U64", "return **made.at"), ("U64", "return *made.x"),
+    ];
+    const STEPS: &[&str] = &["*slot = x", "*slot = x", "yield **slot", "yield **slot + *x", "yield n", "if n > 2:\n        *slot = x", "*slot = &*x", "let # = *slot\n    *slot = x\n    yield *#"];
+    const USES: &[&str] = &[
+        "for g# in stepped(&mut s, &y, 3):\n        t = t + g#", "for g# in stepped(&mut s, q, 3):\n        t = t + g#", "let mut # = stepped(&mut s, &y, 3)", "let # = slot(&mut s, &y)",
+        "let # = slot(&mut s, q)", "let mut # = slot(&mut s, q)\n    *#.at = #.x", "let mut # = Slot(&mut s, &y)\n    *#.at = #.x", "let # = Slot(&mut s, q)\n    t = t + *#.x",
+        "let # = read(&mut s, q)", "s = &z", "x = 7", "y = 8", "z = 9", "t = t + *s", "t = t + *s", "t = t + *q",
+        "if t > 3:\n        let mut w: U64 = 2\n        for g# in stepped(&mut s, &w, 3):\n            t = t + g#", "while t < 9:\n        t = t + 4\n        let mut # = slot(&mut s, &y)\n        *#.at = #.x",
+    ];
+    let mut random = Random::new(seed);
+    let mut body = String::from("\ntype Slot<'a, 's>:\n    at: &'s mut &'a U64\n    x: &'a U64\n");
+    body.push_str(&format!("\nfn slot<'a, 's>(slot: &'s mut &'a U64, x: &'a U64) -> Slot<'a, 's>:\n    {}\n", random.choice(MAKES)));
+    let (result, end) = random.choice(READS);
+    body.push_str(&format!("\nfn read<'a, 's>(slot: &'s mut &'a U64, x: &'a U64) -> {result}:\n    let made = Slot(slot, x)\n    {end}\n"));
+    body.push_str("\ngen fn stepped<'a>(slot: &mut &'a U64, x: &'a U64, n: U64) -> U64:\n");
+    let count = 1 + random.below(4);
+    draw(&mut random, &mut body, STEPS, count, "i", |_| false);
+    body.push_str("    yield n\n\nfn check_steps() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut t: U64 = 0\n    let q = &x\n    let mut s = &z\n");
+    let count = 2 + random.below(5);
+    draw(&mut random, &mut body, USES, count, "c", |text| ["x =", "y =", "z ="].iter().any(|s| text.contains(s)));
+    body.push_str("    return t + *s\n");
+    body
+}
+
 pub fn generate(seed: u64) -> Program {
     let mut program = Generator::new(seed).program(seed);
     // Add a separate function without disturbing the seeded draw sequence
@@ -336,14 +445,20 @@ pub fn generate(seed: u64) -> Program {
         }
         program.text.push_str(&body);
     }
+    if seed >= 2000 && seed % 8 == 0 { program.text.push_str(&captures(seed)); }
     if seed >= 2000 && seed % 8 == 4 { program.text.push_str(&holders(seed)); }
     if seed >= 2000 && seed % 8 == 2 { program.text.push_str(&arrays(seed)); }
     if seed >= 2000 && seed % 8 == 6 { program.text.push_str(&sums(seed)); }
     if seed >= 2000 && seed % 8 == 1 { program.text.push_str(&vectors(seed)); }
     if seed >= 2000 && seed % 8 == 5 { program.text.push_str(&ties(seed)); }
+    if seed >= 2000 && seed % 8 == 7 { program.text.push_str(&cursors(seed)); }
     if seed >= 2000 && seed % 32 == 3 {
         program.text = program.text.replacen("import vec\n", "import vec\nimport hashmap\n", 1);
         program.text.push_str(&maps(seed));
+    }
+    if seed >= 2000 && seed % 16 == 11 {
+        program.text = program.text.replacen("import vec\n", "import vec\nimport iter\n", 1);
+        program.text.push_str(&steps(seed));
     }
     program
 }

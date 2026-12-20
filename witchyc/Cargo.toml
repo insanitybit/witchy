@@ -51,6 +51,7 @@ libc = "0.2"
 
 [target.'cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
 cap-std = "=4.0.3"
+smallvec = "=1.16.6"
 
 [target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))'.dependencies]
 cranelift-codegen = { version = "=0.138.1", default-features = false, features = ["std", "arm64"] }

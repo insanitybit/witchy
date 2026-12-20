@@ -1,0 +1,12 @@
+// Refused: nothing is written through a `&`.
+type C<'a>:
+    r: &'a mut U64
+    n: U64
+
+fn main():
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut c = C(&mut x, 0)
+    let p = &c
+    (*p).r = &mut y
+    *c.r = 7

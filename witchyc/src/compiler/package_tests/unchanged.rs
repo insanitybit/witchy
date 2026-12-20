@@ -37,8 +37,7 @@ fn setting(root: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let project = std::fs::metadata(root).ok()?;
     let born = project.created().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
-    let proofs = ["WITCHY_WASM_READY_BINDING", "WITCHY_PROOF_CACHE"]
-        .map(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
+    let proofs = (crate::compiler::ready::path(), std::env::var_os("WITCHY_PROOF_CACHE").filter(|value| !value.is_empty()));
     let sdk = crate::compiler::lean_root::configured();
     let text = format!("{} {} {:?} {born:?} {:?} {sdk:?} {proofs:?} {:?}", build_identity().ok()?, crate::parser::debug_build(), project.dev(), project.ino(), super::changes::backend_switches());
     proof_digest::bytes(text.as_bytes()).ok()
@@ -96,10 +95,10 @@ impl<'a> Recording<'a> {
         if let Some(root) = crate::compiler::lean_root::configured() {
             observed::identity(&root.join("bin/lean"));
         }
-        if let Some(binding) = std::env::var_os("WITCHY_WASM_READY_BINDING").filter(|path| !path.is_empty())
+        if let Some(binding) = crate::compiler::ready::path()
             && let Ok(text) = std::fs::read_to_string(&binding)
         {
-            observed::contents(Path::new(&binding), Some(text.as_bytes()));
+            observed::contents(&binding, Some(text.as_bytes()));
             for line in text.lines() {
                 if let Some(helper) = line.strip_prefix("helper=") { observed::identity(Path::new(helper)); }
                 if let Some(root) = line.strip_prefix("sdk=") { observed::identity(&Path::new(root).join("bin/lean")); }

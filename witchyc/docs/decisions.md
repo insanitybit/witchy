@@ -507,7 +507,7 @@ call for a full one, but a loop is a poor answer to a mistake.
 - **Review of generic generators** (2026-11-18): three defects, fixed. The authority check read a generic generator's fields with each type parameter `()` and passed a field that failed to lay out (`&Wrap<T>` holding a Console); now `U64`, inside records and unions too, and a field with no layout is refused. A `&fn(...)` parameter is a hidden type parameter that may carry authority; a `gen fn` takes none again. The graph library's public `edges_from<G>` let any code make a `Node<G>` from any graph; `neighbors` is back to a sealed iterator only `Nodes.neighbors` makes. Held: capabilities as `T`, yielded references in every form, loans kept, owners through `finish`, name clashes, mixed brands.
 - **External review of brands at 9d64c5de** (2026-11-18, `/Users/cobrien/workspace/generic/witchy-brands-review-20261118/report.md`): two reproduced defects fixed in `8e9fb5a3`: a second `Fresh` parameter (impl's counted) is refused, and brands inside anonymous records and sums are erased (a too-deep type is refused rather than kept). The design notes now state that `Fresh` gives a scoped type identity only; a compiler-enforced single edit permit per brand and GhostCell lending are future work. Its other two findings are documentation: the graph library, not the compiler, vouches for row meaning (reads stay checked).
 - **Review of the view-storage release** (2026-11-18): one defect, older than the change it was found through. `external_origin` took every loan on a local or parameter whose type holds a reference as pointing elsewhere, so `return m.data.slice()` of a view `m` (a record with an `&` field beside an inline array) returned a reference into a dead frame, which a second call overwrote. A part loan is now judged by the part's own type (`part_type`): a part that holds no reference is this frame's storage. The new release of `VIEW_ITSELF` had opened one more road to it (`Span.of(m.data.slice()).words()`). Held: the String mutated, cleared, moved or closed while a returned word lives; `words` reassigned; the type walk on nested records, arrays and type parameters (`views/view-*-returned.refused.wy`).
-- **Closure captures keep a written type** (2026-11-18). The maze program had to write `let bytes: &[U8] = text.as_bytes()` for a closure to capture it. Closures are lowered by the parser into a record with a field per capture, so each capture needs a type there. Making the record generic over an unwritten capture's type was considered and rejected: a generic body is checked once with its type parameters abstract, so the closure body could do nothing with the capture (`bytes[cell]`). The real fix is to lower closures in the checker, where the capture's type is known; that is a restructuring of closure.rs and is left until closures are next worked on. The refusal already says what to write.
+- **Closure captures keep a written type** (2026-11-18). The maze program had to write `let bytes: &[U8] = text.as_bytes()` for a closure to capture it. Closures are lowered by the parser into a record with a field per capture, so each capture needs a type there. Making the record generic over an unwritten capture's type was considered and rejected: a generic body is checked once with its type parameters abstract, so the closure body could do nothing with the capture (`bytes[cell]`). The real fix is to lower closures in the checker, where the capture's type is known; that is a restructuring of closure.rs and is left until closures are next worked on. The refusal already says what to write. Superseded on 2026-12-19, below.
 - **Review of proved array indexes** (2026-11-18): no defect in about a hundred programs. Every out-of-range run kept its check and trapped. Held: calls and `&mut` callees in the index (the walk and the emitter evaluate place then value in one order), stale branch and loop facts, `break`/`continue`, nested arrays and arrays in records or behind references, literal indexes at the length, array values, closures inside proved functions (their own checks), indexes cast from I64 (never bounded). Plausible and left: a proved function that also suspends gets the least testing (pause.rs rewrites it after the walk, keeping its order); pure-method observation keys rely on definition ids below 4096, reachable only on opaque generic receivers whose parts cannot be written.
 - **Review of the range memory operations** (2026-11-18): one defect, serious. `FillUnchecked`, `InitWordUnchecked` and `ReadWordUnchecked` were missing from the two lists (memory_model.rs `Inventory`, record_state.rs) of operations that need a proof, so a function with no contract could use them: `read_word_unchecked`, which has no run-time check, read another allocation's byte. The lists are now one exhaustive `match` with no catch-all, `StorageOp::proof_admitted`, so a new operation cannot be added without saying whether it needs a proof. Held: false claims after a write or read, aliasing (`push_string(&s)` into itself, a read while lent mutably), generic element types, run-time bounds of the mode-6 helper, evaluation order, and all 36 existing buffer refusals under the per-cell script change; String claims no UTF-8 invariant a fresh word could falsify.
 - **`?` converts an error through the function's error type's `from`** (2026-11-18). A program that allocates and does I/O met two error types under one `?` (`String.new` fails with a `U64`, the file system with `FsError`), and nothing converted one to the other: every allocation in file code needed a hand-written `match`. Now, when `?` meets an error `E` in a function whose errors are `F`, and `F` has `pub fn from(error: E) -> F` (a static function of `F`, as `Vec.new` is of Vec), the failure arm returns `Err(F.from(error))`; without one, the refusal names both types and says what to add. Only the `return` is rewritten: the discards a `using` puts before it stay (a first version replaced the arm and the ownership checker refused the leak). A trait (`Into<F>` on the source) was considered and set aside: a type implements a trait once, so `U64` could convert into only one error type. `FsError` gains `NoRoom(U64)` and `from(code: U64)`. Fixtures: `try/try-from*.wy`, `fs/dir-walk.wy` (a recursive `wc -l` through `Dir<Read>`, `using` and `?` throughout).
@@ -2268,6 +2268,9 @@ two gates that refuse less.
 `if text.len() > 64: return Err(..)` then `Short(text.len())` does not prove
 (`views/contract-span-two-reads.refused.wy`, which is the reported program). Bind it once:
 `let n = text.len()` (`views/contract-span.wy`).
+
+(Superseded 2026-12-19: a proof over numbers follows a view; only the method call in a clause
+is still refused.)
 
 **Still refused**, each with a fixture or a unit test (`view_tests.rs`): a clause naming the
 view (so no `ensures result <= text.len()`), contents, a reference read out of the view, a
@@ -5947,7 +5950,9 @@ reference `x`, not what it points at, so the caller holds the loan `&b` took, no
 borrows. Before, `put(&mut s, &b); b = 7` was accepted and `s` read 7
 (`written-reference-itself.refused.wy`).
 
-**`&mut` fields.** A record that holds one is the loan's one holder. `&mut *r.field` and a call
+**`&mut` fields.** (Later entries lifted much of this: such a record is given to a parameter bounded
+`Any`, kept in containers, and nests to any depth; see `reference-restrictions.md`.) A record that
+holds one is the loan's one holder. `&mut *r.field` and a call
 through the field reborrow: the loan is on the record, a child of it, so the record is used
 again after the child's last use. Through `&` of the record, or a binding without `mut`, the
 field is not borrowed mutably. A record that holds a `&mut` is no type argument and no
@@ -8683,4 +8688,200 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   time, so on a machine running several builds a 3-second proof could be refused for waiting for a
   core. A request may now use 10 seconds of CPU time, and is stopped after 60 elapsed seconds in
   case the checker hangs (`proof_deadline.rs`). Both the standalone and the resident checker
-  follow it.
+  follow it. The resident helper kept an alarm of its own at 10 elapsed seconds, which still
+  refused a proof that waited; it is now the 60-second ceiling. A checker built before that keeps
+  the old alarm until `t/bootstrap --proofs` builds it again.
+- **An installation can record the reusable checker** (2026-12-19). Only
+  `WITCHY_WASM_READY_BINDING` selected it, so every installed compiler started Lean from the SDK
+  for each build. The installer now writes `ready-binding` beside the compiler, as it does
+  `lean-root`. The order is the variable, then an SDK named by `WITCHY_WASM_LEAN_ROOT`, then the
+  recorded checker, then the recorded SDK. A checker named by the variable must be usable. A
+  recorded one that no longer is (a macOS update changes the libraries its packed imports point
+  into) is passed over with a note: standalone Lean trusts less, so this admits nothing new.
+- **Standalone Lean carries more in each process, and runs several** (2026-12-19). Loading imports
+  was about two thirds of Lean's CPU time for a program of 219 goals sent in eight requests. What
+  split them was the bound on proof work (`SEARCHES_PER_REQUEST`), which fits a request to its
+  deadline, and not the wire's 64 KiB. A standalone request may now carry three requests' work,
+  with three times their bytes and time, and up to four run at once. One obligation is still held
+  to 64 KiB, so both checkers accept the same programs. The requests start in order and none
+  starts after a failure, so the refusal reported does not depend on timing.
+- **The reusable checker runs as several processes** (2026-12-19). A build's requests were checked by
+  eight threads of one helper. Lean's runtime frees a `Task` under one lock for the process, and
+  every lookup of an imported constant makes a `Task`, so the threads spent their time on that
+  lock: a program of 219 goals took 13.6 s of CPU for 8.5 s of work. Up to four helpers now take
+  one request each, the largest first. They load in under 0.1 s and together use the memory one
+  did. One snapshot of the checker's files before they start and one after they load cover them
+  all, before any reply is used. After a refusal only earlier requests are started, so the refusal
+  reported does not depend on timing. The helper's `QUEUE` operation, the bound on bytes
+  queued together and the repacking that avoided a second helper are gone with the threads.
+- **The standalone SDK fingerprint hashes its files in parallel** (2026-12-19). It still reads every
+  byte of the installation before and after the proofs, with the identity bootstrap already used
+  (`witchy.scalar.lean-source-sdk.v1`). A receipt's `lean_installation_sha256` from a standalone
+  check therefore differs from an earlier compiler's for the same SDK.
+- **A `&mut` field or element is assigned** (2026-12-19). A reference field was bound once, which
+  kept a record's loans fixed where it was made. The loans of a holder have grown since (a call
+  may store in it), so nothing rested on that. The assignment is the weak update an `&` field has,
+  under the same rule (`write_into`). The model refused any write of a value that holds a `&mut`;
+  it now judges one by what the place may hold, and the proof covers it.
+- **What the caller keeps stays lent to the end** (2026-12-19). A value written into what a
+  parameter points at lost its loan when the statement ended. `(*d).q = v; (*d).s = v` then gave
+  the caller two `&mut` to one place, and `put(d, &*v); *v = 3` changed what it read through an
+  `&`; the second was accepted before `&mut` fields could be assigned. The loans go to a holder
+  with no name that is never released (`KEPT`), so branches, loops and calls treat it as they do
+  any other. The generator found it, in a family whose parameters hold `&mut`s.
+- **A reborrow through a reference lasts as long as that reference** (2026-12-19). `(*d).r =
+  &*(*d).q` of `d: &'m mut D<'a>` was read by the field's declared type, `&'a`, and stored a loan
+  of `'m` as one of `'a`. The declared type of a `&mut` reached through a reference now has the
+  reference's lifetime; an `&` found there is copied out with its own.
+- **`*f(&mut a) = v` runs `v` first** (2026-12-19). It had been refused so the order would show.
+  Every other write through a reference with no name already ran the value first, so there was a
+  rule to follow and not a choice to make.
+- **An element of a `&mut [T]` is lent shared by `&s[i]`** (2026-12-19). It was refused with advice
+  to lend it uniquely. A `&mut` gives an `&` wherever one is wanted, and a slice is no exception:
+  the slice is lent on, so it is used again after.
+- **A closure asks the checker for the types of what it captures** (2026-12-19). It had needed each
+  type written. Closures are still written out by the parser, and nothing after it learns of them:
+  where a type is not evident, the function that makes the closure is checked as far as that, and the
+  program is parsed again with the answer. Lowering closures in the checker would have saved the second
+  parse and touched every part that reads a closure's record. A program whose captures are all evident
+  is read once, as before. A type with no spelling becomes a type parameter with its known bounds, which
+  is the generic record rejected on 2026-11-18, used only where the bounds are all anyone knows.
+- **An `&'a` behind two `&`s is copied out for `'a`** (2026-12-19). It was for one behind `&mut`s
+  already. A function's parameter types are kept in full where it has a place to write, and now also
+  where a parameter's lifetimes are read apart, which few functions' are: the others pay nothing.
+- **What a record's fields say of its lifetimes holds where they are read apart** (2026-12-19). `view:
+  &'m View<'a>` has `'a: 'm`, so an `&'a` read out of it is given where an `&'m` is asked for. The
+  generator found it refused.
+- **A generator's record keeps the lifetimes its signature names** (2026-12-19). It had one for all
+  that was given, so `*slot = x` of two parameters could not be shown to be safe. One that names
+  lifetimes and takes a `&mut` to what may lend now has those, and a step is read as any method is.
+  Other generators keep the one: their callers have nothing to ask that more would answer. A step
+  loads its `&mut` fields last, so that nothing else is read while `*self` is lent.
+- **A reference in a record or a call's result is at its own lifetime, and what it points at is at
+  that one's** (2026-12-19). `Rec(slot, x)` of `slot: &'s mut &'a T` put the slot's loan at `'a`
+  too, so the record could not be returned, and a local lent to a call stayed lent by whatever was
+  read out of the result. The loans are told apart for a place lent and for a parameter given whole;
+  for any other value both stay at both. The generator found the calls.
+- **`&*e` of an `e` that gives a `&` is `e`** (2026-12-19). It was refused where `e` was no name.
+- **A proof over numbers follows a record that holds references** (2026-12-19). It had been given one
+  only whole, to hand on unread (2026-11-22), behind two gates that looked for every other use. A
+  function with no contract is walked by the same proof and had none of them: each caller of a proved
+  function is. So the gates went, with the code that found the uses, and a number behind a reference
+  got a path (`*view.n` is the local, the field, then the place in what it points at). A write to the
+  local, the field, or through a `&mut` on the way ends what was known under that path. Two records
+  that point at one place have two paths, and nothing is shared between them; knowing they are one
+  would need the proof to follow loans. A `&mut` field was to be refused at first. It is safe by the
+  rule that a lent place is unknown, and the refused fixtures write behind one in each way there is.
+- **An array holds no capability, and will not** (2026-12-19). It was listed as not built, because a
+  literal copies its elements. The reason is older (2026-11-15): an array's methods are generic over
+  the element and a capability is never a type argument. Taking a `&Console` in one would make
+  `wasm-caps` and `pure fn` inexact, or need a second kind of array.
+- **A container's `&mut` element is read and written where it is** (2026-12-19). `*v[0] = 5`,
+  `v[0].x = 8`, `&mut *v[0]` and `see(v[0])` of a `Vec<&mut T>` were refused, since `v[i]` copies an
+  element and a `&mut` is not copied. An array's element is a place and allowed all four. The element is
+  now lent by the container's own `cell` or `cell_mut`, as `&v[i]` is, and reached through, so a
+  program's own container has it too and no library type is named. A method is still called on a
+  named reference (`let item = &mut *v[0]`), as it is for an element that holds an owner.
+- **`memory.exchange` stays a rule about two places** (2026-12-19). Of values that hold references it
+  says to call a function. `replace.replace` and any `swap<T: Any>` already took them, by the rules of
+  every call, and a second account of which loans go where would have had to agree with those.
+- **A holder bound without `mut` writes through its `&mut`** (2026-12-19). `let h = Slot(&mut x, 1)`
+  refused `*h.at = 5`, where `let r = &mut x` allowed `*r = 5`. What is written is not `h`, and the
+  loan is unique either way. Through a `&` of the holder it stays refused: there may be two.
+- **A part that holds a `&mut` is assigned over** (2026-12-19). `h.at = Some(&mut y)` was refused in a
+  record, an array, a slice and through a reference, since the type is not copied and the check took
+  every such type for an owner. One that may be dropped where it stands has nothing to dispose of, and
+  is stored as a `&mut` is. Its loans join what the holder borrows.
+- **References beside cells, arenas, pools, pauses, disposal and proofs, audited** (2026-12-19): a value
+  that holds a `&mut` in each, written through, given another, and five ways of using what is lent.
+  The two entries above are what it found; nothing unsound was accepted (`holder*.wy` in `ghost`,
+  `arena`, `pool`, `tasks`, `discard`). The model now reads the `_` arm that every `if let` has.
+
+**A record that borrows its own fields may have parameters, and a field may borrow two of them**
+(2026-12-19). The first version refused both as not built. A holder's loans pass a `'self` field by,
+since the record holds them itself, so the one thing to keep out is a parameter named where the
+loans are passed by: in the `'self` field or in a field it borrows. `words: Pair<'self.text, 'b>`
+would hide what `'b` borrows, and generic code could return it after that ended. Any other field
+may name a parameter, and what it borrows is followed as in any record. Taken apart, a field that
+borrowed two siblings keeps both lent as one set. Asking `T: 'static` of a parameter named there
+was left out: no program needs it, and records have no bounds.
+
+**`return node(1)` gives a `!Move` value on** (2026-12-19). A function made one only with a record
+literal at each `return`. A call that gives one was already allowed in a `let`: the callee made it
+under the same rule, and nothing can know its address before it lands. The same holds of a call in
+a `return`. A local is still refused there, and so is any other expression.
+
+**The restrictions table says "Choice" and "Not built" where it said "Limit"** (2026-12-19). A
+limit bounds work or size. Three rows are choices with something as good to write, and the gaps in
+what a proof follows are not built, so each row now says which it is.
+
+**A `'self` field may hold a `&mut`** (2026-12-19): `rest: &'self.items mut [U64]`, made from
+`items.deref_mut()`. The design asked that such a field make its owner inaccessible, and it does:
+every way of naming a field goes through one test (`field_reached`), which refuses the owner while
+a field may write it. The loan is taken, given to the record and handed back when it is taken apart
+as the shared one is, and it is unique throughout. A `&mut` local given by name is used up by the
+literal; a parameter is not taken, since its loan is the caller's. `deref_mut` is lowered to the
+method `for item in &mut v` already walks, so the library did not change. A part of a `'self` field
+that can hold no reference may be written, which is what lets a cursor advance; before, no part of
+one was.
+
+**A `!Move` record may point at its own inline field** (2026-12-19). The field starts empty and is
+assigned from the same value; the loans of what is assigned are compared with the place assigned, so
+the rule needs nothing new in types. Building it showed that a `return` judged a loan on a `'self`
+field by the field's type, as "what it carries is judged beside it", where a `'self` field carries
+nothing beside: a reference into a local's own field could have left. No record that could be built
+before reached this, since each owns something on the heap and its disposal was refused while lent.
+The `return` check now says so itself (`external_origin`, `self-inline-returned*.refused.wy`).
+
+**Proofs follow a write through a `&mut` in a record** (2026-12-19). `*r.n = v` is two statements in
+the checked body: a name given the reference, and a store through the name. The walk reads the pair
+as one store to the place the field stands for, only where that name is used for nothing else; no
+proof rule or statement changed. A `&mut` that is kept still ends what is known, as it does for a
+plain local.
+
+**The buffer proofs take a record of `&` references** (2026-12-19). The refusal was for every record
+that holds a reference. What a `&` points at cannot change while it is in use, so the value these
+proofs keep for it stays right; a `&mut` in a record, a reference to a cell or a pool, and what a
+type parameter stands for stay refused, since a write there would not be seen.
+
+## Checking only the library a program reaches (2026-12-19)
+
+**Asked.** Checked library bodies should be reused, or skipped where nothing reaches them. The
+packaged library did this only for a program whose whole library is one packaged module's closure:
+two imports made the checker read every body of both again. Checking library bodies was the largest
+phase of a small build (9.8 of about 24 ms for `programs/words.wy`, which reaches 18 of 454).
+
+**Rule** (`src/compiler/check/bodies/reached.rs`). A build checks the program's own files and
+packages whole, reached or not, so no refusal waits for a call. A standard-library body is checked
+once a checked body calls it or a clause reads a value through it. A call to a trait's method names
+every function of that method's name, and a function with specializations names them all, as the
+proof selection and the capability report read such a call. Constants, `nopanic fn`s, proof views
+and functions with an opaque result are always checked. Every declaration, signature, type layout,
+impl overlap and bound is still checked for the whole library: only bodies wait. A file is the
+library's by the test `proof_reach.rs` already used, which compares its text with the shipped one.
+
+**Why it is sound.** The library is checked with the compiler that ships it: a new unit test,
+`every_library_body_is_checked_whole`, checks every function of every shipped module for both
+targets, forms its goals and plans its instances, in each run of `t/test`. A library module resolves
+names in its own scope, so a program cannot change what one of its bodies means. And it fails
+closed: a function left is marked `unchecked`, and planning, the proofs and the capability report
+refuse one if they come to it, so nothing unchecked can be emitted, assumed or reported on.
+
+**Not taken.** Packaging the closure of every combination of modules, or composing checked bodies of
+several modules: type numbers and layouts differ for each combination. Skipping was also cheaper
+than reading back bodies that did match (121 against 174 M instructions for a program importing
+`vec`), so a single build no longer reads them back. A session, which keeps what it checked for the
+next edit, still checks everything, and still uses them. `wasm-check-package`, `inspect` and the
+reviews check everything too.
+
+**What a build says.** `unproved_unreached` also names each library function with a contract whose
+body was not checked. Nothing else a build prints changed.
+
+**Checked.** All 4,414 fixture programs, built by main and by this change for Wasm and for native:
+the same exit code, the same output and the same bytes.
+
+**Measured** (packaged compilers, one process, million instructions, main then this):
+`programs/words.wy` 296 to 198, `net/key-value.wy` 610 to 471, a program importing `hashmap` and
+`json` and calling neither 314 to 170, one that imports only `console` 174 to 121, and programs
+that use no library module unchanged. Generics, proofs and edits are in the benchmark directory's
+`results/type-costs-dec19`.

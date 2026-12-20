@@ -89,7 +89,7 @@ impl Parser {
         // Text read from inside a literal has the literal's span on every token.
         let beside = |one: &Token, next: &Token| one.span.end == next.span.start || one.span == next.span;
         if !beside(before, self.token()) { return false; }
-        let value = |name: &str| self.variants.contains_key(name) || super::library::contains(&self.results, &format!("{VARIANT}{name}")) || self.scope_types.iter().any(|(n, _, _)| n == name);
+        let value = |name: &str| self.variants.contains_key(name) || super::library::contains(&self.results, &format!("{VARIANT}{name}")) || self.scope_types.iter().any(|(n, _, _, _)| n == name);
         let callee_value = match &left.kind { Expression::Name(name) if name == written => value(name), Expression::Field(_, name) if name == written => false, _ => return false };
         let (mut angles, mut round, mut square, mut types, mut values) = (0usize, 0usize, 0usize, 1usize, callee_value);
         let mut at = self.cursor;

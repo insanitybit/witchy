@@ -225,6 +225,8 @@ fi
 if [ "$suite" != rust ]; then
     # The package suites and witnesses of installed native Coven and Grimoire.
     export WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-${WITCHY_WASM_TEST_LEAN_ROOT:-}}"
+    ready=${WITCHY_WASM_READY_BINDING:-${WITCHY_WASM_TEST_READY_BINDING:-}}
+    if [ -n "$ready" ]; then export WITCHY_WASM_READY_BINDING="$ready"; fi
     t/compiler-cargo build --bin witchyc --bin witchy-local-relay || exit
     t/test-native "$@" || status=$?
 fi

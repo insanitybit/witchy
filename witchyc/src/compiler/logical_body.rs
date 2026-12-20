@@ -206,6 +206,9 @@ pub(super) enum Value {
     /// A `&` to a part of what a shared reference points at, by the fields that lead to it: the
     /// address `Deref` reads from. Nothing is read.
     Part(Box<Expr>, Vec<u32>),
+    /// The slice of a whole fixed array that a reference points at, of this many elements
+    /// (`view.cells.slice()` of a `cells: &[T; N]`): `SliceOf` where no name holds the reference.
+    SliceWhole(Box<Expr>, u32),
     /// `s.len()`: how many elements a slice has.
     SliceLen(Box<Expr>),
     /// A reference to element `i`, reached as `Reach` says.
@@ -400,6 +403,9 @@ pub(super) struct Function {
     pub element_limits: Vec<Ty>,
     /// A trait method: no body. Calls are replaced by the implementing type's method.
     pub required: bool,
+    /// A standard-library function nothing in this program names, so its body was not checked
+    /// here (check/bodies/reached.rs): only its signature is. Nothing may run or read it.
+    pub unchecked: bool,
     /// `nopanic fn`: refused unless what is emitted for it cannot trap (traps.rs); the keyword's place.
     pub nopanic: Option<std::ops::Range<usize>>,
     /// The file it was written in (an index into the bundle's files).

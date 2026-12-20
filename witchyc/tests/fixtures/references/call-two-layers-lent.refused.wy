@@ -1,0 +1,12 @@
+// What is read through both layers of a call's result keeps the inner reference's source lent.
+import console
+
+fn pick<'a, 'b>(x: &'a &'b U64, y: &'a &'b U64) -> &'a &'b U64:
+    return x
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 4
+    let r: &U64 = &n
+    let inner: &U64 = *pick(&r, &r)
+    n = 5
+    console.print_int(*inner)

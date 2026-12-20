@@ -1,0 +1,23 @@
+// A record that holds a reference is exchanged through a type parameter, by a program's own
+// function or the library's `replace`.
+import console
+import replace
+
+type Seen<'a>:
+    n: &'a U64
+
+fn swap<T: Any>(a: &mut T, b: &mut T):
+    memory.exchange(a, b)
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut s = Seen(&a)
+    let mut t = Seen(&b)
+    swap(&mut s, &mut t)
+    console.print_int(*s.n)
+    let old = replace.replace(&mut s, t)
+    console.print_int(*old.n)
+    console.print_int(*s.n)
+    a = 5
+    console.print_int(a)

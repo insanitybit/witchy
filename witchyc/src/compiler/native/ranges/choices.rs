@@ -1,6 +1,6 @@
 //! Order facts for unsigned choices, including diamonds which become
 //! selects only after the range pass. No additional CFG or snapshots.
-use super::{BTreeMap, Block, Data, Facts, Form, Function, I64, IntCC, Op, Value, ValueDef};
+use super::{Block, Data, Facts, Form, Function, Graph, I64, IntCC, Op, Value, ValueDef};
 use cranelift_codegen::dominator_tree::DominatorTree;
 use cranelift_codegen::ir::Inst;
 
@@ -161,13 +161,13 @@ impl Choices {
         b: Block,
         parent: Block,
         tree: &DominatorTree,
-        incoming: &BTreeMap<Block, usize>,
+        graph: &Graph,
         facts: &mut Facts,
     ) {
         let d = &f.dfg;
         let params = d.block_params(b);
         if !(1..=8).contains(&params.len())
-            || incoming[&b] != 2
+            || graph[b].incoming != 2
             || Some(b) == f.layout.entry_block()
             || facts.bounds.len() >= 24
             || !self.charge(12 + 8 * params.len())
@@ -190,7 +190,7 @@ impl Choices {
             if arm == b
                 || arm == parent
                 || Some(arm) == f.layout.entry_block()
-                || incoming.get(&arm) != Some(&1)
+                || graph[arm].incoming != 1
             {
                 return None;
             }

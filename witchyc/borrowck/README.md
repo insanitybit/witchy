@@ -295,21 +295,18 @@ write through a `&mut` keep every holder's view:
   result's `ValB` (`ret_B`, `call_post`).
 
 **Well-formedness the checker checks** (`fnWF`, `checkProgram`). A lowering always produces
-these, except the last, which the Witchy compiler refuses:
+these:
 
 - Every lifetime a type mentions is a variable of its declaration, and every record it names
   is declared (`tyWF`); every outlives bound names lifetime parameters (`sigWF`); the
   parameters are the first locals, with the signature's types (`paramsOK`); every local a
   statement names exists and no two borrows share a site (`stmtOK`, `fnWF`); the first three
   declarations are the records the token operations build (`builtinAdtsOK`).
-- A place behind a reference whose type holds a `&mut` is not written (`wrOK`). The checker
-  refuses the write. The compiler refuses more: through a `&mut` to a value that holds a
-  reference it changes only the fields that hold none (W0401, for `(*s).r = y` and
-  `*s = MH(y)` with `r: &'z mut U64`), and it refuses a `&mut` in a generic container at
-  all (W0403). A shared reference, or a record of numbers and shared references, written
-  through a `&mut` is accepted here and covered.
 
-`tests/well-formed.core` has a refusal of the last. A copy through a reference of a place
+A value that holds a `&mut` may be written through a `&mut`, as any other: it is moved in, and
+its loans are judged against the place's (`checkWrite`; `tests/write-mut.core`). What the proof
+needed was that the value brings its own tokens' chains and the place's old ones end with it
+(`Proof/WriteDeref.lean`, `Proof/Tokens.lean`). A copy through a reference of a place
 holding references to values that hold references is accepted at any depth
 (`tests/deep-refs.core`).
 
@@ -366,7 +363,8 @@ a bad state. For refused functions, the runs show the bad state that the refusal
 | `self-reference.core` | A record holding a loan through its own reference, returned (refused) |
 | `return-widen.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'c: 'b` (refused); the same caller refused at the call with one lifetime |
 | `mutual.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'b: 'c` and `'c: 'b` (accepted), used and written through; a write of another loan through the result (refused) |
-| `well-formed.core` | A copy through a reference of a reference to a record holding references, and a `&mut` written through a `&mut` (refused, as the compiler does) |
+| `well-formed.core` | A copy through a reference of a reference to a record holding references, and a `&mut` written through a `&mut` (accepted) |
+| `write-mut.core` | A `&mut`, and records and sums that hold one, written through a `&mut`: what the place may hold, and no more |
 | `moves.core`, `heap-uninit.core`, `match-bind.core`, `write-operand.core`, `self-borrow.core` | The slips the proof found (below) |
 | `basics.core` | Liveness, disjoint fields, strong update, moves, loops with a loan carried across the back edge |
 
@@ -532,6 +530,10 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   lend the handle for the call and give a number, as the checker's rule for them says
   (`host-read`); `discard(value)` takes a value that holds no owner and leaves it; the
   allocator a constant's initializer is given (`#static_allocator`) borrows nothing;
+  `memory.first_word()` and `memory.in_task()` give a number about the task the code runs in,
+  read from nothing the program holds (`task-word`);
+- a method with one implementation under a numbered key (a closure's `call_once#0`, called by
+  the `start_task` the compiler writes) is the one the checker takes (`method_named`);
 - `Task.spawn(&allocator, bytes, work)` and its form with a function and an input lend the
   allocator, whose loan ends before the other arguments are read (the input may take the
   allocator itself), and move the work or the input, which holds no references, into the task
@@ -544,10 +546,53 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   as `elided lifetime`;
 - a generator's record (the one whose `next` is the generator's step) is declared the same way,
   after its type arguments' lifetimes. Its step is an ordinary function where the item borrows
-  nothing and the generator holds no `&mut`. Otherwise it stays outside as `generator step`: an
+  nothing and the generator holds at most one `&mut`. Otherwise it stays outside as `generator step`: an
   item that borrows does so from what the generator holds, by a rule of the checker's own, and
-  a step takes a held `&mut` out of `self` beside the other fields, which the core's loan of
+  a step lends several held `&mut`s on side by side, which the core's loan of
   the whole of `*self` does not allow (`generators/mutable-lends.wy`);
+- a bound that is a lifetime alone (`W: 'static`) is read as `T: 'a` is. A function-type bound
+  whose arguments and result are type parameters or numbers (`F: fn(&mut T) -> R`,
+  `W: once fn() -> R`) is read as `outlives`: what an `F` borrows outlives what a `T` behind a
+  `&mut` argument can hold, and what the result `R` can. That says the checker's two rules for
+  a function value: its call may write what it holds through a `&mut` argument, and may give it
+  back (wasm-references.md). The fixtures written for the first
+  (`lifetimes/function-bound-writes-held*.refused.wy`,
+  `lifetimes/shared-update-closure-writes-held.refused.wy`) are refused by the model through
+  it. A function value given a type that carries no loans (`W: 'static`) has nothing to write
+  or give back, so its bound is read whatever its form. Otherwise a function type of another
+  form (a reference in its result, a declared type as an argument) stays outside as
+  `function type bound`, and any other bound naming a lifetime as
+  `bound naming a lifetime`;
+- `brand value as name:` (`#open(value)`) is the value: the brand its `Fresh` type parameter
+  gets is a type and carries no loans, and a `Brand` or `Fresh` bound ties nothing. What a
+  cell and its token lend is in their methods' lifetimes (docs/library-ghost.md);
+- a trait bound whose type arguments are type parameters or numbers (`U: From<T>`) may tie one
+  parameter's loans to another's, either way. The signature says the most that can be: a `U`
+  and a `T` carry the same lifetimes. An argument that is a shared reference to a number for
+  a named lifetime (`X: FromRef<&'a U64>`) ties an `X` to `'a` the same way. A bound with a
+  declared type or another reference among its arguments stays outside, as
+  `bound with type arguments` or `bound naming a lifetime`;
+- a `Text` or `&Text` given where a `&str` is taken is its `as_str()`, the call the checker
+  reads it as (`text_as_str`);
+- the conversion `?` makes of an error on its way out (the `from` of `impl From<E> for F`),
+  where neither type carries a loan, is `convert`: it takes one value and gives another, and
+  ties nothing. With a loan in either type the function stays outside as `argument coercion`.
+  The `?`'s temporary ends with the statement the `?` was written in, not with a disposal
+  written before a `return` that gives it;
+- `f(x)` of a local is the call the checker read it as, its function type's `call` or
+  `call_once`, lowered as `f.call(x)` written out is;
+- a `&Dir` or `&File` with both rights given where one right is taken (`&Dir<Write>`) is the
+  same value: a right is no part of the core's type;
+- one kind of number given where another is taken (a literal settled as `U64` for a `U8`) is
+  the same `int`;
+- `memory.exchange(&mut a, &mut b)` is `exchange`: two places of one type that holds no
+  reference, each lent `&mut` for the call. `memory.try_allocate` and
+  `memory.empty_allocation` are `try-allocate` and `empty-allocation`, storage with no value
+  in it that keeps nothing of the allocator; `memory.release_allocation` is
+  `release-allocation`, which takes the owner. The other `memory.*` operations stay outside
+  as `compiler operation`;
+- an operator on a record (`a == b` of two `String`s, `a + b` of a type with `Add`) is the
+  call of its trait's method that the checker read it as;
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
@@ -637,7 +682,11 @@ or for something other than loans. The rest, by what the core lacks:
 - array, slice and number operations and patterns with no lowering yet: about 1300;
 - a call that writes a loan into what a `&mut` held by another value points at (`set(&mut v,
   &u)` of a `Vec<&mut W>`): 30. The container's loans and those of what it points at grow
-  together, and the core's growth step names one local.
+  together, and the core's growth step names one local;
+- a parameter written where the caller keeps it (`(*d).q = &mut p.n`) when something else of it is
+  used after, or two parts of it are kept. The core lets a value written there borrow only what
+  the place already does, so the translation hands the parameter over whole (`hand-over`, a
+  function with a body the model checks). Used once, as most are, it is inside.
 
 A place may be given what a lifetime that outlives its own borrows: a parameter's slot for
 `'a` starts with every lifetime the signature says outlives `'a` (`initialState`,
@@ -645,8 +694,8 @@ A place may be given what a lifetime that outlives its own borrows: a parameter'
 (`ExtOutl`), so this is no assumption of its own.
 
 The allowed disagreements on the fixtures are all of the compiler being stricter, by rules each
-pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, a returned
-sum held to every variant, and no reassigned references. The model accepts every function the
+pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, and a
+returned sum held to every variant. The model accepts every function the
 compiler accepts that the translation can write. Three were listed the other way until 2026-12-19:
 
 - `put(s, &(*p).x)` writes a reborrow through a shared reference into a `&mut` place. The core
@@ -673,21 +722,22 @@ accepts and that reads freed memory.
 `loans fixtures --coverage FILE` also says how far the comparison goes. It is a report and never
 fails a run: `t/test borrowck` writes it beside its cache, prints the summary, and says what
 changed since the report that was there. The numbers below are of 2026-12-19, with the text
-literal's bytes, the host's clock and random reads, and closure and generator records lowered.
+literal's bytes, the host's clock and random reads, and closure and generator records and the
+`_` arm of an `if let` lowered.
 
-- **Functions inside.** Of the 17549 functions the compiler judged, 11850 are inside the model
-  (67.5%); 778 more it never reached. The headline above counts those 778 too.
-- **Outside, by kind of reason.** 4013 for reading a callee or a signature (a trait's method on
-  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1299 for a
-  place or where a value is kept (an index, a pattern), 174 for another lowering, 213 for something that is not about loans. A reason the tool does not know is
+- **Functions inside.** Of the 18479 functions the compiler judged, 13708 are inside the model
+  (74.2%); 776 more it never reached. The headline above counts those 776 too.
+- **Outside, by kind of reason.** 2736 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1548 for a
+  place or where a value is kept (an index, a pattern), 233 for another lowering, 254 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 480 of 2259 (21.2%). In 636 the function
+  hole a review found. The model confirms the refusal in 621 of 2424 (25.6%). In 603 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 2406 of the functions inside (20.3%) call an operation that
+- **Inside by an assumption.** 3302 of the functions inside (24.1%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
@@ -701,15 +751,15 @@ literal's bytes, the host's clock and random reads, and closure and generator re
 - **Functions that take loans.** The checker counts the loans it takes (`Checker::loan`) and the
   references it judges written through a place (`write_into`) in each function, and `emit-core`
   writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
-  receiver are loans too, so this is every function that lends anything. Of the 10234 that do,
-  5905 are inside the model (57.7%): less than of all functions, as the functions outside are
+  receiver are loans too, so this is every function that lends anything. Of the 10840 that do,
+  7308 are inside the model (67.4%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
 - **Functions that move or dispose of an owner.** A use after a move and a container closed
   under a reference are refusals too, and a function may risk them without lending anything.
   The checker counts the owners it moves away (where it marks one consumed) and those it
-  disposes of at a scope's end, the last two numbers of the line. Of the 4910 functions that do
-  either, 3138 are inside the model (63.9%).
+  disposes of at a scope's end, the last two numbers of the line. Of the 5127 functions that do
+  either, 3937 are inside the model (76.8%).
 
 **The assumed operations, each with what it is assumed to do and a refusal that leans on it.**
 The fixture named is a refused one where the model confirms the refusal in a function that
@@ -757,6 +807,14 @@ smallest such fixture, not a proof that the signature is right. The count is of 
   lifetime the elements do not have.
 - `task-spawn`: `(n int) (w W) -> Result<Task, W>` where `W` holds no reference, so nothing
   borrowed comes out of it and there is no lifetime to get wrong.
+- `convert`: `(x E) -> F`, the `from` that `?` calls on an error, where neither `E` nor `F`
+  holds a reference: the same, nothing borrowed goes in or comes out.
+- `exchange`: `(p (&mut a T)) (q (&mut b T)) -> int` where `T` holds no reference: the two
+  places are lent for the call and nothing is kept. `exchange/same.refused.wy` (one place
+  given twice) and `exchange/lent.refused.wy` (a place lent elsewhere).
+- `try-allocate`: `(g (& s int)) (n int) -> Result<Allocation<T>, U64>` and `empty-allocation`:
+  `() -> Allocation<T>`, whose lifetimes are the caller's to choose, as nothing is in the
+  storage yet; `release-allocation`: `(x Allocation<T>) (n int) -> int`, the owner taken.
 
 **Every judged place is read.** The checker records where each place it judges is written
 (`place_inner`), and the lowering marks each expression it reads. A function with a judged

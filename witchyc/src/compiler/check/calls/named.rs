@@ -253,9 +253,18 @@ impl Checker<'_> {
             if inner.len() < kept.len() || inner.iter().any(|loan| !kept.contains(loan)) { self.reread = Some((call_span.clone(), result, inner)); }
         }
         if (reading.by_variant && self.layouts.sum(result).is_some()) || (reading.by_lifetime && self.positional(result) == Some(reading.positions.len())) {
+            // A place lent (`&mut w`) is at the reference's own lifetime; a position that names only
+            // what the reference points at has what `w` holds.
+            let mut places: Vec<Option<(Vec<u32>, Option<u32>)>> = vec![None; args.len()];
+            for (index, arg) in args.iter().enumerate().filter(|_| reading.by_lifetime) {
+                if !reading.positions.iter().any(|position| position.contains(&Lifetime::Inner(index)) && !position.contains(&Lifetime::Own(index))) { continue; }
+                places[index] = self.lent_itself(arg, &borrowed[index]);
+                if let Some((_, Some(through))) = places[index] { self.lend_again(&[through]); self.carried.push(through); borrowed[index].push(through); }
+            }
             let kept = self.carried[mark..].to_vec();
             let at = |position: &[Lifetime], root: &u32| borrowed.iter().enumerate().any(|(index, taken)| taken.contains(root) && position.iter().any(|l| l.parameter() == index && match (l, &arg_parts[index]) {
                 (Lifetime::Part(_, k), Some(parts)) => parts.get(*k).is_none_or(|part| part.contains(root)),
+                (Lifetime::Inner(_), _) if places[index].as_ref().is_some_and(|(own, _)| own.contains(root)) => false,
                 _ => true,
             })) || !borrowed.iter().any(|taken| taken.contains(root));
             let parts: Vec<Vec<u32>> = reading.positions.iter().map(|position| kept.iter().copied().filter(|root| at(position, root)).collect()).collect();
@@ -302,6 +311,17 @@ impl Checker<'_> {
                 if self.free_carried(mark, root) && let Some(at) = borrowed.iter().position(|taken| *taken == root) { borrowed.remove(at); }
             }
         }
+    }
+    /// The loans an argument took on the local it lends (`&mut w`, `&w.f`) and not on what that
+    /// local holds. Of a parameter given on whole, its own, and the loan that stands for what it
+    /// points at.
+    fn lent_itself(&mut self, arg: &Expr, taken: &[u32]) -> Option<(Vec<u32>, Option<u32>)> {
+        if !matches!(arg.ty, Ty::Borrow { .. }) { return None; }
+        if let Some(parameter) = self.whole_parameter(arg, taken) { return Some((taken.to_vec(), Some(self.path_loan(parameter, vec![THROUGH])))); }
+        let Value::Address(place) = &arg.kind else { return None };
+        if place.pointer || place.root < self.parameters { return None; }
+        let held = self.holds.get(&place.root).map(|held| held.loans.as_slice()).unwrap_or(&[]);
+        Some((taken.iter().copied().filter(|loan| self.decode(loan & !UNIQUE).0 == place.root && !held.iter().any(|h| h & !UNIQUE == loan & !UNIQUE)).collect(), None))
     }
     /// The cases of `free_view_storage`'s list past the first.
     fn free_past(&mut self, arg: &Expr, borrowed: &mut Vec<u32>, mark: usize) {
@@ -443,7 +463,7 @@ impl Checker<'_> {
         self.own.invariant.iter().any(|(q, others)| *q == place && others.contains(&lifetime.parameter()))
     }
     /// The `&mut` parameter a local `&mut` reference holds a whole reborrow of, and nothing else.
-    pub(super) fn reborrowed_parameter(&self, local: u32) -> Option<usize> {
+    pub(in crate::compiler::check) fn reborrowed_parameter(&self, local: u32) -> Option<usize> {
         if local < self.parameters || !matches!(self.locals.get(local as usize).map(|l| l.ty), Some(Ty::Borrow { mutable: true, .. })) { return None; }
         let held = self.holds.get(&local)?;
         let mut found = None;

@@ -134,9 +134,11 @@ cleanup before freeing their storage.
 [Allocation and release](pointer-memory.md) ·
 [Scoped owner cleanup](wasm-using.md)
 
-## Proposed extensions
+## One permission for many cells
 
-Unique edit permits and GhostCell-style lending are proposals. They would
-need rules that keep both the permit and the cell lent for the resulting
-unique reference's lifetime. Per-execution brand identity is also outside
-the implemented model.
+`import ghost` has a token and cells that share a brand
+([library-ghost.md](library-ghost.md)). Writing a cell takes `&mut` of the
+token and `&` of the cell, and the reference given back keeps both lent. Not
+proposed: an identity for each run of an opening. The brand names the place
+in the source, and a value that carries it cannot leave the opening, so two
+runs never meet.

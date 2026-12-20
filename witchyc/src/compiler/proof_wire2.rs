@@ -44,10 +44,10 @@ impl Request<'_> {
             || self.nonce.len() != 32 || !self.nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || self.seq > BODY_OPERATIONS + 1 || self.bytes > 65536 || self.marker.len() > 512
             || !self.marker.bytes().all(|b| b.is_ascii_alphanumeric() || b"_:-".contains(&b))
-            || !matches!(self.op, "LOAD" | "QUEUE" | "INSTALL_BODY" | "CHECK" | "STOP") { return None; }
+            || !matches!(self.op, "LOAD" | "INSTALL_BODY" | "CHECK" | "STOP") { return None; }
         if matches!(self.op, "LOAD" | "STOP") && (self.bytes != 0 || self.source != ZERO
             || self.module != ZERO || self.body != ZERO || !self.marker.is_empty()) { return None; }
-        if matches!(self.op, "QUEUE" | "INSTALL_BODY" | "CHECK") && (self.bytes == 0 || self.marker.is_empty()) { return None; }
+        if matches!(self.op, "INSTALL_BODY" | "CHECK") && (self.bytes == 0 || self.marker.is_empty()) { return None; }
         Some(format!("{{\"v\":2,\"op\":\"{}\",\"binding\":\"{}\",\"nonce\":\"{}\",\"seq\":{},\"context\":\"{}\",\"source\":\"{}\",\"module\":\"{}\",\"body\":\"{}\",\"bytes\":{},\"marker\":\"{}\"}}\n",
             self.op, self.binding, self.nonce, self.seq, self.context, self.source, self.module, self.body, self.bytes, self.marker))
     }

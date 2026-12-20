@@ -1,0 +1,53 @@
+// A record that never moves may point at its own inline field: the field starts empty, and is given the
+// reference once the record is in its place, in a local, in another record and in a box.
+import console
+
+type Node:
+    value: U64
+    at: Option<&'self.value U64>
+impl !Move for Node
+
+impl Node:
+    fn tie(self: &mut Node):
+        self.at = Some(&self.value)
+
+    fn seen(self: &Node) -> U64:
+        match self.at:
+            Some(r):
+                return *r
+            None:
+                return 0
+
+fn node(value: U64) -> Node:
+    return Node(value, None)
+
+type Pair:
+    left: Node
+    right: Node
+impl !Move for Pair
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a = node(4)
+    console.print_int(a.seen())
+    a.at = Some(&a.value)
+    console.print_int(a.seen())
+    let mut b = node(5)
+    b.tie()
+    console.print_int(b.seen())
+    let mut p = Pair(node(6), node(7))
+    p.left.at = Some(&p.left.value)
+    p.right.tie()
+    console.print_int(p.left.seen() * 10 + p.right.seen())
+    a.at = None
+    console.print_int(a.seen())
+    let made: Result<Box<Node>, ()> = memory.try_box_with(&allocator, fn() -> Node: Node(8, None))
+    match made:
+        Ok(held):
+            let mut boxed = held
+            let inside = memory.box_mut(&mut boxed)
+            inside.tie()
+            let moved = boxed
+            let seen = memory.box_ref(&moved)
+            console.print_int(seen.seen())
+        Err(none):
+            console.print_int(0)

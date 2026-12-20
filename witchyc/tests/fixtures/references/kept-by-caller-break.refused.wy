@@ -1,0 +1,17 @@
+// Refused: the loop is left with `v` kept, and it is written after.
+import console
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+type O:
+    Yes(U64)
+    No
+fn go<'m, 'a>(d: &'m mut C<'a>, v: &'a mut U64, t: U64, o: O):
+    while true:
+        if t > 2:
+            (*d).q = v
+            break
+        return
+    *v = 3
+fn main(console: Console<Write>):
+    console.print_int(1)

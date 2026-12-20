@@ -1,0 +1,18 @@
+// A record of this function's own: `z` is free again after the record's last use.
+import console
+
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+
+fn put<'m, 'a>(d: &'m mut C<'a>, v: &'a mut U64):
+    (*d).q = v
+
+fn go<'a>(v: &'a mut U64, w: &'a mut U64, z: &'a mut U64):
+    let mut c = C(v, w)
+    put(&mut c, z)
+    *c.q = 3
+    *z = 4
+
+fn main(console: Console<Write>):
+    console.print_int(1)

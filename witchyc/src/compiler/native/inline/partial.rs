@@ -12,8 +12,15 @@ use ir::{Function, InstBuilder, InstructionData as Data, MemFlagsData, Opcode as
 pub(super) struct Path {
     pub body: Function,
     pub frame: u32,
-    pub decision: &'static str,
-    pub decline: bool,
+    pub kind: PathKind,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PathKind {
+    Declined,
+    Short,
+    Resume,
+    Tested { word_pairs: bool },
 }
 
 struct Projection {
@@ -256,6 +263,65 @@ fn residual(
 }
 
 impl Candidates {
+    // A checked accessor may already have an outlined fallback. Copy
+    // the direct, data-bearing returns only at a tag test. The other
+    // exit passes through one private call, which remains a call. This
+    // keeps the original arguments, any checks and the order of reads.
+    pub(in crate::compiler::native) fn returned_call(
+        &mut self, id: FuncId, f: &Function, frame: u32, word_pairs: bool, budget: &mut usize,
+    ) {
+        let d = &f.dfg;
+        let cost = d.num_insts();
+        if !self.selective() || cost > (*budget).min(128) || d.num_blocks() > 64
+            || f.signature.returns.len() != 2 || f.signature.params.len() > 8
+            || f.signature.returns.iter().any(|a| a.value_type != ir::types::I64)
+            || !(1..=8).contains(&d.ext_funcs.len()) || d.num_values() > 256
+            || !f.sized_stack_slots.is_empty() || !f.global_values.is_empty()
+            || d.alias_regions.len() != 0 || self.bodies.contains_key(&id)
+            || frame > super::MAX_FRAME_BYTES / 4
+        {
+            return;
+        }
+        *budget -= cost;
+        let mut fallback = false;
+        let mut payload = false;
+        let mut seen = 0u64;
+        let mut branches = 0;
+        for block in f.layout.blocks() {
+            seen |= 1u64 << block.as_u32();
+            for i in f.layout.block_insts(block) {
+                let inst = &d.insts[i];
+                let op = inst.opcode();
+                if op.is_call() {
+                    let Data::Call { opcode: Op::Call, func_ref, .. } = *inst else { return };
+                    let ir::ExternalName::User(r) = d.ext_funcs[func_ref].name else { return };
+                    let name = &f.params.user_named_funcs()[r];
+                    if fallback || name.namespace != 0 || name.index == id.as_u32() { return }
+                    let Some(ret) = f.layout.next_inst(i) else { return };
+                    if d.insts[ret].opcode() != Op::Return || d.inst_args(ret) != d.inst_results(i) { return }
+                    fallback = true;
+                } else if op == Op::Return {
+                    let [tag, value] = d.inst_args(i) else { return };
+                    payload |= super::specialize::literal(d, *tag).is_some()
+                        && super::specialize::literal(d, *value).is_none();
+                } else if op.is_branch() {
+                    branches += usize::from(op == Op::Brif);
+                    if branches > 8 || !matches!(op, Op::Jump | Op::Brif)
+                        || inst.branch_destination(&d.jump_tables, &d.exception_tables).iter()
+                            .any(|e| seen & (1 << e.block(&d.value_lists).as_u32()) != 0)
+                    {
+                        return;
+                    }
+                } else if op.can_store() {
+                    return;
+                }
+            }
+        }
+        if fallback && payload {
+            self.paths.insert(id, Path { body: f.clone(), frame, kind: PathKind::Tested { word_pairs } });
+        }
+    }
+
     pub(in crate::compiler::native) fn partial(
         &mut self,
         id: FuncId,
@@ -305,6 +371,11 @@ impl Candidates {
         } else { None };
         let resume = plan.is_some();
         let decline = split && !resume && (!reads.is_empty() || args.len() > 8);
+        // An expensive replay must not displace an existing alternative
+        // that forwards the already outlined call.
+        if decline && self.paths.contains_key(&id) {
+            return Ok(None);
+        }
         let target = if let Some((live, dead)) = plan {
             let entry = f.layout.entry_block().unwrap();
             f.dfg.insts[branch] = Data::Jump { opcode: Op::Jump, destination: fallback };
@@ -338,9 +409,9 @@ impl Candidates {
         let call = c.ins().call(reference, &args);
         let results = c.func.dfg.inst_results(call).to_vec();
         c.ins().return_(&results);
-        let decision = if resume { "short-return-resume" } else { "short-return" };
+        let kind = if decline { PathKind::Declined } else if resume { PathKind::Resume } else { PathKind::Short };
         let work = resume.then(|| Context::for_function(std::mem::replace(f, body.clone())));
-        self.paths.insert(id, Path { body, frame, decision, decline });
+        self.paths.insert(id, Path { body, frame, kind });
         Ok(work.map(|ctx| (target, ctx)))
     }
 }

@@ -1,0 +1,33 @@
+// One in an array of `Option`, lent to a function that pauses.
+import console
+import tasks
+
+type Slot<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn bump(at: &mut U64, by: U64) suspends:
+    pause(by)
+    *at += by
+
+fn work(seed: U64) suspends:
+    let mut x: U64 = seed
+    let mut all: [Option<&mut U64>; 2] = [None, None]
+    all[1] = Some(&mut x)
+    pause(1)
+    for item in &mut all:
+        if let Some(at) = item:
+            bump(*at, 4)
+    report(x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 2048, work, 7) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                console.print_int(token)
+    t.close()

@@ -1,0 +1,20 @@
+// And from behind three.
+import console
+
+type Item:
+    n: U64
+    m: U64
+type View<'a>:
+    item: &'a Item
+    k: U64
+type Shown<'m, 'a>:
+    view: &'m View<'a>
+    own: &'m U64
+type Three<'x, 'm, 'a>:
+    shown: &'x Shown<'m, 'a>
+
+fn get<'t, 'x, 'm, 'a>(d: &'t Three<'x, 'm, 'a>) -> &'a Item:
+    return d.shown.view.item
+
+fn main(console: Console<Write>):
+    console.print_int(1)

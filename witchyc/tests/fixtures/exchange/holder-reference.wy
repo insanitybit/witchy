@@ -1,0 +1,18 @@
+// Two `&` locals are exchanged.
+import console
+import replace
+
+type Seen<'a>:
+    n: &'a U64
+
+fn swap<T: Any>(a: &mut T, b: &mut T):
+    memory.exchange(a, b)
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut s = &a
+    let mut t = &b
+    swap(&mut s, &mut t)
+    console.print_int(*s)
+    console.print_int(*t)

@@ -1,0 +1,21 @@
+// The reference written is a field of what the parameter points at.
+import console
+import iter
+
+type Cur<'a>:
+    at: &'a U64
+    n: U64
+
+gen fn f<'a>(slot: &mut Cur<'a>, x: &'a U64, n: U64) -> U64:
+    yield *slot.at
+    slot.at = x
+    slot.n = n
+    yield *slot.at
+
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let t: U64 = 5
+    let mut s = Cur(&o, 0)
+    for x in f(&mut s, &t, 3):
+        console.print_int(x)
+    console.print_int(*s.at + s.n)

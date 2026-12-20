@@ -1,0 +1,46 @@
+// A field may write a sibling's heap contents: the record moves, lends them on, and gives both back.
+import console
+import vec
+
+type Buffer:
+    items: Vec<U64>
+    rest: &'self.items mut [U64]
+
+impl Discard for Buffer:
+    fn discard(self: Buffer):
+        let Buffer(items, rest) = self
+        items.close()
+
+fn filled(allocator: &Allocator) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..4:
+        let _ = items.push_mut(allocator, i + 1)
+    return items
+
+fn made(allocator: &Allocator) -> Buffer:
+    let mut items = filled(allocator)
+    let rest = items.deref_mut()
+    rest[0] = 10
+    return Buffer(items, rest)
+
+fn bump(b: &mut Buffer, at: U64):
+    b.rest[at] += 1
+
+fn rest_of(b: &mut Buffer) -> &mut [U64]:
+    return &mut *b.rest
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut b = made(&allocator)
+    b.rest[1] = 20
+    bump(&mut b, 1)
+    let mut c = b
+    let r = rest_of(&mut c)
+    r[2] = 30
+    for i in 0..c.rest.len():
+        console.print_int(c.rest[i])
+    let Buffer(items, rest) = c
+    rest[3] = 40
+    console.print_int(items[3] + items[0])
+    items.close()
+    let d = made(&allocator)
+    console.print_int(d.rest[0])

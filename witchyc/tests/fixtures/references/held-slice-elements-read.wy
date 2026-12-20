@@ -1,0 +1,14 @@
+// Two elements of a held `&mut [T]`, read at once, and one written after.
+import console
+
+type M<'a>:
+    items: &'a mut [U64]
+
+fn main(console: Console<Write>):
+    let mut c: [U64; 3] = [4, 5, 6]
+    let mut m = M(c.slice_mut())
+    let r = &m.items[0]
+    let q = &m.items[1]
+    console.print_int(*r + *q)
+    m.items[0] = 1
+    console.print_int(m.items[0])

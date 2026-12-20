@@ -1,0 +1,15 @@
+// What a `match`, an `if let` and a tuple bind is captured, and shows a closure's result.
+fn main(console: Console<Write>):
+    let o: Option<U64> = Some(4)
+    match o:
+        Some(n):
+            let f = fn(a: U64) -> U64: a * n
+            console.print_int(f(3))
+        None:
+            console.print_int(0)
+    if let Some(m) = o:
+        let g = fn(a: U64): a + m
+        console.print_int(g(3))
+    let (p, q) = (7, 8)
+    let h = fn(): p * q
+    console.print_int(h())

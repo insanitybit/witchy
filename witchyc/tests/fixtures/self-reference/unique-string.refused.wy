@@ -1,0 +1,11 @@
+// A `String` lends its text for reading only.
+import console
+import string
+
+fn f(t: String) -> String:
+    let mut x = t
+    let a = x.deref_mut()
+    return x
+
+fn main(console: Console<Write>):
+    console.print_int(1)

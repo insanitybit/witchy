@@ -1,0 +1,31 @@
+// A type argument's lifetime is held to the signature.
+import console
+import span
+import string
+import vec
+
+fn text(allocator: &Allocator) -> String:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        unreachable
+    let mut t = made
+    let _ = t.push_text(allocator, "hello world")
+    return t
+
+type Parsed<'a, T>:
+    text: String
+    word: &'self.text str
+    extra: &'a U64
+    more: T
+
+fn parse<'a, T: Any>(allocator: &Allocator, extra: &'a U64, more: T) -> Parsed<'a, T>:
+    let t = text(allocator)
+    let w = t.deref()
+    return Parsed(t, w, extra, more)
+
+fn mix<'a, 'b>(allocator: &Allocator, a: &'a U64, b: &'b U64) -> Parsed<'a, &'a U64>:
+    let t = text(allocator)
+    let w = t.deref()
+    return Parsed(t, w, a, b)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

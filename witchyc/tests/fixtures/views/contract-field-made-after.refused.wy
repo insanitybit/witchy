@@ -1,0 +1,35 @@
+// Refused: what the second record points at was written after the first.
+import console
+
+type P:
+    x: U64
+type Seen<'a>:
+    p: &'a P
+    n: U64
+type Hold<'a>:
+    o: Option<&'a mut U64>
+    k: U64
+type Either<'a>:
+    Left(Seen<'a>)
+    Right(U64)
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn a(p: &mut P) -> U64:
+    requires p.x < 50
+    proof:
+        auto
+    let s = Seen(&*p, 3)
+    let n = small(s.n)
+    p.x = 500
+    let t = Seen(&*p, n)
+    return small(t.p.x)
+
+fn main(console: Console<Write>):
+    let mut p = P(4)
+    console.print_int(a(&mut p))

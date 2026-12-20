@@ -435,16 +435,39 @@ impl Checker<'_> {
                     let mut path = Vec::new();
                     while let a::Expression::Field(inner, name) = &root.kind { path.push(name.clone()); root = inner; }
                     match &root.kind {
+                        // Of a slice, or of an array behind a reference no name holds: the element is
+                        // lent `&mut` and the field written through it, in the same order.
+                        a::Expression::Index(receiver, at) if self.element_part(target, true, true).is_some() => {
+                            let span = target.span.clone();
+                            let named = |kind| a::Expr { kind, span: span.clone() };
+                            let (position, early, element) = (format!("position#{}", span.start), format!("written#{}", span.start), format!("element#{}", span.start));
+                            let cell = named(a::Expression::Index(receiver.clone(), Box::new(a::Expr { kind: a::Expression::Name(position.clone()), span: at.span.clone() })));
+                            let mut place = named(a::Expression::Name(element.clone()));
+                            for name in path.into_iter().rev() { place = named(a::Expression::Field(Box::new(place), name)); }
+                            fielded = a::Statement::Block(vec![
+                                a::Statement::Bind { mutable: false, name: position, ty: Some(a::Type::Named("U64".into(), Vec::new())), value: (**at).clone(), proof: None },
+                                a::Statement::Bind { mutable: false, name: early.clone(), ty: None, value: value.clone(), proof: None },
+                                a::Statement::Bind { mutable: false, name: element, ty: None, value: named(a::Expression::Unary("&mut", Box::new(cell))), proof: None },
+                                a::Statement::Assign { target: place, operation, value: a::Expr { kind: a::Expression::Name(early), span: value.span.clone() } },
+                            ]);
+                            &fielded
+                        }
                         a::Expression::Index(receiver, at) if !self.array_receiver(receiver)? => {
                             let span = target.span.clone();
                             // Written order: the Vec (a place, which runs nothing), the position,
                             // then the value (red-team review: the value ran first).
                             fn place(e: &a::Expr) -> bool { match &e.kind { a::Expression::Name(_) => true, a::Expression::Field(inner, _) => place(inner), _ => false } }
                             if !place(receiver) { return Err(Diagnostic::new("W0401", span, "a field of a Vec element is written through a name or a field of one: bind the Vec with `let` first")); }
+                            // (For the model, which reads the program as written.)
+                            if super::core_emit::recording() {
+                                let lent = a::Expr { kind: a::Expression::Unary("&mut", Box::new(root.clone())), span: root.span.clone() };
+                                if let Some(call) = self.celled(&lent)? { super::core_emit::record_call(&root.span, true, &call); }
+                            }
                             let position = format!("position#{}", span.start);
-                            let early = format!("value#{}", span.start);
+                            let early = format!("written#{}", span.start);
                             let element = format!("element#{}", span.start);
-                            let mut place = a::Expr { kind: a::Expression::Unary("*", Box::new(a::Expr { kind: a::Expression::Name(element.clone()), span: span.clone() })), span: span.clone() };
+                            // (By name: an element that is itself a `&mut` is read through as well.)
+                            let mut place = a::Expr { kind: a::Expression::Name(element.clone()), span: span.clone() };
                             for name in path.into_iter().rev() { place = a::Expr { kind: a::Expression::Field(Box::new(place), name), span: span.clone() }; }
                             let callee = a::Expr { kind: a::Expression::Field(receiver.clone(), "at_mut".into()), span: span.clone() };
                             let cell = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![a::Expr { kind: a::Expression::Name(position.clone()), span: at.span.clone() }]), span: span.clone() };

@@ -1,0 +1,46 @@
+// So does a field whose slot is lent shared.
+import console
+
+type P:
+    x: U64
+type Seen<'a>:
+    n: &'a U64
+    k: U64
+type Rec<'m>:
+    p: &'m mut P
+type Two<'a>:
+    s: Seen<'a>
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn re<'a>(s: &mut &'a U64, v: &'a U64):
+    *s = v
+
+fn set(n: &mut U64):
+    *n = 500
+
+fn look(n: &U64) -> U64:
+    return *n
+
+fn at(n: &&U64) -> U64:
+    return **n
+
+fn a(x: &U64, p: &mut P, big: U64) -> U64:
+    requires big < 1000
+    proof:
+        auto
+    let s = Seen(x, 3)
+    if *s.n < 100:
+        let q = at(&s.n)
+        return small(*s.n)
+    return 0
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let mut p = P(5)
+    console.print_int(a(&x, &mut p, 500))

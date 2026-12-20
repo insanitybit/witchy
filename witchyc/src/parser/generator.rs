@@ -737,6 +737,29 @@ fn may_lend(t: &Type, generics: &[String]) -> bool {
     }
 }
 
+/// Names each lifetime a parameter's type leaves out, after the parameter (`'slot`).
+fn name_lifetimes(ty: &mut Type, parameter: &str, names: &mut Vec<String>) {
+    // A generator method's receiver is held as `self#held` (parser.rs).
+    let parameter = parameter.split('#').next().unwrap_or(parameter);
+    let mut fresh = || {
+        let name = (0..).map(|k| if k == 0 { format!("'{parameter}") } else { format!("'{parameter}{k}") }).find(|n| !names.contains(n)).expect("one unused");
+        names.push(name.clone());
+        name
+    };
+    match ty {
+        Type::Borrow { inner, lifetime, .. } => {
+            if lifetime.as_ref().is_none_or(|l| l == "'_") { *lifetime = Some(fresh()); }
+            name_lifetimes(inner, parameter, names);
+        }
+        Type::Lifetime(l) => if l == "'_" { *l = fresh(); },
+        Type::Named(_, arguments) => for t in arguments { name_lifetimes(t, parameter, names); },
+        Type::Array { element: t, .. } | Type::Slice(t) => name_lifetimes(t, parameter, names),
+        Type::Record(fields) => for (_, t) in fields { name_lifetimes(t, parameter, names); },
+        Type::Union(variants) => for t in variants.iter_mut().filter_map(|(_, t)| t.as_mut()) { name_lifetimes(t, parameter, names); },
+        Type::Unit => {}
+    }
+}
+
 /// The declarations a `gen fn` becomes: its record, the function that builds one, and the
 /// record's impls: `Iterator`, whose `next` is the body, and `finish` when it holds an owner.
 pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, results: &std::collections::BTreeMap<String, Option<Type>>, lowering: Lowering) -> Result<Desugared, Diagnostic> {
@@ -748,6 +771,16 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // (docs/design-references-to-views.md, step 2). A `&mut` stays in the record, as in any
     // field: a step lends it on from there, so what it yields out of it borrows the generator.
     let unique = |ty: &Type| matches!(ty, Type::Borrow { mutable: true, .. });
+    // A step may write one parameter's reference through another (`*slot = x` of `slot: &mut &'a
+    // T` and `x: &'a T`). The record then has the lifetimes the parameters name, and a fresh one
+    // for each reference written without, so its fields say what their parameters did. Any other
+    // generator's record has one lifetime, which is all its items and its callers ask about.
+    let as_written = f.parameters.clone();
+    let mut lifetimes = Lifetimes::default();
+    if !f.lifetimes.names.is_empty() && f.parameters.iter().any(|(_, ty)| matches!(ty, Type::Borrow { mutable: true, inner, .. } if may_lend(inner, &f.generics))) {
+        lifetimes = Lifetimes { inherited: 0, ..f.lifetimes.clone() };
+        for (name, ty) in &mut f.parameters { name_lifetimes(ty, name, &mut lifetimes.names); }
+    }
     // Owners may be handed in (`gen fn serve(socket: Socket, buffer: Vec<U8>)`): the generator
     // holds them, its steps borrow them, and `finish` hands them back, one as itself and several
     // as an anonymous record of them (docs/wasm-generators.md).
@@ -858,7 +891,10 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     };
     // next: load, then go round the states.
     let mut body = vec![Statement::Bind { mutable: true, name: STATE.into(), ty: Some(Type::Named("U64".into(), Vec::new())), value: flat.field(STOPPED), proof: None }];
-    for (name, ty) in &f.parameters {
+    // The `&mut` fields last: lending one lends all of `*self` as a caller, and the proof model,
+    // see it, so nothing else is read while it is in use.
+    let (mut reads, mut lends_on) = (Vec::new(), Vec::new());
+    for (name, ty) in &as_written {
         // A sequence stepped where it is kept.
         if sources.contains(name) { continue; }
         // An owner stays in the record; a step borrows it. So does a `&mut`.
@@ -867,11 +903,14 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         } else if owned.iter().any(|(n, _)| n == name) {
             (Type::borrow(false, ty.clone()), flat.expr(Expression::Unary("&", Box::new(flat.field(name)))))
         } else { (ty.clone(), flat.field(name)) };
-        body.push(Statement::Bind { mutable: false, name: name.clone(), ty: Some(ty), value, proof: None });
+        let bound = if unique(&ty) { &mut lends_on } else { &mut reads };
+        bound.push(Statement::Bind { mutable: false, name: name.clone(), ty: Some(ty), value, proof: None });
     }
+    body.extend(reads);
     for (name, ty) in &flat.locals {
         body.push(Statement::Bind { mutable: true, name: name.clone(), ty: Some(ty.clone()), value: flat.field(name), proof: None });
     }
+    body.extend(lends_on);
     let mut turn = Vec::new();
     for (state, block) in flat.blocks.iter().enumerate() {
         let test = flat.expr(Expression::Binary("==", Box::new(flat.name(STATE)), Box::new(flat.expr(Expression::Integer(state as u64)))));
@@ -884,7 +923,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     if stand_in { body = vec![Statement::Return(Some(flat.name("None")), 0..0)]; }
     let named = |n: &str| Type::Named(n.to_owned(), Vec::new());
     // A generic `gen fn` makes a generic record: `Neighbors<G>` for `gen fn neighbors<G: Brand>`.
-    let this = Type::Named(record.clone(), f.generics.iter().map(|g| named(g)).collect());
+    let this = Type::Named(record.clone(), lifetimes.names.iter().map(|l| Type::Lifetime(l.clone())).chain(f.generics.iter().map(|g| named(g))).collect());
     // A reference yielded by a generator that holds an owner may point into that owner, which
     // is in the record `self` points at: the item borrows `self` (docs/wasm-references.md), and
     // so does any item of one that holds an owner. With no owner held, what it hands out points
@@ -901,7 +940,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
         parameters: vec![("self".into(), Type::borrow(true, this.clone()))],
         result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(),
-        lifetimes: Lifetimes::default(), made: Some(made),
+        lifetimes: Lifetimes { inherited: lifetimes.names.len(), ..lifetimes.clone() }, made: Some(made),
     };
     // A record that keeps an owner beside what borrows its heap contents is disposed of taken
     // apart: the names it binds go where the scope ends, last bound first, so what borrows the
@@ -936,10 +975,11 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let build = flat.expr(Expression::Call(Box::new(flat.name(&record)), values));
     let field_names = fields_names(&f.parameters, &locals);
     let (generics, any, bounds, nosuspend) = (f.generics.clone(), f.any.clone(), f.bounds.clone(), f.nosuspend.clone());
+    if !lifetimes.names.is_empty() { f.lifetimes.names = lifetimes.names.clone(); }
     let constructor = Function { body: vec![Statement::Return(Some(build), 0..0)], result: this.clone(), ..f };
-    let declaration = Declaration::Record { name: record.clone(), lifetimes: Vec::new(), generics: generics.clone(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module: constructor.module, span: 0..0 };
+    let declaration = Declaration::Record { name: record.clone(), lifetimes: lifetimes.names.clone(), generics: generics.clone(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module: constructor.module, span: if lifetimes.names.is_empty() { 0..0 } else { span.clone() } };
     // `finish(self)`: the generator, done with or not, hands back the owner it was given.
-    let mut impls = vec![Declaration::Impl { generics: generics.clone(), lifetimes: Lifetimes::default(), any: any.clone(), bounds: bounds.clone(), nosuspend: nosuspend.clone(), implements: Some((if lends { "LendingIterator" } else { "Iterator" }).into()), trait_arguments: Vec::new(), target: this.clone(),
+    let mut impls = vec![Declaration::Impl { generics: generics.clone(), lifetimes: lifetimes.clone(), any: any.clone(), bounds: bounds.clone(), nosuspend: nosuspend.clone(), implements: Some((if lends { "LendingIterator" } else { "Iterator" }).into()), trait_arguments: Vec::new(), target: this.clone(),
         outputs: vec![("Item".into(), element, span.clone())], methods: vec![(next.clone(), span.clone())], span: span.clone() }];
     // A generic generator whose owners are all of its type parameters' types (`source: I`) is
     // discarded when they are: its record is opened and each goes as its scope ends. One
@@ -965,7 +1005,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
             defaults: vec![None], keeps: Vec::new(), made: None,
             ..next.clone()
         };
-        impls.push(Declaration::Impl { generics: generics.clone(), lifetimes: Lifetimes::default(), any: any.clone(), bounds, nosuspend: nosuspend.clone(), implements: Some("Discard".into()), trait_arguments: Vec::new(), target: this.clone(), outputs: Vec::new(), methods: vec![(discard, span.clone())], span: span.clone() });
+        impls.push(Declaration::Impl { generics: generics.clone(), lifetimes: lifetimes.clone(), any: any.clone(), bounds, nosuspend: nosuspend.clone(), implements: Some("Discard".into()), trait_arguments: Vec::new(), target: this.clone(), outputs: Vec::new(), methods: vec![(discard, span.clone())], span: span.clone() });
     }
     if !owned.is_empty() {
         let names: Vec<String> = field_names.into_iter().map(|n| if owned.iter().any(|(o, _)| *o == n) { n } else { format!("gen#{n}") }).collect();
@@ -982,7 +1022,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
             defaults: vec![None], keeps: Vec::new(), made: None,
             ..next
         };
-        impls.push(Declaration::Impl { generics, lifetimes: Lifetimes::default(), any, bounds, nosuspend, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(finish, span.clone())], span: span.clone() });
+        impls.push(Declaration::Impl { generics, lifetimes: lifetimes.clone(), any, bounds, nosuspend, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(finish, span.clone())], span: span.clone() });
     }
     Ok(Desugared { record: declaration, constructor, impls, deferred: stand_in, kept: kept_records })
 }

@@ -1,0 +1,33 @@
+// It borrows the owner in the same literal.
+import console
+import vec
+
+type Buffer:
+    items: Vec<U64>
+    rest: &'self.items mut [U64]
+
+impl Discard for Buffer:
+    fn discard(self: Buffer):
+        let Buffer(items, rest) = self
+        items.close()
+
+fn filled(allocator: &Allocator) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..4:
+        let _ = items.push_mut(allocator, i + 1)
+    return items
+
+fn made(allocator: &Allocator) -> Buffer:
+    let mut items = filled(allocator)
+    let rest = items.deref_mut()
+    rest[0] = 10
+    return Buffer(items, rest)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a = filled(&allocator)
+    let mut items = filled(&allocator)
+    let rest = a.deref_mut()
+    let b = Buffer(items, rest)
+    a.close()
+    console.print_int(b.rest[0])
+    b.discard()

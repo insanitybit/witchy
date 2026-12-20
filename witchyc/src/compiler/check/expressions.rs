@@ -60,11 +60,16 @@ impl Checker<'_> {
                 crate::compiler::logical_body::StaticOp::Freeze, Box::new(vector)));
         }
         if let Some(call) = self.celled(expr)? {
-            if super::core_emit::recording() { super::core_emit::record_call(&expr.span, true, &call); }
+            if super::core_emit::recording() && !Self::at_position(&call) { super::core_emit::record_call(&expr.span, true, &call); }
             return self.expr_inner(&call, expected);
         }
+        if Self::past_index(expr) && let Some(through) = self.past_element(expr)? { return self.expr_inner(&through, expected); }
         if matches!(expr.kind, a::Expression::Unary("*", _) | a::Expression::Field(..)) && let Some((reference, fields)) = self.held_reference(expr) {
             let (t, kind) = self.read_through(reference, &fields)?;
+            return self.finish_expression(t, kind);
+        }
+        if matches!(expr.kind, a::Expression::Field(..)) && let Some((element, fields)) = self.element_part(expr, false, false) {
+            let (t, kind) = self.read_through(&element, &fields)?;
             return self.finish_expression(t, kind);
         }
         if let Some(guarded) = self.guarded_reads(expr) { return self.expr_inner(&guarded, expected); }
@@ -269,7 +274,7 @@ impl Checker<'_> {
                 // Read out of a record's `'self` field, it points into the record's own heap
                 // contents (standing.rs).
                 self.standing_read(&place);
-                let inner = if place.projections.is_empty() && !place.pointer && self.rereads(place.ty) { self.inner_of(place.root) } else { None };
+                let inner = if !self.rereads(place.ty) { None } else if place.projections.is_empty() && !place.pointer { self.inner_of(place.root) } else { self.inner_of_field(&place) };
                 self.note_reread(&expr.span, place.ty, inner);
                 (place.ty, Value::ReadPlace(place))
             }
@@ -562,20 +567,18 @@ impl Checker<'_> {
             // `&mut *cursor.buffer`, `&*self.buffer`: a reborrow of a `&mut` held in a record.
             a::Expression::Unary(op @ ("&" | "&mut"), _) if let Some(field) = self.held_unique(expr) => {
                 let Some(Ty::Borrow { pointee, .. }) = self.hint(field) else { unreachable!() };
-                let mutable = *op == "&mut";
-                let ty = Ty::Borrow { mutable, pointee };
-                let (saved, mark) = (self.lent(), self.carried.len());
-                let reborrow = self.reborrow_field(field, ty, mutable);
-                if reborrow.is_err() { self.loans = saved.loans.clone(); }
-                let reborrow = reborrow?;
-                if mutable && let Value::ReadPlace(place) = &reborrow.kind { self.lasting(place, false)?; }
-                self.keep(saved, mark, ty);
-                (ty, reborrow.kind)
+                let ty = Ty::Borrow { mutable: *op == "&mut", pointee };
+                (ty, self.held_reborrow(field, ty, &[])?.kind)
             }
-            a::Expression::Unary("&", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && self.held_reference(target).is_some() => {
+            // `&*view.item`, `&**r`: what is written after the `*` gives a `&` already.
+            a::Expression::Unary("&", target) if !Self::place_syntax(target) && let a::Expression::Unary("*", reference) = &target.kind && matches!(self.hint(reference), Some(Ty::Borrow { mutable: false, .. })) => {
+                let given = self.expr(reference)?;
+                (given.ty, given.kind)
+            }
+            a::Expression::Unary("&", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && (self.held_reference(target).is_some() || self.element_part(target, false, true).is_some()) => {
                 // A shared reference to a place is a value: it lends the place's root, or, when
                 // the place is reached through a reference, whatever that reference borrows.
-                let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
+                let pointee = self.part_hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: false, pointee };
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);
@@ -584,9 +587,9 @@ impl Checker<'_> {
                 self.keep(saved, mark, ty);
                 (ty, address.kind)
             }
-            a::Expression::Unary("&mut", target) if Self::place_syntax(target) => {
+            a::Expression::Unary("&mut", target) if Self::place_syntax(target) || matches!(target.kind, a::Expression::Field(..)) && (self.held_reference(target).is_some() || self.element_part(target, true, true).is_some()) => {
                 // A unique reference to a place, kept as a value.
-                let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
+                let pointee = self.part_hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: true, pointee };
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);
@@ -613,23 +616,10 @@ impl Checker<'_> {
         if !self.contracted && matches!(&kind,Value::Storage{..}) {
             self.needs_contract.set(true);
         }
-        // In a function proved about an Allocation, a returned value may hold one: the proof sees
-        // where it was made. Nothing else in a function with a contract holds one.
-        // In a proof over numbers, a parameter that holds `&` references is read whole, by its
-        // name, to give to a call: the proof knows nothing of it or of what it refers to.
-        if self.contracted && self.layouts.views(t)
-            && !(self.returning && self.scalar_proof && self.result == t && matches!(&kind, Value::Aggregate(_))
-                && self.layouts.invariants(t).is_some_and(|(_, cs)| crate::compiler::extent::scalar_only(cs)))
-            && !(self.scalar_proof && matches!(&kind, Value::ReadPlace(place) if place.projections.is_empty() && !place.pointer
-                && place.ty == t && place.root_ty == t && self.view_parameters.contains(&place.root))) {
-            return Err(error("a function with a contract cannot use a record that holds a reference yet"));
-        }
-        // Nor is a reference read out of such a parameter: the proof would follow what it points
-        // at, which the rule above says it knows nothing of. Its numbers are read as any record's.
-        if self.contracted && self.layouts.lends(t) && !self.view_parameters.is_empty()
-            && let Value::ReadPlace(place) | Value::Address(place) | Value::Move { place, .. } | Value::Extract { place, .. } | Value::SliceOf(place, _) | Value::Stored(place, _) = &kind
-            && self.view_parameters.contains(&place.root) && !place.projections.is_empty() {
-            return Err(error("a function with a contract cannot use a record that holds a reference yet"));
+        // The memory and record proofs read a record of references only where nothing is written
+        // through what it holds (docs/wasm-views.md).
+        if self.modelled() && self.layouts.changing_views(t) {
+            return Err(error("a proof about an `Allocation` or a record's buffers follows a record of `&` references, and this one holds a `&mut`, or a reference to what changes through `&`: pass that reference as its own parameter"));
         }
         // A scalar proof follows a `&mut` held in a local as it follows a `&mut` parameter, and
         // what it was lent from is unknown from the lending on (scalar_vc's `lent`).

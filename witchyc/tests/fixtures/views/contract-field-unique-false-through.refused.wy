@@ -1,0 +1,41 @@
+// Refused: the same through a `&mut` to the record.
+import console
+
+type P:
+    x: U64
+type Rec<'m>:
+    n: &'m mut U64
+    p: &'m mut P
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn read(r: &Rec) -> U64:
+    requires *r.n < 100 && r.p.x < 100
+    ensures result == *r.n + r.p.x
+    proof:
+        auto
+    return *r.n + r.p.x
+
+fn write(at: &mut U64, v: U64):
+    *at = v
+
+fn b<'s, 'm>(r: &'s mut Rec<'m>) -> U64:
+    requires *r.n < 100
+    ensures result == 1 && *r.n == old(*r.n)
+    proof:
+        auto
+    *r.n = 3
+    return 1
+
+fn a(r: Rec) -> U64:
+    return 0
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let mut p = P(5)
+    console.print_int(a(Rec(&mut x, &mut p)))

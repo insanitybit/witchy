@@ -25,17 +25,20 @@ A reference to a view is allowed, with these meanings:
 2. **`&mut v` (unique), step 2.** Every field may be written through it, the whole view too
    (`*r = other`, `(*r).point = q`): what is written must be what the place may hold, so
    a callee can never store a reference that lives shorter than the caller's view (below,
-   "Any depth"). `memory.exchange` keeps refusing views.
-3. **Still refused.** A view in a `Buffer`, and a function with a contract over a view. (An
-   array of views and a reference to a reference were refused at first:
-   [wasm-references.md](wasm-references.md#arrays-of-references-and-the-slots-of-references).)
+   "Any depth"). `memory.exchange` takes a view only in a function whose signature ties what the
+   two places hold (`exchange/holder*.wy`).
+3. **Refused at first, since built.** An array of views and a reference to a reference
+   ([wasm-references.md](wasm-references.md#arrays-of-references-and-the-slots-of-references)); a
+   view in a `Vec`, `Box` or map; a contract over a view, for a proof over numbers
+   ([views in proofs](wasm-views.md#proofs)). What is refused today, and why, is in
+   [reference-restrictions.md](reference-restrictions.md).
 
 ## What changes where
 
 - **Layout** (layout.rs): a view gets a stored form like any record; its reference fields are
   addresses. It is still never a Buffer element.
 - **Types** (semantic_types.rs `Borrow`): `&V`/`&mut V` with `V` a view is a type, at any depth
-  (`&'a W<'a>` with `W` holding `&'a V<'a>`); a pointee that is itself a reference stays refused.
+  (`&'a W<'a>` with `W` holding `&'a V<'a>`), and so is a reference to a reference.
 - **Checker** (check.rs `borrow`, `inherit`): borrowing a view local takes the local's loan
   and inherits its held loans; reading a reference field through a view reference inherits the
   same.
@@ -53,15 +56,15 @@ A reference to a view is allowed, with these meanings:
    until 2026-12-09 this was refused where the code was made concrete, and until 2026-12-10
    it needed `T: Borrowed`, with the body never assigning a whole `T`). Fixtures: `references/view-cursor.wy`, `view-mut-*.refused.wy`.
 3. Closures capturing shared references (`call(self: &Self)` then works as is). **Built**:
-   a closure may capture a shared reference or slice declared with its type; it is copied in,
+   a closure may capture a shared reference or slice; it is copied in,
    the closure is a view keeping the loan, and it cannot outlive what it borrows
    (`closures/capture-reference*.wy`).
 
 ## Step 1, as built
 
 - `&v` of a whole view local (Copy, shared references only) is allowed; the reference
-  inherits the view's loans (check.rs `borrow`, `whole_view`). A view's fields are still not
-  lent one by one.
+  inherits the view's loans (check.rs `borrow`, `whole_view`). A view's fields are lent one by
+  one since 2026-12 (`view_part`).
 - Reading through a reference whose pointee lends inherits the reference's loans.
 - `can_hold` and `references` (semantic_types.rs) follow a reference into what it points at,
   so a call returning `&Point` from a `&Seen` argument keeps the loans `Seen` carries. Without
@@ -69,8 +72,8 @@ A reference to a view is allowed, with these meanings:
   found it is `references/view-reference-bad1.refused.wy`.
 - A view addressed this way is laid out in the frame; reference fields are 4-byte cells
   (layout.rs `cells`, emit.rs `memory`).
-- A record field that is a reference to a view came on 2026-12-11 (below); a view in a
-  Buffer is still refused. (`&mut` to a view came with step 2.)
+- A record field that is a reference to a view came on 2026-12-11 (below), and a container
+  of views with the element rules ([wasm-views.md](wasm-views.md)). (`&mut` to a view came with step 2.)
 
 - A loan on a view itself (`&v`, kept apart as path `VIEW_ITSELF` from the references it
   carries) points into this frame, so a

@@ -1,0 +1,17 @@
+// Refused: a local of the block would be held outside it.
+import console
+
+type H<'a>:
+    at: Option<&'a mut U64>
+    n: U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut h = H(Some(&mut x), 1)
+    if h.n == 1:
+        let mut z: U64 = 3
+        h.at = Some(&mut z)
+    if let Some(at) = &mut h.at:
+        **at = 4
+    console.print_int(y)

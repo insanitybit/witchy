@@ -1,0 +1,36 @@
+// Refused: the same of a record taken apart.
+import console
+
+type P:
+    x: U64
+type Seen<'a>:
+    p: &'a P
+    n: U64
+type Hold<'a>:
+    o: Option<&'a mut U64>
+    k: U64
+type Either<'a>:
+    Left(Seen<'a>)
+    Right(U64)
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn a(p: &mut P) -> U64:
+    requires p.x < 50
+    proof:
+        auto
+    let s = Seen(&*p, 3)
+    let w = s
+    let x = w.n
+    p.x = 700 + x
+    let Seen(q, m) = Seen(&*p, 3)
+    return small(q.x)
+
+fn main(console: Console<Write>):
+    let mut p = P(4)
+    console.print_int(a(&mut p))

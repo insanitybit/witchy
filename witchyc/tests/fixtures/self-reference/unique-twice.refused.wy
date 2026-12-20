@@ -1,0 +1,39 @@
+// Two reborrows through the record are refused.
+import console
+import vec
+
+type Cursor<'a>:
+    at: &'a mut [U64]
+    index: U64
+
+impl<'a> Cursor<'a>:
+    fn put(self: &mut Cursor<'a>, value: U64):
+        self.at[self.index] = value
+        self.index += 1
+
+type Writer:
+    items: Vec<U64>
+    cursor: Cursor<'self.items>
+
+impl Discard for Writer:
+    fn discard(self: Writer):
+        let Writer(items, cursor) = self
+        items.close()
+
+fn writer(allocator: &Allocator) -> Writer:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..4:
+        let _ = items.push_mut(allocator, i + 1)
+    let cursor = Cursor(items.deref_mut(), 0)
+    return Writer(items, cursor)
+
+fn lend<'p>(w: &'p mut Writer) -> &'p mut [U64]:
+    return &mut *w.cursor.at
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut w = writer(&allocator)
+    let a = lend(&mut w)
+    let b = lend(&mut w)
+    a[0] = 5
+    b[0] = 5
+    w.discard()

@@ -139,6 +139,10 @@ pub(super) struct OpaqueBound {
     pub outputs: Vec<(String, Ty)>,
 }
 
+/// A type no source can write, as the type parameter a closure that captures it is given.
+#[derive(Clone, Debug)]
+pub(super) struct Hidden { ty: Ty, pub any: bool, pub name: String, pub bounds: Vec<String> }
+
 #[derive(Clone, Default, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Types {
@@ -2039,11 +2043,12 @@ impl Types {
     /// settle every type parameter: `Pack(data, 0)` with `data` a `allocation<U64>` is a
     /// `Pack<U64>`. `None` when a parameter is left open. The constructor's own check then
     /// holds each value to its field's type as usual.
-    pub fn constructed(&mut self,name:&str,fields:&[Option<Ty>])->Result<Option<Ty>> {
+    pub fn constructed_from(&mut self,name:&str,fields:&[Option<Ty>],given:&[Option<Ty>])->Result<Option<Ty>> {
         let Some(&id)=self.names.get(name) else { return Ok(None) };
         let d=&self.definitions[id];
         if d.parameters.is_empty()||d.fields.len()!=fields.len() { return Ok(None); }
         let mut solved=vec![None;d.parameters.len()];
+        for(slot,given)in solved.iter_mut().zip(given){*slot=*given;}
         let patterns=d.fields.iter().map(|(_,t)|t.clone()).collect::<Vec<_>>();
         for(pattern,actual)in patterns.iter().zip(fields){ if let Some(actual)=actual { self.settle(pattern,*actual,&mut solved,0); } }
         let Some(args)=solved.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
@@ -2376,6 +2381,11 @@ impl Types {
     /// Whether a value of this type changes through a shared reference to it: it holds a pool,
     /// an arena's chunks or a `Cell`.
     pub fn changes_through_shared(&self,t:Ty)->bool { self.holds_pool(t) || self.holds_cell(t) }
+    /// A value that holds references (`views`), one of them a `&mut`, or to what changes through
+    /// `&`, or what a type parameter stands for, which may be either.
+    pub fn changing_views(&self, t: Ty) -> bool {
+        self.views(t) && (self.lends_unique(t) || self.changes_through_shared(t) || self.holds(t, |t| self.borrowed_parameter(t)))
+    }
     /// Whether a value of this type holds an arena's chunks (`GhostChunks<H>`).
     pub fn holds_chunks(&self, t: Ty) -> bool {
         self.holds(t, |t| matches!(t, Ty::Token(Ghost::Chunks, _)))
@@ -2478,6 +2488,67 @@ impl Types {
     fn name_append(out:&mut String,s:&str)->Result<()> {
         if out.len().checked_add(s.len()).is_none_or(|n|n>super::MAX_SOURCE_BYTES){return Err(error("semantic type name complexity limit"));}
         out.push_str(s);Ok(())
+    }
+    /// The type as a source would write it, its references without lifetimes: what reads back as
+    /// the same type. `generics` are the type parameters in scope. One no source can
+    /// write (a brand, the type behind an `impl Trait` result) is noted in `hidden`, under a
+    /// name it is given there and with the bounds that are known of it.
+    pub fn spelled(&self, t: Ty, generics: &[String], hidden: &mut Vec<Hidden>, depth: usize) -> Option<a::Type> {
+        if depth > 16 { return None; }
+        let mut inner = |t: Ty| self.spelled(t, generics, hidden, depth + 1);
+        let mut named = |name: &str, arguments: &[Ty]| Some(a::Type::Named(name.to_string(), arguments.iter().map(|t| inner(*t)).collect::<Option<_>>()?));
+        match t {
+            Ty::Param { index, .. } => generics.get(index as usize).map(|g| a::Type::Named(g.clone(), Vec::new())),
+            Ty::Unit => Some(a::Type::Unit),
+            Ty::OwnedBox(i) => named("Box", &[self.element_layouts[i as usize].element]),
+            Ty::Allocation(i) => named("Allocation", &[self.element_layouts[i as usize].element]),
+            Ty::Slice(i) if self.is_str(i) => named("str", &[]),
+            Ty::Slice(i) => Some(a::Type::Slice(Box::new(inner(self.slice_element(i))?))),
+            Ty::Borrow { mutable, pointee } => Some(a::Type::borrow(mutable, inner(pointee.ty())?)),
+            Ty::Aggregate(i) => {
+                let aggregate = &self.aggregates[i as usize];
+                let brand = self.brands.iter().any(|(b, _)| *b == t);
+                if brand || self.opaque_returns.contains_key(&i) { return self.hide(t, brand, generics, hidden, depth); }
+                match (&aggregate.origin, &aggregate.kind) {
+                    (Some((_, arguments)), Kind::Record(name)) => named(name, arguments),
+                    (None, Kind::Array(element, length)) => Some(a::Type::Array { element: Box::new(inner(*element)?), length: u64::from(*length) }),
+                    (None, Kind::Record(_)) => Some(a::Type::Record(aggregate.fields.iter().map(|f| Some((f.name.clone(), inner(f.ty)?))).collect::<Option<_>>()?)),
+                    _ => None,
+                }
+            }
+            Ty::Sum(i) => {
+                let sum = &self.sums[i as usize];
+                if sum.anonymous { return Some(a::Type::Union(sum.names.iter().zip(&sum.arms).map(|(n, t)| Some((n.clone(), if *t == Ty::Unit { None } else { Some(inner(*t)?) }))).collect::<Option<_>>()?)); }
+                match &sum.origin { Some((id, arguments)) => named(&self.sum_definitions[*id].name, arguments), None => named("Result", &sum.arms) }
+            }
+            Ty::Pointer(..) | Ty::Token(..) => None,
+            // A number, `Bool` or a capability, which is one name and what it may do (`Console<Write>`).
+            t => {
+                let mut name = String::new();
+                self.name_inner(t, &mut name, 0, &mut 0).ok()?;
+                let (head, rest) = name.split_once('<').map_or((name.as_str(), None), |(head, rest)| (head, rest.strip_suffix('>')));
+                Some(a::Type::Named(head.to_string(), rest.map(|r| r.split(" + ").map(|r| a::Type::Named(r.to_string(), Vec::new())).collect()).unwrap_or_default()))
+            }
+        }
+    }
+    fn hide(&self, t: Ty, brand: bool, generics: &[String], hidden: &mut Vec<Hidden>, depth: usize) -> Option<a::Type> {
+        let named = |name: &str| a::Type::Named(name.to_string(), Vec::new());
+        if let Some(known) = hidden.iter().find(|h| h.ty == t) { return Some(named(&known.name)); }
+        let mut bounds = Vec::new();
+        if brand { bounds.push("Brand".to_string()); }
+        if let Some((owner, arguments)) = self.opaque_return_parts(t).map(|(owner, arguments, _)| (owner, arguments.to_vec())) {
+            for bound in self.opaque_traits.get(&owner.0).into_iter().flatten() {
+                // A parameter of the function that gave it stands for what this call gave.
+                let given = |t: Ty| self.view_type(t, owner, &arguments.iter().copied().map(Some).collect::<Vec<_>>(), 0);
+                let mut written = Vec::new();
+                for input in &bound.inputs { written.push(self.spelled(given(*input)?, generics, hidden, depth + 1)?.render()); }
+                for (label, output) in &bound.outputs { written.push(format!("{label} = {}", self.spelled(given(*output)?, generics, hidden, depth + 1)?.render())); }
+                bounds.push(if written.is_empty() { bound.name.clone() } else { format!("{}<{}>", bound.name, written.join(", ")) });
+            }
+        }
+        let name = format!("#Captured{}{}", if brand { "Brand" } else { "" }, hidden.len());
+        hidden.push(Hidden { ty: t, any: self.lends(t), name: name.clone(), bounds });
+        Some(named(&name))
     }
     fn name_inner(&self,t:Ty,out:&mut String,depth:usize,visits:&mut usize)->Result<()> {
         *visits+=1;if depth>16||*visits>4096{return Err(error("semantic type name complexity limit"));}
@@ -2743,41 +2814,31 @@ impl Types {
     }
 }
 
-/// A record's fields that name `'self.field` (OWNERSHIP-DESIGN §8), held to the rules of the
-/// first stage: each names one sibling, not itself, through `&` only, with no other lifetime; the
-/// sibling's own type names no `'self`; the record has no lifetime or type parameters. That the
-/// sibling's type is `StableDeref` is checked where impls are known (check/declarations.rs).
+/// A record's fields that name `'self.field` (OWNERSHIP-DESIGN §8): (the field, a sibling it
+/// borrows), a pair for each sibling named. Each names siblings that borrow nothing, not itself,
+/// through `&` only. A holder's loans pass these fields by, so neither such a field nor a sibling
+/// it borrows names a lifetime or a type parameter of the record: what that carried would be
+/// held by no one. The record's other fields may. That the sibling's type is `StableDeref` is
+/// checked where impls are known (check/bodies.rs).
 fn standing_fields(record: &str, generics: &[String], fields: &[(String, a::Type)]) -> Result<Vec<(u32, u32)>> {
     let shown = record.split('@').next().unwrap_or(record);
     let mut out = Vec::new();
     for (k, (name, t)) in fields.iter().enumerate() {
-        let owners = t.self_owners();
-        let Some(owner) = owners.first() else { continue };
-        if !generics.is_empty() { return Err(error(format!("`{shown}` has a field that borrows a sibling's heap contents (`'self.{owner}`), and type parameters: such a record is not generic yet"))); }
-        if owners.len() > 1 { return Err(error(format!("the field `{name}` of `{shown}` borrows the heap contents of `{}` and `{}`: a field borrows one sibling's", owners[0], owners[1]))); }
-        let Some(at) = fields.iter().position(|(n, _)| n == owner) else { return Err(error(format!("`'self.{owner}` in the field `{name}` of `{shown}` names no field of `{shown}`: `'self.field` is a sibling field's heap contents"))); };
-        if at == k { return Err(error(format!("the field `{name}` of `{shown}` names `'self.{owner}`, itself: it borrows a sibling's heap contents"))); }
-        if !fields[at].1.self_owners().is_empty() { return Err(error(format!("the field `{owner}` of `{shown}` borrows a sibling's heap contents, and `{name}` borrows its own: a field that others borrow from owns what it holds and borrows nothing"))); }
-        let mut written = Vec::new();
-        t.lifetimes_written(&mut written);
-        if let Some(other) = written.iter().find(|l| !l.starts_with("'self.")) { return Err(error(format!("the field `{name}` of `{shown}` borrows `{owner}`'s heap contents and names `{other}` too: such a field names `'self.{owner}` alone"))); }
-        if unique_self(t) { return Err(error(format!("the field `{name}` of `{shown}` holds a `&'self.{owner} mut` reference: a field borrows a sibling's heap contents shared (`&'self.{owner} T`); a unique one is not built yet"))); }
-        out.push((k as u32, at as u32));
+        for owner in t.self_owners() {
+            let Some(at) = fields.iter().position(|(n, _)| *n == owner) else { return Err(error(format!("`'self.{owner}` in the field `{name}` of `{shown}` names no field of `{shown}`: `'self.field` is a sibling field's heap contents"))); };
+            if at == k { return Err(error(format!("the field `{name}` of `{shown}` names `'self.{owner}`, itself: it borrows a sibling's heap contents"))); }
+            if !fields[at].1.self_owners().is_empty() { return Err(error(format!("the field `{owner}` of `{shown}` borrows a sibling's heap contents, and `{name}` borrows its own: a field that others borrow from owns what it holds and borrows nothing"))); }
+            for (part, of) in [(t, name), (&fields[at].1, &owner)] {
+                let mut written = Vec::new();
+                part.lifetimes_written(&mut written);
+                let other = written.into_iter().find(|l| !l.starts_with("'self.")).or_else(|| generics.iter().find(|g| crate::compiler::check::type_mentions(part, g)).cloned());
+                if let Some(other) = other { return Err(error(format!("the field `{name}` of `{shown}` borrows `{owner}`'s heap contents, and `{of}` names `{other}` too: the record holds these loans itself, and nothing would hold what `{other}` borrows. Keep what names `{other}` in a field of its own, which no `'self` names"))); }
+            }
+            out.push((k as u32, at as u32));
+        }
     }
     Ok(out)
 }
-/// Whether a `&'self.field mut` is written in it.
-fn unique_self(t: &a::Type) -> bool {
-    match t {
-        a::Type::Borrow { mutable, inner, lifetime } => (*mutable && lifetime.as_deref().is_some_and(|l| l.starts_with("'self."))) || unique_self(inner),
-        a::Type::Named(_, arguments) => arguments.iter().any(unique_self),
-        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique_self(inner),
-        a::Type::Record(fields) => fields.iter().any(|(_, t)| unique_self(t)),
-        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(unique_self),
-        a::Type::Unit | a::Type::Lifetime(_) => false,
-    }
-}
-
 // Forget cached answers about graph walks. Only the graph is semantic.
 impl crate::image::Image for Walked {
     fn encode(&self, _: &mut crate::image::Writer) {}

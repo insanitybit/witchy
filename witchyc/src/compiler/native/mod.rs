@@ -224,7 +224,10 @@ fn analyze(
                 Some((&mut state.bodies, &mut state.parsed))
             }
         });
-        super::compiler_session::analyze_with_bodies(source, modules, target, cache)
+        match cache {
+            Some(_) => super::compiler_session::analyze_with_bodies(source, modules, target, cache),
+            None => super::compiler_session::analyze_reached(source, modules, target),
+        }
     })
 }
 
@@ -286,7 +289,7 @@ fn compile_with(
         vc_ns: phase.elapsed().as_nanos(),
         ..Times::default()
     };
-    let catalog = super::proof_reach::Catalog::of(source, &checked.syntax, &checked.logical.functions);
+    let catalog = super::proof_reach::Catalog::of(source, &checked.syntax, &checked.logical.functions, &checked.logical.effects);
     let (syntax, mut logical) = checked.into_parts();
     let secrets = std::mem::take(&mut logical.secret_slots);
     // Instance planning consumes the source call edges. Use them only to schedule
@@ -1006,6 +1009,17 @@ fn object(
         }
         pairs.word_pairs |= calls.word_pairs;
         let expanded = context.func.dfg.num_insts() > before_inline;
+        if expanded && optimizer.wrapper_budget != 0 && i != plan.main as usize
+            && !function.indirect_result() && !instance.function.suspends
+        {
+            if price_guards && optimizer.tag_calls && context.func.signature.returns.len() == 2 {
+                candidates.returned_call(function.id, &context.func, frame + calls.copied_frame,
+                    pairs.word_pairs, &mut optimizer.wrapper_budget);
+            } else {
+                candidates.consider_resolved(function.id, &context.func, frame + calls.copied_frame,
+                    pairs.word_pairs, &mut optimizer.wrapper_budget);
+            }
+        }
         if let input::Input::Buffered(_, state) = input
             && optimizer.input_runs(state, i, &mut context.func)?
         {
@@ -1036,7 +1050,7 @@ fn object(
         // Removing a conditional trap preserves the CFG and block arguments.
         if infer_ranges {
             ranges::eliminate_with_tables(&mut context.func, flow.as_ref().unwrap(), &range_mode,
-                &mut optimizer.descending_budget, &mut optimizer.choice_budget,
+                &mut optimizer.descending_budget, &mut optimizer.choice_budget, &mut optimizer.join_budget,
                 &lowered.bounds, optimizer.call_ranges, &tables, &lowered.lookups, &lowered.relations);
         }
         if alias_enabled {
@@ -1048,23 +1062,24 @@ fn object(
         if !early && optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")? {
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
+        let state = regions::cycle::state::Loans {
+            roots: &lowered.roots, views: &lowered.views, numbers: lowered.numbers,
+            words: &lowered.state_words,
+            descriptors: optimizer.descriptors,
+            publish: optimizer.publish && layout.is_plain_data(function.result),
+            // Only a checked synchronous call returning plain data can
+            // end an exclusive reborrow and permit an immediate refresh.
+            synchronous: &|id| functions.binary_search_by_key(resumptions.get(&id).unwrap_or(&id), |func| func.id)
+                .is_ok_and(|j| !plan.instances[j].function.suspends
+                    && layout.is_plain_data(functions[j].result)),
+        };
         if let Some(flow) = &mut flow
-            && optimizer.motion(&mut context.func, flow, &lowered.roots, i)?
+            && optimizer.motion(&mut context.func, flow, &state, i)?
         {
             flow.refresh_arguments(&context.func);
         }
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
-            &mut placement, function.id, &lowered.mutable_words, print, regions::cycle::state::Loans {
-                roots: &lowered.roots, views: &lowered.views, numbers: lowered.numbers,
-                words: &lowered.state_words,
-                descriptors: optimizer.descriptors,
-                publish: optimizer.publish && layout.is_plain_data(function.result),
-                // Only a checked synchronous call returning plain data can
-                // end an exclusive reborrow and permit an immediate refresh.
-                synchronous: &|id| functions.binary_search_by_key(resumptions.get(&id).unwrap_or(&id), |func| func.id)
-                    .is_ok_and(|j| !plan.instances[j].function.suspends
-                        && layout.is_plain_data(functions[j].result)),
-            })?;
+            &mut placement, function.id, &lowered.mutable_words, print, state)?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i, "post-simplify", false)?;
         if let Some(site) = lowered.filtered {

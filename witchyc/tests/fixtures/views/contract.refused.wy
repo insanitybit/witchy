@@ -1,5 +1,5 @@
-// No proof reads a record that holds a reference yet: a clause does not name one (given
-// whole and handed on unread, it is allowed: contract-span.wy).
+// Refused: after the call the caller has no `pair`, so an `ensures` says `old(pair.right)`, as of
+// any record given by value.
 type Pair<'a>:
     left: &'a U64
     right: U64

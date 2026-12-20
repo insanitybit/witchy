@@ -1,0 +1,15 @@
+// Refused: `'b` is not said to outlive `'a`.
+import console
+import iter
+
+gen fn f<'a, 'b>(slot: &mut &'a U64, x: &'b U64, n: U64) -> U64:
+    *slot = x
+    yield **slot + n
+
+fn main(console: Console<Write>):
+    let o: U64 = 1
+    let t: U64 = 5
+    let mut s = &o
+    for x in f(&mut s, &t, 3):
+        console.print_int(x)
+    console.print_int(*s)

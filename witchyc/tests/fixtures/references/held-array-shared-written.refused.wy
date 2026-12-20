@@ -1,0 +1,13 @@
+// Refused: nothing is written through a `&`.
+type Item:
+    n: U64
+    m: U64
+
+type SGrid<'a>:
+    cells: &'a [Item; 3]
+
+fn main():
+    let mut c: [Item; 3] = [Item(4, 5), Item(6, 7), Item(8, 9)]
+    let j: U64 = 2
+    let g = SGrid(&c)
+    g.cells[j].n = 3

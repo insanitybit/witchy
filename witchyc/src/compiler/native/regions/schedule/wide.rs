@@ -5,7 +5,7 @@ use super::{Data, Field, Function, Inst, Op, Root, Value, ValueDef, plain_place}
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
-        InstBuilder,
+        Block, InstBuilder,
         types::{F64, F64X2, I64, I64X2},
     },
 };
@@ -18,6 +18,7 @@ fn id(i: Inst) -> usize {
 
 struct Plan<'a> {
     f: &'a Function,
+    block: Block,
     order: Vec<usize>,
     fields: Vec<Option<Field>>,
     paired: Vec<Option<Pair>>,
@@ -52,6 +53,13 @@ impl Plan<'_> {
             return false;
         };
         let pair = [a, b];
+        // Shared scalar operands may come from a dominating block. A
+        // paired producer, however, must be in this very same update.
+        if self.f.layout.inst_block(a) != Some(self.block)
+            || self.f.layout.inst_block(b) != Some(self.block)
+        {
+            return false;
+        }
         if let Some(was) = self.paired[id(a)] {
             return was == pair;
         }
@@ -127,13 +135,9 @@ impl Plan<'_> {
         if arithmetic < 4 {
             return false;
         }
-        for i in self
-            .f
-            .layout
-            .block_insts(self.f.layout.entry_block().unwrap())
-        {
+        for i in self.f.layout.block_insts(self.block) {
             let pos = self.ready(i);
-            for &v in d.inst_args(i) {
+            for v in d.inst_values(i) {
                 if let ValueDef::Result(def, _) = d.value_def(d.resolve_aliases(v))
                     && self.paired[id(def)].is_some()
                     && self.ready(def) >= pos
@@ -146,9 +150,9 @@ impl Plan<'_> {
     }
 }
 
-// The scheduler established disjoint plain loans, a single block,
-// bounded offsets, no trapping computations or effects beyond these stores.
-pub(super) fn pack(f: &mut Function, roots: &[(Value, Root)], budget: &mut usize) -> usize {
+// The scheduler established disjoint plain loans, bounded offsets and
+// no trapping computations or effects beyond the stores in this block.
+pub(super) fn pack(f: &mut Function, block: Block, roots: &[(Value, Root)], budget: &mut usize) -> usize {
     let n = f.dfg.num_insts();
     if *budget < n * 2 {
         return 0;
@@ -156,6 +160,7 @@ pub(super) fn pack(f: &mut Function, roots: &[(Value, Root)], budget: &mut usize
     *budget -= n * 2;
     let mut p = Plan {
         f,
+        block,
         order: vec![0; n],
         fields: vec![None; n],
         paired: vec![None; n],
@@ -163,7 +168,6 @@ pub(super) fn pack(f: &mut Function, roots: &[(Value, Root)], budget: &mut usize
         fuel: n,
     };
     let mut stores = Vec::new();
-    let block = f.layout.entry_block().unwrap();
     for (pos, i) in f.layout.block_insts(block).enumerate() {
         p.order[id(i)] = pos;
         let d = &f.dfg;
@@ -354,7 +358,7 @@ mod tests {
                 mutable: true,
                 owners: Default::default(),
             };
-            let pairs = pack(&mut f, &[(base, loan)], &mut budget);
+            let pairs = pack(&mut f, b, &[(base, loan)], &mut budget);
             if case == "packed" {
                 assert_eq!(pairs, 4);
                 assert_eq!(f.display().to_string().matches("load.f64x2").count(), 4);

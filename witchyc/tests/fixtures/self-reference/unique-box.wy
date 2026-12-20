@@ -1,0 +1,22 @@
+// The contents of a box, written through the field and through what the record gives back.
+import console
+
+type Held:
+    value: Box<U64>
+    at: &'self.value mut U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let room: Result<Box<U64>, U64> = memory.try_box(&allocator, 5)
+    let mut value = match room:
+        Ok(b):
+            b
+        Err(back):
+            return
+    let at = value.deref_mut()
+    let mut h = Held(value, at)
+    *h.at = 6
+    *h.at += 1
+    console.print_int(*h.at)
+    let Held(v, a) = h
+    *a = 8
+    console.print_int(memory.unbox(v))

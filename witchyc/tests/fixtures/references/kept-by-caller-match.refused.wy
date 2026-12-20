@@ -1,0 +1,17 @@
+// Refused: one arm keeps `v` with the caller, and it is written after the `match`.
+import console
+type C<'a>:
+    q: &'a mut U64
+    s: &'a mut U64
+type O:
+    Yes(U64)
+    No
+fn go<'m, 'a>(d: &'m mut C<'a>, v: &'a mut U64, t: U64, o: O):
+    match o:
+        Yes(n):
+            let z = 1
+        No:
+            (*d).q = v
+    *v = 3
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -71,7 +71,7 @@ pub(super) fn compile_gated(
 ) -> Result<(Vec<u8>, Measurements), Diagnostic> {
     let (checked_source, mut measurements) = analyze_gated(source, session.as_deref_mut(), gate, || match reviewed {
         Some(checked) => Ok((checked, 0)),
-        None => analyze(source, modules),
+        None => compiler_session::analyze_reached(source, modules, TARGET),
     })?;
     let (syntax, logical) = (&checked_source.syntax, &checked_source.logical);
     // The captured code has no proof authority. Recheck the current request's
@@ -227,7 +227,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
     let start = Instant::now();
     // The goals and concrete plan both read the typed body. Keep lowering on
     // this lane, where the build's heap configuration is installed.
-    let catalog = executable.then(|| proof_reach::Catalog::of(source, &checked_source.syntax, &logical.functions));
+    let catalog = executable.then(|| proof_reach::Catalog::of(source, &checked_source.syntax, &logical.functions, &logical.effects));
     let (source_goals, syntax, (mut checked, promises, unreached)) = if compiler_session::active() {
         let prepared = checked_source.clone();
         let (goals, planned) = std::thread::scope(|scope| {

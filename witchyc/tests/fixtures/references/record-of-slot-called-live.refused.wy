@@ -1,0 +1,19 @@
+// Refused: the slot is lent while the record's reference to it is used.
+import console
+
+type Slot<'a, 's>:
+    at: &'s mut &'a U64
+    x: &'a U64
+
+fn slot<'a, 's>(slot: &'s mut &'a U64, x: &'a U64) -> Slot<'a, 's>:
+    return Slot(slot, x)
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let z: U64 = 3
+    let q = &x
+    let mut s = &z
+    let mut c = slot(&mut s, q)
+    let at = c.at
+    console.print_int(*s)
+    console.print_int(**at)

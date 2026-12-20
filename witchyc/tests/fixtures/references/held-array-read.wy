@@ -1,0 +1,13 @@
+// `view.cells[j]` of a held `&[T; N]`.
+import console
+
+type Cells<'a>:
+    cells: &'a [U64; 3]
+    at: U64
+
+fn main(console: Console<Write>):
+    let mut c: [U64; 3] = [4, 5, 6]
+    let view = Cells(&c, 1)
+    console.print_int(view.cells[1])
+    let j: U64 = 2
+    console.print_int(view.cells[j])

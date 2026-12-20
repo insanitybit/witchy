@@ -1,0 +1,26 @@
+// A value bound without `mut` is never changed; what a `&mut` it holds points at is.
+import console
+
+type H<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn put(h: H, v: U64):
+    *h.at = v
+
+fn bump(x: &mut U64):
+    *x += 1
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let h = H(&mut x, 1)
+    *h.at = 5
+    bump(h.at)
+    let again = &mut *h.at
+    *again += 10
+    put(h, 40)
+    console.print_int(x)
+    let all = [&mut x, &mut y]
+    *all[1] = 7
+    console.print_int(y)

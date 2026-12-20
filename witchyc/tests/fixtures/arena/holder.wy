@@ -1,0 +1,22 @@
+// Values in an arena that hold a `&mut`.
+import console
+import arena
+
+type Node<'a> derive(Discard):
+    at: &'a mut U64
+    n: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    using arena: Arena<Node> = Arena.new():
+        let Ok(first): &mut Node = arena.alloc(&allocator, Node(&mut x, 1)) else Err(back):
+            return
+        let Ok(second): &mut Node = arena.alloc(&allocator, Node(&mut y, 2)) else Err(back):
+            return
+        *first.at = 10
+        *second.at = 20
+        first.n = second.n + 5
+        console.print_int(first.n)
+    console.print_int(x)
+    console.print_int(y)

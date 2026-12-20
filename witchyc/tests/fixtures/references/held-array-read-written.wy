@@ -1,0 +1,16 @@
+// The value is read before the place it is written to is lent.
+import console
+
+type Item:
+    n: U64
+    m: U64
+
+type Grid<'a>:
+    cells: &'a mut [Item; 3]
+
+fn main(console: Console<Write>):
+    let mut c: [Item; 3] = [Item(4, 5), Item(6, 7), Item(8, 9)]
+    let j: U64 = 2
+    let mut g = Grid(&mut c)
+    g.cells[0].n = g.cells[1].n + g.cells[j].m
+    console.print_int(c[0].n)

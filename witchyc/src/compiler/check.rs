@@ -2,6 +2,7 @@ mod calls;
 mod bodies;
 use bodies::checked_program;
 pub(super) use bodies::BodyCache;
+pub(super) use bodies::reached::unchecked_body;
 mod declarations;
 mod diagnostics;
 use declarations::declarations;
@@ -49,6 +50,9 @@ const FIELD_LOAN: u32 = 1 << 30;
 /// The path step of what a parameter given by value carries at one lifetime position of its
 /// type (`PART + k`): `Lifetime::Part`.
 const PART: u32 = u32::MAX - 64;
+/// The holder, named by nothing, of what was written where the caller keeps it: held from there to
+/// the end of the function (`keep_for_caller`).
+const KEPT: u32 = u32::MAX;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
@@ -392,8 +396,6 @@ struct Checker<'a> {
     returning: bool,
     /// The contract is over numbers, Bools and fields read through methods: the body may be anything.
     scalar_proof: bool,
-    /// The parameters that hold `&` references, by local (`opaque_view`).
-    view_parameters: BTreeSet<u32>,
     /// The argument about to be checked is lent to a call whose borrow ends when it returns
     /// (`ends_at_return`). `argument` takes the flag, so nothing inside the argument inherits it.
     brief_lend: bool,
@@ -431,6 +433,9 @@ struct Checker<'a> {
     steps: BTreeSet<u32>,
     /// The hidden locals of owner assignments over a field (`Function::overwrites`).
     overwrites: BTreeSet<u32>,
+    /// What each call that lends a container's `&mut` element gives (`held_element`), by where it is
+    /// written and whether it lends `&mut`: `hint` works out no method call's type.
+    lent_elements: BTreeMap<(usize, usize, bool), Ty>,
     /// `while` counters whose every `+= 1` the loop condition bounds (guarded.rs).
     guarded: BTreeSet<String>,
     /// While a call's arguments are read for hints, a call among them leaves a bare number
@@ -577,6 +582,8 @@ struct Checker<'a> {
     /// Why the last method a clause called on a type parameter's value is not read
     /// (`observer`): said in place of "no such method".
     clause_limit: std::cell::RefCell<Option<String>>,
+    /// The functions whose bodies a clause reads (`items.len()`), besides those it calls.
+    observed: std::cell::RefCell<Vec<FunctionId>>,
     /// Copied values that gave their loans on a local's heap contents to a record literal in
     /// the statement being checked (`standing_literal`): none is used after it.
     standing_copies: Vec<u32>,
@@ -620,16 +627,17 @@ pub(super) fn program(program: &a::Program) -> Result<Program> {
 }
 
 pub(super) fn program_for_target(program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>) -> Result<Program> {
-    with_library(program, target, cache, None, None)
+    with_library(program, target, cache, None, None, false)
 }
 
 pub(super) fn with_library(
     program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>,
     library: Option<&crate::compiler::standard::Library>, source: Option<&str>,
+    reached: bool,
 ) -> Result<Program> {
     // A refusal with no place of its own, made while checking one function, is placed at it.
     let mut at = None;
-    let mut logical = checked_program(program, &mut at, target, cache, library).map_err(|mut e| {
+    let mut logical = checked_program(program, &mut at, target, cache, library, source.filter(|_| reached)).map_err(|mut e| {
         if e.span == (0..0) && let Some(span) = at { e.span = span; }
         e
     })?;
@@ -752,7 +760,7 @@ fn tail(mut body: Vec<a::Statement>) -> Vec<a::Statement> {
 }
 
 /// Whether a written type names the type parameter `name` anywhere in it.
-fn type_mentions(t: &crate::ast::Type, name: &str) -> bool {
+pub(crate) fn type_mentions(t: &crate::ast::Type, name: &str) -> bool {
     use crate::ast::Type as T;
     match t {
         T::Unit => false,

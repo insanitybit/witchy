@@ -1,0 +1,16 @@
+// Refused: `i` ends with its block and the record goes on.
+import console
+
+type C<'a>:
+    r: &'a mut U64
+    n: U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut c = C(&mut x, 0)
+    if y > 1:
+        let mut i: U64 = 4
+        c.r = &mut i
+    *c.r = 7
+    console.print_int(x)

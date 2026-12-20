@@ -24,6 +24,7 @@ impl Checker<'_> {
         // (`Reading::kinds`). Its caller was held to its signature, not to this call (second
         // review of stage 3: `m22`, `i1`, `c3`, `m17`).
         let mut joined: Vec<(u32, u32)> = Vec::new();
+        let mut kept: Vec<u32> = Vec::new();
         for (place, others) in &sig.reading.invariant {
             let generic = sig.reading.generic_only.contains(place);
             // A place given by value (`Some(&mut w)`, `H(&mut w)`, `CellRef(&cell)`, a value of a
@@ -96,7 +97,7 @@ impl Checker<'_> {
                 start.map(|start| {
                     let targets = self.write_targets(start.clone());
                     let parameters: Vec<usize> = targets.iter().copied().filter(|t| *t < self.parameters).map(|t| t as usize)
-                        .filter(|p| match self.locals[*p].ty { Ty::Borrow { pointee, .. } => self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. }), t => self.layouts.carries(t) }).collect();
+                        .filter(|p| self.caller_holds(self.locals[*p].ty)).collect();
                     (self.write_readers(&targets), parameters, targets, start)
                 })
             };
@@ -165,6 +166,18 @@ impl Checker<'_> {
                 // (A loan the place already holds may be another borrow of the same value, which the
                 // model counts apart.)
                 if !inner.is_empty() { super::super::core_emit::record_grown(call_span, *place); }
+                // Written where the caller holds it (`keep_for_caller`). Of a reference given
+                // only to be read through, what its referent holds is written, not the reference.
+                let callers = match &reached {
+                    Some((_, parameters, _, _)) => !parameters.is_empty(),
+                    None => match &args[*place].kind {
+                        Value::Address(at) | Value::ReadPlace(at) => if at.root < self.parameters { Some(at.root as usize) } else if at.projections.is_empty() { self.reborrowed_parameter(at.root) } else { None }
+                            .is_some_and(|p| self.caller_holds(self.locals[p].ty)),
+                        _ => false,
+                    },
+                };
+                let itself_given = pointed && !matches!(&args[*other].kind, Value::Address(at) if !at.pointer) && !matches!(&args[*other].kind, Value::ReadPlace(at) if at.projections.is_empty() && at.root >= self.parameters);
+                if callers && !itself_given { kept.extend(inner.iter().copied()); }
                 let mut fitted = false;
                 let mut refused = None;
                 if !itself_other && let (Some(t), Some(theirs)) = (&typed, &sig.reading.declared) {
@@ -224,6 +237,7 @@ impl Checker<'_> {
             }
         }
         for (local, loan) in joined { self.join_held(local, loan); }
+        self.keep_for_caller(&kept);
         // A place the callee reads as holding one lifetime twice (`p: &mut P<'a, 'a>`), given a
         // local whose positions stand apart: what it holds at one may now be at the other.
         if let Some(theirs) = &sig.reading.declared {

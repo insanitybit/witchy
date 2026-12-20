@@ -18,7 +18,7 @@ mod constant;
 pub(crate) mod generator;
 mod private_types;
 mod grants;
-mod closure;
+pub(crate) mod closure;
 mod interpolation;
 mod expression;
 mod postcondition;
@@ -216,6 +216,8 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             && let Some(end) = prefix_end.filter(|end| parser.token().span.start >= *end)
             && std::mem::take(&mut before_prefix) {
             let observed = parser.token_reads.take().unwrap_or_default().max(parser.cursor);
+            // Not kept: a closure read so far left out a variable whose type it asks for.
+            if closure::asking() { continue; }
             if observed > parser.tokens.len() { continue; }
             let Some(prefix) = checkpoint::Tokens::new(&parser.tokens[..observed]) else { continue };
             library::capture(&parser, observed);
@@ -711,7 +713,8 @@ struct Parser {
     /// The fields a method's view receiver lends (`self: Self { &mut count }`), with whether
     /// each is mutable, while its body is parsed: `self.count` is that field's parameter.
     pub(super) view: Vec<(String, bool)>,
-    scope_types: Vec<(String, Option<Type>, usize)>,
+    /// Last, where it was bound: what asks for its type, or is told it, goes by that (`Parser::bound`).
+    scope_types: Vec<(String, Option<Type>, usize, usize)>,
     indent: usize,
     /// Each closure's record, with its parameter types and result type (`returned` checks a
     /// declared `-> fn(...) -> R` against it).
@@ -741,6 +744,17 @@ struct Parser {
 }
 
 impl Parser {
+    /// A name bound here, in scope at `level`, with its type if that is written or evident. A
+    /// closure that captures one without asks the checker for it (closure.rs, `Asking`).
+    fn bound(&mut self, name: &str, ty: Option<Type>, level: usize) {
+        let at = self.tokens.get(self.cursor).map_or(0, |t| t.span.start);
+        self.scope_types.push((name.to_string(), ty.or_else(|| closure::told(at, name)), level, at));
+    }
+    /// What a pattern binds, for the block after it.
+    fn opened(&mut self, pattern: &Pattern) {
+        for name in pattern.binding.iter().chain(&pattern.open) { self.bound(name.strip_prefix("mut ").unwrap_or(name), None, self.indent + 1); }
+        if let Some(inner) = &pattern.nested { self.opened(inner); }
+    }
     /// Notes an anonymous record's shape: its labels, in the order a type keeps them.
     fn shape(&mut self, labels: impl Iterator<Item = String>) {
         let mut labels: Vec<String> = labels.collect();
@@ -805,7 +819,7 @@ impl Parser {
                 self.cursor += 1;
                 self.indent = self.indent.saturating_sub(1);
                 let level = self.indent;
-                self.scope_types.retain(|(_, _, at)| *at <= level);
+                self.scope_types.retain(|(_, _, at, _)| *at <= level);
                 self.fn_locals.retain(|(_, at)| *at <= level);
             }
             _ => self.cursor += 1,
@@ -1733,11 +1747,17 @@ impl Parser {
                     function.generics = generics.iter().cloned().chain(own.0.iter().cloned()).collect();
                     function.any = any.iter().cloned().chain(own.1.iter().cloned()).collect();
                     function.bounds = bounds.iter().cloned().chain(own.2.iter().cloned()).collect();
+                    // And so are the lifetimes its parameters may name (`self: &Self` of `Pick<'a>`).
+                    let its = function.lifetimes.clone();
+                    function.lifetimes.names = lifetimes.names.iter().chain(&its.names).cloned().collect();
+                    function.lifetimes.outlives = lifetimes.outlives.iter().chain(&its.outlives).cloned().collect();
+                    function.lifetimes.types = lifetimes.types.iter().chain(&its.types).cloned().collect();
                     if own.0.is_empty() && generics.is_empty() && generator::inlinable(&function) { self.inline_generators.entry(format!("{owner}.{}", function.name)).or_default().push(function.clone()); }
                     let written = function.clone();
                     let generator::Desugared { record, mut constructor, impls: state_methods, deferred, .. } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
                     if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: Some(own.clone()), first_mark: 0 }); }
                     (constructor.generics, constructor.any, constructor.bounds) = own;
+                    constructor.lifetimes = Lifetimes { names: constructor.lifetimes.names.split_off(lifetimes.names.len()), ..its };
                     for (name, _) in constructor.parameters.iter_mut() { if name == HELD { *name = "self".into(); } }
                     for statement in constructor.body.iter_mut() { statement.visit_exprs_mut(&mut |e| { rename(e, HELD, "self"); true }); }
                     self.generators.push((made.clone(), at.clone()));
@@ -2423,7 +2443,7 @@ impl Parser {
         // A function's parameters are bound one level inside it: its body's own level.
         let level = self.indent + 1;
         self.fn_locals = self.function_parameters(&mut generics, &mut any, &mut bounds, &mut nosuspend, &mut parameters)?.into_iter().map(|n| (n, level)).collect();
-        self.scope_types = parameters.iter().map(|(n, t)| (n.clone(), Some(t.clone()), level)).collect();
+        self.scope_types = parameters.iter().map(|(n, t)| (n.clone(), Some(t.clone()), level, 0)).collect();
         // A function may return a closure: `-> fn(U64) -> U64` (closure.rs `returned`).
         self.fn_types = true;
         let result = if self.symbol("->") {
@@ -2549,11 +2569,12 @@ impl Parser {
         self.expect(Kind::Symbol("("))?;
         let names = self.parameters(")", Self::name)?;
         if names.len() < 2 { return Err(self.error("`let (a, b) =` opens a tuple of two values or more")); }
-        let fields = names.into_iter().enumerate().map(|(index, name)| (index.to_string(), name)).collect();
+        let fields: Vec<(String, String)> = names.into_iter().enumerate().map(|(index, name)| (index.to_string(), name)).collect();
         let ty = if self.symbol(":") { Some(self.ty()?) } else { None };
         self.expect(Kind::Symbol("="))?;
         let value = self.expression(0)?;
         self.expect(Kind::Newline)?;
+        for (_, name) in &fields { self.bound(name, None, self.indent); }
         Ok(Statement::OpenFields { fields, value, mutable, ty })
     }
     fn pattern(&mut self) -> Result<Pattern, Diagnostic> {
@@ -2674,6 +2695,7 @@ impl Parser {
                 // `A | B:` is an arm for each pattern with the one body, which is checked for each.
                 let mut patterns = vec![self.pattern()?];
                 while self.symbol("|") { patterns.push(self.pattern()?); }
+                for pattern in &patterns { self.opened(pattern); }
                 // `Some(x) if x > 3:`: the arm is taken only when the guard holds.
                 let guard = if self.keyword("if") { guards += 1; Some(self.expression(0)?) } else { None };
                 let body = self.block()?;
@@ -2717,6 +2739,7 @@ impl Parser {
                 Some(pattern)
             } else { None };
             let condition = self.expression(0)?;
+            if let Some(pattern) = &pattern { self.opened(pattern); }
             if let Some(Pattern { variant, binding, nested, open }) = pattern {
                 let (invariants, body) = self.nested(|parser| {
                     parser.open_block()?;
@@ -2800,6 +2823,7 @@ impl Parser {
             let hidden = format!("?for{}", at.start);
             self.invalidate_checkpoint();
             self.tokens.splice(self.cursor + 1..=close, [token(Kind::Name(hidden.clone()))]);
+            for name in &names { self.bound(name, None, self.indent + 1); }
             let mut made = self.statement()?;
             if let Statement::For { body, .. } = &mut made {
                 let value = Expr { kind: Expression::Name(hidden), span: at.clone() };
@@ -2834,8 +2858,8 @@ impl Parser {
             let (scope, called) = (self.scope_types.len(), self.fn_locals.clone());
             let u64 = Type::Named("U64".into(), Vec::new());
             let level = self.indent + 1;
-            if let Some(index) = &index { self.scope_types.push((index.clone(), Some(u64.clone()), level)); }
-            self.scope_types.push((binding.clone(), end.is_some().then_some(u64), level));
+            if let Some(index) = &index { self.bound(index, Some(u64.clone()), level); }
+            self.bound(&binding, end.is_some().then_some(u64), level);
             self.fn_locals.retain(|(n, _)| *n != binding);
             let parsed = self.nested(|parser| {
                 parser.open_block()?;
@@ -2876,6 +2900,7 @@ impl Parser {
             if !self.keyword("as") { return Err(self.error("an opening reads `brand value as name:` or `brand value as mut name:`")); }
             let mutable = self.keyword("mut");
             let name = self.name()?;
+            self.bound(&name, None, self.indent + 1);
             let mut body = self.block()?;
             let span = at.start..value.span.end;
             let opened = Expr { kind: Expression::Call(Box::new(Expr { kind: Expression::Name(OPENING.to_string()), span: span.clone() }), vec![value]), span };
@@ -2888,6 +2913,8 @@ impl Parser {
             let ty = if self.symbol(":") { Some(self.ty()?) } else { None };
             self.expect(Kind::Symbol("="))?;
             let value = self.expression(0)?;
+            let known = ty.clone().or_else(|| self.evident(&value));
+            self.bound(&name, known, self.indent + 1);
             let body = self.block()?;
             return Ok(Statement::Using { mutable, name, ty, value, body });
         }
@@ -2937,6 +2964,7 @@ impl Parser {
                 let pattern = self.pattern()?;
                 self.expect(Kind::Symbol("="))?;
                 let value = self.expression(0)?;
+                self.opened(&pattern);
                 let yes = self.block()?;
                 let no = if self.keyword("else") {
                     if matches!(&self.token().kind, Kind::Name(n) if n == "if") { vec![self.statement()?] } else { self.block()? }
@@ -2978,6 +3006,7 @@ impl Parser {
                 self.expect(Kind::Symbol("="))?;
                 let value = self.expression(0)?;
                 self.expect(Kind::Newline)?;
+                for (_, name) in &fields { self.bound(name, None, self.indent); }
                 return Ok(Statement::OpenFields { fields, value, mutable: false, ty: None });
             }
             // `let (a, b) = pair`: a tuple opened by position; `_` takes nothing from its place.
@@ -2997,7 +3026,7 @@ impl Parser {
                     let types = self.record_fields.get(&variant).filter(|types| types.len() == names.len()).cloned();
                     for (index, name) in names.iter().enumerate() {
                         let name = name.strip_prefix("mut ").unwrap_or(name);
-                        self.scope_types.push((name.to_string(), types.as_ref().map(|types| types[index].clone()), self.indent));
+                        self.bound(name, types.as_ref().map(|types| types[index].clone()), self.indent);
                     }
                     return Ok(Statement::Open { record: variant, names, value });
                 }
@@ -3010,7 +3039,7 @@ impl Parser {
                 let failure = MatchArm { variant: variant_failure, binding: payload, body: self.block()?, nested: None, open: vec![] };
                 // What it binds is in scope after the `else` block; with its type, a closure may capture it.
                 let bound = binding.strip_prefix("mut ").unwrap_or(&binding).to_string();
-                self.scope_types.push((bound.clone(), ty.clone(), self.indent));
+                self.bound(&bound, ty.clone(), self.indent);
                 self.fn_locals.retain(|(n, _)| *n != bound);
                 return Ok(Statement::Guard { value, variant, binding, ty, failure });
             }
@@ -3147,7 +3176,7 @@ impl Parser {
         // What a later closure may capture, and whether this name is now called as a function.
         // Unwritten, the type is taken from what is plainly evident (`allocator.share()`, `move x`).
         let known = ty.clone().or_else(|| self.evident(&value));
-        self.scope_types.push((name.clone(), known, self.indent));
+        self.bound(&name, known, self.indent);
         let closure = matches!(&value.kind, Expression::Call(callee, _) if matches!(&callee.kind, Expression::Name(n) if n.starts_with("Closure#")));
         self.fn_locals.retain(|(n, _)| *n != name);
         if closure { self.fn_locals.push((name.clone(), self.indent)); }
