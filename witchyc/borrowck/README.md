@@ -934,12 +934,27 @@ near the boundary. The 823 disagreements fall into these classes:
 
 The run takes about 4 minutes on ten cores, minimising included.
 
+### Generators against plain functions
+
+`emit-core` leaves out a record that borrows its own fields: a core lifetime belongs to a
+function's signature, and none is a record's own. A generator that keeps references into its own
+values is such a record, so `loans steps` tests its lowering another way. For each seed it
+writes one random body twice, as a `gen fn` and as a plain function that prints where the generator
+yields, then compiles and runs both, the generator natively and the plain function on Wasm. The run
+fails when the generator is accepted and the plain function refused, when they print different
+things, and when the generator alone is refused for a reason not listed in `ALONE`
+(`tools/dev/src/loans/steps.rs`). This tests the lowering. It proves nothing about it.
+
+```
+witchyc/target/release/loans steps --seeds 0:600
+```
+
 ### When to run it
 
 `t/test borrowck` builds the compiler and this project, runs `run-tests.sh` and
 `check-proof.sh`, compares every fixture with the allowlist, and runs `loans generated` on seeds
 0 to 19999 with `compare-gen-allowlist.txt` (about a minute once the model's verdicts are
-cached). Run it before merging a change to the compiler's checking
+cached), then `loans steps` on 600 seeds (about 25 s). Run it before merging a change to the compiler's checking
 (`src/compiler/check`, which holds loan checking and `emit-core`), to this project or to the
 comparison tools. A plain `t/test` runs the comparison on seeds 0 to 1999 (about 10 s) when
 those files differ from every version that has passed before, and skips it otherwise. A

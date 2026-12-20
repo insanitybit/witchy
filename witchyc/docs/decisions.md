@@ -480,7 +480,7 @@ call for a full one, but a loop is a poor answer to a mistake.
 - **Tuple patterns and `enumerate` in `for`** (2026-11-18): `for (a, b) in values:` is `for ?forN in values:` whose body starts `let (a, b) = ?forN`, and `for (i, x) in values.enumerate():` is the existing `for i, x in values:`; both are rewritten in the tokens, so the loop is parsed and checked as it always was. Opening a tuple through a reference reads it when its parts are copies, since an array is walked by reference (`loops/enumerate.wy`, `tuple-pattern.wy`). `enumerate` is a word of the loop's head, not a method a value has.
 - **`String.chars()`** (2026-11-18): a generator method yielding each Unicode scalar value as a U64, decoded by `scalar_at` (`text/chars.wy`). A text literal has one too (`impl Text` in library/wasm-string.wy, `text/chars-literal.wy`).
 - **`return` anywhere in a `gen fn`** (2026-11-18): a generator's `return` sets its state to done and returns, a real `return` rather than a jump between states, so it is translated alike inside a `match`, `for`, `let ... else`, `using`, block or value `if` of a loop that does not yield, where it was refused ("not supported yet"). `Text.chars` uses it (`generators/return-nested.wy`).
-- **Filtering generators** (2026-11-18): `for x in v: if *x % 2 == 0: yield *x` in a `gen fn` was refused twice over: the container had to be a bare name (now a field chain such as `self.items`, or `*name`, read again at each step), and an `if` that yields was cut into states outside the arm that binds the item. An `if` whose branches each begin with their `yield` (or yield nothing) is now decided, and that `yield` handed out, inside the arm; what follows each yield is its own state and may not name the item, which is a reference into the container (`generators/filter.wy`, `filter-field.wy`, `filter-after.refused.wy`).
+- **Filtering generators** (2026-11-18): `for x in v: if *x % 2 == 0: yield *x` in a `gen fn` was refused twice over: the container had to be a bare name (now a field chain such as `self.items`, or `*name`, read again at each step), and an `if` that yields was cut into states outside the arm that binds the item. An `if` whose branches each begin with their `yield` (or yield nothing) is now decided, and that `yield` handed out, inside the arm; what follows each yield is its own state and may not name the item, which is a reference into the container (`generators/filter.wy`, `filter-field.wy`, then refused, and kept as any local since 2026-12-20).
 - **Review of generator and loop rewrites** (2026-11-18): no defect confirmed (an item surviving a `yield`, the container changing between steps, `return` at depth, written order, tuple and enumerate rewrites, `chars` while changing the String: all refused or right). Two tightenings from its plausible points: the `for (..)` rewrite takes the head's first `:` at depth 0, not the line's last; and a tuple is read through a reference only by `let` through a shared one, since `let mut (a, b) = r` or a `&mut` would look as if it changed `*r` (`tuples/var-through-reference.refused.wy`).
 - **Every integer shows itself** (2026-11-18): `"${x}"` refused U8, U16, U32 and I64 ("does not implement `Show`"), so a signed result could not be interpolated. U8/U16/U32 show as their value (library/wasm-console.wy) and I64 with its sign through `write_i64`/`push_i64` (library/wasm-int.wy) (`text/show-integers.wy`). F64 still needs its decimals chosen: `print_f64(x, places)`.
 - **`for b in span`** (2026-11-18): `Span` has `at`, the method `for` walks by, so a view's bytes are walked like a Vec's (`views/for-span.wy`).
@@ -6984,7 +6984,8 @@ nothing reads the old copy; its literal (named with `#kept#`, which no source sp
 exempt.
 
 **A `yield` of a value that borrows an owner's heap contents is refused**: a later step may
-dispose of the owner while the caller holds the item (`kept-heap-yielded.refused.wy`). An
+dispose of the owner while the caller holds the item. (Built 2026-12-20: the item borrows the
+generator until the next step, `kept-heap-yielded.wy`.) An
 item that holds no reference is not checked for it, whatever reading it took.
 
 **Verdict changes.** Accepted now: a reference, a view, a slice, an inner generator, a record or
@@ -7032,7 +7033,7 @@ needs the jump to release the loop's holds before the kept record is built; that
 step if a program needs it. A kept local that borrows one owner at one place the generator
 stops and another owner at another (`seen = b.deref()` after `seen = a.deref()`) gave
 "unknown name `seen`": the lowering put it in two records and named it where neither bound
-it. It is refused before lowering (`generators/kept-heap-owner-switch.refused.wy`).
+it. It was refused before lowering. (Built 2026-12-20: `generators/kept-heap-owner-switch.wy`.)
 
 ## Values that never move: `impl !Move`, and the scheduler's waiters (stage S3, 2026-12-11)
 
@@ -8804,7 +8805,8 @@ loans are passed by: in the `'self` field or in a field it borrows. `words: Pair
 would hide what `'b` borrows, and generic code could return it after that ended. Any other field
 may name a parameter, and what it borrows is followed as in any record. Taken apart, a field that
 borrowed two siblings keeps both lent as one set. Asking `T: 'static` of a parameter named there
-was left out: no program needs it, and records have no bounds.
+was left out: no program needs it, and records have no bounds. (Superseded 2026-12-20: such a
+parameter may be named, and what it borrows is followed.)
 
 **`return node(1)` gives a `!Move` value on** (2026-12-19). A function made one only with a record
 literal at each `return`. A call that gives one was already allowed in a `let`: the callee made it
@@ -8915,5 +8917,46 @@ no name were dropped when its call ended, so the next call in the same function 
 still borrowed. They are now the holder's (`Flow::joined`), and no program disagrees.
 
 **Not taken.** Letting `r = &mut Point(1, 2)` keep the value: an assignment has no scope of its own
-for the value to end with. A `return` that reads an owner through a name lent by `let` is refused
-as it is for an owner with a name; bind the result first.
+for the value to end with.
+
+## The three gaps left in the type system are closed (2026-12-20)
+
+**Asked.** Three things were left as inconveniences: an operator trait for one instance of a type,
+a generator that keeps a reference to its own data across a `yield`, and a `return` that reads an
+owner through a name lent from it. Colin asked that they be closed now, in case one hid something
+harder. Two did.
+
+**A value that leaves is worked out before the owners in scope end**, whatever it reads and however.
+The rule was said of a `return` that names the owner; it is now said of every value that leaves.
+
+**One instance implements the traits the language calls.** A method the language calls is found by
+the whole type, as a trait's method is in generic code, not by the type's name. `Discard` stays for
+every instance, since generic code ends a `Pair<T>` without knowing which it is. Reading the key law
+of each instance showed that a map accepted a reference key whose type had no lawful `Eq` and
+`HashKey`: the program compiled and trapped. It is refused now.
+
+**A generator keeps references into what it holds.** The lowering keeps each connected set of
+owners and borrowers in one record and takes the types from the checker, so the shapes listed as not
+built on 2026-12-11 (two owners, a parameter, a sum, generic types, a value that borrows from outside
+as well, an item handed out) follow from one rule. That needed a `'self` field to name the record's
+parameters: the record holds the loan on its sibling and its holder carries the rest.
+
+**A reference into a local itself makes the generator `!Move`.** The local stays in its place in the
+record. Boxing it was not taken: nothing allocates unless the program says so. Copying it out
+each step was not taken: a reference would point at the old place. The field that borrows it names it
+(`'self.pair`), so the ordinary checker checks every step.
+
+**The emptied rule.** A `!Move` record's borrowed field could never be written. It may be now, right
+after each field that could borrow it is given `None`. The check is of the statements just before and
+not a fact carried through the flow, as the lowering needs no more and a reader can see it.
+
+**`impl !Move` for a generic record** is said of every instance. The in-place rule for `return` covers
+generic records too.
+
+**Checked against plain functions.** No core type borrows its own fields, so the Lean model
+says nothing of the lowered record. It does read the plain function a generator stands for. `loans
+steps` writes both from a seed, and fails when the generator is accepted alone or prints something
+else. `t/test borrowck` runs 600.
+
+**Not taken.** Field paths in `'self` (`'self.pair.left`), so another part of a kept local could be
+written: the payload of an `Option` has no path to name.

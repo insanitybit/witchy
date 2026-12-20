@@ -144,10 +144,10 @@ nothing; otherwise a refusal. At the join of an `if` or `match` the checker
 first settles each `using` owner the paths disagree about ("Conditional
 cleanup" above), so an exit sees a disagreement only where no path end could
 take the disposal. `for` and `?` inside are written out first, so the early return a `?`
-makes is one of the exits. A `return` whose value reads the owner is worked out
-into a hidden name first, then the owner is discarded, then the name is
-returned. A value that leaves to a `let x = match` outside and reads the owner
-is refused; bind it inside the block first (`leaves-reading.refused.wy`).
+makes is one of the exits. A value that leaves, by `return` or as the value of a branch, is
+worked out into a hidden name first, then the owners are discarded, then the name leaves. It does not matter how the value reads an owner: by its name or through a name lent from
+it (`leaves-through-lent.wy`). A value that still borrows the owner is refused
+(`leaves-kept.refused.wy`).
 
 The rewrite only adds `Dispose` statements; the borrow and ownership checker
 checks the result like any other code, so a type without `Discard`

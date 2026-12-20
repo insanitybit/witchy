@@ -534,12 +534,13 @@ through it, at an invariant position (inside a `Shared`, `GhostCell`, `Arena` or
 record holding one, or behind `&mut`). A value written there could borrow anything, and the
 record would hold it as `F`'s (`written-*.refused.wy`).
 
-**Parameters, and several owners.** Such a record may have type and lifetime parameters, named by
-its other fields (`parameters.wy`). A `'self` field and the fields it borrows name none of them:
-a holder of the record carries no loan for those fields, so nothing would hold what `T` or `'a`
-borrows there (`parameter-in-*.refused.wy`, `lifetime-in-*.refused.wy`). A field may borrow two
-siblings (`both: Both<'self.first, 'self.second>`, `two-siblings.wy`); taken apart, it keeps both
-lent (`two-siblings-*.refused.wy`).
+**Parameters, and several owners.** Such a record may have type and lifetime parameters, and a
+`'self` field and the field it borrows may name them (`First<T>` of `items: Vec<T>` and
+`first: &'self.items T`; `two: Two<'self.text, 'b>`). The record holds the loan on the sibling
+itself, and whoever holds the record carries what `T` and `'b` borrow, as of any record
+(`outer-loans.wy`, `outer-*.refused.wy`). A sibling may borrow another (`chain-*.refused.wy`). A field may
+borrow two siblings (`both: Both<'self.first, 'self.second>`, `two-siblings.wy`); taken apart, it
+keeps both lent (`two-siblings-*.refused.wy`). One lifetime cannot name two siblings.
 
 **Writing the sibling's contents.** `rest: &'self.items mut [U64]` borrows them uniquely, from
 `items.deref_mut()` of a `Vec` or a `Box` (a `String` lends its text for reading only):
@@ -606,7 +607,8 @@ first, a `!Move` field in place in turn. A boxed one is disposed of in its box, 
 is freed. The language calls `discard`; calling it by name is refused (`in-place.wy`).
 
 **A record holding one** inline is `!Move` too and says so (`holder-moves.refused.wy`).
-`impl !Move` is for a record with no type parameters.
+A generic record says it of every instance: `impl<T: Any> !Move for Cell<T>` (`generic.wy`,
+`generic-returned.refused.wy`).
 
 **Generics.** A type parameter is a type whose values move. A record's parameter, or a
 function's, that says `T: ?Move` may be given a `!Move` type: such generic code holds a `T`
@@ -622,15 +624,28 @@ word back as a box. Two values' addresses tell them apart; the word is nothing m
 **Pointing at its own field.** `at: Option<&'self.value U64>` may borrow a sibling kept in the record
 itself, which stays where the record does. The place is known only once the record is made, so the
 field starts `None` and is assigned after: `c.at = Some(&c.value)`, or in a method `self.at =
-Some(&self.value)`. What is assigned borrows that field of the same value and nothing else, and the
-field it points at is never written. What is read out of `at` borrows the record
-(`self-inline*.wy`).
+Some(&self.value)`. What is assigned borrows that field of the same value and nothing else. What is
+read out of `at` borrows the record (`self-inline*.wy`).
 
-Not accepted ([restrictions](reference-restrictions.md)): a generator that keeps a reference into its own state
-across a `yield` (a generator is a value that moves: refused, and a reference into an owner's
-heap contents is kept instead); a `!Move` local in a `gen fn` kept past a `yield` (its state
-is a value that moves: refused where the generator is declared, naming the local,
-`generator-local.refused.wy`); a `!Move` sum.
+The field it points at is written, lent `&mut` or exchanged only when nothing in the record can
+borrow it: each field whose type names it was given `None` in the statements right before
+(`emptied.wy`).
+
+```witchy
+c.at = None
+c.value = 5
+c.at = Some(&c.value)
+```
+
+Nothing may come between that could fill the field again or keep what it held
+(`emptied-*.refused.wy`).
+
+A generator that keeps a reference into one of its own locals past a `yield` is such a value
+([wasm-generators.md](wasm-generators.md#locals-kept-between-steps)).
+
+Not accepted ([restrictions](reference-restrictions.md)): a `!Move` local in a `gen fn` kept past
+a `yield`, refused where the generator is declared (`generator-local.refused.wy`); a `!Move` sum; a
+`&mut` into a sibling kept in the record itself.
 
 ## Flow-sensitive loans
 

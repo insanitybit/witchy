@@ -59,6 +59,7 @@ borrowck_tests() {
     inputs=$(borrowck_inputs) || return 1
     t/compiler-cargo build --bin witchyc &&
     mise exec -- mbx build --release --locked --manifest-path witchyc/tools/dev/Cargo.toml --bin loans &&
+    mise exec -- mbx build --release --locked --manifest-path witchyc/tools/wasmtime-host/Cargo.toml &&
     (
         export PATH="$borrowck_lean:$PATH"
         cd ./witchyc/borrowck
@@ -69,6 +70,7 @@ borrowck_tests() {
         --allow witchyc/borrowck/compare-allowlist.txt witchyc/tests/fixtures &&
     "$CARGO_TARGET_DIR/release/loans" generated --seeds "$seeds" --quiet --cache "$dev_cache/borrowck" \
         --allow witchyc/borrowck/compare-gen-allowlist.txt &&
+    "$CARGO_TARGET_DIR/release/loans" steps --host "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" &&
     (umask 077; mkdir -p "$dev_cache/borrowck-passed"; : >"$dev_cache/borrowck-passed/$inputs")
 }
 # The content of what the comparison checks: the compiler's checking (loan checking and
@@ -95,6 +97,7 @@ borrowck_inputs() {
         }
         print $key->hexdigest;
     ' witchyc/src/compiler/check witchyc/borrowck \
+        witchyc/src/parser/generator.rs witchyc/src/parser/generator \
         witchyc/tools/dev/Cargo.lock witchyc/tools/dev/src/process.rs witchyc/tools/dev/src/loans
 }
 

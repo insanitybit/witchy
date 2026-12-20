@@ -9,6 +9,7 @@ mod coverage;
 mod generate;
 mod minimise;
 mod random;
+mod steps;
 
 use compare::{BATCH, COMPILER_ACCEPTS, Comparer, Counts, DISAGREE, Row, parallel};
 use process::{Scratch, run};
@@ -22,6 +23,7 @@ use std::{
 
 const USAGE: &str = "usage: loans fixtures [--allow FILE] [--list CATEGORY]... [--coverage FILE] [OPTIONS] PATH...
        loans generated [--seeds A:B] [--allow FILE] [--quiet] [--save DIR] [--minimise | --minimise-all] [--execute] [OPTIONS]
+       loans steps [--seeds A:B] [OPTIONS]
        loans print SEED
 options: --witchyc BIN, --checker BIN, --host BIN, --cache DIR, --jobs N
 
@@ -33,6 +35,9 @@ report that was there. That report never fails a run.
 `generated` compares a generated program for each seed from A up to B. --minimise cuts each
 disagreement the allowlist does not cover down, --minimise-all every one, and --save keeps the
 programs. --execute builds and runs those the compiler accepts and the model refuses.
+
+`steps` compiles and runs a random generator for each seed beside the plain function it stands
+for, which is to agree with it.
 
 A disagreement fails the run unless the allowlist names it.";
 
@@ -71,6 +76,11 @@ impl Options {
         self.values.get(name).map_or(usual, String::as_str).into()
     }
 
+    fn seeds(&self, usual: &str) -> Result<std::ops::Range<u64>, String> {
+        let seeds = self.values.get("--seeds").map_or(usual, String::as_str);
+        seeds.split_once(':').and_then(|(a, b)| Some(a.parse::<u64>().ok()?..b.parse::<u64>().ok()?)).filter(|seeds| seeds.start <= seeds.end).ok_or_else(|| USAGE.to_owned())
+    }
+
     fn jobs(&self) -> Result<usize, String> {
         match self.values.get("--jobs") {
             Some(jobs) => jobs.parse().map_err(|_| USAGE.to_owned()),
@@ -107,6 +117,7 @@ fn main() -> ExitCode {
     let result = match words.split_first() {
         Some((command, rest)) if command == "fixtures" => fixtures(rest),
         Some((command, rest)) if command == "generated" => generated(rest),
+        Some((command, rest)) if command == "steps" => steps(rest),
         Some((command, [seed])) if command == "print" => seed.parse().map_err(|_| USAGE.to_owned()).map(|seed| {
             print!("{}", generate::generate(seed).text);
             true
@@ -124,6 +135,12 @@ fn main() -> ExitCode {
 }
 
 // Fixtures.
+
+fn steps(words: &[String]) -> Result<bool, String> {
+    let options = Options::parse(words, &["--witchyc", "--checker", "--cache", "--jobs", "--host", "--seeds"], &[], false)?;
+    let host = options.path("--host", "witchyc/target/release/witchy-wasmtime-host");
+    steps::compare(&options.comparer()?, &host, options.seeds("0:600")?, options.jobs()?)
+}
 
 /// The `.wy` files at and below a path, each directory's own before those of its directories.
 fn programs(path: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -352,10 +369,7 @@ fn generated(words: &[String]) -> Result<bool, String> {
         &["--quiet", "--minimise", "--minimise-all", "--execute"],
         false,
     )?;
-    let seeds = options.values.get("--seeds").map_or("0:500", String::as_str);
-    let Some((from, to)) = seeds.split_once(':').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))).filter(|(a, b)| a <= b) else {
-        return Err(USAGE.to_owned());
-    };
+    let std::ops::Range { start: from, end: to } = options.seeds("0:500")?;
     let work = Generated {
         comparer: options.comparer()?,
         rules: options.allowlist()?.iter().map(|(place, line)| Rule::parse(place, line)).collect::<Result<_, _>>()?,

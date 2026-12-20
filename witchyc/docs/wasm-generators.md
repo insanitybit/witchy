@@ -88,17 +88,16 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   type is shown: by the record's declaration (a record of the generator's own file, not
   generic), by the type of the local or parameter taken apart, or as written (`let Some(v):
   U64 = found(n) else`, `let v: U64 = if`); otherwise it is refused with what to write
-  (`generators/kept-opened.wy`, `kept-guard.wy`, `kept-chosen.wy`, `kept-typed-binding.wy`,
-  `kept-untyped-binding.refused.wy`).
+  (`generators/kept-opened.wy`, `kept-guard.wy`, `kept-chosen.wy`, `kept-typed-binding.wy`).
+  In a generator lowered after its body is checked ([below](#locals-kept-between-steps)) the
+  checker's types are used, so nothing has to be shown (`kept-untyped-binding.wy`).
 - A `yield` sits in the body, in `while` loops, in counted `for i in a..b` loops (the
   counter and the end are kept between steps; the end is read once and `continue` still
   moves the counter on: `generators/counted.wy`), in `if` branches, and in `match`
-  arms (`generators/match.wy`). An arm's binding is in scope for the arm's first steps
-  and a leading `yield`; a use after that is refused by name, and the value is copied
-  into a typed local instead (`match-binding-late.refused.wy`). A `yield` inside `for item
-  in container` (a parameter or local, a field of one such as `self.items`, or `*name`) keeps the position between
-  steps; `item` is like a `match` binding, so copy it into a typed local before a `yield` it
-  must outlive (`generators/for-container.wy`, `for-container-item-late.refused.wy`);
+  arms (`generators/match.wy`). An arm's binding is a local like any other, kept past a
+  `yield` when it is still read (`kept-arm-binding.wy`). A `yield` inside `for item
+  in container` (a parameter or local, a field of one such as `self.items`, or `*name`) keeps
+  the position between steps, and `item` too where it is read later (`generators/for-container.wy`);
   `for index, item in` keeps the index as a local too. An `if` that yields may test the
   element in its condition (it is evaluated before the step), and when each branch begins
   with its `yield` that value may name the element too: `if *x % 2 == 0: yield *x`
@@ -128,11 +127,14 @@ passes (OWNERSHIP-DESIGN §8, case 2; src/compiler/mod.rs, `lower_generators`):
    (`generators/kept-owner.wy`, `kept-owner-branches.wy`: stopped after each number of
    steps in a heap that holds only a few rows, the heap is whole each time).
 
-A reference kept past a `yield` may point where the generator's `&` parameters point, or
-into an item a source gave that borrows from its caller: the caller's value stays lent while
-the generator is in use (`generators/kept-reference-parameter.wy`; `flatten` in `import iter`,
-`iterators/flatten.wy`). It may also point into what an owner local of a `StableDeref` type
-(`String`, `Vec`) keeps on the heap, borrowed through `deref` (OWNERSHIP-DESIGN §8, case 2):
+A reference kept past a `yield` may point at three things.
+
+**What the generator was lent.** Where its `&` parameters point, or into an item a source gave
+that borrows from its caller: the caller's value stays lent while the generator is in use
+(`generators/kept-reference-parameter.wy`; `flatten` in `import iter`, `iterators/flatten.wy`).
+
+**The heap contents of an owner it keeps**, a local or a parameter of a `StableDeref` type
+(`String`, `Vec`), borrowed through `deref` or `deref_mut` (OWNERSHIP-DESIGN §8, case 2):
 
 ```
 gen fn word_lengths<I: Any + Iterator<Item = String>>(source: I) -> U64:
@@ -147,35 +149,60 @@ gen fn word_lengths<I: Any + Iterator<Item = String>>(source: I) -> U64:
 The generator moves between steps; `text`'s bytes do not, and the checker keeps `text`
 unchanged while `words` borrows them. Where a step begins with an owner and what borrows
 its heap contents, the lowering keeps them together in one record that borrows its own
-field (`'self.text`, stage S1), with a field of type `Option` of it in the generator's
-record. A step takes the record apart into its names and every way out of the step builds it
-again, so the checker verifies each time that what the record holds borrows only the
-owner's heap. Wherever the generator stops, the record's disposal takes the dependents
-first, then the owner (`generators/kept-heap-words.wy`, `kept-heap-slice.wy`,
-`kept-heap-shapes.wy`, `kept-heap-leave.wy`, `two-points-finish.wy`: stopped after each
-number of steps in a heap that holds only a few texts, the heap is whole each time). A
-dependent's type writes where it borrows: a reference, or a type with its lifetime written
-(`Words<'_>`, `kept-heap-unnamed-lifetime.refused.wy`).
+field (`'self.text`), with a field of type `Option` of it in the generator's record. A step
+takes the record apart into its names and every way out of the step builds it again, so the
+checker verifies each time that what the record holds borrows only its owners. Owners that
+one value borrows share a record (`kept-heap-two-owners.wy`), and so does a value that borrows
+from outside the generator as well (`kept-heap-mixed.wy`). The value may be a sum
+(`kept-heap-option.wy`), a record or a `&mut` (`kept-heap-mutable.wy`), its type may name the
+generator's type parameters (`kept-heap-generic.wy`), and its lifetime need not be written
+(`kept-heap-unnamed-lifetime.wy`). Wherever the generator stops, the record's disposal takes the
+dependents first, then the owners (`kept-heap-words.wy`, `two-points-finish.wy`: stopped after
+each number of steps in a heap that holds only a few texts, the heap is whole each time).
 
-Refused: a reference into the generator's own state, an owner local borrowed whole or an
-owned parameter (`kept-self-reference.refused.wy`, `kept-owned-parameter-reference.refused.wy`,
-`kept-heap-owner-itself.refused.wy`, `kept-heap-parameter.refused.wy`, and a type that is not
-`StableDeref`, `kept-heap-not-stable.refused.wy`); a `yield` of what borrows an owner's heap
-contents, which a later step may dispose of (`kept-heap-yielded.refused.wy`); changing or
-moving the owner while what borrows it is in use (`kept-heap-changed.refused.wy`,
-`kept-heap-moved.refused.wy`). Not yet: what an owned parameter keeps on the heap; a value
-that borrows the heap contents of two owners (`kept-heap-two-owners.refused.wy`), or of one
-and what a `&` parameter points at (`kept-heap-mixed.refused.wy`); an `Option` or other sum
-holding such a reference (`kept-heap-option.refused.wy`); owners and dependents whose types
-name the generator's type parameters (`kept-heap-generic.refused.wy`); a `Box` owner, which
-the end of a scope cannot dispose of yet. Also not yet: an owner that holds a reference too
-(`Tagged<'a>` with a `Vec` and a `&str`), kept past a `yield`
-(`kept-owner-reference.refused.wy`): keep the owner and the reference in two locals; an
-owner moved away on some paths to a `yield` and kept on others, which the checker's own
-disposal at the join leaves no way to write. A generator that keeps no such local is lowered
-as before, in one pass, and a library's that nothing names, in the program or in the body of
-another generator that is lowered so, keeps a stand-in that is never called, so a program
-that does not use one pays nothing for it (`generators/library-inside-deferred.wy`).
+**A local itself**: a field, an element, a slice of an array, a number, or the whole value
+(`kept-inline.wy`).
+
+```
+gen fn both(n: U64) -> U64:
+    let mut pair: Pair = Pair(n, 4)
+    let left: &U64 = &pair.left
+    yield *left
+    yield *left + pair.right
+    pair.left = 8          // `left` is not read again
+    yield pair.left
+```
+
+Such a local stays in its place in the generator's record, and each step reads it there. So the
+generator must stay in its place too: its record is `!Move`
+([wasm-references.md](wasm-references.md#values-that-never-move-move)). It is made by a `let`, a
+`for` over the call or a `return` of it, stepped with `next()`, and disposed of where its scope
+ends, so it has no `finish` and no `discard` to call. It is not moved, given to generic code by
+value, or kept in a `Vec` (`kept-inline-moved*.refused.wy`, `kept-inline-invec.refused.wy`). Nothing is
+allocated for it, and a generator that keeps no such reference past a `yield` still moves. Before
+the local is changed, the fields that borrow it are emptied, which the checker requires of any
+record that borrows itself; what a name that is no longer read would hold is not put back.
+
+Refused, as each would leave a reference to what has changed or gone: changing or moving an
+owner while what borrows it is in use (`kept-heap-changed.refused.wy`,
+`kept-heap-moved.refused.wy`, `kept-inline-assign.refused.wy`); writing what borrows the generator's
+own values where the caller keeps it (`kept-heap-stored.refused.wy`).
+
+Refused, as not built: changing another part of a local while a kept reference borrows one
+(`kept-inline-part.refused.wy`), since the field's type says which local is borrowed and not which
+part, so keep the parts in locals of their own; a `&mut` into a local itself, kept past a
+`yield` (one into an owner's heap contents is kept); a `Box` owner, which the end of a scope cannot
+dispose of; an owner moved away on some paths to a `yield` and kept on others, where the
+checker's own disposal at the join leaves no way to write it.
+
+A generator's steps are one function, and taking out and putting back what is kept counts toward the
+4,096 operations a function may have.
+
+A generator that keeps no such local is lowered in one pass, and a library's that nothing names,
+in the program or in the body of another generator that is lowered so, keeps a stand-in that is
+never called, so a program that does not use one pays nothing for it
+(`generators/library-inside-deferred.wy`). How the lowering is checked against plain functions is
+in [the loan checker's README](../borrowck/README.md#generators-against-plain-functions).
 
 What the lowering writes names no binding of the program's: the record's field for where it
 stopped and the module of `memory.exchange` have names no source spells, so a parameter or a
@@ -242,9 +269,11 @@ gen fn halves(text: &String) -> Span:
 
 A generator yields references and values that hold one. Its `next` is checked like any
 method that returns a reference: what it hands out points into what a `&` parameter points
-at, or into an owner the generator holds (then the `next` the rewrite writes gives items of
-the generator's own lifetime), never at a local of the generator, which the next step changes
-(`generators/yield-view.wy`, `yield-local.refused.wy`). In a `for` the container stays lent
+at (`generators/yield-view.wy`), or into what the generator keeps itself: an owner it holds, an
+owner local's heap contents (`kept-heap-yielded*.wy`), or a local (`kept-inline-items.wy`). In
+those cases `next` gives items of the generator's own lifetime, so an item is in use only until
+the next step, which may change or dispose of what it points at
+(`kept-inline-item-past.refused.wy`, `kept-heap-yielded-last.refused.wy`). In a `for` the container stays lent
 while the loop runs (`yield-changed.refused.wy`). A generator that holds no owner gives
 out only what its parameters point at, and the `next` the rewrite writes gives items of
 what the generator borrows, not of the generator
@@ -263,7 +292,7 @@ An adversarial review found `break` and `continue` inside a `let ... else` arm, 
 loop: wrong values or an early end, never unsafe memory. They are translated like an
 `if` branch's now (`generators/continue-in-guard.wy`, `break-in-choose.wy`,
 `break-outside.refused.wy`). A name bound by `let ... else` or a value `match` at the
-level being cut is not kept between steps: using it after a `yield` is refused.
+level being cut is kept between steps when its type is shown ([above](#what-a-gen-fn-takes)).
 
 ## Generator methods
 

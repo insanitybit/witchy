@@ -52,9 +52,13 @@ overlapping, whichever is written first (`traits/one-instance-{every,first,blank
 Inside a generic function a `Pair<T>` is not known to be a `Pair<U64>`, so it does not have the
 trait (`one-instance-generic.refused.wy`).
 
-A trait whose methods the language calls by the type's name (`Eq` for `==`, `Equivalent`, `KeyFor`
-and the like) is implemented for every instance, since the type has one method of that name
-(`one-instance-language.refused.wy`). A capability implements no trait of the program's
+This holds of the traits the language calls itself: `==`, `<`, `for` and `${}` find the impl of
+the instance they are used on (`one-instance-language.wy`), a derived `Eq` asks each field's type
+for its own, and a map's key law is read of each instance apart (`one-instance-key.wy`,
+`one-instance-key.refused.wy`). `derive(Eq)` is for every instance, so an instance's own impl
+beside it overlaps (`one-instance-derived.refused.wy`). `Discard` is not for one instance: generic code
+ends a `Pair<T>` without knowing which it is (`one-instance-discard.refused.wy`). A capability
+implements no trait of the program's
 (`capabilities/trait-impl.refused.wy`).
 
 ## How
