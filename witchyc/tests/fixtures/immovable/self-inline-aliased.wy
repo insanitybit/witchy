@@ -1,0 +1,54 @@
+// A sibling is read through the field that borrows it, written once that was given `None`, and
+// read through it again: each read sees the write before it, in a loop too.
+import console
+import option
+
+type G:
+    v: U64
+    at: Option<&'self.v U64>
+    w: U64
+
+impl !Move for G
+
+fn f(g: &mut G) -> U64:
+    g.at = Some(&g.v)
+    let Some(r) = g.at else None:
+        return 0
+    let a = *r
+    g.at = None
+    g.v = 7
+    g.at = Some(&g.v)
+    let Some(q) = g.at else None:
+        return 0
+    return a * 100 + *q
+
+fn h(g: &mut G) -> U64:
+    let Some(r) = g.at else None:
+        return 0
+    let a = *r
+    g.at = None
+    g.v = a + 1
+    g.at = Some(&g.v)
+    let Some(q) = g.at else None:
+        return 0
+    let b = *q
+    g.at = None
+    g.v = b + 1
+    return a * 10000 + b * 100 + g.v
+
+fn k(g: &mut G, n: U64) -> U64:
+    let mut t: U64 = 0
+    for i in 0..n:
+        let Some(r) = g.at else None:
+            return t
+        t += *r
+        g.at = None
+        g.v = t + i
+        g.at = Some(&g.v)
+    return t
+
+fn main(console: Console<Write>):
+    let mut g = G(3, None, 1)
+    console.print_int(f(&mut g))
+    console.print_int(h(&mut g))
+    console.print_int(k(&mut g, 5))

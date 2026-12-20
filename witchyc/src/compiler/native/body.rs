@@ -589,6 +589,9 @@ fn pointer_offsets(
     fields_left: &mut usize,
 ) -> Result<bool> {
     if depth >= 8 { return Ok(false); }
+    // A `!Move` record may point into itself, so its storage is reached through a pointer it
+    // holds as well as through the loan of it (OWNERSHIP-DESIGN §8, case 3).
+    if layout.types.immovable_type(record) && !layout.types.standing(record).is_empty() { return Ok(false); }
     let aggregate = layout.aggregate(record)?;
     if matches!(aggregate.kind, crate::compiler::semantic_types::Kind::Array(..))
         && layout.is_plain_data(record) { return Ok(true); }
