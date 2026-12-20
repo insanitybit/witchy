@@ -1568,13 +1568,18 @@ impl Parser {
             // In scope as type parameters, so a program's own type of the same name (`type K`) is
             // not taken for a use of it (red-team review: `Equivalent<K>` met a private `K`).
             let at = self.token().span.clone();
-            let (lifetimes, generics) = self.generics()?;
-            if !lifetimes.is_empty() { return Err(Diagnostic::new("W0100", at, "a trait takes no lifetime parameters: its methods declare their own (`fn find<'m>(self: &'m Self) -> &'m Self.Item`)")); }
+            let mut lifetimes = Lifetimes::default();
+            let (generics, any, bounds, quiet) = self.bounded_generics(&mut lifetimes)?;
+            if !lifetimes.names.is_empty() { return Err(Diagnostic::new("W0100", at, "a trait takes no lifetime parameters: its methods declare their own (`fn find<'m>(self: &'m Self) -> &'m Self.Item`)")); }
+            let alias = self.symbol("=");
+            if bounds.iter().any(|list| !list.is_empty()) || quiet.contains(&true) || !lifetimes.types.is_empty() || (!alias && any.contains(&true)) {
+                return Err(Diagnostic::new("W0100", at, "this declaration takes parameter names without bounds"));
+            }
             // `trait Ordered: Eq + Before:`: its supertraits, before the `:` that opens its block
             // (or the end of the line, for one with no methods of its own).
             let mut supers = Vec::new();
-            if matches!(self.token().kind, Kind::Symbol(":")) && !matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Newline)) {
-                self.take();
+            if alias || (matches!(self.token().kind, Kind::Symbol(":")) && !matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Newline))) {
+                if !alias { self.take(); }
                 loop {
                     let at = self.token().span.clone();
                     if matches!(self.token().kind, Kind::Lifetime(_)) || self.call_spelling()?.is_some() { return Err(Diagnostic::new("W0100", at, "a supertrait is a trait, `trait Ordered: Eq + Before:`; a lifetime or a function type is a bound of a type parameter")); }
@@ -1590,8 +1595,9 @@ impl Parser {
             // `trait StableDeref`: a marker, with no methods (Rust's `trait StableDeref {}`).
             if matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Trait { name, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
+                return Ok(Declaration::Trait { alias, name, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
             }
+            if alias { return Err(self.error("a trait alias lists bounds and has no body")); }
             self.open_block()?;
             let mut methods = Vec::new();
             let mut defaults = Vec::new();
@@ -1671,7 +1677,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Trait { name, generics, supers, outputs, methods, defaults, span });
+            return Ok(Declaration::Trait { alias, name, generics, supers, outputs, methods, defaults, span });
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();

@@ -9132,3 +9132,11 @@ before publishing a layout or expanding away an alias argument. Check
 applications in unused data declarations under the enclosing declaration's
 premises. Discard those temporary layouts after the declaration check.
 A projected field carrying a loan still needs a rule for its origin.
+
+## Trait aliases (2026-12-20)
+
+Expand a named conjunction with its actual arguments when adding bounds.
+Keep each distinct output equation until checking agreement. An alias
+contributes neither a trait identity nor a dispatch entry. Refuse a
+direct impl, including a marker impl, and cycles through other traits.
+Predicates on constants and named refinements remain separate work.

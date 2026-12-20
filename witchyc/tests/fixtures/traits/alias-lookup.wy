@@ -1,0 +1,19 @@
+import console
+import hash
+import "parts/lookup.wy"
+
+trait Probe<T: Any> = Lookup<T>
+
+fn check<K: Any + Hash, Q: Any + Probe<K>>(q: &Q, k: &K) -> Bool:
+    q.equivalent(k) && q.hash() == k.hash()
+
+fn expanded<K: Any + Hash, Q: Any + Hash + Equivalent<K>>(q: &Q, k: &K) -> Bool:
+    q.equivalent(k) && q.hash() == k.hash()
+
+fn main(console: Console<Write>):
+    let a = 42
+    let b = 41
+    console.print("${check(&a, &a)}")
+    console.print("${expanded(&a, &a)}")
+    console.print("${check(&a, &b)}")
+    console.print("${expanded(&a, &b)}")

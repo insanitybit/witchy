@@ -1,0 +1,16 @@
+import console
+trait Seq:
+    type Item
+    fn first(self: &Self) -> Self.Item
+trait Items<T> = Seq<Item = T>
+type Flag:
+    n: Bool
+impl Seq for Flag:
+    type Item = Bool
+    fn first(self: &Flag) -> Bool:
+        self.n
+fn pick<T, I: Items<T>>(i: &I) -> T:
+    i.first()
+fn main(console: Console<Write>):
+    let x: Bool = pick(&Flag(true))
+    console.print("${x}")

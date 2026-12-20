@@ -1,0 +1,3 @@
+import hash
+
+pub trait Lookup<K: Any> = Hash + Equivalent<K>

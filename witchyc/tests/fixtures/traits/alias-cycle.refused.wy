@@ -1,0 +1,22 @@
+import console
+trait Score:
+    fn score(self: &Self) -> U64
+trait Matches<K>:
+    fn matches(self: &Self, key: K) -> Bool
+trait Lookup<K: Any> = Score + Matches<K>
+trait Probe<T> = Probe<T>
+type Key:
+    n: U64
+impl Score for Key:
+    fn score(self: &Key) -> U64:
+        self.n
+impl Matches<U64> for Key:
+    fn matches(self: &Key, key: U64) -> Bool:
+        self.n == key
+fn lookup<I: Probe<U64>>(item: &I, key: U64) -> U64:
+    if item.matches(key):
+        return item.score()
+    return 0
+fn main(console: Console<Write>):
+    let item = Key(42)
+    console.print_int(lookup(&item, 42))

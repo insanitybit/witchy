@@ -904,3 +904,15 @@ A [specialized function or inherent method](reference-dispatch.md#choose-a-body-
 can supply a body for a concrete argument list. The generic declaration determines
 the caller's bounds and result type. Trait lookup still chooses one implementation.
 The source authority report conservatively follows every case of a reachable fallback.
+
+### Naming a group of bounds
+
+`trait Lookup<K: Any> = Hash + Equivalent<K>` lets a query take both
+requirements as `Q: Any + Lookup<K>`. The caller supplies the same impls
+as for the expanded bounds. Implement the individual traits. A direct
+impl of the alias or a cycle between aliases is an error.
+
+An alias can bind an output, as in `trait Items<T> = Seq<Item = T>`.
+An additional equation for the same trait, arguments and output must
+agree. See `traits/alias-lookup.wy` for the expanded and abbreviated forms
+and `traits/alias-out.wy` for a projected return type.
