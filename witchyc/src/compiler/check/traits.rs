@@ -209,7 +209,11 @@ impl Checker<'_> {
         }
         match found.as_slice() {
             [] => Ok(None),
-            [(_, only)] => Ok(Some(only.clone())),
+            // An impl for one instance is found by the type the call is on, as one of several is.
+            [(first, only)] => {
+                let one = self.impls.own(first, owner).iter().any(|i| i.method(method) == *only && i.instance(self.layouts));
+                Ok(Some(if one { crate::compiler::methods::name(first, method) } else { only.clone() }))
+            }
             [(first, lifted), rest @ ..] if rest.iter().all(|(other, _)| other == first) => {
                 // The trait's own method stands for them here, and each is as private as the
                 // trait is: a file that does not reach one of them does not call it this way.
@@ -239,9 +243,9 @@ impl Checker<'_> {
     pub(super) fn impl_trait_arguments(&mut self, name: &str, ty: Ty) -> Result<Vec<Vec<Ty>>> {
         let Some(nominal) = self.layouts.impl_owner(ty).map(std::borrow::Cow::into_owned) else { return Ok(Vec::new()) };
         let impls = self.impls;
-        let given = self.layouts.impl_arguments(ty);
         let mut out = Vec::new();
         for found in impls.own(name, &nominal) {
+            let Some(given) = found.given(self.layouts, ty) else { continue };
             let known: Vec<Option<Ty>> = given.iter().copied().map(Some).chain(std::iter::repeat(None)).take(found.parameters.len().max(given.len())).collect();
             let mut read = Vec::with_capacity(found.arguments.len());
             for written in &found.arguments { if let Some(t) = self.layouts.partial(*written, IMPL, &known)? { read.push(t); } }

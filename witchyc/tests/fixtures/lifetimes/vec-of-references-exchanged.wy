@@ -1,0 +1,16 @@
+// Two Vecs of references exchanged in place: each is lent what the other was.
+import console
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    let mut all: Vec<&U64> = Vec.new()
+    let mut other: Vec<&U64> = Vec.new()
+    let _ = all.push_mut(&allocator, &a)
+    memory.exchange(&mut all, &mut other)
+    all.close()
+    console.print_int(other.len())
+    other.close()
+    a = 6
+    console.print_int(a)

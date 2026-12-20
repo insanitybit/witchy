@@ -590,9 +590,19 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     matches!(argument, a::Type::Named(name, inner) if name == parameter && inner.is_empty()));
                 // `impl Console<Write>`: methods of one instance, written with no parameters of
                 // the block's own. They are ordinary functions on that instance's type, in the
-                // type's one namespace of methods; a trait is implemented for every instance.
-                let one = generics.is_empty() && implements.is_none() && !arguments.is_empty();
-                if !blanket && !own && !one { return Err(refuse(&span, "an impl block is for every instance of its type, `impl<T> Name<T>`, or for one, `impl Name<U64>`; a trait is implemented for every instance")); }
+                // type's one namespace of methods. `impl Area for &U64`, `impl Area for
+                // Pair<U64>`: a trait for one instance, each such impl's methods its own functions.
+                let one = generics.is_empty() && !arguments.is_empty();
+                if !blanket && !own && !one { return Err(refuse(&span, "an impl block is for every instance of its type, `impl<T> Name<T>`, or for one, `impl Name<U64>`")); }
+                if one && let Some(trait_name) = &implements {
+                    // A capability is never a type argument, so no bound is met by one.
+                    if matches!(owner.as_str(), "Console") || owner == &rendered && owner.contains('<') { return Err(refuse(&span, "a capability implements no trait of the program's: a trait is for data")); }
+                    // `keeps_name`'s are called as `Type.method`, and the key law reads a key
+                    // trait's impl by the type's name: one method for the whole type.
+                    if keeps_name(trait_name) || matches!(trait_name.split('@').next().unwrap_or(trait_name), "Equivalent" | "KeyFor") {
+                        return Err(refused(&span, format!("`{}` is a trait whose methods the language calls by the type's name, so it is implemented for every instance of a type, `impl<T> Name<T>`", trait_name.split('@').next().unwrap_or(trait_name))));
+                    }
+                }
                 if implements.is_none() && !trait_arguments.is_empty() { return Err(refuse(&span, "an impl block names a declared type")); }
                 // Which of the type's impls of the trait this is, for a trait with type parameters.
                 let mut number = None;
@@ -655,7 +665,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     // A trait with type parameters, or one of two that give the type a method
                     // of one name (or the one that gives a name the type has of its own).
-                    if !declared.generics.is_empty() || (!blanket && !keeps_name(trait_name) && shared(owner, trait_name)) {
+                    // So has each impl for one instance of a type, which may have others beside it.
+                    if one || !declared.generics.is_empty() || (!blanket && !keeps_name(trait_name) && shared(owner, trait_name)) {
                         // The call traits (`fn(A) -> R`, one for each number of arguments) all give
                         // `call`, and the call-once traits `call_once`: one count for the type's
                         // impls of any of them, and of any traits with a method of one name, so

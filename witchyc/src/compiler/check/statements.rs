@@ -1405,13 +1405,16 @@ impl Checker<'_> {
             // One that owns nothing is gone with no disposal: a name that would keep a reference
             // to it is refused, as for one that owns (Rust: "temporary value dropped while
             // borrowed"; review of stage B1, `j11`).
-            for held in self.lent_copies.split_off(lent_copies) {
+            let copies = self.lent_copies.split_off(lent_copies);
+            for held in &copies { self.drop_holder(*held); }
+            for held in copies {
                 let bound_later = self.bound.is_some() || !self.opened_views.is_empty();
                 if (bound_later && self.carried.iter().any(|root| self.decode(*root).0 == held)) || self.holds.values().any(|kept| kept.loans.iter().any(|root| self.decode(*root).0 == held)) {
                     return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
                 }
             }
             for name in self.temporaries.split_off(temporaries).into_iter().rev() {
+                if let Some(local) = self.scope.get(&name).copied() { self.drop_holder(local.id); }
                 if !self.to_drop(&name) { self.scope.remove(&name); continue; }
                 // The statement's own loans are not settled yet (`settle` runs when the next
                 // statement begins): what a `let` here is about to hold stays as it is. Only a

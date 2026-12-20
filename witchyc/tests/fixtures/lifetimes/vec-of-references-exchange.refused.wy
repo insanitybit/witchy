@@ -1,5 +1,4 @@
-// Refused: `memory.exchange` takes storable values, and a Vec of references is not one yet (stage
-// 5).
+// Refused: after the exchange `other` holds what `all` borrowed, and is read after `a` changes.
 import console
 import vec
 import string

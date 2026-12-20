@@ -35,6 +35,28 @@ impl<T: Same> Same for Pair<T>:
 `Plain` does. `tests/fixtures/traits/shapes.wy` runs all of this in Wasmtime,
 including `Pair<Pair<U64>>`.
 
+## One instance of a type
+
+```
+impl Area for Pair<U64>:
+    fn area(self: &Pair<U64>) -> U64: ...
+
+impl Area for &U64:
+    fn area(self: &&U64) -> U64: ...
+```
+
+An impl may name one instance of a generic type, or one reference type. Another instance has
+the trait only by an impl of its own (`traits/one-instance*.wy`). No impl is chosen over another:
+an instance one beside `impl<T> Area for Pair<T>` or `impl<T: Any> Area for T` is refused as
+overlapping, whichever is written first (`traits/one-instance-{every,first,blanket}.refused.wy`).
+Inside a generic function a `Pair<T>` is not known to be a `Pair<U64>`, so it does not have the
+trait (`one-instance-generic.refused.wy`).
+
+A trait whose methods the language calls by the type's name (`Eq` for `==`, `Equivalent`, `KeyFor`
+and the like) is implemented for every instance, since the type has one method of that name
+(`one-instance-language.refused.wy`). A capability implements no trait of the program's
+(`capabilities/trait-impl.refused.wy`).
+
 ## How
 
 There is no dictionary and no dynamic dispatch. A trait method is a function

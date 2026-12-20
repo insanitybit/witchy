@@ -1,0 +1,20 @@
+// Refused: the same, the instance written first.
+import console
+
+trait Area:
+    fn area(self: &Self) -> U64
+
+type Pair<T>:
+    a: T
+    b: T
+
+impl Area for Pair<U64>:
+    fn area(self: &Pair<U64>) -> U64:
+        return 2
+
+impl<T> Area for Pair<T>:
+    fn area(self: &Pair<T>) -> U64:
+        return 1
+
+fn main(console: Console<Write>):
+    console.print_int(1)

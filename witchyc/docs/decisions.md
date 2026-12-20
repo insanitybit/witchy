@@ -35,7 +35,7 @@ the line.
 - **The 2 s Vec budget is held by not adding proof text, not by weakening contracts.** Tactic-level cuts were measured and gave nothing. The real costs are fixed: one-thread Lean in the helper and installation hashing. Changing either means a new helper or SDK generation, a trust-base change not made here without the user.
 - **A method is a function named `Type.method`.** No method table and no separate rules: the receiver is the first argument. Reason: every existing check and proof applies as it is.
 - **The receiver is lent, moved or copied by the method's first parameter.** An owning receiver passed by value is moved without writing `move`, unlike other arguments. Reason: `(names).close()` is noise, and the method's signature already says the value is taken.
-- **An impl block covers every instance of its type.** No `impl Pair<U64>`. Specialised blocks arrive with traits, if at all.
+- **An impl block names every instance of its type, or one.** At first every one; `impl Vec<U64>` came with methods of one instance, and `impl Area for Pair<U64>` on 2026-12-19 (the last entry here).
 - **Library operations take the container first.** `Vec.push(vector, allocator, item)` and `Vec.reserve(vector, allocator, capacity)`, so they read as `names.push(&allocator, name)`. The allocator stays an explicit argument: it is not ambient authority, and the vector does not hold one.
 - **The parser's output is lifted before anything else reads it.** `wasm::parse` parses and turns `impl` blocks into `Type.method` functions, so the checker, the proof preparation and the tests see one form.
 - **References end at their last use, with no lifetime names.** A reference lives in a `let`, a match binder or a temporary, never in a record, buffer or assigned variable, so "lent until the last statement that names it" is sound and needs no annotations. Witchy 1 has no lifetime syntax either. Stored references (a `Slice` type, iterators as values) will need more than this rule; that is decided when they are built.
@@ -8885,3 +8885,35 @@ the same exit code, the same output and the same bytes.
 `json` and calling neither 314 to 170, one that imports only `console` 174 to 121, and programs
 that use no library module unchanged. Generics, proofs and edits are in the benchmark directory's
 `results/type-costs-dec19`.
+
+## The four choices in the restrictions table are built (2026-12-19)
+
+**Asked.** Four rows of [reference-restrictions.md](reference-restrictions.md) were kept out by
+choice, with something else to write. A sound rule was known for each, so each is now the rule.
+
+**A trait for one instance** (`impl Area for &U64`, `impl Area for Pair<U64>`). An impl is found by
+matching the whole type, so nothing new chooses between impls: two that some type would share are
+still refused. Traits the language calls by the type's name are left out, as the type has one
+method of each name, and capabilities are left out, as a trait is for data.
+
+**`&mut` of a value with no name** (`f(&mut Point(1, 2))`, `Point(4, 5).bump()`). It is the local
+a `&` of one already had, made mutable. When it can hold references it is a holder like a name, so
+what the call writes into it stays lent as long as anything read from it, and it is dropped with
+its statement. `let r = &mut Point(1, 2)` gives the value a name, for `&` as for `&mut`: the Lean
+model accepted such a program from the generator and the compiler did not.
+
+**`memory.exchange` of values that hold references.** It is checked as a call of a hidden
+`fn exchange<T: Any>(left: &mut T, right: &mut T)`, so the invariance of `&mut T` ties what the two
+hold and no second rule had to be stated or proved.
+
+**A proof follows a name given one `&mut`.** The name is replaced by its place before the walk
+(`scalar_vc/named.rs`), so the walk, the goals and the Lean side did not change. The rest of the
+row is soundness: where a write may reach one of several places, a number kept for one is wrong.
+
+**Found while building.** The generator's new programs showed that the loans given to a value with
+no name were dropped when its call ended, so the next call in the same function could write what it
+still borrowed. They are now the holder's (`Flow::joined`), and no program disagrees.
+
+**Not taken.** Letting `r = &mut Point(1, 2)` keep the value: an assignment has no scope of its own
+for the value to end with. A `return` that reads an owner through a name lent by `let` is refused
+as it is for an owner with a name; bind the result first.

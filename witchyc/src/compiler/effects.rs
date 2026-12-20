@@ -102,8 +102,7 @@ impl Analysis<'_> {
         let owner = program.types.impl_owner(this).map(std::borrow::Cow::into_owned).unwrap_or_default();
         let (own, blankets) = (program.impls.own(trait_name, &owner), program.impls.blankets(trait_name));
         let mut out = Vec::new();
-        let of_type = program.types.impl_arguments(this);
-        for (found, of) in own.iter().map(|i| (i, of_type.clone())).chain(blankets.iter().map(|i| (i, vec![this]))) {
+        for (found, of) in own.iter().filter_map(|i| Some((i, i.given(&program.types, this)?))).collect::<Vec<_>>().into_iter().chain(blankets.iter().map(|i| (i, vec![this]))) {
             let Some(&g) = self.by_name.get(&found.method(method)) else { continue };
             let mut given = of;
             // The impl's associated types, where its bounds are met; one whose are not is never called.

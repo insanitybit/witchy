@@ -1,0 +1,24 @@
+// Refused: the reference outlives the value with no name.
+import console
+
+type Seen<'a>:
+    n: &'a U64
+
+fn put<'m, 'a>(w: &'m mut Seen<'a>, n: &'a U64) -> &'a U64:
+    let old = w.n
+    w.n = n
+    return old
+
+fn give<'m, 'a>(w: &'m mut Seen<'a>, n: &'a U64) -> &'m mut Seen<'a>:
+    w.n = n
+    return w
+
+fn pass<'m>(n: &'m mut U64) -> &'m mut U64:
+    return n
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let n = pass(&mut 4)
+    *n = 5
+    console.print_int(*n)

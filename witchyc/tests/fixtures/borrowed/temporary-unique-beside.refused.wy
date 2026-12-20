@@ -1,0 +1,17 @@
+// Refused: `v` still holds `x`, which a value with no name borrowed too and has let go.
+import console
+
+type Seen<'a>:
+    n: &'a U64
+
+fn put<'a>(m: &mut Seen<'a>, u: &'a U64) -> U64:
+    (*m).n = u
+    return *(*m).n
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let y: U64 = 2
+    let v = Seen(&x)
+    console.print_int(put(&mut Seen(&x), &y))
+    x = 7
+    console.print_int(*v.n)

@@ -1,5 +1,8 @@
-// Lending a value that is not a place says to bind it first.
+// Assigning a reference to a value that is not a place says to bind it first: no name ends it.
 import console
 
 fn main(console: Console<Write>):
-    let r = &mut 5
+    let mut n: U64 = 1
+    let mut r = &mut n
+    r = &mut 5
+    console.print_int(*r)

@@ -1,0 +1,34 @@
+// A name given a part of what another name points at.
+import console
+
+type P:
+    x: U64
+    y: U64
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn set(at: &mut U64, v: U64):
+    ensures *at == v
+    proof:
+        auto
+    *at = v
+
+fn touch(at: &mut U64):
+    *at = 900
+
+fn a() -> U64:
+    let mut p = P(1, 2)
+    let r = &mut p
+    let q = &mut r.y
+    *q = 5
+    set(q, 6)
+    r.x = 3
+    return small(p.x) + small(p.y)
+
+fn main(console: Console<Write>):
+    console.print_int(a())

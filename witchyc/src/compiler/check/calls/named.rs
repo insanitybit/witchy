@@ -329,8 +329,8 @@ impl Checker<'_> {
         // A value with no name lent where it is made (`make(&v).head()`): the loan on the
         // value itself is the whole local's, and ends as a named view's does; what the value
         // borrows was lent as it was made, and stays with the result.
-        if let (Ty::Borrow { mutable: false, .. }, Value::Stored(place, _)) = (arg.ty, &arg.kind) && !place.pointer && place.projections.is_empty() {
-            ended(self, place.identity, borrowed);
+        if let (Ty::Borrow { mutable, .. }, Value::Stored(place, _)) = (arg.ty, &arg.kind) && !place.pointer && place.projections.is_empty() {
+            ended(self, if mutable { place.identity | UNIQUE } else { place.identity }, borrowed);
             return;
         }
         let (Ty::Borrow { mutable, .. }, Value::Address(place)) = (arg.ty, &arg.kind) else { return };

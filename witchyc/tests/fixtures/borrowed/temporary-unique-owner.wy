@@ -1,0 +1,9 @@
+// An owner with no name, changed by a method and then disposed of; what it lent is read in time.
+import console
+import vec
+
+fn grow(items: &mut Vec<U64>) -> U64:
+    return items.len() + 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(grow(&mut Vec.new()))

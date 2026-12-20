@@ -263,15 +263,20 @@ fn a_kept_reference_to_a_field_forgets_that_field_and_no_other(){
     let pair="type Pair:\n    a: U64\n    b: U64\n\n";
     let f=|lend:&str,read:&str|format!("{pair}fn f(p: &mut Pair) -> U64:\n    ensures result == 5\n    (*p).a = 5\n    (*p).b = 5\n    let r = {lend}\n    *r = 6\n    return (*p).{read}\n");
     let known="((5 : Nat) = (5 : Nat))";
-    // The sibling is still 5; the lent field is not, and nor is anything once the whole is lent.
+    // The sibling is still 5; the lent field is what the name wrote there.
     assert!(body(&goals(&f("&mut (*p).a","b")).unwrap(),"f").contains(known));
     assert!(!body(&goals(&f("&mut (*p).a","a")).unwrap(),"f").contains(known));
     let whole=format!("{pair}fn f(p: &mut Pair) -> U64:\n    ensures result == 5\n    (*p).a = 5\n    (*p).b = 5\n    let r = &mut *p\n    (*r).a = 6\n    return (*p).b\n");
-    assert!(!body(&goals(&whole).unwrap(),"f").contains(known));
-    // A part of a lent record field is under the lent path; a field beside that record is not.
+    assert!(body(&goals(&whole).unwrap(),"f").contains(known));
+    assert!(!body(&goals(&whole.replace("(*p).b\n","(*p).a\n")).unwrap(),"f").contains(known));
+    // A name one of two places may stand behind says nothing of either.
+    let either=|read:&str|format!("{pair}fn f(p: &mut Pair, c: Bool) -> U64:\n    ensures result == 5\n    (*p).a = 5\n    (*p).b = 5\n    let mut r = &mut (*p).a\n    if c:\n        r = &mut (*p).b\n    *r = 6\n    return (*p).{read}\n");
+    for read in ["a","b"] { assert!(!body(&goals(&either(read)).unwrap(),"f").contains(known),"{read}"); }
+    // The same of a record in a record: only the part written through the name changes.
     let nested=|read:&str|format!("{pair}type Outer:\n    inner: Pair\n    n: U64\n\nfn f(o: &mut Outer) -> U64:\n    ensures result == 5\n    (*o).inner.b = 5\n    (*o).n = 5\n    let r = &mut (*o).inner\n    (*r).a = 6\n    return (*o).{read}\n");
     assert!(body(&goals(&nested("n")).unwrap(),"f").contains(known));
-    assert!(!body(&goals(&nested("inner.b")).unwrap(),"f").contains(known));
+    assert!(body(&goals(&nested("inner.b")).unwrap(),"f").contains(known));
+    assert!(!body(&goals(&nested("inner.a")).unwrap(),"f").contains(known));
     // An element lent at an index: every element of that array is unknown, and the field beside it is not.
     let grid=|read:&str|format!("type Grid:\n    cells: [U64; 4]\n    n: U64\n\nfn f(g: &mut Grid, i: U64) -> U64:\n    requires i < 4\n    ensures result == 5\n    (*g).cells[1] = 5\n    (*g).n = 5\n    let r = &mut (*g).cells[i]\n    *r = 6\n    return (*g).{read}\n");
     assert!(body(&goals(&grid("n")).unwrap(),"f").contains(known));

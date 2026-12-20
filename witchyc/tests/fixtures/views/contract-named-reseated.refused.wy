@@ -1,0 +1,35 @@
+// Refused: `r` still points at `x` after `q` is given another place.
+import console
+
+type P:
+    x: U64
+    y: U64
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn set(at: &mut U64, v: U64):
+    ensures *at == v
+    proof:
+        auto
+    *at = v
+
+fn touch(at: &mut U64):
+    *at = 900
+
+fn a() -> U64:
+    let mut x: U64 = 4
+    let mut y: U64 = 4
+    let mut q = &mut x
+    let r = &mut *q
+    q = &mut y
+    *r = 700
+    *q = 5
+    return small(x)
+
+fn main(console: Console<Write>):
+    console.print_int(a())

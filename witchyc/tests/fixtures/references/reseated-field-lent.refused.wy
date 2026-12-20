@@ -1,0 +1,15 @@
+// Refused, though Rust accepts it: a `&mut` field given another reference keeps what the old one
+// lent, so `m` is in use where the field is assigned. Use `m` first, or take the field into a name.
+import console
+
+type Rec<'a>:
+    n: &'a mut U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let mut y: U64 = 5
+    let mut c = Rec(&mut x)
+    let m = &mut *c.n
+    c.n = &mut y
+    *m = 20
+    console.print_int(*c.n)

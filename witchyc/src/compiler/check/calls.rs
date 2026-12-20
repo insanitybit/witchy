@@ -92,6 +92,14 @@ impl Checker<'_> {
                     && !self.layouts.has_record("memory") || name == crate::parser::generator::MEMORY) => {
                 let [left, right] = args else { return Err(error("memory.exchange takes two `&mut` references")); };
                 if self.modelled() && self.record_proof.is_none() { return Err(error("this memory proof model does not support `memory.exchange`")); }
+                // Values that hold references: a call, whose signature says that each place may
+                // hold after what either held before (`Checker::held_to_places`).
+                if self.signatures.contains_key(crate::parser::EXCHANGED) && [left, right].into_iter().any(|arg|
+                    matches!(self.infer_hint(arg, None, 0, &mut 0), Ok(Some(Ty::Borrow { pointee, .. })) if self.layouts.lends(pointee.ty()))) {
+                    let callee = a::Expr { kind: a::Expression::Name(crate::parser::EXCHANGED.into()), span: callee.span.clone() };
+                    let made = self.expr(&a::Expr { kind: a::Expression::Call(Box::new(callee), args.to_vec()), span: expr.span.clone() })?;
+                    return Ok(made);
+                }
                 let mut places = Vec::new();
                 for arg in [left, right] {
                     let place = match &arg.kind {

@@ -1,0 +1,12 @@
+// Refused: what the value holds is lent while the name is in use.
+import console
+
+type Far<'a>:
+    at: &'a mut U64
+
+fn main(console: Console<Write>):
+    let mut c: U64 = 3
+    let f = &mut Far(&mut c)
+    c = 4
+    *f.at = 9
+    console.print_int(c)

@@ -1,0 +1,19 @@
+// `holder-unique.wy` with `memory.exchange` written in place.
+import console
+import replace
+
+type Seen<'a>:
+    n: &'a U64
+
+fn swap<T: Any>(a: &mut T, b: &mut T):
+    memory.exchange(a, b)
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut s = &mut a
+    let mut t = &mut b
+    memory.exchange(&mut s, &mut t)
+    *s = 7
+    console.print_int(a)
+    console.print_int(b)

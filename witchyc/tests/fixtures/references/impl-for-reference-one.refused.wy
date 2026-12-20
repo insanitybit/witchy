@@ -1,8 +1,0 @@
-// Refused: an impl is for every `&T`, not for one.
-trait Area:
-    fn area(self: &Self) -> U64
-impl Area for &U64:
-    fn area(self: &&U64) -> U64:
-        return **self
-fn main():
-    return

@@ -56,6 +56,12 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
 /// What `Self` is in a trait's default method: a type parameter of the function that holds its
 /// body, under a name the compiler keeps for itself.
 pub(crate) const DEFAULT_SELF: &str = "__witchy_Self";
+/// The start of the name given to a value with no name that a `let` lends (`Parser::outlives`).
+/// Its scope disposes of it as of a binding the program wrote.
+pub(crate) const OUTLIVES: &str = "?outlives";
+/// The function that exchanges two values that hold references, under a name no source spells.
+pub(crate) const EXCHANGED: &str = "#exchanged";
+const EXCHANGED_WRITTEN: &str = "__witchy_exchanged";
 /// Between the traits of a `where` clause on an associated type, as it is kept among its
 /// parameter's bounds (`.Item: Show` and one more): no bound's text holds it.
 pub(crate) const WHERE_BETWEEN: &str = "\u{1f}";
@@ -490,10 +496,18 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             language.insert("From".into());
             language.insert("From.from".into());
         }
+        // `memory.exchange` of two values that hold references is a call of this function, whose
+        // signature ties what each may hold (check/calls.rs). Asked of the library's names too, as
+        // the rest here is: a program then has the declarations its packaged library was checked with.
+        if names("exchange") {
+            text.push_str(&format!("fn {EXCHANGED_WRITTEN}<T: Any>(left: &mut T, right: &mut T):\n    memory.exchange(left, right)\n\n"));
+            language.insert(EXCHANGED.into());
+        }
         if !text.is_empty() {
             let mut written = Parser::written(lex(&text)?, modules);
             while !written.at(&Kind::End) {
                 let mut declaration = written.declaration()?;
+                if let Declaration::Function(f) = &mut declaration && f.name == EXCHANGED_WRITTEN { f.name = EXCHANGED.into(); f.public = true; }
                 if let Declaration::Impl { methods, .. } = &mut declaration { for (m, _) in methods { m.public = true; } }
                 declarations.push(declaration);
             }
@@ -2490,7 +2504,7 @@ impl Parser {
                     "external Lean body terms are retired; use source contracts and proof assertions"));
             }
             let mut body = Vec::new();
-            while !parser.at(&Kind::Dedent) { body.push(parser.statement()?); }
+            while !parser.at(&Kind::Dedent) { parser.statement_into(&mut body)?; }
             parser.expect(Kind::Dedent)?;
             Ok((requires, ensures, keeps, body))
         })?;
@@ -2511,10 +2525,39 @@ impl Parser {
         self.open_block()?;
         let mut statements = Vec::new();
         while !self.at(&Kind::Dedent) {
-            statements.push(self.statement()?);
+            self.statement_into(&mut statements)?;
         }
         self.expect(Kind::Dedent)?;
         Ok(statements)
+    }
+    /// The next statement of a block, after the value it lends if that needs a name (`outlives`).
+    fn statement_into(&mut self, block: &mut Vec<Statement>) -> Result<(), Diagnostic> {
+        let mut made = self.statement()?;
+        block.extend(self.outlives(&mut made));
+        block.push(made);
+        Ok(())
+    }
+    /// `let r = &mut Point(1, 2)`: a value with no name that a `let` lends lives as long as the
+    /// name does. It is given a name of its own, by the statement this answers, and that is lent.
+    fn outlives(&self, statement: &mut Statement) -> Option<Statement> {
+        let Statement::Bind { ty, value, .. } = statement else { return None };
+        let Expression::Unary(op @ ("&" | "&mut"), target) = &mut value.kind else { return None };
+        let made = match &target.kind {
+            Expression::Call(callee, _) => !matches!(&callee.kind, Expression::Name(name) if name == "Text"),
+            // A variant that holds nothing is written as a name.
+            Expression::Name(name) => name.starts_with(|c: char| c.is_ascii_uppercase()) && !self.scope_types.iter().any(|(bound, ..)| bound == name),
+            Expression::Integer(_) | Expression::Float(_) | Expression::Bool(_) | Expression::Binary(..) | Expression::Record(_) | Expression::Inject(..) | Expression::Array(_) | Expression::Repeat(..) => true,
+            _ => false,
+        };
+        if !made { return None; }
+        let ty = match ty {
+            Some(Type::Borrow { inner, .. }) if !matches!(**inner, Type::Slice(_)) => Some((**inner).clone()),
+            _ => None,
+        };
+        let name = format!("{OUTLIVES}{}", target.span.start);
+        let named = Expr { kind: Expression::Name(name.clone()), span: target.span.clone() };
+        let mutable = *op == "&mut";
+        Some(Statement::Bind { mutable, name, ty, value: std::mem::replace(&mut **target, named), proof: None })
     }
     fn proof_steps(&mut self) -> Result<Vec<ProofStep>, Diagnostic> {
         self.open_block()?;
@@ -2748,7 +2791,7 @@ impl Parser {
                         invariants.push(parser.expression(0)?); parser.expect(Kind::Newline)?;
                     }
                     let mut body = Vec::new();
-                    while !parser.at(&Kind::Dedent) { body.push(parser.statement()?); }
+                    while !parser.at(&Kind::Dedent) { parser.statement_into(&mut body)?; }
                     parser.expect(Kind::Dedent)?;
                     Ok((invariants, body))
                 })?;
@@ -2766,7 +2809,7 @@ impl Parser {
                     invariants.push(parser.expression(0)?); parser.expect(Kind::Newline)?;
                 }
                 let mut body = Vec::new();
-                while !parser.at(&Kind::Dedent) { body.push(parser.statement()?); }
+                while !parser.at(&Kind::Dedent) { parser.statement_into(&mut body)?; }
                 parser.expect(Kind::Dedent)?;
                 Ok((invariants, body))
             })?;
@@ -2868,7 +2911,7 @@ impl Parser {
                     invariants.push(parser.expression(0)?); parser.expect(Kind::Newline)?;
                 }
                 let mut body = Vec::new();
-                while !parser.at(&Kind::Dedent) { body.push(parser.statement()?); }
+                while !parser.at(&Kind::Dedent) { parser.statement_into(&mut body)?; }
                 parser.expect(Kind::Dedent)?;
                 Ok((invariants, body))
             });

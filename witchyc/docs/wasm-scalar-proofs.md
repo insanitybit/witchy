@@ -94,6 +94,13 @@ local and field keeps what was known of it. A callee can hand its `&mut` on, as 
 (`bump(c, 2)`), as a reborrow (`&mut *c`), or a field at a time (`&mut (*p).left`), and
 each level's `requires` is shown from what the level above knows.
 
+A name given a `&mut` to one place, once (`let r = &mut x`, `&mut p.f`, `&mut *q`), stands for
+that place: `*r = 5` is read as `x = 5`, and `bump(r, 1)` as `bump(&mut x, 1)`, in clauses and loop
+invariants too (`src/compiler/scalar_vc/named.rs`, `views/contract-named*.wy`). Nothing else can
+reach the place while the name is in use. A name a branch chose for, a place behind an index, a
+reference on the way that is given another place, and a `&mut` kept in a record or a sum are not
+read so: what was lent is forgotten.
+
 `&mut Vec<T>` is read through its length, `(*v).len()` or `v.len()`, by the rule for
 methods above. A `&mut [T]` lends its elements and never its length: an element write
 (`s[i] = v`) or a call given the slice leaves `s.len()` as it was, with or without an

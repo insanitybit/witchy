@@ -1,0 +1,40 @@
+// An impl for one instance of a type, beside another for a second one.
+import console
+
+trait Area:
+    fn area(self: &Self) -> U64
+
+type Pair<T>:
+    a: T
+    b: T
+
+impl Area for &U64:
+    fn area(self: &&U64) -> U64:
+        return **self
+
+impl Area for &Bool:
+    fn area(self: &&Bool) -> U64:
+        if **self:
+            return 100
+        return 200
+
+impl Area for Pair<U64>:
+    fn area(self: &Pair<U64>) -> U64:
+        return (*self).a * (*self).b
+
+impl Area for Pair<Bool>:
+    fn area(self: &Pair<Bool>) -> U64:
+        return 5
+
+fn twice<T: Area>(x: &T) -> U64:
+    return x.area() * 2
+
+fn main(console: Console<Write>):
+    let n: U64 = 4
+    let r = &n
+    let t = true
+    let q = &t
+    console.print_int(twice(&r))
+    console.print_int(twice(&q))
+    console.print_int(Pair(true, false).area())
+    console.print_int(r.area())

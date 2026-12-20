@@ -1,0 +1,22 @@
+// Refused: the disposal would read what the call put there.
+import console
+import vec
+
+type Seen<'a>:
+    n: &'a U64
+    own: Vec<U64>
+    console: &'a Console<Write>
+
+impl Discard for Seen:
+    fn discard(self: Seen):
+        let Seen(n, own, console) = self
+        console.print_int(*n)
+        own.close()
+
+fn put<'a>(m: &mut Seen<'a>, u: &'a U64):
+    (*m).n = u
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let y: U64 = 2
+    put(&mut Seen(&x, Vec.new(), &console), &y)

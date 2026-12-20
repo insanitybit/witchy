@@ -167,7 +167,7 @@ impl Checker<'_> {
                     Some(p) => held.contains(&p.as_str()) || !through && !matches!(self.locals[root as usize].ty, Ty::Borrow { .. }),
                 };
                 if !inside { outside = outside.or(parameter); continue; }
-                let into = parameter.or_else(|| self.local_names.get(&root).cloned()).filter(|n| !n.contains('#'));
+                let into = parameter.or_else(|| self.local_names.get(&root).cloned()).filter(|n| !n.contains(['#', '?']));
                 let what = into.clone().map_or_else(|| "a value the generator holds".to_string(), |n| format!("`{n}`"));
                 // Borrowed whole, or not through what it keeps on the heap: say how to borrow that.
                 let how = match into {

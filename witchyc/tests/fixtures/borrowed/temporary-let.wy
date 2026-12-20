@@ -1,0 +1,74 @@
+// A value with no name that a `let` lends lives as long as the name does, and is disposed of with it.
+import console
+import vec
+
+type P:
+    n: U64
+    m: U64
+
+type Far<'a>:
+    at: &'a mut U64
+
+type Maybe:
+    Some1(U64)
+    Nothing1
+
+fn made(n: U64) -> P:
+    return P(n, n + 1)
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn proved() -> U64:
+    let r = &mut 4
+    *r = 20
+    return small(*r)
+
+gen fn steps() -> U64:
+    let r: &mut U64 = &mut 4
+    *r = *r + 1
+    let n: U64 = *r
+    yield n
+    let p: &P = &P(6, 7)
+    let m: U64 = p.m
+    yield m
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let r = &mut 4
+    *r = 5
+    console.print_int(*r)
+    let p = &mut made(7)
+    p.n = p.n + p.m
+    console.print_int(p.n)
+    let q: &P = &P(1, 2)
+    console.print_int(q.m)
+    let mut c: U64 = 3
+    let f = &mut Far(&mut c)
+    *f.at = 9
+    console.print_int(c)
+    let e: &mut Maybe = &mut Nothing1
+    *e = Some1(6)
+    match e:
+        Some1(n):
+            console.print_int(*n)
+        Nothing1:
+            console.print_int(0)
+    let a = &mut [1, 2, 3]
+    a[1] = 8
+    console.print_int(a[1])
+    let mut i: U64 = 0
+    while i < 2:
+        i = i + 1
+        let items: &mut Vec<U64> = &mut Vec.new()
+        match items.push_mut(&allocator, i):
+            Ok:
+                console.print_int(items.len())
+            Err(_):
+                return
+    console.print_int(proved())
+    for n in steps():
+        console.print_int(n)

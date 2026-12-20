@@ -1,0 +1,24 @@
+// An impl for one reference type, its receiver by value.
+import console
+
+trait Area:
+    fn area(self: Self) -> U64
+
+impl Area for &U64:
+    fn area(self: &U64) -> U64:
+        return *self + 1
+
+impl<'a> Area for &'a Bool:
+    fn area(self: &'a Bool) -> U64:
+        if *self:
+            return 10
+        return 20
+
+fn of<T: Area>(x: T) -> U64:
+    return x.area()
+
+fn main(console: Console<Write>):
+    let n: U64 = 4
+    let t = true
+    console.print_int(of(&n))
+    console.print_int(of(&t))

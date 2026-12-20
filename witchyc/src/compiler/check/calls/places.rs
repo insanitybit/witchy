@@ -61,10 +61,10 @@ impl Checker<'_> {
             // A local reference that reborrows such a local whole (`let r = &mut all`) is
             // that place (review of stage 5, `b1`).
             let through = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) if at.projections.is_empty() => self.reborrowed_local(at.root), _ => None };
-            let itself = (through.is_some() || matches!(&args[*place].kind, Value::Address(at) if !at.pointer)) && pointee.is_some_and(|t| self.layouts.holds_loans_itself(t));
+            let itself = (through.is_some() || matches!(&args[*place].kind, Value::Address(at) | Value::Stored(at, _) if !at.pointer)) && pointee.is_some_and(|t| self.layouts.holds_loans_itself(t));
             let joins = match &args[*place].kind {
                 _ if itself && through.is_some() => through.filter(|q| self.holds.contains_key(q)),
-                Value::Address(at) if itself && at.root >= self.parameters && self.holds.contains_key(&at.root) => Some(at.root),
+                Value::Address(at) | Value::Stored(at, _) if itself && at.root >= self.parameters && self.holds.contains_key(&at.root) => Some(at.root),
                 _ => None,
             };
             // A place behind a value that holds references to others (`&a` of `a: GhostCell<G,
@@ -86,7 +86,7 @@ impl Checker<'_> {
                         .flat_map(|q| borrowed[*q].iter()).map(|loan| (*loan, self.decode(*loan & !UNIQUE).0))
                         .filter(|(loan, root)| *loan & UNIQUE != 0 || self.written_root(*root))
                         .map(|(_, root)| root).collect()),
-                    Value::Address(at) if !at.pointer && at.root >= self.parameters => Some(vec![at.root]),
+                    Value::Address(at) | Value::Stored(at, _) if !at.pointer && at.root >= self.parameters && (matches!(args[*place].kind, Value::Address(_)) || self.holds.contains_key(&at.root)) => Some(vec![at.root]),
                     Value::Address(at) | Value::ReadPlace(at) if at.pointer && self.holds.contains_key(&at.root) => Some(self.holds[&at.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect()),
                     // Any other value given there (a reference read out of a local, `poke(jr, t)`
                     // of `let jr = &j`): what it borrows is what it points at.
@@ -104,7 +104,7 @@ impl Checker<'_> {
             // Held at one position of several, a loan may still be written at another: it joins.
             let (already, allowed): (Vec<u32>, Vec<Lifetime>) = match &args[*place].kind {
                 _ if itself && let Some(q) = through => (self.holds.get(&q).map(Held::everywhere).unwrap_or_default(), own_kinds(self)),
-                Value::Address(at) if itself && at.projections.is_empty() => (self.holds.get(&at.root).map(Held::everywhere).unwrap_or_default(), own_kinds(self)),
+                Value::Address(at) | Value::Stored(at, _) if itself && at.projections.is_empty() => (self.holds.get(&at.root).map(Held::everywhere).unwrap_or_default(), own_kinds(self)),
                 Value::Address(at) if !at.pointer => (Vec::new(), own_kinds(self)),
                 Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => (Vec::new(), self.own.places.get(at.root as usize).cloned().unwrap_or_default()),
                 // A local that reborrows a `&mut` parameter whole (`let t = s`) is that place:
@@ -146,6 +146,7 @@ impl Checker<'_> {
                         .copied().filter(|loan| *loan & UNIQUE == 0 && !self.written_root(self.decode(*loan).0))
                         .fold(Vec::new(), |mut all, loan| { if !all.contains(&loan) { all.push(loan); } all })).unwrap_or_default(),
                     (Ty::Borrow { .. }, Value::Address(at)) if !at.pointer => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
+                    (Ty::Borrow { .. }, Value::Stored(at, _)) if let Some(held) = self.holds.get(&at.root) => held.loans.clone(),
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     _ => borrowed[*other].clone(),
                 };

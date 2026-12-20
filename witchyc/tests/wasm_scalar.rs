@@ -64,8 +64,9 @@ fn unsupported_storage_and_unsafe_features_fail_closed() {
     for body in [
         "    let x = [1, false]\n",
         "    let x = memory.alloc(1)\n",
-        "    let x = &1\n",
-        "    let x = &mut 1\n",
+        // `let x = &1` keeps the value since 2026-12-19; an assignment has no scope to keep it.
+        "    let mut x = &1\n    x = &2\n",
+        "    let mut x = &mut 1\n    x = &mut 2\n",
         "    let x = move 1\n",
         "    let x = *1\n",
         "    let x = unsafe_read(1)\n",

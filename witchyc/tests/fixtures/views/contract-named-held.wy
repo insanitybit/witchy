@@ -1,0 +1,44 @@
+// A `&mut` read out of a record and given a name.
+import console
+
+type P:
+    x: U64
+type Rec<'m>:
+    n: &'m mut U64
+    p: &'m mut P
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn read(r: &Rec) -> U64:
+    requires *r.n < 100 && r.p.x < 100
+    ensures result == *r.n + r.p.x
+    proof:
+        auto
+    return *r.n + r.p.x
+
+fn write(at: &mut U64, v: U64):
+    *at = v
+
+type Two<'m>:
+    r: Rec<'m>
+
+fn bump<'s, 'm>(r: &'s mut Rec<'m>):
+    *r.n = 500
+
+fn a(r: Rec) -> U64:
+    let c = r
+    let m = &mut *c.n
+    *m = 20
+    let p = &mut c.p.x
+    *p = 30
+    return small(*c.n) + small(c.p.x)
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let mut p = P(5)
+    console.print_int(a(Rec(&mut x, &mut p)))
