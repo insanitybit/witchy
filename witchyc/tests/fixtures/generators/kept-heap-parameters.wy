@@ -1,0 +1,102 @@
+// Two owned parameters lent to one kept value, beside one that is not, and `finish`.
+import console
+import iter
+import option
+import span
+import string
+import vec
+
+type Two derive(Discard):
+    a: String
+    b: String
+
+type Twos:
+    rows: Vec<Two>
+
+impl Iterator for Twos:
+    type Item = Two
+    fn next(self: &mut Twos) -> Option<Two>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Twos:
+    fn discard(self: Twos):
+        let Twos(rows) = self
+        rows.discard()
+
+type Pair<'a>:
+    first: &'a str
+    second: &'a str
+
+fn text_of(allocator: &Allocator, s: &str, padding: U64) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    for i in 0..padding:
+        let _ = t.push_text(allocator, "-")
+    return Ok(t)
+
+fn twos(allocator: &Allocator, padding: U64) -> Result<Twos, U64>:
+    let mut rows: Vec<Two> = Vec.new()
+    for k in 0..2:
+        let Ok(a) = text_of(allocator, "first owner", padding) else Err(code):
+            rows.discard()
+            return Err(code)
+        let Ok(b) = text_of(allocator, "second", padding) else Err(code):
+            a.discard()
+            rows.discard()
+            return Err(code)
+        let _ = rows.push_mut(allocator, Two(a, b))
+    return Ok(Twos(rows))
+
+fn clobber(allocator: &Allocator):
+    for i in 0..6:
+        let Ok(x) = text_of(allocator, "XXXXXXXXXXXXXXXXXXXX", 0) else Err(code):
+            return
+        x.discard()
+
+gen fn g(left: String, n: U64, right: String, more: Vec<U64>) -> U64:
+    let a = left.deref()
+    yield a.len()
+    let p = Pair(a, right.deref())
+    yield p.first.len() + p.second.len() + more.len()
+    yield right.byte_len() + n
+
+fn two(allocator: &Allocator, padding: U64) -> Result<Two, U64>:
+    let Ok(a) = text_of(allocator, "first owner", padding) else Err(code):
+        return Err(code)
+    let Ok(b) = text_of(allocator, "second", padding) else Err(code):
+        a.discard()
+        return Err(code)
+    return Ok(Two(a, b))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for stop in 0..6:
+        let mut rounds: U64 = 0
+        for round in 0..30:
+            let Ok(rows) = two(&allocator, 15000) else Err(code):
+                break
+            let Two(a, b) = rows
+            let mut steps = g(a, 5, b, Vec.new())
+            for step in 0..stop:
+                let got = steps.next()
+                if round == 29:
+                    if step + 1 == stop:
+                        match got:
+                            Some(n):
+                                console.print_int(n)
+                            None:
+                                console.print_int(0)
+            let back = steps.finish()
+            let .{left, right, more} = back
+            if left.byte_len() != 15011:
+                unreachable
+            left.discard()
+            right.discard()
+            more.discard()
+            rounds += 1
+        console.print_int(rounds)

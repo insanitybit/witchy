@@ -106,6 +106,8 @@ impl Checker<'_> {
                 _ if itself && let Some(q) = through => (self.holds.get(&q).map(Held::everywhere).unwrap_or_default(), own_kinds(self)),
                 Value::Address(at) | Value::Stored(at, _) if itself && at.projections.is_empty() => (self.holds.get(&at.root).map(Held::everywhere).unwrap_or_default(), own_kinds(self)),
                 Value::Address(at) if !at.pointer => (Vec::new(), own_kinds(self)),
+                // A field of the record a generator's step is given, and nothing past it.
+                Value::Address(at) if self.own.step && at.root == 0 && !at.projections.is_empty() && !reaches_past => (Vec::new(), vec![Lifetime::Inner(0)]),
                 Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => (Vec::new(), self.own.places.get(at.root as usize).cloned().unwrap_or_default()),
                 // A local that reborrows a `&mut` parameter whole (`let t = s`) is that place:
                 // what the parameter's place may hold (review of stage 4, `q4`).
@@ -148,6 +150,9 @@ impl Checker<'_> {
                     (Ty::Borrow { .. }, Value::Address(at)) if !at.pointer => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     (Ty::Borrow { .. }, Value::Stored(at, _)) if let Some(held) = self.holds.get(&at.root) => held.loans.clone(),
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
+                    // A place in what a parameter points at: what is there borrows what its caller
+                    // lent, as a value read out of it does, and not the place.
+                    (Ty::Borrow { .. }, Value::Address(at)) if at.root < self.parameters && matches!(self.locals[at.root as usize].ty, Ty::Borrow { .. }) => vec![self.path_loan(at.root, vec![THROUGH])],
                     _ => borrowed[*other].clone(),
                 };
                 // A place in a record's `'self` field holds what points into the record's own

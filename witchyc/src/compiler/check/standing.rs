@@ -65,15 +65,29 @@ impl Checker<'_> {
         };
         let mark = self.carried.len();
         let value = self.expr_inner(&call, expected)?;
-        if borrowed { return Ok(Some(value)); }
-        let heap = self.path_loan(local.id, vec![DEREF]);
+        // Through a reference to a local that is itself such a value (`let text = &line`), it is
+        // that local's heap contents: nothing else there has its type. And through one a generator
+        // lends its body to a parameter it holds (check/generators.rs), the parameter's.
+        if borrowed {
+            if self.generator_held.contains(&local.id) { return self.heap_of(local.id, mark).map(|()| Some(value)); }
+            let roots: BTreeSet<u32> = self.carried[mark..].iter().map(|loan| self.decode(*loan).0).filter(|root| *root >= self.parameters && self.locals[*root as usize].ty == owner).collect();
+            for root in roots { self.heap_of(root, mark)?; }
+            return Ok(Some(value));
+        }
+        self.heap_of(local.id, mark)?;
+        Ok(Some(value))
+    }
+    /// Each loan carried past `mark` on the whole of a local that keeps its contents on the heap,
+    /// made by its `deref`, is a loan on those.
+    fn heap_of(&mut self, local: u32, mark: usize) -> Result<()> {
+        let heap = self.path_loan(local, vec![DEREF]);
         let mut moved = Vec::new();
         // A value that holds references is lent as itself, apart from what they point at.
-        let whole: Vec<bool> = self.carried[mark..].iter().map(|loan| { let (root, path) = self.decode(*loan); root == local.id && (path.is_empty() || path == [VIEW_ITSELF]) }).collect();
+        let whole: Vec<bool> = self.carried[mark..].iter().map(|loan| { let (root, path) = self.decode(*loan); root == local && (path.is_empty() || path == [VIEW_ITSELF]) }).collect();
         for (loan, _) in self.carried[mark..].iter_mut().zip(whole).filter(|(_, whole)| *whole) { moved.push(*loan); *loan = heap | (*loan & UNIQUE); }
         self.release(&moved);
         self.lend_again(&moved.iter().map(|loan| heap | (loan & UNIQUE)).collect::<Vec<_>>());
-        Ok(Some(value))
+        Ok(())
     }
     /// Whether a loan is on what `local` keeps on the heap, and nothing else of it.
     pub(super) fn on_heap(&self, loan: u32, local: u32) -> bool { loan & UNIQUE == 0 && self.in_heap(loan, local) }
@@ -126,6 +140,9 @@ impl Checker<'_> {
             }
             for holder in holders {
                 let ended: Vec<u32> = self.holds[&holder].loans.iter().copied().filter(|loan| self.in_heap(*loan, local.id)).collect();
+                // Where this branch leaves for the loop around it, the paths that did not build the
+                // record go on with the holder (`restore_jumped`).
+                self.jump_given.push((holder, self.holds[&holder].clone()));
                 let held = self.holds.get_mut(&holder).expect("listed");
                 held.loans.retain(|loan| !ended.contains(loan));
                 for position in held.positions.iter_mut().flatten() { position.retain(|loan| !ended.contains(loan)); }
@@ -292,6 +309,10 @@ impl Checker<'_> {
         }
         let fields: Option<Vec<u32>> = place.projections[..=level].iter().map(|p| match p { Projection::Field { ordinal } => Some(*ordinal), _ => None }).collect();
         vec![match fields { Some(path) => self.path_loan(place.identity, path), None if place.identity == place.root => self.path_loan(place.root, vec![VIEW_ITSELF]), None => place.identity }]
+    }
+    /// Whether another value borrows this local's heap contents.
+    pub(super) fn heap_lent(&self, local: u32) -> bool {
+        self.holds.iter().any(|(holder, held)| *holder != local && held.loans.iter().any(|loan| { let (root, path) = self.decode(*loan & !UNIQUE); root == local && path.first() == Some(&DEREF) }))
     }
     /// A record with `'self` fields taken apart (`let Parsed(text, words) = p`): each name bound
     /// to a `'self` field borrows the heap contents of the name bound to the field it names.

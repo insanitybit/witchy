@@ -1,1 +1,0 @@
-`two` is kept past this `yield` and borrows the heap contents of both `one` and `other`: a value the generator keeps borrows those of one owner, not yet several

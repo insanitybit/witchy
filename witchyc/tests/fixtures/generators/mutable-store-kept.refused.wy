@@ -1,0 +1,73 @@
+// Refused: the same, of a reference read out of a kept value.
+import console
+import iter
+import option
+import span
+import string
+import vec
+
+type Two derive(Discard):
+    a: String
+    b: String
+
+type Twos:
+    rows: Vec<Two>
+
+impl Iterator for Twos:
+    type Item = Two
+    fn next(self: &mut Twos) -> Option<Two>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Twos:
+    fn discard(self: Twos):
+        let Twos(rows) = self
+        rows.discard()
+
+type Pair<'a>:
+    first: &'a str
+    second: &'a str
+
+fn text_of(allocator: &Allocator, s: &str, padding: U64) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    for i in 0..padding:
+        let _ = t.push_text(allocator, "-")
+    return Ok(t)
+
+fn twos(allocator: &Allocator, padding: U64) -> Result<Twos, U64>:
+    let mut rows: Vec<Two> = Vec.new()
+    for k in 0..2:
+        let Ok(a) = text_of(allocator, "first owner", padding) else Err(code):
+            rows.discard()
+            return Err(code)
+        let Ok(b) = text_of(allocator, "second", padding) else Err(code):
+            a.discard()
+            rows.discard()
+            return Err(code)
+        let _ = rows.push_mut(allocator, Two(a, b))
+    return Ok(Twos(rows))
+
+fn clobber(allocator: &Allocator):
+    for i in 0..6:
+        let Ok(x) = text_of(allocator, "XXXXXXXXXXXXXXXXXXXX", 0) else Err(code):
+            return
+        x.discard()
+
+type Holds<'a>:
+    at: &'a str
+
+gen fn g(slot: &mut Holds<'_>, other: &str, text: String) -> U64:
+    let both: Pair<'_> = Pair(other, text.deref())
+    yield 1
+    let mut h: Holds<'_> = Holds(both.first)
+    memory.exchange(&mut *slot, &mut h)
+    yield both.second.len()
+
+fn main(console: Console<Write>):
+    console.print_int(1)

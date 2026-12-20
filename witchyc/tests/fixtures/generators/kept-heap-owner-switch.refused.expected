@@ -1,1 +1,0 @@
-`seen` is kept past a `yield` and borrows the heap contents of `a` at one place the generator stops and of `b` at another: a value the generator keeps borrows one owner's throughout, not yet one and then another. Use a local for each

@@ -224,7 +224,7 @@ impl Checker<'_> {
         let mut going: Vec<BTreeMap<u32, Held>> = Vec::new();
         let joins_before = self.joins;
         let killed_before = self.killed.len();
-        let jumped_mark = self.jump_released.len();
+        let jumped_mark = (self.jump_released.len(), self.jump_given.len());
         for (tag, arm) in selected.into_iter().enumerate() {
             self.flow = starting.clone();
             self.loans = loans.clone();

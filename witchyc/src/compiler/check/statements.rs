@@ -227,7 +227,7 @@ impl Checker<'_> {
         // which notes that the function owes a proof.
         // A generator's record is its arguments and counters, whichever file's `gen fn` made
         // it: disposed of as what it holds is, wherever it ends.
-        if !anonymous && ((!self.sealed_reach(ty) && !self.layouts.generator(ty)) || self.layouts.invariants(ty).is_some()) { return DropWay::Cannot; }
+        if !anonymous && ((!self.sealed_reach(ty) && !self.layouts.generator(ty) && !self.layouts.record_name(ty).is_some_and(|n| n.contains(crate::parser::generator::KEPT_RECORD))) || self.layouts.invariants(ty).is_some()) { return DropWay::Cannot; }
         let fields: Vec<Ty> = self.layouts.get(ty).map(|record| record.fields.iter().map(|field| field.ty).collect()).unwrap_or_default();
         // A reference in it ends by doing nothing, as a local that holds one does.
         if fields.into_iter().all(|field| matches!(field, Ty::Borrow { .. }) || self.drop_way(field, depth + 1) != DropWay::Cannot) { DropWay::Fields } else { DropWay::Cannot }
@@ -567,6 +567,21 @@ impl Checker<'_> {
                     if ignored && *mutable { return Err(error("`let _ = ...` drops a value; `let mut _` would name a variable nothing can read")); }
                     if !ignored && self.scope.contains_key(name) {
                         return Err(error(shadowed(name, self.bound_at.get(name.as_str()).copied())));
+                    }
+                    // `let Name(mut items, view) = value`, where `view` borrows the heap contents of
+                    // `items`: the hidden name the pattern bound (`using::mutable_patterns`) is
+                    // the one value, which becomes `items` where it is. Nothing is moved.
+                    if *mutable && annotation.is_none() && let a::Expression::Unary("move", inner) = &value.kind && let a::Expression::Name(hidden) = &inner.kind
+                        && hidden.strip_prefix("?mut.") == Some(name.as_str()) && let Some(mut local) = self.scope.get(hidden).copied()
+                        && !matches!(local.ty, Ty::Borrow { .. }) && self.heap_lent(local.id) {
+                        self.scope.remove(hidden);
+                        local.mutable = true;
+                        self.locals[local.id as usize].mutable = true;
+                        self.scope.insert(name.clone(), local);
+                        self.local_names.insert(local.id, name.clone());
+                        watch.retain(|(_, held)| *held != local.id);
+                        if self.holds.contains_key(&local.id) { self.opened_views.push((name.clone(), local.id)); }
+                        continue;
                     }
                     let span = Some((value.span.start, value.span.end));
                     let written = value.span.clone();
@@ -1007,7 +1022,7 @@ impl Checker<'_> {
                     let (yes_leaves, no_leaves) = (leaves_function(yes), leaves_function(no));
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } self.adopt_read_holders(yes); }
                     let back = if yes_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, yes) };
-                    let jumped_mark = self.jump_released.len();
+                    let jumped_mark = (self.jump_released.len(), self.jump_given.len());
                     let (mut yes, yes_returns) = self.block(yes)?;
                     self.restore_jumped(jumped_mark, yes_returns);
                     self.give_back(back);
@@ -1097,6 +1112,7 @@ impl Checker<'_> {
                     self.local_names.insert(local.id, name.clone()); if self.at.start > 0 { self.bound_at.insert(name.clone(), self.at.start); } self.scope.insert(name.clone(), local);
                 }
                 // A deferred generator's body as written (check/generators.rs).
+                a::Statement::Yield { name, .. } if name.starts_with(crate::parser::generator::HOLDS) => self.generator_holds(name),
                 a::Statement::Yield { name, .. } if name.starts_with(crate::parser::generator::MARK) => self.generator_place(name)?,
                 a::Statement::Yield { name, value } if name.starts_with(crate::parser::generator::STEP) => out.extend(self.generator_step(name, value)?),
                 a::Statement::Yield { name, value } => {

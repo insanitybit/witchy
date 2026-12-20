@@ -1,0 +1,31 @@
+// The owner kept beside what borrows its heap contents has a type that names a type parameter
+// of the generator.
+import console
+import iter
+import vec
+
+gen fn counts<T: Any + Discard, I: Any + Iterator<Item = Vec<T>>>(source: I) -> U64:
+    for given in source:
+        let row: Vec<T> = given
+        let items: &[T] = row.deref()
+        yield 1
+        yield items.len()
+
+type Rows:
+    left: U64
+
+impl Iterator for Rows:
+    type Item = Vec<U64>
+    fn next(self: &mut Rows) -> Option<Vec<U64>>:
+        if self.left == 0:
+            return None
+        self.left -= 1
+        return Some(Vec.new())
+
+impl Discard for Rows:
+    fn discard(self: Rows):
+        let Rows(left) = self
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for n in counts(Rows(2)):
+        console.print_int(n)

@@ -336,10 +336,12 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
     if deferred.is_empty() { return Ok(parsed); }
     let mut first = parsed.clone();
     let mut next = 0;
+    let mut ends = Vec::with_capacity(deferred.len());
     for d in &mut deferred {
         d.first_mark = next;
         let (body, end) = generator::shadow(d)?;
         next = end;
+        ends.push(end);
         first.declarations.push(Declaration::Function(body));
     }
     let lifted = methods::lift(first)?;
@@ -348,7 +350,17 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
         if let Some(refusal) = collected.refused.get(&format!("{}{}", d.record, generator::BODY)) { return Err(refusal.clone()); }
     }
     checked?;
-    for mut d in deferred {
+    let lifetimes: std::collections::BTreeMap<String, usize> = parsed.declarations.iter().filter_map(|d| match d {
+        Declaration::Record { name, lifetimes, .. } | Declaration::Sum { name, lifetimes, .. } | Declaration::Alias { name, lifetimes, .. } if !lifetimes.is_empty() => Some((name.clone(), lifetimes.len())),
+        _ => None,
+    }).collect();
+    for (mut d, end) in deferred.into_iter().zip(ends) {
+        let found = crate::ast::GeneratorFound {
+            facts: collected.facts.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
+            dependents: collected.dependents.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
+            types: collected.types.range(d.first_mark..end).flat_map(|(_, t)| t.iter().cloned()).collect(),
+            lifetimes: lifetimes.clone(),
+        };
         // A record of the generator's own file, not generic, is opened by name: its fields' types
         // are what `let Pair(a, b) = p` binds.
         for declaration in &parsed.declarations {
@@ -356,7 +368,7 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
                 d.results.insert(format!("{}{name}", generator::RECORD), Some(Type::Record(fields.clone())));
             }
         }
-        let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&collected.facts, &collected.dependents, d.first_mark))?;
+        let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&found, d.first_mark))?;
         let ours = |target: &Type, span: &std::ops::Range<usize>| matches!(target, Type::Named(n, _) if *n == d.record) && *span == d.at;
         let mut impls = Some(lowered.impls);
         let mut out = Vec::with_capacity(parsed.declarations.len());

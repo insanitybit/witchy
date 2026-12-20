@@ -1,1 +1,0 @@
-`v` is kept past a `yield` and its type is not written where it is bound: bind it with its type first, `let v: T = ...`, or write the type (`let Some(v): T = value else ...`, `let v: T = if ...`)

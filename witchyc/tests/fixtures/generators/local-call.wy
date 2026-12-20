@@ -1,0 +1,13 @@
+// A generator local takes the type the checker gives the call it is bound to.
+import console
+
+fn id<T>(x: T) -> T:
+    x
+
+gen fn g(limit: U64) -> U64:
+    let mut x = id(limit)
+    yield x
+
+fn main(console: Console<Write>):
+    for v in g(2):
+        console.print_int(v)

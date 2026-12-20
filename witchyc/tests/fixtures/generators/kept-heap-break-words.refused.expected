@@ -1,1 +1,0 @@
-the generator keeps `a` and `words` (borrowing its heap contents) between steps, and on a way out of a step here `a` is still lent to something else as well (a `break` or `continue` leaving a loop that yields, for one): not built yet. Borrow `a.deref()` again after that loop, or keep the loop's `yield`s apart from its `break`

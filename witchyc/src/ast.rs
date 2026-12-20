@@ -34,15 +34,16 @@ impl Type {
             Type::Unit | Type::Lifetime(_) => self.clone(),
         }
     }
-    /// Every lifetime written in it, in order (`'a`, `'self.text`), repeats kept.
+    /// Every lifetime written in it, in order (`'a`, `'self.text`), repeats kept. One the
+    /// compiler writes for what borrows several things names each (`'self.one+'self.other`).
     pub fn lifetimes_written(&self, out: &mut Vec<String>) {
         match self {
             Type::Named(_, arguments) => for a in arguments { a.lifetimes_written(out) },
-            Type::Borrow { inner, lifetime, .. } => { if let Some(l) = lifetime { out.push(l.clone()); } inner.lifetimes_written(out) }
+            Type::Borrow { inner, lifetime, .. } => { if let Some(l) = lifetime { out.extend(l.split('+').map(str::to_string)); } inner.lifetimes_written(out) }
             Type::Array { element: inner, .. } | Type::Slice(inner) => inner.lifetimes_written(out),
             Type::Record(fields) => for (_, t) in fields { t.lifetimes_written(out) },
             Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { t.lifetimes_written(out) },
-            Type::Lifetime(l) => out.push(l.clone()),
+            Type::Lifetime(l) => out.extend(l.split('+').map(str::to_string)),
             Type::Unit => {}
         }
     }
@@ -621,10 +622,22 @@ pub struct DeferredGenerator {
 /// number: each local of the body in scope there, and whether it is held there (a number is
 /// a copy).
 pub type GeneratorFacts = std::collections::BTreeMap<u32, Vec<(String, Kept)>>;
-/// At each such place, by number: each local of the body that borrows what an owner local of a
-/// `StableDeref` type keeps on the heap (`text.deref()`), and that owner (OWNERSHIP-DESIGN §8,
-/// case 2). The lowering keeps the two together in a record whose field names `'self.owner`.
-pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, String)>>;
+/// At each such place, by number: each local of the body that borrows what an owner the
+/// generator holds (a local, or a parameter given whole) keeps on the heap (`text.deref()`),
+/// and that owner; `None` where such a local also borrows from outside the generator
+/// (OWNERSHIP-DESIGN §8, case 2). The lowering keeps the two together in a record whose field
+/// names `'self.owner`.
+pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, Option<String>)>>;
+/// What lowering a checked generator needs of its check and of the program.
+#[derive(Default)]
+pub(crate) struct GeneratorFound {
+    pub(crate) facts: GeneratorFacts,
+    pub(crate) dependents: GeneratorDependents,
+    /// The type of each of its locals, as a source would write it, without lifetimes.
+    pub(crate) types: std::collections::BTreeMap<String, Type>,
+    /// How many lifetime parameters each declared type has, of those that have any.
+    pub(crate) lifetimes: std::collections::BTreeMap<String, usize>,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub enum Kept {
@@ -632,8 +645,7 @@ pub enum Kept {
     Copied,
     /// An owner held on every path here.
     Held,
-    /// An owner that holds a reference (`Counted<'a>`), held on every path here: not kept
-    /// between steps yet.
+    /// An owner that holds a reference (`Counted<'a>`), held on every path here.
     Lending,
     /// An owner moved away on every path here.
     Gone,

@@ -1,0 +1,16 @@
+// What `let Some(v) = value else` binds is kept past a `yield` with the type it was checked to have.
+import console
+import option
+
+fn found(n: U64) -> Option<U64>:
+    return Some(n + 5)
+
+gen fn g(n: U64) -> U64:
+    let Some(v) = found(n) else None:
+        return
+    yield v
+    yield v + 1
+
+fn main(console: Console<Write>):
+    for x in g(10):
+        console.print_int(x)

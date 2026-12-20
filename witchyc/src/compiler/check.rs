@@ -587,10 +587,17 @@ struct Checker<'a> {
     /// Copied values that gave their loans on a local's heap contents to a record literal in
     /// the statement being checked (`standing_literal`): none is used after it.
     standing_copies: Vec<u32>,
+    /// The parameters a generator holds by value, in its body checked as written, and the first
+    /// number its places have (check/generators.rs).
+    generator_held: Vec<u32>,
+    first_place: u32,
     /// What a copy's scope's end released on a way out of a branch (`break`, `continue`): the
     /// holder and what it held. The path past the branch never ran that end, so the branch ends
     /// holding it again for the join (statements.rs `restore_jumped`).
     jump_released: Vec<(u32, Held)>,
+    /// What each holder held before a record with `'self` fields took its loans on an owner
+    /// (standing.rs, `standing_literal`), for the same.
+    jump_given: Vec<(u32, Held)>,
 }
 
 /// `keeps a, b`: the parameters whose loans the first parameter keeps. The first is a `&mut`,

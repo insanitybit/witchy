@@ -825,8 +825,18 @@ impl Checker<'_> {
     /// `continue`, `returns`), is held again. The branch's loop edge was taken with it ended;
     /// the join after the branch is of paths that did not run that end, and goes on with the
     /// holder to its last use there.
-    pub(super) fn restore_jumped(&mut self, mark: usize, returns: bool) {
+    pub(super) fn restore_jumped(&mut self, (mark, given): (usize, usize), returns: bool) {
         let _loan_time = crate::compiler::loan_time::span();
+        // The last given first: a holder that gave twice is as it was before the first.
+        // A branch that goes on leaves them to the one around it.
+        for (holder, before) in if returns { self.jump_given.split_off(given) } else { Vec::new() }.into_iter().rev() {
+            if !self.scope.values().any(|local| local.id == holder) { continue; }
+            let mut now = self.holds.get(&holder).map(|held| held.loans.clone()).unwrap_or_default();
+            let missing: Vec<u32> = before.loans.iter().copied().filter(|loan| match now.iter().position(|n| n == loan) { Some(at) => { now.swap_remove(at); false } None => true }).collect();
+            self.lend_again(&missing);
+            self.release(&now);
+            self.holds.insert(holder, before);
+        }
         for (holder, held) in self.jump_released.drain(mark..).collect::<Vec<_>>() {
             if !returns || !self.scope.values().any(|local| local.id == holder) || self.holds.contains_key(&holder) { continue; }
             self.lend_again(&held.loans);

@@ -137,6 +137,10 @@ pub(super) struct Reading {
     /// invariant position, gives only values whose loans are within (§4.2; second review of
     /// stage 3, `m22`, `i1`, `c3`).
     pub(super) places: Vec<Vec<Lifetime>>,
+    /// A generator's step, whose record has one lifetime that everything it holds has: what a
+    /// step takes out of one of the record's own fields it may put in another. Not through a
+    /// `&mut` the record holds: that place is the caller's (`slot: &mut &U64`).
+    pub(super) step: bool,
     /// Per parameter, what a value written through it may carry where the place written is not
     /// known among the lifetimes and type parameters named inside its type: what every one of
     /// them allows, the intersection (`'static` among them allows nothing). A brand names no
@@ -944,7 +948,7 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         }
         // A generator's record holds what it was given: a value of any of its type parameters
         // may carry what the record does.
-        return Ok(Reading { kinds: vec![position.clone(); f.generics.len()], positions: vec![position], ..Reading::default() });
+        return Ok(Reading { kinds: vec![position.clone(); f.generics.len()], positions: vec![position], step: true, ..Reading::default() });
     }
     if params.len() != f.parameters.len() { return Ok(Reading::whole(params)); }
     let at = f.span.clone();
@@ -1392,7 +1396,7 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         crate::image::Deferred::new(super::declared::declared(f, explicit, None, outlives.into_iter().collect(), &static_names, brands, shapes))
     }));
     let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied, declared })
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied, declared, step: false })
 }
 
 /// The `&mut`s of a type that point at what borrows, each its lifetime and what it points at, at

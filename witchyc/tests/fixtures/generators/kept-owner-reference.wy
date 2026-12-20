@@ -1,0 +1,108 @@
+// A value that owns something and holds a reference too, kept past a `yield`.
+import console
+import iter
+import option
+import span
+import string
+import vec
+
+type Two derive(Discard):
+    a: String
+    b: String
+
+type Twos:
+    rows: Vec<Two>
+
+impl Iterator for Twos:
+    type Item = Two
+    fn next(self: &mut Twos) -> Option<Two>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Twos:
+    fn discard(self: Twos):
+        let Twos(rows) = self
+        rows.discard()
+
+type Pair<'a>:
+    first: &'a str
+    second: &'a str
+
+fn text_of(allocator: &Allocator, s: &str, padding: U64) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    for i in 0..padding:
+        let _ = t.push_text(allocator, "-")
+    return Ok(t)
+
+fn twos(allocator: &Allocator, padding: U64) -> Result<Twos, U64>:
+    let mut rows: Vec<Two> = Vec.new()
+    for k in 0..2:
+        let Ok(a) = text_of(allocator, "first owner", padding) else Err(code):
+            rows.discard()
+            return Err(code)
+        let Ok(b) = text_of(allocator, "second", padding) else Err(code):
+            a.discard()
+            rows.discard()
+            return Err(code)
+        let _ = rows.push_mut(allocator, Two(a, b))
+    return Ok(Twos(rows))
+
+fn clobber(allocator: &Allocator):
+    for i in 0..6:
+        let Ok(x) = text_of(allocator, "XXXXXXXXXXXXXXXXXXXX", 0) else Err(code):
+            return
+        x.discard()
+
+type Tagged<'a> derive(Discard):
+    items: String
+    name: &'a str
+
+type Tags<'a>:
+    rows: Twos
+    name: &'a str
+
+impl<'a> Iterator for Tags<'a>:
+    type Item = Tagged<'a>
+    fn next(self: &mut Tags<'a>) -> Option<Tagged<'a>>:
+        let Some(row) = self.rows.next() else None:
+            return None
+        let Two(a, b) = row
+        b.discard()
+        return Some(Tagged(a, self.name))
+
+impl<'a> Discard for Tags<'a>:
+    fn discard(self: Tags<'a>):
+        let Tags(rows, name) = self
+        rows.discard()
+
+gen fn g<'a, I: Any + Iterator<Item = Tagged<'a>>>(source: I) -> U64:
+    for item in source:
+        let kept: Tagged<'a> = item
+        yield kept.name.len()
+        yield kept.items.byte_len() + kept.name.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(small) = twos(&allocator, 0) else Err(code):
+        return
+    let mut it = g(Tags(small, "pre"))
+    while let Some(n) = it.next():
+        clobber(&allocator)
+        console.print_int(n)
+    it.discard()
+    for stop in 0..9:
+        let mut rounds: U64 = 0
+        for round in 0..30:
+            let Ok(rows) = twos(&allocator, 15000) else Err(code):
+                break
+            let mut steps = g(Tags(rows, "pre"))
+            for step in 0..stop:
+                let _ = steps.next()
+            steps.discard()
+            rounds += 1
+        console.print_int(rounds)

@@ -1,1 +1,0 @@
-`row` is kept past a `yield` beside what borrows its heap contents, and their types name a type parameter of the generator: a record that borrows its own field has no type parameters yet
