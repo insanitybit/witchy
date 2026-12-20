@@ -14,6 +14,7 @@ use cranelift_codegen::{
 };
 
 mod logic;
+mod shuffle;
 #[cfg(test)]
 mod tests;
 
@@ -241,7 +242,15 @@ pub(in crate::compiler::native) fn run(
                 return packed;
             }
             let Some((source, op, n, ty)) = plan(f, i) else {
-                if let Some(cost) = logic::pack(f, i, *growth) {
+                if cfg!(all(target_arch = "aarch64", target_endian = "little"))
+                    && let Some((kind, cost)) = shuffle::fold(f, i)
+                {
+                    *growth -= cost;
+                    packed += 1;
+                    if let Some(log) = sites.as_deref_mut() {
+                        record(log, format_args!("{i}={kind}"));
+                    }
+                } else if let Some(cost) = logic::pack(f, i, *growth) {
                     *growth -= cost;
                     packed += 1;
                     if let Some(log) = sites.as_deref_mut() {

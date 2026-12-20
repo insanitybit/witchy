@@ -1780,6 +1780,13 @@ the ASCII hexadecimal digits can encode 16 low nibbles at once.
 `load` and `store` use a slice of the lane type and check the entire range.
 `load_words` and `store_words` use two U64 elements.
 
+On little-endian ARM64, `pairbits` can replace a word extracted from a
+constant swizzle with an even or odd shuffle of 8-, 16- or 32-bit lanes.
+Every selected byte must agree. Other users still get the full swizzle,
+including any zero lanes. The same bounded pass can turn a word repeated
+by multiplication into a lane broadcast when all its input bits fit in
+one lane. It leaves checked multiplication and the carry case alone.
+
 `U8x32` and `U8x64` hold two ordered halves. All three byte widths offer
 `chunks(input)` for complete vectors and `remainder()` for the final slice.
 `load_partial(input)` reads at most one vector, zero-fills missing bytes and

@@ -11148,6 +11148,18 @@ fn different(x: U8x16) -> U8x16:
 fn clipped(x: U8x16) -> U8x16:
     return U8x16((x.low >> 5) & 0x070707070707070f, (x.high >> 5) & 0x070707070707070f)
 
+fn interleaved(x: U8x16) -> U64:
+    let pair = U64.packed_swizzle_8_pair(x.low, x.high, 0x1f03020108070900, 0x0f0d0b0907050301)
+    return pair.first ^ pair.second
+
+fn painted(x: U8x16, n: U64) -> U64:
+    let mask = U64.wrapping_mul(n & 255, 0x0101010101010101)
+    return U64.packed_xor_8_pair(x.low, x.high, mask, mask).first
+
+fn carried(x: U8x16, n: U64) -> U64:
+    let mask = U64.wrapping_mul(n, 0x0101010101010101)
+    return U64.packed_xor_8_pair(x.low, x.high, mask, mask).first
+
 fn main(console: Console<Write>):
     let x = U8x16(2455979432135829945, 1748797329344095521)
     let k = U8x16(13975688213982752873, 1579929347582451611)
@@ -11158,15 +11170,22 @@ fn main(console: Console<Write>):
     console.print_int(cross(x, k).low)
     console.print_int(different(x).high)
     console.print_int(clipped(x).low)
+    console.print_int(interleaved(x))
+    console.print_int(painted(x, k.high))
+    console.print_int(carried(x, k.high))
 """)
     x, y, k = 2455979432135829945, 1748797329344095521, 1579929347582451611
     ones = (1 << 64) - 1
     right = int.from_bytes(bytes(b >> 3 for b in x.to_bytes(8, "little")), "little")
     left = int.from_bytes(bytes((b << 2) & 255 for b in y.to_bytes(8, "little")), "little")
     mix = (((y << 9) & 0xff00ff00ff00ff00) | ((y >> 6) & 0x00ff00ff00ff00ff)) ^ (k ^ ones)
+    lanes = x.to_bytes(8, "little") + y.to_bytes(8, "little")
+    irregular = bytes(lanes[i] for i in [0, 9, 7, 8, 1, 2, 3]) + bytes(1)
+    interleaved = int.from_bytes(irregular, "little") ^ int.from_bytes(lanes[1::2], "little")
     expected = "".join(f"{value}\n" for value in (
         right, left, (x << 3) & 0xfff8fff8fff8fff8, mix, (x >> 3) | k, y >> 5,
-        (x >> 5) & 0x070707070707070f)).encode()
+        (x >> 5) & 0x070707070707070f, interleaved,
+        x ^ ((k & 255) * (ones // 255)), x ^ ((k * (ones // 255)) & ones))).encode()
     report = src.with_suffix(".tsv")
     code = inspected_functions(src, expected, WITCHY_NATIVE_OPT_REPORT=str(report))
     with report.open() as stream:
@@ -11180,6 +11199,12 @@ fn main(console: Console<Write>):
     assert "logic.i64x2" in rows["pairbits", "mix"]["decisions"]
     assert "extractlane" not in code["mix"] and code["mix"].count(" = bxor ") == 1
     assert all(rows["pairbits", name]["status"] == "no-match" for name in ("cross", "different"))
+    # Only one output word selects regular lanes. The other includes
+    # an out-of-range byte. A multiplication with carries cannot splat.
+    assert "unzip" in rows["pairbits", "interleaved"]["decisions"]
+    assert "shuffle" in code["interleaved"] and "swizzle" in code["interleaved"]
+    assert "broadcast" in rows["pairbits", "painted"]["decisions"]
+    assert "broadcast" not in rows["pairbits", "carried"]["decisions"]
     # The low byte retains one bit from its neighbour. A word mask is legal,
     # a byte shift would give a different result.
     assert "ushr.i8x16" not in rows["pairbits", "clipped"]["decisions"]

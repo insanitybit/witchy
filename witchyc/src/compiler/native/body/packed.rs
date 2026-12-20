@@ -155,6 +155,9 @@ impl Body<'_, '_> {
         let high = self.one(&operands[1])?;
         let pair = self.fb.ins().splat(ty, low);
         Ok(if low == high {
+            // A repeated word can turn out to be a single narrower
+            // broadcast once the producer of the word is visible.
+            self.pairs.word_pairs |= ty == I64X2 && cfg!(target_arch = "aarch64");
             pair
         } else {
             // Mark the assembly itself. The operands may become shifts
