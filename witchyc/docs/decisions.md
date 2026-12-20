@@ -8686,7 +8686,9 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   time, so on a machine running several builds a 3-second proof could be refused for waiting for a
   core. A request may now use 10 seconds of CPU time, and is stopped after 60 elapsed seconds in
   case the checker hangs (`proof_deadline.rs`). Both the standalone and the resident checker
-  follow it.
+  follow it. The resident helper kept an alarm of its own at 10 elapsed seconds, which still
+  refused a proof that waited; it is now the 60-second ceiling. A checker built before that keeps
+  the old alarm until `t/bootstrap --proofs` builds it again.
 - **An installation can record the reusable checker** (2026-12-19). Only
   `WITCHY_WASM_READY_BINDING` selected it, so every installed compiler started Lean from the SDK
   for each build. The installer now writes `ready-binding` beside the compiler, as it does
@@ -8701,6 +8703,15 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   with three times their bytes and time, and up to four run at once. One obligation is still held
   to 64 KiB, so both checkers accept the same programs. The requests start in order and none
   starts after a failure, so the refusal reported does not depend on timing.
+- **The reusable checker runs as several processes** (2026-12-19). A build's requests were checked by
+  eight threads of one helper. Lean's runtime frees a `Task` under one lock for the process, and
+  every lookup of an imported constant makes a `Task`, so the threads spent their time on that
+  lock: a program of 219 goals took 13.6 s of CPU for 8.5 s of work. Up to four helpers now take
+  one request each, the largest first. They load in under 0.1 s and together use the memory one
+  did. One snapshot of the checker's files before they start and one after they load cover them
+  all, before any reply is used. After a refusal only earlier requests are started, so the refusal
+  reported does not depend on timing. The helper's `QUEUE` operation, the bound on bytes
+  queued together and the repacking that avoided a second helper are gone with the threads.
 - **The standalone SDK fingerprint hashes its files in parallel** (2026-12-19). It still reads every
   byte of the installation before and after the proofs, with the identity bootstrap already used
   (`witchy.scalar.lean-source-sdk.v1`). A receipt's `lean_installation_sha256` from a standalone

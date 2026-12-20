@@ -869,21 +869,6 @@ fn split_sequent(g: &Goal) -> bool {
     g.source.as_ref().is_some_and(|s| s.kind == "function_body_sequent")
 }
 
-// Splitting a large function protects each declaration's heartbeat budget.
-// Individual theorems can still repeat a large arithmetic context. Do not
-// multiply the full request allowance by the checker's worker count for
-// these proofs. Keep the modules intact, in order, and group a prefix that
-// fits one wire allowance. The helper may accept fewer checks at a time.
-fn wave_len(requests: &[(String, String, usize)], split: bool) -> usize {
-    if !split { return requests.len(); }
-    let mut room = REQUEST_BYTES;
-    for (i, (module, _, _)) in requests.iter().enumerate() {
-        if module.len() > room { return i; }
-        room -= module.len();
-    }
-    requests.len()
-}
-
 /// Contiguous goal ranges whose audited modules fit one request each. One range
 /// when everything fits, so existing programs produce byte-identical requests.
 fn batches(goals: &[Goal]) -> Result<Vec<std::ops::Range<usize>>> {
@@ -1059,15 +1044,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         goals.push(goal.clone());
     }
     let room = if session.is_some() { REQUEST } else { STANDALONE };
-    let mut batches = batches_within(&goals, room)?;
-    if let Some(slots) = session.as_deref().and_then(|session| session.packed_check_slots())
-        && batches.len() > slots
-        && batches.len() - slots <= 3
-    {
-        // Slightly larger batches can avoid loading a second checker generation.
-        let packed = batches_within(&goals, Room { searches: 192, ..REQUEST })?;
-        if packed.len() <= slots { batches = packed; }
-    }
+    let batches = batches_within(&goals, room)?;
     let mut application = None;
     if let Some(session) = session.as_deref_mut().filter(|s|s.body_enabled() && cache.is_none()) {
         let context = format!("{model_id}:{imports_id}:{audit_id}");
@@ -1169,20 +1146,13 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         if let Some(count) = explanation_probes(program, &original) {
             super::proof_session::Spares::expect_probes(count);
         }
-        let split = goals.iter().any(split_sequent);
-        let mut queued_until = 0;
+        if application.is_none() && !staged_ring_selected { session.check_together(&requests); }
         for (request, (module, marker, count)) in requests.iter().enumerate() {
             // A helper serves a bounded number of requests; a healthy exhausted one is replaced.
             if request > 0 && !session.available() {
                 session.renew_within_build()?;
             }
-            if application.is_none() && !staged_ring_selected && request >= queued_until {
-                let pending = &requests[request..];
-                let count = wave_len(pending, split);
-                queued_until = request + session.queue_independent(&pending[..count]);
-            }
             let output;
-            let began = Instant::now();
             let reply = if staged_ring_selected && invocations == 1 {
                 session.run_post_check(module, marker, &context, &mut measurements, Some(|| {
                     let phase = Instant::now();
@@ -1200,7 +1170,16 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
                 Err(error) => {
                     let before = refusal.failures.len();
                     note_failure(&mut refusal.failures, module, &goals[batches[request].clone()], cache.as_ref(), &original, &theorem_for, batches[request].start);
-                    let seconds = began.elapsed().as_secs();
+                    let seconds = session.took().as_secs();
+                    // Those that ran beside it and passed are worth keeping; the first refusal is the report.
+                    if let Some(cache) = &cache {
+                        for (later, output) in session.passed_beside() {
+                            let (_, marker, count) = &requests[request + later];
+                            let (audited, _) = super::compiler_session::capture_diagnostics(||
+                                validate_output(true, &output, "", marker).and_then(|()| audit_dependencies(&output, *count)));
+                            if let Ok(dependencies) = audited { let _ = cache.store(&goals[batches[request + later].clone()], &dependencies); }
+                        }
+                    }
                     for failure in &mut refusal.failures[before..] { failure.seconds = Some(seconds); }
                     if refusal.failures.len() == before && DEADLINES.contains(&&*error.message) {
                         refusal.stalled = goals[batches[request].clone()].to_vec();
@@ -1433,18 +1412,6 @@ fn main():
         goals.push(goal);
         assert_eq!(batches(&goals).unwrap(),
             vec![0..SEQUENTS_PER_REQUEST, SEQUENTS_PER_REQUEST..goals.len()]);
-    }
-    #[test]
-    fn split_proof_waves_preserve_order_and_share_a_byte_limit() {
-        let module = |bytes| ("x".repeat(bytes), String::new(), 1);
-        let requests = [module(REQUEST_BYTES), module(1), module(REQUEST_BYTES - 1), module(2)];
-        assert_eq!(wave_len(&requests, false), 4);
-        assert_eq!(wave_len(&requests, true), 1);
-        assert_eq!(wave_len(&requests[1..], true), 2);
-        assert_eq!(wave_len(&requests[2..], true), 1);
-        assert_eq!(wave_len(&requests[3..], true), 1);
-        assert_eq!(wave_len(&[], true), 0);
-        assert_eq!(wave_len(&[module(1), module(2), module(3)], true), 3);
     }
     #[test]
     fn proof_search_is_bounded_per_request_as_well_as_bytes() {

@@ -77,6 +77,10 @@ pub(super) fn cancelled() -> bool {
     STOP.with_borrow(|stop| stop.as_ref().is_some_and(|stop| stop.load(Ordering::Acquire)))
 }
 
+/// What `cancelled` observes on this thread, for threads that work on its behalf.
+pub(super) fn owner() -> Option<Arc<AtomicBool>> { STOP.with_borrow(Clone::clone) }
+pub(super) fn adopt(owner: Option<Arc<AtomicBool>>) { STOP.set(owner); }
+
 pub(super) fn diagnostic(args: fmt::Arguments<'_>) {
     use fmt::Write;
     MESSAGES.with_borrow_mut(|messages| match messages {

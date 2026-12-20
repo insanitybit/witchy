@@ -8,8 +8,6 @@ const POLICY: &str = "selected_readonly_generation_no_concurrent_mutation";
 #[derive(Clone)]
 pub(super) struct Binding {
     pub fixed_header: bool,
-    pub queue_waves: bool,
-    pub queue_limit: usize,
     pub path: PathBuf,
     pub identity: String,
     pub helper: PathBuf,
@@ -118,13 +116,14 @@ impl Binding {
         const REUSABLE_MODULES_V2: &str = "0e4fcde802bf4744d1cdf613e0d040f2e92a2703b1dde895eb7f79584c3e860e";
         const LOCAL_INVENTORY_QUEUE_V2: &str = "9f0d3379e246a7799793ac586998c544ff371fc5337724e877058f9773f369e0";
         const LOCAL_INVENTORY_EIGHT_WORKER_V2: &str = "01f4d40b730ea927f5b60ca6d9e443afd7a3398f46c24638ecca68a83d368f26";
+        const QUEUE_EIGHT_WORKER_V2: &str = "75b35cf56f9f7c6a64cd68f5a0193c4735e5f8f5d58ca075d1383104f62d2c9b";
         let current = digest::bytes(&source).map_err(|_| error("ready helper source identity I/O"))? == v[5];
-        let eight_workers = current || matches!(v[5], EIGHT_WORKER_V2 | REUSABLE_MODULES_V2 | LOCAL_INVENTORY_EIGHT_WORKER_V2);
-        let queue_waves = eight_workers || matches!(v[5], WAVE_QUEUE_V2 | LOCAL_INVENTORY_QUEUE_V2);
-        if !queue_waves && v[5] != SERIAL_V2 && v[5] != STARTUP_QUEUE_V2 {
+        if !current && !matches!(v[5], SERIAL_V2 | STARTUP_QUEUE_V2 | WAVE_QUEUE_V2 | EIGHT_WORKER_V2
+            | REUSABLE_MODULES_V2 | LOCAL_INVENTORY_QUEUE_V2 | LOCAL_INVENTORY_EIGHT_WORKER_V2
+            | QUEUE_EIGHT_WORKER_V2) {
             return Err(error("ready helper source differs from this compiler"));
         }
-        Ok(Self { fixed_header: abi.is_some(), queue_waves, queue_limit: if eight_workers { 8 } else { 5 }, path: path.into(), identity: digest::bytes(text.as_bytes()).map_err(|_| error("ready binding identity I/O"))?,
+        Ok(Self { fixed_header: abi.is_some(), path: path.into(), identity: digest::bytes(text.as_bytes()).map_err(|_| error("ready binding identity I/O"))?,
             helper: v[0].into(), helper_id: v[1].into(), root: v[2].into(), sdk: v[3].into() })
     }
     pub fn validate(&self) -> Result<()> {
