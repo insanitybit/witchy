@@ -613,7 +613,15 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   and `as_bytes` are externs that take numbers or lend from the slice;
 - a signature's `outlives` are the bounds it declares and those its types imply: in `&'a T`,
   what `T` borrows outlives `'a`, and a declared type's fields say the same of its parameters
-  (`Shapes::implied`, which the checker reads too);
+  (`Shapes::implied`, which the checker reads too). A record or sum given by value says it
+  of its own fields too, where its lifetime is left out as it is written (`slice: Slice<T>`
+  with a field `items: &'a Vec<T>`: what `T` borrows outlives the lifetime the `Slice` has);
+- a record or sum built in a generic body with a type parameter among its arguments
+  (`Ok(input)` for a `Result<Pairs<T>, Pairs<T>>`) is built as any other, the parameter's
+  lifetime in the place of what a `T` borrows;
+- an argument whose type has one of this function's type parameters in it (`&mut
+  Allocation<T>`) carries the parameter's lifetime as a `T` itself does: each place the call
+  takes `&mut` comes to hold it, as for an argument that is a `T`;
 - each value with no name is a local of its own, ended where the checker ends it: at the
   end of its statement, of the `match` it is matched by, or of the `let` a `?` or `let ...
   else` became; `let x = *call(..)` ends its temporaries after the read;
@@ -735,19 +743,19 @@ changed since the report that was there. The numbers below are of 2026-12-20, wi
 literal's bytes, the host's clock and random reads, and closure and generator records and the
 `_` arm of an `if let` lowered, and a type parameter's method read as its trait's.
 
-- **Functions inside.** Of the 18675 functions the compiler judged, 14754 are inside the model
-  (79.0%); 788 more it never reached. The headline above counts those 788 too.
-- **Outside, by kind of reason.** 1880 for reading a callee or a signature (a generic
-  constructor or callee, a bound that ties lifetimes, a `memory.*` operation), 1551 for a
-  place or where a value is kept (an index, a pattern), 233 for another lowering, 257 for something that is not about loans. A reason the tool does not know is
+- **Functions inside.** Of the 18675 functions the compiler judged, 14857 are inside the model
+  (79.6%); 788 more it never reached. The headline above counts those 788 too.
+- **Outside, by kind of reason.** 1710 for reading a callee or a signature (a generic
+  constructor or callee, a bound that ties lifetimes, a `memory.*` operation), 1614 for a
+  place or where a value is kept (an index, a pattern), 235 for another lowering, 259 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 638 of 2455 (26.0%). In 604 the function
+  hole a review found. The model confirms the refusal in 639 of 2455 (26.0%). In 588 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 3309 of the functions inside (22.4%) call an operation that
+- **Inside by an assumption.** 3358 of the functions inside (22.6%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
@@ -762,14 +770,14 @@ literal's bytes, the host's clock and random reads, and closure and generator re
   references it judges written through a place (`write_into`) in each function, and `emit-core`
   writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
   receiver are loans too, so this is every function that lends anything. Of the 10984 that do,
-  8296 are inside the model (75.5%): less than of all functions, as the functions outside are
+  8356 are inside the model (76.1%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
 - **Functions that move or dispose of an owner.** A use after a move and a container closed
   under a reference are refusals too, and a function may risk them without lending anything.
   The checker counts the owners it moves away (where it marks one consumed) and those it
-  disposes of at a scope's end, the last two numbers of the line. Of the 5141 functions that do
-  either, 3956 are inside the model (77.0%).
+  disposes of at a scope's end, the last two numbers of the line. Of the 5140 functions that do
+  either, 4009 are inside the model (78.0%).
 
 **The assumed operations, each with what it is assumed to do and a refusal that leans on it.**
 The fixture named is a refused one where the model confirms the refusal in a function that

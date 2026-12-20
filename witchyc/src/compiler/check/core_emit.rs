@@ -872,6 +872,22 @@ impl<'p> Emitter<'p> {
                 for inner in &names[1..] { if inner != &names[0] && inner != "static" && !outlives.contains(&(inner.clone(), names[0].clone())) { outlives.push((inner.clone(), names[0].clone())); } }
             }
         }
+        // The same inside a record or sum given by value, whose lifetimes may be left out where
+        // it is written (`slice: Slice<T>` with `items: &'a Vec<T>`): a field `&'a X` says every
+        // lifetime of `X` outlives `'a`.
+        for (names, t) in own.iter().zip(sig_params) {
+            if matches!(t, Ty::Borrow { .. } | Ty::Param { .. }) || names.is_empty() { continue; }
+            let Ok(adt) = self.adt(*t) else { continue };
+            if adt.lts.len() != names.len() { continue; }
+            let given = |l: &String| adt.lts.iter().position(|own| own == l).map(|at| names[at].clone());
+            for ((_, fields), within) in adt.variants.iter().zip(&adt.within) {
+                for ((_, ft, _), held) in fields.iter().zip(within) {
+                    let (Ty::Borrow { .. }, Some((outer, inner))) = (*ft, held.split_first()) else { continue };
+                    let Some(outer) = given(outer) else { continue };
+                    for l in inner { if let Some(l) = given(l) { let pair = (l, outer.clone()); if pair.0 != pair.1 && pair.0 != "static" && pair.1 != "static" && !outlives.contains(&pair) { outlives.push(pair); } } }
+                }
+            }
+        }
         // And those the fields of a declared type say (`Shapes::implied`): in `Deep<'a, 'b>` with a
         // field `&'b &'a U64`, `'a` outlives `'b`. One left out is a bound the callee is not given.
         let mut implied = BTreeSet::new();
@@ -2293,7 +2309,6 @@ impl<'e, 'p> Body<'e, 'p> {
         } else {
             self.e.layouts.constructor(name, expected).map_err(|e| Out { reason: "generic constructor", detail: e.message.to_string() })?
         };
-        if !self.e.layouts.concrete(t) { return out("generic constructor", name.to_string()); }
         let adt = self.e.adt(t)?;
         let vname = if adt.record { adt.variants[0].0.clone() } else { name.to_string() };
         let Some((_, fields)) = adt.variants.iter().find(|(n, _)| *n == vname || atom(n) == vname).cloned() else { return out("variant", name.to_string()) };
@@ -2823,7 +2838,7 @@ impl<'e, 'p> Body<'e, 'p> {
         // A value of this function's own type parameter borrows what its caller knows: the checker
         // has no loan to write into the place, and the model has `T`'s lifetime.
         let mut grown = grown;
-        if given_types.iter().any(|t| matches!(t, Ty::Param { .. })) {
+        if given_types.iter().any(|t| matches!(t, Ty::Param { .. }) || !self.e.layouts.concrete(*t)) {
             for (i, p) in sig.params.iter().enumerate() { if matches!(p, Ty::Borrow { mutable: true, .. }) { grown.insert(i); } }
         }
         if !grown.is_empty() { let to = self.e.asked(key, &targs)?; self.grow(&to, &grown, base, &ops)?; }
