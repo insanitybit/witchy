@@ -372,6 +372,9 @@ impl LtEnv {
 
 struct Emitter<'p> {
     layouts: Types,
+    /// The brands the checker made in the bodies, each by the name it is shown with: made
+    /// again here, as these types are the ones read before any body was.
+    brands: BTreeMap<String, Ty>,
     /// The checker's reading of the declared types, for the bounds their fields imply.
     shapes: std::rc::Rc<super::lifetimes::Shapes>,
     signatures: BTreeMap<String, Signature>,
@@ -415,7 +418,7 @@ impl<'p> Emitter<'p> {
             }
         }
         let used = ["int", "raw", "pt", "range", "atok", "alloc", "Parts", "Halves", "CellSplit", "static"].iter().map(|s| s.to_string()).collect();
-        Emitter { layouts, shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, kept: BTreeMap::new(), handed: Default::default(), accepted: false, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown, settled, packed: BTreeMap::new() }
+        Emitter { layouts, brands: BTreeMap::new(), shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, kept: BTreeMap::new(), handed: Default::default(), accepted: false, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown, settled, packed: BTreeMap::new() }
     }
 
     fn fresh_name(&mut self, wanted: &str) -> String {
@@ -1253,7 +1256,16 @@ impl<'e, 'p> Body<'e, 'p> {
     fn settled_arguments(&mut self, key: &str) -> Option<Vec<Ty>> {
         let at = *self.calls.last()?;
         let written = self.e.settled.arguments.get(&(at, key.to_string()))?.clone()?;
-        written.iter().map(|t| { let t = crate::parser::parse_type(t).ok()?; self.ty(&t).ok() }).collect()
+        // A brand is a type no source can write: a record of no fields, equal only to itself.
+        written.iter().map(|t| {
+            if t.starts_with("Brand#") {
+                if let Some(brand) = self.e.brands.get(t) { return Some(*brand); }
+                let brand = self.e.layouts.brand(t.clone());
+                self.e.brands.insert(t.clone(), brand);
+                return Some(brand);
+            }
+            let t = crate::parser::parse_type(t).ok()?; self.ty(&t).ok()
+        }).collect()
     }
 
     /// The call the checker read this expression as.

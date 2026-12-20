@@ -53,7 +53,7 @@ static NOT_LOANS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         (r"implementation is not general enough|function value|function type", "function types"),
         (r"this `Result` is dropped|`Cell<T>`|which is not copied", "use of a value's type"),
         (r"drops a value that holds no owner|a task's work gives nothing back", "what a value or a task may be given to"),
-        (r"type parameter is given by an opening alone|opens a call of a function whose type parameter is", "brand openings"),
+        (r"type parameter is given by an opening alone|opens a call of a function whose type parameter is|is used with a value that does not: a value from a `brand` opening|its field is reached only in its own file", "brand openings"),
         (r"this closure took over what it captured, so it is called once", "a once closure given as a function"),
         (r"`\?` hands the error back as it is", "what `?` may convert"),
         (r"memory\.exchange (takes two values of one type|needs two values that can change)|this memory proof model does not support", "what `memory.exchange` takes"),
