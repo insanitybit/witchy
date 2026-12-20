@@ -2,6 +2,7 @@
 //! speculated on the strength of this query. A successful earlier load
 //! supplies the value and retains the original failure site.
 use super::{alias::Flow, regions};
+use cranelift_codegen::entity::packed_option::PackedOption;
 use cranelift_codegen::ir::{
     AliasRegion, Function, Inst, InstructionData as Data, MemFlags, Opcode as Op, Type, Value, ValueDef,
 };
@@ -20,7 +21,9 @@ pub(super) struct Read {
 // extension, width and flags, using the latest value equivalences.
 #[derive(Default)]
 pub(super) struct Available {
-    recent: [Option<Inst>; 32],
+    // A nearby payload read can hash to the same bucket as its
+    // descriptor. Keep two candidates in the space of one Option.
+    recent: [[PackedOption<Inst>; 2]; 32],
 }
 
 impl Available {
@@ -29,8 +32,9 @@ impl Available {
         let offset = read.offset as u32;
         let key = read.base.as_u32() ^ offset ^ (offset >> 3);
         let index = key as usize % self.recent.len();
-        if let Some(old) = self.recent[index]
-            && Read::at(f, flow, old) == Some(read)
+        let bucket = &mut self.recent[index];
+        if let Some(old) = bucket.iter().filter_map(|entry| entry.expand())
+            .find(|&inst| Read::at(f, flow, inst) == Some(read))
         {
             let region = f.dfg.mem_flags[read.flags].alias_region();
             if stable_between(f, flow, old, i, region, |_| {
@@ -44,7 +48,7 @@ impl Available {
                 return Some(old);
             }
         }
-        self.recent[index] = Some(i);
+        *bucket = [i.into(), bucket[0]];
         None
     }
 }

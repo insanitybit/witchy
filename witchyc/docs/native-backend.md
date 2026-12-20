@@ -144,10 +144,11 @@ by value and passes its fields on can forward private copies even when
 each field is read once. The compiler requires a straight-line handoff
 with no loads after the first call. If a consuming traversal becomes a
 finite walk over accessible cells with no observable body, the final
-cursor is the greater of the start and limit. Each path back to the
-header must advance the cursor by one and preserve all other carried
-values. If every entry starts at zero, the final cursor is exactly the
-limit. This can also discharge a completion check. The allocation
+cursor is the greater of the start and limit for an ascending walk
+and the lesser for a descending walk. Each path back to the header must
+take one step toward the limit and preserve all other carried values.
+A strict unsigned comparison makes that step safe. For an ascending
+walk starting at zero on every entry, the final cursor is the limit. This can also discharge a completion check. The allocation
 releases and any observable destructors remain. A possible exit, trap,
 observable write, call or divergent inner loop keeps the traversal.
 
@@ -2106,6 +2107,14 @@ blocks and admits only pure tests, addresses and constants. It copies
 the selected values, remaps their symbols and charges the original
 logical frame. This requires both `literals` and `specialize`.
 
+Before inlining a one-argument leaf that selects static data, the
+compiler can recover a literal carried by nested loop parameters. Every
+incoming path must copy the same entry definition. A forwarding cycle
+alone provides no evidence. The query shares the guard pass’s incoming
+value check. It searches up to 16 parameters and budgets 64 predecessor
+visits per caller of up to 128 instructions and 48 blocks. It changes
+only the call operand and leaves the original evaluations in place.
+
 When a private helper immediately tests a two-word result and its caller
 does the same, `tagcalls` can expose both tests to edge simplification.
 Try constant specialization first. Otherwise, consider a wrapper of at
@@ -2388,6 +2397,13 @@ break the inference. Each argument is evaluated in order before the call.
 The callee reconstructs the omitted words as zeros. This analysis uses
 the existing expression budget and requires `calls` and `computed`.
 
+A local or parameter with one scalar field can use the same SSA
+representation as a scalar pair. This keeps the field visible to
+comparisons and address calculations, including for a move-only index.
+The local must have no exposed address. Borrowed storage, call layouts,
+ownership checks and logical frame charges are unchanged. Disable
+single-field promotion with `WITCHY_NATIVE_OPT_DISABLE=recordcopies`.
+
 When a whole large local initializes a proven vacant allocation cell,
 the native compiler can copy consecutive runs of fields directly in
 chunks of up to 16 bytes. Each load can be followed by its store.
@@ -2510,8 +2526,10 @@ block reuse. The first read stays at its original failure site.
 
 This runs during scalar simplification and its bounded revisits, so
 guard removal and branch conversion can use the result before code
-generation. A 32-entry cache only suggests candidates. Each query checks
-at most 64 instructions and edges across at most 12 work items. The
+generation. A fixed table has 32 buckets. Each holds two packed instruction
+IDs, so an unrelated load can share the bucket with a still useful
+descriptor read. A hit only suggests a candidate. Each query checks at
+most 64 instructions and edges across at most 12 work items. The
 extra path budget per walk is at most twice the instruction count and
 comes from the remaining scalar budget after reserving range queries.
 Look for `reuse-read` in `scalar` and `revisit` rows. Disable address
@@ -2556,8 +2574,11 @@ at `start + lane` is in bounds. A comparison with `length - w` only
 establishes a window after the compiler proves that subtraction cannot
 wrap. The proof uses the mathematical sum and keeps overflow checks.
 It can follow up to 24 predecessor steps through inlined helpers, charging
-each edge. Look for `bounded-offset` or disable it with
-`WITCHY_NATIVE_OPT_DISABLE=boundinputs`.
+each edge. An aliased condition can use the same longer walk to find
+a dominating test after value reuse, even when several inlined calls
+intervene. Both checks use the original control flow and stop at the
+shared work limit. Look for `bounded-offset` for the window proof or
+disable both extensions with `WITCHY_NATIVE_OPT_DISABLE=boundinputs`.
 
 At the end of private lowering, `retguards` can preserve these checks
 across calls returning two words. A callee may establish that its

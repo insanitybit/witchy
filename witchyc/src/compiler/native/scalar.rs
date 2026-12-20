@@ -359,6 +359,57 @@ impl Pending {
     }
 }
 
+// Follow one column through all incoming edges, including both arms of
+// the same branch. A cycle only forwards an existing seed. Every external
+// input must pass the client's test and at least one seed must exist.
+// Return None on budget exhaustion so guards can discard pending edits.
+pub(super) fn all_seeds(
+    f: &Function, cfg: &cranelift_codegen::flowgraph::ControlFlowGraph, value: Value,
+    reachable: impl Fn(ir::Block) -> bool, mut charge: impl FnMut(Inst) -> bool,
+    mut accepts: impl FnMut(Value) -> bool,
+) -> Option<bool> {
+    use ir::ValueDef;
+    let d = &f.dfg;
+    let mut pending = [value; 16];
+    let (mut seen, mut len) = (0, 1);
+    let mut edges = 0;
+    let mut seeded = false;
+    while seen < len {
+        let ValueDef::Param(block, column) = d.value_def(pending[seen]) else { return Some(false) };
+        if Some(block) == f.layout.entry_block() || column >= 64 { return Some(false) }
+        seen += 1;
+        let mut found = false;
+        for edge in cfg.pred_iter(block) {
+            if edges == 64 { return Some(false) }
+            edges += 1;
+            if !charge(edge.inst) { return None }
+            if !reachable(edge.block) { continue }
+            let data = &d.insts[edge.inst];
+            if !matches!(data.opcode(), Op::Brif | Op::Jump) { return Some(false) }
+            // Either arm may reach the join, with independent arguments.
+            for dest in data.branch_destination(&d.jump_tables, &d.exception_tables) {
+                if dest.block(&d.value_lists) != block { continue }
+                let Some(arg) = dest.args(&d.value_lists).nth(column).and_then(|arg| arg.as_value())
+                    else { return Some(false) };
+                let v = d.resolve_aliases(arg);
+                found = true;
+                match d.value_def(v) {
+                    ValueDef::Result(..) if accepts(v) => seeded = true,
+                    ValueDef::Param(..) => {
+                        if pending[..len].contains(&v) { continue }
+                        if len == pending.len() { return Some(false) }
+                        pending[len] = v;
+                        len += 1;
+                    }
+                    _ => return Some(false),
+                }
+            }
+        }
+        if !found { return Some(false) }
+    }
+    Some(seeded)
+}
+
 // Constants can cross a join even when the incoming definitions are
 // distinct. Read every edge, including both arms targeting the same block.
 // A back edge without a known value prevents the deduction.

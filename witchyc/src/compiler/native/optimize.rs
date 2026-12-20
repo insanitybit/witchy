@@ -3212,7 +3212,7 @@ impl Pipeline {
         };
         let prepared = if skipped.is_none() {
             stats.literal_sites = self.report.as_ref().map(|_| String::new());
-            candidates.prepare_literals(&mut context.func, stats)
+            candidates.prepare_literals(&mut context.func, stats, &mut self.remaining)
         } else {
             Default::default()
         };

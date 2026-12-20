@@ -239,19 +239,24 @@ impl Layout<'_> {
         Ok(count)
     }
 
-    pub fn scalar_pair(&self, ty: Ty) -> Result<bool> {
-        Ok(matches!(ty, Ty::Aggregate(_)) && self.aggregate(ty)?.fields.len() == 2
-            && self.scalar_record(ty)?)
+    // A non-addressed wrapper has the same field operations as a
+    // scalar pair. Keep the public layout and result masks unchanged.
+    pub fn small_record(&self, ty: Ty, wrappers: bool) -> Result<bool> {
+        self.scalar_fields(ty, if wrappers { 1..=2 } else { 2..=2 })
     }
 
     // Each field has exactly one ABI word in declaration order.
     pub fn scalar_record(&self, ty: Ty) -> Result<bool> {
+        self.scalar_fields(ty, 2..=64)
+    }
+
+    fn scalar_fields(&self, ty: Ty, sizes: std::ops::RangeInclusive<usize>) -> Result<bool> {
         if !matches!(ty, Ty::Aggregate(_)) {
             return Ok(false);
         }
         let aggregate = self.aggregate(ty)?;
         Ok(matches!(aggregate.kind, Kind::Record(_))
-            && (2..=64).contains(&aggregate.fields.len())
+            && sizes.contains(&aggregate.fields.len())
             && aggregate.fields.iter().all(|field| matches!(field.ty,
                 Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool)))
     }

@@ -62,56 +62,15 @@ impl Counts {
     }
 }
 
-// Prove just the operand used in a comparison. A loop may have many
-// other parameters, including recurrences and effectful definitions.
-// Follow every incoming value of this one column, through nested joins
-// and latches. All seeds must be the same literal. A cycle is evidence
-// only of forwarding and does not supply its own initial value.
 fn carries_literal(
     f: &Function, flow: &Flow, value: Value, bits: i64,
     counts: &mut Counts, remaining: &mut usize,
 ) -> Option<bool> {
-    let d = &f.dfg;
-    let mut pending = [value; 16];
-    let (mut seen, mut len) = (0, 1);
-    let mut edges = 0;
-    let mut seeded = false;
-    while seen < len {
-        let ValueDef::Param(block, column) = d.value_def(pending[seen]) else { return Some(false) };
-        if Some(block) == f.layout.entry_block() || column >= 64 { return Some(false) }
-        seen += 1;
-        let mut found = false;
-        for edge in flow.cfg.pred_iter(block) {
-            if edges == 64 { return Some(false) }
-            edges += 1;
-            if !counts.charge(remaining, edge.inst) { return None }
-            if !flow.domtree.is_reachable(edge.block) { continue }
-            let data = &d.insts[edge.inst];
-            if !matches!(data.opcode(), Op::Brif | Op::Jump) { return Some(false) }
-            // Either arm may reach the join, with independent arguments.
-            for dest in data.branch_destination(&d.jump_tables, &d.exception_tables) {
-                if dest.block(&d.value_lists) != block { continue }
-                let Some(arg) = dest.args(&d.value_lists).nth(column).and_then(|arg| arg.as_value())
-                    else { return Some(false) };
-                let v = d.resolve_aliases(arg);
-                found = true;
-                match d.value_def(v) {
-                    ValueDef::Result(i, 0) if matches!(d.insts[i], Data::UnaryImm {
-                        opcode: Op::Iconst, imm,
-                    } if imm.bits() == bits) => seeded = true,
-                    ValueDef::Param(..) => {
-                        if pending[..len].contains(&v) { continue }
-                        if len == pending.len() { return Some(false) }
-                        pending[len] = v;
-                        len += 1;
-                    }
-                    _ => return Some(false),
-                }
-            }
-        }
-        if !found { return Some(false) }
-    }
-    Some(seeded)
+    super::scalar::all_seeds(f, &flow.cfg, value,
+        |b| flow.domtree.is_reachable(b), |i| counts.charge(remaining, i),
+        |v| matches!(f.dfg.value_def(v), ValueDef::Result(i, 0)
+            if matches!(f.dfg.insts[i], Data::UnaryImm { opcode: Op::Iconst, imm }
+                if imm.bits() == bits)))
 }
 
 pub(super) fn simplify(
@@ -265,10 +224,11 @@ pub(super) fn simplify(
         let mut possible = ALL;
         let mut offset = if bound_inputs { super::ranges::Offset::new(f, test) } else { None };
         let mut child = block;
-        // Inlined helpers often add several forwarding jumps between
-        // a window bound and its element check. Charge every edge, but
-        // keep the same cap on the number of usable premises.
-        for _ in 0..if offset.is_some() { 24 } else { 8 } {
+        // Inlining can put several jumps between a window and its
+        // element check, or between two uses of a predicate that value
+        // numbering just unified. Charge every edge in the longer walk.
+        let forwarded = bound_inputs && f.dfg.resolve_aliases(arg) != arg;
+        for _ in 0..if offset.is_some() || forwarded { 24 } else { 8 } {
             let mut incoming = None;
             let mut joined = false;
             for edge in flow.cfg.pred_iter(child) {

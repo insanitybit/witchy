@@ -22,11 +22,78 @@ pub(super) fn constant(dfg: &ir::DataFlowGraph, v: ir::Value) -> bool {
     matches!(dfg.value_def(dfg.resolve_aliases(v)),ir::ValueDef::Result(i,0) if dfg.insts[i].opcode()==Op::Iconst)
 }
 
+// A private scalar can carry a literal through several loop parameters.
+// Follow every incoming edge, including both arms of one branch. A cycle
+// only copies its seed. Require a single dominating entry definition.
+fn entry_literal(
+    f: &ir::Function, cfg: &cranelift_codegen::flowgraph::ControlFlowGraph,
+    arg: ir::Value, left: &mut usize,
+) -> Option<ir::Value> {
+    let entry = f.layout.entry_block()?;
+    let mut seed = None;
+    let proved = super::super::scalar::all_seeds(f, cfg, arg, |_| true,
+        |_| {
+            let Some(n) = left.checked_sub(1) else { return false };
+            *left = n;
+            true
+        },
+        |v| {
+            let ir::ValueDef::Result(i, 0) = f.dfg.value_def(v) else { return false };
+            f.dfg.insts[i].opcode() == Op::Iconst && f.layout.inst_block(i) == Some(entry)
+                && *seed.get_or_insert(v) == v
+        })?;
+    seed.filter(|_| proved)
+}
+
+fn forward_arguments(
+    f: &mut ir::Function, prepared: &BTreeMap<FuncId, Cow<'_, ir::Function>>,
+    stats: &mut super::super::optimize::Stats, budget: &mut usize,
+) {
+    use cranelift_codegen::flowgraph::ControlFlowGraph;
+    let n = f.dfg.num_insts();
+    if n > 128 || f.dfg.num_blocks() > 48 || !f.dfg.jump_tables.is_empty() { return; }
+    // Reserve the caller scan, a possible CFG build and every incoming
+    // edge query before changing any operand. Charge only work performed.
+    if *budget < 2 * n + 64 { return; }
+    let mut cfg = None;
+    let mut edits = Vec::new();
+    let mut left = 64;
+    for b in f.layout.blocks().skip(1) {
+        for i in f.layout.block_insts(b) {
+            let Data::Call { func_ref, .. } = f.dfg.insts[i] else { continue };
+            let [arg] = f.dfg.inst_args(i) else { continue };
+            let arg = f.dfg.resolve_aliases(*arg);
+            if !matches!(f.dfg.value_def(arg), ir::ValueDef::Param(..)) { continue; }
+            let ExternalName::User(r) = f.dfg.ext_funcs[func_ref].name else { continue };
+            let name = &f.params.user_named_funcs()[r];
+            if name.namespace != 0 || !prepared.contains_key(&FuncId::from_u32(name.index)) { continue; }
+            let cfg = cfg.get_or_insert_with(|| ControlFlowGraph::with_function(f));
+            if let Some(value) = entry_literal(f, cfg, arg, &mut left) {
+                edits.push((i, value));
+                if let Some(log) = &mut stats.literal_sites {
+                    use std::fmt::Write as _;
+                    if !log.is_empty() { log.push(','); }
+                    write!(log, "{i}=entry-literal").unwrap();
+                }
+            }
+            if left == 0 { break; }
+        }
+        if left == 0 { break; }
+    }
+    let cost = n + usize::from(cfg.is_some()) * n + 64 - left;
+    *budget -= cost;
+    stats.visits += cost;
+    for (i, value) in edits {
+        f.dfg.inst_args_mut(i)[0] = value;
+    }
+}
+
 impl Candidates {
     pub(in crate::compiler::native) fn prepare_literals(
         &self,
         f: &mut ir::Function,
         stats: &mut super::super::optimize::Stats,
+        budget: &mut usize,
     ) -> BTreeMap<FuncId, Cow<'_, ir::Function>> {
         let mut prepared = BTreeMap::new();
         stats.visits += f.dfg.ext_funcs.len();
@@ -64,6 +131,7 @@ impl Candidates {
         }
         stats.visits += f.dfg.num_insts();
         stats.loads += promote(f, stats.literal_sites.as_mut());
+        forward_arguments(f, &prepared, stats, budget);
         stats.prepared = prepared.len();
         for (id, body) in &mut prepared {
             if let Some(log) = &mut stats.literal_sites {
@@ -592,6 +660,44 @@ pub(in crate::compiler::native) fn carry_field(
     }
     for (i, value) in replacements {
         replace_read(f, i, value);
+    }
+}
+
+#[test]
+fn literal_arguments_require_one_entry_seed_on_every_edge() {
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor}, flowgraph::ControlFlowGraph, ir::InstBuilder,
+    };
+    for case in ["forward", "dynamic", "alternative", "redefined", "empty", "limit"] {
+        let mut f = ir::Function::new();
+        let [entry, header, body, exit] = [(); 4].map(|_| f.dfg.make_block());
+        for b in [entry, header, body, exit] { f.layout.append_block(b); }
+        let unknown = f.dfg.append_block_param(entry, I64);
+        let a = f.dfg.append_block_param(header, I64);
+        let b = f.dfg.append_block_param(body, I64);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let id = pos.ins().iconst(I64, 17);
+        let other = pos.ins().iconst(I64, 21);
+        let source = if case == "dynamic" { unknown } else { id };
+        if case == "empty" {
+            pos.ins().jump(exit, &[]);
+        } else {
+            pos.ins().jump(header, &[source.into()]);
+        }
+        pos.goto_bottom(header);
+        pos.ins().brif(unknown, body, &[a.into()], exit, &[]);
+        pos.goto_bottom(body);
+        let alt = match case {
+            "alternative" => other,
+            "redefined" => pos.ins().iconst(I64, 17),
+            _ => b,
+        };
+        pos.ins().brif(unknown, header, &[b.into()], header, &[alt.into()]);
+        pos.goto_bottom(exit);
+        pos.ins().return_(&[]);
+        let graph = ControlFlowGraph::with_function(&f);
+        let mut fuel = if case == "limit" { 2 } else { 64 };
+        assert_eq!(entry_literal(&f, &graph, b, &mut fuel), (case == "forward").then_some(id), "{case}");
     }
 }
 

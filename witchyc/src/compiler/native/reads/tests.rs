@@ -22,6 +22,8 @@ fn run(f: &mut Function, enabled: bool, budget: usize) -> scalar::Counts {
 fn reuse_requires_the_same_access_and_stable_memory_on_every_path() {
     for case in [
         "same",
+        "collision",
+        "collision-store",
         "disjoint",
         "store",
         "unknown",
@@ -70,6 +72,13 @@ fn reuse_requires_the_same_access_and_stable_memory_on_every_path() {
         pos.goto_bottom(left);
         let first = first.unwrap_or_else(|| load(&mut pos));
         match case {
+            "collision" | "collision-store" => {
+                // Offsets 8 and 264 have the same low five key bits.
+                pos.ins().load(I64, a, base, 264);
+                if case == "collision-store" {
+                    pos.ins().store(a, key, base, 8);
+                }
+            }
             "store" => {
                 pos.ins().store(a, key, base, 8);
             }
@@ -124,7 +133,7 @@ fn reuse_requires_the_same_access_and_stable_memory_on_every_path() {
         };
         pos.ins().return_(&[second]);
         let counts = run(&mut f, case != "disabled", if case == "budget" { 1 } else { 4096 });
-        let expected = matches!(case, "same" | "disjoint" | "trap");
+        let expected = matches!(case, "same" | "collision" | "disjoint" | "trap");
         assert_eq!(f.dfg.resolve_aliases(second) == first, expected, "{case}");
         assert_eq!(counts.removed_read, expected, "{case}");
         // The first, potentially trapping read remains even without a use.

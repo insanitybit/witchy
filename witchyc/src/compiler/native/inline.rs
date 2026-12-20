@@ -1004,7 +1004,7 @@ mod tests {
         pos.ins().return_(&[value]);
 
         let mut stats = Default::default();
-        let prepared = candidates.prepare_literals(&mut caller, &mut stats);
+        let prepared = candidates.prepare_literals(&mut caller, &mut stats, &mut 256);
         let mut context = Context::for_function(caller);
         candidates.inline(&mut context, 0, FuncId::from_u32(0), &prepared, &mut stats).unwrap();
         assert_eq!(stats.inlined, 1);

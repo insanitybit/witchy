@@ -272,7 +272,7 @@ pub(super) fn lower(
         } else if !function.addressed.contains(&local.id)
             && (matches!(local.ty, Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Slice(_), .. })
                 || matches!(choices.choice(local.id), aggregates::Choice::Words | aggregates::Choice::Nested)
-                || layout.scalar_pair(local.ty)?
+                || layout.small_record(local.ty, body.pairs.records)?
                 || (count <= 4 && matches!(local.ty, Ty::Sum(_))
                     && constraints.iter().any(|proof| proof.slot == local.id as usize))
                 || matches!(abi.inputs.get(local.id as usize), Some(super::demand::Input::Fields(_))))

@@ -13799,6 +13799,34 @@ def check_distinct_slots():
     source.write_text("""import console
 import slots
 
+type SlotId:
+    index: U64
+
+impl !Copy for SlotId
+
+type Weight:
+    value: F64
+
+type Small:
+    value: U8
+
+fn change(item: &mut Small):
+    (*item).value = 13
+
+fn weighted(rows: &mut Slots<U64>, first: SlotId, next: SlotId, weight: Weight) -> U64:
+    if first.index == next.index:
+        return 800
+    let Ok(a) = rows.shared(first.index) else Err(_):
+        return 801
+    let x = *a
+    let Ok(y) = rows.take(next.index) else Err(_):
+        return 802
+    let Ok(z) = rows.take(first.index) else Err(_):
+        return 803
+    if weight.value * F64.from_u64(x) == 18.0:
+        return y + z
+    return 804
+
 fn split(rows: &mut Slots<U64>, left: U64, right: U64) -> U64:
     if left == right:
         return 900
@@ -13834,16 +13862,34 @@ fn main(out: Console<Write>, allocator: Allocator):
     let _ = rows.insert(3, 8)
     out.print_int(same(&mut rows, 3, 3))
     out.print_int(same(&mut rows, 4, 3))
+    let mut small = Small(1)
+    change(&mut small)
+    let _ = rows.insert(3, 9)
+    let _ = rows.insert(5, U8.to_u64(small.value))
+    out.print_int(weighted(&mut rows, SlotId(3), SlotId(3), Weight(2.0)))
+    out.print_int(weighted(&mut rows, SlotId(3), SlotId(5), Weight(2.0)))
+    out.print_int(weighted(&mut rows, SlotId(3), SlotId(5), Weight(2.0)))
     rows.discard()
 """)
-    expected = b"900\n902\n104\n901\n903\n902\n"
+    expected = b"900\n902\n104\n901\n903\n902\n800\n22\n801\n"
     fast = inspected_functions(source, expected, "--allocator")
-    # Both takes clear their bytes. Only split knows that the second
-    # byte survived the first take, even when a key is absent.
+    # Both takes clear their bytes. An unequal index preserves the
+    # original byte, even when another key is absent.
     assert fast["split"].count("load.i8 ") == 2, fast["split"]
     assert fast["same"].count("load.i8 ") == 3, fast["same"]
+    assert "iconst.i64 903" not in fast["split"] and "iconst.i64 902" in fast["split"]
+    assert "iconst.i64 903" in fast["same"]
+    # A one-field record carries the same index across the first take.
+    # Disabling the scalar wrapper path makes it a stack load again.
+    assert fast["weighted"].count("load.i8 ") == 2, fast["weighted"]
+    assert "iconst.i64 803" not in fast["weighted"] and "iconst.i64 802" in fast["weighted"]
+    # Reusing an earlier load and proving the second test are separate.
+    short = inspected_functions(source, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="boundinputs")
+    assert short["weighted"].count("load.i8 ") == 2 and "iconst.i64 803" in short["weighted"], short["weighted"]
+    stacked = inspected_functions(source, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="recordcopies")
+    assert stacked["weighted"].count("load.i8 ") == 3, stacked["weighted"]
     slow = inspected_functions(source, expected, "--allocator", WITCHY_NATIVE_ALIAS="0")
-    assert slow["split"].count("load.i8 ") == 3, slow["split"]
+    assert slow["split"].count("load.i8 ") == 3 and "iconst.i64 903" in slow["split"], slow["split"]
     inspected_functions(source, expected, "--allocator", WITCHY_NATIVE_CHECKED="1")
 
 
@@ -14546,13 +14592,19 @@ def check_literal():
     # Tag threading also simplifies this caller independently of literal folding.
     without_literals = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals")
     assert without_literals.count("call fn") == slow.count("call fn")
-    # Private scalar slots also forward independently of both passes.
-    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,linear")
-    slots = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,linear",
+    # The text ID can now stay in a register without literal inlining.
+    # Isolate the independent stack promotion by disabling that path too.
+    no_inline = "literals,edges,linear"
+    wrapper = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE=no_inline)
+    assert wrapper.count("load.i64 ") < slow.count("load.i64 ")
+    assert wrapper.count("call fn") == slow.count("call fn")
+    stack = no_inline + ",recordcopies"
+    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE=stack)
+    slots = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE=stack,
                  WITCHY_NATIVE_PROMOTION="broad")
     assert slots.count("load.i64 ") < slow.count("load.i64 ")
     assert slots.count("call fn") == slow.count("call fn")
-    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,fragments,linear",
+    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE=stack + ",fragments",
                         WITCHY_NATIVE_PROMOTION="broad")
     assert fast == body(literal, "main") and exe.read_bytes() == image
     for options, reason in [
