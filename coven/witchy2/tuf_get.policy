@@ -18,8 +18,8 @@
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:0d67b01c013299cd1f9dd589ace5f9574d318825794046eeb8578e797fe0cfd29ffd3d94161d283901b1d5cacb07acc4
 <standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:1ed85a9e5a1a8edd9ff8c549dd5d40dfb3f7ed37d966ae2e4b05a6ab8ae632b83f88367878e994ece4d9e74257785ab0
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:d7488ddde35ba8f7ca913f8e01c138f15a987f7234e908c9b8f6d7ee13b308e43fe116e4e5e4e0d02e03891db410936e
-<standard>/wasm-https.wy: Socket ; no unchecked ; digest sha384:c3f8d857021f0261af4f8df6c392b32bd662c19d6083ac04fdd26ff4a9fd3f50fb9e0417c30917bbe3aa1d43c07f5b45
-<standard>/wasm-https-fs.wy: File<Write>, Socket ; no unchecked ; digest sha384:9670fbcceeb9590f3c8c7e3ef4a57926fd882cab5da1528631706e44618b51287013a2d537ed9643f06e7cf118a1dd91
+<standard>/wasm-https.wy: Socket ; no unchecked ; digest sha384:b13f963fe2f0915a60bf5ccfdb68d7d554773bf518f6fbba772217d8497e78add597e7ec301073ad9d66c2e96296153e
+<standard>/wasm-https-fs.wy: File<Write>, Socket ; no unchecked ; digest sha384:324da23254c0a9f833e8516dab5fd4ae1b21419554ba37254a5a38d3bc42fd0ea967dd81cd616ab837bd2e42136c370b
 tuf_get_head.wy: nothing ; no unchecked ; digest sha384:bbc9b46649dfc6c9425f73ec3a14b59c9e6393c3f603ae885f7b0e58b7d19a8e10bcdf3b5cd2d4f1c171afc16474deae
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-tls-kdf.wy: nothing ; no unchecked ; digest sha384:cc8554afba379567e4ac066a3ef72830be3cd6766c6d1f811f2e6772f39e36a5f7a32de5938702338c1c8f875e2a87b9
@@ -37,12 +37,12 @@ tuf_get_head.wy: nothing ; no unchecked ; digest sha384:bbc9b46649dfc6c9425f73ec
 <standard>/wasm-tls-client-flight.wy: Allocator, Socket ; no unchecked ; digest sha384:e1974694ad096c4e74f87c0477cfde4c549d4d678b1577283112bd318b40e49c1ab11c976e9c8c60b06383f3a87b4252
 <standard>/wasm-certificates.wy: nothing ; no unchecked ; digest sha384:64d117b8c40d38ff0f7f1c2b68c5d59a0faa916332eb0b8bc76a47d46ab29e14319b7b42c95cbbbf1adbba2332f67e40
 <standard>/wasm-tls-client-auth.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:03778218f3adc7aca24a2ab9864d46a7beab662fc7241e31ffdd5b85940e2958ecb5df45ac64e833616970eda9c02676
-<standard>/wasm-tls.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:203143247dae00dc3b1a95f32880f3d57d0443aefaa802a204302057cfb6f6331a4e57bff7aa212775aa17ad2560e304
+<standard>/wasm-tls.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:7f8c31bf01e841e22654208e285075ad47f5b4494978778f85556755e918213eaf9494b72a75aca199d5242bf3e7d7bc
 <standard>/wasm-fs.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:9aab6e3539497962c8a8c8e42f608af26a73cfd580ca957bbc2878b5abe9932f073c60f54f0b21a08d74949bab826c24
 <standard>/wasm-console-bytes.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:0381a8e0d936afa42e67029fffa27162f5ef6994780f75b534e615f59d667ddde716dbd9bb209ef76acdf77988a9825d
 tuf/download_request.wy: Allocator, Console<Read>, Console<Write>, File<Write> ; no unchecked ; digest sha384:0654874dbcb7ef7d114a9f9d1aec74109dbf3773c90243866bcd65ea34e2a20bb35198d20c004ffada57e50ac02e3bb2
 tuf/request_head.wy: Allocator ; no unchecked ; digest sha384:a2b572b29c11edbbea54a51650b6743252eef1687cf3d82c9cc7cde76cbaba2978f345a37a1b4096032b1ff38acbe893
-tuf/http_get.wy: File<Write>, Socket ; no unchecked ; digest sha384:b7217786b1bb5d2973b42e3ae1aef87422e125efd472bbae9216ddd3ecc502a0a6ab3aa55dbd09c96142a8d1a6180fd2
+tuf/http_get.wy: File<Write>, Socket ; no unchecked ; digest sha384:b3e2e1128cff8871b330bd076a9b094683418b1219fd438c614a084893da21211991e59cf81be74efe1cec1b1cae5cb4
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:56ecdd57a7e150aff96d9183ad966b9833e939f6eda9baaa48d788d100e7b7b940ba9f3b1b86c96080b95a9ab06320d5
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
@@ -60,5 +60,5 @@ tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:2960a3b6e10b91eef
 <standard>/wasm-https-client.wy: Allocator, Clock, Net, Rand ; no unchecked ; digest sha384:e2e968067e8b5d4760911d21814127a07161ef3074606b2e7f8f98c5b2c4f031b2e859eba81ae57fa8b8bb5f7f8b47a9
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tls13/http_client.wy: Allocator, Clock, Net, Rand ; no unchecked ; digest sha384:3bc9de38080a43a2909c7930f81e0649e02d27e1d578d39b70e4dec28e7cfdad1287f7a9a09bdf949ef5cf1996d19265
-tuf_get.wy: Allocator, Clock, Console<Read>, Console<Write>, File<Read>, File<Write>, Net, Rand ; no unchecked ; digest sha384:062471cba6ee20eb0a302cbb6b6757e77fb863b763dd4a89f39db7a2939996e1b47747bcd88c77275536e0ab0f9e22b7
+tuf_get.wy: Allocator, Clock, Console<Read>, Console<Write>, File<Read>, File<Write>, Net, Rand ; no unchecked ; digest sha384:e378cc751942b91e33fd045bca9be1b087ad06cdf968037177d02dac675c0b52488fa1256cd8956049308f3400f6e0f7
 <standard>/wasm-slots.wy: nothing ; no unchecked ; digest sha384:8c209cdd3adc9a08e05ea5fe76b369e6f19f1780ca313ae89e23b25c60515dc84bf053b8d50260694968dd680c81a535
