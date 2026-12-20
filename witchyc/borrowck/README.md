@@ -585,6 +585,12 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   same value: a right is no part of the core's type;
 - one kind of number given where another is taken (a literal settled as `U64` for a `U8`) is
   the same `int`;
+- `memory.exchange(&mut a, &mut b)` is `exchange`: two places of one type that holds no
+  reference, each lent `&mut` for the call. `memory.try_allocate` and
+  `memory.empty_allocation` are `try-allocate` and `empty-allocation`, storage with no value
+  in it that keeps nothing of the allocator; `memory.release_allocation` is
+  `release-allocation`, which takes the owner. The other `memory.*` operations stay outside
+  as `compiler operation`;
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
@@ -717,19 +723,19 @@ changed since the report that was there. The numbers below are of 2026-12-19, wi
 literal's bytes, the host's clock and random reads, and closure and generator records and the
 `_` arm of an `if let` lowered.
 
-- **Functions inside.** Of the 18193 functions the compiler judged, 13550 are inside the model
-  (74.5%); 770 more it never reached. The headline above counts those 770 too.
-- **Outside, by kind of reason.** 2664 for reading a callee or a signature (a trait's method on
-  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1498 for a
-  place or where a value is kept (an index, a pattern), 233 for another lowering, 248 for something that is not about loans. A reason the tool does not know is
+- **Functions inside.** Of the 18193 functions the compiler judged, 13584 are inside the model
+  (74.7%); 770 more it never reached. The headline above counts those 770 too.
+- **Outside, by kind of reason.** 2614 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1509 for a
+  place or where a value is kept (an index, a pattern), 233 for another lowering, 253 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 613 of 2361 (26.0%). In 568 the function
+  hole a review found. The model confirms the refusal in 618 of 2361 (26.2%). In 560 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions
   it holds.
-- **Inside by an assumption.** 3239 of the functions inside (23.9%) call an operation that
+- **Inside by an assumption.** 3261 of the functions inside (24.0%) call an operation that
   `emit-core` declared with a signature and no body, and that gives a value made from what it
   was given: `store` and `take` (a record or sum in a field), `part` and `payload` (a part of
   one lent), the slice and element operations, `try-box` and `unbox`, `lend-element`,
@@ -743,15 +749,15 @@ literal's bytes, the host's clock and random reads, and closure and generator re
 - **Functions that take loans.** The checker counts the loans it takes (`Checker::loan`) and the
   references it judges written through a place (`write_into`) in each function, and `emit-core`
   writes them as the first three numbers of `;; loans NAME SHARED UNIQUE WRITES MOVES DISPOSALS`. A call's arguments and a method's
-  receiver are loans too, so this is every function that lends anything. Of the 10634 that do,
-  7173 are inside the model (67.5%): less than of all functions, as the functions outside are
+  receiver are loans too, so this is every function that lends anything. Of the 10633 that do,
+  7203 are inside the model (67.7%): less than of all functions, as the functions outside are
   the ones that borrow more. The written report gives the count for each outside reason. A
   compiler that writes no such line is reported as missing, not as none.
 - **Functions that move or dispose of an owner.** A use after a move and a container closed
   under a reference are refusals too, and a function may risk them without lending anything.
   The checker counts the owners it moves away (where it marks one consumed) and those it
   disposes of at a scope's end, the last two numbers of the line. Of the 5003 functions that do
-  either, 3875 are inside the model (77.5%).
+  either, 3894 are inside the model (77.8%).
 
 **The assumed operations, each with what it is assumed to do and a refusal that leans on it.**
 The fixture named is a refused one where the model confirms the refusal in a function that
@@ -801,6 +807,12 @@ smallest such fixture, not a proof that the signature is right. The count is of 
   borrowed comes out of it and there is no lifetime to get wrong.
 - `convert`: `(x E) -> F`, the `from` that `?` calls on an error, where neither `E` nor `F`
   holds a reference: the same, nothing borrowed goes in or comes out.
+- `exchange`: `(p (&mut a T)) (q (&mut b T)) -> int` where `T` holds no reference: the two
+  places are lent for the call and nothing is kept. `exchange/same.refused.wy` (one place
+  given twice) and `exchange/lent.refused.wy` (a place lent elsewhere).
+- `try-allocate`: `(g (& s int)) (n int) -> Result<Allocation<T>, U64>` and `empty-allocation`:
+  `() -> Allocation<T>`, whose lifetimes are the caller's to choose, as nothing is in the
+  storage yet; `release-allocation`: `(x Allocation<T>) (n int) -> int`, the owner taken.
 
 **Every judged place is read.** The checker records where each place it judges is written
 (`place_inner`), and the lowering marks each expression it reads. A function with a judged

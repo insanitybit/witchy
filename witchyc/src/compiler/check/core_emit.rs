@@ -2418,6 +2418,55 @@ impl<'e, 'p> Body<'e, 'p> {
                         let f = self.e.op("task-word");
                         return self.temp(format!("(call {f})"), if method == "in_task" { Ty::Bool } else { Ty::U64 });
                     }
+                    // `memory.try_allocate(&allocator, count)` and `memory.empty_allocation()`: storage
+                    // with no value in it yet, or the error. It keeps nothing of the allocator, and
+                    // what its cells may come to hold is for the caller to say.
+                    if n == "memory" && (method == "try_allocate" && args.len() == 2 || method == "empty_allocation" && args.is_empty()) && let Some(made) = expected {
+                        let mut given = Vec::new();
+                        if let [grant, count] = args {
+                            let grant = self.expr(grant, None)?;
+                            if !matches!(self.val_ty(&grant), Ty::Borrow { mutable: false, pointee: Pointee::Allocator }) { return out("compiler operation", format!("{n}.{method}")); }
+                            given.push(self.operand(grant, Use::Pass)?);
+                            let count = self.expr(count, Some(Ty::U64))?;
+                            given.push(self.operand(count, Use::Pass)?);
+                        }
+                        let names: Vec<String> = (0..self.e.slots(made)?).map(|i| format!("r{i}")).collect();
+                        let output = self.e.with_names(made, &names);
+                        let name = self.e.fresh_name(if given.is_empty() { "empty-allocation" } else { "try-allocate" });
+                        let lts: String = names.iter().map(|l| format!(" {l}")).collect();
+                        let (lts, params) = if given.is_empty() { (if lts.is_empty() { String::new() } else { format!(" (lt{lts})") }, "(params)") } else { (format!(" (lt s{lts})"), "(params (g (& s int)) (n int))") };
+                        self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name}{lts} {params} (result {output}))")));
+                        return self.temp(format!("(call {name}{})", given.iter().map(|g| format!(" {g}")).collect::<String>()), made);
+                    }
+                    // `memory.release_allocation(owner, capacity)`: the storage, taken and given back
+                    // to its allocator. Nothing comes out of it.
+                    if n == "memory" && method == "release_allocation" && let [owner, capacity] = args {
+                        let owner = self.expr(owner, None)?;
+                        let held = self.val_ty(&owner);
+                        if matches!(held, Ty::Borrow { .. }) || self.e.shape(held)? == Shape::Int { return out("compiler operation", format!("{n}.{method}")); }
+                        let owner = self.operand(owner, Use::Pass)?;
+                        let capacity = self.expr(capacity, Some(Ty::U64))?;
+                        let capacity = self.operand(capacity, Use::Pass)?;
+                        let (lts, input) = self.held_names(held)?;
+                        let name = self.e.fresh_name("release-allocation");
+                        self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name}{lts} (params (x {input}) (n int)) (result int))")));
+                        return self.temp(format!("(call {name} {owner} {capacity})"), Ty::Unit);
+                    }
+                    // `memory.exchange(&mut a, &mut b)`: two places of one type that holds no
+                    // reference, each lent `&mut` for the call (calls.rs). Nothing comes back.
+                    if n == "memory" && method == "exchange" && let [left, right] = args {
+                        let mut given = Vec::new();
+                        for (arg, name) in [(left, "a"), (right, "b")] {
+                            let v = self.expr(arg, None)?;
+                            let t = self.val_ty(&v);
+                            if !matches!(t, Ty::Borrow { mutable: true, .. }) || self.e.slots(t)? != 1 { return out("compiler operation", format!("{n}.{method}")); }
+                            given.push((self.operand(v, Use::Pass)?, self.e.with_names(t, &[name.to_string()])));
+                        }
+                        if given[0].1.replacen("&mut a", "&mut b", 1) != given[1].1 { return out("compiler operation", format!("{n}.{method}")); }
+                        let name = self.e.fresh_name("exchange");
+                        self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name} (lt a b) (params (p {}) (q {})) (result int))", given[0].1, given[1].1)));
+                        return self.temp(format!("(call {name} {} {})", given[0].0, given[1].0), Ty::Unit);
+                    }
                     if matches!(n.as_str(), "memory" | "provider") { return out("compiler operation", format!("{n}.{method}")); }
                     let key = format!("{n}.{method}");
                     if self.resolve(&key, module).is_none() && self.e.layouts.unsigned(n).is_some() || matches!(n.as_str(), "I64" | "F64") && self.resolve(&key, module).is_none() {
