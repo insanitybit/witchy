@@ -1,0 +1,24 @@
+import console
+trait Difference:
+    type Output: Any = Self
+    fn gap(self: &Self, rhs: &Self) -> Self.Output
+type Duration:
+    ticks: U64
+type Instant:
+    time: U64
+impl Difference for Duration:
+    fn gap(self: &Duration, rhs: &Duration) -> Duration:
+        Duration(self.ticks - rhs.ticks)
+impl Difference for Instant:
+    type Output = Duration
+    fn gap(self: &Instant, rhs: &Instant) -> Duration:
+        Duration(self.time - rhs.time)
+fn gap<T: Difference>(x: &T, y: &T) -> T.Output:
+    x.gap(y)
+fn main(console: Console<Write>):
+    let x = Duration(50)
+    let y = Duration(8)
+    let a = Instant(60)
+    let b = Instant(19)
+    console.print_int(gap(&x, &y).ticks)
+    console.print_int(gap(&a, &b).ticks)

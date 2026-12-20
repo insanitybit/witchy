@@ -1,0 +1,16 @@
+import console
+trait Chain:
+    type First
+    type Second = Self.First
+    fn read(self: &Self) -> Self.Second
+type Flag:
+    b: Bool
+impl Chain for Flag:
+    type First = Self.Second
+    fn read(self: &Flag) -> Bool:
+        self.b
+fn read<I: Chain>(i: &I) -> I.Second:
+    i.read()
+fn main(console: Console<Write>):
+    let flag = Flag(true)
+    console.print("${read(&flag)}")

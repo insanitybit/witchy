@@ -1634,9 +1634,15 @@ impl Parser {
                         if !lifetimes.contains(&bound) { return Err(Diagnostic::new("W0100", method_span, format!("use of undeclared lifetime name `{bound}`: the `where` clause names the associated type's own lifetime parameter"))); }
                         self.take();
                     }
-                    if matches!(self.token().kind, Kind::Symbol("=")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no default: each impl gives it, `type Name = Type`")); }
+                    let default = if self.symbol("=") {
+                        let scope = self.lifetime_scope.len();
+                        self.lifetime_scope.extend(lifetimes.iter().cloned());
+                        let value = self.ty();
+                        self.lifetime_scope.truncate(scope);
+                        Some(value?)
+                    } else { None };
                     self.expect(Kind::Newline)?;
-                    outputs.push(AssociatedType { name, any, bounds, lifetimes, span: method_span });
+                    outputs.push(AssociatedType { name, default, any, bounds, lifetimes, span: method_span });
                     continue;
                 }
                 if matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const") {

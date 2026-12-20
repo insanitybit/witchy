@@ -185,7 +185,7 @@ fn sum<I: Seq<Item = U64>>(a: &I, b: &I) -> U64:
     return a.first() + b.first()
 ```
 
-A trait declares a type each impl gives: `type Item` for a copied value, and `type Item:
+A trait declares an associated type, `type Item` for a copied value, and `type Item:
 Any` for one that may be an owner. Either may be a `&` reference or a value that holds one (a
 view), as a type parameter may ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument)),
 and never a capability. One that holds a reference names its lifetime: the impl's own
@@ -244,8 +244,7 @@ Refusals:
 - "this is a `I.Item`, an associated type, which has no methods here".
 - "`I.Item` is the associated type of two of `I`'s bounds".
 - "`I.Other` names no associated type".
-- "an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters"; "an associated type has no
-  default"; "a trait has no associated constants".
+- "an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters".
 
 A record, sum or alias can require a trait on a type parameter. Write
 `type Peekable<I: Any + Iterator>` to store both an `I` and an
@@ -256,8 +255,16 @@ use the `Database` bound of `Lookup` and refer to `D.Table.Row.Key`.
 See `iterators/peekable.wy`, `traits/database-record.wy` and `where/data.wy`.
 
 Traits with arguments retain those arguments at formation (see `where/bounded-head.wy`). A projected field
-that borrows needs a lifetime origin and is refused. Associated constants,
-type arguments to associated types and associated defaults remain open.
+that borrows needs a lifetime origin and is refused. Associated constants and
+type arguments to associated types remain open.
+
+A trait can provide an overridable default such as `type Output: Any = Self`.
+The compiler checks it under the trait's own requirements. An impl can
+choose a different output. When one default refers to another item, the
+selected impl supplies that item, including its overrides. A generic
+caller still needs an equation to treat `T.Output` as `T`. The same rule
+applies to a lifetime family. See `traits/associated-type-default.wy`,
+`traits/default-chain.wy` and `traits/family-default.wy`.
 
 A trait method's contract may be stated beside an associated type, in the vocabulary
 contracts have (numbers, the result, argument-free pure methods of `self`): `fn rank(self:

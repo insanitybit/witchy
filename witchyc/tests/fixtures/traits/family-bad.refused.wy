@@ -1,0 +1,25 @@
+// A generic associated type named where it is used, `I.Item<'a>` with the lifetime of the
+// `&'a mut I` it comes from: the item keeps the counter lent while it is in use.
+import console
+trait Source:
+    type Item<'s> where Self: 's = &'s U64
+    fn next<'s>(self: &'s mut Self) -> Option<Self.Item<'s>>
+type Counter:
+    n: U64
+    at: U64
+impl Source for Counter:
+    fn next<'s>(self: &'s mut Counter) -> Option<&'s U64>:
+        self.at += 1
+        self.n += 10
+        return Some(&self.n)
+fn first<'a, I: Source>(it: &'a mut I) -> Option<I.Item<'a>>:
+    return it.next()
+fn main(console: Console<Write>):
+    let mut c = Counter(0, 0)
+    let a = first(&mut c)
+    let b = first(&mut c)
+    match a:
+        Some(x):
+            console.print_int(*x)
+        None:
+            console.print_int(0)

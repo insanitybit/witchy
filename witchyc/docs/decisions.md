@@ -9140,3 +9140,13 @@ Keep each distinct output equation until checking agreement. An alias
 contributes neither a trait identity nor a dispatch entry. Refuse a
 direct impl, including a marker impl, and cycles through other traits.
 Predicates on constants and named refinements remain separate work.
+
+## Associated type defaults (2026-12-20)
+
+Check each declared default with the trait's parameters and requirements
+in scope. Fill only omitted equations in the selected impl. Substitute
+the trait's arguments into its defaults before reading override terms,
+which are already in the scope of the impl. Check cycles both at the
+declaration and after overrides. The generic signature retains an
+abstract output and the obligations of the item. Lifetime families pass
+through the existing check of an impl's borrowed output.

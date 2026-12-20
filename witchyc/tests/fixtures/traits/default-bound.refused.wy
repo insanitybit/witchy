@@ -1,6 +1,7 @@
-// Refused: a trait gives its associated type no default.
 import console
+trait Score:
+    fn score(self: &Self) -> U64
 trait Seq:
-    type Item = U64
+    type Item: Score = Bool
 fn main(console: Console<Write>):
     console.print_int(1)

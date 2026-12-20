@@ -1,0 +1,6 @@
+import console
+trait Pair:
+    type A = Self.B
+    type B = Self.A
+fn main(console: Console<Write>):
+    console.print_int(0)

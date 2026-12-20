@@ -228,7 +228,8 @@ fn an_impl_gives_each_associated_type_of_its_trait_once(){
     with("type Held<'a>:\n    s: &'a Square\n\nimpl<'a> Seq for Held<'a>:\n    type Item = &'a Square\n    fn first(self: &Held<'a>) -> &'a Square:\n        return self.s\n").unwrap();
     with(&format!("{view}impl<T> Seq for Wrap<T>:\n    type Item = T\n    fn first(self: &Wrap<T>) -> T:\n        return self.first()\n\nfn count<I: Seq>(seq: &I) -> U64:\n    return 1\n\nfn run(wrap: Wrap<View>) -> U64:\n    return count(&wrap)\n")).unwrap();
     assert!(refused("trait Bad:\n    type Item<T>\n").contains("takes lifetime parameters only"));
-    assert!(refused("trait Bad:\n    type Item = U64\n").contains("an associated type has no default"));
+    with("trait Defaulted:\n    type Item = U64\nimpl Defaulted for Square\n").unwrap();
+    assert!(refused("trait Bad:\n    type Item = Self.Item\n").contains("cyclic associated type binding"));
     assert!(refused("trait Bad:\n    const SIZE: U64\n").contains("a trait has no associated constants"));
 }
 #[test]

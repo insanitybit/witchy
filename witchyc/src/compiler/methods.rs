@@ -405,6 +405,36 @@ fn matches_trait(header: &Header, methods: &[(a::Function, std::ops::Range<usize
     Ok(())
 }
 
+/// Read defaults in the trait scope. An explicit equation wins even when
+/// another default refers to it. Never add a default to a caller's bounds.
+fn fill_defaults(declared: &Trait, target: &a::Type, arguments: &[a::Type], outputs: &mut Vec<(String, a::Type, std::ops::Range<usize>)>) -> Result<(), Diagnostic> {
+    if declared.outputs.iter().all(|item| item.default.is_none()) { return Ok(()); }
+    let mut rename: BTreeMap<_, _> = declared.generics.iter().cloned().zip(arguments.iter().cloned()).collect();
+    rename.insert("Self".into(), target.clone());
+    // Substitute trait parameters only in default terms. An override is
+    // already in the impl scope and may shadow a trait parameter's name.
+    let mut equations = Written::default();
+    let bare = match target { a::Type::Named(name, _) => name.as_str(), _ => "Self" };
+    for item in &declared.outputs {
+        let value = outputs.iter().find(|(name, ..)| *name == item.name)
+            .map(|(_, ty, _)| ty.clone())
+            .or_else(|| item.default.as_ref().map(|ty| for_type(ty, &rename)));
+        if let Some(value) = value {
+            equations.bind(format!("Self.{}", item.name), value.clone());
+            if bare != "Self" { equations.bind(format!("{bare}.{}", item.name), value); }
+        }
+    }
+    for (_, value, at) in outputs.iter_mut() { equations.read(value, at)?; }
+    for item in &declared.outputs {
+        let Some(default) = item.default.as_ref() else { continue };
+        if outputs.iter().any(|(name, ..)| *name == item.name) { continue; }
+        let mut value = for_type(default, &rename);
+        equations.read(&mut value, &item.span)?;
+        outputs.push((item.name.clone(), value, item.span.clone()));
+    }
+    Ok(())
+}
+
 /// The associated types an impl gives against those its trait declares: each exactly once.
 fn given_outputs(trait_name: &str, declared: &Trait, outputs: &[(String, a::Type, std::ops::Range<usize>)], span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
     let shown = trait_name.split('@').next().unwrap_or(trait_name);
@@ -646,9 +676,13 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     project_function(&mut witness, &traits)?;
                     out.push(a::Declaration::Function(witness));
                 }
+                // Detect cycles without relying on which defaults an impl overrides.
+                if outputs.iter().any(|item| item.default.is_some()) {
+                    fill_defaults(&traits[&trait_name], &a::Type::Named("Self".into(), vec![]), &arguments, &mut Vec::new())?;
+                }
                 // A call of this witness checks the actual output using the
                 // ordinary trait solver, including the selected impl's premises.
-                for item in outputs.iter().filter(|o| !o.bounds.is_empty()) {
+                for item in outputs.iter().filter(|o| !o.bounds.is_empty() || o.default.is_some()) {
                     let mut witness = written(format!("{trait_name}#requires#{}", item.name), file(&methods, &span), &item.span, vec![a::Statement::Return(None, item.span.clone())]);
                     witness.generics.push("Output".into());
                     witness.any.push(item.any);
@@ -657,6 +691,25 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     widen_all(&witness.generics, &mut witness.bounds, &traits, &item.span)?;
                     project_function(&mut witness, &traits)?;
                     out.push(a::Declaration::Function(witness));
+                    if let Some(value) = &item.default {
+                        let this = crate::parser::DEFAULT_SELF;
+                        let mut rename = BTreeMap::from([("Self".to_string(), a::Type::Named(this.to_string(), Vec::new()))]);
+                        for other in &outputs {
+                            rename.insert(format!("Self.{}", other.name), a::Type::Named(format!("{this}.{}", other.name), Vec::new()));
+                        }
+                        let ty = for_type(value, &rename);
+                        let callee = a::Expr { kind: a::Expression::Name(format!("{trait_name}#requires#{}<{}>", item.name, ty.render())), span: item.span.clone() };
+                        let call = a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: item.span.clone() };
+                        let mut check = written(format!("{trait_name}#default#{}", item.name), file(&methods, &span), &item.span, vec![a::Statement::Expr(call)]);
+                        check.generics = std::iter::once(this.to_string()).chain(generics.iter().cloned()).collect();
+                        check.any = vec![true; check.generics.len()];
+                        check.bounds = vec![Vec::new(); check.generics.len()];
+                        check.bounds[0].push(bound.clone());
+                        check.nosuspend = vec![false; check.generics.len()];
+                        widen_all(&check.generics, &mut check.bounds, &traits, &item.span)?;
+                        project_function(&mut check, &traits)?;
+                        out.push(a::Declaration::Function(check));
+                    }
                 }
                 // After `Self` and the trait's parameters, its associated types: `Self.Item`.
                 let associated = |output: &a::AssociatedType| format!("Self.{}", output.name);
@@ -737,6 +790,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // `?` hands an error of the function's own type back without a call, so this
                     // impl would say what is never asked.
                     if blanket && trait_name == FROM && trait_arguments.first() == Some(&target) { return Err(refuse(&span, "every type is made of itself already: `?` hands an error of the function's own type back as it is")); }
+                    fill_defaults(declared, &target, &trait_arguments, &mut outputs)?;
                     given_outputs(trait_name, declared, &outputs, &span)?;
                     // The type implements the trait's supertraits: asked here, of this impl's
                     // own type parameters as it bounds them.

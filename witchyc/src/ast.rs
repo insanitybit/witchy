@@ -424,6 +424,8 @@ pub struct Projection {
 #[derive(witchy_library_image::Image)]
 pub struct AssociatedType {
     pub name: String,
+    /// Used only when the selected implementation omits the equation.
+    pub default: Option<Type>,
     /// Declared `: Any`, so an impl may give an owner.
     pub any: bool,
     /// Predicates every implementation must establish for this output.
