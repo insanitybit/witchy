@@ -5950,7 +5950,9 @@ reference `x`, not what it points at, so the caller holds the loan `&b` took, no
 borrows. Before, `put(&mut s, &b); b = 7` was accepted and `s` read 7
 (`written-reference-itself.refused.wy`).
 
-**`&mut` fields.** A record that holds one is the loan's one holder. `&mut *r.field` and a call
+**`&mut` fields.** (Later entries lifted much of this: such a record is given to a parameter bounded
+`Any`, kept in containers, and nests to any depth; see `reference-restrictions.md`.) A record that
+holds one is the loan's one holder. `&mut *r.field` and a call
 through the field reborrow: the loan is on the record, a child of it, so the record is used
 again after the child's last use. Through `&` of the record, or a binding without `mut`, the
 field is not borrowed mutably. A record that holds a `&mut` is no type argument and no

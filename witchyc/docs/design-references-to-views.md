@@ -63,8 +63,8 @@ A reference to a view is allowed, with these meanings:
 ## Step 1, as built
 
 - `&v` of a whole view local (Copy, shared references only) is allowed; the reference
-  inherits the view's loans (check.rs `borrow`, `whole_view`). A view's fields are still not
-  lent one by one.
+  inherits the view's loans (check.rs `borrow`, `whole_view`). A view's fields are lent one by
+  one since 2026-12 (`view_part`).
 - Reading through a reference whose pointee lends inherits the reference's loans.
 - `can_hold` and `references` (semantic_types.rs) follow a reference into what it points at,
   so a call returning `&Point` from a `&Seen` argument keeps the loans `Seen` carries. Without
@@ -72,8 +72,8 @@ A reference to a view is allowed, with these meanings:
   found it is `references/view-reference-bad1.refused.wy`.
 - A view addressed this way is laid out in the frame; reference fields are 4-byte cells
   (layout.rs `cells`, emit.rs `memory`).
-- A record field that is a reference to a view came on 2026-12-11 (below); a view in a
-  Buffer is still refused. (`&mut` to a view came with step 2.)
+- A record field that is a reference to a view came on 2026-12-11 (below), and a container
+  of views with the element rules ([wasm-views.md](wasm-views.md)). (`&mut` to a view came with step 2.)
 
 - A loan on a view itself (`&v`, kept apart as path `VIEW_ITSELF` from the references it
   carries) points into this frame, so a
