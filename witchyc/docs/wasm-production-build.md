@@ -153,8 +153,11 @@ untrusted description, not standalone proof admission.
 Successful production sessions remove their private temporary proof logs after
 owned process cleanup. Production helpers inherit the compiler launcher process
 group so a launcher timeout can terminate both; ordinary cleanup kills/reaps only
-the owned helper child. Diagnostic helpers keep their separate groups. Failed sessions retain bounded diagnostic evidence and
-print its location. The diagnostic-only commands keep their existing evidence
+the owned helper child. Diagnostic helpers keep their separate groups. A refused proof
+that names what was not proved is explained and its logs are removed; any other failed
+session is the checker's own failure, retains bounded diagnostic evidence and prints its
+location. `WITCHY_DEBUG_PROOFS=1` does that for every refusal. The diagnostic-only
+commands keep their existing evidence
 behavior and remain separate from production publication.
 
 The runtime is one Rust process, `tools/wasmtime-host`: it reads the module, checks it

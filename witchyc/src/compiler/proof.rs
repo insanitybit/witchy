@@ -209,7 +209,9 @@ fn failing(module: &str, output: &str, imported_rows: usize) -> Vec<(usize, Stri
 }
 fn read_failure(module: &str) -> Vec<(usize, String)> {
     let Some(path) = super::proof_session::take_last_failure() else { return Vec::new() };
-    fs::read(path.join("stdout")).map(|bytes| failing(module, &String::from_utf8_lossy(&bytes), IMPORTS.lines().count())).unwrap_or_default()
+    let named = fs::read(path.join("stdout")).map(|bytes| failing(module, &String::from_utf8_lossy(&bytes), IMPORTS.lines().count())).unwrap_or_default();
+    super::proof_session::settle_refusal(&path, !named.is_empty());
+    named
 }
 fn failure(goal: &Goal, message: String) -> Failure {
     let identity = goal.source.as_ref();

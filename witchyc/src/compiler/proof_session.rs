@@ -9,11 +9,23 @@ thread_local! {
     // Current request's evidence and explanation probes stay with its worker.
     static LAST_FAILURE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // The last failure's evidence was kept without saying where: `settle_refusal` decides.
+    static UNSAID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Verified idle production helpers, kept only while a `Spares` scope is open.
     static SPARES: std::cell::RefCell<Option<Pool>> = const { std::cell::RefCell::new(None) };
 }
 pub(super) fn take_last_failure() -> Option<PathBuf> { LAST_FAILURE.with_borrow_mut(Option::take) }
 pub(super) fn quiet(on: bool) { QUIET.set(on); }
+/// Once a production request's refusal has been read: one that named what was not proved is
+/// explained to the author, so its evidence is removed; any other is the checker's own failure,
+/// so its evidence stays and its place is printed.
+pub(super) fn settle_refusal(evidence: &Path, named: bool) {
+    if !UNSAID.replace(false) { return; }
+    if named { let _ = fs::remove_dir_all(evidence); } else { say_evidence(evidence); }
+}
+fn say_evidence(path: &Path) { super::compiler_diagnostic!("native diagnostic raw evidence: {}", path.display()); }
+/// `WITCHY_DEBUG_PROOFS` keeps the evidence of every refusal and prints its place.
+fn debug_proofs() -> bool { std::env::var_os("WITCHY_DEBUG_PROOFS").is_some() }
 /// Helpers started beside one, for a refused build's explanation probes. A refusal ends its
 /// helper (the helper treats a failed check as terminal), and each probe that fails ends another.
 const SPARE_HELPERS: usize = 2;
@@ -242,7 +254,7 @@ impl Native {
             if e.message == "native diagnostic deadline" { e.message = "native diagnostic deadline at helper startup".into(); }
             return Err(e);
         }
-        if keep { super::compiler_diagnostic!("native diagnostic raw evidence: {}", native.path.display()); }
+        if keep { say_evidence(&native.path); }
         Ok(native)
     }
     /// Up to `SPARE_HELPERS` additional helpers launched like `like`, as far as they start. Their own
@@ -495,19 +507,23 @@ impl Native {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    fn retain_failure(&mut self) {
+    fn retain_failure(&mut self) { self.retain(false); }
+    /// `read_next`: the caller reads this as a request's refusal, then calls `settle_refusal`.
+    fn retain(&mut self, read_next: bool) {
         // Cancelled production work drops normally. Drop still retains evidence
         // if it cannot confirm child or writer cleanup.
         if !self.keep && super::compiler_session::cancelled() {
             return;
         }
         self.keep = true;
+        let mut whole = true;
         // Stop before retaining a bounded prefix; record original sizes on a limit violation.
         if let Err(e) = self.stop() { super::compiler_diagnostic!("{}: {}", e.code, e.message); }
         for (name, limit) in [("stdout", 9 * 65536), ("stderr", 65536)] {
             let path = self.path.join(name);
             if let Ok(meta) = fs::metadata(&path) {
                 if meta.len() > limit {
+                    whole = false;
                     super::compiler_diagnostic!("native diagnostic {name} original bytes: {}", meta.len());
                     if self.stopped { let _ = fs::OpenOptions::new().write(true).open(path).and_then(|f| f.set_len(limit)); }
                 }
@@ -516,7 +532,8 @@ impl Native {
         // Only a helper a snapshot after its LOAD has verified may have its output read back
         // as a request's refusal; another's stays on disk as raw evidence.
         if self.verified { LAST_FAILURE.set(Some(self.path.clone())); }
-        if !QUIET.get() { super::compiler_diagnostic!("native diagnostic raw evidence: {}", self.path.display()); }
+        if QUIET.get() { return; }
+        if read_next && self.verified && self.stopped && whole { UNSAID.set(true); } else { say_evidence(&self.path); }
     }
 
 }
@@ -701,9 +718,10 @@ impl Session {
         if self.body_mode { return super::proof_wire2::MODE; }
         if self.expected_generation.is_some() { "TRUSTED_GENERATION_DIAGNOSTIC" } else { "UNSEALED_DIAGNOSTIC" }
     }
-    pub(super) fn refuse(&mut self) {
+    pub(super) fn refuse(&mut self) { self.end_refused(false); }
+    fn end_refused(&mut self, read_next: bool) {
         self.poisoned = true;
-        if let Some(mut native) = self.native.take() { native.retain_failure(); }
+        if let Some(mut native) = self.native.take() { native.retain(read_next); }
     }
     pub(super) fn finish(&mut self) -> Result<()> {
         if let Some(native) = self.native.as_mut() {
@@ -737,6 +755,7 @@ impl Session {
         post_check: Option<F>) -> Result<(String, String, String)> {
         // Setup can refuse before creating any evidence for this request.
         LAST_FAILURE.set(None);
+        UNSAID.set(false);
         if self.poisoned || !OUTSTANDING_WRITERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return Err(error("native diagnostic session poisoned or outstanding writer retained"));
         }
@@ -746,7 +765,7 @@ impl Session {
         self.took.get_or_insert_with(|| began.elapsed());
         if result.is_err() {
             SPARES.with_borrow_mut(|pool| if let Some(pool) = pool { pool.refused = true });
-            self.refuse();
+            self.end_refused(self.ready.is_some() && !debug_proofs());
         }
         result
     }
@@ -1320,6 +1339,24 @@ done
         assert!(stdout.lines().last().unwrap().contains("\"marker\":\"FAIL:2\"") && stdout.contains("\"status\":\"error\""), "{stdout}");
         fs::remove_dir_all(evidence).unwrap();
         assert!(session.passed_beside().iter().all(|(later, _)| (1..=4).contains(later)));
+    }
+    #[test]
+    fn a_refusals_evidence_is_shown_only_when_it_names_nothing() {
+        for named in [true, false] {
+            let toolchain = Toolchain::new(&format!("settled-{named}"));
+            let (mut session, requests) = together(&toolchain, &["FAIL:0".into(), "PASS:1".into()]);
+            let (evidence, said) = super::super::compiler_session::capture_diagnostics(|| {
+                assert!(session.run(&requests[0].0, "FAIL:0", "context", &mut Measurements::default()).is_err());
+                let evidence = take_last_failure().unwrap();
+                assert!(evidence.join("stdout").is_file());
+                settle_refusal(&evidence, named);
+                settle_refusal(&evidence, true);
+                evidence
+            });
+            assert_eq!(evidence.exists(), !named);
+            assert_eq!(said.contains(&format!("raw evidence: {}", evidence.display())), !named, "{said}");
+            if !named { fs::remove_dir_all(evidence).unwrap(); }
+        }
     }
     #[test]
     fn an_sdk_changed_while_another_helper_loads_refuses_every_reply_unread() {

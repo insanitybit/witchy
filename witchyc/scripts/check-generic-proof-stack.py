@@ -38,7 +38,8 @@ program, output = a.out / 'program.wy', a.out / 'program.wasm'
 env = {k: v for k, v in os.environ.items()
        if not k.startswith(('WITCHY_', 'LEAN_', 'LAKE_', 'NODE_', 'DYLD_', 'LD_'))}
 env.update(WITCHY_WASM_READY_BINDING=str(a.binding),
-           WITCHY_WASMTIME_HOST=str(a.runtime))
+           WITCHY_WASMTIME_HOST=str(a.runtime),
+           WITCHY_DEBUG_PROOFS='1')  # keep and print each refusal's raw evidence
 report = dict(status='running', case=a.case, commands=[], controls=[],
               source_sha256=sha(source.encode()), compiler_sha256=sha(a.compiler.read_bytes()))
 
