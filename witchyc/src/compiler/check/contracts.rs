@@ -17,11 +17,16 @@ impl Checker<'_> {
                         else { "it gives no unsigned number".to_string() };
                     *self.clause_limit.borrow_mut() = Some(format!("function contracts clause reads a type parameter's value through a `pure fn` of its trait that takes the receiver alone and gives an unsigned number: `{method}` is not one, since {why}"));
                 }
-                read.then_some((signature.definition, false))
+                read.then(|| (self.reads_body(signature), false))
             });
         }
         let signature = self.signatures.get(&crate::compiler::methods::name(self.layouts.nominal(owner)?, method))?;
-        (signature.params.len() == 1).then_some((signature.definition, signature.result == Ty::I64))
+        (signature.params.len() == 1).then(|| (self.reads_body(signature), signature.result == Ty::I64))
+    }
+    /// The function a clause reads a value through: its body is what the proof reads.
+    fn reads_body(&self, signature: &Signature) -> FunctionId {
+        self.observed.borrow_mut().push(signature.definition);
+        signature.definition
     }
     /// A clause's refusal for a method it could not read, with why where `observer` said.
     pub(super) fn clause_refusal(&self, refused: Diagnostic) -> Diagnostic {
@@ -84,7 +89,7 @@ impl Checker<'_> {
                 let mut bindings = vec![None; sig.generics.len()];
                 self.layouts.unify(pointee.ty(), ty, sig.definition, &mut bindings).ok()?;
                 ty = self.layouts.view_type(sig.result, sig.definition, &bindings, 0)?;
-                path.push(crate::compiler::scalar_vc::ELEMENT_METHOD | sig.definition.0);
+                path.push(crate::compiler::scalar_vc::ELEMENT_METHOD | self.reads_body(sig).0);
                 continue;
             }
             if let Some(index) = name.strip_prefix("#payload") {
@@ -106,7 +111,7 @@ impl Checker<'_> {
                 // the proof reads as the field its body returns (scalar_vc `read`, `projection`).
                 // It is the last step: nothing is read past a number.
                 if matches!(sig.result, Ty::Unsigned(_) | Ty::I64 | Ty::Bool) {
-                    path.push(crate::compiler::scalar_vc::OBSERVE_METHOD | sig.definition.0);
+                    path.push(crate::compiler::scalar_vc::OBSERVE_METHOD | self.reads_body(sig).0);
                     ty = sig.result;
                     continue;
                 }
@@ -118,7 +123,7 @@ impl Checker<'_> {
                     }
                     _ => return None,
                 };
-                path.push(crate::compiler::scalar_vc::VIEW_METHOD | sig.definition.0);
+                path.push(crate::compiler::scalar_vc::VIEW_METHOD | self.reads_body(sig).0);
                 continue;
             }
             if *name == "#variant" && self.layouts.sum(ty).is_some() {

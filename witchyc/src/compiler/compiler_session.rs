@@ -171,19 +171,28 @@ pub(super) fn analyze_with_bodies(
     cache: Option<(&mut check::BodyCache, &mut crate::parser::Prefix)>,
 ) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
     let library = super::standard::select(source, starts, target);
-    analyze_library(source, starts, target, cache, library.as_ref())
+    analyze_library(source, starts, target, cache, library.as_ref(), false)
+}
+
+/// For a build: checks the program's own files whole, and of the standard library the bodies
+/// they reach (check/bodies/reached.rs). A session keeps what it checked for the next request,
+/// which may reach more, so it checks everything.
+pub(super) fn analyze_reached(source: &str, starts: &[usize], target: Target) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
+    if active() { return cached_analysis(source, starts, target); }
+    let library = super::standard::select(source, starts, target);
+    analyze_library(source, starts, target, None, library.as_ref(), true)
 }
 
 pub(super) fn analyze_library(
     source: &str, starts: &[usize], target: Target,
     cache: Option<(&mut check::BodyCache, &mut crate::parser::Prefix)>,
-    library: Option<&super::standard::Library>,
+    library: Option<&super::standard::Library>, reached: bool,
 ) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
     let start = Instant::now();
     let (cache, mut prefix) = cache.unzip();
     let syntax = super::parsed(|| crate::parser::parse_imports(source, starts, target, prefix.as_deref_mut(), library))?;
     let parse_ns = start.elapsed().as_nanos();
-    let logical = check::with_library(&syntax, target, cache, library, Some(source))?;
+    let logical = check::with_library(&syntax, target, cache, library, Some(source), reached)?;
     let checked = Arc::new(CheckedSource {
         syntax: Arc::new(syntax),
         logical,

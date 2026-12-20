@@ -586,6 +586,8 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
         // A method of one of a type's impls of a trait is named with its impl.
         lines.insert(crate::diagnostic::source_spelling(&shown).into_owned(), found);
     }
+    // A body that was not checked shows no authority: a report that came to one would be wrong.
+    for &at in &reached { assert!(!functions[at as usize].unchecked, "{}", super::check::unchecked_body(&functions[at as usize]).message); }
     Footprint { functions: lines, pure, reached, by_index }
 }
 

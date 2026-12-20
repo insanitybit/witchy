@@ -81,6 +81,12 @@ library invalidates the image. Packaging with a different checker regenerates
 the evidence. The extra installation work and larger compiler are the cost of
 avoiding repeated work when building applications.
 
+A single build checks the program's own files whole, and of the standard library
+only the bodies they reach (docs/decisions.md, "Checking only the library a
+program reaches"). It takes parsed modules and proofs from the image, and no
+bodies: those serve the sessions and the native worker, which check everything
+once and keep it for the next edit.
+
 The image contains parser checkpoints and typed, unspecialized bodies. The
 compiler matches the target, source bytes and module offsets, then checks
 whole-program inputs such as names, type layouts and signatures before

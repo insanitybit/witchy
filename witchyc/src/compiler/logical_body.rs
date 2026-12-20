@@ -403,6 +403,9 @@ pub(super) struct Function {
     pub element_limits: Vec<Ty>,
     /// A trait method: no body. Calls are replaced by the implementing type's method.
     pub required: bool,
+    /// A standard-library function nothing in this program names, so its body was not checked
+    /// here (check/bodies/reached.rs): only its signature is. Nothing may run or read it.
+    pub unchecked: bool,
     /// `nopanic fn`: refused unless what is emitted for it cannot trap (traps.rs); the keyword's place.
     pub nopanic: Option<std::ops::Range<usize>>,
     /// The file it was written in (an index into the bundle's files).

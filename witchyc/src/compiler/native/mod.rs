@@ -224,7 +224,10 @@ fn analyze(
                 Some((&mut state.bodies, &mut state.parsed))
             }
         });
-        super::compiler_session::analyze_with_bodies(source, modules, target, cache)
+        match cache {
+            Some(_) => super::compiler_session::analyze_with_bodies(source, modules, target, cache),
+            None => super::compiler_session::analyze_reached(source, modules, target),
+        }
     })
 }
 
@@ -286,7 +289,7 @@ fn compile_with(
         vc_ns: phase.elapsed().as_nanos(),
         ..Times::default()
     };
-    let catalog = super::proof_reach::Catalog::of(source, &checked.syntax, &checked.logical.functions);
+    let catalog = super::proof_reach::Catalog::of(source, &checked.syntax, &checked.logical.functions, &checked.logical.effects);
     let (syntax, mut logical) = checked.into_parts();
     let secrets = std::mem::take(&mut logical.secret_slots);
     // Instance planning consumes the source call edges. Use them only to schedule

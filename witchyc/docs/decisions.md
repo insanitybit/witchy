@@ -8841,3 +8841,45 @@ plain local.
 that holds a reference. What a `&` points at cannot change while it is in use, so the value these
 proofs keep for it stays right; a `&mut` in a record, a reference to a cell or a pool, and what a
 type parameter stands for stay refused, since a write there would not be seen.
+
+## Checking only the library a program reaches (2026-12-19)
+
+**Asked.** Checked library bodies should be reused, or skipped where nothing reaches them. The
+packaged library did this only for a program whose whole library is one packaged module's closure:
+two imports made the checker read every body of both again. Checking library bodies was the largest
+phase of a small build (9.8 of about 24 ms for `programs/words.wy`, which reaches 18 of 454).
+
+**Rule** (`src/compiler/check/bodies/reached.rs`). A build checks the program's own files and
+packages whole, reached or not, so no refusal waits for a call. A standard-library body is checked
+once a checked body calls it or a clause reads a value through it. A call to a trait's method names
+every function of that method's name, and a function with specializations names them all, as the
+proof selection and the capability report read such a call. Constants, `nopanic fn`s, proof views
+and functions with an opaque result are always checked. Every declaration, signature, type layout,
+impl overlap and bound is still checked for the whole library: only bodies wait. A file is the
+library's by the test `proof_reach.rs` already used, which compares its text with the shipped one.
+
+**Why it is sound.** The library is checked with the compiler that ships it: a new unit test,
+`every_library_body_is_checked_whole`, checks every function of every shipped module for both
+targets, forms its goals and plans its instances, in each run of `t/test`. A library module resolves
+names in its own scope, so a program cannot change what one of its bodies means. And it fails
+closed: a function left is marked `unchecked`, and planning, the proofs and the capability report
+refuse one if they come to it, so nothing unchecked can be emitted, assumed or reported on.
+
+**Not taken.** Packaging the closure of every combination of modules, or composing checked bodies of
+several modules: type numbers and layouts differ for each combination. Skipping was also cheaper
+than reading back bodies that did match (121 against 174 M instructions for a program importing
+`vec`), so a single build no longer reads them back. A session, which keeps what it checked for the
+next edit, still checks everything, and still uses them. `wasm-check-package`, `inspect` and the
+reviews check everything too.
+
+**What a build says.** `unproved_unreached` also names each library function with a contract whose
+body was not checked. Nothing else a build prints changed.
+
+**Checked.** All 4,414 fixture programs, built by main and by this change for Wasm and for native:
+the same exit code, the same output and the same bytes.
+
+**Measured** (packaged compilers, one process, million instructions, main then this):
+`programs/words.wy` 296 to 198, `net/key-value.wy` 610 to 471, a program importing `hashmap` and
+`json` and calling neither 314 to 170, one that imports only `console` 174 to 121, and programs
+that use no library module unchanged. Generics, proofs and edits are in the benchmark directory's
+`results/type-costs-dec19`.

@@ -2,6 +2,7 @@ mod calls;
 mod bodies;
 use bodies::checked_program;
 pub(super) use bodies::BodyCache;
+pub(super) use bodies::reached::unchecked_body;
 mod declarations;
 mod diagnostics;
 use declarations::declarations;
@@ -581,6 +582,8 @@ struct Checker<'a> {
     /// Why the last method a clause called on a type parameter's value is not read
     /// (`observer`): said in place of "no such method".
     clause_limit: std::cell::RefCell<Option<String>>,
+    /// The functions whose bodies a clause reads (`items.len()`), besides those it calls.
+    observed: std::cell::RefCell<Vec<FunctionId>>,
     /// Copied values that gave their loans on a local's heap contents to a record literal in
     /// the statement being checked (`standing_literal`): none is used after it.
     standing_copies: Vec<u32>,
@@ -624,16 +627,17 @@ pub(super) fn program(program: &a::Program) -> Result<Program> {
 }
 
 pub(super) fn program_for_target(program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>) -> Result<Program> {
-    with_library(program, target, cache, None, None)
+    with_library(program, target, cache, None, None, false)
 }
 
 pub(super) fn with_library(
     program: &a::Program, target: crate::parser::Target, cache: Option<&mut BodyCache>,
     library: Option<&crate::compiler::standard::Library>, source: Option<&str>,
+    reached: bool,
 ) -> Result<Program> {
     // A refusal with no place of its own, made while checking one function, is placed at it.
     let mut at = None;
-    let mut logical = checked_program(program, &mut at, target, cache, library).map_err(|mut e| {
+    let mut logical = checked_program(program, &mut at, target, cache, library, source.filter(|_| reached)).map_err(|mut e| {
         if e.span == (0..0) && let Some(span) = at { e.span = span; }
         e
     })?;

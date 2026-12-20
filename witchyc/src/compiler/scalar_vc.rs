@@ -214,6 +214,7 @@ fn projection(functions: &[Function], function: &Function) -> Option<Vec<u32>> {
     let mut function = function;
     let mut path = Vec::new();
     for _ in 0..32 {
+        if function.unchecked { return None; }
         if function.params.len() != 1 || !tracked(function.result) { return None; }
         let [Stmt::Return(e, _, _)] = function.body.as_slice() else { return None };
         let e = count_source(e);
@@ -261,6 +262,7 @@ fn depends_on(observed: &[u32], write: &[u32]) -> bool {
 /// Interpret the shared method body using the same rules for used and unused specifications.
 pub(super) fn view_projection(functions: &[Function], id: u32) -> Result<Vec<u32>> {
     let observer = &functions[id as usize];
+    if observer.unchecked { return Err(super::check::unchecked_body(observer)); }
     if let Some(path) = view::direct(observer) {
         return Ok(path);
     }
@@ -288,6 +290,7 @@ fn read(functions: &[Function], m: &Math) -> Result<Option<(u32, Vec<u32>, Ty, b
     Ok(match m {
         Math::Observe { root, function, before } => {
             let observer = &functions[function.0 as usize];
+            if observer.unchecked { return Err(super::check::unchecked_body(observer)); }
             let path = projection(functions, observer).or_else(|| observed(observer)).ok_or_else(|| Diagnostic::new("W0401", 0..0, format!("function contracts clause may call only a method that returns a field of its receiver: `{}` is not one, since its body is not a single `return` of a field of its one `&` parameter (as `Vec.len`'s `return (*value).length`)", observer.name)))?;
             Some((*root, path, observer.result, *before))
         }

@@ -4,7 +4,8 @@ This bridge erases authored proof work from runtime code and checks every select
 claim, including unused lemmas, with Lean 4.37.0. An executable's selected claims
 are all of its own files' and packages', and every standard-library function it emits; the
 library's others never run in it, are not sent, and are named in the report
-(`unproved_unreached`). Scalar ghost syntax is described
+(`unproved_unreached`). A library body that nothing in the program names is not type checked
+there either (docs/decisions.md, "Checking only the library a program reaches"). Scalar ghost syntax is described
 below. Bounded [U64 source contracts](wasm-source-contracts.md),
 [allocation contracts](wasm-proof-memory.md) and
 [record body/caller contracts](wasm-vec-caller-proof.md) use the same fresh batch

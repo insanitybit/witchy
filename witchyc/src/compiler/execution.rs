@@ -120,7 +120,7 @@ fn inspect_file(
         let (syntax, logical) = checked.into_parts();
         let held = caps::footprint(&logical, caps::main_grant(&syntax));
         let goals = super::source_vc::prepare_with_sites(&logical)?;
-        let catalog = super::proof_reach::Catalog::of(&source, &syntax, &logical.functions);
+        let catalog = super::proof_reach::Catalog::of(&source, &syntax, &logical.functions, &logical.effects);
         let plan = super::instances::prepare(logical)?;
         let (goals, left_out) = catalog.unreached_by_plan(&plan).select(goals);
         let proved = goals.proved_arithmetic.clone();

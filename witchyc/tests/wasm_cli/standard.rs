@@ -64,9 +64,11 @@ fn packaged_library_preserves_proof_and_authority_checks() {
     let optimized = build(simple, true);
     assert!(optimized.status.success(), "{optimized:?}");
     let report = String::from_utf8_lossy(&optimized.stderr);
-    for message in ["checked bodies", "reused verified obligation"] {
+    for message in ["stdlib restored", "reused verified obligation"] {
         assert!(report.contains(message), "{report}");
     }
+    // One build checks the few library bodies it reaches and reads none back.
+    assert!(!report.contains("checked bodies"), "{report}");
     assert!(String::from_utf8_lossy(&optimized.stdout).contains("\"lean_invocations\":0"));
     assert!(fs::read(&output).unwrap() == expected);
     let unconfigured = command()

@@ -122,6 +122,7 @@ fn take_instance(source: &mut Function) -> Function {
     Function {
         const_fn: source.const_fn,
         definition: source.definition,
+        unchecked: source.unchecked,
         type_parameters: Vec::new(),
         calls: Vec::new(),
         contract: source.contract.take(),
@@ -286,6 +287,7 @@ impl Builder {
     }
     fn register(&mut self,definition:FunctionId,arguments:Vec<Ty>)->Result<u32>{
         debug_assert_eq!(self.functions[definition.0 as usize].definition,definition);
+        if self.functions[definition.0 as usize].unchecked { return Err(super::check::unchecked_body(&self.functions[definition.0 as usize])); }
         // Brands are erased here (docs/design-brands.md): checking is done, a brand is a type
         // argument only and never a value, and a body generic over one was checked once with it
         // abstract, so every brand shares one instance.
@@ -656,7 +658,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     // Initializers were checked on their original bodies, including all
     // proof sites. A published value has no runtime function or ABI limits.
     let nongeneric=b.functions.iter().enumerate()
-        .filter(|(_,f)| f.type_parameters.is_empty() && !b.constants.contains_key(&f.definition.0))
+        .filter(|(_,f)| f.type_parameters.is_empty() && !f.unchecked && !b.constants.contains_key(&f.definition.0))
         .map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those

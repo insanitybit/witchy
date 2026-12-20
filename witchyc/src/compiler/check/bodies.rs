@@ -1,4 +1,5 @@
 pub(super) mod library;
+pub(super) mod reached;
 use super::invariants::{element_clauses, guarded_names, invariant_clauses, invariant_escape};
 use super::diagnostics::missing_main;
 use super::*;
@@ -155,13 +156,14 @@ pub(super) fn checked_program(
     target: crate::parser::Target,
     mut cache: Option<&mut BodyCache>,
     library: Option<&crate::compiler::standard::Library>,
+    source: Option<&str>,
 ) -> Result<Program> {
     let mut expanded = prepare(program)?;
     let _remembered = super::lifetimes::Remembered::begin();
     loop {
         let mut required = BTreeSet::new();
         let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
-        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut(), library);
+        let result = check_bodies(&expanded, at, &mut required, target, cache.as_deref_mut(), library, source);
         if let Some(started) = started { crate::compiler::loan_time::check(started.elapsed()); }
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
@@ -380,6 +382,7 @@ fn check_bodies(
     target: crate::parser::Target,
     cache: Option<&mut BodyCache>,
     library: Option<&crate::compiler::standard::Library>,
+    source: Option<&str>,
 ) -> Result<Program> {
     let collecting = super::generators::collecting();
     let exact = cache.as_ref().and_then(|c| c.saved.as_deref())
@@ -497,7 +500,8 @@ fn check_bodies(
     }
     // A prefix restored without its read history keeps the entire table.
     let literal_prefix = std::cell::Cell::new(if start == 0 { 0 } else { program.text_literals.len() });
-    if start == 0 && !collecting && !has_opaque_returns && !super::core_emit::recording()
+    // A build that checks only what is reached has less to do than reading every body back.
+    if start == 0 && source.is_none() && !collecting && !has_opaque_returns && !super::core_emit::recording()
         && let Some(library) = library
         && let Some(saved) = library::restore(library,program,&mut layouts,&signatures,&reach,&impls) {
         start = saved.boundary.index;
@@ -525,13 +529,19 @@ fn check_bodies(
     if has_opaque_returns {
         opaque_first.extend(declarations().filter(|(_, declaration)| opaque_declaration(declaration)));
     }
-    let mut ordinary = declarations().filter(|(_, declaration)| {
-        !has_opaque_returns || !opaque_declaration(declaration)
+    // The library functions nothing has named yet (`reached.rs`): each is checked once something does.
+    let mut waiting = source.filter(|_| start == 0 && cache.is_none() && checkpoint.is_none() && !collecting && !super::core_emit::recording())
+        .map(|source| reached::Waiting::new(source, program, &signatures, opaque_declaration));
+    let set_aside = waiting.as_ref().map_or(Vec::new(), |w| w.slots.clone());
+    let mut ordinary = declarations().filter(|(slot, declaration)| {
+        (!has_opaque_returns || !opaque_declaration(declaration)) && !set_aside.get(*slot).copied().unwrap_or(false)
     });
     let mut deferred = 0;
     let mut recursive_seeds = BTreeMap::new();
     let mut resume = 0;
-    while let Some((slot, declaration)) = opaque_first.pop_front().or_else(|| ordinary.next()) {
+    while let Some((slot, declaration)) = opaque_first.pop_front().or_else(|| ordinary.next())
+        .or_else(|| waiting.as_mut()?.next().map(|slot| (slot, &program.declarations[slot])))
+    {
         if slot < resume { continue; }
         if first.is_none() && required.is_empty() {
             if !restored && home == Some(slot) {
@@ -727,6 +737,7 @@ fn check_bodies(
                 killed: Vec::new(),
                 try_exit: None,
                 clause_limit: std::cell::RefCell::new(None),
+                observed: Default::default(),
                 adopt: Vec::new(),
                 opened_views: Vec::new(),
                 standing_copies: Vec::new(),
@@ -791,7 +802,7 @@ fn check_bodies(
                     definition: sig.definition,
                     type_parameters: vec![TypeParameter{ty:Ty::Param{owner:sig.definition,index:0},name:"Self".into(),family:ParameterFamily::AnyStorage,work:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::once_bound(b))),bounded:true,calls:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::call_bound(b)))}],
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
-                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
+                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, unchecked: false, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });
                 return Ok(());
             }
@@ -1016,13 +1027,14 @@ fn check_bodies(
             }
             let expired = checker.expire_visible()?;
             if !expired.is_empty() { body.push(Stmt::Expire(expired)); }
+            if let Some(waiting) = &mut waiting { waiting.named(checker.calls.iter().map(|c| c.definition).chain(checker.observed.take())); }
             entry.extend(body);
             let body = entry;
             effects.last_mut().expect("pushed above").sites = std::mem::take(&mut checker.sites);
             functions.push(Function {
                 const_fn: f.const_fn,
                 definition: sig.definition,
-                type_parameters: sig.generics.iter().enumerate().map(|(index,name)|TypeParameter{ty:Ty::Param{owner:sig.definition,index:index as u32},name:name.clone(),family:if sig.any[index]{ParameterFamily::AnyStorage}else{ParameterFamily::CopyStorage},work:sig.bounds[index].iter().any(|b|crate::compiler::methods::once_bound(b)),bounded:!sig.bounds[index].is_empty(),calls:sig.bounds[index].iter().any(|b|crate::compiler::methods::call_bound(b))}).collect(),
+                type_parameters: reached::type_parameters(sig),
                 calls: checker.calls,
                 contract,
                 name: f.name.clone(),
@@ -1040,6 +1052,7 @@ fn check_bodies(
                 call_spans: checker.call_spans,
                 span: (f.span.start, f.span.end),
                 required: false,
+                unchecked: false,
                 nopanic: f.nopanic.clone(),
                 module: f.module,
                 pure: f.pure,
@@ -1106,7 +1119,10 @@ fn check_bodies(
     }
     *at = None;
     if let Some(first) = first { return Err(first); }
-    if has_opaque_returns {
+    if let Some(waiting) = &waiting {
+        for (function, facts) in waiting.left(program, &signatures) { functions.push(function); effects.push(facts); }
+    }
+    if has_opaque_returns || waiting.is_some() {
         let mut checked = functions.into_iter().zip(effects).collect::<Vec<_>>();
         checked.sort_by_key(|(function, _)| function.definition.0);
         (functions, effects) = checked.into_iter().unzip();
