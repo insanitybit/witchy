@@ -155,12 +155,18 @@ fn main(out: Console<Write>, heap: Allocator):
 
 This prints `30`. Each successful insertion returns a sealed
 `MapPosition<G>`. A [brand](language.md#brands-and-scoped-type-identity)
-ties it to this opening. It contains one slot number and has
+ties it to this opening. It occupies one `U64` and has
 `impl !Copy`. Store the position in a record or move it to a different
 owner. Borrow it for `entry` or `value_mut`. Calling `remove_at` consumes
 it, so the position cannot be used again even if a new entry takes the
-same slot. Removal skips the key search. It still hashes the stored key
-to update group counters and checks the slot through `Slots`.
+same slot. Removal skips the key search and checks the slot through `Slots`.
+
+For capacities up to and including 2³², the low half of the position
+holds the physical slot and the high half holds the home slot. Removal
+uses that home to update group counters without hashing the key again.
+Larger tables use all 64 bits for the physical slot and recompute the
+home from the stored key on removal. Capacity stays fixed throughout
+an opening, so the representation always agrees with the table.
 
 On failure, `insert` returns a `RejectedEntry`. Its `entry` field contains
 the proposed key and value. For a duplicate, `current` is `Some` with a

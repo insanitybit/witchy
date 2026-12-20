@@ -16,7 +16,7 @@ tuf/canonical.wy: Allocator ; no unchecked ; digest sha384:47588df50ae7d0cbc1e26
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:2a015630addd180a8edc48c62d6ed0daac49a303f171851a718a2a011db04a23b544e0fbc9ee694ab2c54541e9f6fe88
 tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:eedc72b2cccc64b5c7b1c3eb5f3236f7d457ebccf3cc8c56539f3ca6236416988f30c386bd95517167f89246ded5b2f2
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:c24bf270d10eade5988711b404c2af81d114cf5392e63f3a9f7ecdb0a852e812f17bb7be25af947c1442a501ed9d0d17
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:56ecdd57a7e150aff96d9183ad966b9833e939f6eda9baaa48d788d100e7b7b940ba9f3b1b86c96080b95a9ab06320d5

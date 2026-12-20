@@ -90,9 +90,18 @@ fn exercise(heap: &Allocator) -> U64:
 // A duplicate returns the proposed entry and a borrow of the old value.
 // Removing and reinserting the same key cannot disturb its neighbour.
 fn check_positions(heap: &Allocator):
-    let Ok(made): HashMap<Key, U64> = HashMap.new(heap, 2) else Err(code):
+    // The home is slot 2. Keep an existing key there, so the new
+    // positions wrap and both physical slots differ from the home.
+    let Ok(empty): HashMap<Key, U64> = HashMap.new(heap, 3) else Err(code):
+        unreachable
+    let mut made = empty
+    if let Err(back) = made.insert(Key(384), 7):
         unreachable
     brand made.positions() as mut table:
+        let Some(prior) = table.get(&Key(384)) else None:
+            unreachable
+        if *prior != 7:
+            unreachable
         let Ok(first) = table.insert(Key(0), 10) else Err(back):
             unreachable
         let Ok(second) = table.insert(Key(128), 20) else Err(back):
@@ -114,7 +123,7 @@ fn check_positions(heap: &Allocator):
             unreachable
         let value = table.value_mut(&second)
         *value += 1
-        if table.entry(&second).value != 21 || table.len() != 2:
+        if table.entry(&second).value != 21 || table.len() != 3:
             unreachable
         let Some(found) = table.get_mut(&Key(0)) else None:
             unreachable
@@ -125,7 +134,7 @@ fn check_positions(heap: &Allocator):
         let ordinary = table.into_map()
         let Ok(left) = ordinary.get(&Key(128)) else Err(code):
             unreachable
-        if *left != 21 || ordinary.len() != 1:
+        if *left != 21 || ordinary.len() != 2:
             unreachable
         ordinary.discard()
 

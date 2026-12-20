@@ -885,9 +885,36 @@ impl<K: Any + Hash + Eq + Discard, V: Any + Discard> Discard for HashMap<K, V>:
 // The right to remove one entry from this opening. Other entries may
 // come and go. Moving this value transfers the right to the new holder.
 pub sealed type MapPosition<G>:
-    slot: U64
+    word: U64
 
 impl !Copy for MapPosition
+
+// For at most 2^32 slots the home and the physical index both fit
+// in 32 bits. Retain the home to avoid hashing the key on removal.
+// Larger tables use the full word for the index. The capacity stays
+// fixed through this opening, so it selects the same layout on read.
+// Both inputs are below capacity after a successful store. The two
+// remainders make the arithmetic safe for every pair of U64 inputs.
+const POSITION_LIMIT: U64 = 4294967296
+
+fn position_word(index: U64, home: U64, capacity: U64) -> U64:
+    ensures capacity <= POSITION_LIMIT || result == index
+    ensures capacity > POSITION_LIMIT || result % POSITION_LIMIT == index % POSITION_LIMIT
+    ensures capacity > POSITION_LIMIT || result / POSITION_LIMIT == home % POSITION_LIMIT
+    proof:
+        auto
+    if capacity <= POSITION_LIMIT:
+        return (home % POSITION_LIMIT) * POSITION_LIMIT + index % POSITION_LIMIT
+    return index
+
+fn position_index(word: U64, capacity: U64) -> U64:
+    ensures capacity <= POSITION_LIMIT || result == word
+    ensures capacity > POSITION_LIMIT || result == word % POSITION_LIMIT
+    proof:
+        auto
+    if capacity <= POSITION_LIMIT:
+        return word % POSITION_LIMIT
+    return word
 
 impl<G: Brand> Discard for MapPosition<G>:
     // Giving up a position leaves its entry in the map.
@@ -961,18 +988,18 @@ impl<G: Brand, K: Any + Hash + Eq, V: Any> PositionedMap<G, K, V>:
             return Err(RejectedEntry(Entry(key, value), Some(&existing.value)))
         if let Err(back) = map.table.store(Entry(key, value), index, hash, home, capacity):
             return Err(RejectedEntry(back, None))
-        return Ok(MapPosition(index))
+        return Ok(MapPosition(position_word(index, home, capacity)))
 
     // A borrowed position can be used repeatedly until consumed.
     pub fn entry<'m>(map: &'m PositionedMap<G, K, V>, position: &MapPosition<G>) -> &'m Entry<K, V>:
-        let index = position.slot
+        let index = position_index(position.word, map.table.capacity())
         let Ok(found) = map.table.cells.shared(index) else Err(code):
             unreachable
         return found
 
     // Borrow the value exclusively by position. The key stays fixed.
     pub fn value_mut<'m>(map: &'m mut PositionedMap<G, K, V>, position: &MapPosition<G>) -> &'m mut V:
-        let index = position.slot
+        let index = position_index(position.word, map.table.capacity())
         let Ok(found) = map.table.cells.borrow_mut(index) else Err(code):
             unreachable
         return &mut (*found).value
@@ -980,12 +1007,14 @@ impl<G: Brand, K: Any + Hash + Eq, V: Any> PositionedMap<G, K, V>:
     // Take this entry without another probe. Every other live position
     // still names the same entry, even across a hole in a probe cluster.
     pub fn remove_at(map: &mut PositionedMap<G, K, V>, position: MapPosition<G>) -> Entry<K, V>:
-        let MapPosition(index) = position
+        let MapPosition(word) = position
+        let capacity = map.table.capacity()
+        let index = position_index(word, capacity)
         let Ok(item) = map.table.cells.take(index) else Err(code):
             unreachable
-        let capacity = map.table.capacity()
         map.table.count -= 1
-        map.table.withdraw(hashmap_home(item.key.hash(), capacity), index, capacity)
+        let home = if capacity <= POSITION_LIMIT: word / POSITION_LIMIT else: hashmap_home(item.key.hash(), capacity)
+        map.table.withdraw(home, index, capacity)
         return item
 
     // Consuming the only table of this brand ends access by position.
