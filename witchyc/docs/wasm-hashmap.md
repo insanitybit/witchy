@@ -126,6 +126,58 @@ Existing callers can replace the fallible `map.into_grouped(&allocator)`
 call and its error handling with the first line above. The former
 `MapProbeIndex` helper type is no longer part of the library.
 
+## Positions that survive other removals
+
+A caller that owns an entry can keep a position while the map changes.
+Open the map once with `positions()`. This consumes the ordinary map and
+fixes its capacity until `into_map()`. Opening and closing reuse the same
+storage. Choose sufficient capacity before opening.
+
+```witchy
+import console
+import hashmap
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(made): HashMap<U64, U64> = HashMap.new(&heap, 2) else Err(code):
+        unreachable
+    brand made.positions() as mut table:
+        let Ok(first) = table.insert(4, 10) else Err(back):
+            unreachable
+        let Ok(second) = table.insert(6, 20) else Err(back):
+            unreachable
+        let old = table.remove_at(first)
+        let value = table.value_mut(&second)
+        *value += old.value
+        out.print_int(table.entry(&second).value)
+        let item = table.remove_at(second)
+        table.into_map().discard()
+```
+
+This prints `30`. Each successful insertion returns a sealed
+`MapPosition<G>`. A [brand](language.md#brands-and-scoped-type-identity)
+ties it to this opening. It contains one slot number and has
+`impl !Copy`. Store the position in a record or move it to a different
+owner. Borrow it for `entry` or `value_mut`. Calling `remove_at` consumes
+it, so the position cannot be used again even if a new entry takes the
+same slot. Removal skips the key search. It still hashes the stored key
+to update group counters and checks the slot through `Slots`.
+
+On failure, `insert` returns a `RejectedEntry`. Its `entry` field contains
+the proposed key and value. For a duplicate, `current` is `Some` with a
+borrow of the resident value, even when the map is full. For an absent
+key with no space it is `None`. Finish using the borrow before changing
+the map. A duplicate never issues another position.
+
+`get` and `get_mut` borrow by key and return `None` on a miss. They also
+work for entries present before opening. Discarding a position leaves
+its entry in the map. To remove by key, iterate over all entries or grow
+the map, first consume the table with `into_map()`. Reopening creates a
+distinct brand. Positions from the previous opening cannot be used there.
+
+[Working example with collisions](../tests/fixtures/hashmap/mutable-groups.wy)
+· [Consumed position](../tests/fixtures/hashmap/position-used-twice.refused.wy)
+· [Reopened map](../tests/fixtures/hashmap/position-reopened.refused.wy)
+
 ## Slot numbers, iteration and cleanup
 
 `find` and `find_by` return the physical slot of a matching entry.

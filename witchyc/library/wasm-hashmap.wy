@@ -329,7 +329,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
 
     fn locate_from<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q, hash: U64, origin: U64, capacity: U64) -> Result<U64, U64>:
         if (*map).mode == PROBE_GROUPED:
-            return map.find_group(key, hash, origin)
+            return map.find_group(key, hash, origin, true)
         if (*map).mode == PROBE_SCALAR:
             let mut slot = origin
             let mut left = capacity
@@ -386,14 +386,15 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             return Err(capacity)
 
     // Check every matching lane before taking the first vacancy. A zero
-    // outgoing count rules out a later match, but a miss still needs a
-    // real vacancy or a full circuit. Ignore padding in a short last group.
-    fn find_group<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q, hash: U64, origin: U64) -> Result<U64, U64>:
+    // outgoing count rules out a later match. For a presence test the
+    // miss value is ignored, so start with a value below capacity to
+    // skip vacancy tracking. Callers have excluded capacity zero.
+    fn find_group<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q, hash: U64, origin: U64, need_slot: Bool) -> Result<U64, U64>:
         let capacity = (*map).cells.capacity()
         let home = origin & GROUP_MASK
         let target = U8x16.splat(U8.truncate(probe_tag(hash)))
         let mut base = home
-        let mut free = capacity
+        let mut free = if need_slot: capacity else: 0
         // Only the aligned start at zero has a full 16 bytes on a small table.
         let limit = if capacity <= GROUP_WIDTH: 1 else: capacity
         brand open_tags((*map).cells.padded_controls(), limit) as opened:
@@ -880,3 +881,123 @@ impl<K: Any + Hash + Eq + Discard, V: Any + Discard> Discard for HashMap<K, V>:
         // Slots disposes of entries in ascending order, key before value.
         let HashMap(buffer, count, mode) = self
         buffer.discard()
+
+// The right to remove one entry from this opening. Other entries may
+// come and go. Moving this value transfers the right to the new holder.
+pub sealed type MapPosition<G>:
+    slot: U64
+
+impl !Copy for MapPosition
+
+impl<G: Brand> Discard for MapPosition<G>:
+    // Giving up a position leaves its entry in the map.
+    fn discard(self: MapPosition<G>):
+        let MapPosition(_) = self
+
+// A duplicate returns a borrow of the resident value. A full table
+// returns None for an absent key. Both return the proposed entry intact.
+pub type RejectedEntry<'m, K, V>:
+    entry: Entry<K, V>
+    current: Option<&'m V>
+
+// A fixed-capacity map with stable positions for newly inserted entries.
+pub sealed type PositionedMap<G, K, V>:
+    table: HashMap<K, V>
+
+impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
+    // Open a fixed-capacity session with `brand map.positions() as mut table`.
+    // Existing entries stay visible. Only a new insertion issues a position.
+    pub fn positions<G: Fresh>(input: HashMap<K, V>) -> PositionedMap<G, K, V>:
+        return PositionedMap(input)
+
+impl<G: Brand, K: Any + Hash + Eq, V: Any> PositionedMap<G, K, V>:
+    // Count every entry, including those without a position.
+    pub fn len(map: &PositionedMap<G, K, V>) -> U64:
+        return map.table.len()
+
+    // Number of slots, fixed for this opening.
+    pub fn capacity(map: &PositionedMap<G, K, V>) -> U64:
+        return map.table.capacity()
+
+    // All insertions track group crossings, even before the first
+    // removal. An exact match never needs the slot for a missing key.
+    fn occupied<Q: Any + Hash + Equivalent<K>>(map: &PositionedMap<G, K, V>, key: &Q) -> Option<U64>:
+        let capacity = map.table.capacity()
+        if capacity == 0:
+            return None
+        let hash = key.hash()
+        let home = hashmap_home(hash, capacity)
+        let Ok(index) = map.table.find_group(key, hash, home, false) else Err(code):
+            return None
+        return Some(index)
+
+    // Borrow by key. A miss returns `None` without searching for a vacancy.
+    pub fn get<'m, Q: Any + Hash + Equivalent<K>>(map: &'m PositionedMap<G, K, V>, key: &Q) -> Option<&'m V>:
+        let Some(index) = map.occupied(key) else None:
+            return None
+        let Ok(found) = map.table.cells.shared(index) else Err(code):
+            unreachable
+        return Some(&found.value)
+
+    // Borrow the value exclusively by key, leaving its position valid.
+    pub fn get_mut<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut PositionedMap<G, K, V>, key: &Q) -> Option<&'m mut V>:
+        let Some(index) = map.occupied(key) else None:
+            return None
+        let Ok(found) = map.table.cells.borrow_mut(index) else Err(code):
+            unreachable
+        return Some(&mut (*found).value)
+
+    // A duplicate or a full table returns the original key and value.
+    // Issue the position only after storing the entry in that exact slot.
+    pub fn insert<'m>(map: &'m mut PositionedMap<G, K, V>, key: K, value: V) -> Result<MapPosition<G>, RejectedEntry<'m, K, V>>:
+        let capacity = map.table.capacity()
+        if capacity == 0:
+            return Err(RejectedEntry(Entry(key, value), None))
+        let hash = key.hash()
+        let home = hashmap_home(hash, capacity)
+        let Err(index) = map.table.locate_from(&key, hash, home, capacity) else Ok(hit):
+            let Ok(existing) = map.table.cells.shared(hit) else Err(code):
+                unreachable
+            return Err(RejectedEntry(Entry(key, value), Some(&existing.value)))
+        if let Err(back) = map.table.store(Entry(key, value), index, hash, home, capacity):
+            return Err(RejectedEntry(back, None))
+        return Ok(MapPosition(index))
+
+    // A borrowed position can be used repeatedly until consumed.
+    pub fn entry<'m>(map: &'m PositionedMap<G, K, V>, position: &MapPosition<G>) -> &'m Entry<K, V>:
+        let index = position.slot
+        let Ok(found) = map.table.cells.shared(index) else Err(code):
+            unreachable
+        return found
+
+    // Borrow the value exclusively by position. The key stays fixed.
+    pub fn value_mut<'m>(map: &'m mut PositionedMap<G, K, V>, position: &MapPosition<G>) -> &'m mut V:
+        let index = position.slot
+        let Ok(found) = map.table.cells.borrow_mut(index) else Err(code):
+            unreachable
+        return &mut (*found).value
+
+    // Take this entry without another probe. Every other live position
+    // still names the same entry, even across a hole in a probe cluster.
+    pub fn remove_at(map: &mut PositionedMap<G, K, V>, position: MapPosition<G>) -> Entry<K, V>:
+        let MapPosition(index) = position
+        let Ok(item) = map.table.cells.take(index) else Err(code):
+            unreachable
+        let capacity = map.table.capacity()
+        map.table.count -= 1
+        map.table.withdraw(hashmap_home(item.key.hash(), capacity), index, capacity)
+        return item
+
+    // Consuming the only table of this brand ends access by position.
+    pub fn into_map(input: PositionedMap<G, K, V>) -> HashMap<K, V>:
+        let PositionedMap(table) = input
+        return table
+
+impl<'m, K: Any + Discard, V: Any + Discard> Discard for RejectedEntry<'m, K, V>:
+    fn discard(self: RejectedEntry<K, V>):
+        let RejectedEntry(entry, _) = self
+        entry.discard()
+
+impl<G: Brand, K: Any + Hash + Eq + Discard, V: Any + Discard> Discard for PositionedMap<G, K, V>:
+    fn discard(self: PositionedMap<G, K, V>):
+        self.into_map().discard()

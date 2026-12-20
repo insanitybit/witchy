@@ -87,5 +87,48 @@ fn exercise(heap: &Allocator) -> U64:
     table.discard()
     return errors
 
+// A duplicate returns the proposed entry and a borrow of the old value.
+// Removing and reinserting the same key cannot disturb its neighbour.
+fn check_positions(heap: &Allocator):
+    let Ok(made): HashMap<Key, U64> = HashMap.new(heap, 2) else Err(code):
+        unreachable
+    brand made.positions() as mut table:
+        let Ok(first) = table.insert(Key(0), 10) else Err(back):
+            unreachable
+        let Ok(second) = table.insert(Key(128), 20) else Err(back):
+            unreachable
+        let Err(duplicate) = table.insert(Key(0), 30) else Ok(unexpected):
+            unreachable
+        let Some(held) = duplicate.current else None:
+            unreachable
+        if *held != 10 || duplicate.entry.value != 30:
+            unreachable
+        let Err(full) = table.insert(Key(256), 40) else Ok(unexpected):
+            unreachable
+        if let Some(found) = full.current:
+            unreachable
+        if full.entry.key.id != 256 || full.entry.value != 40:
+            unreachable
+        let gone = table.remove_at(first)
+        let Ok(fresh) = table.insert(gone.key, 50) else Err(back):
+            unreachable
+        let value = table.value_mut(&second)
+        *value += 1
+        if table.entry(&second).value != 21 || table.len() != 2:
+            unreachable
+        let Some(found) = table.get_mut(&Key(0)) else None:
+            unreachable
+        *found += 2
+        if table.remove_at(fresh).value != 52:
+            unreachable
+        second.discard()
+        let ordinary = table.into_map()
+        let Ok(left) = ordinary.get(&Key(128)) else Err(code):
+            unreachable
+        if *left != 21 || ordinary.len() != 1:
+            unreachable
+        ordinary.discard()
+
 fn main(out: Console<Write>, heap: Allocator):
+    check_positions(&heap)
     out.print_int(exercise(&heap))

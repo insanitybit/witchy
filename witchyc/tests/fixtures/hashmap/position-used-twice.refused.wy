@@ -1,0 +1,14 @@
+// The same key in the only slot still requires a fresh position.
+import hashmap
+
+fn main(heap: Allocator):
+    let Ok(made): HashMap<U64, U64> = HashMap.new(&heap, 1) else Err(code):
+        unreachable
+    brand made.positions() as mut table:
+        let Ok(first) = table.insert(4, 10) else Err(back):
+            unreachable
+        let old = table.remove_at(first)
+        let Ok(fresh) = table.insert(old.key, 11) else Err(back):
+            unreachable
+        let wrong = table.remove_at(first)
+        table.discard()

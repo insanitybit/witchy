@@ -1,0 +1,13 @@
+// Even the very same table has a distinct brand when reopened.
+import hashmap
+
+fn main(heap: Allocator):
+    let Ok(made): HashMap<U64, U64> = HashMap.new(&heap, 1) else Err(code):
+        unreachable
+    brand made.positions() as mut table:
+        let Ok(first) = table.insert(4, 10) else Err(back):
+            unreachable
+        let ordinary = table.into_map()
+        brand ordinary.positions() as mut second:
+            let wrong = second.remove_at(first)
+            second.discard()

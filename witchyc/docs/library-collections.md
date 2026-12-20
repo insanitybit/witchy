@@ -116,6 +116,16 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `HashMap<K, V>.try_release` | `(input: HashMap<K, V>) -> Result<(), HashMap<K, V>>` | Release a map that holds no entries. |
 | `HashMap<K, V>.release` | `(input: HashMap<K, V>) -> ()` | Release a map that holds no entries; one that still holds some stops the run (a trap). |
 | `HashMap<K, V>.get_or_insert` | `<'m, Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &'m mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&'m mut V, Missed<K, V>>` | The value stored under `query`, to change in place, or `value` stored under the key `query` makes, after one search either way (`counts.get_or_insert(&allocator, &word, 0)` then `*found += 1`; a get_mut then a put searched twice for each new key). |
+| `HashMap<K, V>.positions` | `<G: Fresh>(input: HashMap<K, V>) -> PositionedMap<G, K, V>` | Open a fixed-capacity session with `brand map.positions() as mut table`. |
+| `PositionedMap<G, K, V>.len` | `(map: &PositionedMap<G, K, V>) -> U64` | Count every entry, including those without a position. |
+| `PositionedMap<G, K, V>.capacity` | `(map: &PositionedMap<G, K, V>) -> U64` | Number of slots, fixed for this opening. |
+| `PositionedMap<G, K, V>.get` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m PositionedMap<G, K, V>, key: &Q) -> Option<&'m V>` | Borrow by key. |
+| `PositionedMap<G, K, V>.get_mut` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut PositionedMap<G, K, V>, key: &Q) -> Option<&'m mut V>` | Borrow the value exclusively by key, leaving its position valid. |
+| `PositionedMap<G, K, V>.insert` | `<'m>(map: &'m mut PositionedMap<G, K, V>, key: K, value: V) -> Result<MapPosition<G>, RejectedEntry<'m, K, V>>` | A duplicate or a full table returns the original key and value. |
+| `PositionedMap<G, K, V>.entry` | `<'m>(map: &'m PositionedMap<G, K, V>, position: &MapPosition<G>) -> &'m Entry<K, V>` | A borrowed position can be used repeatedly until consumed. |
+| `PositionedMap<G, K, V>.value_mut` | `<'m>(map: &'m mut PositionedMap<G, K, V>, position: &MapPosition<G>) -> &'m mut V` | Borrow the value exclusively by position. |
+| `PositionedMap<G, K, V>.remove_at` | `(map: &mut PositionedMap<G, K, V>, position: MapPosition<G>) -> Entry<K, V>` | Take this entry without another probe. |
+| `PositionedMap<G, K, V>.into_map` | `(input: PositionedMap<G, K, V>) -> HashMap<K, V>` | Consuming the only table of this brand ends access by position. |
 
 ## `import grouped_hashmap` (library/wasm-grouped-hashmap.wy)
 
