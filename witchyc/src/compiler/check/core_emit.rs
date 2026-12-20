@@ -2718,6 +2718,9 @@ impl<'e, 'p> Body<'e, 'p> {
                     (Ty::Borrow { mutable: false, pointee: pp }, Ty::Borrow { mutable: false, pointee: tp }, _)
                         if { use crate::compiler::host::Host; matches!((pp.ty(), tp.ty()), (Ty::Host(Host::Dir(_)), Ty::Host(Host::Dir(_))) | (Ty::Host(Host::File(_)), Ty::Host(Host::File(_)))) }
                         && self.e.local_ty(pt)? == self.e.local_ty(t)? => v,
+                    // One number given where another kind is taken: a number either way, with no
+                    // loan to carry.
+                    (Ty::Unsigned(_) | Ty::I64 | Ty::F64, Ty::Unsigned(_) | Ty::I64 | Ty::F64, _) => v,
                     _ => return out("argument coercion", format!("{key}: {} for {}", self.e.show(t), self.e.show(pt))),
                 }
             } else { v };

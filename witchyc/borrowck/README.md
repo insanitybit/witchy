@@ -581,6 +581,8 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   `call_once`, lowered as `f.call(x)` written out is;
 - a `&Dir` or `&File` with both rights given where one right is taken (`&Dir<Write>`) is the
   same value: a right is no part of the core's type;
+- one kind of number given where another is taken (a literal settled as `U64` for a `U8`) is
+  the same `int`;
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
