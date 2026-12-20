@@ -72,13 +72,13 @@ restore Cargo build state into empty targets, then runs `t/build --parallel`
 so Cargo checks the restored state against this checkout's sources.
 
 For repeated compiler and embedded-library edits, use `t/build --incremental`
-or `t/test rust --incremental`. These keep Cargo's incremental state under
-`witchyc/target/compiler-edit` and leave the compiler's own crate unoptimized,
-so an edit is runnable in about 3 seconds. On macOS, the incremental
-compiler and test binaries keep their symbols to skip rewriting the binaries
-after linking. Dependencies, including Cranelift, stay optimized.
-Measure compiler speed with `t/build`. The first build and early edits warm the
-incremental state.
+or `t/test rust --incremental`. MBX manages incremental compilation and can
+restore a cached binary when you revert an edit. These commands write to
+`witchyc/target/compiler-edit` and leave the compiler crate unoptimized.
+Dependencies, including Cranelift, stay optimized. On macOS the edit binaries
+keep their symbols to skip a rewrite after linking. Incremental tests default
+to a 16 MiB thread stack for unoptimized compiler frames. Set `RUST_MIN_STACK`
+to override it. Use `t/build` to measure compiler performance.
 
 `t/build` packages the standard library inside the release compiler. It checks
 the shipped modules for Wasm and the host native target, then relinks the CLI.

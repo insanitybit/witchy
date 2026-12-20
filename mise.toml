@@ -1,5 +1,5 @@
 [tools]
-mr-boxington = "2.2.0"
+mr-boxington = "2.4.0"
 rust = "1.100.1"
 go = "1.27.5"
 cmake = "4.5.1"

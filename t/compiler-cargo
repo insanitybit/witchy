@@ -8,18 +8,19 @@ action=$1
 shift
 if [ "${1:-}" = "--incremental" ]; then
     shift
-    # Keep Cargo's incremental artifacts separate from the shared release build.
-    # The compiler's own crate is not optimized: an edit is runnable in about 3 s
-    # instead of 11 s. Its dependencies, Cranelift included, stay optimized, so
-    # the compiler runs about as fast. Time the compiler with t/build.
-    export MBX_INCREMENTAL=true
+    # Let MBX reuse a cached binary when an edit is reverted. Keep the
+    # compiler unoptimized for fast edits and its dependencies optimized.
+    export MBX_INCREMENTAL=false
+    if [ "$action" = test ]; then
+        # Unoptimized compiler frames can exhaust the test thread's default stack.
+        export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
+    fi
     if [ "$(uname -s)" = Darwin ]; then
         # The Apple toolchain otherwise runs strip after each link. Keep the
         # symbols in these local edit binaries and skip that extra rewrite.
         set -- --config 'profile.release.package.witchy-two.strip="none"' "$@"
     fi
     set -- --target-dir "$PWD/witchyc/target/compiler-edit" \
-        --config 'profile.release.package.witchy-two.incremental=true' \
         --config 'profile.release.package.witchy-two.opt-level=0' "$@"
 elif [ -s "$PWD/witchyc/target/stdlib.bin" ]; then
     # Keep the packaged CLI available across local test builds. The compiler
