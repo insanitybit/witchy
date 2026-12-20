@@ -517,7 +517,8 @@ something fails before the literal (a `?`), the owner is disposed of as any owne
 
 **Using.** A value read through a `'self` field borrows the record: through `&Parsed` it lives
 as long as that borrow, and in a local it keeps the record lent until its last use
-(`outlives-record.refused.wy`, `outlives-through-mut.refused.wy`). Moving the whole record, or
+(`outlives-record.refused.wy`, `outlives-through-mut.refused.wy`). Read through a local
+`&mut`, it keeps that name lent too (`read-through-local*.wy`). Moving the whole record, or
 exchanging it whole through `&mut`, is allowed (`exchange-whole.wy`). The owner field is not
 written, moved out or lent `&mut` while the record exists (`mutate-owner.refused.wy`,
 `move-owner-out.refused.wy`), and neither is the dependent field. To change them, take the

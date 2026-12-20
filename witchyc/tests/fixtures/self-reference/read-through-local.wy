@@ -1,0 +1,27 @@
+// What a `'self` field holds, read through a local `&mut`: handed back to the caller, and kept while another field is written.
+import console
+import option
+import string
+
+type Parsed:
+    text: String
+    word: &'self.text str
+    n: U64
+
+fn word<'a>(p: &'a mut Parsed) -> &'a str:
+    let r = &mut *p
+    return r.word
+
+fn len(p: &mut Parsed) -> U64:
+    let r = &mut *p
+    let w = r.word
+    r.n = 4
+    return w.len() + r.n
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(text): String = String.from_str(&allocator, "abc") else Err(_):
+        return
+    let w = text.deref()
+    let mut p = Parsed(text, w, 1)
+    console.line(word(&mut p))
+    console.print_int(len(&mut p))

@@ -1,0 +1,36 @@
+// Refused: `x`, read out of the inner record, is in use while that record is changed.
+import console
+import option
+
+type C:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for C
+
+type Outer:
+    c: C
+    p: Option<&'self.c C>
+
+impl !Move for Outer
+
+fn fill(c: &mut C):
+    c.at = Some(&c.v)
+
+
+fn bad(o: &mut Outer) -> U64:
+    let Some(x) = o.c.at else None:
+        return 0
+    o.p = None
+    set(&mut o.c)
+    return *x
+
+fn main(console: Console<Write>):
+    let mut o = Outer(C(1, None), None)
+    o.p = None
+    fill(&mut o.c)
+    console.print_int(bad(&mut o))
+
+fn set(c: &mut C):
+    c.at = None
+    c.v = 70

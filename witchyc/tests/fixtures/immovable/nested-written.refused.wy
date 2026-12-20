@@ -1,0 +1,32 @@
+// Refused: emptying what borrows the inner record says nothing of what the inner record borrows of itself.
+import console
+import option
+
+type C:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for C
+
+type Outer:
+    c: C
+    p: Option<&'self.c C>
+
+impl !Move for Outer
+
+fn fill(c: &mut C):
+    c.at = None
+    c.at = Some(&c.v)
+
+fn seen(c: &C) -> U64:
+    let Some(x) = c.at else None:
+        return 0
+    return *x
+
+fn main(console: Console<Write>):
+    let mut o = Outer(C(1, None), None)
+    o.p = None
+    fill(&mut o.c)
+    o.p = None
+    o.c.v = 50
+    console.print_int(seen(&o.c))

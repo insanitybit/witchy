@@ -8953,6 +8953,17 @@ not a fact carried through the flow, as the lowering needs no more and a reader 
 **`impl !Move` for a generic record** is said of every instance. The in-place rule for `return` covers
 generic records too.
 
+**Found in review: a read through the record's own field could outlive it.** `let r = &mut p` then
+`let w = r.word` lent what `r` borrows and not `r`, so `memory.exchange(r, &mut other)` could take the
+text away with `w` in use, and the program printed freed memory. It was so since records
+could borrow their own fields. And of a record nested in another, only the outermost field that
+borrows or is borrowed was looked at, so a reference read out of the inner one carried no loan and
+could be returned as `'static`. A read through a local `&mut` lends that local too, as any reborrow
+does, and each level has its own rule (`self-reference/read-through-local*.wy`,
+`immovable/nested*.wy`). Every way to reach a record (13) with every way to read it (up to 16) was then
+tried against a change made while the value is in use: 351 programs, 100 of them accepted by the
+compiler before and none now, with the same programs reading first still accepted.
+
 **Checked against plain functions.** No core type borrows its own fields, so the Lean model
 says nothing of the lowered record. It does read the plain function a generator stands for. `loans
 steps` writes both from a seed, and fails when the generator is accepted alone or prints something

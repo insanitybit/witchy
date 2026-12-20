@@ -1,0 +1,30 @@
+// Refused: what is read out of the record through `r` is in use while the record is exchanged through `r`, whose text then goes.
+import console
+import option
+import string
+import vec
+
+type Parsed:
+    text: String
+    word: &'self.text str
+
+fn make(allocator: &Allocator, s: &str) -> Parsed:
+    let Ok(text): String = String.from_str(allocator, s) else Err(_):
+        unreachable
+    let word = text.deref()
+    return Parsed(text, word)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut p = make(&allocator, "first")
+    let r = &mut p
+    let w = r.word
+    let mut other = make(&allocator, "second")
+    memory.exchange(r, &mut other)
+    let Parsed(text, word) = other
+    text.discard()
+    let again = make(&allocator, "XXXXXXXXXX")
+    console.line(w)
+    let Parsed(a, b) = p
+    a.discard()
+    let Parsed(c, d) = again
+    c.discard()

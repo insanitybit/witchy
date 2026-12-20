@@ -1,0 +1,19 @@
+// Refused: `x`, read through `r`, is in use while its sibling is written through `r`.
+import console
+import option
+
+type G:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for G
+
+fn main(console: Console<Write>):
+    let mut g = G(6, None)
+    g.at = Some(&g.v)
+    let r = &mut g
+    let Some(x) = r.at else None:
+        return
+    r.at = None
+    r.v = 70
+    console.print_int(*x)

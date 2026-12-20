@@ -1,0 +1,28 @@
+// Refused: what an inner record's field holds borrows the outer one, which ends here.
+import console
+import option
+
+type C:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for C
+
+type Outer:
+    c: C
+    p: Option<&'self.c C>
+
+impl !Move for Outer
+
+fn fill(c: &mut C):
+    c.at = Some(&c.v)
+
+
+fn leak() -> &'static U64:
+    let o = Outer(C(1, None), None)
+    let Some(x) = o.c.at else None:
+        unreachable
+    return x
+
+fn main(console: Console<Write>):
+    console.line("ran")

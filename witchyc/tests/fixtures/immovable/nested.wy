@@ -1,0 +1,40 @@
+// A record that borrows its own field, in another that borrows it: each is changed right after the
+// fields that borrow what changes are emptied.
+import console
+import option
+
+type C:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for C
+
+type Outer:
+    c: C
+    p: Option<&'self.c C>
+
+impl !Move for Outer
+
+fn set(c: &mut C, v: U64):
+    c.at = None
+    c.v = v
+    c.at = Some(&c.v)
+
+fn seen(c: &C) -> U64:
+    let Some(x) = c.at else None:
+        return 0
+    return *x
+
+fn main(console: Console<Write>):
+    let mut o = Outer(C(1, None), None)
+    o.p = None
+    set(&mut o.c, 5)
+    o.p = Some(&o.c)
+    let Some(inner) = o.p else None:
+        return
+    console.print_int(seen(inner))
+    o.p = None
+    set(&mut o.c, 6)
+    let Some(x) = o.c.at else None:
+        return
+    console.print_int(*x)
