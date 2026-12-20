@@ -1396,12 +1396,22 @@ pub(super) fn run_with_loans(
                     return Some(n);
                 }
                 if !compute {
-                    // Admit a local mask test even when the surrounding
-                    // loop calls out. No value is moved across the call.
+                    // Query masks and comparisons of a bit field with a
+                    // constant even in a caller. A bias can reserve one or
+                    // more values for sentinels. The usual width-aware
+                    // bounds must prove the test, including any wrap.
                     use ir::condcodes::IntCC::{Equal, NotEqual};
-                    let masked = |v| matches!(f.dfg.value_def(v), ir::ValueDef::Result(i, 0)
-                        if matches!(f.dfg.insts[i].opcode(), Op::Band | Op::Bor));
-                    if !matches!(cc, Equal | NotEqual) || !(masked(a) || masked(b)) {
+                    let local = |v, other: Value| {
+                        let ir::ValueDef::Result(i, 0) = f.dfg.value_def(v) else { return false };
+                        match f.dfg.insts[i].opcode() {
+                            Op::Band | Op::Bor => true,
+                            Op::Iadd | Op::Isub | Op::Ushr | Op::Ishl | Op::Uextend => {
+                                known[other.as_u32() as usize].is_some()
+                            }
+                            _ => false,
+                        }
+                    };
+                    if !matches!(cc, Equal | NotEqual) || !(local(a, b) || local(b, a)) {
                         return None;
                     }
                 }

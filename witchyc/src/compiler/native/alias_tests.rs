@@ -83,6 +83,48 @@ fn read_write_read(src_is: usize, dst_is: usize) -> (ir::Function, Vec<Value>) {
 }
 
 #[test]
+fn owned_fields_split_only_while_the_allocations_stay_put() {
+    for case in ["split", "one", "shared", "replace", "fence", "call", "disabled", "result", "early"] {
+        let (mut f, block) = function(2);
+        let [out, record] = *f.dfg.block_params(block) else { unreachable!() };
+        let sig = f.import_signature(Signature::new(CallConv::SystemV));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let mode = MemFlagsData::new();
+        let a = pos.ins().load(I64, mode, record, 0);
+        let first = pos.ins().load(I64, mode, a, 0);
+        let b = pos.ins().load(I64, mode, record, if case == "one" { 0 } else { 8 });
+        if case == "replace" { pos.ins().store(mode, a, record, 8); }
+        let write = pos.ins().store(mode, first, b, 8);
+        if case == "early" { pos.ins().store(mode, first, out, 0); }
+        if case == "call" { pos.ins().call_indirect(sig, out, &[]); }
+        if case == "fence" { pos.ins().fence(); }
+        let second = pos.ins().load(I64, mode, a, 0);
+        let result = pos.ins().iadd(first, second);
+        let last = (case == "result").then(|| pos.ins().store(mode, result, out, 0));
+        pos.ins().return_(&[result]);
+        let owner = Root { bytes: 16, mutable: case != "shared", owners: [0, 8].into() };
+        let flow = Flow::new(&f);
+        let mut g = f.clone();
+        let outcome = annotate_fields(&mut g, &[(record, owner)], &[], NumericInputs::default(),
+            &flow, (case != "disabled").then_some(&Regions::default()),
+            matches!(case, "result" | "early"));
+        if matches!(case, "shared" | "replace" | "early") {
+            assert!(outcome.is_err(), "{case}");
+            assert_eq!(loads(&g).1, 0);
+            continue;
+        }
+        assert_eq!(outcome, Ok(5), "{case}");
+        let region = |i| g.dfg.insts[i].alias_region(&g.dfg);
+        if let Some(last) = last { assert_eq!(region(last), None); }
+        let ir::ValueDef::Result(read, _) = g.dfg.value_def(first) else { unreachable!() };
+        assert_eq!(region(read) != region(write), matches!(case, "split" | "result"), "{case}");
+        if matches!(case, "split" | "result") {
+            assert!(loads(&optimize(g)).0 < loads(&optimize(f)).0, "{case}");
+        }
+    }
+}
+
+#[test]
 fn direct_allocations_forward_reads_across_writes_to_a_separate_owner() {
     let (mut f, block) = function(2);
     let params = f.dfg.block_params(block).to_vec();

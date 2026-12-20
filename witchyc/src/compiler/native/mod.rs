@@ -1056,7 +1056,8 @@ fn object(
                 &lowered.bounds, optimizer.call_ranges, &tables, &lowered.lookups, &lowered.relations);
         }
         if alias_enabled {
-            let outcome = alias::annotate_with(&mut context.func, &lowered.roots, &lowered.views, lowered.numbers, flow.as_ref().unwrap());
+            let outcome = alias::annotate_fields(&mut context.func, &lowered.roots, &lowered.views,
+                lowered.numbers, flow.as_ref().unwrap(), optimizer.owner_fields(), function.indirect_result());
             if alias_report {
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }

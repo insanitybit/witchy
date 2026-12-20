@@ -614,6 +614,7 @@ impl Regions {
     // This proves stability only. The call can still trap or diverge.
     pub(super) fn read_only_call(&self, f: &Function, inst: Inst) -> bool {
         let Data::Call { func_ref, .. } = f.dfg.insts[inst] else { return false };
+        if f.dfg.ext_funcs[func_ref].patchable { return false }
         let ExternalName::User(name) = f.dfg.ext_funcs[func_ref].name else { return false };
         let name = &f.params.user_named_funcs()[name];
         name.namespace == 0 && self.writes.get(&FuncId::from_u32(name.index))

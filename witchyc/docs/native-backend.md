@@ -2510,6 +2510,30 @@ comes from the remaining scalar budget after reserving range queries.
 Look for `reuse-read` in `scalar` and `revisit` rows. Disable address
 numbering and read reuse with `WITCHY_NATIVE_OPT_DISABLE=readreuse`.
 
+With `ownerfields`, two direct allocations of plain data at distinct
+fixed offsets in an exclusive record get separate alias regions.
+For example, a write to a row preserves the previously checked byte
+in a separate occupancy buffer. A store to that byte invalidates it.
+Shared loans stay in their common region. A possible write to an owner
+field prevents annotation. A call without a proven empty write set or
+a fence merges the payload regions for the entire function. Calls still
+fence load reuse. Direct writes to the hidden output can stay untagged
+only in a final sequence of result stores with no later memory access
+before return. Each remains a barrier. The existing limits on memory
+accesses and the product of blocks and regions apply. Use
+`WITCHY_NATIVE_OPT_DISABLE=ownerfields` to restore one payload region
+per exclusive root and the earlier indirect result handling.
+
+For a verified replacement, `payloads` lets the backend drop unused
+reads of the old cell just as for a get or take. The input is evaluated
+before the store. A live previous value and any cleanup still run.
+Checked builds keep the original range and initialization checks.
+
+In functions containing calls, `bitfacts` can also test an equality
+or inequality between a constant and an offset, a shift or a
+zero-extended scalar. A biased bit field may exclude a sentinel.
+The ordinary width and wrap rules and the existing range budget apply.
+
 After scalar forwarding the guard pass checks up to sixteen conditional
 traps against dominating integer comparisons. It can match equivalent
 loads in a read-only function, in a region with no writes or using the

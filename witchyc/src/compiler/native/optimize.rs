@@ -279,6 +279,7 @@ pub(super) struct Pipeline {
     pub(super) tag_calls: bool,
     trap_tags: bool,
     arm_results: bool,
+    owner_fields: bool,
     recursion: bool,
     tail_budget: Option<usize>,
     split_recursion: bool,
@@ -477,6 +478,7 @@ impl Pipeline {
         let mut guard_checks = literals;
         let mut bound_inputs = literals;
         let mut returned = literals;
+        let mut owner_fields = literals;
         let mut revisit = literals;
         let mut relations = literals;
         let mut residual = literals;
@@ -752,6 +754,7 @@ impl Pipeline {
                 "guardchecks" => guard_checks = false,
                 "boundinputs" => bound_inputs = false,
                 "retguards" => returned = false,
+                "ownerfields" => owner_fields = false,
                 "literals" => literals = false,
                 _ => return Err(error(format!("unknown native optimization {name}"))),
             }
@@ -859,6 +862,7 @@ impl Pipeline {
             tag_calls: tag_calls && specialize && edges && joined,
             trap_tags,
             arm_results,
+            owner_fields: owner_fields && cap(1) != 0,
             residual: residual && relations && specialize,
             recursion: recursion && specialize && joined,
             split_recursion,
@@ -2344,6 +2348,10 @@ impl Pipeline {
         plan.field_loads = self.field_loads;
         plan.payloads = self.payload_budget != 0;
         Ok(plan)
+    }
+
+    pub(super) fn owner_fields(&self) -> Option<&super::regions::Regions> {
+        self.owner_fields.then_some(&self.regions)
     }
 
     pub(super) fn returned_guards(

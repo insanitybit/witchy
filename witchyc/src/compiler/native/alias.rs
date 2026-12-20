@@ -7,8 +7,9 @@
 //! region. Its contract is the frontend's: one memory location is only ever accessed under
 //! one region. In 0.138.1 a store with no region is a barrier to every region (`classify`),
 //! but a load with no region is in a region of its own and is forwarded across stores tagged
-//! with any region. For that reason a function gets regions on all of its heap accesses or on
-//! none. Also keep independent explicit frame slots separate. Cranelift's
+//! with any region. For that reason tag every heap access or none, except for
+//! terminal stores to an indirect result. Those stores remain barriers.
+//! Also keep independent explicit frame slots separate. Cranelift's
 //! stack_load and stack_store builders expand to plain memory accesses
 //! through stack_addr and take exactly the same region as an inlined loan.
 //!
@@ -44,8 +45,11 @@
 //! parameters share one group, since two of them may be the same storage
 //! (`f(v.at(0), &v)` reaches one location through a view and a payload).
 //! A buffer belongs to the parameter whose owner field named it,
-//! so a buffer must not change owner between two fences: a store that may write an owner field
-//! (as `memory.exchange` of two owners does, with plain loads and stores) is refused. A buffer
+//! and for an exclusive record each direct allocation can also be
+//! identified by its field while no call can change that association.
+//! A buffer must keep its owner between fences. Reject a store that
+//! could write an owner field, including a plain store implementing
+//! `memory.exchange` of two owners. A buffer
 //! may change owner inside a call (freeing, allocating, growing and moving are all runtime
 //! calls), since a call fences every region. A store to a `&` parameter's region, or any access
 //! classified otherwise, also leaves the whole function without regions.
@@ -56,6 +60,7 @@
 //! a variable offset (a fixed array) relies on the index being in bounds: checked by
 //! `index_address`, or proved. The entry block is never a branch target (the verifier refuses it),
 //! so an entry-block parameter is the caller's value throughout.
+use super::regions::Regions;
 use cranelift_codegen::ir::{self, AliasRegionData, InstructionData, Opcode, Value};
 use cranelift_codegen::dominator_tree::DominatorTree;
 use cranelift_codegen::flowgraph::ControlFlowGraph;
@@ -99,6 +104,7 @@ enum Region {
     Frame(ir::StackSlot),
     Record(Group),
     Payload(Group),
+    Owned(u32, i64),
 }
 
 /// CLIF represents both a slice address and a byte offset as i64. Remember
@@ -210,12 +216,25 @@ pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> 
     annotate_with(function, roots, &[], NumericInputs::default(), &Flow::new(function))
 }
 
+#[cfg(test)]
 pub(super) fn annotate_with(
     function: &mut ir::Function,
     roots: &[(Value, Root)],
     views: &[(Value, Root)],
     numbers: NumericInputs,
     flow: &Flow,
+) -> Outcome {
+    annotate_fields(function, roots, views, numbers, flow, Some(&Regions::default()), false)
+}
+
+pub(super) fn annotate_fields(
+    function: &mut ir::Function,
+    roots: &[(Value, Root)],
+    views: &[(Value, Root)],
+    numbers: NumericInputs,
+    flow: &Flow,
+    summaries: Option<&Regions>,
+    indirect_result: bool,
 ) -> Outcome {
     let Flow { cfg, domtree, same, .. } = flow;
     let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().chain(views).enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
@@ -228,11 +247,39 @@ pub(super) fn annotate_with(
     // Bound the extra regions in Cranelift's per-block tables. Large
     // frames retain the original barriers on all frame stores.
     let frame = function.sized_stack_slots.len() <= 16;
+    // Only a mutable record has exclusive direct owners. Shared fields
+    // can also be views. A call could exchange allocations behind the
+    // two fields while a pointer loaded earlier is still live.
+    let mut separate = summaries.is_some() && roots.values().any(|(_, r)| r.mutable && r.owners.len() > 1);
+    let output = if separate && indirect_result {
+        function.layout.entry_block().and_then(|entry| function.dfg.block_params(entry).first().copied())
+    } else {
+        None
+    };
     let mut tagged = Vec::new();
     for block in function.layout.blocks() {
+        let mut returning = false;
         for inst in function.layout.block_insts(block) {
             let data = &function.dfg.insts[inst];
             let opcode = data.opcode();
+            if opcode.is_call() || matches!(opcode, Opcode::StackSwitch | Opcode::Fence) {
+                if returning { return Err(format!("{inst}: call after a result store")); }
+                if separate && !summaries.is_some_and(|calls| calls.read_only_call(function, inst)) {
+                    separate = false;
+                }
+            }
+            // Leave the indirect output untagged. Only a write-only
+            // tail in a terminal block qualifies. No other memory
+            // access can follow, even if the result aliases an input.
+            if let InstructionData::Store { opcode: Opcode::Store, args, .. } = data
+                && Some(args[1]) == output
+            {
+                returning = true;
+                continue;
+            }
+            if returning && (opcode.can_load() || opcode.can_store() || opcode.is_terminator() && opcode != Opcode::Return) {
+                return Err(format!("{inst}: nonterminal result write"));
+            }
             // `bitcast` carries flags (for lane order) and touches no memory.
             if data.memflags().is_none() || !(opcode.can_load() || opcode.can_store()) {
                 continue;
@@ -269,8 +316,9 @@ pub(super) fn annotate_with(
                     Some(&(index, root)) => Region::Record(group(index, root)),
                     None => return Err(format!("{inst}: a parameter the loan rule does not describe")),
                 },
-                Base::Allocation(Group::Shared) => Region::Record(Group::Shared),
-                Base::Allocation(group) => Region::Payload(group),
+                Base::Allocation(Group::Shared, _) => Region::Record(Group::Shared),
+                Base::Allocation(Group::Unique(index), field) if separate => Region::Owned(index, field),
+                Base::Allocation(group, _) => Region::Payload(group),
                 Base::Unknown(what) => return Err(format!("{inst}: {what}")),
             };
             if store && matches!(region, Region::Record(Group::Shared) | Region::Payload(Group::Shared)) {
@@ -298,9 +346,13 @@ pub(super) fn annotate_with(
         return Err("too many memory flags".to_string());
     }
     let mut ids = BTreeMap::new();
-    for &(_, region) in &tagged {
+    for (_, region) in &mut tagged {
+        // A late barrier must also collapse regions seen before it.
+        if !separate && let Region::Owned(index, _) = *region {
+            *region = Region::Payload(Group::Unique(index));
+        }
         let next = ids.len() as u32;
-        ids.entry(region).or_insert(next);
+        ids.entry(*region).or_insert(next);
     }
     if ids.len().saturating_mul(function.dfg.num_blocks()) > MAX_REGION_BLOCKS {
         return Err("alias region table budget".into());
@@ -342,7 +394,7 @@ pub(super) fn outside_records(
         let Some(block) = function.layout.inst_block(inst) else { return false };
         let Some(place) = analysis.pointer(address, block, 0) else { return false };
         match analysis.base(place.base, place.at, 0) {
-            Base::Frame(_) | Base::Allocation(Group::Unique(_)) => {}
+            Base::Frame(_) | Base::Allocation(Group::Unique(_), _) => {}
             Base::Param(input) if views.iter().any(|(v, view)| *v == input && view.mutable) => {}
             _ => return false,
         }
@@ -363,7 +415,7 @@ enum Base {
     Param(Value),
     Literal,
     Frame(ir::StackSlot),
-    Allocation(Group),
+    Allocation(Group, i64),
     Unknown(String),
 }
 
@@ -576,7 +628,7 @@ impl Analysis<'_> {
                             && let Some(&(index, root)) = self.roots.get(&param)
                             && root.owners.contains(&field)
                         {
-                            return Base::Allocation(if root.mutable { Group::Unique(index) } else { Group::Shared });
+                            return Base::Allocation(if root.mutable { Group::Unique(index) } else { Group::Shared }, field);
                         }
                     }
                     Base::Unknown("a pointer loaded outside a known owner field".into())

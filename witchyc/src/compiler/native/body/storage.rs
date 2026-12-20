@@ -531,6 +531,20 @@ impl Body<'_, '_> {
         Ok(address)
     }
 
+    // Every use here reads the old value of a checked, initialized
+    // cell. A replacement may need none of it, a take just its tag.
+    // The caller preserves the range check and the store or move.
+    fn initialized_cell(&mut self, address: Value, element: Ty) -> Result<Vec<Value>> {
+        if !self.choices.payloads || self.check_allocations {
+            return self.load_typed(address, element);
+        }
+        let values = self.load_cells(address, element, super::MemFlagsData::new().with_notrap())?;
+        if self.loops.measure {
+            self.accessible_cells += values.len();
+        }
+        Ok(values)
+    }
+
     fn allocation_access(&mut self, op: StorageOp, receiver: &Expr, index: &Expr, value: Option<&Expr>, buffer: u32) -> Result<Vec<Value>> {
         use StorageOp::*;
         let base = if op == ReleaseAllocation { self.one(receiver)? } else { self.handle(receiver)? };
@@ -556,22 +570,15 @@ impl Body<'_, '_> {
             GetUnchecked | TakeUnchecked => {
                 let mode = if op == TakeUnchecked { 1 } else { 2 };
                 let address = self.allocation_range(base, index, one, stride, mode)?;
-                // The checked operation establishes an initialized
-                // element at this address. A consumer may need just
-                // its tag. Keep the take and range effects in place.
-                if self.choices.payloads && !self.check_allocations {
-                    let values = self.load_cells(address, element, super::MemFlagsData::new().with_notrap())?;
-                    if self.loops.measure {
-                        self.accessible_cells += values.len();
-                    }
-                    if values.len() > 1 && op == TakeUnchecked && self.takes.len() < 8 {
-                        self.takes.push(super::super::regions::payload::Take {
-                            handle: base, address, last: *values.last().unwrap(),
-                        });
-                    }
-                    return Ok(values);
+                let values = self.initialized_cell(address, element)?;
+                if self.choices.payloads && !self.check_allocations
+                    && values.len() > 1 && op == TakeUnchecked && self.takes.len() < 8
+                {
+                    self.takes.push(super::super::regions::payload::Take {
+                        handle: base, address, last: *values.last().unwrap(),
+                    });
                 }
-                return self.load_typed(address, element);
+                return Ok(values);
             }
             RefUnchecked | MutUnchecked => return Ok(vec![self.allocation_range(base, index, one, stride, 2)?]),
             InitUnchecked | ReplaceUnchecked => {
@@ -592,7 +599,7 @@ impl Body<'_, '_> {
                 let payload = self.abi_lanes(value)?;
                 let mode = if op == InitUnchecked { 0 } else { 2 };
                 let address = self.allocation_range(base, index, one, stride, mode)?;
-                let previous = if op == ReplaceUnchecked { self.load_typed(address, element)? } else { Vec::new() };
+                let previous = if op == ReplaceUnchecked { self.initialized_cell(address, element)? } else { Vec::new() };
                 if op == InitUnchecked && self.pairs.store_pairs {
                     self.initialize_cell(address, element, &payload)?;
                 } else {
