@@ -145,8 +145,9 @@ number, a copied record, a `&U`, a `&str` or slice, a view (`Span`), a generator
 borrowed container, a closure that captured a reference, a sum that holds `&` references
 (`Option<&T>`, `Result<Span, U64>`). With `Any` it may also be an owner, or a record or sum
 that owns one thing and borrows another; the value is moved and ended once, as under `Any`.
-A reference to a view is one too (`&Seen`). Never: a `&mut U` or a value that holds one, a
-capability. Until 2026-12-10 a parameter took one only where it was declared `Borrowed`;
+A reference to a view is one too (`&Seen`). A `&mut U`, or a value that
+holds one, is given for a parameter bounded `Any`, which moves its values, and never for a
+plain `T`, which copies them. A capability is never a type argument. Until 2026-12-10 a parameter took one only where it was declared `Borrowed`;
 that kind is gone (docs/decisions.md).
 
 `T: 'static` says the type holds no reference that could end: a type parameter so bounded
@@ -314,8 +315,3 @@ Strings while one of them is cleared.
 
 This rule is in the borrow checker (`src/compiler/check/statements.rs`, `Choose` and `Yield`) and
 is tested, not proved.
-
-## Not yet
-
-- A reference to a value of a type parameter that is itself a bare reference (the
-  limits under "A view as a type argument" above).

@@ -2045,7 +2045,8 @@ impl<'e, 'p> Body<'e, 'p> {
                     let v = self.expr(inner, None)?;
                     let Val::Temp(l, t) = v else { return Ok(None) };
                     let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
-                    return Ok(Some((CPlace { root: l, pf: None, deref: true, qf: None }, pointee.ty())));
+                    let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+                    return Ok(Some((CPlace { root: l, pf: None, deref: true, qf }, pointee.ty())));
                 };
                 let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
                 let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());

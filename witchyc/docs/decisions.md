@@ -8794,3 +8794,21 @@ where it is to stay. `WITCHY_NATIVE_OPT_DISABLE=recordaddresses,recordcopies` tu
   that holds a `&mut` in each, written through, given another, and five ways of using what is lent.
   The two entries above are what it found; nothing unsound was accepted (`holder*.wy` in `ghost`,
   `arena`, `pool`, `tasks`, `discard`). The model now reads the `_` arm that every `if let` has.
+
+**A record that borrows its own fields may have parameters, and a field may borrow two of them**
+(2026-12-19). The first version refused both as not built. A holder's loans pass a `'self` field by,
+since the record holds them itself, so the one thing to keep out is a parameter named where the
+loans are passed by: in the `'self` field or in a field it borrows. `words: Pair<'self.text, 'b>`
+would hide what `'b` borrows, and generic code could return it after that ended. Any other field
+may name a parameter, and what it borrows is followed as in any record. Taken apart, a field that
+borrowed two siblings keeps both lent as one set. Asking `T: 'static` of a parameter named there
+was left out: no program needs it, and records have no bounds.
+
+**`return node(1)` gives a `!Move` value on** (2026-12-19). A function made one only with a record
+literal at each `return`. A call that gives one was already allowed in a `let`: the callee made it
+under the same rule, and nothing can know its address before it lands. The same holds of a call in
+a `return`. A local is still refused there, and so is any other expression.
+
+**The restrictions table says "Choice" and "Not built" where it said "Limit"** (2026-12-19). A
+limit bounds work or size. Three rows are choices with something as good to write, and the gaps in
+what a proof follows are not built, so each row now says which it is.

@@ -1,0 +1,12 @@
+// The borrowed field names no lifetime.
+import console
+import span
+import string
+import vec
+
+type P<'a>:
+    text: Vec<&'a str>
+    word: &'self.text [U64]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

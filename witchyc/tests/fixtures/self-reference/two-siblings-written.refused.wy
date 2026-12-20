@@ -1,0 +1,32 @@
+// Neither sibling is written while the record exists.
+import console
+import span
+import string
+import vec
+
+fn text(allocator: &Allocator) -> String:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        unreachable
+    let mut t = made
+    let _ = t.push_text(allocator, "hello world")
+    return t
+
+type Joined:
+    first: String
+    second: String
+    both: Both<'self.first, 'self.second>
+
+type Both<'a, 'b>:
+    a: &'a str
+    b: &'b str
+
+fn join(allocator: &Allocator) -> Joined:
+    let f = text(allocator)
+    let s = text(allocator)
+    let both = Both(f.deref(), s.deref())
+    return Joined(f, s, both)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut j = join(&allocator)
+    j.second = text(&allocator)
+    console.line(j.both.b)

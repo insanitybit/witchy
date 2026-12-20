@@ -2809,26 +2809,29 @@ impl Types {
     }
 }
 
-/// A record's fields that name `'self.field` (OWNERSHIP-DESIGN §8), held to the rules of the
-/// first stage: each names one sibling, not itself, through `&` only, with no other lifetime; the
-/// sibling's own type names no `'self`; the record has no lifetime or type parameters. That the
-/// sibling's type is `StableDeref` is checked where impls are known (check/declarations.rs).
+/// A record's fields that name `'self.field` (OWNERSHIP-DESIGN §8): (the field, a sibling it
+/// borrows), a pair for each sibling named. Each names siblings that borrow nothing, not itself,
+/// through `&` only. A holder's loans pass these fields by, so neither such a field nor a sibling
+/// it borrows names a lifetime or a type parameter of the record: what that carried would be
+/// held by no one. The record's other fields may. That the sibling's type is `StableDeref` is
+/// checked where impls are known (check/bodies.rs).
 fn standing_fields(record: &str, generics: &[String], fields: &[(String, a::Type)]) -> Result<Vec<(u32, u32)>> {
     let shown = record.split('@').next().unwrap_or(record);
     let mut out = Vec::new();
     for (k, (name, t)) in fields.iter().enumerate() {
-        let owners = t.self_owners();
-        let Some(owner) = owners.first() else { continue };
-        if !generics.is_empty() { return Err(error(format!("`{shown}` has a field that borrows a sibling's heap contents (`'self.{owner}`), and type parameters: such a record is not generic yet"))); }
-        if owners.len() > 1 { return Err(error(format!("the field `{name}` of `{shown}` borrows the heap contents of `{}` and `{}`: a field borrows one sibling's", owners[0], owners[1]))); }
-        let Some(at) = fields.iter().position(|(n, _)| n == owner) else { return Err(error(format!("`'self.{owner}` in the field `{name}` of `{shown}` names no field of `{shown}`: `'self.field` is a sibling field's heap contents"))); };
-        if at == k { return Err(error(format!("the field `{name}` of `{shown}` names `'self.{owner}`, itself: it borrows a sibling's heap contents"))); }
-        if !fields[at].1.self_owners().is_empty() { return Err(error(format!("the field `{owner}` of `{shown}` borrows a sibling's heap contents, and `{name}` borrows its own: a field that others borrow from owns what it holds and borrows nothing"))); }
-        let mut written = Vec::new();
-        t.lifetimes_written(&mut written);
-        if let Some(other) = written.iter().find(|l| !l.starts_with("'self.")) { return Err(error(format!("the field `{name}` of `{shown}` borrows `{owner}`'s heap contents and names `{other}` too: such a field names `'self.{owner}` alone"))); }
-        if unique_self(t) { return Err(error(format!("the field `{name}` of `{shown}` holds a `&'self.{owner} mut` reference: a field borrows a sibling's heap contents shared (`&'self.{owner} T`); a unique one is not built yet"))); }
-        out.push((k as u32, at as u32));
+        for owner in t.self_owners() {
+            let Some(at) = fields.iter().position(|(n, _)| *n == owner) else { return Err(error(format!("`'self.{owner}` in the field `{name}` of `{shown}` names no field of `{shown}`: `'self.field` is a sibling field's heap contents"))); };
+            if at == k { return Err(error(format!("the field `{name}` of `{shown}` names `'self.{owner}`, itself: it borrows a sibling's heap contents"))); }
+            if !fields[at].1.self_owners().is_empty() { return Err(error(format!("the field `{owner}` of `{shown}` borrows a sibling's heap contents, and `{name}` borrows its own: a field that others borrow from owns what it holds and borrows nothing"))); }
+            for (part, of) in [(t, name), (&fields[at].1, &owner)] {
+                let mut written = Vec::new();
+                part.lifetimes_written(&mut written);
+                let other = written.into_iter().find(|l| !l.starts_with("'self.")).or_else(|| generics.iter().find(|g| crate::compiler::check::type_mentions(part, g)).cloned());
+                if let Some(other) = other { return Err(error(format!("the field `{name}` of `{shown}` borrows `{owner}`'s heap contents, and `{of}` names `{other}` too: the record holds these loans itself, and nothing would hold what `{other}` borrows. Keep what names `{other}` in a field of its own, which no `'self` names"))); }
+            }
+            out.push((k as u32, at as u32));
+        }
+        if unique_self(t) { return Err(error(format!("the field `{name}` of `{shown}` holds a `&'self.{} mut` reference: a field borrows a sibling's heap contents shared (`&'self.{} T`); a unique one is not built yet", t.self_owners()[0], t.self_owners()[0]))); }
     }
     Ok(out)
 }

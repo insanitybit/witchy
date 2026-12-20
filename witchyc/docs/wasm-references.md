@@ -524,9 +524,15 @@ through it, at an invariant position (inside a `Shared`, `GhostCell`, `Arena` or
 record holding one, or behind `&mut`). A value written there could borrow anything, and the
 record would hold it as `F`'s (`written-*.refused.wy`).
 
-Not yet: such a record with type or lifetime parameters; `&'self.text mut` (`unique.refused.wy`);
-a field that names `'self` of two owners, or `'self` and another lifetime; `'self` in a sum
-or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
+**Parameters, and several owners.** Such a record may have type and lifetime parameters, named by
+its other fields (`parameters.wy`). A `'self` field and the fields it borrows name none of them:
+a holder of the record carries no loan for those fields, so nothing would hold what `T` or `'a`
+borrows there (`parameter-in-*.refused.wy`, `lifetime-in-*.refused.wy`). A field may borrow two
+siblings (`both: Both<'self.first, 'self.second>`, `two-siblings.wy`); taken apart, it keeps both
+lent (`two-siblings-*.refused.wy`).
+
+Not accepted ([restrictions](reference-restrictions.md)): `&'self.text mut` (`unique.refused.wy`);
+`'self` in a sum or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
 
 ## Values that never move: `!Move`
 
@@ -549,9 +555,9 @@ another `!Move` record, or in a box: `memory.try_box_with(&allocator, fn() -> No
 allocates first and makes the value only then, in the box (`Result<Box<Node>, ()>`); the work
 may be a closure kept in a local (`let make = fn() -> Node: ...`), called through a loan
 (`box-with-local.wy`). A
-function that returns one makes it in its caller's place, and so has one form of `return`:
-`return Node(...)`. Returning a local would move it; returning another call's result is not
-built yet (`return-local.refused.wy`, `return-call.refused.wy`). Nothing can learn a value's
+function that returns one makes it in its caller's place, and so has two forms of `return`:
+`return Node(...)`, and `return node(1)`, a call that gives one (`return-call.wy`). Returning a
+local would move it (`return-local.refused.wy`). Nothing can learn a value's
 address before it is in its place, so the record literal is built as any is and lands there.
 
 **Never moved.** A `!Move` value is lent (`&`, `&mut`), never passed by value: a parameter of
@@ -585,7 +591,7 @@ not given one (`move-generic*.refused.wy`).
 `memory.box_into_word` is. The scheduler's list uses it and the trusted library reads the
 word back as a box. Two values' addresses tell them apart; the word is nothing more.
 
-Not yet: a `'self.field` that borrows a `!Move` record's own inline field (`self-inline.refused.wy`:
+Not accepted ([restrictions](reference-restrictions.md)): a `'self.field` that borrows a `!Move` record's own inline field (`self-inline.refused.wy`:
 a reference field holds a reference from the start, and the record's place is known only once
 it is made; link by address instead); a generator that keeps a reference into its own state
 across a `yield` (a generator is a value that moves: refused, and a reference into an owner's
@@ -660,7 +666,7 @@ borrows stays lent while that place is in use. A function value whose `call` tie
 arguments' lifetimes is not given for a function type that leaves them apart ("implementation
 is not general enough"); name one lifetime in both places of the bound.
 
-## Not yet
+## Passing on what a call returns
 
 A reference that a call returns may be
 passed straight on: `f(names.at(0))`. Functions with

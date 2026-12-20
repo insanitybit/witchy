@@ -1,0 +1,30 @@
+// So does what its type argument borrows.
+import console
+import span
+import string
+import vec
+
+fn text(allocator: &Allocator) -> String:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        unreachable
+    let mut t = made
+    let _ = t.push_text(allocator, "hello world")
+    return t
+
+type Parsed<'a, T>:
+    text: String
+    word: &'self.text str
+    extra: &'a U64
+    more: T
+
+fn parse<'a, T: Any>(allocator: &Allocator, extra: &'a U64, more: T) -> Parsed<'a, T>:
+    let t = text(allocator)
+    let w = t.deref()
+    return Parsed(t, w, extra, more)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut n: U64 = 4
+    let m: U64 = 4
+    let p = parse(&allocator, &m, &n)
+    n = 5
+    console.print_int(*p.more)

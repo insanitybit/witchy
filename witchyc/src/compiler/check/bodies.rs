@@ -251,10 +251,10 @@ fn headers(
     // Only the standard library implements `StableDeref` (the parser refuses any other impl).
     let stable: BTreeSet<&str> = program.implements.iter().filter(|i| i.trait_name == "StableDeref").map(|i| i.target.as_str()).collect();
     for declaration in &program.declarations {
-        let a::Declaration::Record { name, fields, span, .. } = declaration else { continue };
+        let a::Declaration::Record { name, generics, fields, span, .. } = declaration else { continue };
         if fields.iter().all(|(_, t)| t.self_owners().is_empty()) { continue; }
         let shown = name.split('@').next().unwrap_or(name);
-        let record = layouts.ty_in(&a::Type::Named(name.clone(), Vec::new()), IMPL, &[]).map_err(|mut e| { if e.span == (0..0) { e.span = span.clone(); } e })?;
+        let record = layouts.ty_in(&a::Type::Named(name.clone(), generics.iter().map(|g| a::Type::Named(g.clone(), Vec::new())).collect()), IMPL, generics).map_err(|mut e| { if e.span == (0..0) { e.span = span.clone(); } e })?;
         let types: Vec<Ty> = layouts.get(record).map(|r| r.fields.iter().map(|f| f.ty).collect()).unwrap_or_default();
         for (field, owner) in layouts.standing(record).to_vec() {
             let (owner_name, owner_ty) = (&fields[owner as usize].0, types[owner as usize]);
@@ -322,11 +322,12 @@ fn headers(
             return Err(Diagnostic::new("W0401", f.span.clone(), "a function has one `Fresh` type parameter: an opening makes one new numbering, so a second would be the same one. Open twice for two"));
         }
         // A function whose result is `!Move` makes it in its caller's place: each `return` gives
-        // a literal of the record (OWNERSHIP-DESIGN §8, case 3).
+        // a literal of the record (OWNERSHIP-DESIGN §8, case 3), or a call that gives one: that
+        // callee made it under this same rule, and no one has learned an address for it yet.
         if let a::Type::Named(result, arguments) = &f.result && arguments.is_empty() && program.immovable.iter().any(|(name, _)| name == result) {
             let shown = result.split('@').next().unwrap_or(result);
             if let Some(at) = immovable_return(&f.body, result) {
-                return Err(Diagnostic::new("W0401", at, format!("`{shown}` is `!Move`, so a function returning one makes it in its caller's place: `return {shown}(...)` is the one form of `return` it has (a local would be moved, and a call's result passed on is not built yet)")));
+                return Err(Diagnostic::new("W0401", at, format!("`{shown}` is `!Move`, so a function returning one makes it in its caller's place: `return {shown}(...)`, or `return` of a call that gives one (a local would be moved)")));
             }
         }
         for (index, bounds) in f.bounds.iter().enumerate() {
@@ -1165,8 +1166,8 @@ fn immovable_return(body: &[a::Statement], record: &str) -> Option<std::ops::Ran
     for statement in body {
         let found = match statement {
             a::Statement::Return(Some(value), keyword) => {
-                let literal = matches!(&value.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n == record));
-                if literal { None } else { Some(if value.span != (0..0) { value.span.clone() } else { keyword.clone() }) }
+                let made = matches!(&value.kind, a::Expression::Call(..));
+                if made { None } else { Some(if value.span != (0..0) { value.span.clone() } else { keyword.clone() }) }
             }
             a::Statement::If { yes, no, .. } => immovable_return(yes, record).or_else(|| immovable_return(no, record)),
             a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => immovable_return(body, record),

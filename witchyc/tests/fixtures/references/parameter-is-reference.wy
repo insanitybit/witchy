@@ -1,0 +1,29 @@
+// Generic code over a `T` that is a reference itself: lent, bound, returned and asked for a trait.
+import console
+
+trait Size:
+    fn size(self: &Self) -> U64
+impl Size for U64:
+    fn size(self: &U64) -> U64:
+        return *self
+impl<T: Any + Size> Size for &T:
+    fn size(self: & &T) -> U64:
+        let inner: &T = *self
+        return inner.size() + 1
+
+fn twice<T: Any + Size>(x: &T) -> U64:
+    let again: &T = x
+    return again.size() + x.size()
+
+fn pick<'a, T: Any>(x: &'a T, y: &'a T, first: Bool) -> &'a T:
+    if first:
+        return x
+    return y
+
+fn main(console: Console<Write>):
+    let n: U64 = 4
+    let m: U64 = 7
+    let r: &U64 = &n
+    let q: &U64 = &m
+    console.print_int(twice(&r))
+    console.print_int(**pick(&r, &q, false))

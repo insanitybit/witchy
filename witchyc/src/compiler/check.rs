@@ -756,7 +756,7 @@ fn tail(mut body: Vec<a::Statement>) -> Vec<a::Statement> {
 }
 
 /// Whether a written type names the type parameter `name` anywhere in it.
-fn type_mentions(t: &crate::ast::Type, name: &str) -> bool {
+pub(crate) fn type_mentions(t: &crate::ast::Type, name: &str) -> bool {
     use crate::ast::Type as T;
     match t {
         T::Unit => false,

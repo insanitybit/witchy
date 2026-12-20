@@ -345,9 +345,6 @@ impl Shapes {
                     return Err(refuse_itself(&span, &format!("`{}` holds", shown(name)), &held));
                 }
             }
-            if !shape.lifetimes.is_empty() && shape.parts().iter().any(|t| !t.self_owners().is_empty()) {
-                return Err(refuse(&span, format!("`{}` has a field that borrows a sibling's heap contents (`'self.field`), and lifetime parameters: such a record holds no lifetime of its caller's yet", shown(name))));
-            }
             if let Some(unused) = shape.lifetimes.iter().find(|l| !used.contains(*l)) {
                 return Err(refuse(&span, format!("lifetime parameter `{unused}` of `{}` is never used: a type declares the lifetimes its references have (`&{unused} T`), and no more", shown(name))));
             }

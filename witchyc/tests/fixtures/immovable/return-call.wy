@@ -1,0 +1,36 @@
+// A function may pass on the `!Move` value another call made: it is made once, in the last caller's place.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        (*self).mark = 0
+
+type Pair:
+    left: Node
+    right: U64
+impl !Move for Pair
+
+fn make(mark: U64) -> Node:
+    return Node(mark)
+
+fn again(mark: U64) -> Node:
+    if mark > 5:
+        return make(mark)
+    return again(mark + 1)
+
+fn pair(mark: U64) -> Pair:
+    return Pair(again(mark), 9)
+
+fn passed(mark: U64) -> Pair:
+    return pair(mark)
+
+fn main(console: Console<Write>):
+    let a = again(1)
+    console.print_int(a.mark)
+    let p = passed(8)
+    console.print_int(p.left.mark + p.right)
+    console.print_int(memory.address(&p) - memory.address(&p.left))
