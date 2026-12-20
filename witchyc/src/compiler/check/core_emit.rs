@@ -2131,11 +2131,12 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Call(callee, args) => {
                 self.calls.push((e.span.start, e.span.end));
                 let expected = self.settled(&e.span).or(expected);
-                let read = self.read_as(e, false).filter(|read| matches!(&read.kind, a::Expression::Call(to, _) if matches!(to.kind, a::Expression::Name(_))) && matches!(callee.kind, a::Expression::Field(..)));
+                let read = self.read_as(e, false).filter(|read| matches!(&read.kind, a::Expression::Call(to, _) if matches!(to.kind, a::Expression::Name(_))) && (matches!(callee.kind, a::Expression::Field(..)) || matches!(&callee.kind, a::Expression::Name(n) if self.lookup(n).is_some())));
                 let (began, made, stored) = (self.pending.len(), self.locals.len(), self.stored.len());
                 let made = match self.call(callee, args, expected) {
                     // A method of a type parameter's trait, of an array, or found another way.
-                    Err(o) if matches!(o.reason, "method" | "callee without a signature") && let Some(a::Expr { kind: a::Expression::Call(callee, args), .. }) = &read => {
+                    // And `f(x)` of a local, which the checker read as its function type's `call`.
+                    Err(o) if matches!(o.reason, "method" | "callee without a signature" | "call of a function value") && let Some(a::Expr { kind: a::Expression::Call(callee, args), .. }) = &read => {
                         self.pending.truncate(began);
                         self.locals.truncate(made);
                         self.stored.truncate(stored);
