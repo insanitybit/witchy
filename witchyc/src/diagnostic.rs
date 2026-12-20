@@ -77,13 +77,13 @@ pub(crate) fn source_spelling(message: &str) -> Cow<'_, str> {
     // type arguments where there are some.
     if let Some(at) = message.find(crate::parser::const_generics::MARK) {
         let rest = &message[at + crate::parser::const_generics::MARK.len()..];
-        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '_')).unwrap_or(rest.len());
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || matches!(c, '_' | 'T' | 'F'))).unwrap_or(rest.len());
         let numbers = rest[..end].trim_end_matches('_');
         let after = &rest[numbers.len()..];
         // `@3` of a private name, which `written_names` takes away, stays with the name.
         let file = after.strip_prefix('@').map_or(0, |digits| 1 + digits.bytes().take_while(u8::is_ascii_digit).count());
         let (file, after) = after.split_at(file);
-        let numbers = numbers.replace('_', ", ");
+        let numbers = numbers.split('_').map(|n| match n { "T" => "true", "F" => "false", _ => n }).collect::<Vec<_>>().join(", ");
         let shown = match after.strip_prefix('<').and_then(|inner| { let mut depth = 1usize; inner.char_indices().find_map(|(i, c)| { match c { '<' => depth += 1, '>' => depth -= 1, _ => {} } (depth == 0).then_some(i) }) }) {
             Some(close) => format!("{}{file}<{}, {numbers}>{}", &message[..at], &after[1..close + 1], &after[close + 2..]),
             None => format!("{}{file}<{numbers}>{after}", &message[..at]),

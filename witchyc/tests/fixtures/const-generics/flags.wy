@@ -1,0 +1,17 @@
+import console
+
+type Switch<const ON: Bool = true>:
+    value: U64
+impl<const ON: Bool> Switch<ON>:
+    fn get(self: &Switch<ON>) -> U64:
+        if ON:
+            return self.value
+        return 0
+fn lookup<const ON: Bool = true>(x: &Switch<ON>) -> U64:
+    x.get()
+
+fn main(console: Console<Write>):
+    let yes: Switch = Switch<true>(9)
+    let no = Switch<false>(8)
+    console.print_int(lookup(&yes))
+    console.print_int(lookup<false>(&no))

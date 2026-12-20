@@ -1,7 +1,7 @@
 # Const parameters
 
-A function, a type, a trait or an impl may be generic over a whole number: a const
-parameter, `const N: U64`, written after its type parameters.
+A function, a type, a trait or an impl can take a whole number
+(`const N: U64`) or a Boolean (`const ON: Bool`) after the type parameters.
 
 ```
 fn total<const N: U64>(items: &[U64; N]) -> U64:
@@ -27,7 +27,7 @@ In the declaration the parameter is a number: a value (`0..N`, `self.next % N`),
 length (`[U64; N]`) and a const argument of another declaration (`Ring<N>`,
 `total<N>(&self.slots)`).
 
-## A use writes the numbers
+## Writing arguments
 
 ```
 let three: [U64; 3] = [4, 5, 6]
@@ -36,7 +36,7 @@ let mut ring = Ring<3>.new()
 let wide = Ring<WIDE>.new()
 ```
 
-A const argument is a whole number, a module constant (`let WIDE = 6`) or a const
+A const argument is a whole number, a Boolean, a module constant (`let WIDE = 6`) or a const
 parameter of the declaration the use is in. It is not found from an argument's type:
 `total(&three)` is refused, with what to write (`const-generics/unwritten.refused.wy`), as
 is a type named without its numbers or with something else for one
@@ -48,10 +48,22 @@ arguments are inferred as they are elsewhere, so a call may write the numbers al
 a record is made so: `Pair<2>(left: [true, false], right: [false, false])` for a
 `Pair<Bool, 2>`.
 
+## Defaults
+
+A type, trait or function can supply trailing const defaults.
+`type Panel<const W: U64 = 3, const H: U64 = W>` makes `Panel` the same
+type as `Panel<3, 3>`. For `Panel<4>` the second argument is 4. Defaults
+can name an earlier const parameter of the same kind. Forward references
+and required parameters following a default are errors.
+
+Use `true` and `false` for a Boolean parameter. Even when an argument
+has a default, writing an argument of the wrong kind is an error.
+See `const-generics/flags.wy` and `const-generics/default-width.wy`.
+
 ## Each use is a declaration of its own
 
 A declaration with const parameters is a pattern. The compiler writes it out once for
-each list of numbers the program uses it with, before it parses anything
+each list of values the program uses it with, before it parses anything
 (`src/parser/const_generics.rs`), and what it writes is an ordinary declaration:
 `Ring<3>` is a record with an array of 3, and `Ring<6>` another. So:
 
@@ -96,7 +108,7 @@ a `&Ring<3>` and a `&Ring<6>`.
 
 ## Limits
 
-- A const parameter is a `U64` (`not-u64.refused.wy`), and comes after the type
+- Const parameters require matching kinds (`not-u64.refused.wy`) and follow the type
   parameters (`before-type.refused.wy`).
 - A method has the const parameters of its impl and declares none
   (`method.refused.wy`); write a function.

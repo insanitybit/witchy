@@ -9188,3 +9188,11 @@ Blanket impls with an unchanging receiver and matching predicate inputs
 must also terminate when unused. Reject cycles at the impl declarations
 before checking any bodies. The body checker retains an active obligation
 guard for cycles that emerge only after substitution.
+
+## Concrete const arguments (2026-12-20)
+
+Keep Bool and U64 distinct in the expansion key. Read a trailing const
+default as a scalar or an index into the earlier arguments. Apply defaults
+before looking up an instance and check kinds on impl parameters as well
+as uses. The current expansion still precedes parsing. Symbolic terms in
+checked signatures and generic body checking remain open.

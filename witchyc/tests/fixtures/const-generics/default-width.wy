@@ -1,0 +1,15 @@
+import console
+type Panel<const WIDTH: U64 = 3, const HEIGHT: U64 = WIDTH>:
+    padding: U64
+trait Area<const EXTRA: U64 = 1>:
+    fn area(self: &Self) -> U64
+impl<const W: U64, const H: U64> Area for Panel<W, H>:
+    fn area(self: &Panel<W, H>) -> U64:
+        W * H + self.padding
+fn use_panel<T: Area<1>>(x: &T) -> U64:
+    x.area()
+fn main(console: Console<Write>):
+    let first: Panel<3, 3> = Panel(1)
+    let second: Panel<4> = Panel<4, 4>(2)
+    console.print_int(use_panel(&first))
+    console.print_int(use_panel(&second))

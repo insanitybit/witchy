@@ -1,0 +1,4 @@
+type Size<const W: Bool = 2>:
+    n: U64
+fn main():
+    return

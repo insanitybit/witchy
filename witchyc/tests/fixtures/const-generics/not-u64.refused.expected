@@ -1,1 +1,1 @@
-a const parameter is a `U64`
+const parameter `FLAG` expects `Bool`, got `U64`

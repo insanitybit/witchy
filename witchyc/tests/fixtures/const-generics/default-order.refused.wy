@@ -1,0 +1,4 @@
+type Size<const W: U64 = 2, const H: U64>:
+    n: U64
+fn main():
+    return
