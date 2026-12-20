@@ -575,7 +575,21 @@ impl Body<'_, '_> {
             }
             RefUnchecked | MutUnchecked => return Ok(vec![self.allocation_range(base, index, one, stride, 2)?]),
             InitUnchecked | ReplaceUnchecked => {
-                let payload = self.abi_lanes(operand()?)?;
+                let value = operand()?;
+                // An initialized local cannot overlap the vacant cell.
+                // Copy it in storage order without materializing all its
+                // words at once. Preserve operand evaluation before any
+                // checked transition and before overwriting a live value.
+                if op == InitUnchecked && !self.check_allocations
+                    && let Logical::ReadPlace(place) | Logical::Move { place, .. } = &value.kind
+                    && !place.pointer && place.projections.is_empty()
+                    && value.ty == element && self.large(element)?
+                {
+                    let address = self.allocation_range(base, index, one, stride, 0)?;
+                    self.store_value(address, value)?;
+                    return Ok(Vec::new());
+                }
+                let payload = self.abi_lanes(value)?;
                 let mode = if op == InitUnchecked { 0 } else { 2 };
                 let address = self.allocation_range(base, index, one, stride, mode)?;
                 let previous = if op == ReplaceUnchecked { self.load_typed(address, element)? } else { Vec::new() };

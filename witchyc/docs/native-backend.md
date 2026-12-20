@@ -2381,6 +2381,13 @@ break the inference. Each argument is evaluated in order before the call.
 The callee reconstructs the omitted words as zeros. This analysis uses
 the existing expression budget and requires `calls` and `computed`.
 
+When a whole large local initializes a proven vacant allocation cell,
+the native compiler can copy consecutive runs of fields directly in
+chunks of up to 16 bytes. Each load can be followed by its store.
+The copy skips padding. Replacement, computed inputs and checked
+allocation transitions keep the ordinary evaluation order. Disable
+the large record path with `WITCHY_NATIVE_OPT_DISABLE=recordcopies`.
+
 For a dense constant object of two, four or eight bytes, the compiler can
 combine its fields into one little-endian store. The inliner and stack
 promotion first see the original field widths. A bounded late check

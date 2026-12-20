@@ -13711,6 +13711,46 @@ fn main(out: Console<Write>, heap: Allocator):
     inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_CHECKED="1")
 
 
+def check_large_cell():
+    # Padding on both sides of the array. The occupied branch must
+    # hand back the new input without changing the original row.
+    source = Path(tmp) / "padded.wy"
+    source.write_text("""import slots
+import console
+
+type Image:
+    mark: U8
+    data: [U64; 10]
+    last: U8
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(mut rows): Slots<Image> = Slots.with_capacity(&allocator, 3) else Err(code):
+        return
+    let mut data: [U64; 10] = [42; 10]
+    data[9] = 71
+    let Ok(_) = rows.insert_tagged(1, 5, Image(81, data, 29)) else Err(back):
+        unreachable
+    let Err(back) = rows.insert_tagged(1, 6, Image(83, data, 31)) else Ok(_):
+        unreachable
+    out.print_int(U8.to_u64(back.mark))
+    out.print_int(back.data[9])
+    let Ok(row) = rows.take(1) else Err(_):
+        unreachable
+    out.print_int(U8.to_u64(row.mark))
+    out.print_int(row.data[0])
+    out.print_int(row.data[9])
+    out.print_int(U8.to_u64(row.last))
+    let Ok(_) = rows.try_release() else Err(table):
+        unreachable
+""")
+    expected = b"83\n71\n81\n42\n71\n29\n"
+    code = inspected_functions(source, expected, "--allocator")["Slots.insert_tagged"]
+    assert "load.i8x16" in code and code.count("load.i64 ") < 10, code
+    slow = inspected_functions(source, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="recordcopies")
+    assert "load.i8x16" not in slow["Slots.insert_tagged"], slow["Slots.insert_tagged"]
+    inspected_functions(source, expected, "--allocator", WITCHY_NATIVE_CHECKED="1")
+
+
 def check_returned_guards():
     source = Path(tmp) / "rows.wy"
     source.write_text("""import console
@@ -15835,7 +15875,7 @@ fn main(out: Console<Write>):
 
 
 # Queue the multi-build dispatch fixture early so shorter checks can finish alongside it.
-CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_returned_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_dispatch_state, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_stream_trips, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_returned_guards, check_large_cell, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_dispatch_state, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_stream_trips, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 CHECKS.extend([check_loop_bounds, check_extent_guards, check_ordered_extrema, check_remainder_bounds, check_forwarded_words, check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_active_arms, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_choices])
 
