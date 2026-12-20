@@ -1573,6 +1573,41 @@ pub(super) fn run_with_loans(
     }
 }
 
+// A widened or masked dividend may acquire a much tighter bound
+// after inlining. Recognize the exact constant remainder recipe, then
+// simplify both the quotient (possibly shared by /) and its product.
+// The original dividend is still evaluated, including any traps.
+fn narrow_remainder(
+    f: &mut Function, x: Value, product: Value, fuel: &mut usize,
+) -> Option<&'static str> {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{InstBuilder, ValueDef, condcodes::IntCC, types::I64};
+    let d = &f.dfg;
+    let [q, scale] = operands(f, product, Op::Imul)?;
+    let ValueDef::Result(mul, 0) = d.value_def(d.resolve_aliases(product)) else { return None };
+    let ValueDef::Result(shift, 0) = d.value_def(q) else { return None };
+    if d.insts[shift].opcode() != Op::Ushr { return None }
+    let divisor = remainder_limit(f, x, product, fuel)?.checked_add(1)?;
+    let x = d.resolve_aliases(x);
+    let high = bounds(f, x, 6, fuel, None)?.hi;
+    if high < divisor {
+        let zero = Data::UnaryImm { opcode: Op::Iconst, imm: 0.into() };
+        f.dfg.insts[shift] = zero;
+        f.dfg.insts[mul] = zero;
+        return Some("small-dividend");
+    }
+    // Avoid computing twice the divisor, which can itself overflow.
+    if high - divisor >= divisor { return None }
+    // The literal used by the multiply need not dominate the shift.
+    let mut before = FuncCursor::new(f).at_inst(shift);
+    let limit = before.ins().iconst(I64, divisor as i64);
+    let reduce = before.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, x, limit);
+    let zero = FuncCursor::new(f).at_inst(mul).ins().iconst(I64, 0);
+    f.dfg.insts[shift] = Data::Unary { opcode: Op::Uextend, arg: reduce };
+    f.dfg.insts[mul] = Data::Ternary { opcode: Op::Select, args: [reduce, scale, zero] };
+    Some("single-subtraction")
+}
+
 // Unsigned quotient and remainder have the same zero-divisor trap. Keep
 // that trap at the first operation, with its original operands and site.
 // Once it completes, q*y <= x and x - q*y is the exact remainder.
@@ -1583,13 +1618,14 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option
     if !(3..=2048).contains(&size) || size > *budget {
         return (0, 0);
     }
-    *budget -= size;
+    let extra = (*budget - size).min(192);
+    let mut fuel = extra;
     let mut changed = 0;
     // A paired remainder becomes a subtraction. Retain its exact
     // bound for later users even when the opcode no longer records it.
     let mut residues = [None; 8];
     let mut block = f.layout.entry_block();
-    while let Some(b) = block {
+    'blocks: while let Some(b) = block {
         block = f.layout.next_block(b);
         // Never take a sibling quotient from a different block.
         let mut recent = [None; 4];
@@ -1597,7 +1633,7 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
             let Data::Binary {
-                opcode: op @ (Op::Udiv | Op::Urem),
+                opcode: op @ (Op::Udiv | Op::Urem | Op::Isub),
                 args,
             } = f.dfg.insts[i]
             else {
@@ -1611,6 +1647,14 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option
                     write!(log, "{b}/{i}:{op}={reason}").unwrap();
                 }
             };
+            if op == Op::Isub {
+                if fuel >= 12 && let Some(reason) = narrow_remainder(f, x, y, &mut fuel) {
+                    record(reason);
+                    changed += 1;
+                    if changed == residues.len() { break 'blocks }
+                }
+                continue;
+            }
             if f.dfg.value_type(x) != ir::types::I64 {
                 record("width");
                 continue;
@@ -1634,7 +1678,7 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option
                     f.layout.remove_inst(i);
                 }
                 changed += 1;
-                if changed == residues.len() { return (size, changed); }
+                if changed == residues.len() { break 'blocks; }
                 continue;
             }
             let pair = recent.iter_mut().find(|entry| {
@@ -1666,11 +1710,13 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option
             residues[changed] = Some((f.dfg.first_result(rem), y));
             changed += 1;
             if changed == residues.len() {
-                return (size, changed);
+                break 'blocks;
             }
         }
     }
-    (size, changed)
+    let visits = size + (extra - fuel);
+    *budget -= visits;
+    (visits, changed)
 }
 
 #[cfg(test)]
@@ -2081,6 +2127,60 @@ mod tests {
                     (wrong == "none").then_some(divisor - 1)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn shared_reciprocal_uses_the_dividend_bound_only_when_it_fits() {
+        use ir::AbiParam;
+        for (divisor, maximum, expected) in [
+            (7, 6, Some("small-dividend")),
+            (7, 7, Some("single-subtraction")),
+            (7, 13, Some("single-subtraction")),
+            (7, 14, None),
+            (245, 255, Some("single-subtraction")),
+            (37, u64::MAX, None),
+            (u64::MAX, u64::MAX, Some("single-subtraction")),
+        ] {
+            let mut f = Function::new();
+            f.signature.params.push(AbiParam::new(I64));
+            f.signature.returns.resize(2, AbiParam::new(I64));
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            let input = f.dfg.append_block_param(b, I64);
+            let (factor, shift, correct) = super::super::body::const_div::recipe(divisor);
+            let mut p = FuncCursor::new(&mut f).at_bottom(b);
+            let mask = p.ins().iconst(I64, maximum as i64);
+            let x = p.ins().band(input, mask);
+            let c = p.ins().iconst(I64, factor as i64);
+            let mut high = p.ins().umulhi(x, c);
+            if correct {
+                let diff = p.ins().isub(x, high);
+                let one = p.ins().iconst(I64, 1);
+                let half = p.ins().ushr(diff, one);
+                high = p.ins().iadd(high, half);
+            }
+            let amount = p.ins().iconst(I64, i64::from(shift));
+            let q = p.ins().ushr(high, amount);
+            let scale = p.ins().iconst(I64, divisor as i64);
+            let product = p.ins().imul(q, scale);
+            let rem = p.ins().isub(x, product);
+            p.ins().return_(&[q, rem]);
+            let original = f.display().to_string();
+            let size = f.dfg.num_insts();
+            assert_eq!(remainders(&mut f, &mut (size + 11), None), (size, 0));
+            assert_eq!(original, f.display().to_string());
+            let mut log = String::new();
+            let mut budget = 400;
+            let (cost, count) = remainders(&mut f, &mut budget, Some(&mut log));
+            assert_eq!(budget + cost, 400);
+            assert_eq!(count, usize::from(expected.is_some()));
+            match expected {
+                None => assert_eq!(original, f.display().to_string()),
+                Some(reason) => assert!(log.ends_with(reason), "{log}"),
+            }
+            let flags = cranelift_codegen::settings::Flags::new(cranelift_codegen::settings::builder());
+            cranelift_codegen::verify_function(&f, &flags).unwrap();
         }
     }
 

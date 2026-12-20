@@ -2989,6 +2989,18 @@ dividend in one block. Indexed address calculations are likewise reusable
 within a block. The bounds decisions and memory loads remain separate from
 address calculation. Float expressions load into floating-point registers.
 
+After inlining and merging linear blocks, the quotient pass rechecks
+constant remainders against the full reciprocal recipe. This includes
+the source value, correction, multiplier, shift and divisor. If the
+unsigned dividend is always below the divisor, the quotient and product
+are zero. If the dividend is always below twice the divisor, a single
+comparison supplies the quotient and selects either the divisor or
+zero for subtraction. Both decisions preserve other uses of the quotient
+and the original evaluation of the dividend. The bound is tested without
+doubling the divisor. These queries share the eight-rewrite limit and
+charge up to 192 extra visits per body to the module budget. Look for
+`small-dividend` or `single-subtraction` under `quotient`.
+
 For a dynamic unsigned divisor the scalar pass can prove that at most
 one bit is set. It follows the incoming values of a join, including loop
 seeds and back edges, through shifts, doubling, products and selects.
