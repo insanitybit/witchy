@@ -2504,6 +2504,16 @@ only when the comparison proves success. A known failure stays at its
 source. The `guards` report records `proved-check` decisions and counts
 them in `folded`. Disable this step with `WITCHY_NATIVE_OPT_DISABLE=guardchecks`.
 
+For an unsigned sum compared with a limit, the same guard walk can
+combine up to eight branch or trap outcomes after forwarding. For example,
+if a window of width `w` fits at `start` and `lane < w`, the access
+at `start + lane` is in bounds. A comparison with `length - w` only
+establishes a window after the compiler proves that subtraction cannot
+wrap. The proof uses the mathematical sum and keeps overflow checks.
+It can follow up to 24 predecessor steps through inlined helpers, charging
+each edge. Look for `bounded-offset` or disable it with
+`WITCHY_NATIVE_OPT_DISABLE=boundinputs`.
+
 The compiler first tries to redirect edges with known outcomes after
 inlining. Scalar simplification and field forwarding can then remove
 the last load or calculation before a tag test. Before converting

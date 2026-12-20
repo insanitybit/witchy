@@ -262,8 +262,12 @@ pub(super) fn simplify(
         // about the direction taken at the fork survives the join.
         let before = pending.len();
         let mut possible = ALL;
+        let mut offset = if bound_inputs { super::ranges::Offset::new(f, test) } else { None };
         let mut child = block;
-        for _ in 0..8 {
+        // Inlined helpers often add several forwarding jumps between
+        // a window bound and its element check. Charge every edge, but
+        // keep the same cap on the number of usable premises.
+        for _ in 0..if offset.is_some() { 24 } else { 8 } {
             let mut incoming = None;
             let mut joined = false;
             for edge in flow.cfg.pred_iter(child) {
@@ -306,6 +310,9 @@ pub(super) fn simplify(
                         break;
                     }
                     if let Some((cc, a, b)) = comparison(arg) {
+                        if let Some(goal) = &mut offset {
+                            goal.record(f, (cc, a, b), child == yes);
+                        }
                         let Ok(cc) = align((cc, a, b), test, counts, remaining) else { return "budget" };
                         if let Some(cc) = cc {
                             let known = if child == yes { cc } else { cc.complement() };
@@ -339,6 +346,9 @@ pub(super) fn simplify(
                 if !counts.charge(remaining, i) { return "budget" }
                 if prior == i || !flow.domtree.dominates(prior, i, &f.layout) { continue }
                 let Some(premise) = comparison(condition) else { continue };
+                if let Some(goal) = &mut offset {
+                    goal.record(f, premise, f.dfg.insts[prior].opcode() == Op::Trapz);
+                }
                 let Ok(cc) = align(premise, test, counts, remaining) else { return "budget" };
                 if let Some(cc) = cc {
                     let success = if f.dfg.insts[prior].opcode() == Op::Trapz { cc } else { cc.complement() };
@@ -349,6 +359,13 @@ pub(super) fn simplify(
             let accepted = possible & orders(test.0);
             if possible != 0 && (accepted == 0 || accepted == possible) {
                 pending.push((i, accepted != 0));
+            }
+        }
+        if pending.len() == before && possible != 0 && let Some(goal) = offset {
+            if !counts.charge(remaining, i) { return "budget" }
+            if let Some(truth) = goal.prove(f, flow) {
+                counts.site(i, "bounded-offset");
+                pending.push((i, truth));
             }
         }
         if pending.len() == before {
@@ -569,6 +586,85 @@ mod tests {
             let mut budget = 100;
             simplify(&mut f, &flow, &mut Counts::default(), &mut budget, true, true, true);
             assert_eq!(f.dfg.insts[branch].opcode(), if outer { Op::Jump } else { Op::Brif });
+        }
+    }
+
+    #[test]
+    fn window_and_lane_prove_only_the_mathematical_in_bounds_sum() {
+        use IntCC::*;
+        for case in ["plain", "forwarded", "inverse", "checked", "underflow",
+                     "inclusive", "signed", "other", "bypass", "budget", "disabled"] {
+            let mut f = Function::new();
+            let [entry, span, offset, lane, ok, miss] = [(); 6].map(|_| f.dfg.make_block());
+            let chain = [(); 11].map(|_| f.dfg.make_block());
+            for b in [entry, span, offset].into_iter().chain(chain).chain([lane, ok, miss]) {
+                f.layout.append_block(b);
+            }
+            let [limit, start, width, index, other] = [(); 5].map(|_| f.dfg.append_block_param(entry, I64));
+            let bound = f.dfg.append_block_param(span, I64);
+            let code = cranelift_codegen::ir::TrapCode::unwrap_user(1);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let enough = pos.ins().icmp(UnsignedGreaterThanOrEqual, limit, width);
+            let failure = if case == "bypass" { lane } else { miss };
+            if case == "underflow" {
+                pos.ins().jump(span, &[limit.into()]);
+            } else {
+                pos.ins().brif(enough, span, &[limit.into()], failure, &[]);
+            }
+            pos.goto_bottom(span);
+            let base = if case == "forwarded" { bound } else { limit };
+            let max = pos.ins().isub(base, width);
+            let too_far = pos.ins().icmp(UnsignedGreaterThan, start, max);
+            pos.ins().brif(too_far, miss, &[], offset, &[]);
+            pos.goto_bottom(offset);
+            let cond = match case {
+                "inclusive" => UnsignedLessThanOrEqual,
+                "signed" => SignedLessThan,
+                _ => UnsignedLessThan,
+            };
+            let within = pos.ins().icmp(cond, index, width);
+            pos.ins().brif(within, chain[0], &[], miss, &[]);
+            for (i, block) in chain.iter().enumerate() {
+                pos.goto_bottom(*block);
+                pos.ins().jump(*chain.get(i + 1).unwrap_or(&lane), &[]);
+            }
+            pos.goto_bottom(lane);
+            let mut flag = None;
+            let sum = if case == "checked" {
+                let (word, overflow) = pos.ins().uadd_overflow(start, index);
+                flag = Some(pos.ins().trapnz(overflow, code));
+                word
+            } else {
+                pos.ins().iadd(index, start)
+            };
+            let target = if case == "inverse" {
+                let fail = pos.ins().icmp(UnsignedLessThanOrEqual, limit, sum);
+                let trap = pos.ins().trapnz(fail, code);
+                pos.ins().jump(ok, &[]);
+                trap
+            } else {
+                let n = if case == "other" { other } else { limit };
+                let good = pos.ins().icmp(UnsignedLessThan, sum, n);
+                pos.ins().brif(good, ok, &[], miss, &[])
+            };
+            for b in [miss, ok] {
+                pos.goto_bottom(b);
+                pos.ins().return_(&[]);
+            }
+            let mut counts = Counts::default();
+            let mut fuel = if case == "budget" { f.dfg.num_insts() + 5 } else { 512 };
+            let flow = Flow::new(&f);
+            let status = simplify(&mut f, &flow, &mut counts, &mut fuel, true, true, case != "disabled");
+            assert_eq!(status == "budget", case == "budget", "{case}");
+            if let Some(inst) = flag {
+                assert!(f.layout.inst_block(inst).is_some());
+            }
+            if case == "inverse" {
+                assert!(f.layout.inst_block(target).is_none());
+            } else {
+                let taken = matches!(case, "plain" | "forwarded" | "checked");
+                assert_eq!(f.dfg.insts[target].opcode() == Op::Jump, taken, "{case}");
+            }
         }
     }
 

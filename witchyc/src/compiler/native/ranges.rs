@@ -5,7 +5,9 @@
 //! parameters require a separate proof covering every incoming edge.
 mod choices;
 mod edges;
+mod offsets;
 mod tables;
+pub(super) use offsets::Offset;
 pub(super) use tables::Tables;
 use cranelift_codegen::ir::{
     Block, Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
