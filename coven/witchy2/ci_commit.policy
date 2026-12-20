@@ -51,7 +51,7 @@ ci/commit_plan.wy: Allocator ; no unchecked ; digest sha384:b32a092b4a53b559e042
 sqlite_transaction.wy: Dir<Write> ; no unchecked ; digest sha384:08947deabdb8758daa9542490cfb8a6dea256d8fda3a600f9203f86e2798e4ab09865b8e512b584a862bda7b757288e2
 sqlite_reply.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:eb2ae0f31edcfb095f0bfd6e05d0b1e8ef0bddfd3c2e6e48933170112e00ee6f5787cd40c0d40742dc76b43403dd207f
 ci/storage_schema.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:98e6f83f485b6f50c63d5e08d9ba69e3cddd89956b564a121b6fa692416bd9f5b6f1c02c081dd7118b489af9c3d7ecee
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:b6a99f9214c7070910d3b4f58b2835fa48cfcd220142741649190313a27f30050d891be7fd8f1e76f4327d02653d08c8
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:a7f9b607e8960923834f1a9734b7427e83c3916e8ed12dbeb90a8a78f47aed6fe3152c869758e369c794c86466914901
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:9c551ef995986b2ee2165670da8b3113b3ba3d5beacb0ce733c3e7b4b715a6a11d624ce48d8c36b8439e7bc3aacdfa54
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 ci_commit.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Write>, Secret<Seal> ; no unchecked ; digest sha384:79a95462b4c47d1c84ce623b4fbdbd3903905a857e762a88f9fc2d13922c2020be7bf1a2312443f362abe6914f95274d

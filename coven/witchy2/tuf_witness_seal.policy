@@ -40,7 +40,7 @@ tuf/release_signing.wy: Allocator, Mldsa87Signer ; no unchecked ; digest sha384:
 <standard>/wasm-console-bytes.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:0381a8e0d936afa42e67029fffa27162f5ef6994780f75b534e615f59d667ddde716dbd9bb209ef76acdf77988a9825d
 tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:f07c45cd068cc702f958cfee31f8a3ddff1c0b84a1a02d708d0293fb3ce5a00081b40971255dd7f0b01fab5b3c267640
 tuf/witness_input.wy: Allocator ; no unchecked ; digest sha384:eaba552da48e9d5f45c7a486098362208a94ad4bd0c39a1799b05194a4aa191b65c9b018d7c697a8d7eb3203bc2827b1
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:b6a99f9214c7070910d3b4f58b2835fa48cfcd220142741649190313a27f30050d891be7fd8f1e76f4327d02653d08c8
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:a7f9b607e8960923834f1a9734b7427e83c3916e8ed12dbeb90a8a78f47aed6fe3152c869758e369c794c86466914901
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:9c551ef995986b2ee2165670da8b3113b3ba3d5beacb0ce733c3e7b4b715a6a11d624ce48d8c36b8439e7bc3aacdfa54
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tuf_witness_seal.wy: Allocator, Clock, Console<Read>, Console<Write>, Mldsa87Signer ; no unchecked ; digest sha384:3f3bd39727636a9a57ce705b80f6d37c7dc9e845bf89b5ca3939616c371d5bd590655a0407d1394fe965450b497ba5f9

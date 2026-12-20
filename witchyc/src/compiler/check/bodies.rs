@@ -324,6 +324,25 @@ fn headers(
     // a blanket trait's name must have it from implementing that trait directly; otherwise refuse.
     for blanket in impls.all().filter(|i| i.blanket) {
         let trait_name = &blanket.trait_name;
+        // A blanket impl has exactly one receiver parameter. A chain of
+        // blanket prerequisites on that same receiver with identical
+        // input terms cannot make progress, even in an unused declaration.
+        let mut pending = vec![blanket];
+        let mut seen = BTreeSet::new();
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current.at) { continue; }
+            for premise in &current.predicates {
+                if premise.receiver != current.this { continue; }
+                for next in impls.blankets(&premise.name) {
+                    if next.arguments != premise.arguments { continue; }
+                    if std::ptr::eq(next, blanket) {
+                        return Err(Diagnostic::new("W0401", blanket.at..blanket.at + 4,
+                            format!("circular requirement for `{trait_name}` in blanket impls")));
+                    }
+                    pending.push(next);
+                }
+            }
+        }
         let names = program.declarations.iter().filter_map(|d| match d { a::Declaration::Function(f) if f.required => f.name.strip_prefix(&format!("{trait_name}.")).map(str::to_string), _ => None }).collect::<Vec<_>>();
         for d in &program.declarations {
             let a::Declaration::Function(f) = d else { continue };

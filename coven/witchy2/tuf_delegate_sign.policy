@@ -45,7 +45,7 @@ tuf/root.wy: nothing ; no unchecked ; digest sha384:e3af8c140b2ba90f122ee370e9ad
 tuf/delegations.wy: Allocator ; no unchecked ; digest sha384:564d8368c6410f393103c293dcf0aeed63be2057cdbf66f293692aa5bbfd2084d57f05444ea85210d9b2b1db234358e2
 <standard>/wasm-mldsa-signer.wy: Mldsa87Signer ; no unchecked ; digest sha384:3f91bfa47063437c0dba35879b7e294a0fd4ea277d56b6c70eb9da80519c0e745a4cc70f52e94df1d402270f62d12d3c
 tuf/delegated_signing.wy: Allocator ; no unchecked ; digest sha384:6d352ff0a1fc2692626ca61a8f23900ff5a3b5e829849336bb8e55fd951b3b8cec745061c2c5f7c96f1f197f470fa0ca
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:b6a99f9214c7070910d3b4f58b2835fa48cfcd220142741649190313a27f30050d891be7fd8f1e76f4327d02653d08c8
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:a7f9b607e8960923834f1a9734b7427e83c3916e8ed12dbeb90a8a78f47aed6fe3152c869758e369c794c86466914901
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:9c551ef995986b2ee2165670da8b3113b3ba3d5beacb0ce733c3e7b4b715a6a11d624ce48d8c36b8439e7bc3aacdfa54
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tuf_delegate_sign.wy: Allocator, Clock, Console<Write>, Dir<Read>, Mldsa87Signer ; no unchecked ; digest sha384:fcb1e9b7161078c749e4c6587fcd4571840bfab2b922b1397af0343167c8c34e07e3a72ecaf7fe50e0b83171594d4837

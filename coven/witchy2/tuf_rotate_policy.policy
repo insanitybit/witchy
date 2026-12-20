@@ -40,7 +40,7 @@ tuf/package.wy: Allocator ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29c
 tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391e6b3e5d7939c896970ae66a42a0fe37bd09ff2fe90f056360f15b541704a42c5bf937eb4
 tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:1c0b0fa74c1b314f4a201adf85414777680832c472314090869c1fec1510b697a8c3a9df6f6e084d9948f17bf124d11f
 tuf/rotation_targets.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:e26f1f2b4b6b88bff21f6775729cd981ecd5416675221dda21dcebfbd3f494c7f877c1d84d8c42799864759f71b21370
-<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:b6a99f9214c7070910d3b4f58b2835fa48cfcd220142741649190313a27f30050d891be7fd8f1e76f4327d02653d08c8
+<standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:a7f9b607e8960923834f1a9734b7427e83c3916e8ed12dbeb90a8a78f47aed6fe3152c869758e369c794c86466914901
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:9c551ef995986b2ee2165670da8b3113b3ba3d5beacb0ce733c3e7b4b715a6a11d624ce48d8c36b8439e7bc3aacdfa54
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tuf_rotate_policy.wy: Allocator, Clock, Console<Read>, Console<Write>, Dir<Read> ; no unchecked ; digest sha384:0c697ca3e601dd98af6a86a145580ebdf9ffdeccc5c260b5f02e9f648f3a29e1bd0fdcee2b1a6610698258cf65cf358f

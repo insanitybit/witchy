@@ -9183,3 +9183,8 @@ contains parameters and the implementation is unknown, retain the
 signature's suspension permission. Check fully concrete requirements
 without the function's own premises, even for unused bodies. Detect
 repeated goals on the active path of impl requirements.
+
+Blanket impls with an unchanging receiver and matching predicate inputs
+must also terminate when unused. Reject cycles at the impl declarations
+before checking any bodies. The body checker retains an active obligation
+guard for cycles that emerge only after substitution.
