@@ -1,0 +1,18 @@
+// Refused: the name it was lent from is used after.
+import console
+import vec
+
+type K:
+    cells: Vec<U64>
+    all: &'self.cells mut [U64]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut cells: Vec<U64> = Vec.new()
+    let _ = cells.push_mut(&allocator, 3)
+    let all = cells.deref_mut()
+    let other: &mut [U64] = all
+    let k = K(cells, other)
+    all[0] = 4
+    let K(c, d) = k
+    console.print_int(d[0])
+    c.discard()

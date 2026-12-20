@@ -1,0 +1,67 @@
+// A generator hands out `&mut` into its owner's heap contents.
+import console
+import iter
+import option
+import vec
+
+type Row derive(Discard):
+    cells: Vec<U64>
+    n: U64
+
+type Rows:
+    rows: Vec<Row>
+
+impl Iterator for Rows:
+    type Item = Row
+    fn next(self: &mut Rows) -> Option<Row>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Rows:
+    fn discard(self: Rows):
+        let Rows(rows) = self
+        rows.discard()
+
+fn rows_of(allocator: &Allocator, size: U64) -> Result<Rows, U64>:
+    let mut rows: Vec<Row> = Vec.new()
+    for k in 0..2:
+        let mut cells: Vec<U64> = Vec.new()
+        for i in 0..size:
+            let _ = cells.push_mut(allocator, i + k * 10)
+        let _ = rows.push_mut(allocator, Row(cells, k))
+    return Ok(Rows(rows))
+
+gen fn g<I: Any + Iterator<Item = Row>>(source: I) -> &mut [U64]:
+    for item in source:
+        let Row(mut cells, k) = item
+        let all = cells.deref_mut()
+        yield all
+        let again = cells.deref_mut()
+        again[2] = 5
+        yield again
+
+fn bump(all: &mut [U64]) -> U64:
+    all[0] += 1
+    return all[0] * 100 + all[2]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(small) = rows_of(&allocator, 3) else Err(code):
+        return
+    let mut it = g(small)
+    while let Some(n) = it.next():
+        console.print_int(bump(n))
+    it.discard()
+    for stop in 0..7:
+        let mut rounds: U64 = 0
+        for round in 0..30:
+            let Ok(rows) = rows_of(&allocator, 2000) else Err(code):
+                break
+            let mut steps = g(rows)
+            for step in 0..stop:
+                let _ = steps.next()
+            steps.discard()
+            rounds += 1
+        console.print_int(rounds)

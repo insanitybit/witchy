@@ -1,1 +1,0 @@
-this `yield` hands out what borrows the heap contents of `text`, which the generator owns: a later step may dispose of `text` while the item is in use. Yield a value made from it, or borrow what the generator's `&` parameters point at

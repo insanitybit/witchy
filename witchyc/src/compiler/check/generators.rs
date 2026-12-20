@@ -166,15 +166,35 @@ impl Checker<'_> {
         let mut checked = self.expect(value, item.ty)?;
         // What the item borrows goes with it; where it may point is checked where the generator is lowered.
         let given = std::mem::take(&mut self.carried);
-        // An item that points into what an owner local keeps on the heap would outlive it: a later
-        // step may dispose of the owner while the caller holds the item. (An item that holds no
-        // reference borrows nothing, whatever reading it took.)
-        if self.layouts.lends(item.ty) && let Some(owner) = given.iter().find_map(|loan| { let (root, _) = self.decode(*loan); (self.owns(root) && self.on_heap(*loan, root)).then_some(root) }) {
-            let owner = self.named_owner(owner).unwrap_or_default();
-            return Err(Diagnostic::new("W0401", value.span.clone(), format!("this `yield` hands out what borrows the heap contents of `{owner}`, which the generator owns: a later step may dispose of `{owner}` while the item is in use. Yield a value made from it, or borrow what the generator's `&` parameters point at")));
+        // An item that points into what the generator owns keeps on the heap would outlive it: a
+        // later step may dispose of the owner while the caller holds the item. The lowering
+        // keeps such an item beside its owners and hands out a read of it there, which borrows
+        // the generator (parser/generator.rs, `handing`). (An item that holds no reference
+        // borrows nothing, whatever reading it took.)
+        let (after, names) = name[STEP.len()..].split_once(':').ok_or_else(|| error("a generator's step has a number"))?;
+        let mut owners: Vec<String> = Vec::new();
+        if self.layouts.lends(item.ty) {
+            for loan in &given {
+                let (root, _) = self.decode(*loan);
+                if self.owns(root) && self.in_heap(*loan, root) && let Some(owner) = self.named_owner(root) && !owners.contains(&owner) { owners.push(owner); }
+            }
+        }
+        if let Some(owner) = owners.first() {
+            if !self.layouts.properties(item.ty).copy && !matches!(item.ty, Ty::Borrow { .. }) {
+                return Err(Diagnostic::new("W0401", value.span.clone(), format!("this `yield` hands out a value that owns something and borrows the heap contents of `{owner}`, which the generator owns: the generator keeps what borrows `{owner}` until its next step, so it lends it and cannot give it away. Yield a reference, or a value that only borrows")));
+            }
+            let after: u32 = after.parse().map_err(|_| error("a generator's place has a number"))?;
+            let outside = given.iter().any(|loan| { let (root, _) = self.decode(*loan); !(self.owns(root) && self.in_heap(*loan, root)) });
+            let pairs: Vec<(String, Option<String>)> = owners.into_iter().map(|o| (ITEM.to_string(), Some(o))).chain(outside.then(|| (ITEM.to_string(), None))).collect();
+            COLLECTING.with(|c| if let Some(c) = c.borrow_mut().as_mut() {
+                let facts = c.facts.entry(after).or_default();
+                if !facts.iter().any(|(n, _)| n == ITEM) { facts.push((ITEM.to_string(), a::Kept::Copied)); }
+                let known = c.dependents.entry(after).or_default();
+                for pair in pairs { if !known.contains(&pair) { known.push(pair); } }
+            });
         }
         self.release(&given);
-        let held: Vec<&str> = name[STEP.len()..].split(',').filter(|n| !n.is_empty()).collect();
+        let held: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).collect();
         for (local_name, local) in self.scope.clone() {
             if local_name.contains('#') || local.id < self.parameters { continue; }
             let Some(holds) = self.holds.get(&local.id) else { continue };
@@ -182,7 +202,7 @@ impl Checker<'_> {
             for loan in holds.loans.clone() {
                 let (root, path) = self.decode(loan);
                 if root == local.id { continue; }
-                if heap.contains(&root) && self.on_heap(loan, root) { continue; }
+                if heap.contains(&root) && self.in_heap(loan, root) { continue; }
                 let through = path.first() == Some(&THROUGH);
                 let parameter = (root < self.parameters).then(|| self.parameter_names.get(root as usize).cloned().unwrap_or_default());
                 // `self` is reached only for the sequences the generator steps where it keeps
@@ -219,7 +239,7 @@ impl Checker<'_> {
         let mut out = Vec::new();
         for loan in &holds.loans {
             let (root, _) = self.decode(*loan);
-            if root != local && self.owns(root) && self.on_heap(*loan, root) && !out.contains(&root) { out.push(root); }
+            if root != local && self.owns(root) && self.in_heap(*loan, root) && !out.contains(&root) { out.push(root); }
         }
         out
     }

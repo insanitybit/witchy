@@ -89,10 +89,9 @@ impl Checker<'_> {
         self.lend_again(&moved.iter().map(|loan| heap | (loan & UNIQUE)).collect::<Vec<_>>());
         Ok(())
     }
-    /// Whether a loan is on what `local` keeps on the heap, and nothing else of it.
-    pub(super) fn on_heap(&self, loan: u32, local: u32) -> bool { loan & UNIQUE == 0 && self.in_heap(loan, local) }
-    /// The same, whether the loan is shared or unique (`x.deref_mut()`).
-    fn in_heap(&self, loan: u32, local: u32) -> bool { self.decode(loan) == (local, &[DEREF][..]) }
+    /// Whether a loan, shared or unique (`x.deref_mut()`), is on what `local` keeps on the heap,
+    /// and nothing else of it.
+    pub(super) fn in_heap(&self, loan: u32, local: u32) -> bool { self.decode(loan) == (local, &[DEREF][..]) }
     /// Before the values of a literal of a record with `'self` fields are checked: each owner
     /// field given a local that values borrow takes it only where every loan on it is on its
     /// heap contents and every holder of one is moved into a field that names `'self` of that
@@ -103,6 +102,14 @@ impl Checker<'_> {
         let record = self.layouts.record_name(ty).unwrap_or_default().split('@').next().unwrap_or_default().to_string();
         let mut owners: Vec<u32> = standing.iter().map(|(_, owner)| *owner).collect();
         owners.dedup();
+        // A value lent through a `&mut` of this function (`let (left, right) =
+        // all.split_at_mut(n)`) holds a loan on that name, so that it is not used meanwhile. One
+        // never used again holds nothing any more, and that loan stands for nothing.
+        for (dependent, _) in &standing {
+            let Some(a::Expression::Name(name)) = args.get(*dependent as usize).map(|arg| &arg.kind) else { continue };
+            let Some(local) = self.scope.get(name).copied() else { continue };
+            self.ended_relent(local.id);
+        }
         for owner in owners {
             let Some(arg) = args.get(owner as usize) else { continue };
             let a::Expression::Name(name) = &arg.kind else { continue };
@@ -160,15 +167,30 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    /// Ends each loan `holder` has on a `&mut` local that is in use nowhere any more.
+    fn ended_relent(&mut self, holder: u32) {
+        let Some(held) = self.holds.get(&holder) else { return };
+        let ended: Vec<u32> = held.loans.iter().copied().filter(|loan| {
+            let (root, _) = self.decode(*loan);
+            root >= self.parameters && root != holder && !self.holds.contains_key(&root) && matches!(self.locals[root as usize].ty, Ty::Borrow { mutable: true, .. })
+        }).collect();
+        if ended.is_empty() { return; }
+        let held = self.holds.get_mut(&holder).expect("read");
+        held.loans.retain(|loan| !ended.contains(loan));
+        for position in held.positions.iter_mut().flatten() { position.retain(|loan| !ended.contains(loan)); }
+        for variant in held.variants.iter_mut().flatten() { variant.retain(|loan| !ended.contains(loan)); }
+        self.release(&ended);
+    }
     /// A `&mut` local given by name to a `'self` field is lent on, as any is, which puts a loan on
     /// the local itself. Where the local gave its loans to this literal (`standing_literal`) it is
     /// used up here (`standing_settled`), and that loan ends. A parameter's stays: it stands for
     /// what the caller lent.
     pub(super) fn standing_given(&mut self, ty: Ty, args: &[a::Expr], mark: usize, each: &mut [(Vec<u32>, Option<Vec<Vec<u32>>>)]) {
+        let lowered = self.layouts.record_name(ty).is_some_and(|name| name.contains(crate::parser::generator::KEPT_RECORD));
         for (dependent, _) in self.layouts.standing(ty).to_vec() {
             let Some(a::Expression::Name(name)) = args.get(dependent as usize).map(|arg| &arg.kind) else { continue };
             let Some(local) = self.scope.get(name).copied() else { continue };
-            if local.id < self.parameters || !matches!(local.ty, Ty::Borrow { mutable: true, .. }) || !self.standing_copies.contains(&local.id) { continue; }
+            if local.id < self.parameters || !matches!(local.ty, Ty::Borrow { mutable: true, .. }) || !(self.standing_copies.contains(&local.id) || lowered && self.jump_given.iter().any(|(given, _)| *given == local.id)) { continue; }
             let own: Vec<u32> = self.carried[mark..].iter().copied().filter(|loan| self.decode(*loan).0 == local.id).collect();
             let mut at = 0;
             let carried = std::mem::take(&mut self.carried);

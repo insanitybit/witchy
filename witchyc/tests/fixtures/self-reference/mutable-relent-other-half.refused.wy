@@ -1,0 +1,17 @@
+// Refused: the other half of a split is used after.
+import console
+import vec
+
+type K:
+    cells: Vec<U64>
+    all: &'self.cells mut [U64]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut cells: Vec<U64> = Vec.new()
+    let _ = cells.push_mut(&allocator, 3)
+    let all = cells.deref_mut()
+    let (other, rest) = all.split_at_mut(0)
+    let k = K(cells, other)
+    rest[0] = 4
+    let K(c, d) = k
+    c.discard()

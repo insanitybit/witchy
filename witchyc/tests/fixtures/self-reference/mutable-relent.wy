@@ -1,0 +1,27 @@
+// A `&mut` into the owner lent on under another name, or split, goes into the record once the name
+// it was lent from is done with.
+import console
+import vec
+
+type K:
+    cells: Vec<U64>
+    all: &'self.cells mut [U64]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for i in 0..2:
+        let mut cells: Vec<U64> = Vec.new()
+        let _ = cells.push_mut(&allocator, 3)
+        let _ = cells.push_mut(&allocator, 4)
+        let all = cells.deref_mut()
+        let mut j: U64 = 0
+        while j < 2:
+            let other: &mut [U64] = all
+            other[0] += 1
+            j += 1
+        let (first, rest) = all.split_at_mut(1)
+        let k = K(cells, rest)
+        console.print_int(k.all[0])
+        let K(c, d) = k
+        d[0] = 9
+        console.print_int(d[0])
+        c.discard()

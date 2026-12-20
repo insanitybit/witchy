@@ -12,7 +12,8 @@ pub(super) const YIELD: &str = "gen#";
 /// the number, before each statement of a list the body is cut in. The checker notes what is
 /// held there; the lowering reads it.
 pub(crate) const MARK: &str = "gen#mark#";
-/// A `yield` in the body checked as written (`shadow`), followed by the names of the
+/// A `yield` in the body checked as written (`shadow`), followed by the number of the place just
+/// after it, a `:`, and the names of the
 /// parameters the generator holds by value, comma-separated: the checker checks the value
 /// as an item and refuses a reference kept across it into what the generator holds.
 pub(crate) const STEP: &str = "gen#yield#";
@@ -32,6 +33,9 @@ pub(crate) const BODY: &str = "#body";
 /// Where a step leaves for another state, before the state is written: replaced by what puts
 /// the locals kept in the record back (`Flattener::slot`).
 const EXIT: &str = "gen#exit#";
+/// Where a step hands out an item that borrows what the generator owns, before the state it
+/// stops in: replaced by the read of the item where the record keeps it (`Flattener::slot`).
+const LEND: &str = "gen#lend#";
 /// `results` under this and a record's name: its fields, for `let Pair(a, b) = p` in a generator
 /// lowered once its body is checked (compiler/mod.rs `lower_generators`). No source spells it.
 pub(crate) const RECORD: &str = "#record ";
@@ -132,6 +136,9 @@ struct Flattener {
     slots: bool,
     /// What checking the body found of its locals' types (`Lowering::Checked`).
     types: std::collections::BTreeMap<String, Type>,
+    /// The places just after a `yield` whose item borrows the heap contents of what the
+    /// generator owns (`Lowering::Checked`).
+    lent_items: std::collections::BTreeSet<u32>,
     /// The records that keep an owner local beside the locals that borrow its heap contents
     /// (`slot`).
     kept: Vec<Declaration>,
@@ -359,8 +366,22 @@ impl Flattener {
         Ok(at)
     }
 
-    /// Hand out `value`: save the locals, resume at `next`.
-    fn handing(&self, value: Expr, next: u64) -> Vec<Statement> {
+    /// Hand out `value`: save the locals, resume at `next`. `place`: where the `yield` is.
+    fn handing(&mut self, value: Expr, next: u64, place: Option<u32>) -> Vec<Statement> {
+        // An item that borrows the heap contents of what the generator owns is kept beside its
+        // owners while the caller has it, and read out of there: it borrows the generator, so
+        // the next step, which may dispose of an owner, waits for it. That step begins in a
+        // state of its own, where the item ends.
+        if let Some(after) = place.map(|mark| mark + 1).filter(|after| self.lent_items.contains(after)) {
+            let ended = self.jump(next);
+            let pause = self.block_at(ended, Some(after));
+            let mut body = vec![Statement::Bind { mutable: false, name: ITEM.into(), ty: Some(self.element.clone()), value, proof: None }];
+            body.extend(self.save());
+            body.extend(self.exit(pause));
+            body.push(self.set(self.field(STOPPED), self.expr(Expression::Integer(pause))));
+            body.push(Statement::Yield { name: format!("{LEND}{pause}"), value: self.expr(Expression::Integer(0)) });
+            return body;
+        }
         let mut body = vec![Statement::Bind { mutable: false, name: VALUE.into(), ty: Some(self.element.clone()), value, proof: None }];
         body.extend(self.save());
         body.extend(self.exit(next));
@@ -400,10 +421,11 @@ impl Flattener {
             let branch = |this: &mut Self, mut branch: Vec<Statement>| -> Result<Vec<Statement>, Diagnostic> {
                 match leading(&branch) {
                     true => {
-                        while marked(&branch[0]).is_some() { branch.remove(0); }
+                        let mut place = None;
+                        while let Some(mark) = marked(&branch[0]) { place = Some(mark); branch.remove(0); }
                         let Statement::Yield { value, .. } = branch.remove(0) else { unreachable!() };
                         let rest = this.sequence(branch, after, exits)?;
-                        Ok(this.handing(value, rest))
+                        Ok(this.handing(value, rest, place))
                     }
                     false => { let at = this.sequence(branch, after, exits)?; Ok(this.jump(at)) }
                 }
@@ -436,7 +458,7 @@ impl Flattener {
         }
         let after = self.sequence(body, next, exits)?;
         match first {
-            Statement::Yield { value, .. } => out.extend(self.handing(value, after)),
+            Statement::Yield { value, .. } => out.extend(self.handing(value, after, place)),
             other => { let at = self.cut(other, after, exits, place)?; out.extend(self.jump(at)); }
         }
         Ok(out)
@@ -444,7 +466,7 @@ impl Flattener {
 
     fn cut(&mut self, statement: Statement, next: u64, exits: Option<(u64, u64)>, entry: Option<u32>) -> Result<u64, Diagnostic> {
         Ok(match statement {
-            Statement::Yield { value, .. } => { let body = self.handing(value, next); self.block_at(body, entry) }
+            Statement::Yield { value, .. } => { let body = self.handing(value, next, entry); self.block_at(body, entry) }
             // Each arm runs where its binding is in scope: its first steps, up to and with a
             // leading `yield`, sit in the arm itself; a binding is not kept past that.
             Statement::Match { value, arms } => {
@@ -883,7 +905,8 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         sources.insert(name.clone());
     }
     f.body = containers(std::mem::take(&mut f.body), &span, &generators, &sources)?;
-    let mut flat = Flattener { span: span.clone(), blocks: Vec::new(), locals: Vec::new(), parameters: f.parameters.iter().map(|(n, _)| n.clone()).collect(), parameter_types: f.parameters.clone(), results: results.clone(), element: f.result.clone(), slotted: Vec::new(), entries: Vec::new(), slots: false, types: match &lowering { Lowering::Checked(found, _) => found.types.clone(), Lowering::Plan => Default::default() }, kept: Vec::new() };
+    let mut flat = Flattener { span: span.clone(), blocks: Vec::new(), locals: Vec::new(), parameters: f.parameters.iter().map(|(n, _)| n.clone()).collect(), parameter_types: f.parameters.clone(), results: results.clone(), element: f.result.clone(), slotted: Vec::new(), entries: Vec::new(), slots: false, types: match &lowering { Lowering::Checked(found, _) => found.types.clone(), Lowering::Plan => Default::default() },
+        lent_items: match &lowering { Lowering::Checked(found, _) => found.facts.iter().filter(|(_, f)| f.iter().any(|(n, _)| n == ITEM)).map(|(at, _)| *at).collect(), Lowering::Plan => Default::default() }, kept: Vec::new() };
     // State 0 is the finished one's stand-in: every path that ends goes there.
     let finished = flat.finish();
     let done = flat.block(finished);
@@ -960,7 +983,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // `LendingIterator`, not an `Iterator`, whose items outlive the step (LIFETIMES-DESIGN §5.1).
     // Only a reference, or a value of a type that may hold one, can point into what it holds:
     // a value of one of its type parameters was given to it, not made of its owners.
-    let lends = may_lend(&element, &f.generics) && (!owned.is_empty() || pointing || f.parameters.iter().any(|(_, ty)| unique(ty)));
+    let lends = may_lend(&element, &f.generics) && (!flat.lent_items.is_empty() || !owned.is_empty() || pointing || f.parameters.iter().any(|(_, ty)| unique(ty)));
     let made = Made::Step { lent: lends };
     let next = Function {
         const_fn: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),
@@ -1093,7 +1116,8 @@ fn mark(statements: Vec<Statement>, next: &mut u32) -> Vec<Statement> {
     let mut out = Vec::with_capacity(statements.len() * 2);
     for statement in statements {
         out.push(Statement::Yield { name: format!("{MARK}{next}"), value: Expr { kind: Expression::Integer(0), span: 0..0 } });
-        *next += 1;
+        // A `yield` has the next number too, for the place just after it (`STEP`).
+        *next += if matches!(&statement, Statement::Yield { name, .. } if name == YIELD) { 2 } else { 1 };
         let statement = if !yields(&statement) { statement } else {
             match statement {
                 Statement::If { condition, yes, no } => { let yes = mark(yes, next); let no = mark(no, next); Statement::If { condition, yes, no } }
@@ -1155,6 +1179,8 @@ impl Flattener {
         let held_name = |n: &str| format!("{HELD}{n}");
         let mut slotted: Vec<(String, Type, bool)> = held.iter().map(|(n, ty)| (held_name(n), ty.clone(), false)).collect();
         slotted.extend(self.slotted.iter().cloned());
+        let items = !self.lent_items.is_empty();
+        if items { slotted.push((ITEM.into(), self.element.clone(), false)); }
         let at = |entry: Option<u32>| -> Vec<(String, Kept)> {
             let mut out: Vec<(String, Kept)> = held.iter().map(|(n, _)| (held_name(n), Kept::Held)).collect();
             out.extend(entry.and_then(|mark| found.facts.get(&mark)).into_iter().flatten().filter(|(n, _)| slotted.iter().any(|(s, _, _)| s == n)).cloned());
@@ -1171,7 +1197,7 @@ impl Flattener {
             for statement in block { statement.clone().visit_exprs_mut(&mut |e| { if let Expression::Name(n) = &e.kind { named.insert(n.clone()); } false }); }
             named
         };
-        let mut kept: std::collections::BTreeSet<String> = held.iter().map(|(n, _)| held_name(n)).collect();
+        let mut kept: std::collections::BTreeSet<String> = held.iter().map(|(n, _)| held_name(n)).chain(items.then(|| ITEM.to_string())).collect();
         for (index, block) in self.blocks.iter().enumerate() {
             let here = at(self.entries[index]);
             let named = named_in(block);
@@ -1364,6 +1390,22 @@ impl Flattener {
                     out.extend(groups[target].iter().map(&put_group));
                     out
                 }
+                Statement::Yield { name: to, .. } if to.starts_with(LEND) => {
+                    let target: usize = to[LEND.len()..].parse().expect("a state");
+                    let shape = groups[target].iter().find(|s| s.members.iter().any(|m| m.name == ITEM)).expect("the item's record");
+                    let (slot, _) = record_of(shape);
+                    let held = format!("gen#lent#{slot}");
+                    let item = e(Expression::Field(Box::new(name(&held)), ITEM.into()));
+                    // A `&mut` is lent on from where it is kept.
+                    let (lend, item) = match &typed(ITEM).0 {
+                        Type::Borrow { mutable: true, .. } => ("&mut", e(Expression::Unary("&mut", Box::new(e(Expression::Unary("*", Box::new(item))))))),
+                        _ => ("&", item),
+                    };
+                    vec![Statement::Match { value: e(Expression::Unary(lend, Box::new(field(&slot)))), arms: vec![
+                        MatchArm { variant: "Some".into(), binding: Some(held), body: vec![Statement::Return(Some(e(Expression::Call(Box::new(name("Some")), vec![item]))), 0..0)], nested: None, open: Vec::new() },
+                        MatchArm { variant: "None".into(), binding: None, body: never(), nested: None, open: Vec::new() },
+                    ] }]
+                }
                 _ => vec![statement],
             });
             // The finished state only stands there: what it keeps stays in its fields.
@@ -1481,10 +1523,15 @@ pub(crate) fn shadow(d: &DeferredGenerator) -> Result<(Function, u32), Diagnosti
     let sources: std::collections::BTreeSet<String> = f.parameters.iter().filter(|(n, ty)| iterator(ty) && stepped_anywhere(&f.body, n)).map(|(n, _)| n.clone()).collect();
     let body = containers(std::mem::take(&mut f.body), &d.at, &generators, &sources)?;
     let mut next = d.first_mark;
-    let step = format!("{STEP}{}", owned.join(","));
+    // (`rewrite` gives the statements in order, each after those inside it, and a `yield` follows
+    // its own mark.)
+    let mut at = 0;
     let body = rewrite(mark(body, &mut next), &mut |statement| match statement {
-        Statement::Yield { name, value } if name == YIELD => vec![Statement::Yield { name: step.clone(), value }],
-        other => vec![other],
+        Statement::Yield { name, value } if name == YIELD => {
+            let after = Statement::Yield { name: format!("{MARK}{}", at + 1), value: Expr { kind: Expression::Integer(0), span: 0..0 } };
+            vec![Statement::Yield { name: format!("{STEP}{}:{}", at + 1, owned.join(",")), value }, after]
+        }
+        other => { if let Some(mark) = marked(&other) { at = mark; } vec![other] }
     });
     let mut body = body;
     body.insert(0, Statement::Yield { name: format!("{HOLDS}{}", owned.iter().filter(|n| !sources.contains(*n)).cloned().collect::<Vec<_>>().join(",")), value: Expr { kind: Expression::Integer(0), span: 0..0 } });
@@ -1593,9 +1640,9 @@ fn scoped(body: &[Statement], generators: &std::collections::BTreeSet<String>) -
                     Statement::Choose { inner, .. } => self.statements(std::slice::from_ref(&**inner), &scope)?,
                     other => {
                         if let Statement::Assign { target, .. } = other {
-                            let mut root = target;
-                            while let Expression::Field(inner, _) | Expression::Index(inner, _) = &root.kind { root = inner; }
-                            if let Expression::Name(name) = &root.kind && self.tracked.get(name) == Some(&false) {
+                            // (A part of one, `all[0] = 7`, is the checker's to judge: it may be
+                            // reached through a `&mut` the name holds.)
+                            if let Expression::Name(name) = &target.kind && self.tracked.get(name) == Some(&false) {
                                 return Err(refuse(&target.span, &format!("`{name}` is bound by `let` and is not assigned: write `let mut {name}`")));
                             }
                         }
