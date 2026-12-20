@@ -2142,7 +2142,19 @@ impl<'e, 'p> Body<'e, 'p> {
                 let f = self.e.op("neg");
                 self.temp(format!("(call {f} {o})"), t)
             }
-            a::Expression::Binary(op, l, r) => self.binary(op, l, r, expected),
+            a::Expression::Binary(op, l, r) => {
+                let (began, made, stored) = (self.pending.len(), self.locals.len(), self.stored.len());
+                match self.binary(op, l, r, expected) {
+                    // An operator on a record is its trait's method, the call the checker read.
+                    Err(o) if o.reason == "operator on a record" && let Some(call @ a::Expr { kind: a::Expression::Call(..), .. }) = self.read_as(e, false) => {
+                        self.pending.truncate(began);
+                        self.locals.truncate(made);
+                        self.stored.truncate(stored);
+                        self.expr(&call, expected)
+                    }
+                    made => made,
+                }
+            }
             a::Expression::Call(callee, args) => {
                 self.calls.push((e.span.start, e.span.end));
                 let expected = self.settled(&e.span).or(expected);
