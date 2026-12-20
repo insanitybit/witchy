@@ -1,0 +1,25 @@
+import console
+trait Read<T>:
+    type Out
+    fn read(self: &Self, n: T) -> Self.Out
+type Reader:
+    offset: U64
+impl Read<U64> for Reader:
+    type Out = U64
+    fn read(self: &Reader, n: U64) -> U64:
+        self.offset + n
+impl Read<Bool> for Reader:
+    type Out = Bool
+    fn read(self: &Reader, n: Bool) -> Bool:
+        n
+type Request<I: Read<K>, K>:
+    source: I
+    key: K
+    saved: I.Out
+fn get<R, A>(r: &Request<R, A>) -> R.Out:
+    r.source.read(r.key)
+fn main(console: Console<Write>):
+    let n: Request<Reader, U64> = Request(Reader(2), 40, false)
+    let b: Request<Reader, Bool> = Request(Reader(9), true, false)
+    console.print_int(get(&n))
+    console.print("${get(&b)}")

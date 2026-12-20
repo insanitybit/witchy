@@ -97,6 +97,7 @@ pub(super) fn declarations(
                 "cannot check obligations for this unresolved declaration",
             ));
         };
+        layouts.formation_module(Some(f.module));
         // A refusal of this signature with no place of its own is placed at the function.
         *at = (f.span != (0..0)).then(|| f.span.clone());
         let contracted=!f.requires.is_empty()||!f.ensures.is_empty();
@@ -150,6 +151,15 @@ pub(super) fn declarations(
             if super::static_bound(bounds){layouts.declare_static(definition,i as u32);}
             if bounds.iter().any(|b|b=="?Move"){layouts.declare_unmoved(definition,i as u32);}
         }
+        let mut projections = Vec::with_capacity(f.projections.len());
+        for projection in &f.projections {
+            projections.push(Associated {
+                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
+                arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, definition, &f.generics)).collect::<Result<_>>()?,
+                ty: layouts.ty_in(&projection.ty, definition, &f.generics)?,
+            });
+        }
+        layouts.remember_bounds(definition, &f.generics, &f.bounds, &projections);
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {
                 program.declarations.iter().filter_map(|declaration| match declaration {
@@ -311,14 +321,6 @@ pub(super) fn declarations(
                 }
             }
         }
-        let mut projections = Vec::with_capacity(f.projections.len());
-        for projection in &f.projections {
-            projections.push(Associated {
-                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
-                arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, definition, &f.generics)).collect::<Result<_>>()?,
-                ty: layouts.ty_in(&projection.ty, definition, &f.generics)?,
-            });
-        }
         layouts.made_at(&f.span)?;
         let reading = super::lifetimes::read(f, &params, result, &shapes, &layouts)?;
         let keeps = kept_parameters(f, &params)?;
@@ -383,5 +385,6 @@ pub(super) fn declarations(
     *at = None;
     layouts.validate_reference_storage()?;
     super::lifetimes::conforms(program, &signatures, &shapes, &layouts)?;
+    layouts.formation_module(None);
     Ok(CheckedDeclarations { layouts, signatures, main, secret_slots })
 }

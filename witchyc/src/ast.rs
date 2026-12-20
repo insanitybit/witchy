@@ -544,6 +544,19 @@ pub struct TestCase {
     pub always: bool,
 }
 
+/// A record, sum or alias with formation requirements. The written parameters
+/// precede the slots for associated outputs. Only the former identify a type.
+#[derive(Clone, Debug, PartialEq, Eq, witchy_library_image::Image)]
+pub struct DataBounds {
+    pub name: String,
+    pub arity: usize,
+    pub parameters: Vec<String>,
+    pub any: Vec<bool>,
+    pub bounds: Vec<Vec<String>>,
+    pub projections: Vec<Projection>,
+    pub span: Range<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub(crate) pointer_width: PointerWidth,
@@ -606,6 +619,7 @@ pub struct Program {
     pub unmoved: Vec<(String, usize)>,
     /// Trait declarations after lifting, including traits with only associated items.
     pub declared_traits: Vec<String>,
+    pub data_bounds: Vec<DataBounds>,
 }
 
 /// A `gen fn` whose record is written after its body is checked: the function as the parser
@@ -692,7 +706,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -705,13 +719,13 @@ impl Program {
             && *generators == other.generators && *inline_generators == other.inline_generators
             && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
             && *type_limits == other.type_limits
-            && *immovable == other.immovable && *unmoved == other.unmoved && *declared_traits == other.declared_traits
+            && *immovable == other.immovable && *unmoved == other.unmoved && *declared_traits == other.declared_traits && *data_bounds == other.data_bounds
     }
 
     // The checkpoint compares the literal table separately. A literal in the syntax
     // names a slot, so equal syntax alone cannot establish that its bytes still match.
     pub(crate) fn same_except_body_and_literals(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits)
+        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds)
             || self.declarations.len() != other.declarations.len()
         {
             return false;

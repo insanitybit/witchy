@@ -1,0 +1,8 @@
+import console
+
+type Held<T: Any>:
+    value: T
+
+fn main(console: Console<Write>):
+    let held: Held<U64> = Held(1)
+    console.print_int(held.value)

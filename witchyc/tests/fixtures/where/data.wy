@@ -1,0 +1,29 @@
+import console
+trait Source:
+    type Item
+    fn get(self: &Self) -> Self.Item
+type Flag:
+    value: Bool
+impl Source for Flag:
+    type Item = Bool
+    fn get(self: &Flag) -> Bool:
+        self.value
+
+type Cache<I> where I: Source:
+    Hit(I.Item)
+    Cold(I)
+type Saved<I> where I: Source = Cache<I>
+type Key<I> where I: Source = I.Item
+
+fn read<I: Source>(x: &I) -> Saved<I>:
+    Hit(x.get())
+fn value<I>(x: Cache<I>) -> I.Item:
+    match x:
+        Hit(v):
+            return v
+        Cold(i):
+            return i.get()
+fn main(console: Console<Write>):
+    let flag = Flag(true)
+    let answer: Key<Flag> = value(read(&flag))
+    console.print("${answer}")

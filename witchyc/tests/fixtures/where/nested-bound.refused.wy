@@ -1,0 +1,8 @@
+import console
+trait Score:
+    fn score(self: &Self) -> U64
+type Required<I> where I: Score = U64
+type Bad<T>:
+    value: Required<T>
+fn main(console: Console<Write>):
+    console.print_int(0)

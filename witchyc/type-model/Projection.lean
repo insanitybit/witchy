@@ -120,6 +120,27 @@ def databaseEnv : List Equation :=
 example : walk databaseEnv (.param 0 0) databasePath = some (.param 0 3) := by decide
 example : walk databaseEnv (.param 1 0) databasePath = none := by decide
 
+-- A data declaration imposes requirements even when its result omits
+-- the parameter entirely. Inputs have already been substituted here.
+structure Requirement where
+  receiver : Term
+  head : Head
+  deriving DecidableEq
+
+def form (facts required : List Requirement) (body : Term) : Option Term :=
+  if required.all (fun r => decide (r ∈ facts)) then some body else none
+
+theorem form_iff {facts required : List Requirement} {body result : Term} :
+    form facts required body = some result ↔
+      body = result ∧ ∀ r ∈ required, r ∈ facts := by
+  simp [form, List.all_eq_true, and_comm]
+
+def score (ty : Term) : Requirement := ⟨ty, ⟨"Score", []⟩⟩
+
+example : form [score (.param 1 0)] [score (.param 0 0)] (.scalar "U64") = none := by decide
+example : form [⟨.param 0 0, ⟨"Read", [.scalar "U64"]⟩⟩]
+    [⟨.param 0 0, ⟨"Read", [.scalar "Bool"]⟩⟩] (.scalar "Bool") = none := by decide
+
 end Witchy
 
 open Witchy
@@ -150,3 +171,7 @@ def main : IO Unit := do
   for step in databaseEnv do
     IO.println s!"projection-v1 path {atom step.receiver} {step.head.traitId} {step.item} {atom step.output}"
   IO.println s!"projection-v1 key {atom key}"
+
+  for t in ["Square", "Plain"] do
+    let result := form [score (.scalar "Square")] [score (.scalar t)] (.scalar "U64")
+    IO.println s!"projection-v1 alias {t} {result.isSome}"

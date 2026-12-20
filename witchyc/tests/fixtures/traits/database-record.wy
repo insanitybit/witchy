@@ -1,0 +1,21 @@
+import console
+import hash
+import "parts/database.wy"
+
+type Lookup<D: Database>:
+    database: D
+    key: D.Table.Row.Key
+
+fn lookup<D>(q: &Lookup<D>) -> Bool:
+    let sheet = q.database.table()
+    let entry = sheet.row()
+    let found = entry.key()
+    found == q.key && found.hash() == q.key.hash()
+
+fn main(console: Console<Write>):
+    let a: Lookup<Store<Sheet<Entry<U64>>>> = Lookup(Store(Sheet(Entry(9))), 9)
+    let b: Lookup<Store<Sheet<Entry<Bool>>>> = Lookup(Store(Sheet(Entry(true))), false)
+    let yes = lookup(&a)
+    let no = lookup(&b)
+    console.print("${yes}")
+    console.print("${no}")

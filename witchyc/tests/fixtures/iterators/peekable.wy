@@ -1,0 +1,32 @@
+import console
+
+type Counter:
+    n: U64
+
+impl Iterator for Counter:
+    type Item = U64
+    fn next(self: &mut Counter) -> Option<U64>:
+        self.n += 1
+        Some(self.n)
+
+type Peekable<I: Any + Iterator>:
+    source: I
+    saved: Option<I.Item>
+
+fn start<I: Any + Iterator>(source: I) -> Peekable<I>:
+    let mut it = source
+    let saved = it.next()
+    Peekable(it, saved)
+
+fn main(console: Console<Write>):
+    let mut p: Peekable<Counter> = start(Counter(40))
+    match p.source.next():
+        Some(n):
+            console.print_int(n)
+        None:
+            console.print_int(0)
+    match p.saved:
+        Some(n):
+            console.print_int(n)
+        None:
+            console.print_int(0)

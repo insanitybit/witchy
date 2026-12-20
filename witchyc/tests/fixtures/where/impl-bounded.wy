@@ -1,0 +1,16 @@
+import console
+trait Score:
+    fn score(self: &Self) -> U64
+type Key:
+    n: U64
+impl Score for Key:
+    fn score(self: &Key) -> U64:
+        self.n
+type Wrapper<T: Score>:
+    key: T
+impl<T: Score> Score for Wrapper<T>:
+    fn score(self: &Wrapper<T>) -> U64:
+        self.key.score()
+fn main(console: Console<Write>):
+    let k: Wrapper<Key> = Wrapper(Key(42))
+    console.print_int(k.score())

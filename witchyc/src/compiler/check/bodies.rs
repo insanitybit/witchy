@@ -176,27 +176,7 @@ pub(super) fn checked_program(
     }
 }
 
-fn headers(
-    program: &a::Program,
-    at: &mut Option<std::ops::Range<usize>>,
-    target: crate::parser::Target,
-) -> Result<CheckpointEnvironment> {
-    let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at, target)?;
-    if super::core_emit::recording() { super::core_emit::record_declarations(&layouts, &signatures, super::lifetimes::Shapes::of(program, &layouts.interior_names)?); }
-    let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
-    let reach = Reach::of(program);
-    // A type or trait named where only one can be: declared in the naming file, or offered by a
-    // file it imports itself. Code a derive recipe wrote carries its recipe's spans: it names
-    // what the recipe's file or a deriving file sees (`Checker::sees_from`).
-    for (name, span) in &program.type_uses {
-        let Some(&(home, at)) = reach.homes.get(name) else { continue };
-        let here = program.starts.partition_point(|first| *first <= span.start).saturating_sub(1) as u32;
-        if reach.language.contains(name) || name.contains('#') || reach.sees(here, home) { continue; }
-        if program.derived.iter().any(|d| d.recipe_module == here && d.recipe.contains(&span.start) && reach.sees(d.module, home)) { continue; }
-        let bare = name.split('@').next().unwrap_or(name);
-        return Err(Diagnostic::new("W0401", span.clone(), format!(
-            "`{bare}` is declared in a file this one does not import (⟪at {at}⟫): a file names its own types and those the files it imports itself offer with `pub`; import that file here{}", standard_import(&reach, home, crate::compiler::files::module_declaring_type(bare)))));
-    }
+pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut Types) -> Result<Impls> {
     // Every impl, its header read over its own type parameters (`impl<T> Walk<T> for Vec<T>`, a
     // closure made in a generic function): each is a parameter of `IMPL`, which the arguments
     // of the type a bound is asked of take the place of (`satisfies`).
@@ -204,6 +184,15 @@ fn headers(
     for i in &program.implements {
         let blanket = i.target.starts_with('#');
         let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };
+        let mut projections = Vec::with_capacity(i.projections.len());
+        for projection in &i.projections {
+            projections.push(Associated {
+                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
+                arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<_>>().map_err(placed)?,
+                ty: layouts.ty_in(&projection.ty, IMPL, &i.parameters).map_err(placed)?,
+            });
+        }
+        layouts.remember_bounds(IMPL, &i.parameters, &i.bounds, &projections);
         let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
         // `impl Hash for str`: a type with no size of its own is read behind a reference.
         let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
@@ -235,14 +224,6 @@ fn headers(
             }
             outputs.push((name.clone(), ty));
         }
-        let mut projections = Vec::with_capacity(i.projections.len());
-        for projection in &i.projections {
-            projections.push(Associated {
-                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
-                arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<_>>().map_err(placed)?,
-                ty: layouts.ty_in(&projection.ty, IMPL, &i.parameters).map_err(placed)?,
-            });
-        }
         let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
         layouts.made_at(&(i.at..i.at + 4))?;
         impls.add(Impl {
@@ -250,6 +231,35 @@ fn headers(
             parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
         });
     }
+    layouts.forget_impl_bounds();
+    Ok(impls)
+}
+
+fn headers(
+    program: &a::Program,
+    at: &mut Option<std::ops::Range<usize>>,
+    target: crate::parser::Target,
+) -> Result<CheckpointEnvironment> {
+    let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at, target)?;
+    if super::core_emit::recording() { super::core_emit::record_declarations(&layouts, &signatures, super::lifetimes::Shapes::of(program, &layouts.interior_names)?); }
+    let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
+    let reach = Reach::of(program);
+    // A type or trait named where only one can be: declared in the naming file, or offered by a
+    // file it imports itself. Code a derive recipe wrote carries its recipe's spans: it names
+    // what the recipe's file or a deriving file sees (`Checker::sees_from`).
+    for (name, span) in &program.type_uses {
+        let Some(&(home, at)) = reach.homes.get(name) else { continue };
+        let here = program.starts.partition_point(|first| *first <= span.start).saturating_sub(1) as u32;
+        if reach.language.contains(name) || name.contains('#') || reach.sees(here, home) { continue; }
+        if program.derived.iter().any(|d| d.recipe_module == here && d.recipe.contains(&span.start) && reach.sees(d.module, home)) { continue; }
+        let bare = name.split('@').next().unwrap_or(name);
+        return Err(Diagnostic::new("W0401", span.clone(), format!(
+            "`{bare}` is declared in a file this one does not import (⟪at {at}⟫): a file names its own types and those the files it imports itself offer with `pub`; import that file here{}", standard_import(&reach, home, crate::compiler::files::module_declaring_type(bare)))));
+    }
+    let impls = match layouts.data_impls() {
+        Some(impls) => impls.clone(),
+        None => implementations(program, &mut layouts)?,
+    };
     // Only the standard library implements `StableDeref` (the parser refuses any other impl).
     let stable: BTreeSet<&str> = program.implements.iter().filter(|i| i.trait_name == "StableDeref").map(|i| i.target.as_str()).collect();
     for declaration in &program.declarations {
@@ -630,6 +640,7 @@ fn check_bodies(
             let sig = &signatures[&f.name];
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
             crate::compiler::early_exit::forget_guards();
+            layouts.formation_module(Some(f.module));
             let mut checker = Checker {
                 literal_prefix: &literal_prefix,
                 test_edges: &program.test_edges, assertion_result,
@@ -1077,6 +1088,7 @@ fn check_bodies(
             std::panic::set_hook(hook);
             match caught { Ok(outcome) => outcome, Err(_) => break }
         };
+        layouts.formation_module(None);
         if let Some(hidden) = recursive_seed {
             effects.truncate(effects_before);
             assertion_sites = opaque_assertions.expect("opaque body checkpoint");

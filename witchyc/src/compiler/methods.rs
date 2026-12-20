@@ -431,10 +431,44 @@ fn keeps_name(trait_name: &str) -> bool {
         || call_bound(trait_name) || once_bound(trait_name)
 }
 
+/// An input of a well-formed nominal type carries its formation premises.
+/// Only propagate a constraint directly on a parameter. A constraint on
+/// Wrapper<T> does not entail the same constraint on T.
+fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result<(), Diagnostic> {
+    if declarations.is_empty() || function.generics.is_empty() { return Ok(()); }
+    let mut pending: Vec<_> = function.parameters.iter().map(|(_, ty)| ty).collect();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            a::Type::Named(name, args) => {
+                if let Some(data) = declarations.iter().find(|data| data.name == *name) {
+                    let names = data.parameters.iter().cloned().zip(args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).cloned()).collect();
+                    for (arg, required) in args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).zip(&data.bounds) {
+                        let a::Type::Named(parameter, inner) = arg else { continue };
+                        if !inner.is_empty() { continue; }
+                        let Some(i) = function.generics.iter().position(|p| p == parameter) else { continue };
+                        for bound in required {
+                            let applied = if bound.contains('<') {
+                                for_type(&crate::parser::parse_type(bound)?, &names).render()
+                            } else { bound.clone() };
+                            if !function.bounds[i].contains(&applied) { function.bounds[i].push(applied); }
+                        }
+                    }
+                }
+                pending.extend(args);
+            }
+            a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } => pending.push(inner),
+            a::Type::Record(fields) => pending.extend(fields.iter().map(|(_, ty)| ty)),
+            a::Type::Union(variants) => pending.extend(variants.iter().filter_map(|(_, ty)| ty.as_ref())),
+            a::Type::Unit | a::Type::Lifetime(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// Replaces every `impl` block and trait by functions, in place.
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     program.key_roots = super::key_law::check(&program)?;
-    if !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
+    if program.data_bounds.is_empty() && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
         check_cases(&program.declarations)?;
         return Ok(program);
     }
@@ -483,6 +517,29 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 pending.extend(parent.supers.iter().map(|s| bound_name(s)));
                 pending.extend(parent.outputs.iter().flat_map(|o| o.bounds.iter().map(String::as_str)));
+            }
+        }
+    }
+    for data in &mut program.data_bounds {
+        widen_all(&data.parameters, &mut data.bounds, &traits, &data.span)?;
+        let (projections, written) = project(&mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
+        data.projections = projections;
+        for bound in data.bounds.iter().flatten() {
+            let Some(declared) = traits.get(bound_name(bound)) else {
+                return Err(refused(&data.span, format!("unknown data bound `{bound}`")));
+            };
+            if crate::parser::parse_bound(bound)?.1.len() != declared.generics.len() {
+                return Err(refused(&data.span, format!("wrong number of arguments for data bound `{bound}`")));
+            }
+        }
+        for declaration in &mut program.declarations {
+            match declaration {
+                a::Declaration::Record { name, fields, .. } if *name == data.name =>
+                    for (_, field) in fields { written.read(field, &data.span)?; },
+                a::Declaration::Sum { name, variants, .. } if *name == data.name =>
+                    for (_, field) in variants { if let Some(field) = field { written.read(field, &data.span)?; } },
+                a::Declaration::Alias { name, ty, .. } if *name == data.name => written.read(ty, &data.span)?,
+                _ => {}
             }
         }
     }
@@ -818,11 +875,12 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         types: lifetimes.types.iter().cloned().chain(method.lifetimes.types).collect(),
                     };
                     // A type's own method may have associated types of its own bounds, and of its block's.
-                    if implements.is_none() { project_function(&mut method, &traits)?; }
+                    if implements.is_none() { implied(&mut method, &program.data_bounds)?; project_function(&mut method, &traits)?; }
                     out.push(a::Declaration::Function(method));
                 }
             }
             a::Declaration::Function(mut function) => {
+                implied(&mut function, &program.data_bounds)?;
                 let (own, at) = (function.generics.clone(), function.span.clone());
                 widen_all(&own, &mut function.bounds, &traits, &at)?;
                 widen_opaque(&mut function.result, &traits, &at)?;

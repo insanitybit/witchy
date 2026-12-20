@@ -1,4 +1,5 @@
 //! Semantic template/type interning. No layout, byte offsets or carrier ranges.
+mod formation;
 use super::{logical_body::{Ty, FunctionId, Ghost, PointerKind}, properties::Properties, scalar::Scalar};
 use crate::{ast as a, diagnostic::Diagnostic};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -78,6 +79,9 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
     Unique(Box<Self>),
     /// `&T`: a shared reference to a storable value.
     Shared(Box<Self>),
+    /// Preserve an alias obligation until the arguments are known. The body
+    /// uses the alias's own slots, including any associated outputs.
+    Alias(Box<(String, Vec<Self>, Self)>),
     /// A declared sum and its type arguments.
     Sum(usize, Vec<Self>),
     /// Labelled fields in label order.
@@ -153,6 +157,7 @@ pub(super) struct Hidden { ty: Ty, pub any: bool, pub name: String, pub bounds: 
 #[derive(Clone, Default, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Types {
+    formation: Option<Box<formation::Formation>>,
     /// The program's positional types, by declared name.
     pub positional: std::sync::Arc<BTreeMap<String, Positional>>,
     pointer_width: a::PointerWidth,
@@ -323,6 +328,7 @@ impl Types {
             unmoved: program.unmoved.iter().cloned().collect(),
             ..Self::default()
         };
+        types.declare_data(program);
         let mut noncopy = BTreeSet::new();
         for (name, limit, span) in &program.type_limits {
             *at = place(span);
@@ -462,6 +468,7 @@ impl Types {
                         return Err(error("duplicate or conflicting record type parameter"));
                     }
                 }
+                types.output_slots(name, &mut params);
                 let resolved = fields.iter().map(|(n, t)| Ok((n.clone(), types.resolve(t, &params)?))).collect::<Result<Vec<_>>>()?;
                 let (standing, outer) = standing_fields(name, generics, fields)?;
                 types.definitions[types.names[name]].fields = resolved;
@@ -479,6 +486,7 @@ impl Types {
                         return Err(error("duplicate or conflicting sum type parameter"));
                     }
                 }
+                types.output_slots(name, &mut params);
                 let resolved = variants.iter().map(|(n, t)| Ok((n.clone(), match t { Some(t) => types.resolve(t, &params)?, None => TemplateType::Base(Ty::Unit) }))).collect::<Result<Vec<_>>>()?;
                 types.sum_definitions[types.sum_names[name]].variants = resolved;
             }
@@ -499,6 +507,7 @@ impl Types {
             if types.definitions[id].fields.iter().any(|(_, t)| matches!(t, TemplateType::Base(Ty::Unit))) { return Err(error("unit or duplicate aggregate field")); }
             if types.holds_itself(id) { return Err(error("a record type can contain itself only through indirection: its values have a fixed size")); }
         }
+        types.prepare_data(program, at)?;
         for id in 0..types.definitions.len() {
             *at = record_spans.get(id).and_then(place);
             if types.definitions[id].parameters.is_empty() { types.record(id, &[])?; types.made_at(&at.clone().unwrap_or(0..0))?; }
@@ -614,8 +623,11 @@ impl Types {
                         let args=args.iter().map(|a| self.resolve_inner(a,params,depth+1,visits)).collect::<Result<Vec<_>>>()?;
                         // The body is read against the alias's own parameters, then they are replaced by the arguments.
                         // A cycle of aliases runs into the depth limit.
-                        let own=generics.iter().cloned().enumerate().map(|(i,n)|(n,i)).collect();
-                        let body=self.resolve_inner(body,&own,depth+1,visits)?; Self::instantiate(body,&args) },
+                        let mut own=generics.iter().cloned().enumerate().map(|(i,n)|(n,i)).collect();
+                        self.output_slots(name, &mut own);
+                        let body=self.resolve_inner(body,&own,depth+1,visits)?;
+                        if self.formation.is_some() { T::Alias(Box::new((name.clone(), args, body))) }
+                        else { Self::instantiate(body,&args) } },
                     _ if self.sum_names.contains_key(name) => { let id = self.sum_names[name];
                         if args.len() != self.sum_definitions[id].parameters.len() { return Err(error("sum type argument count mismatch")); }
                         T::Sum(id, args.iter().map(|a| self.resolve_inner(a,params,depth+1,visits)).collect::<Result<_>>()?) },
@@ -646,6 +658,7 @@ impl Types {
             visits += 1;
             if visits > 4096 { return false; }
             match t {
+                T::Alias(alias) => pending.push(Self::instantiate(alias.2, &alias.1)),
                 T::Record(id, args) => {
                     if id == start { return true; }
                     if records.insert(id) { pending.extend(self.definitions[id].fields.iter().map(|(_, f)| Self::instantiate(f.clone(), &args))); }
@@ -670,6 +683,7 @@ impl Types {
             visits += 1;
             if visits > 4096 { return true; }
             match t {
+                T::Alias(alias) => pending.push(Self::instantiate(alias.2, &alias.1)),
                 T::Shared(_) | T::Unique(_) => return true,
                 T::Record(id, args) => { pending.extend(args); if records.insert(id) { pending.extend(self.definitions[id].fields.iter().map(|(_, f)| f.clone())); } }
                 T::Sum(id, args) => { pending.extend(args); if sums.insert(id) { pending.extend(self.sum_definitions[id].variants.iter().map(|(_, v)| v.clone())); } }
@@ -684,7 +698,12 @@ impl Types {
     fn instantiate(t: TemplateType, args: &[TemplateType]) -> TemplateType {
         use TemplateType as T;
         match t {
-            T::Param(i) => args[i].clone(),
+            // During the finite-layout walk an output slot stays symbolic.
+            T::Param(i) => args.get(i).cloned().unwrap_or(T::Param(i)),
+            T::Alias(alias) => {
+                let (name, inner, body) = *alias;
+                T::Alias(Box::new((name, inner.into_iter().map(|t| Self::instantiate(t,args)).collect(), body)))
+            }
             T::Record(id,inner) => T::Record(id,inner.into_iter().map(|t| Self::instantiate(t,args)).collect()),
             T::Sum(id,inner) => T::Sum(id,inner.into_iter().map(|t| Self::instantiate(t,args)).collect()),
             T::Pointer(kind, e) => T::Pointer(kind, Box::new(Self::instantiate(*e,args))),
@@ -725,7 +744,11 @@ impl Types {
             // A capability may sit in a record, which then holds that authority: the record is not
             // Copy, so the authority is moved, never duplicated, and no source can make a capability.
             T::Base(Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_)) => Ok(Role { leaves: 1, owners: 0 }),
-            T::Param(id) => Ok(params[*id]),
+            T::Alias(alias) => {
+                let roles = alias.1.iter().map(|arg| self.role(arg, params, stack, depth+1, visits)).collect::<Result<Vec<_>>>()?;
+                self.role(&alias.2, &roles, stack, depth+1, visits)
+            }
+            T::Param(id) => Ok(params.get(*id).copied().unwrap_or(Role { leaves: 1, owners: 1 })),
             T::Pointer(_, _) => Ok(Role { leaves: 1, owners: 0 }),
             T::Allocation(element) | T::OwnedBox(element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 1, owners: 1 }) },
             // A field that holds a token is a ghost field (OWNERSHIP-DESIGN §5): erased, no
@@ -794,6 +817,11 @@ impl Types {
     fn materialize(&mut self, ty: &TemplateType, params: &[Ty]) -> Result<Ty> {
         use TemplateType as T;
         match ty {
+            T::Alias(alias) => {
+                let args = alias.1.iter().map(|arg| self.materialize(arg, params)).collect::<Result<Vec<_>>>()?;
+                let expanded = self.data_arguments(&alias.0, &args)?.unwrap_or(args);
+                self.materialize(&alias.2, &expanded)
+            }
             T::Base(t) => Ok(*t),
             T::Param(id) => params.get(*id).copied().ok_or_else(|| error("unbound semantic type parameter has no concrete type")),
             T::Record(id,args) => { let args=args.iter().map(|t| self.materialize(t,params)).collect::<Result<Vec<_>>>()?; self.record(*id,&args) },
@@ -1977,6 +2005,7 @@ impl Types {
             if !self.view(*t) && !matches!(t, Ty::Borrow { mutable: false, pointee } if !self.lends(pointee.ty())) { self.storable(*t)?; }
         }
         const ITSELF:&str="a record type can contain itself only through indirection: its values have a fixed size";
+        let expanded = if self.formation.is_some() { self.data_arguments(&self.definitions[id].name.clone(), args)? } else { None };
         if let Some(found) = self.record_index(id, args) {
             if self.aggregates[found as usize].building { self.aggregates[found as usize].recursive=true; }
             return Ok(Ty::Aggregate(found));
@@ -1995,6 +2024,7 @@ impl Types {
         // A `gen fn`'s record keeps its locals between steps, and the generator is a value that
         // is returned and moved into a `for`: a `!Move` local cannot be kept there.
         let kept_by=self.generator_spans.get(&name).cloned();
+        let args = expanded.as_deref().unwrap_or(args);
         let fields=self.definitions[id].fields.clone().into_iter().map(|(field,t)| match self.materialize(&t,args) {
             Ok(ty)=>Ok(Field { name:field, ty }),
             Err(e) if kept_by.is_some() && e.message.contains("`!Move`") => {
@@ -2161,6 +2191,7 @@ impl Types {
     fn declared_sum(&mut self,id:usize,args:&[Ty])->Result<Ty> {
         self.unmoved_arguments(&self.sum_definitions[id].name.clone(), args)?;
         const ITSELF:&str="a sum type can contain itself only through indirection: its values have a fixed size";
+        let expanded = if self.formation.is_some() { self.data_arguments(&self.sum_definitions[id].name.clone(), args)? } else { None };
         if let Some(found)=self.sums.iter().position(|s| s.origin.as_ref().is_some_and(|(d,a)| *d==id && a==args)) {
             if self.sums[found].building { self.sums[found].recursive=true; }
             return Ok(Ty::Sum(found as u32));
@@ -2173,6 +2204,7 @@ impl Types {
         let concrete=args.iter().all(|t|self.concrete(*t));
         self.sums.push(Sum { arms: vec![], names: variants.iter().map(|(n,_)|n.clone()).collect(), origin: Some((id,args.to_vec())), concrete,
             properties: Properties{copy:false,implicit_discard:false}, anonymous: false, building: true, recursive: false }); self.walked_grow();
+        let args = expanded.as_deref().unwrap_or(args);
         let arms=variants.iter().map(|(_,t)| self.materialize(t,args)).collect::<Result<Vec<_>>>()?;
         // A variant's payload is moved in when the value is made and out when it is matched by
         // value, and the sum itself is moved as a whole: a `!Move` value is never one.

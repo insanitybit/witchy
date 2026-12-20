@@ -609,4 +609,13 @@ fn projection_evidence() {
     }
     println!("projection-v1 key p0.3");
     super::check::program(&db).unwrap();
+    for ty in ["Square", "Plain"] {
+        let program = format!("trait Score:\n    fn score(self: &Self) -> U64\nimpl Score for Square:\n    fn score(self: &Square) -> U64:\n        self.side\ntype Needed<T: Score> = U64\nfn read(x: Needed<{ty}>) -> U64:\n    x\n");
+        let result = checked(&program);
+        if let Err(err) = &result {
+            assert!(err.message.contains("`Plain` does not implement `Score`"), "{err:?}");
+        }
+        assert_eq!(result.is_ok(), ty == "Square");
+        println!("projection-v1 alias {ty} {}", result.is_ok());
+    }
 }

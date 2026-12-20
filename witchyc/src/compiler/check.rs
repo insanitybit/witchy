@@ -1,6 +1,7 @@
 mod calls;
 mod bodies;
 use bodies::checked_program;
+pub(super) use bodies::implementations;
 pub(super) use bodies::BodyCache;
 pub(super) use bodies::reached::unchecked_body;
 mod declarations;
@@ -240,7 +241,7 @@ impl Shape {
 /// way in: declared in the file that declares the type (or the trait), when that file is of the
 /// using file's own package or of the standard library. Another package's file is in reach only
 /// by importing it, which names its first file: its other files are its own.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Reach {
     /// Per file, the files it imports itself, one bit each (a bundle holds at most 64 files; a
@@ -256,7 +257,7 @@ pub(super) struct Reach {
     impls: BTreeMap<(String, String), Vec<(u32, usize)>>,
 }
 impl Reach {
-    fn of(program: &a::Program) -> Reach {
+    pub(super) fn of(program: &a::Program) -> Reach {
         let files = program.packages.len().max(program.imports.iter().map(|(from, _, to)| (*from).max(*to) as usize + 1).max().unwrap_or(0));
         let mut direct = vec![0u64; files];
         for (from, to) in program.imports.iter().map(|(from, _, to)| (*from, *to)).chain(program.test_edges.iter().copied()) {

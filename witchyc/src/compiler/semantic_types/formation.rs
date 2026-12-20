@@ -1,0 +1,241 @@
+//! Formation of a bounded data type. A field can use an associated
+//! output without making that output a caller-chosen type argument.
+use super::*;
+use crate::compiler::impls::{Associated, Impls, Own, IMPL};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
+struct Scope {
+    names: Vec<String>,
+    bounds: Vec<Vec<String>>,
+    projections: Vec<Associated>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, witchy_library_image::Image)]
+pub(super) struct Formation {
+    declarations: BTreeMap<String, Arc<a::DataBounds>>,
+    scopes: BTreeMap<u32, Arc<Scope>>,
+    implementations: Option<Arc<Impls>>,
+    reach: Arc<crate::compiler::check::Reach>,
+    module: Option<u32>,
+    depth: usize,
+}
+
+impl Types {
+    pub(in crate::compiler) fn data_impls(&self) -> Option<&Impls> {
+        self.formation.as_ref()?.implementations.as_deref()
+    }
+
+    pub(in crate::compiler) fn remember_bounds(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>], projections: &[Associated]) {
+        if let Some(env) = &mut self.formation && (!bounds.is_empty() || owner == IMPL) {
+            env.scopes.insert(owner.0, Arc::new(Scope { names: names.to_vec(), bounds: bounds.to_vec(), projections: projections.to_vec() }));
+        }
+    }
+
+    pub(in crate::compiler) fn forget_impl_bounds(&mut self) {
+        if let Some(env) = &mut self.formation { env.scopes.remove(&IMPL.0); }
+    }
+
+    pub(super) fn declare_data(&mut self, program: &a::Program) {
+        if program.data_bounds.is_empty() { return; }
+        let mut env = Formation { reach: Arc::new(crate::compiler::check::Reach::of(program)), ..Formation::default() };
+        for data in &program.data_bounds {
+            env.declarations.insert(data.name.clone(), Arc::new(data.clone()));
+        }
+        self.formation = Some(Box::new(env));
+    }
+
+    pub(in crate::compiler) fn formation_module(&mut self, module: Option<u32>) {
+        if let Some(env) = &mut self.formation { env.module = module; }
+    }
+
+    pub(super) fn prepare_data(&mut self, program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<()> {
+        if self.formation.is_some() {
+            // The premises on an impl header are available before collecting
+            // concrete implementations. Do not pick an impl by source order.
+            self.formation.as_mut().unwrap().implementations = Some(Arc::default());
+            let implementations = crate::compiler::check::implementations(program, self)?;
+            self.formation.as_mut().unwrap().implementations = Some(Arc::new(implementations));
+            self.check_templates(program, at)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn bounded(&self, name: &str) -> bool {
+        self.formation.as_ref().is_some_and(|env| env.declarations.contains_key(name))
+    }
+
+    // A declaration must justify every application under its own premises,
+    // even if no caller ever instantiates it. Discard the symbolic layouts
+    // afterwards so these local parameter identities cannot escape.
+    fn check_templates(&self, program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<()> {
+        let mut scratch = None;
+        for (index, declaration) in program.declarations.iter().enumerate() {
+            let mut pending = Vec::new();
+            let (name, generics, span) = match declaration {
+                a::Declaration::Record { name, generics, fields, span, .. } => {
+                    pending.extend(fields.iter().map(|(_, ty)| ty));
+                    (name, generics, Some(span.clone()))
+                }
+                a::Declaration::Sum { name, generics, variants, span, .. } => {
+                    pending.extend(variants.iter().filter_map(|(_, ty)| ty.as_ref()));
+                    (name, generics, Some(span.clone()))
+                }
+                a::Declaration::Alias { name, generics, ty, .. } => {
+                    pending.push(ty);
+                    (name, generics, program.type_homes.get(name).map(|&(_, pos)| pos..pos+name.len()))
+                }
+                _ => continue,
+            };
+            let mut initialized = false;
+            while let Some(ty) = pending.pop() {
+                match ty {
+                    a::Type::Named(head, args) if self.bounded(head) => {
+                        *at = span.clone();
+                        let types = scratch.get_or_insert_with(|| self.clone());
+                        types.formation_module(program.type_homes.get(name).map(|&(file, _)| file));
+                        let owner = FunctionId(index as u32);
+                        let data = self.formation.as_ref().unwrap().declarations.get(name);
+                        let names = data.map_or(generics, |data| &data.parameters);
+                        if !initialized {
+                            if let Some(data) = data {
+                                for (i, any) in data.any.iter().enumerate() {
+                                    if *any { types.declare_any(owner, i as u32); }
+                                }
+                                let mut projections = Vec::new();
+                                for item in &data.projections {
+                                    projections.push(Associated {
+                                        parameter: item.parameter, trait_name: item.trait_name.clone(),
+                                        name: item.name.clone(), arguments: item.arguments.iter().map(|t| types.ty_in(t, owner, names)).collect::<Result<_>>()?,
+                                        ty: types.ty_in(&item.ty, owner, names)?,
+                                    });
+                                }
+                                types.remember_bounds(owner, names, &data.bounds, &projections);
+                            }
+                            initialized = true;
+                        }
+                        let given = args.iter().map(|arg| types.ty_in(arg, owner, names)).collect::<Result<Vec<_>>>()?;
+                        types.data_arguments(head, &given)?;
+                    }
+                    a::Type::Named(_, args) => pending.extend(args),
+                    a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } => pending.push(inner),
+                    a::Type::Record(fields) => pending.extend(fields.iter().map(|(_, ty)| ty)),
+                    a::Type::Union(variants) => pending.extend(variants.iter().filter_map(|(_, ty)| ty.as_ref())),
+                    a::Type::Unit | a::Type::Lifetime(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn output_slots(&self, name: &str, params: &mut BTreeMap<String, usize>) {
+        if let Some(data) = self.formation.as_ref().and_then(|env| env.declarations.get(name)) {
+            for (index, param) in data.parameters.iter().enumerate().skip(data.arity) {
+                params.insert(param.clone(), index);
+            }
+        }
+    }
+
+    pub(super) fn data_arguments(&mut self, name: &str, args: &[Ty]) -> Result<Option<Vec<Ty>>> {
+        let Some(env) = &mut self.formation else { return Ok(None) };
+        let Some(data) = env.declarations.get(name).cloned() else { return Ok(None) };
+        let Some(impls) = env.implementations.clone() else {
+            return Err(error(format!("cannot form `{name}` while resolving its implementation environment")));
+        };
+        if env.depth >= 32 { return Err(error("data bound expansion exceeds 32 applications")); }
+        env.depth += 1;
+        let result = self.form(&impls, &data, args);
+        self.formation.as_mut().unwrap().depth -= 1;
+        result.map(Some)
+    }
+
+    fn form(&mut self, impls: &Impls, data: &a::DataBounds, args: &[Ty]) -> Result<Vec<Ty>> {
+        if data.arity != args.len() { return Err(error("data type argument count mismatch")); }
+        let mut given = args.to_vec();
+        for (index, &ty) in args.iter().enumerate() {
+            if !data.bounds[index].is_empty() {
+                self.function_argument(ty, data.any[index], true)?;
+            }
+            for bound in &data.bounds[index] {
+                self.require_data(impls, ty, bound, &data.parameters, &given, 0)?;
+            }
+        }
+        for projection in &data.projections {
+            let ty = *given.get(projection.parameter as usize).ok_or_else(|| error("missing associated receiver"))?;
+            let scope = self.formation_scope(ty);
+            let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
+            let inputs = self.apply_data(&projection.arguments, &data.parameters, &given)?;
+            let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.name, own.as_ref(), 0)?;
+            if self.lends(actual) || matches!(actual, Ty::Borrow { .. }) {
+                return Err(error("a projected field that borrows needs an explicit lifetime origin"));
+            }
+            if let a::Type::Named(slot, inner) = &projection.ty
+                && inner.is_empty() && data.parameters.get(given.len()) == Some(slot) {
+                self.associated_argument(actual, data.any[given.len()], false)?;
+                given.push(actual);
+            } else {
+                let expected = self.ty_in(&projection.ty, IMPL, &data.parameters)?;
+                if self.substitute(expected, IMPL, &given)? != actual {
+                    return Err(error(format!("associated type `{}` does not meet the bound on `{}`", projection.name, data.name)));
+                }
+            }
+        }
+        if given.len() != data.parameters.len() { return Err(error("unresolved data projection")); }
+        for (index, &ty) in given.iter().enumerate().skip(data.arity) {
+            for bound in &data.bounds[index] { self.require_data(impls, ty, bound, &data.parameters, &given, 0)?; }
+        }
+        Ok(given)
+    }
+
+    fn formation_scope(&self, ty: Ty) -> Option<(FunctionId, Arc<Scope>)> {
+        let Ty::Param { owner, .. } = ty else { return None };
+        Some((owner, self.formation.as_ref()?.scopes.get(&owner.0)?.clone()))
+    }
+
+    fn apply_data(&mut self, arguments: &[a::Type], names: &[String], given: &[Ty]) -> Result<Vec<Ty>> {
+        if arguments.is_empty() { return Ok(Vec::new()); }
+        let params = names.iter().cloned().enumerate().map(|(i, n)| (n, i)).collect();
+        arguments.iter().map(|argument| {
+            let term = self.resolve(argument, &params)?;
+            self.materialize(&term, given)
+        }).collect()
+    }
+
+    fn require_data(&mut self, impls: &Impls, ty: Ty, bound: &str, names: &[String], args: &[Ty], depth: usize) -> Result<()> {
+        if depth > 32 { return Err(error("data bounds are nested too deeply")); }
+        let name = crate::compiler::methods::bound_name(bound);
+        let inputs = if bound.contains('<') {
+            self.apply_data(&crate::parser::parse_bound(bound)?.1, names, args)?
+        } else { Vec::new() };
+        let scope = self.formation_scope(ty);
+        if let (Ty::Param { owner, index }, Some((_, env))) = (ty, &scope) {
+            for premise in env.bounds.get(index as usize).into_iter().flatten() {
+                if crate::compiler::methods::bound_name(premise) != name { continue; }
+                if inputs.is_empty() && !premise.contains('<') { return Ok(()); }
+                let (_, terms, _) = crate::parser::parse_bound(premise)?;
+                let actual = terms.iter().map(|t| self.ty_in(t, owner, &env.names)).collect::<Result<Vec<_>>>()?;
+                if actual == inputs { return Ok(()); }
+            }
+        }
+        let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
+        let Some((found, given)) = impls.select(self, name, ty, &inputs, own.as_ref(), 0)? else {
+            if let Ty::Param { index, .. } = ty {
+                return Err(error(format!("type parameter {} needs a `{bound}` bound to form this type", index + 1)));
+            }
+            return Err(error(format!("`{}` does not implement `{bound}`", self.type_name(ty)?)));
+        };
+        if let Some(env) = &self.formation && let Some(module) = env.module
+            && !env.reach.finds(module, None, found.home, name)
+            && (found.blanket || !env.reach.finds(module, None, found.home, &found.owner)) {
+            return Err(error(format!("`{}` is in a file this one does not import", found.header)));
+        }
+        for (idx, (&argument, bounds)) in given.iter().zip(&found.bounds).enumerate() {
+            if self.lends(argument) || matches!(argument, Ty::Borrow { .. }) {
+                return Err(error("a data prerequisite on a borrowed argument needs a lifetime origin"));
+            }
+            self.function_argument(argument, found.any[idx], false)?;
+            for requirement in bounds { self.require_data(impls, argument, requirement, &found.parameters, &given, depth + 1)?; }
+        }
+        Ok(())
+    }
+}

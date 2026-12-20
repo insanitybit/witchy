@@ -157,23 +157,7 @@ impl Checker<'_> {
     /// the type (or through the trait) `owner`: by seeing the file, or because that file is
     /// where the type or trait is declared and is of this package or the standard library.
     pub(super) fn finds(&self, home: u32, owner: &str) -> bool {
-        if self.sees_from(self.module, home) { return true; }
-        let owner = owner.strip_prefix('#').unwrap_or(owner);
-        // A closure is a value: calling it is using what one was handed, not naming a declaration.
-        if owner.starts_with("Closure#") { return true; }
-        let nears = |file: u32| self.reach.near(file, home);
-        if !(nears(self.module) || self.derived.as_ref().is_some_and(|d| nears(d.module))) { return false; }
-        match self.reach.homes.get(owner) {
-            // Declared in the type's (or the trait's) own file.
-            Some((declared, _)) if *declared == home => true,
-            // A type no file declares (`U64`, `Result`, `Console`, the language's `Text`): its
-            // methods and impls are where the near files write them.
-            None => true,
-            _ if self.reach.language.contains(owner) => true,
-            // A method of an impl of a trait for the type, written in the trait's own file.
-            Some(_) => self.reach.impls.iter().any(|((trait_name, target), places)| target == owner && places.iter().any(|(at, _)| *at == home)
-                && self.reach.homes.get(trait_name).is_some_and(|(declared, _)| *declared == home)),
-        }
+        self.reach.finds(self.module, self.derived.as_ref().map(|d| d.module), home, owner)
     }
     /// A call of `name`, resolved to `sig`, that this file cannot make because it does not
     /// import the declaring file.
@@ -299,6 +283,28 @@ impl Checker<'_> {
             Some(&(home, at)) if !self.sees_from(self.module, home) && !self.reach.language.contains(name) && !name.contains('#') => { let bare = name.split('@').next().unwrap_or(name); Err(Diagnostic::new("W0401", span.clone(), format!(
                 "`{bare}` is declared in a file this one does not import (⟪at {at}⟫): a file names its own types and those the files it imports itself offer with `pub`; import that file here{}", standard_import(self.reach, home, crate::compiler::files::module_declaring_type(bare))))) }
             _ => Ok(()),
+        }
+    }
+}
+
+impl Reach {
+    pub(in crate::compiler) fn finds(&self, module: u32, derived: Option<u32>, home: u32, owner: &str) -> bool {
+        if self.sees(module, home) || derived.is_some_and(|file| self.sees(file, home)) { return true; }
+        let owner = owner.strip_prefix('#').unwrap_or(owner);
+        // A closure is a value: calling it is using what one was handed, not naming a declaration.
+        if owner.starts_with("Closure#") { return true; }
+        let nears = |file: u32| self.near(file, home);
+        if !(nears(module) || derived.is_some_and(nears)) { return false; }
+        match self.homes.get(owner) {
+            // Declared in the type's (or the trait's) own file.
+            Some((declared, _)) if *declared == home => true,
+            // A type no file declares (`U64`, `Result`, `Console`, the language's `Text`): its
+            // methods and impls are where the near files write them.
+            None => true,
+            _ if self.language.contains(owner) => true,
+            // A method of an impl of a trait for the type, written in the trait's own file.
+            Some(_) => self.impls.iter().any(|((trait_name, target), places)| target == owner && places.iter().any(|(at, _)| *at == home)
+                && self.homes.get(trait_name).is_some_and(|(declared, _)| *declared == home)),
         }
     }
 }

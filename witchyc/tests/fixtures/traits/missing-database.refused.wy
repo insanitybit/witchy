@@ -1,0 +1,12 @@
+import console
+import "parts/database.wy"
+
+type Lookup<D: Database>:
+    database: D
+    key: D.Table.Row.Key
+
+fn unused(query: Lookup<Bool>):
+    return
+
+fn main(console: Console<Write>):
+    console.print_int(1)

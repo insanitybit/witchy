@@ -247,10 +247,17 @@ Refusals:
 - "an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters"; "an associated type has no
   default"; "a trait has no associated constants".
 
-Not taken: associated constants, associated types with type parameters (a lifetime
-parameter is taken), defaults, and a bound on an associated type other than `Any`. A declared type's parameters take no bounds, so a
-record field is not an `I.Item`; it is a parameter of the record (`Skip<I>` above holds an
-`I`).
+A record, sum or alias can require a trait on a type parameter. Write
+`type Peekable<I: Any + Iterator>` to store both an `I` and an
+`Option<I.Item>`. The equivalent where clause is `where I: Any + Iterator`.
+Forming the type checks the bound, including in unused signatures and
+before discarding an alias argument. A function taking `&Lookup<D>` can
+use the `Database` bound of `Lookup` and refer to `D.Table.Row.Key`.
+See `iterators/peekable.wy`, `traits/database-record.wy` and `where/data.wy`.
+
+Traits with arguments retain those arguments at formation (see `where/bounded-head.wy`). A projected field
+that borrows needs a lifetime origin and is refused. Associated constants,
+type arguments to associated types and associated defaults remain open.
 
 A trait method's contract may be stated beside an associated type, in the vocabulary
 contracts have (numbers, the result, argument-free pure methods of `self`): `fn rank(self:

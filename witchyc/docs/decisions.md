@@ -9121,3 +9121,14 @@ Inspect later receiver arguments and concrete helper parameters within the
 binding's scope. Keep hints for later locals apart from checked locals.
 Defer a number's fallback while a stronger constraint may follow. The usual
 body check enforces the answer at every use, including branches.
+
+## Requirements on data declarations (2026-12-20)
+
+Supersedes the restriction to bare type parameter names in the earlier
+borrowed parameter entry. A record, sum or alias can require a trait on
+its parameters. Projected fields use additional slots in the template.
+The caller supplies only the declared arguments. Check the obligations
+before publishing a layout or expanding away an alias argument. Check
+applications in unused data declarations under the enclosing declaration's
+premises. Discard those temporary layouts after the declaration check.
+A projected field carrying a loan still needs a rule for its origin.
