@@ -2133,6 +2133,13 @@ graph, skips plans above 4096 instances and requires `tagcalls`. The
 signature report records `return=active-arm`. Checked builds keep the
 ordinary result layout.
 
+After an inlined result tag changes control flow, a bounded second
+look at the result slot can forward active fields. Each load needs
+one dominating store of the same type and range along a single chain
+of reachable predecessors. Unknown writes, calls, fences, overlapping
+stores or a second incoming edge stop the search. This requires
+`revisit` and shares the field promotion budget.
+
 For a small branching recursion, the inliner can expose the base case at
 both direct self calls. The entry must branch to disjoint straight-line
 returns. One arm makes exactly two self calls and the other makes none.

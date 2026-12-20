@@ -3344,13 +3344,38 @@ impl Pipeline {
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
-        let (visits, changed, control) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.threading, decisions.as_mut());
+        let (visits, changed, mut control) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.threading, decisions.as_mut());
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
             report.row(contracts::EDGES, index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
+        // Reuse the updated control flow before computing argument
+        // equivalences, which depend on the loads we may replace.
+        if changed != 0 && stats.result_fields != 0 && self.arm_results && self.revisit
+            && f.dfg.num_insts() <= 768 && 2 * f.dfg.num_insts() <= self.fragment_budget
+        {
+            let flow = control.get_or_insert_with(|| super::alias::Flow::control_only(f));
+            self.result_fields(f, flow, &stats.result_slots, index)?;
+        }
         Ok(control)
+    }
+
+    fn result_fields(
+        &mut self, f: &mut cranelift_codegen::ir::Function, flow: &super::alias::Flow,
+        slots: &[cranelift_codegen::ir::StackSlot], index: usize,
+    ) -> Result<(), Diagnostic> {
+        let before = self.fragment_budget;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let removed = super::inline::forward_arm_fields(f, flow, slots, &mut self.fragment_budget);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.fragment_budget;
+            let status = if removed != 0 { "applied" } else { "no-match" };
+            report.row(contracts::CAPTURES, index, "post-edges", "active-fields",
+                format_args!("{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
     }
 }
 

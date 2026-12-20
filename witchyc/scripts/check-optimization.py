@@ -6044,11 +6044,14 @@ fn main(out: Console<Write>, heap: Allocator):
         entries = list(csv.DictReader(stream, delimiter="\t"))
     rows = {r["pass"]: r for r in entries if r["instance_key"].startswith("walk@")}
     # Keeping a whole take in scalar lanes makes the aggregate return
-    # cheap enough for regular inlining. All nine words are forwarded.
+    # cheap enough for regular inlining. Forward the tag at the join,
+    # then all eight active words after the success edge is known.
     site, = (r for r in entries if r["instance_key"].startswith("main@") and r["pass"] == "specialize")
     assert any(r["pass"] == "aggregates" and r["instance_key"].startswith("Vec.take_last_mut@")
                and "=take(8)" in r["decisions"] for r in entries)
-    assert int(site["forwarded"]) >= 9, site
+    fields, = (r for r in entries if r["instance_key"].startswith("main@") and r["pass"] == "captures"
+               and r["stage"] == "post-edges" and r["decisions"] == "active-fields")
+    assert int(site["forwarded"]) >= 1 and int(fields["forwarded"]) >= 8, (site, fields)
     # Share the control build. Only main consumes the promoted leaf, and
     # the table assertions below inspect separate functions.
     tables = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="dispatch,promotedleaves,payloads")
@@ -6068,16 +6071,17 @@ fn main(out: Console<Write>, heap: Allocator):
     assert tables["weight"].count("br_table ") == 1
     # Compare promotion on the original CFG. Versioning would count
     # the additional cold copy of loads and stores as well.
-    # With the temporary present, promotion still exposes the same leaf.
+    # The full-layout control forwards all nine words together while
+    # promotion still exposes the same leaf with a temporary present.
     earlier = Path(tmp) / "promoted.tsv"
-    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch,payloads",
+    fast = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="loopbounds,dispatch,payloads,armresults",
                                WITCHY_NATIVE_OPT_REPORT=str(earlier))
     with earlier.open() as stream:
         promoted, = (r for r in csv.DictReader(stream, delimiter="\t")
                      if r["instance_key"].startswith("main@") and r["pass"] == "specialize")
     assert "promoted-leaf" in promoted["decisions"] and int(promoted["forwarded"]) >= 9, promoted
     assert fast["main"].count("call ") < tables["main"].count("call ")
-    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="statewords,loopbounds,dispatch,payloads")
+    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="statewords,loopbounds,dispatch,payloads,armresults")
     slow = inspected_functions(src, expected, "--allocator", **disabled)
     # The cursor, length and allocation handle survive dispatch. Reacquire
     # all three after recursive work and buffer growth.

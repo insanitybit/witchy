@@ -20,6 +20,7 @@ mod partial;
 use partial::PathKind;
 pub(super) use recursion::cheap_entry;
 pub(super) mod specialize;
+pub(super) use stack::forward_arm_fields;
 use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};
 
 // A checked accessor (`Vec.at`: bounds test, lookup, a Result of a reference) is 47

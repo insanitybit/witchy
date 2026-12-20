@@ -216,6 +216,82 @@ pub(super) fn forward_stack_loads(
     joined
 }
 
+// An inlined result initially joins both the successful and failing
+// stores. Threading the known tag can then expose a single definition
+// along one arm. Follow only unique reachable edges, keeping the exact
+// width and refusing mixed stores, overlaps and unknown clobbers.
+pub(in crate::compiler::native) fn forward_arm_fields(
+    f: &mut ir::Function, flow: &crate::compiler::native::alias::Flow,
+    slots: &[ir::StackSlot], left: &mut usize,
+) -> usize {
+    use ir::{InstructionData as Data, MemFlagsData, Opcode as Op};
+    let d = &f.dfg;
+    let cost = d.num_insts();
+    if slots.is_empty() || 2 * cost > *left { return 0 }
+    *left -= 2 * cost;
+    let mut pending = Vec::new();
+    let range = |addr, offset: i32, ty: ir::Type| {
+        let (slot, base) = stack_address(d, addr)?;
+        let start = u32::try_from(base.checked_add(i64::from(offset))?).ok()?;
+        let end = start.checked_add(ty.bytes())?;
+        (end <= f.sized_stack_slots[slot].size).then_some((slot, start, end))
+    };
+    'walk: for b in f.layout.blocks() {
+        if !flow.domtree.is_reachable(b) { continue }
+        for load in f.layout.block_insts(b) {
+            let Data::Load { opcode: Op::Load, arg, flags, offset } = d.insts[load] else { continue };
+            if d.mem_flags[flags] != MemFlagsData::new() { continue }
+            let result = d.first_result(load);
+            let ty = d.value_type(result);
+            let Some((slot, start, end)) = range(arg, offset.into(), ty) else { continue };
+            if !slots.contains(&slot) { continue }
+            let (mut block, mut cursor) = (b, load);
+            for _ in 0..40 {
+                if *left == 0 { break 'walk }
+                *left -= 1;
+                if let Some(prev) = f.layout.prev_inst(cursor) {
+                    cursor = prev;
+                } else {
+                    let mut pred = None;
+                    for edge in flow.cfg.pred_iter(block) {
+                        if *left == 0 { break 'walk }
+                        *left -= 1;
+                        if !flow.domtree.is_reachable(edge.block) { continue }
+                        if pred.replace(edge).is_some() { pred = None; break }
+                    }
+                    let Some(edge) = pred else { break };
+                    block = edge.block;
+                    cursor = edge.inst;
+                }
+                if let Data::Store { opcode: Op::Store, flags, args: [value, addr], offset } = d.insts[cursor]
+                    && d.mem_flags[flags] == MemFlagsData::new()
+                {
+                    let Some((other, at, stop)) = range(addr, offset.into(), d.value_type(value)) else { break };
+                    if other != slot || end <= at || stop <= start { continue }
+                    if start == at && end == stop && ty == d.value_type(value)
+                        && flow.domtree.dominates(cursor, load, &f.layout)
+                    {
+                        pending.push((load, value));
+                    }
+                    break;
+                }
+                if crate::compiler::native::reads::barrier(f, cursor) { break }
+            }
+            if pending.len() >= 16 { break 'walk }
+        }
+    }
+    let removed = pending.len();
+    for (load, source) in pending {
+        let result = f.dfg.first_result(load);
+        let source = f.dfg.resolve_aliases(source);
+        f.dfg.clear_results(load);
+        f.dfg.change_to_alias(result, source);
+        f.layout.remove_inst(load);
+    }
+    if removed != 0 { remove_unobserved_stack_stores(f, false); }
+    removed
+}
+
 pub(super) fn stack_address(
     dfg: &ir::DataFlowGraph,
     base: ir::Value,
@@ -355,6 +431,73 @@ pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function, typed:
     for (inst, slot) in stores {
         if stencil.sized_stack_slots[slot].key.is_none() && !observed.contains(&slot) {
             stencil.layout.remove_inst(inst);
+        }
+    }
+}
+
+#[test]
+fn active_payload_needs_one_reaching_store_of_the_exact_width() {
+    use crate::compiler::native::alias::Flow;
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor},
+        ir::{AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, types::I64},
+        isa::CallConv, settings, verify_function,
+    };
+    let flags = settings::Flags::new(settings::builder());
+    for case in ["exact", "dead", "join", "partial", "overlap", "unknown", "call", "fence", "unlisted", "budget"] {
+        let mut f = ir::Function::new();
+        f.signature.params.push(AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let callee = f.import_signature(Signature::new(CallConv::SystemV));
+        let [entry, hit, miss, use_field] = std::array::from_fn(|_| {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            block
+        });
+        let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+        let arg = f.dfg.append_block_param(entry, I64);
+        let mode = MemFlagsData::new();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let base = pos.ins().stack_addr(I64, slot, 0);
+        if case == "dead" {
+            pos.ins().jump(hit, &[]);
+        } else {
+            pos.ins().brif(arg, hit, &[], miss, &[]);
+        }
+        pos.goto_bottom(hit);
+        let value = pos.ins().iadd(arg, arg);
+        pos.ins().store(mode, value, base, 8);
+        pos.ins().store(mode, arg, base, 0);
+        match case {
+            "partial" => { pos.ins().istore32(mode, arg, base, 8); }
+            "overlap" => { pos.ins().store(mode, arg, base, 4); }
+            "unknown" => { pos.ins().store(mode, value, arg, 0); }
+            "call" => { pos.ins().call_indirect(callee, arg, &[]); }
+            _ => {}
+        }
+        pos.ins().jump(use_field, &[]);
+        pos.goto_bottom(miss);
+        if matches!(case, "join" | "dead") {
+            pos.ins().jump(use_field, &[]);
+        } else {
+            pos.ins().return_(&[arg]);
+        }
+        pos.goto_bottom(use_field);
+        if case == "fence" { pos.ins().fence(); }
+        let read = pos.ins().load(I64, mode, base, 8);
+        pos.ins().return_(&[read]);
+        verify_function(&f, &flags).unwrap();
+        let original = f.display().to_string();
+        let flow = Flow::control_only(&f);
+        let slots = [slot];
+        let mut budget = if case == "budget" { 3 } else { 128 };
+        let count = forward_arm_fields(&mut f, &flow, if case == "unlisted" { &[] } else { &slots }, &mut budget);
+        assert_eq!(count, usize::from(matches!(case, "exact" | "dead")), "{case}");
+        verify_function(&f, &flags).unwrap();
+        if count != 0 {
+            assert_eq!(f.dfg.resolve_aliases(read), value);
+        } else {
+            assert_eq!(f.display().to_string(), original, "{case}");
         }
     }
 }
