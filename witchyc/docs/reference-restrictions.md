@@ -7,8 +7,7 @@ Each row was tried against the compiler on 2026-12-19. A restriction is one of t
 - **Limit**: a bound on work or size, kept so checking stays predictable.
 - **Strict**: the program would be safe, and the rule that refuses it has no narrower form yet.
 
-No row is left out by choice. In a few more programs a rule is applied more strictly than it need be;
-those are in the allowlists named at the end, each with its reason.
+No row is left out by choice.
 
 | Refused | Kind | Why, and what to write |
 |---|---|---|
@@ -44,6 +43,6 @@ Records that borrow their own fields, and values that never move
 | One part of a generator's local, changed while a kept reference borrows another part, where the local is also needed whole | Strict | A field's type names a local and not a part of it, so the parts are kept as locals of their own where nothing needs them together ([wasm-generators.md](wasm-generators.md#locals-kept-between-steps)). One lent whole, indexed by a variable, or with an invariant or a `discard` is not taken apart (`generators/kept-inline-part-*.refused.wy`). |
 | A `&mut` into a generator's own local, kept beside a `&mut` made from it or into a local that borrows another | Strict | The first is in a field that borrows its own record. That field is not lent `&mut`, since whoever has it could put a reference to something else there, and there is no narrower way to write "what it points at". One into what a `&mut` parameter points at has no such field and may be (`generators/kept-mutable-remade.wy`). Make the second again after the `yield` (`kept-mutable-beside.refused.wy`, `kept-mutable-into-borrower.refused.wy`). |
 
-Where the compiler and the Lean model disagree is listed, each with its reason, in
+The compiler and the Lean model agree on every fixture and generated function inside the model:
 [`compare-allowlist.txt`](../borrowck/compare-allowlist.txt) and
-[`compare-gen-allowlist.txt`](../borrowck/compare-gen-allowlist.txt).
+[`compare-gen-allowlist.txt`](../borrowck/compare-gen-allowlist.txt) are empty.

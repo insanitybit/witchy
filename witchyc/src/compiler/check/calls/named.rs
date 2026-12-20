@@ -334,6 +334,12 @@ impl Checker<'_> {
             return;
         }
         let (Ty::Borrow { mutable, .. }, Value::Address(place)) = (arg.ty, &arg.kind) else { return };
+        // Through a kept `let r = &mut c`: what `c` holds stays lent, and neither `c` nor `r` itself
+        // (`held_behind`), as where `c` is given itself.
+        if place.pointer && place.root >= self.parameters && place.projections.is_empty() && let Some((_, lent)) = self.whole_lent.get(&place.root).cloned() {
+            for root in borrowed.clone() { if lent.contains(&root) || self.decode(root & !UNIQUE).0 == place.root { ended(self, root, borrowed); } }
+            return;
+        }
         if place.pointer && place.root >= self.parameters { return; }
         // (A whole view lent on through a reference parameter took the same loan, `places.rs`.)
         let own = if place.projections.is_empty() && self.layouts.view(place.root_ty) {

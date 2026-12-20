@@ -9072,3 +9072,19 @@ alone, as "stricter". Each was minimised. They were five rules, each wider than 
 programs that are safe, and were fixed in `core_emit.rs`.
 
 `compare-gen-allowlist.txt` is now empty, so any disagreement on generated programs fails the run.
+
+## And on the fixtures (2026-12-20)
+
+The two fixtures the compiler refused and the model accepted are accepted now, each by a rule that was already
+there for another form:
+
+- **A variant built here and returned by name.** `let picked = Ok(left)` then `return picked` was held to every
+  variant's lifetime, where `return Ok(left)` was held to `Ok`'s. A variant built of a sum read by variant gives its
+  `let` what it holds at that variant alone (`variant_built`), as a call's result does, and the `return` reads it.
+  A `let mut`, a copy and a value an `if` chooses are still held to every variant.
+- **A method through a kept `&mut`.** `r.step()` of `let r = &mut c`, giving `Option<&'s U64>` of `Cells<'s>`,
+  kept `c` and `r` lent while the item lived, where `c.step()` kept only what `c` borrows. The loans `let r = &mut
+  c` took on `c` itself are now recorded with it (`whole_lent`), and end at the call as `c`'s would; a loan `c`
+  holds on itself is repeated in `r`, and stays.
+
+`compare-allowlist.txt` lists nothing.

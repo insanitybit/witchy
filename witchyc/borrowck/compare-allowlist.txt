@@ -6,7 +6,4 @@
 # in the core, the model accepts. Add no entry here; a difference of that kind is a bug in one of
 # the two.
 #
-# The compiler is stricter (each refusal is a fixture of its own, with the reason in its
-# header comment; Rust accepts each).
-tests/fixtures/borrowed/past-through-local.refused.wy main compiler-refuses-model-accepts  # a `&mut` held in a local lends the view and what the view borrows as one
-tests/fixtures/references/borrows-unbuilt.refused.wy choose compiler-refuses-model-accepts  # a returned sum not built at the `return` is held to every variant's lifetime
+# Nor is the compiler: since 2026-12-20 the two agree on every fixture inside the model.

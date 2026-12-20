@@ -1,5 +1,4 @@
-// Refused: a `&mut` held in a local lends the view and what the view borrows as one: an item
-// keeps both, as before `past`. Call the method on the view itself.
+// `c` is changed while `r` is still to be used.
 import console
 import span
 import string
@@ -36,10 +35,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let mut c = Cells(&numbers, 0, 0)
     let r = &mut c
     let a = r.step()
+    c.at = 0
     let b = r.step()
-    match a:
-        Some(n):
-            console.print_int(*n)
-        None:
-            console.print_int(0)
+    console.print_int(0)
     numbers.close()

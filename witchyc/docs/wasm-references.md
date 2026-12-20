@@ -1241,9 +1241,7 @@ Lean 4.37.0 is installed, `t/bootstrap --proofs`) fails when the two disagree on
 in a way `borrowck/compare-allowlist.txt` does not explain. A function the core cannot say
 (some callees' signatures, some of the compiler's memory operations) is left out with a reason;
 on the fixtures about 70% of the functions are inside (`borrowck/README.md`, "What the comparison
-reaches"). Where they differ, the model is the
-stricter on joined `&mut` arguments and on reborrows through a shared reference written
-through `&mut`, and the compiler on the five rules its allowlisted fixtures pin
-(`borrowck/README.md`, "Comparing with the compiler"). The same comparison runs on programs
+reaches"). They agree on every
+function inside the model, and the allowlist is empty (`borrowck/README.md`, "Comparing with the compiler"). The same comparison runs on programs
 `loans generated` writes from fixed seeds (2000 in `t/test borrowck`); what
 they found, all of it fixed, is in `borrowck/README.md`, "Generated programs".

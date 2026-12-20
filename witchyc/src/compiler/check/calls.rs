@@ -155,7 +155,9 @@ impl Checker<'_> {
                 let temporaries = self.temporaries.len();
                 let payload = self.expect(payload, arms[arm as usize])?;
                 self.read_out(mark, arms[arm as usize], temporaries);
+                let variant = (arm as usize, arms.len());
                 if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
+                self.variant_built(&expr.span, mark, variant);
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
             a::Expression::Name(_) | a::Expression::Field(..) if let Some(named) = self.constructor(callee) => {
@@ -192,6 +194,9 @@ impl Checker<'_> {
                     let loans = self.carried[mark..].to_vec();
                     for loan in &loans { if !positions.iter().any(|p| p.contains(loan)) { for p in &mut positions { p.push(*loan); } } }
                     self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None, fields: None }));
+                } else if let Some(sum) = self.layouts.sum(ty) {
+                    let count = sum.arms.len();
+                    self.variant_built(&expr.span, mark, (arm as usize, count));
                 }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }

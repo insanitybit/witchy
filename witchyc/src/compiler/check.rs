@@ -481,8 +481,9 @@ struct Checker<'a> {
     /// whole, a call whose signature reads the result's lifetimes apart): its loans, position
     /// by position (§4.1).
     parted: Option<(std::ops::Range<usize>, Held)>,
-    /// The local each `let m = &mut v` of a whole local is a reference to.
-    whole_lent: std::collections::BTreeMap<u32, u32>,
+    /// The local each `let m = &mut v` of a whole local is a reference to, and the loans that took
+    /// on it (and not those it repeats of what `v` holds).
+    whole_lent: std::collections::BTreeMap<u32, (u32, Vec<u32>)>,
     /// What each value of the record with no name written last carries, and where it is written.
     recorded: Option<(std::ops::Range<usize>, Vec<(String, loan_flow::Carries)>)>,
     /// The type of the next `let` of this hidden name, whose value is written before its place

@@ -714,10 +714,10 @@ A place may be given what a lifetime that outlives its own borrows: a parameter'
 `tests/outlives-write.core`). The proof reads the bound as one on what the two stand for
 (`ExtOutl`), so this is no assumption of its own.
 
-The allowed disagreements on the fixtures are all of the compiler being stricter, by rules each
-pinned by its own fixture: a `&mut` local lending its view and the view's loans as one, and a
-returned sum held to every variant. The model accepts every function the
-compiler accepts that the translation can write. Three were listed the other way until 2026-12-19:
+On 2026-12-20 there are no disagreements on the fixtures, and `compare-allowlist.txt` lists none. The
+last two were the compiler being stricter: a `&mut` local lent its view and the view's loans as one,
+and a returned sum was held to every variant though built of one. The model accepts every function the
+compiler accepts that the translation can write, and the other way round. Three were listed the other way until 2026-12-19:
 
 - `put(s, &(*p).x)` writes a reborrow through a shared reference into a `&mut` place. The core
   gives every borrow a loan on its own site, so the translation makes it by a function it emits

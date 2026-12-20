@@ -700,12 +700,16 @@ impl Checker<'_> {
                     let local = self.new_local(value.ty, *mutable, span)?;
                     self.local_names.insert(local.id, name.clone()); if self.at.start > 0 { self.bound_at.insert(name.clone(), self.at.start); } self.scope.insert(name.clone(), local);
                     if self.layouts.carries(value.ty) { self.bound = Some((name.clone(), local.id)); }
-                    if let (false, Ty::Borrow { mutable: true, .. }, Value::Address(at)) = (*mutable, value.ty, &value.kind) && !at.pointer && at.projections.is_empty() { self.whole_lent.insert(local.id, at.root); }
+                    if let (false, Ty::Borrow { mutable: true, .. }, Value::Address(at)) = (*mutable, value.ty, &value.kind) && !at.pointer && at.projections.is_empty() {
+                        let mut repeated = self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default();
+                        let own: Vec<u32> = self.carried.iter().copied().filter(|loan| match repeated.iter().position(|r| r == loan) { Some(i) => { repeated.remove(i); false } None => true }).collect();
+                        self.whole_lent.insert(local.id, (at.root, own));
+                    }
                     // `let got = choose(&a, &b, flag)`: what each variant borrows, for a later `match got`.
                     if let (false, Value::Call(call), Some((at, definition, held))) = (*mutable, &value.kind, self.split.take())
                         && at == written && call.definition == definition { self.pending_parts = Some((local.id, held)); }
                     // `let pair = Pair(&a, &b)`: what it holds at each lifetime position.
-                    if let Some((at, held)) = self.parted.take() && at == written && held.positions.is_some() && value.ty == local.ty { self.pending_parts = Some((local.id, held)); }
+                    if let Some((at, held)) = self.parted.take() && at == written && (held.positions.is_some() || held.variants.is_some() && !*mutable) && value.ty == local.ty { self.pending_parts = Some((local.id, held)); }
                     if let Some(inner) = self.reread_of(&written, value.ty) && matches!(value.ty, Ty::Borrow { .. }) { self.pending_through = Some((local.id, inner)); }
                     self.declare_local(&local, &value, &written);
                     out.push(Stmt::Set(local.id, value));

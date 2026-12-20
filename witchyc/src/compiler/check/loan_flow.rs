@@ -130,6 +130,14 @@ impl Checker<'_> {
         let read = self.carried.split_off(mark.min(self.carried.len()));
         self.release(&read);
     }
+    /// A variant built here, of a sum whose variants are told apart by no lifetime: it holds what it
+    /// carries at its own variant alone (`Held::variants`), as a call's result read by variant does.
+    pub(super) fn variant_built(&mut self, at: &std::ops::Range<usize>, mark: usize, (arm, count): (usize, usize)) {
+        let loans = self.carried[mark.min(self.carried.len())..].to_vec();
+        if loans.is_empty() { return; }
+        let variants = (0..count).map(|k| if k == arm { loans.clone() } else { Vec::new() }).collect();
+        self.parted = Some((at.clone(), Held { loans, variants: Some(variants), ..Held::default() }));
+    }
     /// What the value just checked, written at `at`, carries past `mark`.
     pub(super) fn given_since(&mut self, mark: usize, at: &std::ops::Range<usize>) -> Carries {
         let loans = self.carried[mark.min(self.carried.len())..].to_vec();
@@ -262,6 +270,9 @@ impl Checker<'_> {
             && *at == self.returned_at && call.definition == *definition && call.result == self.result { Some(parts) }
             else if self.own.by_lifetime && let Some((at, Held { positions: Some(parts), loans, .. })) = &self.parted
             && *at == self.returned_at && value.ty == self.result && same_loans(loans, &self.carried) { Some(parts) }
+            // A local of the result's type whose variants are known (`let picked = Ok(left)`).
+            else if self.own.by_variant && value.ty == self.result && let Value::ReadPlace(place) | Value::Move { place, .. } = &value.kind && place.projections.is_empty() && !place.pointer
+                && let Some(Held { variants: Some(parts), loans, .. }) = self.holds.get(&place.root) && same_loans(loans, &self.carried) { Some(parts) }
             else { None };
         if let Some(parts) = known && parts.len() == positions.len() {
             for (tag, part) in parts.iter().enumerate() {
@@ -1008,12 +1019,11 @@ impl Checker<'_> {
             .map(|(name, local)| (name.clone(), local.id)).collect()
     }
     /// What the value a kept `&mut v` points at holds (`whole_lent`): what the reference does, but
-    /// its own loan on `v`. Not where `v` holds a reference into itself.
+    /// the loans it took on `v` (a loan `v` holds on itself is repeated, and stays).
     pub(super) fn held_behind(&self, reference: u32) -> Option<Vec<u32>> {
-        let whole = *self.whole_lent.get(&reference)?;
-        let on_it = |loan: &u32| self.decode(*loan & !UNIQUE).0 == whole;
-        if self.holds.get(&whole)?.loans.iter().any(on_it) { return None; }
-        Some(self.holds.get(&reference)?.loans.iter().copied().filter(|loan| !on_it(loan)).collect())
+        let (_, own) = self.whole_lent.get(&reference)?;
+        let mut own = own.clone();
+        Some(self.holds.get(&reference)?.loans.iter().copied().filter(|loan| match own.iter().position(|o| o == loan) { Some(i) => { own.remove(i); false } None => true }).collect())
     }
     /// After the branch `lend_to_branch` lent to.
     pub(super) fn give_back(&mut self, back: Vec<(u32, Held)>) {

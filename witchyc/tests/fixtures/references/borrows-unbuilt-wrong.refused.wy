@@ -1,0 +1,19 @@
+// `picked` is `Ok`, which the signature says borrows `left`, and it borrows `right`.
+import console
+
+type Pick<'a, 'b>:
+    L(&'a U64)
+    R(&'b U64)
+
+fn choose<'left, 'right>(left: &'left U64, right: &'right U64, flag: Bool) -> Result<&'left U64, &'right U64>:
+    let picked: Result<&U64, &U64> = Ok(right)
+    return picked
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let b: U64 = 2
+    match choose(&a, &b, true):
+        Ok(item):
+            console.print_int(*item)
+        Err(item):
+            console.print_int(*item + 10)
