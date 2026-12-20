@@ -2514,6 +2514,26 @@ It can follow up to 24 predecessor steps through inlined helpers, charging
 each edge. Look for `bounded-offset` or disable it with
 `WITCHY_NATIVE_OPT_DISABLE=boundinputs`.
 
+At the end of private lowering, `retguards` can preserve these checks
+across calls returning two words. A callee may establish that its
+second result compares a particular way with a borrowed record field,
+or that the byte it indexes in an owned buffer is zero or nonzero.
+Every reachable return of the same first word must establish the same
+relation. A directly forwarded pair carries only the callee's facts,
+translated to the wrapper's own checked arguments. An unclassified
+exit, possible nonlocal write, or unknown call prevents publication.
+
+A caller must test that exact tag, pass the same storage, and reach
+the comparison along a single path without interference. The compiler
+only retires dead ordinary reads after the successful tag edge that
+were already observed in the callee. It keeps the call, its failure
+paths and any still-used load. Nothing establishes a persistent right
+to an entry after a mutation. The report shows published facts, word
+and byte comparisons, and removed loads. The analysis considers up to
+16 returns and 16 uses per body, at most eight facts per summary, and
+charges a module budget. Use `WITCHY_NATIVE_OPT_DISABLE=retguards` to
+disable it.
+
 The compiler first tries to redirect edges with known outcomes after
 inlining. Scalar simplification and field forwarding can then remove
 the last load or calculation before a tag test. Before converting

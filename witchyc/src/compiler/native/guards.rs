@@ -1,5 +1,6 @@
 //! Simplify branches and redundant conditional traps after range and alias analysis. All flow facts expire
 //! when pending edits commit. No instruction preceding a branch is moved.
+pub(super) mod returned;
 use super::{alias::Flow, reads};
 use cranelift_codegen::ir::{
     Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::{CondCode, IntCC},

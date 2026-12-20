@@ -1142,6 +1142,9 @@ fn object(
         }
         // Loop versioning and field promotion still need the table.
         optimizer.dispatch(&mut context.func, i)?;
+        if continuation.is_none() && !instance.function.suspends {
+            optimizer.returned_guards(function_id, &mut context.func, i, &lowered.roots)?;
+        }
         // Split only after the private convention, all late edits and
         // their analyses are final. Never split a recursive entry twice.
         let mut suffix = "nonleaf";

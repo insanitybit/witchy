@@ -299,6 +299,8 @@ pub(super) struct Pipeline {
     revisit: bool,
     revisit_budget: usize,
     guard_budget: usize,
+    returned: super::guards::returned::Returned,
+    returned_budget: usize,
     remaining: usize,
     report: Option<Box<Report>>,
 }
@@ -474,6 +476,7 @@ impl Pipeline {
         let mut across_joins = literals;
         let mut guard_checks = literals;
         let mut bound_inputs = literals;
+        let mut returned = literals;
         let mut revisit = literals;
         let mut relations = literals;
         let mut residual = literals;
@@ -748,6 +751,7 @@ impl Pipeline {
                 "guards" => guards = false,
                 "guardchecks" => guard_checks = false,
                 "boundinputs" => bound_inputs = false,
+                "retguards" => returned = false,
                 "literals" => literals = false,
                 _ => return Err(error(format!("unknown native optimization {name}"))),
             }
@@ -969,6 +973,8 @@ impl Pipeline {
             revisit: revisit && executable && scalar,
             revisit_budget: if revisit && executable && scalar { cap(1 << 18) } else { 0 },
             guard_budget: cap(1 << 22),
+            returned: Default::default(),
+            returned_budget: if returned && guards && joined { cap(1 << 18) } else { 0 },
             remaining: cap(1 << 20),
             report,
         })
@@ -2338,6 +2344,25 @@ impl Pipeline {
         plan.field_loads = self.field_loads;
         plan.payloads = self.payload_budget != 0;
         Ok(plan)
+    }
+
+    pub(super) fn returned_guards(
+        &mut self, id: FuncId, f: &mut cranelift_codegen::ir::Function, index: usize,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+    ) -> Result<(), Diagnostic> {
+        if self.returned_budget == 0 || roots.is_empty() { return Ok(()); }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.returned_budget;
+        let mut counts = super::guards::returned::Counts::default();
+        let status = self.returned.run(id, f, roots, &self.regions, &mut self.returned_budget, &mut counts);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.returned_budget;
+            let detail = format!("facts={},word={},byte={},loads={}", counts.facts, counts.bounds, counts.bytes, counts.loads);
+            report.row(contracts::RETURNED, index, "post-simplify", &detail,
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t0",
+                    start.elapsed().as_nanos(), counts.bounds + counts.bytes)).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn entry_loads(

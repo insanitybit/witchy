@@ -556,6 +556,16 @@ pub(super) const CONTENTS: Contract = Contract {
     consumers: "lower,ranges",
 };
 
+pub(super) const RETURNED: Contract = Contract {
+    name: "retguards",
+    requires: "final private arguments,borrowed storage,stable callee effects",
+    reads: "returns,field loads,tag edges,dominance,callee facts",
+    writes: "successors,returned predicates,dead repeated loads",
+    invalidates: "flow,joins,loops,reachable writes,uses",
+    charges: "instructions,return edges,call continuations",
+    consumers: "private callers,Cranelift",
+};
+
 pub(super) const GUARDS: Contract = Contract {
     name: "guards",
     requires: "current flow",
