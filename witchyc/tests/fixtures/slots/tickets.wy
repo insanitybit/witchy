@@ -1,0 +1,119 @@
+import console
+import slots
+
+// A brand fixes the extent. !Copy prevents reusing the same ticket.
+// A pool can still issue distinct tickets for the same occupied index.
+sealed type Limit<G>:
+    n: U64
+    invariant n == extent(G)
+
+impl !Copy for Limit
+
+sealed type Pool<G>:
+    rows: Slots<U64>
+    n: U64
+    invariant n == extent(G)
+
+sealed type Ticket<G>:
+    at: U64
+    invariant at < extent(G)
+
+impl !Copy for Ticket
+
+fn open<G: Fresh>(count: U64) -> Limit<G>:
+    ensures true
+    proof:
+        auto
+    return Limit(count)
+
+impl<G: Brand> Limit<G>:
+    fn claim(self: Limit<G>, rows: Slots<U64>) -> Result<Pool<G>, Slots<U64>>:
+        ensures true
+        proof:
+            auto
+        if rows.capacity() != self.n:
+            return Err(rows)
+        return Ok(Pool(rows, self.n))
+
+impl<G: Brand> Pool<G>:
+    fn issue(self: &mut Pool<G>, i: U64, value: U64) -> Option<Ticket<G>>:
+        ensures true
+        proof:
+            auto
+        if i < (*self).n:
+            if let Ok(_) = (*self).rows.insert(i, value):
+                return Some(Ticket(i))
+        return None
+
+    fn again(self: &Pool<G>, i: U64) -> Option<Ticket<G>>:
+        ensures true
+        proof:
+            auto
+        if i < (*self).n:
+            if let Ok(_) = (*self).rows.shared(i):
+                return Some(Ticket(i))
+        return None
+
+    fn finish(self: Pool<G>):
+        ensures true
+        proof:
+            auto
+        let Pool(rows, _) = self
+        rows.discard()
+
+fn adjust<G: Brand>(pool: &mut Pool<G>, ticket: Ticket<G>) -> U64:
+    let Ok(item) = (*pool).rows.borrow_mut(ticket.at) else Err(_):
+        return 500
+    if *item > 18446744073709551612:
+        return 510
+    *item += 3
+    let Ok(old) = (*pool).rows.take(ticket.at) else Err(_):
+        return 501
+    return old
+
+fn pair<G: Brand>(pool: &mut Pool<G>, a: Ticket<G>, b: Ticket<G>) -> U64:
+    if a.at == b.at:
+        return 502
+    let Ok(item) = (*pool).rows.shared(a.at) else Err(_):
+        return 503
+    let original = *item
+    let Ok(y) = (*pool).rows.take(b.at) else Err(_):
+        return 504
+    let Ok(x) = (*pool).rows.take(a.at) else Err(_):
+        return 505
+    return U64.wrapping_add(U64.wrapping_add(original, x), y)
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(rows): Slots<U64> = Slots.with_capacity(&heap, 8) else Err(code):
+        return
+    brand open(rows.capacity()) as limit:
+        let Ok(mut items) = limit.claim(rows) else Err(unused):
+            unused.discard()
+            return
+        let Some(start) = items.issue(2, 8) else None:
+            unreachable
+        if let Some(bad) = items.issue(2, 34):
+            unreachable
+        if let Some(bad) = items.issue(8, 23):
+            unreachable
+        let Some(stale) = items.again(2) else None:
+            unreachable
+        let Some(saved) = items.again(2) else None:
+            unreachable
+        out.print_int(adjust(&mut items, start))
+        // A different ticket already emptied this index.
+        out.print_int(adjust(&mut items, stale))
+        let Some(a) = items.issue(2, 16) else None:
+            unreachable
+        let Some(b) = items.issue(0, 5) else None:
+            unreachable
+        // The saved ticket now refers to the replacement. Its removal
+        // is visible to the ticket issued with that replacement.
+        out.print_int(adjust(&mut items, saved))
+        out.print_int(pair(&mut items, b, a))
+        let Some(c) = items.again(0) else None:
+            unreachable
+        let Some(d) = items.issue(2, 16) else None:
+            unreachable
+        out.print_int(pair(&mut items, c, d))
+        items.finish()

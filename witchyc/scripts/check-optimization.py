@@ -13892,6 +13892,16 @@ fn main(out: Console<Write>, allocator: Allocator):
     assert slow["split"].count("load.i8 ") == 3 and "iconst.i64 903" in slow["split"], slow["split"]
     inspected_functions(source, expected, "--allocator", WITCHY_NATIVE_CHECKED="1")
 
+    # A branded, move-only ticket may still name a vacant cell.
+    # After a successful check, a payload update or a take from a
+    # different index leaves that cell occupied.
+    tickets = fixtures / "slots" / "tickets.wy"
+    pool = inspected_functions(tickets, tickets.with_suffix(".expected").read_bytes(), "--allocator")
+    for name, reads, present, redundant in [("adjust", 1, 500, 501), ("pair", 2, 504, 505)]:
+        code = pool[name]
+        assert code.count("load.i8 ") == reads, code
+        assert f"iconst.i64 {present}" in code and f"iconst.i64 {redundant}" not in code, code
+
 
 def check_large_cell():
     # Padding on both sides of the array. The occupied branch must
