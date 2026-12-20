@@ -28,10 +28,12 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
+    /// `None` for a program with no library file: there is nothing to leave.
     pub(super) fn new(source: &str, program: &a::Program, signatures: &BTreeMap<String, Signature>,
         opaque: impl Fn(&a::Declaration) -> bool,
-    ) -> Self {
+    ) -> Option<Self> {
         let standard = crate::compiler::proof_reach::standard_files(source, program);
+        if !standard.contains(&true) { return None; }
         let views: BTreeSet<u32> = program.proof_views.keys().copied().collect();
         let mut waiting = Self { slots: vec![false; program.declarations.len()], declared: vec![None; signatures.len()],
             methods: BTreeMap::new(), cases: BTreeMap::new(), required: BTreeMap::new(), ready: Default::default() };
@@ -63,7 +65,7 @@ impl Waiting {
                 None => waiting.slots[slot] = false,
             }
         }
-        waiting
+        Some(waiting)
     }
 
     /// What a checked body calls, and what its clauses read.

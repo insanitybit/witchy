@@ -531,7 +531,7 @@ fn check_bodies(
     }
     // The library functions nothing has named yet (`reached.rs`): each is checked once something does.
     let mut waiting = source.filter(|_| start == 0 && cache.is_none() && checkpoint.is_none() && !collecting && !super::core_emit::recording())
-        .map(|source| reached::Waiting::new(source, program, &signatures, opaque_declaration));
+        .and_then(|source| reached::Waiting::new(source, program, &signatures, opaque_declaration));
     let set_aside = waiting.as_ref().map_or(Vec::new(), |w| w.slots.clone());
     let mut ordinary = declarations().filter(|(slot, declaration)| {
         (!has_opaque_returns || !opaque_declaration(declaration)) && !set_aside.get(*slot).copied().unwrap_or(false)
