@@ -723,14 +723,14 @@ changed since the report that was there. The numbers below are of 2026-12-19, wi
 literal's bytes, the host's clock and random reads, and closure and generator records and the
 `_` arm of an `if let` lowered.
 
-- **Functions inside.** Of the 18193 functions the compiler judged, 13584 are inside the model
-  (74.7%); 770 more it never reached. The headline above counts those 770 too.
-- **Outside, by kind of reason.** 2614 for reading a callee or a signature (a trait's method on
-  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1509 for a
+- **Functions inside.** Of the 18479 functions the compiler judged, 13690 are inside the model
+  (74.1%); 776 more it never reached. The headline above counts those 776 too.
+- **Outside, by kind of reason.** 2759 for reading a callee or a signature (a trait's method on
+  a type parameter, a bound that ties lifetimes, a brand, a `memory.*` operation), 1544 for a
   place or where a value is kept (an index, a pattern), 233 for another lowering, 253 for something that is not about loans. A reason the tool does not know is
   counted as another lowering, so a new one needs no change here.
 - **Refused fixtures the model confirms.** A fixture named `.refused.` pins a refusal, often a
-  hole a review found. The model confirms the refusal in 618 of 2361 (26.2%). In 560 the function
+  hole a review found. The model confirms the refusal in 621 of 2424 (25.6%). In 603 the function
   that is refused for loans is outside the model, so only the compiler says it is refused; the
   rest are refused for something else, before any body, or outside a function. The written
   report lists these by fixture directory, and each outside reason with the refused functions

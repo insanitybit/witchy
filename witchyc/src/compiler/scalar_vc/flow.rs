@@ -2,8 +2,52 @@ use super::*;
 
 impl Context<'_> {
     pub(super) fn block(&mut self, statements: &[Stmt]) -> Result<Flow> {
-        for statement in statements { if self.statement(statement)? == Flow::Ends { return Ok(Flow::Ends); } }
+        let mut rest = statements.iter();
+        while let Some(statement) = rest.next() {
+            if let Some((next, place)) = rest.as_slice().first().and_then(|next| Some((next, self.through_held(statement, next)?))) {
+                self.count()?;
+                let outer = self.near.replace(place.root);
+                let stored = self.store_place(next, &place);
+                self.near = outer;
+                stored?;
+                rest.next();
+                continue;
+            }
+            if self.statement(statement)? == Flow::Ends { return Ok(Flow::Ends); }
+        }
         Ok(Flow::Falls)
+    }
+    /// `*c.n = v` and `c.p.x = v`, where the field of `c` is a `&mut`, are two statements: a name
+    /// given the reference, and the store through that name. Together they are one store to the
+    /// place the reference in the record stands for, which nothing else reaches while the record
+    /// holds it. Only where the name is used for that store and nothing else.
+    fn through_held(&mut self, given: &Stmt, stored: &Stmt) -> Option<crate::compiler::logical_place::Place> {
+        let (Stmt::Set(name, e), Stmt::StorePlace(_, place, _, _)) = (given, stored) else { return None };
+        // The reference itself (`&mut *c.n`), or a part of what it points at (`&mut c.p.x`).
+        let (held, beyond) = match &e.kind {
+            Value::ReadPlace(held) => (held, &[][..]),
+            Value::Part(given, beyond) => match &given.kind { Value::ReadPlace(held) => (held, beyond.as_slice()), _ => return None },
+            _ => return None,
+        };
+        if !matches!(e.ty, Ty::Borrow { mutable: true, .. }) || place.root != *name || !place.pointer || held.projections.is_empty() { return None; }
+        if self.lent.contains(&held.root) || !tracked(place.ty) { return None; }
+        let path = fields(held)?;
+        fields(place)?;
+        // Every step is a field this walk keeps under the local (`Context::referent`).
+        let mut ty = self.function.locals.get(held.root as usize)?.ty;
+        if let Ty::Borrow { pointee, .. } = ty { ty = pointee.ty(); }
+        for step in &path { ty = self.types.get(ty)?.fields.get(*step as usize)?.ty; }
+        let Ty::Borrow { mutable: true, pointee } = ty else { return None };
+        if self.types.changes_through_shared(pointee.ty()) { return None; }
+        // Counted on the body as it is printed, where every use of a local is a place with that
+        // root (`elements::only_stored`).
+        let text = self.printed.get_or_insert_with(|| format!("{:?}", self.function.body));
+        if text.matches(&format!("root: {name},")).count() != 1 || text.matches(&format!("Set({name},")).count() != 1 { return None; }
+        let mut through = held.clone();
+        through.projections.extend(beyond.iter().map(|ordinal| crate::compiler::logical_place::Projection::Field { ordinal: *ordinal }));
+        through.projections.extend(place.projections.iter().cloned());
+        through.ty = place.ty;
+        Some(through)
     }
     pub(super) fn statement(&mut self, statement: &Stmt) -> Result<Flow> {
         // What this statement assigns, for the obligations its value makes; nested blocks set
@@ -33,30 +77,7 @@ impl Context<'_> {
                 if tracked(e.ty) { let value = self.number(e)?; self.assign((*id, Vec::new()), value); }
                 else { self.store(*id, Vec::new(), e)?; self.element_set(*id, e)?; }
             }
-            Stmt::StorePlace(_, place, op, e) => match fields(place) {
-                Some(path) if tracked(place.ty) => {
-                    // The destination's value is read before the right side runs, as the emitted
-                    // code reads it (emit.rs, StorePlace): a call on the right side that changes
-                    // the destination does not change what is added to.
-                    let current = op.map(|_| self.leaf((place.root, path.clone()), place.ty));
-                    let mut value = self.number(e)?;
-                    if let (Some(op), Some(current)) = (op, current) {
-                        if self.proving && matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem) && matches!(place.ty, Ty::Unsigned(_)) && matches!(scalar(place.ty), Some(Some(_))) {
-                            self.covered.insert(statement as *const Stmt as usize);
-                        }
-                        value = self.arithmetic(*op, current, value, place.ty)?;
-                    }
-                    // A field an invariant over elements reads: the invariant is kept (elements.rs).
-                    let key = (place.root, path);
-                    let own = self.own_before(&key);
-                    self.assign(key.clone(), value);
-                    self.own_assigned(&key, own)?;
-                }
-                Some(path) => { let cell = self.element_cell(place); self.store(place.root, path, e)?; self.element_stored(cell, e); }
-                // A store into an array element: the array's other parts are unknown too.
-                // The target's indices are evaluated before the right side, as emitted (`locate`).
-                None => { self.place(place)?; self.effects(e)?; self.forget(place.root, &prefix(place)); }
-            },
+            Stmt::StorePlace(_, place, _, _) => self.store_place(statement, place)?,
             // A call that never returns ends the way here, as the `unreachable` it is.
             Stmt::Eval(e) if elements::diverges(self.functions, e) => { self.effects(e)?; return Ok(Flow::Ends); }
             Stmt::Eval(e) => self.effects(e)?,
@@ -97,6 +118,35 @@ impl Context<'_> {
             }
         }
         Ok(Flow::Falls)
+    }
+    /// A store (`Stmt::StorePlace`) to `place`: the statement's own, or the one it stands for.
+    fn store_place(&mut self, statement: &Stmt, place: &crate::compiler::logical_place::Place) -> Result<()> {
+        let Stmt::StorePlace(_, _, op, e) = statement else { unreachable!("a store") };
+        match fields(place) {
+            Some(path) if tracked(place.ty) => {
+                // The destination's value is read before the right side runs, as the emitted
+                // code reads it (emit.rs, StorePlace): a call on the right side that changes
+                // the destination does not change what is added to.
+                let current = op.map(|_| self.leaf((place.root, path.clone()), place.ty));
+                let mut value = self.number(e)?;
+                if let (Some(op), Some(current)) = (op, current) {
+                    if self.proving && matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem) && matches!(place.ty, Ty::Unsigned(_)) && matches!(scalar(place.ty), Some(Some(_))) {
+                        self.covered.insert(statement as *const Stmt as usize);
+                    }
+                    value = self.arithmetic(*op, current, value, place.ty)?;
+                }
+                // A field an invariant over elements reads: the invariant is kept (elements.rs).
+                let key = (place.root, path);
+                let own = self.own_before(&key);
+                self.assign(key.clone(), value);
+                self.own_assigned(&key, own)?;
+            }
+            Some(path) => { let cell = self.element_cell(place); self.store(place.root, path, e)?; self.element_stored(cell, e); }
+            // A store into an array element: the array's other parts are unknown too.
+            // The target's indices are evaluated before the right side, as emitted (`locate`).
+            None => { self.place(place)?; self.effects(e)?; self.forget(place.root, &prefix(place)); }
+        }
+        Ok(())
     }
     /// A `return` of this value: its value is the result, and every `ensures` is shown.
     fn returning(&mut self, e: &Expr) -> Result<Flow> {

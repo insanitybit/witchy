@@ -1,4 +1,4 @@
-// Refused: a proof does not follow a write through a `&mut` in a record.
+// Refused: what a `&mut` points at is not known where the record is made from it; test it first.
 import console
 
 type Seen<'a>:

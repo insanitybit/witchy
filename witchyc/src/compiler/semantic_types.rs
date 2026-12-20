@@ -2381,6 +2381,11 @@ impl Types {
     /// Whether a value of this type changes through a shared reference to it: it holds a pool,
     /// an arena's chunks or a `Cell`.
     pub fn changes_through_shared(&self,t:Ty)->bool { self.holds_pool(t) || self.holds_cell(t) }
+    /// A value that holds references (`views`), one of them a `&mut`, or to what changes through
+    /// `&`, or what a type parameter stands for, which may be either.
+    pub fn changing_views(&self, t: Ty) -> bool {
+        self.views(t) && (self.lends_unique(t) || self.changes_through_shared(t) || self.holds(t, |t| self.borrowed_parameter(t)))
+    }
     /// Whether a value of this type holds an arena's chunks (`GhostChunks<H>`).
     pub fn holds_chunks(&self, t: Ty) -> bool {
         self.holds(t, |t| matches!(t, Ty::Token(Ghost::Chunks, _)))

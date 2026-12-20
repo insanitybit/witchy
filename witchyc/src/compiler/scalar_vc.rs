@@ -465,6 +465,8 @@ struct Context<'a> {
     /// Parameters written since entry.
     dirty: BTreeSet<u32>,
     stamps: u64,
+    /// The body as it is printed, for `through_held`: made once, where one is found.
+    printed: Option<String>,
     next: u32,
     nodes: usize,
     bytes: usize,
@@ -552,7 +554,7 @@ fn function(
         for clause in &contract.ensures { clause.value.rewrite(&mut |m| { parts |= matches!(m, Math::Field { root: RESULT, .. }); Ok(m.clone()) })?; }
     }
     let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), bounded_results: BTreeSet::new(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: premises::Path::default(),
-        watched: Vec::new(), declared: Vec::new(), tags: elements::Tags::default(), element_guard: false, excused: false, element_refusal: None, dirty: BTreeSet::new(), stamps: 0,
+        watched: Vec::new(), declared: Vec::new(), tags: elements::Tags::default(), element_guard: false, excused: false, element_refusal: None, dirty: BTreeSet::new(), stamps: 0, printed: None,
         member_goals: Vec::new(), obligations: Vec::new(), next: function.locals.len() as u32, nodes: contract.map_or(0, |c| c.nodes), bytes: super::MAX_SOURCE_BYTES,
         tokens: function.locals.iter().any(|local| types.holds_token(local.ty)),
         chunks: types.holds_chunks(function.result) || function.locals.iter().any(|local| types.holds_chunks(local.ty)) };

@@ -8830,3 +8830,14 @@ field by the field's type, as "what it carries is judged beside it", where a `'s
 nothing beside: a reference into a local's own field could have left. No record that could be built
 before reached this, since each owns something on the heap and its disposal was refused while lent.
 The `return` check now says so itself (`external_origin`, `self-inline-returned*.refused.wy`).
+
+**Proofs follow a write through a `&mut` in a record** (2026-12-19). `*r.n = v` is two statements in
+the checked body: a name given the reference, and a store through the name. The walk reads the pair
+as one store to the place the field stands for, only where that name is used for nothing else; no
+proof rule or statement changed. A `&mut` that is kept still ends what is known, as it does for a
+plain local.
+
+**The buffer proofs take a record of `&` references** (2026-12-19). The refusal was for every record
+that holds a reference. What a `&` points at cannot change while it is in use, so the value these
+proofs keep for it stays right; a `&mut` in a record, a reference to a cell or a pool, and what a
+type parameter stands for stay refused, since a write there would not be seen.

@@ -259,13 +259,16 @@ numbers, and what its references point at: `*view.n`, `view.point.x`,
 
 What is known of `*view.n` is kept under the path from the local that holds the
 view. Nothing writes behind an `&` while it is in use, so that stays known until
-the local or the field is assigned. Behind a `&mut` field it also ends at a write through it,
-at a reborrow of it, and at a call given the record or the field. Two views of
+the local or the field is assigned. Behind a `&mut` field a write in place (`*r.n = v`, `r.point.x += 1`)
+is followed, and what is known ends at a reborrow that is kept and at a call given the record or
+the field, after which the callee's `ensures` says. Two views of
 one place are two paths, and what is known of one is not known of the other. A
 number behind a reference to what holds a cell or a pool is not followed.
 Fixtures: `views/contract-field*.wy`.
 
-The proofs about an `Allocation` and about a record's fields read no view, and a
+The proofs about an `Allocation` and about a record's buffers follow a view of `&` references
+(`views/proof-buffer*.wy`). One that holds a `&mut` is refused there: those proofs keep one value
+for each place and would not see a write through a second name. A
 type that holds a reference states no invariant. A view's own claims, such as `from <= to` for `Span`, hold by
 construction in a sealed type's file and are not checked.
 

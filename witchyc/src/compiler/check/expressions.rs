@@ -616,9 +616,10 @@ impl Checker<'_> {
         if !self.contracted && matches!(&kind,Value::Storage{..}) {
             self.needs_contract.set(true);
         }
-        // The memory and record proofs read no record that holds a reference (docs/wasm-views.md).
-        if self.modelled() && self.layouts.views(t) {
-            return Err(error("a function with a contract cannot use a record that holds a reference yet"));
+        // The memory and record proofs read a record of references only where nothing is written
+        // through what it holds (docs/wasm-views.md).
+        if self.modelled() && self.layouts.changing_views(t) {
+            return Err(error("a proof about an `Allocation` or a record's buffers follows a record of `&` references, and this one holds a `&mut`, or a reference to what changes through `&`: pass that reference as its own parameter"));
         }
         // A scalar proof follows a `&mut` held in a local as it follows a `&mut` parameter, and
         // what it was lent from is unknown from the lending on (scalar_vc's `lent`).

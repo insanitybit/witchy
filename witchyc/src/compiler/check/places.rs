@@ -290,7 +290,7 @@ impl Checker<'_> {
         if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part && !view_part {
             return Err(error("a part of a value that holds a reference is read, not borrowed: bind it with `let` first"));
         }
-        if self.modelled() && view_part && matches!(place.ty, Ty::Borrow { .. }) { return Err(error("a function with a contract cannot use a record that holds a reference yet")); }
+        if self.modelled() && view_part && matches!(place.ty, Ty::Borrow { .. }) && (mutable || self.layouts.changing_views(place.root_ty)) { return Err(error("a proof about an `Allocation` or a record's buffers follows a record of `&` references, and this one holds a `&mut`, or a reference to what changes through `&`: pass that reference as its own parameter")); }
         // Granting mutable access delegates the same write authority as a store.
         // Whole-value reborrows still reach public APIs; projections must have
         // permission from every enclosing sealed/invariant-bearing record.

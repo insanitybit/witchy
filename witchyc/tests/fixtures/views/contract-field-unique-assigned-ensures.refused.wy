@@ -1,0 +1,31 @@
+// Refused: the number behind the reference is not what the clause says.
+import console
+
+type P:
+    x: U64
+    y: U64
+type Rec<'m>:
+    n: &'m mut U64
+    p: &'m mut P
+    k: U64
+type Two<'m>:
+    r: Rec<'m>
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn set<'a>(r: &mut Rec<'a>):
+    ensures *(*r).n == old(*(*r).n)
+    proof:
+        auto
+    *(*r).n = 5
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 4
+    let mut p = P(5, 6)
+    let mut c = Rec(&mut x, &mut p, 3)
+    set(&mut c)

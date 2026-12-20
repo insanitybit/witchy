@@ -325,9 +325,10 @@ pub(super) fn declarations(
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let memory=contracted&&{let plain=layouts.plain(result)?;crate::compiler::memory_contract::eligible(definition,f.generics.len(),&params,plain,&layouts)};
         // A proof over numbers follows a record that holds references as a function with no contract
-        // does. The memory and record proofs read none.
-        if (record || memory) && (layouts.views(result) || params.iter().any(|t| layouts.views(*t))) {
-            return Err(error("a function with a contract cannot use a record that holds a reference yet"));
+        // does. The memory and record proofs take one of `&`s: what it points at stays as it is while
+        // it is in use, so a write they do not see can change nothing they know.
+        if (record || memory) && (layouts.changing_views(result) || params.iter().any(|t| layouts.changing_views(*t))) {
+            return Err(error("a proof about an `Allocation` or a record's buffers follows a record of `&` references, and this one holds a `&mut`, or a reference to what changes through `&`: pass that reference as its own parameter"));
         }
         // Only the memory proof knows what a returned `&mut` reference lets its holder change.
         // A slot claimed from a pool or an arena's chunks given `&` is the exception (an
