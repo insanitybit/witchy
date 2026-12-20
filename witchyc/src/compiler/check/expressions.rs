@@ -252,7 +252,9 @@ impl Checker<'_> {
                 // depends on a loan of the parameter, so a `return` is judged by where it came from
                 // (a review found `return Source((*view).text)` carried no loan at all, and a
                 // caller trusting the signature freed what the view pointed into).
-                if place.pointer && self.layouts.carries(place.ty) && place.root < self.parameters && !self.holds.contains_key(&place.root) {
+                // (Not out of a field that borrows only a sibling of its own record: what that
+                // holds is what `&g.sibling` is, the loan `standing_read` gives.)
+                if place.pointer && self.layouts.carries(place.ty) && place.root < self.parameters && !self.holds.contains_key(&place.root) && !self.standing_alone(&place) {
                     // A field of a record with several lifetimes, read through a reference
                     // parameter: what it carries at each lifetime position its type names.
                     let parts = self.through_parts(&place);

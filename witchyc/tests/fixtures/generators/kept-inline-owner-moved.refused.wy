@@ -1,0 +1,20 @@
+// Refused: the local is moved while a kept reference into it is still used.
+import console
+import option
+import vec
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn g(n: U64) -> U64:
+    let kept: Vec<U64> = Vec.new()
+    let inside: &Vec<U64> = &kept
+    yield inside.len()
+    let other = kept
+    yield inside.len()
+    other.discard()
+
+fn main(console: Console<Write>):
+    for x in g(3):
+        console.print_int(x)

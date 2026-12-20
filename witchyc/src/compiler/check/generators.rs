@@ -13,6 +13,10 @@ use crate::parser::generator::{ITEM, MARK, STEP};
 pub(in crate::compiler) struct Collected {
     pub(in crate::compiler) facts: a::GeneratorFacts,
     pub(in crate::compiler) dependents: a::GeneratorDependents,
+    /// Each local that borrows what the generator keeps itself (`GeneratorFound`), and the
+    /// places just after a `yield`.
+    pub(in crate::compiler) inline: BTreeMap<u32, Vec<(String, String)>>,
+    pub(in crate::compiler) after: BTreeSet<u32>,
     /// Each local's type, at the first place it is in scope at.
     pub(in crate::compiler) types: BTreeMap<u32, Vec<(String, a::Type)>>,
     pub(in crate::compiler) refused: BTreeMap<String, Diagnostic>,
@@ -93,6 +97,7 @@ impl Checker<'_> {
         let mark: u32 = name[MARK.len()..].parse().map_err(|_| error("a generator's place has a number"))?;
         let mut found = Vec::new();
         let mut borrowing = Vec::new();
+        let mut inline = Vec::new();
         for (name, local) in &self.scope {
             if name.contains('#') || local.id < self.parameters { continue; }
             let copied = self.layouts.properties(local.ty).copy || matches!(local.ty, Ty::Borrow { .. });
@@ -110,6 +115,10 @@ impl Checker<'_> {
             for owner in self.heap_owners(local.id) {
                 if let Some(owner) = self.named_owner(owner) { borrowing.push((name.clone(), Some(owner))); }
             }
+            // And what it borrows where the generator keeps it itself (`&pair.left`).
+            for owner in self.inline_owners(local.id) {
+                if let Some(owner) = self.named_owner(owner) { inline.push((name.clone(), owner)); }
+            }
             if borrowing.iter().any(|(n, _)| n == name) && self.borrows_outside(local.id) { borrowing.push((name.clone(), None)); }
         }
         COLLECTING.with(|c| {
@@ -118,6 +127,10 @@ impl Checker<'_> {
             // A place read more than once keeps every pair any reading found.
             let pairs = c.dependents.entry(mark).or_default();
             for pair in borrowing { if !pairs.contains(&pair) { pairs.push(pair); } }
+            if !inline.is_empty() {
+                let pairs = c.inline.entry(mark).or_default();
+                for pair in inline { if !pairs.contains(&pair) { pairs.push(pair); } }
+            }
             // A type no source can write is found missing where the local is kept.
             for (name, _) in &found {
                 if c.types.range(self.first_place..).any(|(_, t)| t.iter().any(|(n, _)| n == name)) { continue; }
@@ -172,18 +185,28 @@ impl Checker<'_> {
         // the generator (parser/generator.rs, `handing`). (An item that holds no reference
         // borrows nothing, whatever reading it took.)
         let (after, names) = name[STEP.len()..].split_once(':').ok_or_else(|| error("a generator's step has a number"))?;
+        let place: u32 = after.parse().map_err(|_| error("a generator's place has a number"))?;
         let mut owners: Vec<String> = Vec::new();
+        let mut inline: Vec<(String, String)> = Vec::new();
         if self.layouts.lends(item.ty) {
             for loan in &given {
+                if let Some(owner) = self.inline_owner(*loan).and_then(|root| self.named_owner(root)) && !inline.iter().any(|(_, o)| *o == owner) { inline.push((ITEM.to_string(), owner)); }
                 let (root, _) = self.decode(*loan);
                 if self.owns(root) && self.in_heap(*loan, root) && let Some(owner) = self.named_owner(root) && !owners.contains(&owner) { owners.push(owner); }
             }
         }
+        COLLECTING.with(|c| if let Some(c) = c.borrow_mut().as_mut() {
+            c.after.insert(place);
+            if !inline.is_empty() {
+                let known = c.inline.entry(place).or_default();
+                for pair in inline { if !known.contains(&pair) { known.push(pair); } }
+            }
+        });
         if let Some(owner) = owners.first() {
             if !self.layouts.properties(item.ty).copy && !matches!(item.ty, Ty::Borrow { .. }) {
                 return Err(Diagnostic::new("W0401", value.span.clone(), format!("this `yield` hands out a value that owns something and borrows the heap contents of `{owner}`, which the generator owns: the generator keeps what borrows `{owner}` until its next step, so it lends it and cannot give it away. Yield a reference, or a value that only borrows")));
             }
-            let after: u32 = after.parse().map_err(|_| error("a generator's place has a number"))?;
+            let after = place;
             let outside = given.iter().any(|loan| { let (root, _) = self.decode(*loan); !(self.owns(root) && self.in_heap(*loan, root)) });
             let pairs: Vec<(String, Option<String>)> = owners.into_iter().map(|o| (ITEM.to_string(), Some(o))).chain(outside.then(|| (ITEM.to_string(), None))).collect();
             COLLECTING.with(|c| if let Some(c) = c.borrow_mut().as_mut() {
@@ -203,6 +226,8 @@ impl Checker<'_> {
                 let (root, path) = self.decode(loan);
                 if root == local.id { continue; }
                 if heap.contains(&root) && self.in_heap(loan, root) { continue; }
+                // The lowering keeps that one in its place in a generator that never moves.
+                if self.layouts.properties(local.ty).copy && self.inline_owner(loan).is_some_and(|root| self.named_owner(root).is_some()) { continue; }
                 let through = path.first() == Some(&THROUGH);
                 let parameter = (root < self.parameters).then(|| self.parameter_names.get(root as usize).cloned().unwrap_or_default());
                 // `self` is reached only for the sequences the generator steps where it keeps
@@ -233,6 +258,23 @@ impl Checker<'_> {
     }
     /// Whether the generator owns this local or parameter of its body.
     fn owns(&self, root: u32) -> bool { root >= self.parameters || self.generator_held.contains(&root) }
+    /// The local or held parameter this loan is on where the generator keeps it, shared, and
+    /// not on what it keeps on the heap or on what a reference it holds points at.
+    fn inline_owner(&self, loan: u32) -> Option<u32> {
+        let (root, path) = self.decode(loan);
+        if loan & UNIQUE != 0 || !self.owns(root) || self.in_heap(loan, root) { return None; }
+        if self.generator_held.contains(&root) { return Some(root); }
+        (!path.contains(&THROUGH) && !matches!(self.locals[root as usize].ty, Ty::Borrow { .. })).then_some(root)
+    }
+    /// Those `local` borrows so, each once, where it is a copy (a reference, a view).
+    fn inline_owners(&self, local: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        let Some(holds) = self.holds.get(&local).filter(|_| self.layouts.properties(self.locals[local as usize].ty).copy) else { return out };
+        for loan in &holds.loans {
+            if let Some(root) = self.inline_owner(*loan).filter(|root| *root != local) && !out.contains(&root) { out.push(root); }
+        }
+        out
+    }
     /// The owners of the body whose heap contents `local` borrows (`text.deref()`), each once.
     fn heap_owners(&self, local: u32) -> Vec<u32> {
         let Some(holds) = self.holds.get(&local) else { return Vec::new() };

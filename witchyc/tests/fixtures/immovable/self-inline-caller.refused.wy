@@ -1,0 +1,17 @@
+// Refused: what a field borrows of its own record is returned as the caller's.
+import console
+import option
+
+type G:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for G
+
+fn out<'a, 'b>(g: &'a mut G, other: &'b U64) -> &'b U64:
+    let Some(got) = g.at else None:
+        return other
+    return got
+
+fn main(console: Console<Write>):
+    console.print_int(1)

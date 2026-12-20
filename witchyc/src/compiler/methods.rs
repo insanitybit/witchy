@@ -649,7 +649,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         .chain(outputs.iter().map(|(output, given, _)| (format!("Self.{output}"), given.clone()))).collect::<BTreeMap<_, _>>();
                     // A `!Move` record is disposed of in place: its `discard` takes it `&mut`
                     // (OWNERSHIP-DESIGN §8, case 3).
-                    let in_place = trait_name == "Discard" && matches!(&target, a::Type::Named(name, arguments) if arguments.is_empty() && program.immovable.iter().any(|(n, _)| n == name));
+                    let in_place = trait_name == "Discard" && matches!(&target, a::Type::Named(name, _) if program.immovable.iter().any(|(n, ..)| n == name));
                     if in_place {
                         for (method, at) in &methods {
                             let lent = matches!(method.parameters.as_slice(), [(_, a::Type::Borrow { mutable: true, inner, .. })] if **inner == target) && method.result == a::Type::Unit && method.name == "discard" && method.generics.is_empty();

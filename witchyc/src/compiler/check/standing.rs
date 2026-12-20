@@ -224,11 +224,12 @@ impl Checker<'_> {
     /// empty and assigned (`c.at = Some(&c.value)`, `standing_tied`).
     pub(super) fn standing_inline(&mut self, place: &Place) -> bool {
         if !self.layouts.any_immovable() || !self.layouts.properties(place.ty).copy { return false; }
-        let Some((level, ty, ordinal, true)) = self.standing_step(place) else { return false };
+        let Some((level, ty, _, true)) = self.standing_step(place) else { return false };
         if level + 1 != place.projections.len() || !self.layouts.immovable_type(ty) { return false; }
         let fields: Vec<Ty> = self.layouts.get(ty).map(|r| r.fields.iter().map(|f| f.ty).collect()).unwrap_or_default();
-        let owners: Vec<u32> = self.layouts.standing(ty).iter().filter(|(d, _)| *d == ordinal).map(|(_, o)| *o).collect();
-        owners.into_iter().all(|owner| !self.stable_deref(fields[owner as usize]))
+        // (A sibling that keeps its contents on the heap may be borrowed there or in the record:
+        // neither place changes.)
+        !fields.is_empty()
     }
     /// What such a field is given borrows the sibling it names, of the same record, shared, and
     /// nothing else. The record stays where it is and that sibling is never written, so the
@@ -251,6 +252,44 @@ impl Checker<'_> {
         let own = self.carried.split_off(mark);
         self.release(&own);
         Ok(())
+    }
+    /// `c.at = None`, of a `!Move` record: until something else runs, nothing in the record borrows
+    /// what `at` did, so the next statement may give that sibling a new value
+    /// (`standing_write`). Not where another statement stands between, or the next one names `c`
+    /// again (`emptied_for`).
+    pub(super) fn standing_emptied(&mut self, target: &a::Expr, place: &Place, none: bool) {
+        if !none { return; }
+        let mut root = target;
+        while let a::Expression::Field(inner, _) | a::Expression::Unary("*", inner) = &root.kind { root = inner; }
+        let a::Expression::Name(name) = &root.kind else { return };
+        let path: Option<Vec<u32>> = place.projections.iter().map(|p| match p { Projection::Field { ordinal } => Some(*ordinal), _ => None }).collect();
+        if let Some(path) = path { self.emptied.push((name.clone(), place.identity, path)); }
+    }
+    /// Before a statement of a block: the fields the ones just before it emptied stay empty while
+    /// it runs only where it is another such, or names their record once, for the sibling it
+    /// writes. (Anything that could fill one again reaches the record by that name: a reference
+    /// taken from it earlier and still in use would have refused the emptying.)
+    pub(super) fn emptied_for(&mut self, before: Option<&a::Statement>, stmt: &a::Statement) {
+        if self.emptied.is_empty() { return; }
+        // Fields of a name and nothing worked out (`f(c).at = None` runs `f`).
+        fn plain(e: &a::Expr) -> bool { match &e.kind { a::Expression::Name(_) => true, a::Expression::Field(inner, _) | a::Expression::Unary("*", inner) => plain(inner), _ => false } }
+        let empties = |s: &a::Statement| matches!(s, a::Statement::Assign { target, operation, value } if *operation == "=" && plain(target) && matches!(&value.kind, a::Expression::Name(n) if n == "None"));
+        if !before.is_some_and(empties) { self.emptied.clear(); return; }
+        if empties(stmt) { return; }
+        // `c.at = Some(&c.value)`: nothing runs but the store.
+        fn inert(e: &a::Expr) -> bool {
+            match &e.kind {
+                a::Expression::Name(_) | a::Expression::Integer(_) | a::Expression::Bool(_) => true,
+                a::Expression::Field(inner, _) | a::Expression::Unary("*" | "&", inner) => inert(inner),
+                a::Expression::Call(callee, args) => matches!(&callee.kind, a::Expression::Name(n) if n == "Some") && args.iter().all(inert),
+                _ => false,
+            }
+        }
+        if matches!(stmt, a::Statement::Assign { target, value, .. } if plain(target) && inert(value)) { return; }
+        let mut names: BTreeMap<String, usize> = BTreeMap::new();
+        stmt.clone().visit_exprs_mut(&mut |e| { if let a::Expression::Name(n) = &e.kind { *names.entry(n.clone()).or_default() += 1; } false });
+        let inside = matches!(stmt, a::Statement::If { .. } | a::Statement::While { .. } | a::Statement::For { .. } | a::Statement::Match { .. } | a::Statement::Using { .. } | a::Statement::Block(_) | a::Statement::Guard { .. } | a::Statement::Choose { .. });
+        self.emptied.retain(|(name, _, _)| !inside && names.get(name) == Some(&1));
     }
     /// Before the statement at `index` of a block is settled: a copied holder that gave its
     /// loans to a record literal there is not used after it.
@@ -293,13 +332,32 @@ impl Checker<'_> {
         }
         false
     }
+    /// Whether the place reaches `ordinal` of a `!Move` record of type `ty`, at `level` of its
+    /// steps, and every field that borrows that one was just given `None`.
+    fn emptied_around(&self, place: &Place, level: usize, ty: Ty, ordinal: u32) -> bool {
+        if !self.layouts.immovable_type(ty) || self.emptied.is_empty() { return false; }
+        let path: Option<Vec<u32>> = place.projections[..level].iter().map(|p| match p { Projection::Field { ordinal } => Some(*ordinal), _ => None }).collect();
+        let Some(path) = path else { return false };
+        self.layouts.standing(ty).iter().filter(|(_, o)| *o == ordinal).all(|(d, _)| self.emptied.iter().any(|(_, identity, at)| *identity == place.identity && at.split_last() == Some((d, path.as_slice()))))
+    }
+    /// A `'self` field that is given a new value (`standing_inline`) and that another borrows in
+    /// its turn: as any field others borrow, only where those were just given `None`.
+    pub(super) fn standing_borrowed(&self, place: &Place) -> Result<()> {
+        let Some((level, ty, ordinal, _)) = self.standing_step(place) else { return Ok(()) };
+        if !self.layouts.standing(ty).iter().any(|(_, o)| *o == ordinal) || self.emptied_around(place, level, ty, ordinal) { return Ok(()); }
+        let fields = &self.layouts.get(ty).expect("a record").fields;
+        let empty: Vec<String> = self.layouts.standing(ty).iter().filter(|(_, o)| *o == ordinal).map(|(d, _)| format!("`c.{} = None`", fields[*d as usize].name)).collect();
+        Err(error(format!("`{}` is borrowed by a field of its own record: it is written only in the statement right after {}, which names the record nowhere else, so that nothing borrows it", fields[ordinal as usize].name, empty.join(" and "))))
+    }
     /// A write into, a `&mut` lend of, or a move out of a place: refused where it reaches a
     /// `'self` field or a field others borrow. Moving or replacing the whole record is not.
     pub(super) fn standing_write(&self, place: &Place, what: &str) -> Result<()> {
-        let Some((_, ty, ordinal, dependent)) = self.standing_step(place) else { return Ok(()) };
+        let Some((level, ty, ordinal, dependent)) = self.standing_step(place) else { return Ok(()) };
+        if !dependent && self.emptied_around(place, level, ty, ordinal) { return Ok(()); }
         // A part of a `'self` field that holds no reference (a cursor's index): nothing written
         // there borrows anything. A field others borrow is never written, in any part.
-        if dependent && !self.layouts.carries(place.ty) && self.layouts.properties(place.ty).copy { return Ok(()); }
+        let lent_on = dependent && self.layouts.standing(ty).iter().any(|(_, o)| *o == ordinal);
+        if dependent && !self.layouts.carries(place.ty) && self.layouts.properties(place.ty).copy && (!lent_on || self.emptied_around(place, level, ty, ordinal)) { return Ok(()); }
         let record = self.layouts.record_name(ty).unwrap_or_default().split('@').next().unwrap_or_default().to_string();
         let fields: Vec<String> = self.layouts.get(ty).map(|r| r.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
         let standing = self.layouts.standing(ty);
@@ -309,6 +367,10 @@ impl Checker<'_> {
             format!("`{field}` of `{record}` borrows the heap contents of `{owner}` (`'self.{owner}`): it is not {what} while the record exists; take the record apart to change it (`let {record}(...) = value`)")
         } else {
             let by: Vec<String> = standing.iter().filter(|(_, o)| *o == ordinal).map(|(d, _)| format!("`{}`", fields[*d as usize])).collect();
+            if self.layouts.immovable_type(ty) {
+                let empty: Vec<String> = standing.iter().filter(|(_, o)| *o == ordinal).map(|(d, _)| format!("`c.{} = None`", fields[*d as usize])).collect();
+                return Err(error(format!("`{field}` of `{record}` is borrowed by the record's own {} (`'self.{field}`): it is {what} only in the statement right after {}, which names the record nowhere else, so that nothing borrows it", by.join(", "), empty.join(" and "))));
+            }
             format!("`{field}` of `{record}` is borrowed by the record's own {} (`'self.{field}`): it is read only while the record exists, never {what}; take the record apart to change it (`let {record}(...) = value`)", by.join(", "))
         }))
     }
@@ -323,11 +385,25 @@ impl Checker<'_> {
     }
     /// What a place that passes through a `'self` field holds, beside what its root holds: the
     /// loans `standing_read` gives a value read out of it. None for any other place.
+    /// Whether the place is in a field that borrows siblings of its own record, shared, and
+    /// nothing from outside it.
+    pub(super) fn standing_alone(&self, place: &Place) -> bool {
+        matches!(self.standing_step(place), Some((level, ty, ordinal, true))
+            if !self.layouts.standing_outer(ty, ordinal) && !self.layouts.lends_unique(place.ty)
+                && place.projections[..level].iter().all(|p| matches!(p, Projection::Field { .. })))
+    }
     pub(super) fn standing_loans(&mut self, place: &Place) -> Vec<u32> {
         let Some((level, _, _, true)) = self.standing_step(place) else { return Vec::new() };
         if place.pointer {
             if place.root >= self.parameters { return self.holds.get(&place.root).map(|held| held.loans.iter().map(|loan| loan & !UNIQUE).collect()).unwrap_or_default(); }
-            return vec![place.root];
+            // Of the record the parameter points at, the fields it names: another field may
+            // still be written. One that borrows uniquely keeps the whole record lent.
+            let (_, ty, ordinal, _) = self.standing_step(place).expect("read above");
+            if self.layouts.lends_unique(place.ty) { return vec![place.root]; }
+            let path: Option<Vec<u32>> = place.projections[..level].iter().map(|p| match p { Projection::Field { ordinal } => Some(*ordinal), _ => None }).collect();
+            let Some(path) = path else { return vec![place.root] };
+            let owners: Vec<u32> = self.layouts.standing(ty).iter().filter(|(d, _)| *d == ordinal).map(|(_, o)| *o).collect();
+            return owners.into_iter().map(|owner| self.path_loan(place.identity, path.iter().copied().chain([owner]).collect())).collect();
         }
         let fields: Option<Vec<u32>> = place.projections[..=level].iter().map(|p| match p { Projection::Field { ordinal } => Some(*ordinal), _ => None }).collect();
         vec![match fields { Some(path) => self.path_loan(place.identity, path), None if place.identity == place.root => self.path_loan(place.root, vec![VIEW_ITSELF]), None => place.identity }]

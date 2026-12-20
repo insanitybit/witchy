@@ -1,0 +1,32 @@
+// A sibling that fields borrow is given a new value, in the statement right after each of those
+// fields was given `None`: nothing in the record borrows it then.
+import console
+import option
+
+type C:
+    v: U64
+    w: U64
+    at: Option<&'self.v U64>
+    also: Option<&'self.v U64>
+
+impl !Move for C
+
+fn fill(c: &mut C) -> U64:
+    c.at = Some(&c.v)
+    return 5
+
+fn put(x: U64, r: &mut U64):
+    *r = x
+
+fn main(console: Console<Write>):
+    let mut c = C(1, 2, None, None)
+    c.at = Some(&c.v)
+    c.at = None
+    c.also = None
+    c.v = 5
+    c.at = Some(&c.v)
+    c.w = 9
+    c.at = None
+    c.also = None
+    put(8, &mut c.v)
+    console.print_int(c.v + c.w)

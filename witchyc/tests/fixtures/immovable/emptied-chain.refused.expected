@@ -1,0 +1,1 @@
+`b` is borrowed by a field of its own record: it is written only in the statement right after `c.c = None`

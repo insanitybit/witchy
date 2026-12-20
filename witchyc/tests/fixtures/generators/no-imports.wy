@@ -1,0 +1,8 @@
+// A generator that keeps an array, in a program that imports nothing: its `Discard` is made
+// only where the program has that trait.
+gen fn g(n: U64) -> U64:
+    let a: [U64; 2] = [n, 1]
+    yield a[0]
+    yield a[1]
+fn main():
+    return

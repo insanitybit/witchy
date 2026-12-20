@@ -294,6 +294,10 @@ pub(in crate::compiler::native) fn analyze(
         if id < f.params.len() && !transferred && (r.indexed || super::lanes::carrier(layout, l.ty).is_none()) {
             continue;
         }
+        // A local whose address is taken has storage of its own until the function returns, past
+        // the block that declares it: a generator's step reads one local through a reference
+        // made in an earlier state of the same step (parser/generator.rs, and the fixture
+        // generators/step-borrows-local). The Wasm frame gives every such local its own too.
         if r.exposed || f.addressed.contains(&l.id) {
             record!("local{id}=exposed");
             continue;

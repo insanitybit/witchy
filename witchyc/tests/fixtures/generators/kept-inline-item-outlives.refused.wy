@@ -1,0 +1,21 @@
+// Refused: such an item outlives the generator.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn g(n: U64) -> &U64:
+    let pair: Pair = Pair(n, 4)
+    yield &pair.left
+
+fn first<'a>(z: &'a U64) -> &'a U64:
+    let mut a = g(3)
+    if let Some(x) = a.next():
+        return x
+    return z
+
+fn main(console: Console<Write>):
+    let z: U64 = 1
+    console.print_int(*first(&z))

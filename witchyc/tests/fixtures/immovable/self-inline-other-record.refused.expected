@@ -1,1 +1,1 @@
-`at` borrows `value` of its own record and nothing else
+`at` borrows `v` of its own record and nothing else

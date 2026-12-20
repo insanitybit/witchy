@@ -1,4 +1,4 @@
-// `impl !Move` is for a record with no type parameters.
+// Refused: `impl !Move` for a generic record names the impl's own parameters.
 import console
 
 type Node:

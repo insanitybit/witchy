@@ -1,4 +1,4 @@
-// The field it points at is not written.
+// The field it points at is written only right after the field that borrows it was given `None`.
 import console
 
 type Node:

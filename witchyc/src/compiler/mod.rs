@@ -358,6 +358,8 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
         let found = crate::ast::GeneratorFound {
             facts: collected.facts.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
             dependents: collected.dependents.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
+            inline: collected.inline.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
+            after: collected.after.range(d.first_mark..end).copied().collect(),
             types: collected.types.range(d.first_mark..end).flat_map(|(_, t)| t.iter().cloned()).collect(),
             lifetimes: lifetimes.clone(),
         };
@@ -369,8 +371,13 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
             }
         }
         let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&found, d.first_mark))?;
+        if lowered.stays { parsed.immovable.push((d.record.clone(), d.at.clone(), match &lowered.record { Declaration::Record { generics, lifetimes, .. } => generics.len() + lifetimes.len(), _ => 0 })); }
         let ours = |target: &Type, span: &std::ops::Range<usize>| matches!(target, Type::Named(n, _) if *n == d.record) && *span == d.at;
-        let mut impls = Some(lowered.impls);
+        // Its `Discard` is the language's trait's, in a program that carries it (parser.rs).
+        let discards = parsed.declarations.iter().any(|d| matches!(d, Declaration::Trait { name, .. } if name == "Discard"));
+        let mut impls = lowered.impls;
+        impls.retain(|d| discards || !matches!(d, Declaration::Impl { implements: Some(implements), .. } if implements == "Discard"));
+        let mut impls = Some(impls);
         let mut out = Vec::with_capacity(parsed.declarations.len());
         for declaration in std::mem::take(&mut parsed.declarations) {
             match declaration {

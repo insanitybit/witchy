@@ -1,0 +1,17 @@
+// Refused: a `Vec` moves what it holds, and this generator does not move.
+import console
+import option
+import vec
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn keeper(n: U64) -> U64:
+    let pair: Pair = Pair(n, 4)
+    let left: &U64 = &pair.left
+    yield *left
+    yield *left + 1
+
+fn main(console: Console<Write>):
+    let mut v: Vec<Keeper> = Vec.new()

@@ -1,0 +1,26 @@
+// Refused: a field that another borrows is given a new value while that one may borrow it.
+import console
+import option
+
+type C:
+    v: U64
+    b: Option<&'self.v U64>
+    c: Option<&'self.b Option<&'self.v U64>>
+
+impl !Move for C
+
+fn main(console: Console<Write>):
+    let mut c = C(1, None, None)
+    c.c = None
+    c.b = Some(&c.v)
+    c.c = Some(&c.b)
+    c.b = None
+    match c.c:
+        Some(r):
+            match *r:
+                Some(x):
+                    console.print_int(*x)
+                None:
+                    console.print_int(0)
+        None:
+            console.print_int(1)

@@ -1,26 +1,17 @@
-// Not the same field of another value.
+// Refused: what one record's field borrows is given to another's.
 import console
+import option
 
-type Node:
-    value: U64
-    at: Option<&'self.value U64>
-impl !Move for Node
+type G:
+    v: U64
+    at: Option<&'self.v U64>
 
-impl Node:
-    fn tie(self: &mut Node):
-        self.at = Some(&self.value)
+impl !Move for G
 
-    fn seen(self: &Node) -> U64:
-        match self.at:
-            Some(r):
-                return *r
-            None:
-                return 0
+fn out(g: &mut G, h: &mut G):
+    let Some(got) = g.at else None:
+        return
+    h.at = Some(got)
 
-fn node(value: U64) -> Node:
-    return Node(value, None)
-
-fn main(console: Console<Write>, allocator: Allocator):
-    let mut a = node(4)
-    let b = node(5)
-    a.at = Some(&b.value)
+fn main(console: Console<Write>):
+    console.print_int(1)

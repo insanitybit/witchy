@@ -683,7 +683,7 @@ struct Parser {
     self_fields: bool,
     /// `impl !Move for Name`: the records declared immovable, with where (OWNERSHIP-DESIGN §8,
     /// case 3).
-    immovable: Vec<(String, std::ops::Range<usize>)>,
+    immovable: Vec<(String, std::ops::Range<usize>, usize)>,
     /// `type Links<T: ?Move>`: each record's type parameters that may be given a `!Move` type.
     unmoved: Vec<(String, usize)>,
     /// The parameters of the type declaration being read that say `?Move`.
@@ -1681,14 +1681,19 @@ impl Parser {
                     return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements: Some(marker.into()), trait_arguments: Vec::new(), target, outputs: Vec::new(), methods: Vec::new(), span: at });
                 }
                 if property != "Move" { return Err(Diagnostic::new("W0100", at, "expected `impl !Copy`, `impl !Move`, `impl !Send` or `impl !Sync`")); }
-                if !generics.is_empty() || !lifetimes.names.is_empty() { return Err(Diagnostic::new("W0100", span, "`impl !Move` is for a record with no type or lifetime parameters: `impl !Move for Waiter`")); }
                 if !self.keyword("for") { return Err(self.error("`impl !Move` names its type: `impl !Move for Waiter`")); }
                 let at = self.token().span.clone();
                 let Type::Named(target, arguments) = self.ty()? else { return Err(Diagnostic::new("W0100", at, "`impl !Move` is for a record declared in this file: `impl !Move for Waiter`")); };
-                if !arguments.is_empty() { return Err(Diagnostic::new("W0100", at, "`impl !Move` is for a record with no type or lifetime parameters: `impl !Move for Waiter`")); }
+                // It is said of the record, so of every instance: its arguments are the impl's
+                // own parameters, each once (`impl<'a, T: Any> !Move for Waiter<'a, T>`).
+                let given: Vec<String> = arguments.iter().filter_map(|t| match t { Type::Lifetime(l) => Some(l.clone()), Type::Named(n, inner) if inner.is_empty() => Some(n.clone()), _ => None }).collect();
+                let own: Vec<&String> = lifetimes.names.iter().chain(&generics).collect();
+                if given.len() != arguments.len() || given.len() != own.len() || !own.iter().all(|name| given.contains(name)) {
+                    return Err(Diagnostic::new("W0100", at, "`impl !Move` is said of a record, for every instance of it: give it the impl's own parameters, each once (`impl !Move for Waiter`, `impl<T: Any> !Move for Waiter<T>`)"));
+                }
                 self.expect(Kind::Newline)?;
-                self.immovable.push((target.clone(), at.clone()));
-                return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements: Some(IMMOVABLE.into()), trait_arguments: Vec::new(), target: Type::Named(target, Vec::new()), outputs: Vec::new(), methods: Vec::new(), span: at });
+                self.immovable.push((target.clone(), at.clone(), arguments.len()));
+                return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements: Some(IMMOVABLE.into()), trait_arguments: Vec::new(), target: Type::Named(target, arguments), outputs: Vec::new(), methods: Vec::new(), span: at });
             }
             let mut head_at = self.cursor;
             // `impl fn(U64) -> U64 for Type:`, `impl once fn() -> U64 for Type:` a call trait.

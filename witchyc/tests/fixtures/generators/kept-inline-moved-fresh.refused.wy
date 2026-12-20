@@ -1,0 +1,19 @@
+// Refused: the same before its first step: whether one moves is said by its type.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn keeper(n: U64) -> U64:
+    let pair: Pair = Pair(n, 4)
+    let left: &U64 = &pair.left
+    yield *left
+    yield *left + 1
+
+fn main(console: Console<Write>):
+    let a = keeper(3)
+    let mut b = a
+    while let Some(x) = b.next():
+        console.print_int(x)

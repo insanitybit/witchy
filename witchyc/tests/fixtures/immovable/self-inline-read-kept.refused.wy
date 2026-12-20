@@ -1,0 +1,21 @@
+// Refused: a sibling is written while what its borrower held is still used.
+import console
+import option
+
+type G:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for G
+
+fn out(g: &mut G) -> U64:
+    let Some(got) = g.at else None:
+        return 0
+    g.at = None
+    g.v = 7
+    return *got
+
+fn main(console: Console<Write>):
+    let mut g = G(6, None)
+    g.at = Some(&g.v)
+    console.print_int(out(&mut g))

@@ -18,6 +18,8 @@ pub(super) struct Frame {
     pub bytes: u32,
 }
 impl Frame {
+    /// Each addressed local its own bytes, never shared: a reference to one may be read after the
+    /// block that declares it, between the states of a generator's step.
     pub fn plan(addressed: &BTreeMap<u32, Ty>, layouts: &Layouts) -> Result<Self, Diagnostic> {
         let mut result = Self::default();
         for (index, ty) in addressed {

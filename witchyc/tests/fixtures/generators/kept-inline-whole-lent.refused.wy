@@ -1,0 +1,18 @@
+// Refused: a local is given a new value while a kept reference into it is still used.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn g(n: U64) -> U64:
+    let mut pair: Pair = Pair(n, 4)
+    let left: &U64 = &pair.left
+    yield *left
+    pair = Pair(1, 2)
+    yield *left
+
+fn main(console: Console<Write>):
+    for x in g(3):
+        console.print_int(x)

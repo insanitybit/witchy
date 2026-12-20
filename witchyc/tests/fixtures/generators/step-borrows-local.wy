@@ -1,0 +1,41 @@
+// A reference to a local used only between two `yield`s, where the body is still cut into
+// several states: it points into the step's own frame, and each local whose address is taken
+// has storage there that no other local is given until the step returns.
+import console
+
+fn total(a: &[U64]) -> U64:
+    let mut t: U64 = 0
+    for x in a:
+        t += *x
+    return t
+
+gen fn crowded(n: U64) -> U64:
+    let mut data: [U64; 4] = [n, n + 1, n + 2, n + 3]
+    let part: &[U64] = data.slice()
+    if n > 2:
+        let mut other: [U64; 4] = [n * 100, n * 100, n * 100, n * 100]
+        other[0] = total(other.slice())
+        let mut more: [U64; 4] = [n * 1000, n * 100, n * 100, n * 100]
+        more[1] = total(more.slice())
+        let seen: U64 = total(part)
+        data[0] = 1
+        yield seen
+        yield total(other.slice()) + total(more.slice())
+    yield data[0]
+
+gen fn looped(n: U64) -> U64:
+    let data: [U64; 4] = [n, n + 1, n + 2, n + 3]
+    let part: &[U64] = data.slice()
+    let mut i: U64 = 0
+    while i < 2:
+        i += 1
+    if part.len() == 4:
+        let seen: U64 = part[1] + part[3]
+        yield seen
+    yield data[0]
+
+fn main(console: Console<Write>):
+    for x in crowded(7):
+        console.print_int(x)
+    for x in looped(7):
+        console.print_int(x)

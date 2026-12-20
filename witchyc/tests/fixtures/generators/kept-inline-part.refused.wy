@@ -1,0 +1,19 @@
+// Refused: another part of a local is changed while a kept reference borrows one. The generator's
+// field says which local the reference borrows, not which part of it: keep the two parts in
+// locals of their own.
+import console
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn parts(n: U64) -> U64:
+    let mut pair: Pair = Pair(n, 4)
+    let left: &U64 = &pair.left
+    yield *left
+    pair.right = 9
+    yield *left + pair.right
+
+fn main(console: Console<Write>):
+    for x in parts(3):
+        console.print_int(x)

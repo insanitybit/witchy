@@ -1,0 +1,18 @@
+// Refused: a generator that keeps a reference into itself is assigned over.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn keeper(n: U64) -> U64:
+    let pair: Pair = Pair(n, 4)
+    let left: &U64 = &pair.left
+    yield *left
+    yield *left + 1
+
+fn main(console: Console<Write>):
+    let mut a = keeper(3)
+    let x = a.next()
+    a = keeper(4)

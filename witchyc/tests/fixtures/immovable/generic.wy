@@ -1,0 +1,14 @@
+// `impl !Move` for a generic record, said of every instance, made in its caller's place.
+import console
+
+type Cell<T>:
+    value: T
+
+impl<T: Any> !Move for Cell<T>
+
+fn pass<T: Any>(v: T) -> Cell<T>:
+    return Cell(v)
+
+fn main(console: Console<Write>):
+    let c = pass(4)
+    console.print_int(c.value)

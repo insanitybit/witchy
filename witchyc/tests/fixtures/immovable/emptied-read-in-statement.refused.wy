@@ -1,0 +1,26 @@
+// Refused: the statement after names the record again, in a call that borrows the sibling anew.
+import console
+import option
+
+type C:
+    v: U64
+    w: U64
+    at: Option<&'self.v U64>
+    also: Option<&'self.v U64>
+
+impl !Move for C
+
+fn fill(c: &mut C) -> U64:
+    c.at = Some(&c.v)
+    return 5
+
+fn put(x: U64, r: &mut U64):
+    *r = x
+
+fn main(console: Console<Write>):
+    let mut c = C(1, 2, None, None)
+    c.at = Some(&c.v)
+    c.at = None
+    c.also = None
+    put(fill(&mut c), &mut c.v)
+    console.print_int(c.v + c.w)

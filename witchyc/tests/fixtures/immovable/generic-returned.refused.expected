@@ -1,0 +1,1 @@
+`Cell` is `!Move`, so a function returning one makes it in its caller's place

@@ -6,6 +6,10 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use std::ops::Range;
 
+mod arms;
+mod pinned;
+use pinned::{Pins, AT, DIRECT};
+
 /// The name a generator's `yield` carries in `Statement::Yield`, which no source can spell.
 pub(super) const YIELD: &str = "gen#";
 /// A place a step may begin, numbered (`GeneratorFacts`): `Statement::Yield` with this name and
@@ -139,6 +143,12 @@ struct Flattener {
     /// The places just after a `yield` whose item borrows the heap contents of what the
     /// generator owns (`Lowering::Checked`).
     lent_items: std::collections::BTreeSet<u32>,
+    /// Further places whose findings hold where a state begins: those in the body of a loop, for
+    /// the state that tests its condition.
+    again: std::collections::BTreeMap<u64, Vec<u32>>,
+    /// The locals kept in their place (`pinned`). Every statement at the level the body is cut
+    /// at is then a state of its own, so that each says which of them it needs so.
+    pins: Pins,
     /// The records that keep an owner local beside the locals that borrow its heap contents
     /// (`slot`).
     kept: Vec<Declaration>,
@@ -352,7 +362,7 @@ impl Flattener {
         for statement in statements {
             if let Some(mark) = marked(&statement) { place = Some(mark); continue; }
             let cut = yields(&statement);
-            match parts.last_mut() { Some((false, _, run)) if !cut => run.push(statement), _ => parts.push((cut, place, vec![statement])) }
+            match parts.last_mut() { Some((false, _, run)) if !cut && !self.pins.any() => run.push(statement), _ => parts.push((cut, place, vec![statement])) }
         }
         let mut at = next;
         for (cut, entry, run) in parts.into_iter().rev() {
@@ -383,6 +393,9 @@ impl Flattener {
             return body;
         }
         let mut body = vec![Statement::Bind { mutable: false, name: VALUE.into(), ty: Some(self.element.clone()), value, proof: None }];
+        if let Some(after) = place.map(|mark| mark + 1).filter(|after| self.pins.direct.contains(after)) {
+            body.push(Statement::Yield { name: format!("{DIRECT}{after}"), value: self.expr(Expression::Integer(0)) });
+        }
         body.extend(self.save());
         body.extend(self.exit(next));
         body.push(self.set(self.field(STOPPED), self.expr(Expression::Integer(next))));
@@ -394,12 +407,17 @@ impl Flattener {
     fn arm(&mut self, mut body: Vec<Statement>, bound: &[String], next: u64, exits: Option<(u64, u64)>) -> Result<Vec<Statement>, Diagnostic> {
         let mut out = Vec::new();
         let mut place = None;
+        let binds = |statements: &[Statement]| { let text = format!("{statements:?}"); bound.iter().any(|n| text.contains(&format!("Name({n:?})"))) };
+        let split = self.pins.any() && !body.iter().position(yields).is_some_and(|at| binds(&body[at..]));
         while !body.is_empty() && !yields(&body[0]) {
+            if split && !binds(&body) { break; }
             let statement = body.remove(0);
             if let Some(mark) = marked(&statement) { place = Some(mark); continue; }
             out.extend(self.plain(statement, exits, false)?);
         }
         if body.is_empty() { if !(self.slots && leaves(&out)) { out.extend(self.jump(next)); } return Ok(out); }
+        // With a local kept in its place, what does not name what the arm bound is for states.
+        if split { let at = self.sequence(body, next, exits)?; out.extend(self.jump(at)); return Ok(out); }
         let first = body.remove(0);
         // `if *item % 2 == 0: yield *item`: an `if` whose branches each start with their
         // `yield` (or yield nothing) is decided, and its leading `yield` handed out, here in the
@@ -489,6 +507,7 @@ impl Flattener {
                 // The head is made first so the body can go back to it. A loop's body leaves
                 // what it found, so the head begins where the loop does.
                 let head = self.block_at(Vec::new(), entry);
+                self.again.insert(head, marks(&body));
                 let start = self.sequence(body, head, Some((next, head)))?;
                 self.blocks[head as usize] = vec![Statement::If { condition, yes: self.jump(start), no: self.jump(next) }];
                 head
@@ -500,6 +519,9 @@ impl Flattener {
                 let end_name = format!("gen#end{}", start.span.start);
                 let head = self.block_at(Vec::new(), entry);
                 let step = self.block_at(Vec::new(), entry);
+                let inside = marks(&body);
+                self.again.insert(head, inside.clone());
+                self.again.insert(step, inside);
                 let first = self.sequence(body, step, Some((next, step)))?;
                 let below = self.expr(Expression::Binary("<", Box::new(self.name(&binding)), Box::new(self.name(&end_name))));
                 self.blocks[head as usize] = vec![Statement::If { condition: below, yes: self.jump(first), no: self.jump(next) }];
@@ -904,9 +926,11 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         if named > loops { return Err(refuse(&span, &format!("`{name}` is a sequence this `gen fn` steps with `for`, so it is named nowhere else: the generator keeps it between steps"))); }
         sources.insert(name.clone());
     }
-    f.body = containers(std::mem::take(&mut f.body), &span, &generators, &sources)?;
+    // What an arm binds is kept as a local is where a later step names it (`arms`).
+    let whole = arms::bound(containers(std::mem::take(&mut f.body), &span, &generators, &sources)?, &f.parameters);
+    f.body = arms::folded(whole.clone());
     let mut flat = Flattener { span: span.clone(), blocks: Vec::new(), locals: Vec::new(), parameters: f.parameters.iter().map(|(n, _)| n.clone()).collect(), parameter_types: f.parameters.clone(), results: results.clone(), element: f.result.clone(), slotted: Vec::new(), entries: Vec::new(), slots: false, types: match &lowering { Lowering::Checked(found, _) => found.types.clone(), Lowering::Plan => Default::default() },
-        lent_items: match &lowering { Lowering::Checked(found, _) => found.facts.iter().filter(|(_, f)| f.iter().any(|(n, _)| n == ITEM)).map(|(at, _)| *at).collect(), Lowering::Plan => Default::default() }, kept: Vec::new() };
+        lent_items: match &lowering { Lowering::Checked(found, _) => found.facts.iter().filter(|(_, f)| f.iter().any(|(n, _)| n == ITEM)).map(|(at, _)| *at).collect(), Lowering::Plan => Default::default() }, again: Default::default(), pins: Pins::default(), kept: Vec::new() };
     // State 0 is the finished one's stand-in: every path that ends goes there.
     let finished = flat.finish();
     let done = flat.block(finished);
@@ -915,13 +939,47 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // A local that is not a number or a Bool is kept where the checked body holds it: with
     // nothing checked yet, the parser writes a stand-in (`Lowering::Plan`) and the generator
     // is lowered again once its body is checked (`Lowering::Checked`).
-    let deferred = !flat.slotted.is_empty();
+    // (So is one that hands out a reference to a number it keeps, `yield &count`.)
+    let lent = |value: &Expr| {
+        let mut found = false;
+        value.clone().visit_mut(&mut |e| { found |= matches!(&e.kind, Expression::Unary("&", inner) if matches!(&inner.kind, Expression::Name(n) if flat.locals.iter().any(|(l, _)| l == n))); false });
+        found
+    };
+    let mut lends_number = false;
+    if flat.slotted.is_empty() { rewrite(f.body.clone(), &mut |statement| { if let Statement::Yield { name, value } = &statement && name == YIELD { lends_number |= lent(value); } vec![statement] }); }
+    let deferred = !flat.slotted.is_empty() || lends_number;
+    let mut whole = whole;
     let body = match &lowering {
-        Lowering::Checked(_, first) if deferred => { let mut next = *first; mark(std::mem::take(&mut f.body), &mut next) }
+        Lowering::Checked(_, first) if deferred => { let mut next = *first; whole = mark(whole, &mut next); arms::folded(whole.clone()) }
         _ => std::mem::take(&mut f.body),
     };
     flat.slots = deferred && matches!(lowering, Lowering::Checked(..));
-    let start = flat.sequence(body, done, None)?;
+    // Cut once to learn where its steps begin, and again where something is kept in its place.
+    let uncut = (flat.slots && matches!(&lowering, Lowering::Checked(found, _) if !found.inline.is_empty())).then(|| (whole, flat.locals.clone(), flat.blocks.len()));
+    let mut start = flat.sequence(body, done, None)?;
+    if let (Some((body, locals, blocks)), Lowering::Checked(found, _)) = (uncut, &lowering) {
+        let held: Vec<String> = owned.iter().map(|(n, _)| n.clone()).filter(|n| !sources.contains(n)).collect();
+        if Pins::read(found, &flat.entries.iter().flatten().copied().collect(), &held).any() {
+            // Each statement is a state of its own then, so a step may begin at any place.
+            let pins = Pins::read(found, &marks(&body).into_iter().collect(), &held);
+            for (name, mutable) in arms::names(&body) {
+                if !flat.slotted.iter().any(|(n, _, _)| *n == name) { let ty = flat.told(&name); flat.slotted.push((name, ty, mutable)); }
+            }
+            (flat.locals, flat.again) = (locals, Default::default());
+            flat.blocks.truncate(blocks);
+            flat.entries.truncate(blocks);
+            flat.lent_items.retain(|at| !pins.direct.contains(at));
+            // A number kept in its place is kept as any other value is. (One a `for` counts with
+            // is the loop's.)
+            for (name, ty) in flat.locals.clone().into_iter().filter(|(n, _)| pins.placed(n)) {
+                if flat.entries.is_empty() || counts(&body, &name) { return Err(refuse(&span, &format!("`{name}` is a `for`'s counter, which the loop changes, and a reference to it is kept past a `yield`: copy it into a `let` and borrow that"))); }
+                flat.slotted.push((name, ty, true));
+            }
+            flat.locals.retain(|(n, _)| !pins.placed(n));
+            flat.pins = pins;
+            start = flat.sequence(body, done, None)?;
+        }
+    }
     let stand_in = deferred && matches!(lowering, Lowering::Plan);
     // The slotted locals kept in the record, each an `Option` of its type.
     // The stand-in's record has a field for each with its type written, so it is a copy, or an
@@ -930,7 +988,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // later holds an owner).
     // A parameter whose heap contents a kept local borrows is kept beside it, as an owner local is.
     let held: Vec<(String, Type)> = match &lowering {
-        Lowering::Checked(found, _) => owned.iter().filter(|(n, _)| !sources.contains(n) && found.dependents.values().flatten().any(|(_, o)| o.as_ref() == Some(n))).cloned().collect(),
+        Lowering::Checked(found, _) => owned.iter().filter(|(n, _)| !sources.contains(n) && !flat.pins.placed(n) && found.dependents.values().flatten().any(|(_, o)| o.as_ref() == Some(n))).cloned().collect(),
         Lowering::Plan => Vec::new(),
     };
     let Slots { kept, homes } = match &lowering {
@@ -983,7 +1041,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // `LendingIterator`, not an `Iterator`, whose items outlive the step (LIFETIMES-DESIGN §5.1).
     // Only a reference, or a value of a type that may hold one, can point into what it holds:
     // a value of one of its type parameters was given to it, not made of its owners.
-    let lends = may_lend(&element, &f.generics) && (!flat.lent_items.is_empty() || !owned.is_empty() || pointing || f.parameters.iter().any(|(_, ty)| unique(ty)));
+    let lends = may_lend(&element, &f.generics) && (!flat.lent_items.is_empty() || !flat.pins.direct.is_empty() || !owned.is_empty() || pointing || f.parameters.iter().any(|(_, ty)| unique(ty)));
     let made = Made::Step { lent: lends };
     let next = Function {
         const_fn: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),
@@ -1038,7 +1096,10 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     ] }).collect() };
     // One that was given no owner has nothing to hand back, and is discarded so too: a
     // consumer that ends a sequence (`evens(9).count()`) asks for `Discard`.
-    if owned.iter().all(|(_, ty)| held(ty)) {
+    // One that never moves is disposed of where it is, field by field, and hands nothing back: a
+    // value is not taken out of it.
+    let stays = !flat.pins.owners.is_empty();
+    if !stays && owned.iter().all(|(_, ty)| held(ty)) {
         let names: Vec<String> = field_names.iter().map(|n| if owned.iter().any(|(o, _)| o == n) { n.clone() } else { format!("gen#{n}") }).collect();
         let bounds: Vec<Vec<String>> = bounds.iter().zip(&any).map(|(bounds, any)| if *any && !bounds.iter().any(|b| b == "Discard") { bounds.iter().cloned().chain(["Discard".to_string()]).collect() } else { bounds.clone() }).collect();
         let discard = Function {
@@ -1049,7 +1110,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         };
         impls.push(Declaration::Impl { generics: generics.clone(), lifetimes: lifetimes.clone(), any: any.clone(), bounds, nosuspend: nosuspend.clone(), implements: Some("Discard".into()), trait_arguments: Vec::new(), target: this.clone(), outputs: Vec::new(), methods: vec![(discard, span.clone())], span: span.clone() });
     }
-    if !owned.is_empty() {
+    if !stays && !owned.is_empty() {
         let names: Vec<String> = field_names.into_iter().map(|n| if owned.iter().any(|(o, _)| *o == n) { n } else { format!("gen#{n}") }).collect();
         let moved = |name: &str| flat.expr(Expression::Unary("move", Box::new(flat.name(&if in_slot(name) { format!("{HELD}{name}") } else { name.to_string() }))));
         let (result, value) = match owned.as_slice() {
@@ -1081,7 +1142,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         };
         impls.push(Declaration::Impl { generics, lifetimes: lifetimes.clone(), any, bounds, nosuspend, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(finish, span.clone())], span: span.clone() });
     }
-    Ok(Desugared { record: declaration, constructor, impls, deferred: stand_in, kept: kept_records })
+    Ok(Desugared { record: declaration, constructor, impls, deferred: stand_in, kept: kept_records, stays })
 }
 
 /// Whether a slotted local's type, as written, is a field of the stand-in record: one that holds
@@ -1103,11 +1164,24 @@ pub(crate) enum Lowering<'a> { Plan, Checked(&'a GeneratorFound, u32) }
 /// A generator's declarations: its record, the function that makes one, and the record's impls.
 /// `deferred`: these are stand-ins, written again once the body is checked. `kept`: the records
 /// that keep an owner beside what borrows its heap contents (`Flattener::slot`).
-pub(crate) struct Desugared { pub record: Declaration, pub constructor: Function, pub impls: Vec<Declaration>, pub deferred: bool, pub kept: Vec<Declaration> }
+/// `stays`: the record points into itself, so it is `!Move` (`pinned`).
+pub(crate) struct Desugared { pub record: Declaration, pub constructor: Function, pub impls: Vec<Declaration>, pub deferred: bool, pub kept: Vec<Declaration>, pub stays: bool }
 
 /// The statement at a place a step may begin (`MARK`), and its number.
 fn marked(statement: &Statement) -> Option<u32> {
     match statement { Statement::Yield { name, .. } => name.strip_prefix(MARK)?.parse().ok(), _ => None }
+}
+/// Whether a `for` in these statements counts with `name`.
+fn counts(statements: &[Statement], name: &str) -> bool {
+    let mut found = false;
+    rewrite(statements.to_vec(), &mut |statement| { found |= matches!(&statement, Statement::For { binding, end: Some(_), .. } if binding == name); vec![statement] });
+    found
+}
+/// Every place marked in these statements.
+fn marks(statements: &[Statement]) -> Vec<u32> {
+    let mut out = Vec::new();
+    rewrite(statements.to_vec(), &mut |statement| { out.extend(marked(&statement)); vec![statement] });
+    out
 }
 /// The body with each place a step may begin marked, numbered from `next`: before each
 /// statement of a list that is cut into states, which is the body and the bodies of the
@@ -1181,16 +1255,21 @@ impl Flattener {
         slotted.extend(self.slotted.iter().cloned());
         let items = !self.lent_items.is_empty();
         if items { slotted.push((ITEM.into(), self.element.clone(), false)); }
+        // The locals kept in their place, and what borrows them, are kept as `in_place` says.
+        let pins = std::mem::take(&mut self.pins);
+        let placed: Vec<(String, Type, bool)> = slotted.iter().filter(|(n, _, _)| pins.keeps(n)).cloned().collect();
+        let in_place = self.in_place(&pins, &placed, found)?;
+        slotted.retain(|(n, _, _)| !pins.keeps(n));
         let at = |entry: Option<u32>| -> Vec<(String, Kept)> {
             let mut out: Vec<(String, Kept)> = held.iter().map(|(n, _)| (held_name(n), Kept::Held)).collect();
-            out.extend(entry.and_then(|mark| found.facts.get(&mark)).into_iter().flatten().filter(|(n, _)| slotted.iter().any(|(s, _, _)| s == n)).cloned());
+            out.extend(entry.and_then(|mark| found.facts.get(&mark)).into_iter().flatten().filter(|(n, _)| slotted.iter().any(|(s, _, _)| s == n) && !(n == ITEM && entry.is_some_and(|mark| pins.direct.contains(&mark)))).cloned());
             out
         };
         // Each local that borrows an owner's heap contents at a place, that owner, and whether
         // it borrows from outside the generator too.
         let owner_name = |o: &String| if held.iter().any(|(h, _)| h == o) { held_name(o) } else { o.clone() };
         let borrows = |entry: Option<u32>| -> Vec<(String, Option<String>)> {
-            entry.and_then(|mark| found.dependents.get(&mark)).into_iter().flatten().map(|(d, o)| (d.clone(), o.as_ref().map(owner_name))).collect()
+            entry.filter(|mark| !pins.direct.contains(mark)).and_then(|mark| found.dependents.get(&mark)).into_iter().flatten().filter(|(d, _)| !pins.keeps(d)).map(|(d, o)| (d.clone(), o.as_ref().map(owner_name))).collect()
         };
         let named_in = |block: &[Statement]| {
             let mut named = std::collections::BTreeSet::new();
@@ -1364,7 +1443,22 @@ impl Flattener {
             for (n, _, _) in &begins[index] { if !grouped(index, n) { alone.insert(n.clone()); } }
         }
         for index in 0..self.blocks.len() {
-            let body = std::mem::take(&mut self.blocks[index]);
+            let mut body = std::mem::take(&mut self.blocks[index]);
+            let written = in_place[index].written.clone();
+            let target = match body.first_mut() {
+                Some(Statement::Assign { target, value, .. }) if !written.is_empty() => {
+                    let worked = std::mem::replace(value, Expr { kind: Expression::Name(format!("{AT}value")), span: value.span.clone() });
+                    Some((target.clone(), worked))
+                }
+                _ => None,
+            };
+            if let Some((_, worked)) = &target { body.insert(0, Statement::Expr(worked.clone())); }
+            for name in &in_place[index].read { pinned::read_in_place(&mut body, name, &format!("{AT}{name}")); }
+            if let Some((target, _)) = target && let Statement::Expr(value) = body.remove(0) {
+                if let Some(Statement::Assign { target: to, .. }) = body.first_mut() { *to = target; }
+                body.splice(0..0, [Statement::Bind { mutable: false, name: format!("{AT}value"), ty: None, value, proof: None }].into_iter().chain(written));
+            }
+            for (name, ty) in &in_place[index].bound { pinned::bound_by_assignment(&mut body, name, ty); }
             let lent: Vec<&(String, Type)> = { let named = named_in(&body); held.iter().filter(|(n, _)| named.contains(n)).collect() };
             let mut body = rewrite(body, &mut |statement| match &statement {
                 Statement::Yield { name, .. } if name.starts_with(EXIT) => {
@@ -1380,16 +1474,18 @@ impl Flattener {
                         let receiver = e(Expression::Name(n.clone()));
                         Statement::Dispose { name: n.clone(), call: e(Expression::Call(Box::new(e(Expression::Field(Box::new(receiver), SCOPE_END.into()))), Vec::new())) }
                     };
-                    let mut out: Vec<Statement> = if shapes.is_empty() { Vec::new() } else {
+                    let mut out: Vec<Statement> = if shapes.is_empty() && !pins.any() { Vec::new() } else {
                         copies.iter().filter(|n| !slotted.iter().any(|(s, _, _)| s == *n))
                             .chain(slotted.iter().rev().map(|(n, _, _)| n).filter(|n| copies.contains(*n) || borrowing.contains(*n)))
-                            .filter(|n| !begins[target].iter().any(|(b, _, _)| b == *n)).map(ends).collect()
+                            .filter(|n| !pins.keeps(n) && !begins[target].iter().any(|(b, _, _)| b == *n)).map(ends).collect()
                     };
+                    out.extend(in_place[index].leaving.get(&target).cloned().unwrap_or_default());
                     out.extend(lent.iter().map(|(n, _)| ends(n)));
                     out.extend(begins[target].iter().filter(|(n, _, _)| !grouped(target, n)).map(|(n, ty, _)| put(n, ty)));
                     out.extend(groups[target].iter().map(&put_group));
                     out
                 }
+                Statement::Yield { name, .. } if name.starts_with(DIRECT) => Vec::new(),
                 Statement::Yield { name: to, .. } if to.starts_with(LEND) => {
                     let target: usize = to[LEND.len()..].parse().expect("a state");
                     let shape = groups[target].iter().find(|s| s.members.iter().any(|m| m.name == ITEM)).expect("the item's record");
@@ -1412,6 +1508,7 @@ impl Flattener {
             if index == 0 { self.blocks[0] = body; continue; }
             let mut begin: Vec<Statement> = begins[index].iter().filter(|(n, _, _)| !grouped(index, n)).flat_map(|(n, ty, mutable)| take(n, ty, *mutable)).collect();
             begin.extend(groups[index].iter().flat_map(&take_group));
+            begin.extend(in_place[index].begin.iter().cloned());
             for (n, ty) in &lent {
                 begin.push(Statement::Bind { mutable: false, name: n.clone(), ty: Some(Type::borrow(false, ty.clone())), value: e(Expression::Unary("&", Box::new(name(&held_name(n))))), proof: None });
             }
@@ -1435,6 +1532,19 @@ impl Flattener {
         }
         let mut out: Vec<(String, Type)> = slotted.into_iter().filter(|(n, _, _)| alone.contains(n)).map(|(n, ty, _)| (n, ty)).collect();
         out.extend(records);
+        // What a local in its place borrows is named in its field's type.
+        for (n, ty, _) in placed {
+            let Some((owners, outside)) = pins.borrowers.get(&n) else { out.push((n, ty)); continue };
+            let field = |o: &String| if self.parameters.contains(o) { o.clone() } else { kept_field(o) };
+            let mut lifetime = owners.iter().map(|o| format!("'self.{}", field(o))).collect::<Vec<_>>().join("+");
+            if *outside { lifetime.push_str("+'#"); }
+            let own = own_lifetimes(&ty, &lifetime, &found.lifetimes);
+            if own.self_owners().is_empty() {
+                return Err(refuse(&self.span, &format!("`{n}` is kept past a `yield` and borrows `{}`, and its type `{}` shows no reference or lifetime the generator could name that in: keep a reference, or a value of a type with a lifetime parameter", owners[0], ty.render())));
+            }
+            out.push((n, own));
+        }
+        self.pins = pins;
         Ok(Slots { kept: out, homes })
     }
 }
@@ -1521,7 +1631,7 @@ pub(crate) fn shadow(d: &DeferredGenerator) -> Result<(Function, u32), Diagnosti
         if made { generators.insert(name); }
     }
     let sources: std::collections::BTreeSet<String> = f.parameters.iter().filter(|(n, ty)| iterator(ty) && stepped_anywhere(&f.body, n)).map(|(n, _)| n.clone()).collect();
-    let body = containers(std::mem::take(&mut f.body), &d.at, &generators, &sources)?;
+    let body = arms::bound(containers(std::mem::take(&mut f.body), &d.at, &generators, &sources)?, &f.parameters);
     let mut next = d.first_mark;
     // (`rewrite` gives the statements in order, each after those inside it, and a `yield` follows
     // its own mark.)

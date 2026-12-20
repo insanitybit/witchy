@@ -1,0 +1,19 @@
+// Refused: an item that points into the generator is kept past the next step.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn g(n: U64) -> &U64:
+    let pair: Pair = Pair(n, 4)
+    yield &pair.left
+    yield &pair.right
+
+fn main(console: Console<Write>):
+    let mut a = g(3)
+    let one = a.next()
+    let two = a.next()
+    if let Some(x) = one:
+        console.print_int(*x)

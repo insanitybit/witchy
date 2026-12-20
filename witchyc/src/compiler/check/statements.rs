@@ -344,6 +344,7 @@ impl Checker<'_> {
         let mut ordinary_end = 0;
         for (index, stmt) in body.iter().enumerate() {
             if index < skip { continue; }
+            if self.layouts.any_immovable() { self.emptied_for(index.checked_sub(1).map(|k| &body[k]), stmt); }
             if self.layouts.any_standing { self.standing_once(stmt)?; }
             let temporaries = self.temporaries.len();
             let lent_copies = self.lent_copies.len();

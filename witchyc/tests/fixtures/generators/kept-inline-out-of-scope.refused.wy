@@ -1,0 +1,20 @@
+// Refused: the local ends before the reference into it does.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn g(n: U64) -> U64:
+    let z: U64 = 0
+    let mut r: &U64 = &z
+    if n > 2:
+        let pair: Pair = Pair(n, 4)
+        r = &pair.left
+        yield 1
+    yield *r
+
+fn main(console: Console<Write>):
+    for x in g(3):
+        console.print_int(x)

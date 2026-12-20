@@ -1,1 +1,1 @@
-it is read only while the record exists, never written
+it is written only in the statement right after `c.at = None`

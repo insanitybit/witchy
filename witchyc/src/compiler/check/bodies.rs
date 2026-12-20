@@ -333,7 +333,7 @@ fn headers(
         // A function whose result is `!Move` makes it in its caller's place: each `return` gives
         // a literal of the record (OWNERSHIP-DESIGN §8, case 3), or a call that gives one: that
         // callee made it under this same rule, and no one has learned an address for it yet.
-        if let a::Type::Named(result, arguments) = &f.result && arguments.is_empty() && program.immovable.iter().any(|(name, _)| name == result) {
+        if let a::Type::Named(result, _) = &f.result && program.immovable.iter().any(|(name, ..)| name == result) {
             let shown = result.split('@').next().unwrap_or(result);
             if let Some(at) = immovable_return(&f.body, result) {
                 return Err(Diagnostic::new("W0401", at, format!("`{shown}` is `!Move`, so a function returning one makes it in its caller's place: `return {shown}(...)`, or `return` of a call that gives one (a local would be moved)")));
@@ -360,7 +360,7 @@ impl BodyCheckpoint {
         let a::Declaration::Function(entry) = program.declarations.get(self.entry.index)? else { return None };
         if env.target != target || entry.name != "main"
             || entry.parameters.iter().any(|(_, ty)| matches!(ty, a::Type::Borrow { .. }))
-            || matches!(&entry.result, a::Type::Named(name, _) if program.immovable.iter().any(|(n, _)| n == name))
+            || matches!(&entry.result, a::Type::Named(name, _) if program.immovable.iter().any(|(n, ..)| n == name))
             || env.signatures.get("main")?.shape != Shape::of(entry)
             || !program.same_except_body_and_literals(&self.input, self.entry.index)
         {
@@ -745,6 +745,7 @@ fn check_bodies(
                 first_place: 0,
                 jump_released: Vec::new(),
                 jump_given: Vec::new(),
+                emptied: Vec::new(),
                 bound: None,
                 bounds: sig.bounds.clone(),
                 projections: sig.projections.clone(),

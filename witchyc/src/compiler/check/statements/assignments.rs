@@ -96,12 +96,15 @@ impl Checker<'_> {
             return Err(error("assignment requires a mutable root or unique referent: a `let` is never changed; declare it with `let mut` (or pass `&mut` to change a caller's value)"));
         }
         if operation == "=" && !self.modelled() && self.standing_inline(&place) {
+            self.standing_borrowed(&place)?;
             lent?;
             self.available(&place)?;
             let (mark, temporaries) = (self.carried.len(), self.temporaries.len());
+            let written = value;
             let value = self.expect(value, place.ty)?;
             self.unread_after_write(id, temporaries)?;
             self.standing_tied(&place, mark)?;
+            self.standing_emptied(target, &place, matches!(&written.kind, a::Expression::Name(n) if n == "None" && !self.scope.contains_key(n)));
             out.push(Stmt::StorePlace(self.check_site(), place, None, value));
             return Ok(());
         }

@@ -595,7 +595,7 @@ pub struct Program {
     pub deferred_generators: Vec<DeferredGenerator>,
     /// `impl !Move for Name`: records whose values are made in their final place and never
     /// moved (OWNERSHIP-DESIGN §8, case 3), with where each was said.
-    pub immovable: Vec<(String, Range<usize>)>,
+    pub immovable: Vec<(String, Range<usize>, usize)>,
     /// Type families which opt out of copying, transfer or concurrent reads.
     pub type_limits: Vec<(String, TypeLimit, Range<usize>)>,
     /// `type Links<T: ?Move>`: each record's type parameters that may be given a `!Move` type.
@@ -633,6 +633,12 @@ pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, Opti
 pub(crate) struct GeneratorFound {
     pub(crate) facts: GeneratorFacts,
     pub(crate) dependents: GeneratorDependents,
+    /// Each local that borrows an owner, or any local, where the generator keeps it itself
+    /// (`&pair.left`) and not what it keeps on the heap, per place: the local and the one it
+    /// borrows. An item handed out that does is listed at the place just after its `yield`.
+    pub(crate) inline: std::collections::BTreeMap<u32, Vec<(String, String)>>,
+    /// The places just after a `yield`.
+    pub(crate) after: std::collections::BTreeSet<u32>,
     /// The type of each of its locals, as a source would write it, without lifetimes.
     pub(crate) types: std::collections::BTreeMap<String, Type>,
     /// How many lifetime parameters each declared type has, of those that have any.

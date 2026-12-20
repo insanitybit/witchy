@@ -1,0 +1,93 @@
+// A reference to a `String` or `Vec` itself, not to its heap contents, kept past a `yield`:
+// one the generator made, one it was given, beside one that borrows the contents, and in a
+// generator left early. Each is disposed of once, where it is.
+import console
+import option
+import span
+import string
+import vec
+
+type Pair:
+    left: U64
+    right: U64
+
+type At<'a>:
+    from: &'a U64
+    n: U64
+
+fn total(a: &[U64]) -> U64:
+    let mut t: U64 = 0
+    for x in a:
+        t += *x
+    return t
+
+type Names derive(Discard):
+    all: Vec<String>
+
+impl Iterator for Names:
+    type Item = String
+    fn next(self: &mut Names) -> Option<String>:
+        match self.all.take_last_mut():
+            Ok(name):
+                return Some(name)
+            Err(_):
+                return None
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+fn names(allocator: &Allocator) -> Names:
+    let mut all: Vec<String> = Vec.new()
+    for k in 0..3:
+        let Ok(a) = text_of(allocator, "abcdef") else Err(code):
+            return Names(all)
+        let _ = all.push_mut(allocator, a)
+    return Names(all)
+
+gen fn lines<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let whole: &String = &line
+        yield whole.byte_len()
+        yield whole.byte_len() + 1
+        line.discard()
+
+gen fn lines_both<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let whole: &String = &text
+        let bytes: &str = text.deref()
+        yield whole.byte_len()
+        yield bytes.byte_len() + whole.byte_len()
+        text.discard()
+
+gen fn lines_early<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let whole: &String = &text
+        yield whole.byte_len()
+        yield 7
+        text.discard()
+
+gen fn param(items: Vec<U64>) -> U64:
+    let inside: &Vec<U64> = items
+    yield inside.len()
+    yield inside.len() + 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for x in lines(names(&allocator)):
+        console.print_int(x)
+    for x in lines_both(names(&allocator)):
+        console.print_int(x)
+    let mut a = lines_early(names(&allocator))
+    let one = a.next()
+    if let Some(x) = one:
+        console.print_int(x)
+    a.discard()
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 5)
+    for x in param(v):
+        console.print_int(x)

@@ -1,0 +1,31 @@
+// A field that borrows a `Vec` itself, of its own record: the record does not move, so a sibling
+// need not keep what is borrowed on the heap.
+import console
+import option
+import vec
+
+type G:
+    items: Vec<U64>
+    state: U64
+    inside: Option<&'self.items Vec<U64>>
+
+impl !Move for G
+
+impl G:
+    fn next(self: &mut G) -> Option<U64>:
+        if self.state == 1:
+            let inside = &self.items
+            self.inside = Some(inside)
+            self.state = 2
+            return Some(1)
+        if self.state == 2:
+            let Some(inside) = self.inside else None:
+                unreachable
+            self.state = 3
+            return Some(inside.len())
+        return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut g = G(Vec.new(), 1, None)
+    while let Some(n) = g.next():
+        console.print_int(n)

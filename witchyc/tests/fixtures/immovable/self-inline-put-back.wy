@@ -1,0 +1,29 @@
+// What a `'self` field holds is read out and given back to it, and lent to a caller who holds
+// the record.
+import console
+import option
+
+type G:
+    v: U64
+    at: Option<&'self.v U64>
+
+impl !Move for G
+
+fn out<'a>(g: &'a mut G, other: &'a U64) -> &'a U64:
+    let Some(got) = g.at else None:
+        return other
+    return got
+
+fn back(g: &mut G):
+    let Some(got) = g.at else None:
+        return
+    g.at = None
+    g.at = Some(got)
+
+fn main(console: Console<Write>):
+    let mut g = G(6, None)
+    g.at = Some(&g.v)
+    back(&mut g)
+    let one: U64 = 1
+    let o = out(&mut g, &one)
+    console.print_int(*o)

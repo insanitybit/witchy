@@ -1,0 +1,17 @@
+// Refused: a generic `!Move` record is not taken by value.
+import console
+
+type Cell<T>:
+    value: T
+
+impl<T: Any> !Move for Cell<T>
+
+fn take<T: Any>(c: Cell<T>) -> Cell<T>:
+    return c
+
+fn same<T: Any>(c: T) -> T:
+    return c
+
+fn main(console: Console<Write>):
+    let c = same(Cell(4))
+    console.print_int(c.value)

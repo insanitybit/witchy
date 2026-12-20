@@ -345,20 +345,20 @@ impl Types {
                 return Err(error(format!("`impl {marker} for {shown}` is said twice")));
             }
         }
-        // `impl !Move for Name` names a record with no parameters, declared in the same file,
-        // once (OWNERSHIP-DESIGN §8, case 3).
-        for (name, span) in &program.immovable {
+        // `impl !Move for Name` names a record declared in the same file, and every instance of
+        // it, once (OWNERSHIP-DESIGN §8, case 3).
+        for (name, span, given) in &program.immovable {
             *at = place(span);
             let file = program.starts.partition_point(|first| *first <= span.start).saturating_sub(1) as u32;
             let declared = program.declarations.iter().find_map(|d| match d {
-                a::Declaration::Record { name: n, generics, lifetimes, module, .. } if n == name => Some((generics.is_empty() && lifetimes.is_empty(), *module)),
+                a::Declaration::Record { name: n, module, generics, lifetimes, .. } if n == name => Some((*module, generics.len() + lifetimes.len())),
                 _ => None,
             });
             let shown = name.split('@').next().unwrap_or(name);
             match declared {
                 None => return Err(error(format!("`impl !Move for {shown}` names no record: a record (a type with fields) is made in its place and never moved"))),
-                Some((false, _)) => return Err(error(format!("`impl !Move for {shown}`: `{shown}` has type or lifetime parameters, and a `!Move` record has none yet"))),
-                Some((true, module)) if !program.starts.is_empty() && module != file => return Err(error(format!("`impl !Move for {shown}` is written in the file that declares `{shown}`"))),
+                Some((_, own)) if own != *given => return Err(error(format!("`impl !Move for {shown}` is said of every instance of `{shown}`, which has {own} type or lifetime parameter{}: give it the impl's own parameters, each once (`impl<T: Any> !Move for {shown}<T>`)", if own == 1 { "" } else { "s" }))),
+                Some((module, _)) if !program.starts.is_empty() && module != file => return Err(error(format!("`impl !Move for {shown}` is written in the file that declares `{shown}`"))),
                 _ => {}
             }
             if !types.immovable.insert(name.clone()) { return Err(error(format!("`impl !Move for {shown}` is said twice"))); }

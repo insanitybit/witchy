@@ -1,0 +1,83 @@
+// What a `match` arm or a `for` binds, used past the arm's first `yield`: a number, an owner, and
+// a reference into what is walked.
+import console
+import option
+import span
+import string
+import vec
+
+type Pair:
+    left: U64
+    right: U64
+
+type At<'a>:
+    from: &'a U64
+    n: U64
+
+fn total(a: &[U64]) -> U64:
+    let mut t: U64 = 0
+    for x in a:
+        t += *x
+    return t
+
+type Names derive(Discard):
+    all: Vec<String>
+
+impl Iterator for Names:
+    type Item = String
+    fn next(self: &mut Names) -> Option<String>:
+        match self.all.take_last_mut():
+            Ok(name):
+                return Some(name)
+            Err(_):
+                return None
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+fn names(allocator: &Allocator) -> Names:
+    let mut all: Vec<String> = Vec.new()
+    for k in 0..3:
+        let Ok(a) = text_of(allocator, "abcdef") else Err(code):
+            return Names(all)
+        let _ = all.push_mut(allocator, a)
+    return Names(all)
+
+type Reading:
+    Value(U64)
+    Missing
+
+gen fn arms(n: U64) -> U64:
+    match Value(n):
+        Value(v):
+            yield v
+            let r: &U64 = &v
+            yield *r + 1
+            yield v + *r
+        Missing:
+            yield 0
+
+gen fn arms_move<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        yield line.byte_len()
+        yield 1
+        line.discard()
+
+gen fn evens(v: &[U64]) -> U64:
+    for x in v:
+        if *x % 2 == 0:
+            yield *x
+            yield *x + 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers: [U64; 3] = [4, 7, 8]
+    for x in evens(numbers.slice()):
+        console.print_int(x)
+    for x in arms(3):
+        console.print_int(x)
+    for x in arms_move(names(&allocator)):
+        console.print_int(x)

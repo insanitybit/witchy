@@ -595,6 +595,9 @@ struct Checker<'a> {
     /// holder and what it held. The path past the branch never ran that end, so the branch ends
     /// holding it again for the join (statements.rs `restore_jumped`).
     jump_released: Vec<(u32, Held)>,
+    /// The `'self` fields of `!Move` records the statements just before gave `None`: the record's
+    /// name, its local and the path of the field (standing.rs, `standing_emptied`).
+    emptied: Vec<(String, u32, Vec<u32>)>,
     /// What each holder held before a record with `'self` fields took its loans on an owner
     /// (standing.rs, `standing_literal`), for the same.
     jump_given: Vec<(u32, Held)>,

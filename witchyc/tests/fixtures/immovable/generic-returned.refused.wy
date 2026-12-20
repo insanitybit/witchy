@@ -1,0 +1,15 @@
+// Refused: a generic `!Move` record is made in its caller's place, never returned from a local.
+import console
+
+type Cell<T>:
+    value: T
+
+impl<T: Any> !Move for Cell<T>
+
+fn pass<T: Any>(v: T) -> Cell<T>:
+    let c = Cell(v)
+    return c
+
+fn main(console: Console<Write>):
+    let c = pass(4)
+    console.print_int(c.value)

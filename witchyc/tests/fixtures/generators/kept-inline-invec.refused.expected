@@ -1,0 +1,1 @@
+`Keeper` is `!Move`, and `Vec`'s type parameter does not say `?Move`
