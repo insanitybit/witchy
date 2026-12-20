@@ -1279,7 +1279,9 @@ impl<'e, 'p> Body<'e, 'p> {
             leaves = lowered.1;
             out.append(&mut lowered.0);
             // It ends with the statement the `?` was written in, which the `match` it became holds.
-            if !leaves && !matches!(stmt, a::Statement::Match { .. }) {
+            // A disposal written before a `return` that gives the `?` is not that statement: the
+            // `return` after it still reads the temporary.
+            if !leaves && !matches!(stmt, a::Statement::Match { .. } | a::Statement::Dispose { .. }) {
                 for l in std::mem::take(&mut self.tried).into_iter().rev() { out.push(format!("(end {})", self.lname(l))); }
             }
         }
@@ -1849,7 +1851,16 @@ impl<'e, 'p> Body<'e, 'p> {
     fn store(&mut self, v: Val, t: Ty) -> R<String> {
         let given = self.val_ty(&v);
         // `?` converts an error on its way out, and a literal alone does not say its type.
-        if self.e.local_ty(given)? != self.e.local_ty(t)? { return out("argument coercion", format!("{} as {}", self.e.show(given), self.e.show(t))); }
+        let v = if self.e.local_ty(given)? != self.e.local_ty(t)? {
+            // Where neither type carries a loan, the `from` that `?` calls (traits.rs,
+            // `conversion`) takes one value and gives another, and ties nothing.
+            if matches!(v, Val::Const(..)) || self.e.slots(given)? != 0 || self.e.slots(t)? != 0 { return out("argument coercion", format!("{} as {}", self.e.show(given), self.e.show(t))); }
+            let (from, to) = (self.e.with_names(given, &[]), self.e.with_names(t, &[]));
+            let o = self.operand(v, Use::Pass)?;
+            let name = self.e.fresh_name("convert");
+            self.e.externs.insert(name.clone(), (name.clone(), format!("(extern {name} (params (x {from})) (result {to}))")));
+            self.temp(format!("(call {name} {o})"), t)?
+        } else { v };
         let o = self.operand(v, Use::Pass)?;
         if !self.e.held(t)? { return Ok(o); }
         let (lts, text) = self.held_names(t)?;
