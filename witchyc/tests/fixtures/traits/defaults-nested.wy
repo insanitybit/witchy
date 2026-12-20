@@ -1,0 +1,8 @@
+import console
+type Duo<A, B = A>:
+    x: A
+    y: B
+type Plan<T = U64> = Duo<Duo<T>>
+fn main(console: Console<Write>):
+    let item: Plan = Duo(Duo(1, 2), Duo(3, 4))
+    console.print_int(item.y.x)

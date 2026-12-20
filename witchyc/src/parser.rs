@@ -1024,6 +1024,9 @@ impl Parser {
     /// And `<'a, 'b: 'a, T: 'a + Eq>`: lifetime parameters first, with what each outlives, and
     /// the lifetimes a type parameter outlives (`lifetimes`).
     fn bounded_generics(&mut self, lifetimes: &mut Lifetimes) -> Result<(Vec<String>, Vec<bool>, Vec<Vec<String>>, Vec<bool>), Diagnostic> {
+        self.generic_list(lifetimes, None)
+    }
+    fn generic_list(&mut self, lifetimes: &mut Lifetimes, mut defaults: Option<&mut Vec<Type>>) -> Result<(Vec<String>, Vec<bool>, Vec<Vec<String>>, Vec<bool>), Diagnostic> {
         if !self.symbol("<") { return Ok(Default::default()); }
         let mut typed = false;
         let parsed = self.parameters(">", |parser| {
@@ -1053,6 +1056,10 @@ impl Parser {
             if parser.symbol(":") { parser.bound_list(&name, lifetimes, &mut any, &mut traits)?; }
             // `R: Read nosuspend`: no method of `R` called here may pause (docs/design-async.md).
             let quiet = parser.keyword("nosuspend");
+            if let Some(list) = defaults.as_mut() {
+                if parser.symbol("=") { list.push(parser.ty()?); }
+                else if !list.is_empty() { return Err(parser.error("only trailing parameters may have defaults")); }
+            }
             Ok(Some((name, any, traits, quiet)))
         })?;
         // A bound names lifetimes declared in the list, wherever in it.
@@ -1569,7 +1576,8 @@ impl Parser {
             // not taken for a use of it (red-team review: `Equivalent<K>` met a private `K`).
             let at = self.token().span.clone();
             let mut lifetimes = Lifetimes::default();
-            let (generics, any, bounds, quiet) = self.bounded_generics(&mut lifetimes)?;
+            let mut type_defaults = Vec::new();
+            let (generics, any, bounds, quiet) = self.generic_list(&mut lifetimes, Some(&mut type_defaults))?;
             if !lifetimes.names.is_empty() { return Err(Diagnostic::new("W0100", at, "a trait takes no lifetime parameters: its methods declare their own (`fn find<'m>(self: &'m Self) -> &'m Self.Item`)")); }
             let alias = self.symbol("=");
             if bounds.iter().any(|list| !list.is_empty()) || quiet.contains(&true) || !lifetimes.types.is_empty() || (!alias && any.contains(&true)) {
@@ -1595,7 +1603,7 @@ impl Parser {
             // `trait StableDeref`: a marker, with no methods (Rust's `trait StableDeref {}`).
             if matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Trait { alias, name, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
+                return Ok(Declaration::Trait { alias, name, type_defaults, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
             }
             if alias { return Err(self.error("a trait alias lists bounds and has no body")); }
             self.open_block()?;
@@ -1683,7 +1691,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Trait { alias, name, generics, supers, outputs, methods, defaults, span });
+            return Ok(Declaration::Trait { alias, name, type_defaults, generics, supers, outputs, methods, defaults, span });
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();
@@ -1863,7 +1871,8 @@ impl Parser {
             Self::language_name(&name, "type", &span)?;
             if capability && grantable { self.grantable.push(name.clone()); } else if capability { self.capabilities.push(name.clone()); }
             let mut lifetime_params = Lifetimes::default();
-            let (generics, mut any, mut bounds, quiet) = self.bounded_generics(&mut lifetime_params)?;
+            let mut type_defaults = Vec::new();
+            let (generics, mut any, mut bounds, quiet) = self.generic_list(&mut lifetime_params, Some(&mut type_defaults))?;
             if self.keyword("where") {
                 self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetime_params)?;
             }
@@ -1878,8 +1887,9 @@ impl Parser {
                     list.retain(|bound| bound != "?Move");
                 }
             }
-            if bounds.iter().any(|list| !list.is_empty()) {
+            if !type_defaults.is_empty() || bounds.iter().any(|list| !list.is_empty()) {
                 self.data_bounds.push(DataBounds {
+                    type_defaults,
                     name: name.clone(), arity: generics.len(), parameters: generics.clone(),
                     any, bounds, projections: Vec::new(), span: span.clone(),
                 });

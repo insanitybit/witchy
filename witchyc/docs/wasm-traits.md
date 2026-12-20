@@ -921,3 +921,17 @@ An alias can bind an output, as in `trait Items<T> = Seq<Item = T>`.
 An additional equation for the same trait, arguments and output must
 agree. See `traits/alias-lookup.wy` for the expanded and abbreviated forms
 and `traits/alias-out.wy` for a projected return type.
+
+### Trailing type arguments
+
+In `trait Add<Rhs = Self>`, omitting `Rhs` gives it the implementing
+type. Thus `impl Add for Duration` and `impl Add<Duration> for Duration`
+overlap. `impl Add<Duration> for Instant` has a different receiver.
+A bound `T: Add` means `T: Add<T>`. It says nothing about the output
+beyond the declared requirements.
+
+A data type can refer to an earlier parameter, as in `type Duo<A, B = A>`.
+Use `Duo<Duration>` for two durations or `Duo<Instant, Duration>` for
+the mixed pair. An explicit argument takes precedence. Defaults must be
+trailing. A forward reference or a cycle in the missing arguments is an
+error. See `traits/defaults-args.wy` and `traits/defaults-nested.wy`.

@@ -11,7 +11,7 @@
 // and otherwise from `Before` (library/wasm-sort.wy, which `derive(Before)` makes), and `==`
 // from `Eq`.
 
-pub trait Add<Rhs>:
+pub trait Add<Rhs = Self>:
     type Output: Any
     fn add(self: Self, other: Rhs) -> Self.Output
 

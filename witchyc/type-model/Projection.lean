@@ -141,6 +141,47 @@ example : form [score (.param 1 0)] [score (.param 0 0)] (.scalar "U64") = none 
 example : form [⟨.param 0 0, ⟨"Read", [.scalar "U64"]⟩⟩]
     [⟨.param 0 0, ⟨"Read", [.scalar "Bool"]⟩⟩] (.scalar "Bool") = none := by decide
 
+-- Ordinary defaults are projections into a prefix or a fixed term.
+-- The receiver of a trait occupies the first slot in the prefix.
+inductive Default where
+  | earlier (slot : Nat)
+  | fixed (ty : Term)
+
+def readDefault (prefixArgs : List Term) : Default → Option Term
+  | .earlier n => prefixArgs[n]?
+  | .fixed t => some t
+
+def complete (args : List Term) : List Default → Option (List Term)
+  | [] => some args
+  | d :: ds => do
+    let t ← readDefault args d
+    complete (args ++ [t]) ds
+
+inductive Completes : List Term → List Default → List Term → Prop where
+  | done (ts) : Completes ts [] ts
+  | slot {ts ds result n t} : ts[n]? = some t →
+      Completes (ts ++ [t]) ds result → Completes ts (.earlier n :: ds) result
+  | fixed {ts ds result t} :
+      Completes (ts ++ [t]) ds result → Completes ts (.fixed t :: ds) result
+
+theorem complete_sound {args result : List Term} {ds : List Default}
+    (h : complete args ds = some result) : Completes args ds result := by
+  induction ds generalizing args with
+  | nil => simp [complete] at h; subst result; exact .done _
+  | cons d ds ih =>
+    cases d with
+    | fixed t => exact .fixed (ih h)
+    | earlier n =>
+      cases eq : args[n]? with
+      | none => simp [complete, readDefault, eq] at h
+      | some t =>
+        simp [complete, readDefault, eq] at h
+        exact .slot eq (ih h)
+
+example : complete [.param 0 0] [.earlier 1] = none := by decide
+example : complete [.param 0 0] [.earlier 0, .earlier 1] =
+    some [.param 0 0, .param 0 0, .param 0 0] := by decide
+
 end Witchy
 
 open Witchy
@@ -175,3 +216,7 @@ def main : IO Unit := do
   for t in ["Square", "Plain"] do
     let result := form [score (.scalar "Square")] [score (.scalar t)] (.scalar "U64")
     IO.println s!"projection-v1 alias {t} {result.isSome}"
+
+  let some [self, rhs] := complete [.param 0 0] [.earlier 0]
+    | throw (IO.userError "missing default")
+  IO.println s!"projection-v1 default {atom self} Add {atom rhs}"

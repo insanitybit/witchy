@@ -9164,3 +9164,12 @@ Only parameters fixed by choosing the impl share the implicit lifetime
 family of Self. Explicit ties, references and bounds still apply to
 method parameters. A body with a where clause remains a shared helper.
 The Iter map helper states its Iterator requirement in that form.
+
+## Trailing type arguments (2026-12-20)
+
+Fill missing trailing type arguments in declaration order. In a trait
+the receiver is in scope. A trait input default supplies an argument
+before matching a header or checking overlap. An associated output
+default instead applies after selection. The Add trait exercises the
+receiver default in the library. Normalizing nested data defaults checks
+the active declarations and retains explicit arguments.

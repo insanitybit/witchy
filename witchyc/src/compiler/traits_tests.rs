@@ -619,4 +619,12 @@ fn projection_evidence() {
         assert_eq!(result.is_ok(), ty == "Square");
         println!("projection-v1 alias {ty} {}", result.is_ok());
     }
+    let add = super::parse("trait Add<Rhs = Self>:\n    type Output\n    fn add(self: Self, other: Rhs) -> Self.Output\nfn plus<T: Add>(a: T, b: T) -> T.Output:\n    a.add(b)\nfn main():\n    return\n").unwrap();
+    let declarations = super::check::reflect(&add).unwrap();
+    let sig = &declarations.signatures["plus"];
+    let [p] = sig.projections.as_slice() else { panic!("missing output") };
+    assert_eq!(p.arguments, [sig.params[0]]);
+    assert!(matches!(sig.params[0], Ty::Param { index: 0, .. }));
+    println!("projection-v1 default p0.{} {} p0.0", p.parameter, p.trait_name);
+    super::check::program(&add).unwrap();
 }

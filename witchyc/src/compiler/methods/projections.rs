@@ -12,6 +12,7 @@ struct Choice {
 
 #[derive(Default, Clone)]
 pub(super) struct Written {
+    pub(super) defaults: BTreeMap<String, (Vec<String>, Vec<a::Type>)>,
     choices: BTreeMap<String, Vec<Choice>>,
     // Self.Item inside an implementation is determined by that implementation.
     local: BTreeMap<String, a::Type>,
@@ -32,7 +33,7 @@ impl Written {
         self.local.insert(path, value);
     }
 
-    fn is_empty(&self) -> bool { self.local.is_empty() && self.choices.is_empty() }
+    fn is_empty(&self) -> bool { self.local.is_empty() && self.choices.is_empty() && self.defaults.is_empty() }
 
     pub(super) fn read(&self, ty: &mut a::Type, at: &Range<usize>) -> Result<(), Diagnostic> {
         self.normalize(ty, at, &mut Expansion::default())
@@ -97,7 +98,23 @@ impl Written {
                 }
                 *name = path;
             }
-            a::Type::Named(_, args) => for arg in args { self.normalize(arg, at, state)?; },
+            a::Type::Named(name, args) => {
+                for arg in args.iter_mut() { self.normalize(arg, at, state)?; }
+                if let Some((names, defaults)) = self.defaults.get(name) {
+                    let written = args.len();
+                    super::defaults::complete(names, defaults, args, None, at)?;
+                    let first = defaults.len() - (args.len() - written);
+                    for (source, value) in defaults[first..].iter().zip(&mut args[written..]) {
+                        if state.active.iter().any(|prior| std::ptr::eq(*prior, source)) {
+                            return Err(refused(at, format!("cyclic type argument default for `{name}`")));
+                        }
+                        if state.active.len() >= 32 { return Err(refuse(at, "type argument default depth exceeds 32")); }
+                        state.active.push(source);
+                        self.normalize(value, at, state)?;
+                        state.active.pop();
+                    }
+                }
+            }
             a::Type::Borrow { inner, .. } | a::Type::Slice(inner) => self.normalize(inner, at, state)?,
             a::Type::Array { element, .. } => self.normalize(element, at, state)?,
             a::Type::Record(fields) => for (_, field) in fields { self.normalize(field, at, state)?; },

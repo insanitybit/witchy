@@ -78,7 +78,7 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     }
 }
 
-struct Trait { alias: bool, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
+struct Trait { alias: bool, type_defaults: Vec<a::Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
 
 /// The supertraits of each trait among one type parameter's bounds, added to them, and theirs
 /// in turn: `T: Ordered` with `trait Ordered: Eq + Before` is `T: Ordered + Eq + Before`. A
@@ -93,6 +93,14 @@ fn widen(parameter: &str, bounds: &mut Vec<String>, traits: &BTreeMap<String, Tr
         let bound = bounds[index].clone();
         index += 1;
         let Some(declared) = traits.get(bound_name(&bound)) else { continue };
+        let bound = if declared.type_defaults.is_empty() { bound } else {
+            let (name, mut args, bindings) = crate::parser::parse_bound(&bound)?;
+            let receiver = a::Type::Named(parameter.to_string(), vec![]);
+            defaults::complete(&declared.generics, &declared.type_defaults, &mut args, Some(&receiver), at)?;
+            args.extend(bindings.into_iter().map(|(key, ty)| a::Type::Named(format!("={key}"), vec![ty])));
+            bounds[index - 1] = a::Type::Named(name, args).render();
+            bounds[index - 1].clone()
+        };
         if declared.supers.is_empty() { continue; }
         if declared.alias {
             aliases = true;
@@ -172,9 +180,9 @@ fn widen_opaque(result: &mut a::Type, traits: &BTreeMap<String, Trait>, at: &std
     if name != "#OpaqueResult" { return Ok(()); }
     let mut bounds: Vec<String> = written.iter().filter(|t| !matches!(t, a::Type::Lifetime(_))).map(a::Type::render).collect();
     let mut before = bounds.len();
-    let aliases = bounds.iter().any(|bound| traits.get(bound_name(bound)).is_some_and(|t| t.alias));
+    let rewritten = bounds.iter().any(|bound| traits.get(bound_name(bound)).is_some_and(|t| t.alias || !t.type_defaults.is_empty()));
     widen("Self", &mut bounds, traits, at)?;
-    if aliases {
+    if rewritten {
         written.retain(|t| matches!(t, a::Type::Lifetime(_)));
         before = 0;
     }
@@ -212,6 +220,7 @@ fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target:
     method
 }
 
+mod defaults;
 mod projections;
 use projections::Written;
 
@@ -549,6 +558,7 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
 
 /// Replaces every `impl` block and trait by functions, in place.
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
+    defaults::data(&mut program)?;
     program.key_roots = super::key_law::check(&program)?;
     if program.data_bounds.is_empty() && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
         check_cases(&program.declarations)?;
@@ -558,7 +568,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     let declared_at: std::collections::BTreeSet<usize> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } | a::Declaration::Sum { span, .. } => Some(span.start), _ => None }).collect();
     let mut traits: BTreeMap<String, Trait> = BTreeMap::new();
     for declaration in &program.declarations {
-        let a::Declaration::Trait { alias, name, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
+        let a::Declaration::Trait { alias, name, type_defaults, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
+        defaults::validate(generics, type_defaults, span)?;
         if generics.iter().any(|g| g == "Self") { return Err(refuse(span, "`Self` is the implementing type, not a parameter of the trait")); }
         let mut listed = Vec::new();
         for (method, at) in methods {
@@ -571,7 +582,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
         for (index, output) in outputs.iter().enumerate() {
             if outputs[..index].iter().any(|other| other.name == output.name) || generics.contains(&output.name) { return Err(refuse(&output.span, "a trait declares each associated type once, under a name none of its type parameters has")); }
         }
-        if traits.insert(name.clone(), Trait { alias: *alias, generics: generics.clone(), supers: supers.clone(), outputs: outputs.clone(), methods: listed, defaults: defaults.clone() }).is_some() { return Err(refuse(span, "a trait is declared once")); }
+        if traits.insert(name.clone(), Trait { alias: *alias, type_defaults: type_defaults.clone(), generics: generics.clone(), supers: supers.clone(), outputs: outputs.clone(), methods: listed, defaults: defaults.clone() }).is_some() { return Err(refuse(span, "a trait is declared once")); }
     }
     // A supertrait is a declared trait, and no trait is its own, however far up.
     for declaration in &program.declarations {
@@ -824,6 +835,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 if let Some(trait_name) = &implements {
                     let declared = traits.get(trait_name).ok_or_else(|| refuse(&span, "`impl Trait for Type` names a declared trait"))?;
                     if declared.alias { return Err(refused(&span, format!("cannot implement trait alias `{trait_name}` directly: implement its constituent traits"))); }
+                    defaults::complete(&declared.generics, &declared.type_defaults, &mut trait_arguments, Some(&target), &span)?;
                     if declared.generics.len() != trait_arguments.len() { return Err(refuse(&span, "an impl gives the trait one type argument for each of its parameters")); }
                     // `?` hands an error of the function's own type back without a call, so this
                     // impl would say what is never asked.

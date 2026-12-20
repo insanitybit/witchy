@@ -1,0 +1,24 @@
+import console
+import ops
+type Duration:
+    ticks: U64
+type Instant:
+    time: U64
+impl Add for Duration:
+    type Output = Duration
+    fn add(self: Duration, other: Duration) -> Duration:
+        Duration(self.ticks + other.ticks)
+impl Add<Duration> for Instant:
+    type Output = Instant
+    fn add(self: Instant, other: Duration) -> Instant:
+        Instant(self.time + other.ticks)
+type Duo<A, B = Duo<A>>:
+    a: A
+    b: B
+fn both<T: Add>(pair: Duo<T>) -> T.Output:
+    pair.a + pair.b
+fn main(console: Console<Write>):
+    let d: Duo<Duration> = Duo(Duration(2), Duration(40))
+    let i: Duo<Instant, Duration> = Duo(Instant(38), Duration(3))
+    console.print_int(both(d).ticks)
+    console.print_int((i.a + i.b).time)

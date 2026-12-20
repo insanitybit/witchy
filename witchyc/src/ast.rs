@@ -477,7 +477,7 @@ pub enum Declaration {
     /// `defaults` names the methods written with a body: an impl that leaves one out has it.
     /// `supers` are the traits written after its name (`trait Ordered: Eq + Before:`), each as
     /// a bound's text: a type that implements this one implements those.
-    Trait { alias: bool, name: String, generics: Vec<String>, supers: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, defaults: Vec<String>, span: Range<usize> },
+    Trait { alias: bool, name: String, type_defaults: Vec<Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, defaults: Vec<String>, span: Range<usize> },
     /// `type Name<T> = Type`: another spelling of a type, not a new one.
     Alias { name: String, lifetimes: Vec<String>, generics: Vec<String>, ty: Type },
     /// `type Name<T>:` followed by variants: a value is exactly one of them.
@@ -550,6 +550,7 @@ pub struct TestCase {
 /// precede the slots for associated outputs. Only the former identify a type.
 #[derive(Clone, Debug, PartialEq, Eq, witchy_library_image::Image)]
 pub struct DataBounds {
+    pub type_defaults: Vec<Type>,
     pub name: String,
     pub arity: usize,
     pub parameters: Vec<String>,
