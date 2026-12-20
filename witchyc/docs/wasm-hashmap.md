@@ -27,15 +27,17 @@ smallest odd capacity that holds `n` entries at or below three quarters full.
 
 `Slots<Entry<K, V>>` stores each entry once. A zero control byte means the
 slot is vacant. A live entry has the high bit set and a seven-bit fingerprint
-in the low bits. The fingerprint folds bits 21 through 27 of the hash into
-bits 0 through 6 with XOR. This lets low bits distinguish short strings and
-higher bits distinguish keys with the same home slot. Every candidate still
-needs an equality check. Equal keys, including borrowed queries, must supply
+in the low bits. The fingerprint uses the high seven bits of the hash
+multiplied by `0x517cc1b727220a95` modulo 2^64. This mixes low bits of
+short strings and higher bits that can distinguish strided keys.
+The original hash determines the home slot. Every candidate needs an
+equality check. Equal keys, including borrowed queries, must supply
 equal hashes.
 
-A new table starts with linear probes at `hash % capacity`. A key displaced
-by at least 16 slots can enable SIMD filtering when its fingerprint differs
-from the one at its home. Filtered linear probes skip runs with no matching
+A new table starts with linear probes at `hash % capacity`. When a key
+crosses into a different group, a displacement of at least 8 slots
+can enable SIMD filtering if the new fingerprint differs from the one
+at home. Filtered linear probes skip runs with no matching
 tag and no vacancy. If a group boundary counter reaches 255 while
 filtering is active, the table switches to grouped probing. These
 thresholds tune performance and may change.
@@ -62,24 +64,38 @@ still checks the second group. A missing key can reuse slot zero.
 
 ## Storage and growth
 
-The payload allocation has exactly the requested capacity. The control
-allocation holds one byte per slot. A nonempty table adds 15 zero bytes,
-then a counter for each group if the table spans multiple groups. The
-counters share the control allocation and never appear in a group load.
+The payload allocation has exactly the requested capacity. Zero capacity
+needs no controls. For one to 16 slots, the map allocates 16 control bytes
+and leaves the unused lanes at zero. Larger tables use one control byte
+per slot, 15 zero bytes, then one counter per group. Each table stores
+all these bytes in a single allocation.
+
 The [storage proof](wasm-proof-memory.md#sparse-storage-with-byte-controls)
 ties each real control to its payload's initialization. It also restricts
 suffix writes to bytes beyond the real controls.
 
-A [fresh brand](design-brands.md) ties each SIMD start to one opening of
-the control slice. The start must identify a real slot. The padding allows
-a proved 16-byte load at the final slot. Padding cannot match a fingerprint,
-appear in iteration or supply an insertion slot. A mutable lookup ends
-the control loan before lending the selected value exclusively.
+A [fresh brand](design-brands.md) ties every padded probe to one opening of
+the control slice. A map with at most 16 slots can only start a group
+load at zero. Longer maps can start a load at any real slot. The proof
+bounds the complete 16-byte load before any counter. Padding cannot
+match a fingerprint, appear in iteration or supply an insertion slot.
+A mutable lookup ends the control loan before lending the selected
+value exclusively.
 
-Native code can lend a value directly from a matching filtered probe. Wasm
-uses the same slot search for reads and writes to keep the module smaller.
+Native code can inspect the first 16 real controls of a filtered lookup
+when they fit between the home slot and the end of the table.
+The first vacancy ends the search and identifies the insertion slot.
+The first matching tag needs a key check.
+On a match the lookup lends the value directly. A short tail or a collision
+can require the full search. Wasm keeps the scalar home check in the caller
+and shares its filtered search with insertion.
 The compiler selects this path statically. The same sequence of operations
 uses the same slot order on both targets.
+
+On a linear probe, native insertion can also check the first 16 real
+controls at once. If a vacancy comes before any matching tag, inserting
+there preserves the search order. A possible duplicate or a table with
+holes requires the regular search.
 
 `insert` keeps the current capacity. `put` attempts growth past three
 quarters full. `resize` rebuilds the controls and crossing counts for
@@ -116,7 +132,9 @@ call and its error handling with the first line above. The former
 On a miss, they return the slot that `insert` would use, or the capacity
 when full. The same miss rule applies to `get` and `get_mut`. A mutation
 can change both slot assignments and probe order. Look up keys again
-after mutation instead of caching slot numbers.
+after mutation. A saved slot can serve as a hint. Use `entry` to check
+that the key still matches before using the position. If the slot is
+empty, out of bounds or holds a different key, search again by key.
 
 `entry(index)` borrows one occupied slot. `for entry in map.entries():`
 visits live entries in ascending physical slot order. The iterator borrows

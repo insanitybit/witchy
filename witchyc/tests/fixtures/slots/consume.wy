@@ -49,6 +49,11 @@ fn main(out: Console<Write>, heap: Allocator):
         unreachable
     let Ok(_) = list.insert(1, Notice(19, &log)) else Err(item):
         unreachable
+    // A nonzero suffix byte never authorizes a payload read or a discard.
+    let Ok(_) = list.set_suffix_byte(9, 255) else Err(e):
+        unreachable
+    let Ok(_) = list.set_suffix_byte(15, 1) else Err(e):
+        unreachable
     let Err(live) = list.try_release() else Ok:
         unreachable
     consume(Batch(live, true))

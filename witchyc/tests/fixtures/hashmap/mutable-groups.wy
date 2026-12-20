@@ -1,5 +1,5 @@
 // One home near the end of the control array. The displaced keys have
-// different tags. Empty the cluster and reuse those same headers.
+// a mix of tags. Empty the cluster and reuse those same headers.
 import console
 import hash
 import hashmap
@@ -9,8 +9,8 @@ type Key derive(Discard):
 
 impl Hash for Key:
     fn hash(self: &Key) -> U64:
-        // Vary the high fingerprint field while keeping the low seven bits fixed.
-        return 62 + self.id * 67 * 2097152
+        // Keep the low bits fixed. IDs 128 apart share the entire hash.
+        return 62 + (self.id % 128) * 67 * 2097152
 
 impl Eq for Key:
     fn eq(self: &Key, other: &Key) -> Bool:

@@ -6,7 +6,7 @@
 <standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:55957f9fd258c35e3bc5d9f084a02cb9c5563a7682495294752316d844c0dde9f3ebc5f0161d4d56cd0eb81948e2d66e
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:2a015630addd180a8edc48c62d6ed0daac49a303f171851a718a2a011db04a23b544e0fbc9ee694ab2c54541e9f6fe88
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:f4a46d24496747f99ebf37d51958a8632d1a06ddd8dc7a521af9e86c4ae24deeb6f349dac28fe6f49bc29fbeab5a97db
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:0c62b029f1cc1cab5fcc23ceadae50034ffbc302e84ee58304b8a0efeceb6f15b25f95101a27db921f7281a20851a517
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:75c35d7cce7fa82094e4df0f863944607f491b4dc604ed585fb9bbaa0823fcc61fb62037d41a3a23050fa8be353b1993
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:a31f8f67916be6da82d52d098d2a91c54091bb54238dfd591e742eb422b40d7e7583e446ac734ec9396577f7bfc215b8
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0

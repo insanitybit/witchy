@@ -60,8 +60,9 @@ invariant forall j in (0, extent): memory.initialized(data, j) == (j < capacity 
 The last clause covers the entire control buffer. Only a nonzero byte
 below `capacity` marks a live payload. Bytes in the suffix can hold
 metadata without authorizing a payload access. For example, the
-[hash map](wasm-hashmap.md) keeps 15 bytes zero for vector loads and
-writes group counters after them.
+[hash map](wasm-hashmap.md) pads a short table to one 16-byte group.
+For larger tables it leaves 15 zero bytes for vector loads and writes
+group counters after them.
 
 The compiler models payloads as optional values of the opaque element
 type. Control cells contain optional natural numbers. A byte literal in

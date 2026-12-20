@@ -1,6 +1,6 @@
 // Removing a key leaves a vacancy. Other entries keep their slots.
-// Nonempty tables have 15 zero bytes after the controls. For tables
-// with multiple groups, one counter per group follows those zeros.
+// A small table needs only one 16-byte control group. Larger tables
+// use 15 zero bytes after the controls and one counter per group.
 import "wasm-vec.wy"
 import "wasm-simd.wy"
 import "wasm-slots.wy"
@@ -116,7 +116,8 @@ pub type Entry<K, V>:
 
 // Open one immutable tag array for a probe. The brand keeps starts from
 // two searches distinct, including when the maps have equal capacities.
-// The extent counts real buckets. A probe can only start at a real slot.
+// The extent bounds legal starts. A table with just one group needs
+// only start zero. In larger tables any real slot can start a load.
 sealed type ProbeWindow<'a, G>:
     data: &'a [U8]
     limit: U64
@@ -128,11 +129,11 @@ sealed type ProbeStart<G>:
 
 const PROBE_PADDING: U64 = 15
 
-fn open_tags<G: Fresh>(tags: &[U8], capacity: U64) -> ProbeWindow<G>:
+fn open_tags<G: Fresh>(tags: &[U8], limit: U64) -> ProbeWindow<G>:
     ensures true
     proof:
         auto
-    return ProbeWindow(tags, capacity)
+    return ProbeWindow(tags, limit)
 
 impl<'a, G: Brand> ProbeWindow<'a, G>:
     fn at(self: &ProbeWindow<G>, index: U64) -> Result<ProbeStart<G>, U64>:
@@ -156,13 +157,14 @@ impl<'a, G: Brand> ProbeWindow<'a, G>:
         return U8x16.load_proved(tags, index)
 
 // Zero marks a vacancy. The high bit marks occupancy and the lower seven
-// bits are a fingerprint. Fold low bits that vary in short strings into
-// a higher field that can distinguish keys with the same home slot.
+// bits come from the high end of a wrapping product. This lets both
+// low bits of short string hashes and higher bits of strided keys
+// distinguish candidates that have the same home slot.
 fn probe_tag(hash: U64) -> U64:
     ensures 128 <= result && result <= 255
     proof:
         auto
-    return 128 + ((hash ^ (hash >> 21)) & 127)
+    return 128 + ((U64.wrapping_mul(hash, 0x517cc1b727220a95) >> 57) & 127)
 
 const OCCUPIED_BITS: U64 = 0x8080808080808080
 
@@ -215,8 +217,8 @@ fn after_group(base: U64, capacity: U64) -> U64:
         return 0
     return base + GROUP_WIDTH
 
-// The high bit of each real tag marks an occupied slot. The 15
-// zero bytes after the last slot let the same load handle the tail.
+// Load aligned groups. Unused lanes in the final group are zero,
+// so only occupied slots contribute bits to the iteration mask.
 fn occupied_lanes(tags: &[U8], start: U64) -> U64:
     let group = U8x16.load(tags, start)
     return group.bitmask()
@@ -253,11 +255,13 @@ impl<'a, K: Any + Hash + Eq, V: Any> Iterator for HashMapEntries<'a, K, V>:
         return Some(entry)
 
 // Before a removal, a linear search may stop at the first vacancy.
-// A long displacement with different fingerprints enables SIMD skips.
+// A displacement across groups can enable SIMD skips when the
+// new fingerprint differs from the one at the home slot.
 // A saturated boundary can then promote the table to whole-group probes.
 // Any removal makes whole-group probes necessary, regardless of tags.
 const PROBE_SCALAR: U64 = 0
 const PROBE_FILTERED: U64 = 1
+const FILTER_DISTANCE: U64 = 8
 const PROBE_GROUPED: U64 = 2
 
 pub sealed type HashMap<K, V>:
@@ -271,8 +275,14 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     pub fn new(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>:
         // Count the last group without rounding capacity up past U64.
         // Slots checks the sum of capacity and padding before allocating.
-        let extra = if capacity > GROUP_WIDTH: (capacity - 1) / GROUP_WIDTH + 1 else: 0
-        let padding: U64 = if capacity > 0: PROBE_PADDING + extra else: 0
+        let mut padding: U64 = 0
+        if capacity > GROUP_WIDTH:
+            let groups = (capacity - 1) / GROUP_WIDTH + 1
+            padding = PROBE_PADDING + groups
+        else if capacity > 0:
+            // Unaligned probes start only after a key crosses a group boundary.
+            // A table this small can only load a group at zero.
+            padding = GROUP_WIDTH - capacity
         let made: Result<Slots<Entry<K, V>>, U64> = Slots.with_control_padding(allocator, capacity, padding)
         let Ok(buffer) = made else Err(code):
             return Err(code)
@@ -384,7 +394,9 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         let target = U8x16.splat(U8.truncate(probe_tag(hash)))
         let mut base = home
         let mut free = capacity
-        brand open_tags((*map).cells.padded_controls(), capacity) as opened:
+        // Only the aligned start at zero has a full 16 bytes on a small table.
+        let limit = if capacity <= GROUP_WIDTH: 1 else: capacity
+        brand open_tags((*map).cells.padded_controls(), limit) as opened:
             while true:
                 let Ok(position) = opened.at(base) else Err(code):
                     unreachable
@@ -419,6 +431,9 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
 
     // Borrow the value stored under this key.
     // A miss returns the insertion slot or the capacity for a full table.
+    // Until grouped probing starts, a vacancy ends the search. Try
+    // a full window of real controls before the general probe. A tag
+    // match still needs a key comparison.
     pub fn get<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q) -> Result<&'m V, U64>:
         let mode = (*map).mode
         let capacity = (*map).cells.capacity()
@@ -433,61 +448,36 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                         return Ok(&(*entry).value)
                 Err(code):
                     return Err(home)
-        return map.get_after(key, hash, home, capacity)
+            static if target.backend == .Native:
+                return map.scalar_after(key, home, capacity)
+        static if target.backend == .Native:
+            let tags = (*map).cells.controls()
+            if mode == PROBE_FILTERED && tags.len() >= 16 && home <= tags.len() - 16:
+                let lanes = U8x16.load_proved(tags, home)
+                let target = U8x16.splat(U8.truncate(probe_tag(hash)))
+                let offset = probe_distance(lanes, target)
+                if offset < GROUP_WIDTH:
+                    let index = home + offset
+                    let Ok(hit) = (*map).cells.shared(index) else Err(code):
+                        return Err(index)
+                    if key.equivalent(&(*hit).key):
+                        return Ok(&(*hit).value)
+            let slot = map.locate_from(key, hash, home, capacity)?
+            let Ok(entry) = (*map).cells.shared(slot) else Err(code):
+                unreachable
+            return Ok(&(*entry).value)
+        else:
+            return map.get_after(key, hash, home, capacity)
 
+    // Keep the Wasm home check small enough to inline. A scalar
+    // collision must resume after home, where the first key differed.
     fn get_after<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q, hash: U64, home: U64, capacity: U64) -> Result<&'m V, U64>:
         if (*map).mode == PROBE_SCALAR:
             return map.scalar_after(key, home, capacity)
-        // On native targets a filtered hit can lend its value directly.
-        // Wasm shares the slot search to keep the module small.
-        static if target.backend == .Native:
-            if (*map).mode == PROBE_GROUPED:
-                let index = map.find_group(key, hash, home)?
-                let Ok(entry) = (*map).cells.shared(index) else Err(code):
-                    unreachable
-                return Ok(&(*entry).value)
-
-            brand open_tags((*map).cells.padded_controls(), capacity) as opened:
-                let target = U8x16.splat(U8.truncate(probe_tag(hash)))
-                let mut index = home
-                let mut remaining = capacity
-                while remaining > 0:
-                    if index == capacity:
-                        index = 0
-                    let Ok(position) = opened.at(index) else Err(code):
-                        unreachable
-                    let lanes = opened.load(position)
-                    let distance = probe_distance(lanes, target)
-                    if distance == GROUP_WIDTH:
-                        if remaining <= GROUP_WIDTH:
-                            return Err(capacity)
-                        index += GROUP_WIDTH
-                        remaining -= GROUP_WIDTH
-                        if index == capacity:
-                            index = 0
-                        continue
-                    if distance >= remaining:
-                        return Err(capacity)
-                    remaining -= distance
-                    index += distance
-                    if index == capacity:
-                        index = 0
-                        continue
-
-                    match (*map).cells.shared(index):
-                        Ok(entry):
-                            if key.equivalent(&(*entry).key):
-                                return Ok(&(*entry).value)
-                        Err(empty):
-                            return Err(index)
-                    remaining -= 1
-                    index += 1
-                return Err(capacity)
-        else:
-            let index = map.locate_from(key, hash, home, capacity)?
-            let Ok(entry) = (*map).cells.shared(index) else Err(code):
-                unreachable
-            return Ok(&(*entry).value)
+        let slot = map.locate_from(key, hash, home, capacity)?
+        let Ok(entry) = (*map).cells.shared(slot) else Err(code):
+            unreachable
+        return Ok(&(*entry).value)
 
     // Both scalar continuations start after the occupied home slot.
     // The home hit returns its loan directly, avoiding a second slot read.
@@ -524,6 +514,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
         return Err(capacity)
 
     // Borrow the value stored under this key for in-place changes.
+    // Finish reading the controls before borrowing a value exclusively.
     pub fn get_mut<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q) -> Result<&'m mut V, U64>:
         let mode = (*map).mode
         let capacity = (*map).cells.capacity()
@@ -538,59 +529,35 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
                         return Ok(&mut (*entry).value)
                 Err(code):
                     return Err(home)
-        return map.get_mut_after(key, hash, home, capacity)
+            static if target.backend == .Native:
+                return map.scalar_mut_after(key, home, capacity)
+        static if target.backend == .Native:
+            let tags = (*map).cells.controls()
+            if mode == PROBE_FILTERED && tags.len() >= 16 && home <= tags.len() - 16:
+                let lanes = U8x16.load_proved(tags, home)
+                let target = U8x16.splat(U8.truncate(probe_tag(hash)))
+                let offset = probe_distance(lanes, target)
+                if offset < GROUP_WIDTH:
+                    let index = home + offset
+                    let Ok(hit) = (*map).cells.borrow_mut(index) else Err(code):
+                        return Err(index)
+                    if key.equivalent(&(*hit).key):
+                        return Ok(&mut (*hit).value)
+            let slot = map.locate_from(key, hash, home, capacity)?
+            let Ok(entry) = (*map).cells.borrow_mut(slot) else Err(code):
+                unreachable
+            return Ok(&mut (*entry).value)
+        else:
+            return map.get_mut_after(key, hash, home, capacity)
 
+    // Wasm uses the same split as get for an exclusive borrow.
     fn get_mut_after<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q, hash: U64, home: U64, capacity: U64) -> Result<&'m mut V, U64>:
         if (*map).mode == PROBE_SCALAR:
             return map.scalar_mut_after(key, home, capacity)
-        static if target.backend == .Native:
-            if (*map).mode == PROBE_GROUPED:
-                let index = map.find_group(key, hash, home)?
-                let Ok(entry) = (*map).cells.borrow_mut(index) else Err(code):
-                    unreachable
-                return Ok(&mut (*entry).value)
-
-            let target = U8x16.splat(U8.truncate(probe_tag(hash)))
-            let mut index = home
-            let mut remaining = capacity
-            while remaining > 0:
-                if index == capacity:
-                    index = 0
-                // End the shared loan before borrowing a value exclusively.
-                brand open_tags((*map).cells.padded_controls(), capacity) as opened:
-                    let Ok(position) = opened.at(index) else Err(code):
-                        unreachable
-                    let lanes = opened.load(position)
-                    let distance = probe_distance(lanes, target)
-                    if distance == GROUP_WIDTH:
-                        if remaining <= GROUP_WIDTH:
-                            return Err(capacity)
-                        index += GROUP_WIDTH
-                        remaining -= GROUP_WIDTH
-                        if index == capacity:
-                            index = 0
-                        continue
-                    if distance >= remaining:
-                        return Err(capacity)
-                    index += distance
-                    remaining -= distance
-                    if index == capacity:
-                        index = 0
-                        continue
-                match (*map).cells.borrow_mut(index):
-                    Ok(entry):
-                        if key.equivalent(&(*entry).key):
-                            return Ok(&mut (*entry).value)
-                    Err(empty):
-                        return Err(index)
-                remaining -= 1
-                index += 1
-            return Err(capacity)
-        else:
-            let index = map.locate_from(key, hash, home, capacity)?
-            let Ok(entry) = (*map).cells.borrow_mut(index) else Err(code):
-                unreachable
-            return Ok(&mut (*entry).value)
+        let slot = map.locate_from(key, hash, home, capacity)?
+        let Ok(entry) = (*map).cells.borrow_mut(slot) else Err(code):
+            unreachable
+        return Ok(&mut (*entry).value)
 
     // Borrow the entry at a physical slot. Err(1) means out of bounds.
     // Err(2) means the slot is empty.
@@ -619,6 +586,18 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             return Err(entry)
         let hash = entry.key.hash()
         let home = hashmap_home(hash, capacity)
+        // In linear order a vacancy before any matching tag settles
+        // insertion. After deletion an equal key may lie past a hole.
+        static if target.backend == .Native:
+            let tags = (*map).cells.controls()
+            if (*map).mode != PROBE_GROUPED && tags.len() >= 16 && home <= tags.len() - 16:
+                let lanes = U8x16.load_proved(tags, home)
+                let target = U8x16.splat(U8.truncate(probe_tag(hash)))
+                let offset = probe_distance(lanes, target)
+                if offset < GROUP_WIDTH:
+                    let index = home + offset
+                    if tags[index] == 0:
+                        return map.store(entry, index, hash, home, capacity)
         let Err(index) = map.locate_from(&entry.key, hash, home, capacity) else Ok(hit):
             return Err(entry)
         return map.store(entry, index, hash, home, capacity)
@@ -640,7 +619,7 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
     fn record_cross(map: &mut HashMap<K, V>, base: U64, dest: U64, home: U64, index: U64, capacity: U64):
         if (*map).mode == PROBE_SCALAR:
             let distance = if index >= home: index - home else: capacity - (home - index)
-            if distance >= GROUP_WIDTH:
+            if distance >= FILTER_DISTANCE:
                 let tags = (*map).cells.controls()
                 if tags[index] != tags[home]:
                     (*map).mode = PROBE_FILTERED
@@ -678,11 +657,13 @@ impl<K: Any + Hash + Eq, V: Any> HashMap<K, V>:
             return Err(0)
         let hash = key.hash()
         let home = hashmap_home(hash, capacity)
-        // A direct hit is safe even with earlier holes in the group.
+        // Check the tag before fetching a potentially large key. A direct
+        // hit is safe even with earlier holes in the group.
         // Every other case needs the normal search, including its miss slot.
         let mut direct = false
-        if let Ok(entry) = (*map).cells.shared(home):
-            direct = key.equivalent(&(*entry).key)
+        if (*map).cells.controls()[home] == U8.truncate(probe_tag(hash)):
+            if let Ok(entry) = (*map).cells.shared(home):
+                direct = key.equivalent(&(*entry).key)
         let mut found = home
         if !direct:
             found = map.locate_from(key, hash, home, capacity)?
