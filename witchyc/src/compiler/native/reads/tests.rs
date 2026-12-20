@@ -200,3 +200,98 @@ fn loop_backedge_checks_the_tail_after_the_repeated_read() {
         assert_eq!(f.dfg.resolve_aliases(second) == first, !writes);
     }
 }
+
+#[test]
+fn reuse_across_a_store_requires_disjoint_byte_ranges() {
+    use cranelift_codegen::ir::types::I8;
+    for (read, write, displacement, distinct) in [
+        (I64, I64, 0, false),
+        (I64, I64, 7, false),
+        (I64, I64, 8, true),
+        (I64, I64, -7, false),
+        (I64, I64, -8, true),
+        (I64, I8, 7, false),
+        (I64, I8, -1, true),
+        (I8, I64, -7, false),
+        (I8, I64, 1, true),
+        (I8, I64, i64::MIN, true),
+        (I64, I64, i64::MAX, true),
+    ] {
+        let mut f = Function::new();
+        f.signature.params = vec![AbiParam::new(I64), AbiParam::new(write)];
+        f.signature.returns.push(AbiParam::new(read));
+        let block = f.dfg.make_block();
+        f.layout.append_block(block);
+        let [base, value] = [I64, write].map(|ty| f.dfg.append_block_param(block, ty));
+        let flags = MemFlagsData::new().with_alias_region(Some(
+            f.dfg.alias_regions.insert(AliasRegionData { user_id: 0, description: "owner".into() }),
+        ));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let constant = pos.ins().iconst(I64, displacement);
+        let addr = pos.ins().iadd(base, constant);
+        let a = pos.ins().load(read, flags, base, 3);
+        pos.ins().store(flags, value, addr, 3);
+        let b = pos.ins().load(read, flags, base, 3);
+        pos.ins().return_(&[b]);
+        // Adding the memory displacement may itself exceed i64.
+        // Refuse the query in that case.
+        let expected = distinct && displacement.checked_add(3).is_some();
+        let counts = run(&mut f, true, 4096);
+        assert_eq!(counts.removed_read, expected, "{read} {write} {displacement}");
+        assert_eq!(f.dfg.resolve_aliases(b) == a, expected);
+    }
+}
+
+#[test]
+fn inequality_must_cover_the_actual_byte_store() {
+    use cranelift_codegen::ir::{condcodes::IntCC, types::I8};
+    for case in [
+        "different", "reverse", "swapped", "unchecked", "equal", "same-edge", "other-index",
+        "offset", "wide", "volatile", "bypass", "different-base", "exhausted",
+    ] {
+        let mut f = Function::new();
+        f.signature.params.resize(4, AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I8));
+        let [entry, test, write, done] = [(); 4].map(|_| f.dfg.make_block());
+        for b in [entry, test, write, done] { f.layout.append_block(b); }
+        let [base, i, j, k] = [(); 4].map(|_| f.dfg.append_block_param(entry, I64));
+        let region = f.dfg.alias_regions.insert(AliasRegionData { user_id: 0, description: "bytes".into() });
+        let flags = MemFlagsData::new().with_alias_region(Some(region));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let p = pos.ins().iadd(base, i);
+        let old = pos.ins().load(I8, flags, p, 0);
+        if case == "bypass" { pos.ins().brif(k, test, &[], write, &[]); }
+        else { pos.ins().jump(test, &[]); }
+        pos.goto_bottom(test);
+        let cond = if matches!(case, "reverse" | "equal") { IntCC::Equal } else { IntCC::NotEqual };
+        let cmp = pos.ins().icmp(cond, j, if case == "other-index" { k } else { i });
+        let flag = if case == "unchecked" { k } else { pos.ins().uextend(I64, cmp) };
+        let branch = match case {
+            "reverse" => pos.ins().brif(flag, done, &[], write, &[]),
+            "same-edge" => pos.ins().brif(flag, write, &[], write, &[]),
+            _ => pos.ins().brif(flag, write, &[], done, &[]),
+        };
+        pos.goto_bottom(write);
+        let q = match case {
+            "different-base" => pos.ins().iadd(k, j),
+            "swapped" => pos.ins().iadd(j, base),
+            _ => pos.ins().iadd(base, j),
+        };
+        let word = if case == "wide" { k } else { old };
+        pos.ins().store(flags.with_volatile(case == "volatile"), word, q, i32::from(case == "offset"));
+        pos.ins().jump(done, &[]);
+        pos.goto_bottom(done);
+        let new = pos.ins().load(I8, flags, p, 0);
+        pos.ins().return_(&[new]);
+        verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+        let inst = |v| match f.dfg.value_def(v) { ValueDef::Result(i, _) => i, _ => unreachable!() };
+        let actual = stable_between(&f, &Flow::new(&f), inst(old), inst(new), Some(region),
+            |i| case != "exhausted" || i != branch);
+        let expected = match case {
+            "different" | "reverse" | "swapped" => Some(true),
+            "exhausted" => None,
+            _ => Some(false),
+        };
+        assert_eq!(actual, expected, "{case}");
+    }
+}

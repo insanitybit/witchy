@@ -2497,9 +2497,16 @@ other integer operations. A later load can reuse a completed read if the
 first dominates the second and their address, offset, operation, result
 type and memory flags agree. The compiler follows forwarded arguments
 and combines constant field offsets. It checks every intervening path,
-including loop backedges. A store kills the fact unless both accesses
-have proven disjoint alias regions. Calls, synchronization and volatile
-accesses block reuse. The first read stays at its original failure site.
+including loop backedges. Stores in disjoint regions preserve the read.
+Within one known region, ordinary accesses at constant offsets from the
+same pointer must have disjoint byte ranges in both directions, accounting
+for wraparound. For two single bytes at the same displacement from a
+common base, a dominating equality or inequality test can establish that
+the indices differ on the store path. The chosen edge must be the sole
+entry into its successor. This checks at most twelve dominators within
+the existing path budget. It never treats distinct indices alone as
+evidence for wider stores. Calls, synchronization and volatile accesses
+block reuse. The first read stays at its original failure site.
 
 This runs during scalar simplification and its bounded revisits, so
 guard removal and branch conversion can use the result before code

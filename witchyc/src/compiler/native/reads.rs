@@ -49,6 +49,24 @@ impl Available {
     }
 }
 
+fn address(f: &Function, flow: &Flow, arg: Value, offset: i32) -> Option<(Value, i64)> {
+    let d = &f.dfg;
+    let mut base = flow.resolved(f, arg);
+    let mut offset = i64::from(offset);
+    // Lowering and inlining can put a constant field displacement
+    // either in the address or in the memory instruction.
+    if d.value_type(base) == cranelift_codegen::ir::types::I64
+        && let ValueDef::Result(add, 0) = d.value_def(base)
+        && let Data::Binary { opcode: Op::Iadd, args: [ptr, delta] } = d.insts[add]
+        && let ValueDef::Result(k, 0) = d.value_def(flow.resolved(f, delta))
+        && let Data::UnaryImm { opcode: Op::Iconst, imm } = d.insts[k]
+    {
+        base = flow.resolved(f, ptr);
+        offset = offset.checked_add(imm.bits())?;
+    }
+    Some((base, offset))
+}
+
 impl Read {
     pub fn at(f: &Function, flow: &Flow, inst: Inst) -> Option<Self> {
         let d = &f.dfg;
@@ -58,25 +76,13 @@ impl Read {
         if d.mem_flags[flags].volatile() {
             return None;
         }
-        let mut base = flow.resolved(f, arg);
-        let mut offset = i64::from(i32::from(offset));
-        // Lowering and inlining can put a constant field displacement
-        // either in the address or in the memory instruction.
-        if d.value_type(base) == cranelift_codegen::ir::types::I64
-            && let ValueDef::Result(add, 0) = d.value_def(base)
-            && let Data::Binary { opcode: Op::Iadd, args: [ptr, delta] } = d.insts[add]
-            && let ValueDef::Result(k, 0) = d.value_def(flow.resolved(f, delta))
-            && let Data::UnaryImm { opcode: Op::Iconst, imm } = d.insts[k]
-        {
-            base = flow.resolved(f, ptr);
-            offset = offset.checked_add(imm.bits())?;
-        }
+        let (base, offset) = address(f, flow, arg, offset.into())?;
         Some(Self { base, offset, op: opcode, ty: d.value_type(d.first_result(inst)), flags })
     }
 }
 
-// A tagged, ordinary write kills just its own region. All other
-// potential writes and synchronization points kill every region.
+// Only ordinary tagged stores can be cleared by a disjointness proof.
+// All other potential writes and synchronization points kill every region.
 pub(super) fn barrier(f: &Function, i: Inst) -> bool {
     regions::clobber(f.dfg.insts[i].opcode()) || ordered(f, i)
 }
@@ -97,6 +103,82 @@ pub(super) fn written_region(f: &Function, i: Inst) -> Option<AliasRegion> {
         return None;
     }
     mode.alias_region()
+}
+
+// Within one region, a store to another field or another proven
+// byte index leaves this read intact. Every other write still kills it.
+// Never infer disjointness of wider accesses just from unequal indices.
+fn separate_store(
+    f: &Function,
+    flow: &Flow,
+    read: Inst,
+    write: Inst,
+    steps: &mut usize,
+    charge: &mut impl FnMut(Inst) -> bool,
+) -> Option<bool> {
+    use cranelift_codegen::ir::{condcodes::IntCC, types::{I8, I64}};
+    let d = &f.dfg;
+    let Data::Store { opcode: Op::Store, args: [value, ptr], offset, .. } = d.insts[write] else {
+        return Some(false);
+    };
+    let Some(load) = Read::at(f, flow, read) else { return Some(false) };
+    if load.op != Op::Load || d.value_type(ptr) != I64 || d.value_type(load.base) != I64 {
+        return Some(false);
+    }
+    let Some((base, offset)) = address(f, flow, ptr, offset.into()) else { return Some(false) };
+    let stored = d.value_type(value);
+    if load.base == base {
+        // Compare the two directed distances in the address ring so
+        // neither a negative offset nor a wrapped address can hide overlap.
+        let delta = (offset as u64).wrapping_sub(load.offset as u64);
+        return Some(delta >= u64::from(load.ty.bytes()) && delta.wrapping_neg() >= u64::from(stored.bytes()));
+    }
+    if stored != I8 || load.ty != I8 || offset != load.offset {
+        return Some(false);
+    }
+    let resolve = |v| flow.resolved(f, v);
+    let definition = |v| {
+        let ValueDef::Result(i, 0) = d.value_def(resolve(v)) else { return None };
+        Some(&d.insts[i])
+    };
+    let terms = |v| {
+        let Data::Binary { opcode: Op::Iadd, args } = definition(v)? else { return None };
+        Some(args.map(resolve))
+    };
+    let (Some([a, b]), Some([x, y])) = (terms(load.base), terms(base)) else {
+        return Some(false);
+    };
+    // Addition of the same word to each index is injective even modulo
+    // the pointer width. Require exactly the same byte displacement.
+    let indices = if a == x { [b, y] } else if a == y { [b, x] }
+        else if b == x { [a, y] } else if b == y { [a, x] } else { return Some(false) };
+    if indices[0] == indices[1] { return Some(false); }
+    let Some(mut child) = f.layout.inst_block(write) else { return Some(false) };
+    for _ in 0..12 {
+        let Some(parent) = flow.domtree.idom(child) else { break };
+        let Some(term) = f.layout.last_inst(parent) else { break };
+        if *steps == 0 { break }
+        *steps -= 1;
+        if !charge(term) { return None }
+        let target = child;
+        child = parent;
+        let Data::Brif { arg, blocks, .. } = d.insts[term] else { continue };
+        let [yes, no] = blocks.map(|edge| edge.block(&d.value_lists));
+        if yes == no || target != yes && target != no { continue }
+        let mut incoming = flow.cfg.pred_iter(target);
+        if incoming.next().is_none_or(|edge| edge.inst != term) || incoming.next().is_some() {
+            continue;
+        }
+        let mut cmp = definition(arg);
+        if let Some(Data::Unary { opcode: Op::Uextend, arg }) = cmp { cmp = definition(*arg) }
+        let Some(Data::IntCompare { cond, args, .. }) = cmp else { continue };
+        let [l, r] = args.map(resolve);
+        if indices != [l, r] && indices != [r, l] { continue }
+        if (*cond == IntCC::NotEqual && target == yes) || (*cond == IntCC::Equal && target == no) {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 // Search backwards from the second read, stopping each path at the
@@ -137,12 +219,13 @@ pub(super) fn stable_between(
             if !charge(at) {
                 return None;
             }
-            if barrier(f, at)
-                && !matches!(
-                    (region, written_region(f, at)), (Some(a), Some(b)) if a != b
-                )
-            {
-                return Some(false);
+            if barrier(f, at) {
+                let (Some(a), Some(b)) = (region, written_region(f, at)) else {
+                    return Some(false);
+                };
+                if a == b && !separate_store(f, flow, start, at, &mut steps, &mut charge)? {
+                    return Some(false);
+                }
             }
             if let Some(prev) = f.layout.prev_inst(at) {
                 at = prev;
