@@ -1,0 +1,92 @@
+// The traits the language itself calls, each for one instance of a type: `==`, `<`, `for` and
+// `${}` find the instance's own.
+import console
+import hash
+import iter
+import option
+import sort
+import string
+
+type Pair<T>:
+    a: T
+    b: T
+
+impl Eq for Pair<U64>:
+    fn eq(self: &Pair<U64>, other: &Pair<U64>) -> Bool:
+        return self.a == other.a
+
+impl Eq for Pair<Bool>:
+    fn eq(self: &Pair<Bool>, other: &Pair<Bool>) -> Bool:
+        return self.b == other.b
+
+impl Before for Pair<U64>:
+    fn before(self: &Pair<U64>, other: &Pair<U64>) -> Bool:
+        return self.b < other.b
+
+impl Show for Pair<U64>:
+    fn show_on(self: Pair<U64>, console: &Console<Write>):
+        console.write_u64(self.a * 10 + self.b)
+    fn push_on(self: Pair<U64>, text: &mut String, allocator: &Allocator) -> Result<(), U64>:
+        return text.push_decimal(allocator, self.a)
+
+// A derived `Eq` asks each field's type for its own.
+type Outer derive(Eq):
+    inner: Pair<U64>
+    n: U64
+
+type Count<T> derive(Discard):
+    at: T
+    end: T
+
+impl Iterator for Count<U64>:
+    type Item = U64
+    fn next(self: &mut Count<U64>) -> Option<U64>:
+        if self.at >= self.end:
+            return None
+        self.at += 1
+        return Some(self.at)
+
+impl Iterator for Count<Bool>:
+    type Item = Bool
+    fn next(self: &mut Count<Bool>) -> Option<Bool>:
+        if self.at == self.end:
+            return None
+        self.at = self.end
+        return Some(self.at)
+
+fn same<T: Eq>(x: &T, y: &T) -> Bool:
+    return *x == *y
+
+fn total<I: Any + Iterator<Item = U64> + Discard>(items: I) -> U64:
+    let mut sum: U64 = 0
+    for n in items:
+        sum += n
+    return sum
+
+fn yes(console: &Console<Write>, b: Bool):
+    if b:
+        console.line("yes")
+    else:
+        console.line("no")
+
+fn main(console: Console<Write>):
+    let x: Pair<U64> = Pair(1, 2)
+    let y: Pair<U64> = Pair(1, 3)
+    let p: Pair<Bool> = Pair(true, false)
+    let q: Pair<Bool> = Pair(true, true)
+    yes(&console, x == y)
+    yes(&console, p != q)
+    yes(&console, same(&x, &y))
+    yes(&console, same(&p, &q))
+    yes(&console, Outer(x, 1) == Outer(y, 1))
+    yes(&console, x < y)
+    yes(&console, x >= y)
+    console.print("${x}")
+    let up: Count<U64> = Count(0, 2)
+    for n in up:
+        console.print_int(n)
+    let flips: Count<Bool> = Count(false, true)
+    for b in flips:
+        yes(&console, b)
+    let more: Count<U64> = Count(0, 4)
+    console.print_int(total(more))

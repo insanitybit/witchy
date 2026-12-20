@@ -28,6 +28,11 @@ impl Checker<'_> {
             }
         }
     }
+    /// Whether `ty` is a reference whose own type has an operator (`impl Add<&Big> for &Big`).
+    fn reference_operator(&self, operator_trait: &str, ty: Option<Ty>) -> bool {
+        ty.filter(|ty| matches!(ty, Ty::Borrow { .. })).is_some_and(|ty| self.layouts.impl_owner(ty)
+            .is_some_and(|owner| self.impls.own(operator_trait, &owner).iter().any(|i| i.given(self.layouts, ty).is_some())))
+    }
     /// The method `method` that `impl<T> Trait for &T` (or for `&mut T`) gives this reference.
     fn reference_method(&mut self, ty: Ty, method: &str, given: usize, at: &std::ops::Range<usize>) -> Result<Option<String>> {
         let Some(owner) = self.layouts.impl_owner(ty).map(std::borrow::Cow::into_owned) else { return Ok(None) };
@@ -325,8 +330,15 @@ impl Checker<'_> {
                 let call = self.method_call(&call)?.unwrap_or(call);
                 return Ok(Some(if *op == "==" { call } else { a::Expr { kind: a::Expression::Unary("!", Box::new(call)), span: expr.span.clone() } }));
             }
-            let (left, right, right_ty) = if swap { (right, left, left_ty) } else { (left, right, right_ty) };
-            let argument = if matches!(right_ty, Some(Ty::Borrow { .. })) { (**right).clone() }
+            let (left, right, left_ty, right_ty) = if swap { (right, left, right_ty, left_ty) } else { (left, right, left_ty, right_ty) };
+            // Two references are compared by what they point at, whose `eq` takes the right one as it
+            // is; where only the reference's own type has one (`impl Eq for &Only`), it is lent.
+            let of_reference = match left_ty {
+                Some(reference @ Ty::Borrow { pointee, .. }) if self.layouts.nominal(pointee.ty()).is_some_and(|owner| self.method_named(owner, "eq").is_none()) =>
+                    self.reference_method(reference, "eq", 1, &expr.span)?.is_some(),
+                _ => false,
+            };
+            let argument = if matches!(right_ty, Some(Ty::Borrow { .. })) && !of_reference { (**right).clone() }
                 else { a::Expr { kind: a::Expression::Unary("&", right.clone()), span: right.span.clone() } };
             let callee = a::Expr { kind: a::Expression::Field(left.clone(), "eq".into()), span: expr.span.clone() };
             let call = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![argument]), span: expr.span.clone() };
@@ -346,8 +358,8 @@ impl Checker<'_> {
             // Nearly every operand is a number or a Bool, which what is in scope says at once.
             if self.plain_operand(inner) { return Ok(None); }
             let held = self.infer_hint(inner, None, 0, &mut 0)?;
-            if !held.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || matches!(ty, Ty::Param { owner, .. } if owner == definition)) { return Ok(None); }
             let (operator_trait, method) = if *op == "-" { ("Neg", "neg") } else { ("Not", "not") };
+            if !held.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || matches!(ty, Ty::Param { owner, .. } if owner == definition)) && !self.reference_operator(operator_trait, held) { return Ok(None); }
             let span = expr.span.clone();
             let callee = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name(operator_trait.into()), span: span.clone() }), method.into()), span: span.clone() };
             let call = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![(**inner).clone()]), span };
@@ -373,10 +385,16 @@ impl Checker<'_> {
                 Some(ty @ (Ty::Aggregate(_) | Ty::Sum(_))) => self.select("Ord", ty, &[])?.is_some(),
                 _ => false,
             };
+            let (operator_trait, operator_method) = match *op {
+                "+" => ("Add", "add"), "-" => ("Sub", "sub"), "*" => ("Mul", "mul"), "/" => ("Div", "div"), "%" => ("Rem", "rem"),
+                "&" => ("BitAnd", "bitand"), "|" => ("BitOr", "bitor"), "^" => ("BitXor", "bitxor"), "<<" => ("Shl", "shl"), ">>" => ("Shr", "shr"),
+                _ => ("Before", "before"),
+            };
+            let references = self.reference_operator(operator_trait, left_ty);
             // A value of a program's type; for an operator that computes, one of a type parameter
             // of this function too, whose bound says what it adds (`T: Add<T, Output = T>`).
             let own = |ty: Option<Ty>| ty.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || ((arithmetic || ordered) && matches!(ty, Ty::Param { owner, .. } if owner == definition)));
-            if !own(left_ty) && !own(right_ty) && !ordered {
+            if !own(left_ty) && !own(right_ty) && !ordered && !references {
                 if matches!(*op, "+" | "-" | "*") { self.operands = Some((expr as *const a::Expr, left_ty, right_ty)); }
                 return Ok(None);
             }
@@ -392,11 +410,6 @@ impl Checker<'_> {
             if !arithmetic && (number(left_ty, left) || number(right_ty, right)) {
                 return Err(Diagnostic::new("W0401", expr.span.clone(), "a comparison of a program's type takes two values of that type, not a number: write the number as one (`5ms`, `Money(cents: 5)`)"));
             }
-            let (operator_trait, operator_method) = match *op {
-                "+" => ("Add", "add"), "-" => ("Sub", "sub"), "*" => ("Mul", "mul"), "/" => ("Div", "div"), "%" => ("Rem", "rem"),
-                "&" => ("BitAnd", "bitand"), "|" => ("BitOr", "bitor"), "^" => ("BitXor", "bitxor"), "<<" => ("Shl", "shl"), ">>" => ("Shr", "shr"),
-                _ => ("Before", "before"),
-            };
             // A bare number on the right takes the `Rhs` of the left type's only impl
             // (check/inference.rs, `infer_call`). Where that is no number, say so here.
             if arithmetic && literal(right) && let Some(held) = left_ty.filter(|ty| !matches!(ty, Ty::Param { .. }))

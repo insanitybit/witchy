@@ -597,10 +597,12 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 if one && let Some(trait_name) = &implements {
                     // A capability is never a type argument, so no bound is met by one.
                     if matches!(owner.as_str(), "Console") || owner == &rendered && owner.contains('<') { return Err(refuse(&span, "a capability implements no trait of the program's: a trait is for data")); }
-                    // `keeps_name`'s are called as `Type.method`, and the key law reads a key
-                    // trait's impl by the type's name: one method for the whole type.
-                    if keeps_name(trait_name) || matches!(trait_name.split('@').next().unwrap_or(trait_name), "Equivalent" | "KeyFor") {
-                        return Err(refused(&span, format!("`{}` is a trait whose methods the language calls by the type's name, so it is implemented for every instance of a type, `impl<T> Name<T>`", trait_name.split('@').next().unwrap_or(trait_name))));
+                    // A generic body ends a `Pair<T>` by what every `Pair` does: it cannot know
+                    // that a `Pair<U64>` ends another way, and would not call it. `StableDeref`
+                    // is a promise about a type's storage, proved for the type.
+                    let shown = trait_name.split('@').next().unwrap_or(trait_name);
+                    if matches!(shown, "Discard" | "StableDeref") {
+                        return Err(refused(&span, format!("`{shown}` is implemented for every instance of a type, `impl<T> {shown} for Name<T>`: code generic in `T` ends a `Name<T>`, or moves one while its contents are lent, without knowing which instance it is")));
                     }
                 }
                 if implements.is_none() && !trait_arguments.is_empty() { return Err(refuse(&span, "an impl block names a declared type")); }

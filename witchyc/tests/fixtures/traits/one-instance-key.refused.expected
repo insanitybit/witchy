@@ -1,0 +1,1 @@
+`Pair<U8>` feeds the field `b` to the hash, and its `eq` does not test it

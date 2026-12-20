@@ -1,0 +1,45 @@
+// A map's key law (src/compiler/key_law.rs) is read of each instance apart.
+import console
+import hash
+import keymap
+
+type Pair<T> derive(Discard):
+    a: T
+    b: T
+
+impl Eq for Pair<U64>:
+    fn eq(self: &Pair<U64>, other: &Pair<U64>) -> Bool:
+        return (*self).a == (*other).a && (*self).b == (*other).b
+
+impl HashKey for Pair<U64>:
+    fn feed(self: &Pair<U64>, state: &mut HashState):
+        (*self).a.feed(state)
+        (*self).b.feed(state)
+
+impl Eq for Pair<U8>:
+    fn eq(self: &Pair<U8>, other: &Pair<U8>) -> Bool:
+        return (*self).a == (*other).a && (*self).b == (*other).b
+
+impl HashKey for Pair<U8>:
+    fn feed(self: &Pair<U8>, state: &mut HashState):
+        (*self).a.feed(state)
+        (*self).b.feed(state)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut m: KeyMap<Pair<U64>, U64> = KeyMap.new(&allocator, 16, Fast(1))?
+    for n in 0..5:
+        match m.insert(Pair(n, n + 1), n * 7):
+            Ok:
+                continue
+            Err(_):
+                return Err(2)
+    let wanted: Pair<U64> = Pair(3, 4)
+    match m.get(&wanted):
+        Ok(n):
+            console.print_int(*n)
+        Err(_):
+            console.print_int(1)
+    let other: Pair<U64> = Pair(3, 5)
+    if !m.contains(&other):
+        console.print_int(0)
+    return Ok(())

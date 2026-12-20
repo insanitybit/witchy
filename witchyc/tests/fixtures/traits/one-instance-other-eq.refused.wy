@@ -1,0 +1,15 @@
+// Refused: `==` on an instance with no `Eq` of its own.
+import console
+import hash
+
+type Pair<T>:
+    a: T
+
+impl Eq for Pair<U64>:
+    fn eq(self: &Pair<U64>, other: &Pair<U64>) -> Bool:
+        return self.a == other.a
+
+fn main(console: Console<Write>):
+    let x: Pair<Bool> = Pair(true)
+    if x == x:
+        console.line("ran")

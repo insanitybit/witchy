@@ -1,0 +1,13 @@
+// Refused: a derived `Eq` is for every instance, and no impl is chosen over another.
+import console
+import hash
+
+type Pair<T> derive(Eq):
+    a: T
+
+impl Eq for Pair<U64>:
+    fn eq(self: &Pair<U64>, other: &Pair<U64>) -> Bool:
+        return true
+
+fn main(console: Console<Write>):
+    console.line("ran")

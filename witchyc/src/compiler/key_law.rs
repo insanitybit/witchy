@@ -22,6 +22,8 @@
 //!   parameter (bound by `HashKey` and `Eq` where the impls are used, so its own impls are
 //!   checked where they are written).
 //!
+//! A type here is a record, or one instance of a generic record that has impls of its own.
+//!
 //! The check reads the bodies the program has on every build, so no evidence can go stale.
 use crate::{ast as a, diagnostic::Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
@@ -225,6 +227,61 @@ fn second(method: &a::Function) -> Option<String> {
 /// Checks every program `HashKey` impl and every `Equivalent` on a keyed type; returns the
 /// library roots relied on, with the file declaring each.
 pub(super) fn check(program: &a::Program) -> Result<Vec<(String, u32)>, Diagnostic> {
+    match instances(program) { Some(program) => law(&program), None => law(program) }
+}
+
+/// The traits whose impls the law reads.
+fn read(trait_name: &str) -> bool { matches!(base(trait_name), "Eq" | "HashKey" | "Equivalent" | "KeyFor") }
+
+/// The program with each instance that has an impl of its own (`impl HashKey for Pair<U64>`) made a
+/// record of its own, named as the instance is written, with the record's fields as it has them:
+/// what the law says of a type it says of each instance apart. None: there are none. One written
+/// another way where it is used (through an alias) is not found there, and is refused.
+fn instances(program: &a::Program) -> Option<a::Program> {
+    let mut own: BTreeMap<String, &a::Type> = BTreeMap::new();
+    for declaration in &program.declarations {
+        if let a::Declaration::Impl { implements: Some(trait_name), target: target @ a::Type::Named(_, arguments), generics, .. } = declaration
+            && generics.is_empty() && !arguments.is_empty() && read(trait_name) { own.insert(target.render(), target); }
+    }
+    if own.is_empty() { return None; }
+    fn apart(ty: &mut a::Type, own: &BTreeMap<String, &a::Type>) {
+        if own.contains_key(&ty.render()) { *ty = a::Type::Named(ty.render(), Vec::new()); return; }
+        match ty {
+            a::Type::Named(_, arguments) => for t in arguments { apart(t, own); },
+            a::Type::Borrow { inner, .. } => apart(inner, own),
+            a::Type::Array { element, .. } | a::Type::Slice(element) => apart(element, own),
+            a::Type::Record(fields) => for (_, t) in fields { apart(t, own); },
+            a::Type::Union(tags) => for t in tags.iter_mut().filter_map(|(_, t)| t.as_mut()) { apart(t, own); },
+            a::Type::Unit | a::Type::Lifetime(_) => {}
+        }
+    }
+    let mut program = program.clone();
+    let mut made = Vec::new();
+    for (written, target) in &own {
+        let a::Type::Named(name, arguments) = target else { continue };
+        for declaration in &program.declarations {
+            if !matches!(declaration, a::Declaration::Record { name: declared, .. } if declared == name) { continue; }
+            let mut instance = declaration.clone();
+            let a::Declaration::Record { name, generics, fields, .. } = &mut instance else { continue };
+            let given: BTreeMap<&str, &a::Type> = generics.iter().map(String::as_str).zip(arguments).collect();
+            for (_, ty) in fields.iter_mut() { *ty = substitute(ty, &given); }
+            *name = written.clone();
+            generics.clear();
+            made.push(instance);
+        }
+    }
+    program.declarations.extend(made);
+    for declaration in &mut program.declarations {
+        match declaration {
+            a::Declaration::Record { fields, .. } => for (_, ty) in fields { apart(ty, &own); },
+            a::Declaration::Impl { implements: Some(_), target, trait_arguments, .. } => { apart(target, &own); for ty in trait_arguments { apart(ty, &own); } }
+            _ => {}
+        }
+    }
+    Some(program)
+}
+
+fn law(program: &a::Program) -> Result<Vec<(String, u32)>, Diagnostic> {
     let records: BTreeMap<&str, Record> = program.declarations.iter().filter_map(|d| match d {
         a::Declaration::Record { name, generics, fields, module, .. } => Some((name.as_str(), Record { generics, fields: fields.iter().map(|(f, t)| (f.as_str(), t)).collect(), module: *module })),
         _ => None,
@@ -269,7 +326,13 @@ pub(super) fn check(program: &a::Program) -> Result<Vec<(String, u32)>, Diagnost
     let mut key_bounds: BTreeMap<&str, Vec<Option<&[String]>>> = BTreeMap::new();
     for declaration in &program.declarations {
         let a::Declaration::Impl { implements: Some(trait_name), target: target_type, methods, span, trait_arguments, generics, bounds, .. } = declaration else { continue };
-        let Some(target) = named(target_type) else { continue };
+        let Some(target) = named(target_type) else {
+            // Nothing below would read it, and a map would call it.
+            if matches!(base(trait_name), "HashKey" | "Equivalent" | "KeyFor") && matches!(target_type, a::Type::Borrow { .. }) {
+                return Err(refuse(span, format!("`impl {} for {}` is for a reference, and the key law is checked for records: implement it for what the reference points at, or for a record that holds the reference", base(trait_name), target_type.render())));
+            }
+            continue;
+        };
         // A blanket impl (`impl<T: Marker> Eq for T`) is filed under its parameter, not the types
         // it covers, so their bodies would go unread (review round 3: an irreflexive blanket `Eq`
         // on a key): refused for the traits the law reads.

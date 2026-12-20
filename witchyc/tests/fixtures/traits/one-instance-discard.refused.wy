@@ -1,0 +1,15 @@
+// Refused: `drop_all` ends a `Pair<T>` without knowing that a `Pair<U64>` would end another way.
+import console
+
+type Pair<T>:
+    a: T
+
+impl Discard for Pair<U64>:
+    fn discard(self: Pair<U64>):
+        let Pair(a) = self
+
+fn drop_all<T: Any + Discard>(pair: Pair<T>):
+    return
+
+fn main(console: Console<Write>):
+    console.line("ran")

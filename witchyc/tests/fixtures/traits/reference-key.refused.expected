@@ -1,0 +1,1 @@
+`impl HashKey for &T` is for a reference, and the key law is checked for records

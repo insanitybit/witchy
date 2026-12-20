@@ -1,0 +1,15 @@
+// Refused: the key law reads records, so a key's impls for a reference would go unread. Here
+// every reference would be one key.
+import console
+import hash
+
+impl<T> Eq for &T:
+    fn eq(self: &&T, other: &&T) -> Bool:
+        return true
+
+impl<T> HashKey for &T:
+    fn feed(self: &&T, state: &mut HashState):
+        return
+
+fn main(console: Console<Write>):
+    console.line("ran")

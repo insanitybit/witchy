@@ -1,0 +1,59 @@
+// An operator for a reference type: the operands are lent, not given away. Two references whose
+// target has an `eq` are still compared by it.
+import console
+import hash
+import ops
+import sort
+
+type Big:
+    n: U64
+
+impl Add<&Big> for &Big:
+    type Output = Big
+    fn add(self: &Big, other: &Big) -> Big:
+        return Big(self.n + other.n)
+
+impl Neg for &Big:
+    type Output = U64
+    fn neg(self: &Big) -> U64:
+        return self.n + 100
+
+impl Eq for &Big:
+    fn eq(self: &&Big, other: &&Big) -> Bool:
+        return self.n == other.n
+
+impl Before for &Big:
+    fn before(self: &&Big, other: &&Big) -> Bool:
+        return self.n < other.n
+
+type Plain derive(Eq):
+    n: U64
+
+impl Eq for &Plain:
+    fn eq(self: &&Plain, other: &&Plain) -> Bool:
+        return false
+
+fn same<T: Eq>(x: T, y: T) -> Bool:
+    return x == y
+
+fn yes(console: &Console<Write>, b: Bool):
+    if b:
+        console.line("yes")
+    else:
+        console.line("no")
+
+fn main(console: Console<Write>):
+    let x = Big(1)
+    let y = Big(2)
+    let z = &x + &y
+    let (p, q) = (&x, &z)
+    console.print_int((p + q).n)
+    console.print_int(-p)
+    yes(&console, p == q)
+    yes(&console, p != q)
+    yes(&console, p < q)
+    yes(&console, q <= p)
+    yes(&console, same(p, p))
+    let (l, r) = (Plain(1), Plain(1))
+    yes(&console, &l == &r)
+    yes(&console, same(&l, &r))
