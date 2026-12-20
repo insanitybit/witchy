@@ -1,6 +1,5 @@
-// Refused: another part of a local is changed while a kept reference borrows one. The generator's
-// field says which local the reference borrows, not which part of it: keep the two parts in
-// locals of their own.
+// Another part of a local is changed while a kept reference borrows one: the generator keeps the
+// two parts apart.
 import console
 
 type Pair:

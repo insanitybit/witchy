@@ -1,0 +1,24 @@
+// The `&mut` another was made from is written while that one is still read.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+fn pass<'a>(x: &'a mut U64) -> &'a mut U64:
+    return x
+
+gen fn g(n: U64, q: &mut Pair) -> U64:
+    let u: &mut U64 = &mut q.left
+    let y: &mut U64 = pass(u)
+    yield *y
+    *u += 10
+    yield *y
+
+fn main(console: Console<Write>):
+    let mut p = Pair(5, 6)
+    let mut m = g(3, &mut p)
+    while let Some(x) = m.next():
+        console.print_int(x)
+    console.print_int(p.left)

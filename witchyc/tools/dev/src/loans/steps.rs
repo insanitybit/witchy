@@ -16,15 +16,16 @@ use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
 /// What a generator is refused for that a plain function is not, each a limit the documentation
 /// states (docs/wasm-generators.md).
 const ALONE: &[&str] = &[
-    // Its field says which local a reference borrows, not which part of it.
+    // A local whose parts are used apart, and that is needed whole as well.
     "is changed here while a reference into it is kept past a `yield`",
     // A name given references into several locals in turn is emptied with the first that changes.
     "holds something else that is still read later",
     // The same, met where the step is checked.
     "this value is lent: a reference into it is still in use",
     "of its own record and nothing else",
-    // Two references kept beside each other, one of which may write what both borrow.
+    // Two references into one local kept beside each other, one of which may write it.
     "the generator keeps the two side by side",
+    "beside what it borrows, where it is not lent",
     // A reference to a temporary, or to the name of a `&mut`, which a step's own frame holds.
     "the generator moves between steps, and a reference into it would not move with it",
     // The same, handed out.
@@ -225,7 +226,8 @@ impl Body {
             match self.random.below(100) {
                 0..12 => {
                     let (name, a, b) = (self.fresh("p"), self.number(&scope), self.number(&scope));
-                    self.line(depth, &format!("{word} {name}: Pair = Pair({a}, {b})"));
+                    let value = if !pairs.is_empty() && self.random.chance(0.2) { self.pick(&pairs) } else { format!("Pair({a}, {b})") };
+                    self.line(depth, &format!("{word} {name}: Pair = {value}"));
                     scope.push((name, Kind::Pair, mutable));
                 }
                 12..19 => {

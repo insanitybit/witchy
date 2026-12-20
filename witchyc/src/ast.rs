@@ -633,6 +633,8 @@ pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, Opti
 pub(crate) struct GeneratorFound {
     /// The locals that hold a `&mut` into what the generator keeps itself.
     pub unique: std::collections::BTreeSet<String>,
+    /// At each place, the locals that borrow there, and nothing of the generator's own.
+    pub apart: std::collections::BTreeMap<u32, std::collections::BTreeSet<String>>,
     /// The places just after a `yield` of such a `&mut`.
     pub unique_items: std::collections::BTreeSet<u32>,
     pub(crate) facts: GeneratorFacts,

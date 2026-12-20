@@ -1,6 +1,4 @@
-// Refused: another part of a local is lent `&mut` while a kept reference borrows one. The generator's
-// field says which local the reference borrows, not which part of it: keep the two parts in
-// locals of their own.
+// Another part of a local is lent `&mut` while a kept reference borrows one.
 import console
 
 type Pair:

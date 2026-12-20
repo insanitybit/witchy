@@ -199,11 +199,20 @@ a reference to the name of a `&mut` itself, or to a temporary, which are in one 
 (`kept-mutable-name*.refused.wy`, `../borrowed/temporary-let-yield.refused.wy`); writing what borrows the generator's
 own values where the caller keeps it (`kept-heap-stored.refused.wy`).
 
-Refused, as not built: changing another part of a local while a kept reference borrows one
-(`kept-inline-part.refused.wy`), since the field's type says which local is borrowed and not which
-part, so keep the parts in locals of their own; a `&mut` kept beside another reference that borrows
-the same local, such as one made from it (`kept-mutable-beside.refused.wy`), or into a local that
-itself borrows another (`kept-mutable-into-borrower.refused.wy`); a `Box` owner, which the end of a scope cannot
+A field's type says which local is borrowed and not which part. Where one part is changed, or kept
+`&mut`, while a kept reference borrows another, the local is kept as its parts, each a local of its
+own, and the generator is checked again so (`kept-inline-part*.wy`). That needs a record of numbers of
+the generator's own file, with no invariant and no trait of its own, or an array of at most 16
+numbers; made once, by a literal, with its type; whose parts are named (`pair.left`, `all[2]`, not
+`all[i]`); and that is not itself lent (`&pair`, `all.slice()`).
+
+A reference made from a kept `&mut` (`&*x`, `&mut *x`, or what a function returned of it) may be handed
+out or kept beside it, and `x` is used again once that one is not (`kept-mutable-remade.wy`).
+
+Refused, though each would be safe: parts of a local used apart that cannot be kept so
+(`kept-inline-part-whole.refused.wy`), for which each part is written as a local; a `&mut` into the
+generator's own local kept beside a `&mut` made from it (`kept-mutable-beside.refused.wy`), or into a
+local that itself borrows another (`kept-mutable-into-borrower.refused.wy`); a `Box` owner, which the end of a scope cannot
 dispose of; an owner moved away on some paths to a `yield` and kept on others, where the
 checker's own disposal at the join leaves no way to write it.
 

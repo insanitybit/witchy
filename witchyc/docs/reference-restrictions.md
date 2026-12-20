@@ -1,12 +1,13 @@
 # What references may not do, and why
 
-Each row was tried against the compiler on 2026-12-19. A restriction is one of two kinds:
+Each row was tried against the compiler on 2026-12-19. A restriction is one of three kinds:
 
 - **Soundness**: lifting it as it stands admits a program that reads freed or changed memory, or
   that uses authority no signature shows.
 - **Limit**: a bound on work or size, kept so checking stays predictable.
+- **Strict**: the program would be safe, and the rule that refuses it has no narrower form yet.
 
-No row is left out by choice. In a few programs a rule is also applied more strictly than it need be;
+No row is left out by choice. In a few more programs a rule is applied more strictly than it need be;
 those are in the allowlists named at the end, each with its reason.
 
 | Refused | Kind | Why, and what to write |
@@ -40,8 +41,8 @@ Records that borrow their own fields, and values that never move
 | A field that others in a `!Move` record may borrow, written or lent `&mut` before those fields are given `None` | Soundness | A reference would see its target change. Write `c.at = None` right before (`immovable/emptied.wy`, `emptied-*.refused.wy`). |
 | A field that a `&mut` in the same `!Move` record may write, reached in any way before that `&mut` is taken out or given `None`; that `&mut`'s field lent `&mut` | Soundness | The `&mut` is the only way to reach what it borrows. Take it out with `memory.exchange` and put it back (`immovable/self-inline-mutable*.wy`). |
 | A generator that keeps a reference into one of its own locals, moved | Soundness | The reference is an address in the generator. Step it where it is made (`generators/kept-inline-moved*.refused.wy`). |
-| One part of a generator's local, changed while a kept reference borrows another part | Not built | The generator's field names the local the reference borrows, not the part. Keep the parts in locals of their own (`generators/kept-inline-part*.refused.wy`). |
-| A `&mut` a generator keeps beside another reference that borrows the same local, such as one made from it (`let y = &mut *x`, both read later) | Not built | The record's fields say which local each borrows, not that one was made from the other. Make the second again after the `yield` (`generators/kept-mutable-beside.refused.wy`, `kept-mutable-into-borrower.refused.wy`). |
+| One part of a generator's local, changed while a kept reference borrows another part, where the local is also needed whole | Strict | A field's type names a local and not a part of it, so the parts are kept as locals of their own where nothing needs them together ([wasm-generators.md](wasm-generators.md#locals-kept-between-steps)). One lent whole, indexed by a variable, or with an invariant or a `discard` is not taken apart (`generators/kept-inline-part-*.refused.wy`). |
+| A `&mut` into a generator's own local, kept beside a `&mut` made from it or into a local that borrows another | Strict | The first is in a field that borrows its own record. That field is not lent `&mut`, since whoever has it could put a reference to something else there, and there is no narrower way to write "what it points at". One into what a `&mut` parameter points at has no such field and may be (`generators/kept-mutable-remade.wy`). Make the second again after the `yield` (`kept-mutable-beside.refused.wy`, `kept-mutable-into-borrower.refused.wy`). |
 
 Where the compiler and the Lean model disagree is listed, each with its reason, in
 [`compare-allowlist.txt`](../borrowck/compare-allowlist.txt) and

@@ -167,12 +167,12 @@ impl Checker<'_> {
         }
         Ok(())
     }
-    /// Whether a loan is on what a `&mut` local points at (`&mut *r`, `r` given by name), which
+    /// Whether a loan is on what a reference in a local points at (`&mut *r`, `r` given by name), which
     /// says only that the name is not used meanwhile. One on the name's own storage (`&r`) points
     /// into this function.
     pub(super) fn lent_through(&self, loan: u32) -> bool {
         let (root, path) = self.decode(loan);
-        root >= self.parameters && path.first() != Some(&VIEW_ITSELF) && matches!(self.locals[root as usize].ty, Ty::Borrow { mutable: true, .. })
+        root >= self.parameters && path.first() != Some(&VIEW_ITSELF) && matches!(self.locals[root as usize].ty, Ty::Borrow { .. })
     }
     /// Ends each loan `holder` has on a `&mut` local that is in use nowhere any more.
     fn ended_relent(&mut self, holder: u32) {
@@ -248,7 +248,7 @@ impl Checker<'_> {
     /// may borrow it beside that one: no value in use still does, which would have kept the
     /// loans just given up, and each other such field was given `None` right before.
     pub(super) fn standing_tied(&mut self, place: &Place, mark: usize) -> Result<()> {
-        // A loan on a `&mut` local nothing uses any more stands for nothing: what that borrowed is
+        // A loan on a reference nothing uses any more stands for nothing: what that borrowed is
         // listed beside it.
         let ended = |this: &Self, loan: u32| { let root = this.decode(loan).0; root != place.root && this.lent_through(loan) && !this.holds.contains_key(&root) };
         let given = self.carried.split_off(mark);

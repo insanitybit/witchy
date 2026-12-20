@@ -1,0 +1,76 @@
+// A reference made from a kept `&mut` is kept beside it or handed out, and the `&mut` is used again
+// once that one is not.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+fn pass<'a>(x: &'a mut U64) -> &'a mut U64:
+    return x
+
+gen fn beside(n: U64, q: &mut Pair) -> U64:
+    let u: &mut U64 = &mut q.left
+    let y: &mut U64 = &mut *u
+    yield *y
+    *y += 1
+    yield *y
+    *u += 10
+    yield *u
+    yield q.left
+
+
+gen fn seen(n: U64, q: &mut Pair) -> U64:
+    let u: &mut U64 = &mut q.left
+    let y: &U64 = &*u
+    yield *y
+    yield *y + *u
+    *u += 10
+    yield *u
+
+
+gen fn items(n: U64, q: &mut Pair) -> &U64:
+    let u: &mut U64 = &mut q.left
+    yield &*u
+    *u += 1
+    yield &*u
+
+
+gen fn changed(n: U64, q: &mut Pair) -> &mut U64:
+    let u: &mut U64 = &mut q.left
+    yield &mut *u
+    *u += 1
+    yield pass(u)
+
+
+gen fn own(n: U64, q: &mut Pair) -> &U64:
+    let mut k: Pair = Pair(n, n)
+    let u: &mut U64 = &mut k.left
+    yield &*u
+    *u += 1
+    yield &*u
+    yield &k.left
+
+
+fn main(console: Console<Write>):
+    let mut p0 = Pair(5, 6)
+    for x in beside(3, &mut p0):
+        console.print_int(x)
+    console.print_int(p0.left)
+    let mut p1 = Pair(5, 6)
+    for x in seen(3, &mut p1):
+        console.print_int(x)
+    console.print_int(p1.left)
+    let mut q0 = Pair(5, 6)
+    let mut m0 = items(3, &mut q0)
+    while let Some(x) = m0.next():
+        console.print_int(*x)
+    let mut q1 = Pair(5, 6)
+    let mut m1 = changed(3, &mut q1)
+    while let Some(x) = m1.next():
+        console.print_int(*x)
+    let mut q2 = Pair(5, 6)
+    let mut m2 = own(3, &mut q2)
+    while let Some(x) = m2.next():
+        console.print_int(*x)

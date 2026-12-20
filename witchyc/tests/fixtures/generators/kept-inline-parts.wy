@@ -1,0 +1,72 @@
+// Parts of a record and of an array, one kept and another changed, read back whole, kept
+// `&mut` side by side, and made again in each round of a loop.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn copied(n: U64) -> U64:
+    let mut p: Pair = Pair(n, 4)
+    let l: &U64 = &p.left
+    yield *l
+    p.right = 9
+    yield *l + p.right
+    let q: Pair = p
+    yield q.right
+
+
+gen fn both(n: U64) -> U64:
+    let mut p = Pair(n, 4)
+    let l: &mut U64 = &mut p.left
+    yield *l
+    p.right += 9
+    *l += 1
+    yield p.right
+    *l += 1
+    yield p.left
+
+
+gen fn elements(n: U64) -> U64:
+    let mut a: [U64; 3] = [n, 4, 5]
+    let l: &U64 = &a[0]
+    yield *l
+    a[2] = 1
+    yield *l + a[2]
+    for i in 0..2:
+        a[1] += i
+        yield *l + a[1]
+
+
+gen fn halves(n: U64) -> U64:
+    let mut p: Pair = Pair(n, 4)
+    let l: &mut U64 = &mut p.left
+    let r: &mut U64 = &mut p.right
+    yield *l + *r
+    *l += 1
+    *r += 2
+    yield *l + *r
+    yield p.left
+
+
+gen fn rounds(n: U64) -> U64:
+    for i in 0..3:
+        let mut p: Pair = Pair(n + i, 4)
+        let l: &U64 = &p.left
+        yield *l
+        p.right = 9
+        yield *l + p.right
+
+
+fn main(console: Console<Write>):
+    for x in copied(3):
+        console.print_int(x)
+    for x in both(3):
+        console.print_int(x)
+    for x in elements(3):
+        console.print_int(x)
+    for x in halves(3):
+        console.print_int(x)
+    for x in rounds(3):
+        console.print_int(x)

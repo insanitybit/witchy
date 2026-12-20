@@ -1,0 +1,15 @@
+// What is written through a kept `&mut` is worked out from a reference made from it, for the last time.
+import console
+import option
+
+gen fn steps(x: &mut U64) -> &mut U64:
+    let own: &mut U64 = &mut *x
+    let seen: &U64 = &*own
+    *own = *seen + 4
+    yield &mut *own
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 3
+    let mut made = steps(&mut n)
+    while let Some(x) = made.next():
+        console.print_int(*x)

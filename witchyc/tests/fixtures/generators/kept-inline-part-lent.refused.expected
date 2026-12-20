@@ -1,1 +1,0 @@
-`pair` is changed here while a reference into it is kept past a `yield` (`left`)

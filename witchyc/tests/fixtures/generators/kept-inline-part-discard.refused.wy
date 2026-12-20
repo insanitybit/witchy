@@ -1,0 +1,26 @@
+// A record that ends by a `discard` of its own is more than its parts, so it is kept whole.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type Loud:
+    left: U64
+    right: U64
+
+impl Discard for Loud:
+    fn discard(self: Loud):
+        let Loud(_, _) = self
+
+gen fn g(n: U64) -> U64:
+    let mut p: Loud = Loud(n, 4)
+    let l: &U64 = &p.left
+    yield *l
+    p.right = 1
+    yield *l
+
+fn main(console: Console<Write>):
+    for x in g(3):
+        console.print_int(x)

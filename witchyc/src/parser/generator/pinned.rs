@@ -120,7 +120,9 @@ impl Pins {
             if !self.owners.contains_key(d) {
                 for marks in begins {
                     let set: Vec<String> = all.iter().filter(|o| marks.iter().any(|at| borrowed_at(found, *at).any(|(e, other)| e == d && other == *o))).cloned().collect();
-                    if !set.is_empty() && !sets.contains(&set) { sets.push(set); }
+                    // Where it borrows from outside alone, it is in a field of its own too.
+                    let apart = || marks.iter().any(|at| found.apart.get(at).is_some_and(|names| names.contains(d)));
+                    if (!set.is_empty() || apart()) && !sets.contains(&set) { sets.push(set); }
                 }
             }
             if sets.is_empty() { sets.push(all.clone()); }
@@ -186,11 +188,11 @@ pub(super) fn binds(block: &[Statement]) -> BTreeSet<String> {
     });
     names
 }
-/// The local a place is in, where finding the place runs nothing: `all[0]`, `pair.left`.
+/// The local a place is in, where finding the place runs nothing: `all[0]`, `pair.left`, `*x`.
 fn root(target: &Expr) -> Option<&str> {
     match &target.kind {
         Expression::Name(name) => Some(name),
-        Expression::Field(inner, _) => root(inner),
+        Expression::Field(inner, _) | Expression::Unary("*", inner) => root(inner),
         Expression::Index(inner, at) if matches!(at.kind, Expression::Integer(_)) => root(inner),
         _ => None,
     }
@@ -402,9 +404,18 @@ impl super::Flattener {
                         let by = if by.is_empty() { "an item it hands out".to_string() } else { by.join(", ") };
                         return Err(super::refuse(&at, &format!("`{n}` is changed here while a reference into it is kept past a `yield` ({by}): the generator keeps which local a reference borrows, not which part of it, so no part of `{n}` is changed meanwhile. Keep the parts in locals of their own, or change `{n}` after the reference's last use, in a statement of its own")));
                     }
+                    // (Written whole or in part above, only what is written reads it here.)
+                    let reads = match self.blocks[state].first() {
+                        Some(Statement::Assign { value, .. }) if local.contains(n) => named(&[Statement::Expr(value.clone())]).contains(n),
+                        _ => names[state].contains(n),
+                    };
+                    // Read here beside a `&mut` into it that is still in use: they are two parts of it.
+                    if borrowed(state, n) && reads && let Some(d) = pins.owners.get(n).into_iter().flatten().find(|d| unique(d) && uses[state].contains(*d) && here(state, d).is_some()) {
+                        return Err(super::refuse(&self.span, &format!("`{d}` and `{n}` both borrow `{n}`, one part of it and another, in one step, and `{d}` may write it: the generator keeps the two side by side, where one that may write is the only borrow. Keep the parts in locals of their own")));
+                    }
                     // What borrows it may hold a `&mut` by the end of this state: it is reached in its
                     // place as that is made, and nothing else borrows it then.
-                    if names[state].contains(n) && pins.owners.get(n).is_some_and(|by| changes(n) || by.iter().any(|d| unique(d))) {
+                    if reads && pins.owners.get(n).is_some_and(|by| changes(n) || by.iter().any(|d| unique(d))) {
                         let makes = changes(n) && !borrowed(state, n);
                         let around: Vec<String> = pins.around(n).into_iter().filter(|d| makes || unique(pins.of(d))).collect();
                         placed.begin.extend(around.iter().map(|d| none(d)));
@@ -414,7 +425,7 @@ impl super::Flattener {
                         placed.begin.push(some(name(&lent), format!("{AT}{n}"), None));
                         placed.read.push(n.clone());
                     }
-                    else if names[state].contains(n) {
+                    else if reads {
                         placed.begin.push(some(e(Expression::Unary(if changes(n) { "&mut" } else { "&" }, Box::new(field(n)))), format!("{AT}{n}"), None));
                         placed.read.push(n.clone());
                     }

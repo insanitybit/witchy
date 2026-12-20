@@ -7,6 +7,7 @@ use crate::diagnostic::Diagnostic;
 use std::ops::Range;
 
 mod arms;
+pub(crate) mod parts;
 mod pinned;
 use pinned::{Pins, AT, DIRECT};
 
@@ -1552,6 +1553,7 @@ impl Flattener {
         for (n, ty, _) in placed {
             let Some((_, outside)) = pins.borrowers.get(&n) else { out.push((n, ty)); continue };
             for (slot, owners) in &pins.slots[&n] {
+                if owners.is_empty() { out.push((slot.clone(), ty.clone())); continue; }
             let field = |o: &String| if self.parameters.contains(o) { o.clone() } else { kept_field(o) };
             let mut lifetime = owners.iter().map(|o| format!("'self.{}", field(o))).collect::<Vec<_>>().join("+");
             if *outside { lifetime.push_str("+'#"); }

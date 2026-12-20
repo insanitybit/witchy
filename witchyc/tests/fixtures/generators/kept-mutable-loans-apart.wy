@@ -1,0 +1,28 @@
+// A name given a `&mut` into what the caller lent and then one into a local.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+fn pass<'a>(x: &'a mut U64) -> &'a mut U64:
+    return x
+
+gen fn g(n: U64, q: &mut Pair) -> U64:
+    let mut u: &mut U64 = &mut q.left
+    yield *u
+    *u += 1
+    let mut own: Pair = Pair(*u, n)
+    u = &mut own.right
+    yield *u
+    *u += 1
+    yield *u
+    yield own.right
+
+fn main(console: Console<Write>):
+    let mut p = Pair(5, 6)
+    let mut m = g(3, &mut p)
+    while let Some(x) = m.next():
+        console.print_int(x)
+    console.print_int(p.left)

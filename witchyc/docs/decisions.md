@@ -8994,3 +8994,10 @@ owns nothing that can be kept.
 **Tested** as the stage before was: `loans steps` now writes `&mut` borrows, `&mut` slices, records and items
 that hold them, loops over `&mut` containers, and generators that take a `&mut Pair` and a `&mut [U64]`, whose values are
 compared too. It found five shapes refused without reason, which are fixed.
+
+**Afterwards: what the random programs were refused for.** Counting the refusals by cause showed one that was
+not on the list: a generator that kept a `&mut` made from a parameter could not hand out what it points at
+twice, nor keep a `&mut *x` beside it. The kept `&mut` is now borrowed where it is kept, as any other
+local is, by the same rule. And parts of a local used apart are kept as locals of their own. That was taken over
+naming parts in types (`'self.pair.left`): it needs no new type, and what is checked is the body with
+the parts. Two safe shapes are still refused, listed as "Strict" in reference-restrictions.md.

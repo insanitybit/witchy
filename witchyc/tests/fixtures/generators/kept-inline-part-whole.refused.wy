@@ -1,0 +1,21 @@
+// A part is changed while another is borrowed, and the local is lent whole too.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+fn sum(p: &Pair) -> U64:
+    return p.left + p.right
+
+gen fn g(n: U64) -> U64:
+    let mut p: Pair = Pair(n, 4)
+    let l: &U64 = &p.left
+    yield *l
+    p.right = 9
+    yield *l + sum(&p)
+
+fn main(console: Console<Write>):
+    for x in g(3):
+        console.print_int(x)

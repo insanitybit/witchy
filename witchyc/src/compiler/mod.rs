@@ -334,6 +334,8 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
     }
     deferred.retain(|d| named.contains(&d.function.name) || !standard(d.function.module));
     if deferred.is_empty() { return Ok(parsed); }
+    let mut refused: Option<Diagnostic> = None;
+    let lowered = 'again: loop {
     let mut first = parsed.clone();
     let mut next = 0;
     let mut ends = Vec::with_capacity(deferred.len());
@@ -347,18 +349,21 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
     let lifted = methods::lift(first)?;
     let (collected, checked) = check::generators::collect(&lifted);
     for d in &deferred {
-        if let Some(refusal) = collected.refused.get(&format!("{}{}", d.record, generator::BODY)) { return Err(refusal.clone()); }
+        if let Some(refusal) = collected.refused.get(&format!("{}{}", d.record, generator::BODY)) { return Err(refused.take().unwrap_or_else(|| refusal.clone())); }
     }
     checked?;
     let lifetimes: std::collections::BTreeMap<String, usize> = parsed.declarations.iter().filter_map(|d| match d {
         Declaration::Record { name, lifetimes, .. } | Declaration::Sum { name, lifetimes, .. } | Declaration::Alias { name, lifetimes, .. } if !lifetimes.is_empty() => Some((name.clone(), lifetimes.len())),
         _ => None,
     }).collect();
-    for (mut d, end) in deferred.into_iter().zip(ends) {
+    let mut lowered = Vec::with_capacity(deferred.len());
+    for (index, end) in ends.into_iter().enumerate() {
+        let d = &mut deferred[index];
         let found = crate::ast::GeneratorFound {
             facts: collected.facts.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
             dependents: collected.dependents.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
             inline: collected.inline.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
+            apart: collected.apart.range(d.first_mark..end).map(|(at, names)| (*at, names.clone())).collect(),
             unique: collected.unique.range(d.first_mark..end).flat_map(|(_, names)| names.iter().cloned()).collect(),
             unique_items: collected.unique.range(d.first_mark..end).filter(|(_, names)| names.contains(generator::ITEM)).map(|(at, _)| *at).collect(),
             after: collected.after.range(d.first_mark..end).copied().collect(),
@@ -372,7 +377,30 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
                 d.results.insert(format!("{}{name}", generator::RECORD), Some(Type::Record(fields.clone())));
             }
         }
-        let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&found, d.first_mark))?;
+        match generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&found, d.first_mark)) {
+            Ok(made) => lowered.push(made),
+            Err(refusal) => {
+                // A local whose parts are used apart is kept as its parts, and every body is
+                // checked again. The refusal stands where it is needed whole.
+                // (A record that promises something of its fields, or ends by a method of its
+                // own, is more than its parts.)
+                let ends = |name: &str| parsed.immovable.iter().any(|(n, ..)| n == name) || parsed.declarations.iter().any(|d| matches!(d, Declaration::Impl { target: Type::Named(n, _), implements: Some(_), .. } if n == name));
+                let record = |name: &str| parsed.declarations.iter().find_map(|declaration| match declaration {
+                    Declaration::Record { name: n, lifetimes, generics, fields, invariants, conditions, module, .. }
+                        if n == name && *module == d.function.module && lifetimes.is_empty() && generics.is_empty() && invariants.is_empty() && conditions.is_empty() && !ends(name) => Some(fields.clone()),
+                    _ => None,
+                });
+                let parted = generator::parts::refused(&refusal).and_then(|local| generator::parts::split(&d.function, &local, &record));
+                let Some(function) = parted else { return Err(refused.take().unwrap_or(refusal)) };
+                d.function = function;
+                refused.get_or_insert(refusal);
+                continue 'again;
+            }
+        }
+    }
+    break lowered;
+    };
+    for (d, lowered) in deferred.into_iter().zip(lowered) {
         if lowered.stays { parsed.immovable.push((d.record.clone(), d.at.clone(), match &lowered.record { Declaration::Record { generics, lifetimes, .. } => generics.len() + lifetimes.len(), _ => 0 })); }
         let ours = |target: &Type, span: &std::ops::Range<usize>| matches!(target, Type::Named(n, _) if *n == d.record) && *span == d.at;
         // Its `Discard` is the language's trait's, in a program that carries it (parser.rs).
