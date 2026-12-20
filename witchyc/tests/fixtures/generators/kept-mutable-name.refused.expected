@@ -1,0 +1,1 @@
+`z` is kept past this `yield` and borrows `u`, which the generator holds itself

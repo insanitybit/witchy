@@ -1,0 +1,21 @@
+// The sibling is read through a `&` of the record, which cannot empty the field.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+    z: U64
+
+impl !Move for G
+
+
+fn f(g: &G) -> U64:
+    return g.k.left
+
+fn main(console: Console<Write>):
+    console.line("ran")

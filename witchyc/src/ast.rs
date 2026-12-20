@@ -631,6 +631,10 @@ pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, Opti
 /// What lowering a checked generator needs of its check and of the program.
 #[derive(Default)]
 pub(crate) struct GeneratorFound {
+    /// The locals that hold a `&mut` into what the generator keeps itself.
+    pub unique: std::collections::BTreeSet<String>,
+    /// The places just after a `yield` of such a `&mut`.
+    pub unique_items: std::collections::BTreeSet<u32>,
     pub(crate) facts: GeneratorFacts,
     pub(crate) dependents: GeneratorDependents,
     /// Each local that borrows an owner, or any local, where the generator keeps it itself

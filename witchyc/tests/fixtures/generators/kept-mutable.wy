@@ -1,0 +1,39 @@
+// A `&mut` into a generator's own local is kept past a `yield`, written through, and the local
+// is read again after its last use.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn kept(n: U64) -> U64:
+    let mut pair: Pair = Pair(n, 4)
+    let left: &mut U64 = &mut pair.left
+    yield *left
+    *left = 30
+    yield *left + 1
+    yield pair.left + pair.right
+    pair.right = 9
+    let again = &mut pair.right
+    *again += 1
+    yield 0
+    *again += 1
+    yield *again
+    yield pair.right
+
+gen fn loops(n: U64) -> U64:
+    let mut data: [U64; 4] = [n, 0, 0, 0]
+    for i in 0..3:
+        let one: &mut U64 = &mut data[1]
+        *one += i
+        yield *one
+        *one += 10
+    yield data[1]
+
+fn main(console: Console<Write>):
+    let mut g = kept(3)
+    while let Some(x) = g.next():
+        console.print_int(x)
+    for x in loops(2):
+        console.print_int(x)

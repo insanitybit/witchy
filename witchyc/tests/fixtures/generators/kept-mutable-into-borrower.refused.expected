@@ -1,0 +1,1 @@
+`c` borrows another local, and a `&mut` into `c` is kept past a `yield`

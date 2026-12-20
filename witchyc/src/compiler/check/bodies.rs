@@ -266,7 +266,10 @@ fn headers(
             // anything can borrow it, so the field starts empty (standing.rs, `standing_inline`).
             if !stable_deref && layouts.immovable_type(record) {
                 let held = types[field as usize];
-                if matches!(held, Ty::Borrow { .. }) || layouts.lends_unique(held) || !layouts.properties(held).copy {
+                // (A `&mut` is never copied; a value that holds one and owns nothing is dropped where
+                // it stands, so the field may be emptied.)
+                let properties = layouts.properties(held);
+                if matches!(held, Ty::Borrow { .. }) || !properties.copy && !(layouts.lends_unique(held) && properties.implicit_discard) {
                     return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` borrows `{owner_name}`, kept in the record itself, whose place is known only once the record is made: it starts empty and is given the reference after, so it is an `Option<&'self.{owner_name} {}>` (`c.{} = Some(&c.{owner_name})`)", fields[field as usize].0, owner_type.render(), fields[field as usize].0)));
                 }
                 continue;
@@ -741,6 +744,7 @@ fn check_bodies(
                 adopt: Vec::new(),
                 opened_views: Vec::new(),
                 standing_copies: Vec::new(),
+                standing_taking: false,
                 generator_held: Vec::new(),
                 first_place: 0,
                 jump_released: Vec::new(),

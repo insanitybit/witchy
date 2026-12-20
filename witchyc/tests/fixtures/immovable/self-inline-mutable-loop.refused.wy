@@ -1,0 +1,43 @@
+// What an exchange took out is read in a later round, after the sibling was written.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+    also: Option<&'self.k U64>
+impl !Move for G
+
+type Out:
+    g: G
+    z: U64
+impl !Move for Out
+
+fn fill(g: &mut G):
+    g.at = None
+    g.also = None
+    g.at = Some(&mut g.k.left)
+
+fn f(g: &mut G) -> U64:
+    let mut held: Option<&mut U64> = None
+    let mut t: U64 = 0
+    for i in 0..3:
+        memory.exchange(&mut g.at, &mut held)
+        g.at = None
+        g.also = None
+        g.k.left = i
+        match &held:
+            Some(x):
+                t += **x
+            None:
+                t += 1
+    return t
+
+fn main(console: Console<Write>):
+    let mut g = G(Pair(1, 2), None, None)
+    fill(&mut g)
+    console.print_int(f(&mut g))

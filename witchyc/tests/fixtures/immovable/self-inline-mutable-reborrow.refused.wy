@@ -1,0 +1,27 @@
+// What was taken out is put back while something made from it is in use.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+    z: U64
+
+impl !Move for G
+
+
+fn f(g: &mut G) -> U64:
+    let mut held: Option<&mut U64> = None
+    memory.exchange(&mut g.at, &mut held)
+    let Some(x) = held else None:
+        return 0
+    let y = &*x
+    g.at = Some(x)
+    return *y
+
+fn main(console: Console<Write>):
+    console.line("ran")

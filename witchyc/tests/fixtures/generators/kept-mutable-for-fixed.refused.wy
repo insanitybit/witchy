@@ -1,0 +1,13 @@
+// `for x in &mut data:` of a local declared without `mut`.
+import console
+import option
+import vec
+
+gen fn g(n: U64) -> U64:
+    let data: [U64; 3] = [n, 2, 3]
+    for x in &mut data:
+        yield *x
+
+fn main(console: Console<Write>):
+    for x in g(4):
+        console.print_int(x)

@@ -610,7 +610,7 @@ impl Checker<'_> {
         for name in fields {
             let layout = self.layouts.get(ty).filter(|layout| matches!(layout.kind, Kind::Record(_))).ok_or_else(|| error("field access requires a record"))?;
             let (ordinal, field) = layout.fields.iter().enumerate().find(|(_, f)| f.name == *name).ok_or_else(|| unknown_field(&layout.fields, name))?;
-            self.field_reached(ty, ordinal, field.ty)?;
+            self.field_reached(None, ty, ordinal, field.ty)?;
             path.push(ordinal as u32);
             ty = field.ty;
         }
@@ -823,10 +823,14 @@ impl Checker<'_> {
         ])))
     }
     /// What may be read out of a type by naming its field, wherever the value is reached from.
-    pub(super) fn field_reached(&self, owner: Ty, ordinal: usize, field: Ty) -> Result<()> {
-        if let Some(by) = self.standing_unique(owner, ordinal as u32) {
+    /// `within`: the value, where it has a place.
+    pub(super) fn field_reached(&self, within: Option<&Place>, owner: Ty, ordinal: usize, field: Ty) -> Result<()> {
+        if let Some(by) = self.standing_unique(owner, ordinal as u32) && !within.is_some_and(|place| self.standing_free(place, owner, ordinal as u32)) {
             let fields = &self.layouts.get(owner).expect("a record").fields;
             let (by, name) = (&fields[by as usize].name, &fields[ordinal].name);
+            if self.layouts.immovable_type(owner) {
+                return Err(error(format!("`{name}` is lent to `{by}`, which may write it (`&'self.{name} mut`): it is reached only in the statement right after `c.{by} = None`, which names the record nowhere else, or through what `memory.exchange(&mut c.{by}, &mut held)` takes out")));
+            }
             return Err(error(format!("`{name}` is lent to `{by}`, which may write what it keeps on the heap (`&'self.{name} mut`): while the record exists, reach it through `{by}`, or take the record apart")));
         }
         // Another file may read a sealed type's data, but never the authority it holds:
@@ -877,7 +881,7 @@ impl Checker<'_> {
                 let layout = self.layouts.get(place.ty).ok_or_else(|| error("field place requires a record"))?;
                 if !matches!(layout.kind, Kind::Record(_)) { return Err(error("field place requires a record")); }
                 let (ordinal, field) = layout.fields.iter().enumerate().find(|(_,f)| f.name == *name).ok_or_else(|| unknown_field(&layout.fields, name))?;
-                self.field_reached(place.ty, ordinal, field.ty)?;
+                self.field_reached(Some(&place), place.ty, ordinal, field.ty)?;
                 place.projections.push(Projection::Field { ordinal: ordinal as u32 });
                 place.ty = field.ty;
                 Ok(place)

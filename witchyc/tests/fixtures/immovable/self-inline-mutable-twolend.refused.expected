@@ -1,0 +1,1 @@
+it is not lent `&mut`, which could put a reference to something else in it

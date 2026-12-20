@@ -66,6 +66,8 @@ const VALUE: &str = "gen#value";
 /// `container.#walked_at(index)`: `container.at(index)` once the checker has found the
 /// container's `Walk` (compiler/iteration.rs `WALKED_AT`). No source spells the name.
 const WALKED_AT: &str = "#walked_at";
+/// The same of `for item in &mut container:`, its `WalkMut`.
+const WALKED_AT_MUT: &str = "#walked_at_mut";
 
 /// `count_up` makes type `CountUp`.
 pub(super) fn type_name(function: &str) -> String {
@@ -719,6 +721,12 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
                 if !invariants.is_empty() { return Err(refuse(span, "a loop of a `gen fn` that yields states no invariants yet")); }
                 // Read again at each step: a name, a field of one (`self.items`), or `*name`.
                 fn place(e: &Expr) -> bool { match &e.kind { Expression::Name(_) => true, Expression::Field(inner, _) => place(inner), Expression::Unary("*", inner) => matches!(inner.kind, Expression::Name(_)), _ => false } }
+                // `&c` and `&mut c` lend the container anew at each step, for the element alone.
+                let (method, start) = match start {
+                    Expr { kind: Expression::Unary("&mut", inner), .. } => (WALKED_AT_MUT, *inner),
+                    Expr { kind: Expression::Unary("&", inner), .. } => (WALKED_AT, *inner),
+                    start => (WALKED_AT, start),
+                };
                 if !place(&start) { return Err(refuse(&start.span, "a `for` with a `yield` in a `gen fn` walks a container by its name or a field of one: bind it first")); }
                 let at = format!("gen#at{}", start.span.start);
                 let e = |kind: Expression| Expr { kind, span: start.span.clone() };
@@ -730,7 +738,7 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
                 if stepped && index.is_some() { return Err(refuse(&start.span, "`for index, item in` walks a container; a generator gives items only")); }
                 let call = if stepped {
                     e(Expression::Call(Box::new(e(Expression::Field(Box::new(walked), "next".into()))), Vec::new()))
-                } else { e(Expression::Call(Box::new(e(Expression::Field(Box::new(start.clone()), WALKED_AT.into()))), vec![e(Expression::Name(at.clone()))])) };
+                } else { e(Expression::Call(Box::new(e(Expression::Field(Box::new(start.clone()), method.into()))), vec![e(Expression::Name(at.clone()))])) };
                 // `for index, item in`: the index is a local the generator keeps, the position
                 // before it moves on.
                 let mut found = index.map(|index| Statement::Bind { mutable: false, name: index, ty: Some(u64.clone()), value: e(Expression::Name(at.clone())), proof: None }).into_iter().collect::<Vec<_>>();
@@ -1256,7 +1264,8 @@ impl Flattener {
         let items = !self.lent_items.is_empty();
         if items { slotted.push((ITEM.into(), self.element.clone(), false)); }
         // The locals kept in their place, and what borrows them, are kept as `in_place` says.
-        let pins = std::mem::take(&mut self.pins);
+        let mut pins = std::mem::take(&mut self.pins);
+        pins.sort(found, &(0..self.blocks.len()).map(|state| self.begins(state)).collect::<Vec<_>>());
         let placed: Vec<(String, Type, bool)> = slotted.iter().filter(|(n, _, _)| pins.keeps(n)).cloned().collect();
         let in_place = self.in_place(&pins, &placed, found)?;
         slotted.retain(|(n, _, _)| !pins.keeps(n));
@@ -1293,6 +1302,13 @@ impl Flattener {
         let heap_copies: std::collections::BTreeSet<String> = borrowing.iter().filter(|d| copies.contains(*d)).cloned().collect();
         let mut groups: Vec<Vec<Shape>> = Vec::with_capacity(self.blocks.len());
         let mut begins: Vec<Vec<(String, Type, bool)>> = Vec::with_capacity(self.blocks.len());
+        // What holds a `&mut` and ends by doing nothing is carried only where it is read again: it
+        // stands for a loan, which is over after its last use.
+        let leaves: Vec<_> = self.blocks.iter().map(|block| pinned::leaves_for(block).0).collect();
+        let live = if found.unique.is_empty() { vec![Default::default(); self.blocks.len()] } else {
+            let (bound, named): (Vec<_>, Vec<_>) = self.blocks.iter().map(|block| (pinned::binds(block), pinned::named(block))).unzip();
+            pinned::live(&leaves, &named.iter().zip(&bound).map(|(named, bound)| named - bound).collect::<Vec<_>>(), &bound)
+        };
         for index in 0..self.blocks.len() {
             let here = at(self.entries[index]);
             let told = borrows(self.entries[index]);
@@ -1332,7 +1348,7 @@ impl Flattener {
                 left.retain(|n| !set.contains(n));
                 shapes.push(Shape { members });
             }
-            begins.push(slotted.iter().filter(|(n, _, _)| kept.contains(n) && (!heap_copies.contains(n) || pairs.iter().any(|(d, _)| d == n)) && here.iter().any(|(a, state)| a == n && matches!(state, Kept::Held | Kept::Copied | Kept::Lending))).cloned().collect());
+            begins.push(slotted.iter().filter(|(n, _, _)| kept.contains(n) && (!heap_copies.contains(n) && (!found.unique.contains(n) || live[index].contains(n)) || pairs.iter().any(|(d, _)| d == n)) && here.iter().any(|(a, state)| a == n && matches!(state, Kept::Held | Kept::Copied | Kept::Lending))).cloned().collect());
             groups.push(shapes);
         }
         // A copy is read out of its field and written back; an owner is exchanged, so the
@@ -1380,7 +1396,7 @@ impl Flattener {
         // step begins with only where the checked body holds it there.
         let take = |n: &str, ty: &Type, mutable: bool| -> Vec<Statement> {
             let (took, got) = (format!("gen#took#{n}"), format!("gen#got#{n}"));
-            if copies.contains(n) { return vec![
+            if copies.contains(n) && !found.unique.contains(n) { return vec![
                 Statement::Guard { value: field(n), variant: "Some".into(), binding: got.clone(), ty: Some(ty.clone()),
                     failure: MatchArm { variant: "None".into(), binding: None, body: never(), nested: None, open: Vec::new() } },
                 Statement::Bind { mutable, name: n.to_owned(), ty: Some(ty.clone()), value: name(&got), proof: None },
@@ -1427,7 +1443,7 @@ impl Flattener {
             ])
         };
         let put = |n: &str, ty: &Type| -> Statement {
-            if copies.contains(n) { return Statement::Assign { target: field(n), operation: "=".into(), value: e(Expression::Call(Box::new(name("Some")), vec![name(n)])) }; }
+            if copies.contains(n) || found.unique.contains(n) { return Statement::Assign { target: field(n), operation: "=".into(), value: e(Expression::Call(Box::new(name("Some")), vec![name(n)])) }; }
             put_value(n, ty, name(n))
         };
         // The record built of the owners and what borrows them, moved into its field.
@@ -1534,7 +1550,8 @@ impl Flattener {
         out.extend(records);
         // What a local in its place borrows is named in its field's type.
         for (n, ty, _) in placed {
-            let Some((owners, outside)) = pins.borrowers.get(&n) else { out.push((n, ty)); continue };
+            let Some((_, outside)) = pins.borrowers.get(&n) else { out.push((n, ty)); continue };
+            for (slot, owners) in &pins.slots[&n] {
             let field = |o: &String| if self.parameters.contains(o) { o.clone() } else { kept_field(o) };
             let mut lifetime = owners.iter().map(|o| format!("'self.{}", field(o))).collect::<Vec<_>>().join("+");
             if *outside { lifetime.push_str("+'#"); }
@@ -1542,7 +1559,8 @@ impl Flattener {
             if own.self_owners().is_empty() {
                 return Err(refuse(&self.span, &format!("`{n}` is kept past a `yield` and borrows `{}`, and its type `{}` shows no reference or lifetime the generator could name that in: keep a reference, or a value of a type with a lifetime parameter", owners[0], ty.render())));
             }
-            out.push((n, own));
+            out.push((slot.clone(), own));
+            }
         }
         self.pins = pins;
         Ok(Slots { kept: out, homes })

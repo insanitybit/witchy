@@ -1,0 +1,23 @@
+// `for x in &mut vector:` with a `yield` in the body, by the vector's `WalkMut`.
+import console
+import option
+import vec
+
+gen fn raised(items: &mut Vec<U64>) -> U64:
+    for x in &mut *items:
+        *x += 1
+        yield *x
+        *x += 1
+    for i, y in &*items:
+        yield *y + i
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut items: Vec<U64> = Vec.new()
+    for k in 0..3:
+        match items.push_mut(&allocator, k * 10):
+            Ok(_):
+                continue
+            Err(_):
+                return
+    for x in raised(&mut items):
+        console.print_int(x)

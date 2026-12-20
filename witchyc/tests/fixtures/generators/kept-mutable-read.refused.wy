@@ -1,0 +1,21 @@
+// The local is read while a `&mut` into it is kept.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn kept(n: U64) -> U64:
+    let mut pair: Pair = Pair(n, 4)
+    let left: &mut U64 = &mut pair.left
+    yield *left
+    yield pair.left
+    *left = 30
+    yield *left + 1
+    yield pair.left + pair.right
+
+fn main(console: Console<Write>):
+    let mut g = kept(3)
+    while let Some(x) = g.next():
+        console.print_int(x)

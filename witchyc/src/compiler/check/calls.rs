@@ -92,6 +92,7 @@ impl Checker<'_> {
                     && !self.layouts.has_record("memory") || name == crate::parser::generator::MEMORY) => {
                 let [left, right] = args else { return Err(error("memory.exchange takes two `&mut` references")); };
                 if self.modelled() && self.record_proof.is_none() { return Err(error("this memory proof model does not support `memory.exchange`")); }
+                if let Some(taken) = self.standing_exchange(left, right)? { return Ok(taken); }
                 // Values that hold references: a call, whose signature says that each place may
                 // hold after what either held before (`Checker::held_to_places`).
                 if self.signatures.contains_key(crate::parser::EXCHANGED) && [left, right].into_iter().any(|arg|

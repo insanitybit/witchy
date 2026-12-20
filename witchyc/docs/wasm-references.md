@@ -641,6 +641,23 @@ c.at = Some(&c.value)
 Nothing may come between that could fill the field again or keep what it held
 (`emptied-*.refused.wy`).
 
+`at: Option<&'self.value mut U64>` may write the sibling, so it is the only way to reach it while it is
+there: the sibling is not read, written or lent until each field that may write it was given `None`
+right before, and no other field or value borrows it beside this one. A `&mut` is not copied, so it
+is used by taking it out and putting it back (`self-inline-mutable*.wy`):
+
+```witchy
+let mut held: Option<&mut U64> = None
+memory.exchange(&mut c.at, &mut held)   // what comes out borrows `c`
+let Some(at) = held else None:
+    return
+*at += 1
+c.at = Some(at)
+```
+
+What goes in, by assignment or exchange, is held to the same rule. The field itself is not lent
+`&mut`, which could put a reference to something else in it.
+
 A generator that keeps a reference into one of its own locals past a `yield` is such a value
 ([wasm-generators.md](wasm-generators.md#locals-kept-between-steps)).
 

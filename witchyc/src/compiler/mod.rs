@@ -359,6 +359,8 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
             facts: collected.facts.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
             dependents: collected.dependents.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
             inline: collected.inline.range(d.first_mark..end).map(|(at, f)| (*at, f.clone())).collect(),
+            unique: collected.unique.range(d.first_mark..end).flat_map(|(_, names)| names.iter().cloned()).collect(),
+            unique_items: collected.unique.range(d.first_mark..end).filter(|(_, names)| names.contains(generator::ITEM)).map(|(at, _)| *at).collect(),
             after: collected.after.range(d.first_mark..end).copied().collect(),
             types: collected.types.range(d.first_mark..end).flat_map(|(_, t)| t.iter().cloned()).collect(),
             lifetimes: lifetimes.clone(),

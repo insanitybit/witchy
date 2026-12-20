@@ -587,6 +587,9 @@ struct Checker<'a> {
     /// Copied values that gave their loans on a local's heap contents to a record literal in
     /// the statement being checked (`standing_literal`): none is used after it.
     standing_copies: Vec<u32>,
+    /// The sibling a `'self` field borrows is being lent as what is taken out of that field
+    /// borrows it (standing.rs, `standing_exchange`).
+    standing_taking: bool,
     /// The parameters a generator holds by value, in its body checked as written, and the first
     /// number its places have (check/generators.rs).
     generator_held: Vec<u32>,

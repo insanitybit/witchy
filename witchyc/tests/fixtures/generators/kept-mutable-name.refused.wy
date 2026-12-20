@@ -1,0 +1,23 @@
+// A reference to the name of a `&mut` itself, which is in the step's own frame.
+import console
+import option
+
+type Two<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn both<'a>(x: &'a &mut U64) -> &'a U64:
+    return &**x
+
+gen fn g(n: U64, p: &mut U64) -> U64:
+    let mut k: U64 = n
+    let u: &mut U64 = &mut k
+    let z: & &mut U64 = &u
+    yield **z
+    yield **z
+
+fn main(console: Console<Write>):
+    let mut d: U64 = 8
+    for x in g(3, &mut d):
+        console.print_int(x)
+

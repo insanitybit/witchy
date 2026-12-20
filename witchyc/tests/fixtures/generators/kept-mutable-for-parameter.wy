@@ -1,0 +1,16 @@
+// The same over a `&mut [T]` parameter, whose elements are the caller's.
+import console
+import option
+import vec
+
+gen fn g(all: &mut [U64]) -> U64:
+    for x in all:
+        yield *x
+        *x += 10
+        yield *x
+
+fn main(console: Console<Write>):
+    let mut data: [U64; 3] = [1, 2, 3]
+    for x in g(data.slice_mut()):
+        console.print_int(x)
+    console.print_int(data[0] + data[2])

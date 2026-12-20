@@ -1,0 +1,19 @@
+// A `&mut` into what a `&mut` parameter points at is kept past a `yield`.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+gen fn g(p: &mut Pair) -> U64:
+    let x: &mut U64 = &mut p.left
+    yield *x
+    *x += 1
+    yield *x
+
+fn main(console: Console<Write>):
+    let mut d: Pair = Pair(5, 6)
+    for x in g(&mut d):
+        console.print_int(x)
+    console.print_int(d.left)

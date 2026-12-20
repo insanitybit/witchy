@@ -23,7 +23,7 @@ use std::{
 
 const USAGE: &str = "usage: loans fixtures [--allow FILE] [--list CATEGORY]... [--coverage FILE] [OPTIONS] PATH...
        loans generated [--seeds A:B] [--allow FILE] [--quiet] [--save DIR] [--minimise | --minimise-all] [--execute] [OPTIONS]
-       loans steps [--seeds A:B] [OPTIONS]
+       loans steps [--seeds A:B] [--save DIR] [OPTIONS]
        loans print SEED
 options: --witchyc BIN, --checker BIN, --host BIN, --cache DIR, --jobs N
 
@@ -37,7 +37,7 @@ disagreement the allowlist does not cover down, --minimise-all every one, and --
 programs. --execute builds and runs those the compiler accepts and the model refuses.
 
 `steps` compiles and runs a random generator for each seed beside the plain function it stands
-for, which is to agree with it.
+for, which is to agree with it. --save keeps the two where they do not.
 
 A disagreement fails the run unless the allowlist names it.";
 
@@ -137,9 +137,9 @@ fn main() -> ExitCode {
 // Fixtures.
 
 fn steps(words: &[String]) -> Result<bool, String> {
-    let options = Options::parse(words, &["--witchyc", "--checker", "--cache", "--jobs", "--host", "--seeds"], &[], false)?;
+    let options = Options::parse(words, &["--witchyc", "--checker", "--cache", "--jobs", "--host", "--seeds", "--save"], &[], false)?;
     let host = options.path("--host", "witchyc/target/release/witchy-wasmtime-host");
-    steps::compare(&options.comparer()?, &host, options.seeds("0:600")?, options.jobs()?)
+    steps::compare(&options.comparer()?, &host, options.seeds("0:600")?, options.jobs()?, options.values.get("--save").map(Path::new))
 }
 
 /// The `.wy` files at and below a path, each directory's own before those of its directories.

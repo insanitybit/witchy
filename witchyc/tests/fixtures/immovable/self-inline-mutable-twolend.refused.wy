@@ -1,0 +1,22 @@
+// The field itself is lent `&mut`, which could put another reference in it.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+    z: U64
+
+impl !Move for G
+
+
+fn f(g: &mut G) -> U64:
+    let x = &mut g.at
+    return 1
+
+fn main(console: Console<Write>):
+    console.line("ran")

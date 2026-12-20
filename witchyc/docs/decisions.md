@@ -8971,3 +8971,26 @@ else. `t/test borrowck` runs 600.
 
 **Not taken.** Field paths in `'self` (`'self.pair.left`), so another part of a kept local could be
 written: the payload of an `Option` has no path to name.
+
+## A value may keep a `&mut` into itself (2026-12-20)
+
+**Asked.** The stage before kept shared references only, and listed the `&mut` as not built.
+
+**Taken out and put back.** A field `Option<&'self.k mut T>` of a `!Move` record holds the only way to
+reach `k`. `memory.exchange` takes it out, and what comes out borrows the record as `&mut c.k` would. What
+goes in, by exchange or assignment, has to borrow `k` of the same value, with nothing else borrowing
+it. While the field may hold one, `k` is not even read; it is once the field was given `None` right before,
+which is the rule that was there. A generator's steps are written in those terms, so they are checked as
+any code is.
+
+**A name of a `&mut` is not what it points at.** A loan made through `r` (`&mut *r`) says only that `r` is
+not used meanwhile, and stands for nothing once `r` is done. One on `r` itself (`&r`) points into the
+function's frame. The two were first treated alike here, and a generator kept a reference to its own
+step's frame. They are told apart by the loan's path (`lent_through`), and a temporary's hidden name
+owns nothing that can be kept.
+
+**`for` with a `yield` over `&c` and `&mut c`.** The parser took a bare name only. An array is walked too.
+
+**Tested** as the stage before was: `loans steps` now writes `&mut` borrows, `&mut` slices, records and items
+that hold them, loops over `&mut` containers, and generators that take a `&mut Pair` and a `&mut [U64]`, whose values are
+compared too. It found five shapes refused without reason, which are fixed.

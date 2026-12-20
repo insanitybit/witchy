@@ -1,0 +1,24 @@
+// A `&mut` into a record that itself borrows another local.
+import console
+import option
+
+type Two<'a>:
+    at: &'a mut U64
+    n: U64
+
+fn both<'a>(x: &'a &mut U64) -> &'a U64:
+    return &**x
+
+gen fn g(n: U64, p: &mut U64) -> U64:
+    let mut k: U64 = n
+    let mut c: Two = Two(&mut k, 4)
+    let z: &mut U64 = &mut c.n
+    yield *z
+    *z += 1
+    yield c.n
+
+fn main(console: Console<Write>):
+    let mut d: U64 = 8
+    for x in g(3, &mut d):
+        console.print_int(x)
+

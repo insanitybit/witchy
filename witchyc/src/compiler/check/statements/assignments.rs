@@ -103,6 +103,9 @@ impl Checker<'_> {
             let written = value;
             let value = self.expect(value, place.ty)?;
             self.unread_after_write(id, temporaries)?;
+            // What is named last here ends with what it gives.
+            let (watch, index) = ending;
+            self.finish_operands(watch, index, &[target]);
             self.standing_tied(&place, mark)?;
             self.standing_emptied(target, &place, matches!(&written.kind, a::Expression::Name(n) if n == "None" && !self.scope.contains_key(n)));
             out.push(Stmt::StorePlace(self.check_site(), place, None, value));

@@ -215,6 +215,8 @@ pub(super) enum Way {
 /// (parser/generator.rs): `container.at(index)` once the checker has found the container's
 /// `Walk`, or on a slice, which answers `at` itself.
 pub(super) const WALKED_AT: &str = "#walked_at";
+/// `for item in &mut container:` there: `container.at_mut(index)`, its `WalkMut`.
+pub(super) const WALKED_AT_MUT: &str = "#walked_at_mut";
 /// The end of the name of the hidden `let mut` that holds the sequence of `Way::Iterator`. The
 /// end of its scope disposes of it as of a binding the program wrote (using.rs `scoped`).
 pub(super) const SEQUENCE: &str = ".sequence";

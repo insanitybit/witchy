@@ -1,0 +1,26 @@
+// What was put back is used.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+    z: U64
+
+impl !Move for G
+
+
+fn f(g: &mut G) -> U64:
+    g.at = None
+    let k = &mut g.k
+    let x = &mut k.left
+    g.at = Some(x)
+    k.right = 5
+    return 1
+
+fn main(console: Console<Write>):
+    console.line("ran")

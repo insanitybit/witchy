@@ -1,0 +1,21 @@
+// The record's sibling is replaced whole while the field may write it.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+    z: U64
+
+impl !Move for G
+
+fn f(g: &mut G) -> U64:
+    let k = &g.k
+    return k.left
+
+fn main(console: Console<Write>):
+    console.line("ran")

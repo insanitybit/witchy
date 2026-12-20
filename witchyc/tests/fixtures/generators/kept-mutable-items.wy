@@ -1,0 +1,32 @@
+// A generator hands out `&mut` into its own local, one at a time.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type Cursor<'a>:
+    at: &'a mut [U64]
+    i: U64
+
+fn step(c: &mut Cursor<'_>) -> U64:
+    c.at[c.i] += 1
+    c.i += 1
+    return c.at[c.i - 1]
+
+fn bump(x: &mut U64, by: U64) -> U64:
+    *x += by
+    return *x
+
+gen fn item(n: U64) -> &mut U64:
+    let mut a: Pair = Pair(n, 2)
+    yield &mut a.left
+    yield &mut a.right
+    yield &mut a.left
+
+fn main(console: Console<Write>):
+    let mut it = item(6)
+    while let Some(x) = it.next():
+        *x += 1
+        console.print_int(*x)

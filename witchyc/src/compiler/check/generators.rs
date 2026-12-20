@@ -17,6 +17,8 @@ pub(in crate::compiler) struct Collected {
     /// places just after a `yield`.
     pub(in crate::compiler) inline: BTreeMap<u32, Vec<(String, String)>>,
     pub(in crate::compiler) after: BTreeSet<u32>,
+    /// Those of them that may write it (`&mut pair.left`).
+    pub(in crate::compiler) unique: BTreeMap<u32, BTreeSet<String>>,
     /// Each local's type, at the first place it is in scope at.
     pub(in crate::compiler) types: BTreeMap<u32, Vec<(String, a::Type)>>,
     pub(in crate::compiler) refused: BTreeMap<String, Diagnostic>,
@@ -98,6 +100,7 @@ impl Checker<'_> {
         let mut found = Vec::new();
         let mut borrowing = Vec::new();
         let mut inline = Vec::new();
+        let mut unique = BTreeSet::new();
         for (name, local) in &self.scope {
             if name.contains('#') || local.id < self.parameters { continue; }
             let copied = self.layouts.properties(local.ty).copy || matches!(local.ty, Ty::Borrow { .. });
@@ -119,6 +122,7 @@ impl Checker<'_> {
             for owner in self.inline_owners(local.id) {
                 if let Some(owner) = self.named_owner(owner) { inline.push((name.clone(), owner)); }
             }
+            if self.layouts.lends_unique(local.ty) && self.kept_inline(local.ty) { unique.insert(name.clone()); }
             if borrowing.iter().any(|(n, _)| n == name) && self.borrows_outside(local.id) { borrowing.push((name.clone(), None)); }
         }
         COLLECTING.with(|c| {
@@ -131,6 +135,7 @@ impl Checker<'_> {
                 let pairs = c.inline.entry(mark).or_default();
                 for pair in inline { if !pairs.contains(&pair) { pairs.push(pair); } }
             }
+            if !unique.is_empty() { c.unique.entry(mark).or_default().extend(unique); }
             // A type no source can write is found missing where the local is kept.
             for (name, _) in &found {
                 if c.types.range(self.first_place..).any(|(_, t)| t.iter().any(|(n, _)| n == name)) { continue; }
@@ -159,7 +164,7 @@ impl Checker<'_> {
     /// The name of an owner local of the body, or of a parameter the generator holds by value.
     fn named_owner(&self, owner: u32) -> Option<String> {
         if self.generator_held.contains(&owner) { return self.parameter_names.get(owner as usize).cloned(); }
-        self.local_names.get(&owner).filter(|n| !n.contains('#')).cloned()
+        self.local_names.get(&owner).filter(|n| !n.contains(['#', '?'])).cloned()
     }
     /// Whether a local borrows something besides its owners' heap contents.
     fn borrows_outside(&self, local: u32) -> bool {
@@ -198,6 +203,7 @@ impl Checker<'_> {
         COLLECTING.with(|c| if let Some(c) = c.borrow_mut().as_mut() {
             c.after.insert(place);
             if !inline.is_empty() {
+                if self.layouts.lends_unique(item.ty) { c.unique.entry(place).or_default().insert(ITEM.to_string()); }
                 let known = c.inline.entry(place).or_default();
                 for pair in inline { if !known.contains(&pair) { known.push(pair); } }
             }
@@ -226,8 +232,11 @@ impl Checker<'_> {
                 let (root, path) = self.decode(loan);
                 if root == local.id { continue; }
                 if heap.contains(&root) && self.in_heap(loan, root) { continue; }
+                // Lent on through a `&mut` local: what that one borrows is beside it here, and is
+                // looked at for itself.
+                if self.lent_through(loan) { continue; }
                 // The lowering keeps that one in its place in a generator that never moves.
-                if self.layouts.properties(local.ty).copy && self.inline_owner(loan).is_some_and(|root| self.named_owner(root).is_some()) { continue; }
+                if self.kept_inline(local.ty) && self.inline_owner(loan).is_some_and(|root| self.named_owner(root).is_some()) { continue; }
                 let through = path.first() == Some(&THROUGH);
                 let parameter = (root < self.parameters).then(|| self.parameter_names.get(root as usize).cloned().unwrap_or_default());
                 // `self` is reached only for the sequences the generator steps where it keeps
@@ -258,18 +267,23 @@ impl Checker<'_> {
     }
     /// Whether the generator owns this local or parameter of its body.
     fn owns(&self, root: u32) -> bool { root >= self.parameters || self.generator_held.contains(&root) }
-    /// The local or held parameter this loan is on where the generator keeps it, shared, and
-    /// not on what it keeps on the heap or on what a reference it holds points at.
+    /// Whether a value of this type that borrows what the generator keeps itself is kept past a
+    /// `yield`: one that ends by doing nothing, so its field may be emptied.
+    fn kept_inline(&self, ty: Ty) -> bool {
+        let properties = self.layouts.properties(ty);
+        properties.copy || self.layouts.lends_unique(ty) && properties.implicit_discard
+    }
+    /// The local or held parameter this loan is on where the generator keeps it, and not on what it keeps on the heap or on what a reference it holds points at.
     fn inline_owner(&self, loan: u32) -> Option<u32> {
         let (root, path) = self.decode(loan);
-        if loan & UNIQUE != 0 || !self.owns(root) || self.in_heap(loan, root) { return None; }
+        if !self.owns(root) || self.in_heap(loan, root) { return None; }
         if self.generator_held.contains(&root) { return Some(root); }
         (!path.contains(&THROUGH) && !matches!(self.locals[root as usize].ty, Ty::Borrow { .. })).then_some(root)
     }
-    /// Those `local` borrows so, each once, where it is a copy (a reference, a view).
+    /// Those `local` borrows so, each once.
     fn inline_owners(&self, local: u32) -> Vec<u32> {
         let mut out = Vec::new();
-        let Some(holds) = self.holds.get(&local).filter(|_| self.layouts.properties(self.locals[local as usize].ty).copy) else { return out };
+        let Some(holds) = self.holds.get(&local).filter(|_| self.kept_inline(self.locals[local as usize].ty)) else { return out };
         for loan in &holds.loans {
             if let Some(root) = self.inline_owner(*loan).filter(|root| *root != local) && !out.contains(&root) { out.push(root); }
         }

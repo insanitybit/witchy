@@ -1,0 +1,71 @@
+// Kept past a `yield`: a `&mut` slice, a record that holds a `&mut`, one handed to a function and
+// read through a `&` made from it, and a name given a `&mut` into one local and then another.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type Cursor<'a>:
+    at: &'a mut [U64]
+    i: U64
+
+fn step(c: &mut Cursor<'_>) -> U64:
+    c.at[c.i] += 1
+    c.i += 1
+    return c.at[c.i - 1]
+
+fn bump(x: &mut U64, by: U64) -> U64:
+    *x += by
+    return *x
+
+gen fn called(n: U64) -> U64:
+    let mut k: U64 = n
+    let x: &mut U64 = &mut k
+    yield bump(x, 3)
+    yield bump(x, 3)
+    let y: &U64 = &*x
+    yield *y
+    yield *y + 1
+    k = 4
+    yield k
+
+gen fn curs(n: U64) -> U64:
+    let mut data: [U64; 4] = [n, 1, 2, 3]
+    let mut c: Cursor = Cursor(data.slice_mut(), 0)
+    while c.i < 4:
+        yield step(&mut c)
+    yield data[0] + data[3]
+
+gen fn either(n: U64) -> U64:
+    let mut a: Pair = Pair(n, 2)
+    let mut b: Pair = Pair(7, 8)
+    let mut which: &mut U64 = &mut a.left
+    if n > 2:
+        which = &mut b.right
+    *which += 100
+    yield *which
+    *which += 1
+    yield a.left + b.right
+
+gen fn slice(n: U64) -> U64:
+    let mut data: [U64; 4] = [n, 1, 2, 3]
+    let all: &mut [U64] = data.slice_mut()
+    all[0] = 50
+    yield all[0]
+    all[1] = 60
+    yield all[1]
+    yield data[0] + data[1]
+
+fn main(console: Console<Write>):
+    for x in slice(1):
+        console.print_int(x)
+    for x in curs(1):
+        console.print_int(x)
+    for x in called(1):
+        console.print_int(x)
+    for x in either(1):
+        console.print_int(x)
+    for x in either(5):
+        console.print_int(x)

@@ -1,0 +1,22 @@
+// The field is given a `&mut` into something else.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+    z: U64
+
+impl !Move for G
+
+
+fn f(g: &mut G, x: &mut U64):
+    g.at = None
+    g.at = Some(x)
+
+fn main(console: Console<Write>):
+    console.line("ran")

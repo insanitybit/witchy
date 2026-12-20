@@ -1,0 +1,17 @@
+// `for x in &mut data:` and `for y in &data:` with a `yield` in the body.
+import console
+import option
+import vec
+
+gen fn g(n: U64) -> U64:
+    let mut data: [U64; 3] = [n, 2, 3]
+    for x in &mut data:
+        *x += 1
+        yield *x
+        *x += 1
+    for y in &data:
+        yield *y
+
+fn main(console: Console<Write>):
+    for x in g(4):
+        console.print_int(x)

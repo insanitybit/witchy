@@ -98,6 +98,8 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   `yield` when it is still read (`kept-arm-binding.wy`). A `yield` inside `for item
   in container` (a parameter or local, a field of one such as `self.items`, or `*name`) keeps
   the position between steps, and `item` too where it is read later (`generators/for-container.wy`);
+  `for item in &container` and `for item in &mut container` do the same, each step lending the
+  container for one element (`kept-mutable-for*.wy`);
   `for index, item in` keeps the index as a local too. An `if` that yields may test the
   element in its condition (it is evaluated before the step), and when each branch begins
   with its `yield` that value may name the element too: `if *x % 2 == 0: yield *x`
@@ -183,15 +185,25 @@ allocated for it, and a generator that keeps no such reference past a `yield` st
 the local is changed, the fields that borrow it are emptied, which the checker requires of any
 record that borrows itself; what a name that is no longer read would hold is not put back.
 
+What is kept may be a `&mut`, or hold one (`let edit: Edit = Edit(&mut pair.left, 2)`): the local is
+written through it in one step and the next, and read by name again once the `&mut` is not
+(`kept-mutable.wy`, `kept-mutable-shapes.wy`), and a generator may hand out `&mut` into its own local,
+one at a time (`kept-mutable-items.wy`). A step takes the `&mut` out of its field and puts it back. One
+made from a `&mut` parameter points at what the caller lent, so it is kept without fixing the
+generator in its place (`kept-mutable-parameter.wy`).
+
 Refused, as each would leave a reference to what has changed or gone: changing or moving an
 owner while what borrows it is in use (`kept-heap-changed.refused.wy`,
-`kept-heap-moved.refused.wy`, `kept-inline-assign.refused.wy`); writing what borrows the generator's
+`kept-heap-moved.refused.wy`, `kept-inline-assign.refused.wy`, `kept-mutable-read.refused.wy`); keeping
+a reference to the name of a `&mut` itself, or to a temporary, which are in one step's frame
+(`kept-mutable-name*.refused.wy`, `../borrowed/temporary-let-yield.refused.wy`); writing what borrows the generator's
 own values where the caller keeps it (`kept-heap-stored.refused.wy`).
 
 Refused, as not built: changing another part of a local while a kept reference borrows one
 (`kept-inline-part.refused.wy`), since the field's type says which local is borrowed and not which
-part, so keep the parts in locals of their own; a `&mut` into a local itself, kept past a
-`yield` (one into an owner's heap contents is kept); a `Box` owner, which the end of a scope cannot
+part, so keep the parts in locals of their own; a `&mut` kept beside another reference that borrows
+the same local, such as one made from it (`kept-mutable-beside.refused.wy`), or into a local that
+itself borrows another (`kept-mutable-into-borrower.refused.wy`); a `Box` owner, which the end of a scope cannot
 dispose of; an owner moved away on some paths to a `yield` and kept on others, where the
 checker's own disposal at the join leaves no way to write it.
 

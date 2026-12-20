@@ -1,0 +1,56 @@
+// A record's field is written through the `&mut` it holds and read by name, again and again in one
+// loop: neither place may be taken to stand apart from the other.
+import console
+import option
+
+type Pair:
+    left: U64
+    right: U64
+
+type G:
+    k: Pair
+    at: Option<&'self.k mut U64>
+
+impl !Move for G
+
+fn turn(g: &mut G, rounds: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..rounds:
+        g.at = None
+        g.at = Some(&mut g.k.left)
+        let mut held: Option<&mut U64> = None
+        memory.exchange(&mut g.at, &mut held)
+        let Some(x) = held else None:
+            return 0
+        *x += i
+        g.at = Some(x)
+        g.at = None
+        total += g.k.left
+        g.at = None
+        g.k.left += 1
+    return total
+
+gen fn lent(p: &mut Pair, all: &mut [U64]) -> U64:
+    let mut total: U64 = 0
+    for i in 0..1000:
+        let x: &mut U64 = &mut p.left
+        if i == 500:
+            yield *x
+        *x += i
+        total += p.left
+        for y in all:
+            *y += p.left
+            if *y == 3:
+                yield *y
+            p.left += 1
+        total += all[0] + p.left
+    yield total
+
+fn main(console: Console<Write>):
+    let mut g = G(Pair(1, 2), None)
+    console.print_int(turn(&mut g, 1000))
+    let mut p = Pair(1, 2)
+    let mut all: [U64; 2] = [0, 1]
+    for x in lent(&mut p, all.slice_mut()):
+        console.print_int(x)
+    console.print_int(p.left + all[0] + all[1])
