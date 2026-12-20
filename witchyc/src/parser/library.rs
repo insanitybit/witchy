@@ -29,6 +29,12 @@ pub(crate) fn preparing<T>(run: impl FnOnce() -> T) -> (T, Record) {
     (result, RECORD.take().unwrap_or_default())
 }
 
+// A later client can instantiate a library pattern with new arguments.
+// The saved parser only has the expansions for the original arguments.
+pub(super) fn omit_syntax() {
+    RECORD.take();
+}
+
 pub(super) fn get<'a>(results: &'a Results, key: &str) -> Option<&'a Option<Type>> {
     RECORD.with_borrow_mut(|record| {
         if let Some(reads) = record {
@@ -359,6 +365,20 @@ pub(super) fn resume(
             }
         }
         state.constants.extend(constants);
+        tokens
+    };
+    // Match prepare(): specialize after resolving module constants, before
+    // collecting result types. A pattern is recognized by name across files.
+    // If a library token could be one of its uses (or an ordinary function
+    // of the same name), expansion needs the original source of both.
+    let tokens = if suffix.contains("const") {
+        let (tokens, patterns) = super::const_generics::expand(tokens, &state.constants).ok()?;
+        if patterns.iter().any(|name| tail.words.contains(name)) {
+            standard::trace(|| "syntax miss (client const parameter in prefix)".into());
+            return None;
+        }
+        tokens
+    } else {
         tokens
     };
     let mut results = super::results(&tokens, modules);

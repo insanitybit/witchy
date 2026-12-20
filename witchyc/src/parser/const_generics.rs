@@ -147,9 +147,10 @@ impl Expansion<'_> {
 }
 
 /// The program's tokens with each declaration that has const parameters written out for the
-/// numbers it is used with, after the rest.
-pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression>) -> Result<Vec<Token>, Diagnostic> {
-    if !(0..tokens.len()).any(|at| declares(&tokens, at)) { return Ok(tokens); }
+/// numbers it is used with, after the rest. Return even unused pattern names so
+/// a cached library can check whether the expansion could have changed its tokens.
+pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression>) -> Result<(Vec<Token>, Vec<String>), Diagnostic> {
+    if !(0..tokens.len()).any(|at| declares(&tokens, at)) { return Ok((tokens, Vec::new())); }
     let mut expansion = Expansion { constants, named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
     let mut kept: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut end_token = None;
@@ -255,5 +256,5 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
     let mut out = expansion.uses(kept)?;
     expansion.expand(&mut out)?;
     out.extend(end_token);
-    Ok(out)
+    Ok((out, expansion.named.into_keys().collect()))
 }

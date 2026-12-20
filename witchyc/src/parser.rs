@@ -132,7 +132,11 @@ fn prepare(source: &str, modules: &[usize], target: Target, recipes: std::collec
     } else {
         (separated, Default::default())
     };
-    let tokens = if source.contains("const ") { const_generics::expand(tokens, &constants)? } else { tokens };
+    let tokens = if source.contains("const") {
+        let (tokens, patterns) = const_generics::expand(tokens, &constants)?;
+        if !patterns.is_empty() { library::omit_syntax(); }
+        tokens
+    } else { tokens };
     let mut parser = Parser {
         quiet: Vec::new(), token_reads: Default::default(),
         tokens,

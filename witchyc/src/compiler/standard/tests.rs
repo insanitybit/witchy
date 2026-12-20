@@ -138,6 +138,7 @@ fn check_clients(file: &str) {
     assert_eq!(compare(&index, &extra_type, &starts, Target::Wasm), 0);
     for client in [
         "type WideProduct:\n    n: U64\nfn main():\n    return\n",
+        "fn WideProduct<const N: U64>() -> U64:\n    return N\nfn main():\n    return\n",
         "type String:\n    n: U64\nfn main():\n    return\n",
         "fn main():\n    let x: Bool = 2\n    return\n",
         "fn main():\n    let x = WitchyFn1()\n    return\n",
@@ -148,6 +149,9 @@ fn check_clients(file: &str) {
         "fn main(out: Console<Read>):\n    out.line(\"denied\")\n",
         "const COUNT: U64 = 7\nfn main(out: Console<Write>):\n    out.print_int(COUNT)\n",
         "const LIMIT: U64 = 9\nfn main():\n    let n = LIMIT\n    return\n",
+        "const COUNT: U64 = 7\nfn count<const N: U64>() -> U64:\n    return N\nfn main():\n    let n = count<COUNT>() + count<2>()\n    return\n",
+        "type Row<const N: U64>:\n    data: [U64; N]\nfn main():\n    let r = Row<2>([1, 2])\n    return\n",
+        "fn count<const N: U64>() -> U64:\n    return N\nfn main():\n    let n = count()\n    return\n",
         "const CANCELLED: U64 = 0\nfn main():\n    let n = CANCELLED\n    return\n",
         "fn main():\n    let n = tasks.CANCELLED\n    return\n",
         "fn main():\n    let n = CANCELLED\n    return\n",
