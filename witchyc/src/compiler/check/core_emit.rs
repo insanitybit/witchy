@@ -336,11 +336,17 @@ fn function_bound(bound: &str, generics: &[String]) -> Option<Option<Vec<String>
 fn trait_bound(bound: &str, generics: &[String]) -> Option<Vec<String>> {
     let (name, rest) = bound.split_once('<')?;
     let inside = rest.strip_suffix('>')?;
-    if !name.chars().all(|c| c.is_alphanumeric() || c == '_') || inside.contains(['<', '\'', '[', '(', '&', '=']) { return None; }
+    if !name.chars().all(|c| c.is_alphanumeric() || c == '_') || inside.contains(['<', '[', '(', '=']) { return None; }
+    let number = |t: &str| matches!(t, "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool");
     let mut named = Vec::new();
     for argument in inside.split(',').map(str::trim) {
         if generics.iter().any(|g| g == argument) { named.push(argument.to_string()); }
-        else if !matches!(argument, "U8" | "U16" | "U32" | "U64" | "I64" | "F64" | "Bool") { return None; }
+        // A shared reference to a number for a named lifetime (`&'a U64`): that lifetime.
+        else if let Some((lifetime, to)) = argument.strip_prefix("&'").and_then(|rest| rest.split_once(' ')) {
+            if !number(to.trim()) || !lifetime.chars().all(|c| c.is_alphanumeric() || c == '_') { return None; }
+            named.push(format!("'{lifetime}"));
+        }
+        else if argument.contains(['&', '\'']) || !number(argument) { return None; }
     }
     Some(named)
 }
@@ -784,7 +790,7 @@ impl<'p> Emitter<'p> {
         // loans to it in a way the core's `outlives` does not say.
         // A bound that is a lifetime alone (`W: 'static`) is read below, as `T: 'a` is.
         let lifetime_alone = |b: &str| b.starts_with('\'') && b[1..].chars().all(|c| c.is_alphanumeric() || c == '_');
-        if f.bounds.iter().flatten().any(|b| b.contains('\'') && !lifetime_alone(b)) || f.projections.iter().any(|p| p.ty.names_lifetime()) {
+        if f.bounds.iter().flatten().any(|b| b.contains('\'') && !lifetime_alone(b) && trait_bound(b, &f.generics).is_none()) || f.projections.iter().any(|p| p.ty.names_lifetime()) {
             return out("bound naming a lifetime", f.name.clone());
         }
         // A function type's `call` may write what the function value holds into what its `&mut`
@@ -838,7 +844,7 @@ impl<'p> Emitter<'p> {
         for (i, bounds) in f.bounds.iter().enumerate() {
             let Some((_, held)) = f.generics.get(i).and_then(|g| env.types.get(g)).cloned() else { continue };
             for other in bounds.iter().filter(|b| function_bound(b, &f.generics).is_none()).filter_map(|b| trait_bound(b, &f.generics)).flatten() {
-                let Some((_, carried)) = env.types.get(&other).cloned() else { continue };
+                let carried = match env.names.get(&other) { Some(lifetime) => vec![lifetime.clone()], None => { let Some((_, carried)) = env.types.get(&other).cloned() else { continue }; carried } };
                 for x in &held { for y in &carried { for pair in [(x.clone(), y.clone()), (y.clone(), x.clone())] { if x != y && !outlives.contains(&pair) { outlives.push(pair); } } } }
             }
         }
@@ -3258,6 +3264,10 @@ mod bound_tests {
         assert_eq!(trait_bound("Equivalent<U64>", &g), Some(Vec::new()));
         assert_eq!(trait_bound("From<Holder>", &g), None);
         assert_eq!(trait_bound("From<&T>", &g), None);
+        assert_eq!(trait_bound("FromRef<&'a U64>", &g), Some(vec!["'a".to_string()]));
+        assert_eq!(trait_bound("FromRef<&'a mut U64>", &g), None);
+        assert_eq!(trait_bound("FromRef<&'a Holder>", &g), None);
+        assert_eq!(trait_bound("FromRef<&U64>", &g), None);
         assert_eq!(trait_bound("Peek<Item = T>", &g), None);
         assert_eq!(trait_bound("From<Vec<T>>", &g), None);
         assert_eq!(trait_bound("Any", &g), None);

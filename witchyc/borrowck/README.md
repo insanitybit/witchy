@@ -568,8 +568,10 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   cell and its token lend is in their methods' lifetimes (docs/library-ghost.md);
 - a trait bound whose type arguments are type parameters or numbers (`U: From<T>`) may tie one
   parameter's loans to another's, either way. The signature says the most that can be: a `U`
-  and a `T` carry the same lifetimes. A bound with a declared type or a reference among its
-  arguments stays outside as `bound with type arguments`;
+  and a `T` carry the same lifetimes. An argument that is a shared reference to a number for
+  a named lifetime (`X: FromRef<&'a U64>`) ties an `X` to `'a` the same way. A bound with a
+  declared type or another reference among its arguments stays outside, as
+  `bound with type arguments` or `bound naming a lifetime`;
 - a `Text` or `&Text` given where a `&str` is taken is its `as_str()`, the call the checker
   reads it as (`text_as_str`);
 - the conversion `?` makes of an error on its way out (the `from` of `impl From<E> for F`),
