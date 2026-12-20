@@ -53,6 +53,15 @@ pub(super) struct Impl {
 impl Impl {
     /// The function this impl's `method` is.
     pub fn method(&self, method: &str) -> String { super::methods::lifted(&self.owner, method, self.number) }
+    /// Whether it is for one instance of a type with arguments (`&U64`, `Pair<Bool>`), which has
+    /// no parameter of the impl's own.
+    pub fn instance(&self, types: &Types) -> bool { !self.blanket && self.parameters.is_empty() && !types.impl_arguments(self.this).is_empty() }
+    /// What the impl's parameters are for `ty`, a type filed under its owner, before the
+    /// associated types of its bounds. None: it is for another instance of that type.
+    pub fn given(&self, types: &Types, ty: Ty) -> Option<Vec<Ty>> {
+        if !self.instance(types) { return Some(types.impl_arguments(ty)); }
+        (self.this == ty).then(Vec::new)
+    }
 }
 
 /// The function whose body is being checked: its own type parameters' associated types are its
@@ -111,9 +120,9 @@ impl Impls {
         let Some(ty) = types.opaque_trait_representation(ty, trait_name) else { return Ok(None) };
         let Some(of_trait) = self.by_trait.get(trait_name) else { return Ok(None) };
         if let Some(owner) = types.impl_owner(ty).map(std::borrow::Cow::into_owned) && let Some(candidates) = of_trait.get(owner.as_str()) {
-            let given = types.impl_arguments(ty);
             for candidate in candidates {
-                if let Some(given) = self.fits(types, candidate, given.clone(), arguments, own, depth)? { return Ok(Some((candidate, given))); }
+                let Some(given) = candidate.given(types, ty) else { continue };
+                if let Some(given) = self.fits(types, candidate, given, arguments, own, depth)? { return Ok(Some((candidate, given))); }
             }
         }
         if let Some(candidates) = of_trait.get("#") {

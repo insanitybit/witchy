@@ -1,0 +1,10 @@
+// Refused: the value ends with the block that made it.
+import console
+
+fn main(console: Console<Write>):
+    let mut n: U64 = 1
+    let mut out = &mut n
+    if true:
+        let r = &mut 4
+        out = r
+    console.print_int(*out)

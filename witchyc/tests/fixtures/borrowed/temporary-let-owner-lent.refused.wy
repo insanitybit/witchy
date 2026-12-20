@@ -1,0 +1,10 @@
+// Refused: the owner reads what it borrows where its scope ends.
+import console
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut n: U64 = 1
+    let items: &mut Vec<&U64> = &mut Vec.new()
+    let _ = items.push_mut(&allocator, &n)
+    console.print_int(items.len())
+    n = 2

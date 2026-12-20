@@ -90,7 +90,9 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     checked("type Loop<'a>:\n    next: &'a Loop<'a>\n    n: U64\n\nfn run() -> U64:\n    return 0\n").unwrap();
     checked("type Outer<'a>:\n    inner: &'a Seen<'a>\n\nfn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    let outer = Outer(&seen)\n    let inner = outer.inner\n    let p = inner.point\n    return p.x\n").unwrap();
     refused("type Outer<'a>:\n    inner: &'a Seen<'a>\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let seen = Seen(&point, 1)\n    let outer = Outer(&seen)\n    bump(&mut point)\n    let inner = outer.inner\n    return inner.n\n", LENT);
-    refused("fn run(point: &Point) -> U64:\n    let mut a = Seen(point, 1)\n    let mut b = Seen(point, 2)\n    memory.exchange(&mut a, &mut b)\n    return 0\n", "");
+    // Exchanged in place, each holds what the other borrowed.
+    checked("fn run(point: &Point) -> U64:\n    let mut a = Seen(point, 1)\n    let mut b = Seen(point, 2)\n    memory.exchange(&mut a, &mut b)\n    return 0\n").unwrap();
+    refused("fn run(point: &Point) -> U64:\n    let mut own = Point(1, 2)\n    let mut a = Seen(point, 1)\n    let mut b = Seen(&own, 2)\n    memory.exchange(&mut a, &mut b)\n    bump(&mut own)\n    return sum(a)\n", LENT);
     // A view is a type argument for any type parameter (docs/wasm-views.md): what it borrows
     // stays lent through the call.
     checked("fn same<T>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    return sum(same(Seen(point, 1)))\n").unwrap();

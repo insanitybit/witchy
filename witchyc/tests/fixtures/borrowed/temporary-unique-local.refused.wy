@@ -1,0 +1,26 @@
+// Refused: a local of a block, written into a value with no name and read back after it.
+import console
+
+type Seen<'a>:
+    n: &'a U64
+
+fn put<'m, 'a>(w: &'m mut Seen<'a>, n: &'a U64) -> &'a U64:
+    let old = w.n
+    w.n = n
+    return old
+
+fn give<'m, 'a>(w: &'m mut Seen<'a>, n: &'a U64) -> &'m mut Seen<'a>:
+    w.n = n
+    return w
+
+fn pass<'m>(n: &'m mut U64) -> &'m mut U64:
+    return n
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut out = &a
+    if a == 1:
+        let c: U64 = 4
+        out = put(&mut Seen(&c), &a)
+    console.print_int(*out)

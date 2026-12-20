@@ -217,7 +217,7 @@ impl Checker<'_> {
         let place = match &expr.kind {
             a::Expression::Name(_) => self.borrowed_place(expr)?,
             // A variant that holds nothing is a value, though it is written as a name.
-            a::Expression::Unary("&", target) if !mutable && (!Self::place_syntax(target)
+            a::Expression::Unary(op @ ("&" | "&mut"), target) if (*op == "&mut") == mutable && (!Self::place_syntax(target)
                 || matches!(&target.kind, a::Expression::Name(name) if !self.scope.contains_key(name) && self.layouts.has_variant(name))) => {
                 // A temporary: it gets a local of its own for the reference to point at.
                 if self.modelled() { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
@@ -227,7 +227,12 @@ impl Checker<'_> {
                 if owner && !self.droppable(value.ty) {
                     return Err(error("a borrowed temporary that must be ended by a call is bound with `let` first, so that it can be"));
                 }
-                let local = self.new_local(value.ty, false, None)?;
+                let local = self.new_local(value.ty, mutable, None)?;
+                // What a call writes there is held by no name. Nothing reads it again but a
+                // disposal, after the statement's other parts may have written what it borrows.
+                if mutable && self.disposal_reads(local.id) {
+                    return Err(error("a value with no name whose disposal reads what it borrows is not lent `&mut`, which could give it something else to borrow: bind it with `let mut` first"));
+                }
                 if owner {
                     let name = format!("?temporary{}", local.id);
                     self.scope.insert(name.clone(), local);
@@ -244,12 +249,19 @@ impl Checker<'_> {
                     }
                 } else { self.lent_copies.push(local.id); }
                 self.addressed.insert(local.id);
-                self.loan(local.id, false)?;
-                let place = Place { root: local.id, identity: local.id, root_ty: value.ty, ty: value.ty, pointer: false, mutable: false, projections: Vec::new() };
+                // One that a call may write holds what it is made of and what is written there, as
+                // a name would (`held_to_places`), until its statement ends.
+                if mutable && self.layouts.lends(value.ty) {
+                    let lent = self.carried[mark.min(self.carried.len())..].to_vec();
+                    self.lend_again(&lent);
+                    // The holder's, past the end of the call they were taken for (`keep`).
+                    self.joined.extend(&lent);
+                    self.holds.insert(local.id, Held::whole(lent));
+                }
+                self.loan(local.id, mutable)?;
+                let place = Place { root: local.id, identity: local.id, root_ty: value.ty, ty: value.ty, pointer: false, mutable, projections: Vec::new() };
                 return Ok(Expr { ty: expected, kind: Value::Stored(place, Box::new(value)) });
             }
-            a::Expression::Unary("&mut", target) if mutable && !Self::place_syntax(target) =>
-                return Err(error("a value with no name cannot be changed through a reference: bind it with `let mut` first")),
             a::Expression::Unary(op @ ("&" | "&mut"), target) => {
                 if (*op == "&mut") != mutable { return Err(error("borrow argument mutability mismatch")); }
                 // Address the binding itself only for an explicit borrow of a slot.

@@ -100,8 +100,18 @@ resref(&Point(n, 3))?`, or `f(resref(&Point(n, 3))?)`) end theirs where the `let
 statement ends too, so a name they bind may not keep a reference to one
 (`flow/let-else-keeps-unnamed*.refused.wy`, `flow/try-keeps-unnamed*.refused.wy`).
 
-`&mut 3` is refused (the change would be lost). A function with a contract borrows named
-values only. Fixture: `tests/fixtures/references/temporary.wy`.
+`&mut` lends one too (`bump(&mut Point(1, 2))`, `Point(4, 5).bump()`): the call writes it, and
+what it gives back may be used until the statement ends (`borrowed/temporary-unique*.wy`). One
+that holds references holds what the call writes into it as well. One whose disposal reads what it
+borrows is not lent `&mut`, since the call could give it something else to borrow.
+
+`let r = &Point(1, 2)` and `let r = &mut Point(1, 2)` keep the value as long as the scope of the
+`let`, which disposes of it if it owns something. The parser gives the value a name of its own
+(`Parser::outlives`), so every later rule is the one for names (`borrowed/temporary-let*.wy`).
+`r = &mut Point(1, 2)`, an assignment, is refused: no name ends the value.
+
+A function proved about an `Allocation` or a record's buffers borrows named values only.
+Fixture: `tests/fixtures/references/temporary.wy`.
 
 An owner with no name (`fill(&allocator, 10).len()`, `&make_string()`) is disposed of where
 the statement that made it ends, as a scope's end disposes of a name. Three rules follow:
@@ -464,8 +474,8 @@ whose own file changes it through `&self` with a memory primitive (`cell_set`, `
 reference stored in it. A move-only function parameter (`T: Any`) can take a unique
 loan, and so can a record, a tuple (which is how `split_at_mut` gives two unique slices), a sum,
 an array, and a `Vec`, `Box` or map. Two such values are
-exchanged through a function (`replace.replace`, or any `swap<T: Any>(a: &mut T, b: &mut T)`:
-`exchange/holder*.wy`). A walk over a `Vec<&T>` lends each slot as `&&T`
+exchanged by `memory.exchange`, `replace.replace` or any `swap<T: Any>(a: &mut T, b: &mut T)`
+(`exchange/direct*.wy`, `exchange/holder*.wy`). A walk over a `Vec<&T>` lends each slot as `&&T`
 (`reference-slots/vector.wy`). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
 

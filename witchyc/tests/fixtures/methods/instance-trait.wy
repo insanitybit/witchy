@@ -1,0 +1,14 @@
+// A trait for one instance of a library type.
+import console
+import vec
+
+trait Total:
+    fn total(self: &Self) -> U64
+
+impl Total for Vec<U64>:
+    fn total(self: &Vec<U64>) -> U64:
+        return self.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    using items: Vec<U64> = Vec.new():
+        console.print_int(items.total())

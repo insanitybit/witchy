@@ -600,7 +600,8 @@ impl Checker<'_> {
         if lent && !self.signatures.get(&function).is_some_and(|sig| !sig.view.is_empty() || matches!(sig.params.first(), Some(Ty::Borrow { .. })))
             && let Some(own) = self.reference_method(ty, method, args.len(), &callee.span)? {
             let first = match self.signatures[&own].params.first() {
-                Some(Ty::Borrow { mutable, pointee }) if matches!(pointee.ty(), Ty::Borrow { .. }) => a::Expr { kind: a::Expression::Unary(if *mutable { "&mut" } else { "&" }, receiver.clone()), span: receiver.span.clone() },
+                // (`&Self` of the trait's own method, where several impls could be meant.)
+                Some(Ty::Borrow { mutable, pointee }) if matches!(pointee.ty(), Ty::Borrow { .. }) || self.signatures[&own].required && matches!(pointee.ty(), Ty::Param { index: 0, .. }) => a::Expr { kind: a::Expression::Unary(if *mutable { "&mut" } else { "&" }, receiver.clone()), span: receiver.span.clone() },
                 _ => (**receiver).clone(),
             };
             return Ok(Some(call(own, Some(first))));
@@ -709,9 +710,6 @@ impl Checker<'_> {
         let Some(wanted) = signature.params.first().copied() else {
             return Err(Diagnostic::new("W0401", callee.span.clone(), "this function takes no receiver: call it on the type, `Type.name(...)`"));
         };
-        if matches!(wanted, Ty::Borrow { mutable: true, .. }) && !lent && !Self::place_syntax(receiver) {
-            return Err(Diagnostic::new("W0401", receiver.span.clone(), "this method changes its receiver, which must be a named value: bind it with `let mut` first"));
-        }
         let wrap = |operator: &'static str| a::Expr { kind: a::Expression::Unary(operator, receiver.clone()), span: receiver.span.clone() };
         let first = match wanted {
             Ty::Borrow { mutable, .. } if !lent => wrap(if mutable { "&mut" } else { "&" }),

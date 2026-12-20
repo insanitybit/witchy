@@ -1,0 +1,19 @@
+// Refused: a `Pair<T>` of any `T` is not a `Pair<U64>`.
+import console
+
+trait Area:
+    fn area(self: &Self) -> U64
+
+type Pair<T>:
+    a: T
+    b: T
+
+impl Area for Pair<U64>:
+    fn area(self: &Pair<U64>) -> U64:
+        return 2
+
+fn of<T>(pair: &Pair<T>) -> U64:
+    return Area.area(pair)
+
+fn main(console: Console<Write>):
+    console.print_int(of(&Pair(1, 2)))

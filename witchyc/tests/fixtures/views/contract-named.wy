@@ -1,0 +1,32 @@
+// What a name given a `&mut` writes is what the place holds after.
+import console
+
+type P:
+    x: U64
+    y: U64
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn set(at: &mut U64, v: U64):
+    ensures *at == v
+    proof:
+        auto
+    *at = v
+
+fn touch(at: &mut U64):
+    *at = 900
+
+fn a() -> U64:
+    let mut x: U64 = 4
+    let r = &mut x
+    *r = 7
+    let n = small(*r)
+    return small(x) + n
+
+fn main(console: Console<Write>):
+    console.print_int(a())

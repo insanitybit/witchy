@@ -10,3 +10,4 @@
 # header comment; Rust accepts each).
 tests/fixtures/borrowed/past-through-local.refused.wy main compiler-refuses-model-accepts  # a `&mut` held in a local lends the view and what the view borrows as one
 tests/fixtures/references/borrows-unbuilt.refused.wy choose compiler-refuses-model-accepts  # a returned sum not built at the `return` is held to every variant's lifetime
+tests/fixtures/references/reseated-field-lent.refused.wy main compiler-refuses-model-accepts  # a `&mut` field given another reference keeps what the old one lent

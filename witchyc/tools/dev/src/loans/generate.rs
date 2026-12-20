@@ -318,6 +318,28 @@ fn ties(seed: u64) -> String {
     body
 }
 
+/// Values with no name lent `&mut`: written by the call, given back for its result, or lent beside
+/// what they come to hold; two places that hold references exchanged in place; and a trait for
+/// two reference types.
+fn unnamed(seed: u64) -> String {
+    const STEPS: &[&str] = &[
+        "t = t + put(&mut Peek(1, &x), &y)", "t = t + put(&mut Peek(1, &z), &x)", "t = t + Peek(t, &y).bump(&z)", "t = t + raise(&mut 4)",
+        "let # = swap(&mut Peek(1, &x), &y)", "let # = swap(&mut Peek(1, &y), &z)", "let # = swap(&mut v, &z)", "t = t + *same(&mut Peek(1, &x), &y).f", "t = t + put(same(&mut Peek(1, &y), &x), &z)",
+        "let k# = same(&mut Peek(1, &x), &y)\n    t = t + *k#.f", "keep(&mut Peek(1, &x), &mut v)", "keep(&mut v, &mut Peek(1, &z))", "keep(&mut v, &mut w)",
+        "memory.exchange(&mut v, &mut w)", "memory.exchange(&mut v, &mut w)", "memory.exchange(&mut v.f, &mut w.f)", "memory.exchange(&mut v.n, &mut w.n)", "memory.exchange(&mut p, &mut q)",
+        "if t > 3:\n        memory.exchange(&mut v, &mut w)", "while t < 3:\n        t = t + 1\n        memory.exchange(&mut v, &mut w)", "let e# = &mut v\n    memory.exchange(e#, &mut w)",
+        "if t > 2:\n        let c# = t\n        let mut d# = Peek(1, &c#)\n        memory.exchange(&mut v, &mut d#)", "if t > 2:\n        let c# = t\n        t = t + put(&mut Peek(1, &c#), &x)",
+        "t = t + *@", "t = t + *@", "t = t + *v.f", "t = t + *w.f", "t = t + *p", "t = t + *q", "let i# = &y\n    t = t + twice(&i#)", "let i# = t == 2\n    let j# = &i#\n    t = t + twice(&j#)",
+        "x = 7", "y = 8", "z = 9", "t = t + y", "t = t + z",
+    ];
+    let mut random = Random::new(seed);
+    let mut body = String::from("\ntype Peek<'a>:\n    n: U64\n    f: &'a U64\n\nimpl<'a> Peek<'a>:\n    fn bump(self: &mut Peek<'a>, u: &'a U64) -> U64:\n        self.f = u\n        return *self.f\n\ntrait Area:\n    fn area(self: &Self) -> U64\n\nimpl Area for &U64:\n    fn area(self: &&U64) -> U64:\n        return **self\n\nimpl Area for &Bool:\n    fn area(self: &&Bool) -> U64:\n        return 1\n\nfn twice<T: Any + Area>(shape: &T) -> U64:\n    return shape.area() * 2\n\nfn raise(n: &mut U64) -> U64:\n    *n = *n + 1\n    return *n\n\nfn put<'a>(m: &mut Peek<'a>, u: &'a U64) -> U64:\n    (*m).f = u\n    return *(*m).f\n\nfn swap<'a>(m: &mut Peek<'a>, u: &'a U64) -> &'a U64:\n    let old = (*m).f\n    (*m).f = u\n    return old\n\nfn same<'m, 'a>(m: &'m mut Peek<'a>, u: &'a U64) -> &'m mut Peek<'a>:\n    (*m).f = u\n    return m\n\nfn keep<'a>(m: &mut Peek<'a>, o: &mut Peek<'a>):\n    (*m).f = (*o).f\n\nfn check_unnamed() -> U64:\n    let mut x: U64 = 1\n    let mut y: U64 = 2\n    let mut z: U64 = 3\n    let mut g: U64 = 4\n    let mut h: U64 = 5\n    let mut t: U64 = 0\n    let mut v = Peek(1, &x)\n    let mut w = Peek(2, &y)\n    let mut p = &mut g\n    let mut q = &mut h\n");
+    let count = 3 + random.below(6);
+    draw(&mut random, &mut body, STEPS, count, "r", |text| ["x =", "y =", "z ="].iter().any(|s| text.starts_with(s)));
+    body.push_str(random.choice(&["    return t\n", "    t = t + *v.f\n    return t\n", "    *p = 3\n    return t + h\n", "    return t + *w.f\n"]));
+    body
+}
+
 /// A function whose parameter holds `&mut`s: its fields assigned, read, lent on and returned
 /// through the parameter, through a second reference and by an index not known.
 fn cursors(seed: u64) -> String {
@@ -456,6 +478,7 @@ pub fn generate(seed: u64) -> Program {
         program.text = program.text.replacen("import vec\n", "import vec\nimport hashmap\n", 1);
         program.text.push_str(&maps(seed));
     }
+    if seed >= 2000 && seed % 32 == 19 { program.text.push_str(&unnamed(seed)); }
     if seed >= 2000 && seed % 16 == 11 {
         program.text = program.text.replacen("import vec\n", "import vec\nimport iter\n", 1);
         program.text.push_str(&steps(seed));

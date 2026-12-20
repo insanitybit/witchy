@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod premises;
 mod view;
 mod member;
+mod named;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message: &'static str) -> Diagnostic { Diagnostic::new("W0401", 0..0, message) }
@@ -551,6 +552,7 @@ fn function(
     functions: &[Function], types: &Types, function: &Function, split_diagnostics: bool,
     memory_sites: Option<&BTreeSet<u32>>,
 ) -> Result<(Vec<Goal>, bool, bool, bool, bool, BTreeSet<CheckSite>)> {
+    let function = &*named::resolved(types, function);
     let contract = scalar_contract(function);
     let mut parts = false;
     if let Some(contract) = contract {

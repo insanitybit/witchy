@@ -1165,19 +1165,21 @@ fn check_bodies(
 const ANY: FunctionId = FunctionId(u32::MAX - 1);
 
 /// Whether some type and trait argument list fits both impls' headers. An impl is for a type
-/// applied to its own parameters, so two for one type name share them by position; an impl for
-/// every type has the other's type as its one parameter.
+/// applied to its own parameters, so two for one type name share them by position, or for one
+/// instance, which has none; an impl for every type has the other's type as its one parameter.
 fn overlap(layouts: &mut Types, earlier: &Impl, later: &Impl) -> Result<bool> {
     let real = |i: &Impl| i.parameters.iter().take_while(|p| !p.contains('.')).count();
+    let one = earlier.instance(layouts) || later.instance(layouts);
     // The type both are for, over the parameters the comparison shares.
     let (count, shared) = match (earlier.blanket, later.blanket) {
         (true, false) => (real(later), later),
+        (false, false) if earlier.instance(layouts) => (real(later), later),
         _ => (real(earlier), earlier),
     };
     let read = |layouts: &mut Types, i: &Impl| -> Result<Vec<Ty>> {
         let own = if i.blanket && !shared.blanket { vec![shared.this] } else { (0..real(i)).map(|index| Ty::Param { owner: IMPL, index: index as u32 }).collect::<Vec<_>>() };
         let given: Vec<Ty> = own.into_iter().chain((0..i.parameters.len()).map(|index| Ty::Param { owner: ANY, index: index as u32 })).take(i.parameters.len().max(1)).collect();
-        i.arguments.iter().map(|t| layouts.substitute(*t, IMPL, &given)).collect()
+        one.then_some(&i.this).into_iter().chain(&i.arguments).map(|t| layouts.substitute(*t, IMPL, &given)).collect()
     };
     let (first, second) = (read(layouts, earlier)?, read(layouts, later)?);
     Ok(first.len() == second.len() && layouts.unifiable(&first, &second, IMPL, count, ANY))

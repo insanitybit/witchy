@@ -22,7 +22,7 @@ returned by value.
 
 Each argument is `&mut place` or a `&mut` reference. The checker requires: both
 can change (a `let mut`, or what a `&mut` points at); both hold a value now; one
-type; not a type that holds a reference; two different places; no reference
+type; two different places; no reference
 into either still in use (a reference to another field of the same value may
 be, as beside an assignment: `exchange/beside.wy`, `lent-field.refused.wy`);
 and the authority an assignment to each place would need. That last rule keeps sealing: a whole sealed value may be exchanged
@@ -31,6 +31,10 @@ type's fields may be written. Two fields of
 one value are different places when their paths part at a field
 (`memory.exchange(&mut (*pair).left, &mut (*pair).right)`); anything else on
 the same value is refused as overlapping.
+
+Two values that hold references may be exchanged. Each may then hold what the other borrowed, so
+the operation is checked as a call of `fn exchange<T: Any>(left: &mut T, right: &mut T)`, whose one
+`T` says exactly that; the function's body is the plain operation (`exchange/direct*.wy`).
 
 It is in the `memory` namespace, which a program cannot define, so library
 code that uses it cannot be captured by a function of the program's own. A

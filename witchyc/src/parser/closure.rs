@@ -414,7 +414,7 @@ impl Parser {
             let generator = std::mem::replace(&mut self.generator, false);
             let mut statements = Vec::new();
             let mut parsed = Ok(());
-            while !self.at(&Kind::Dedent) { match self.statement() { Ok(s) => statements.push(s), Err(e) => { parsed = Err(e); break; } } }
+            while !self.at(&Kind::Dedent) { parsed = self.statement_into(&mut statements); if parsed.is_err() { break; } }
             self.generator = generator;
             parsed?;
             self.expect(Kind::Dedent)?;

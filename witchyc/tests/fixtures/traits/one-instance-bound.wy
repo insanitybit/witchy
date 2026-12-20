@@ -1,0 +1,39 @@
+// What an associated type is, by the instance; and a supertrait asked of it.
+import console
+
+trait Named:
+    fn id(self: &Self) -> U64
+
+trait Seq: Named:
+    type Item
+    fn first(self: &Self) -> Self.Item
+
+type Pair<T>:
+    a: T
+    b: T
+
+impl<T> Named for Pair<T>:
+    fn id(self: &Pair<T>) -> U64:
+        return 7
+
+impl Seq for Pair<U64>:
+    type Item = Bool
+    fn first(self: &Pair<U64>) -> Bool:
+        return (*self).a == 3
+
+impl Seq for Pair<Bool>:
+    type Item = U64
+    fn first(self: &Pair<Bool>) -> U64:
+        if (*self).a:
+            return 11
+        return 12
+
+fn head<S: Seq<Item = U64>>(s: &S) -> U64:
+    return s.first() + s.id()
+
+fn main(console: Console<Write>):
+    let flags = Pair(true, false)
+    let numbers: Pair<U64> = Pair(3, 4)
+    console.print_int(head(&flags))
+    if numbers.first():
+        console.print_int(1)

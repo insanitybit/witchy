@@ -2120,7 +2120,6 @@ impl<'e, 'p> Body<'e, 'p> {
                     }
                     None if matches!(inner.kind, a::Expression::Index(..)) && let Some(call) = self.read_as(e, true) => self.expr(&call, expected),
                     None => {
-                        if mutable { return out("borrow of a value with no name", "&mut of a temporary"); }
                         let pointee_expected = match expected { Some(Ty::Borrow { pointee, .. }) => Some(pointee.ty()), _ => None };
                         let v = self.expr(inner, pointee_expected)?;
                         let t = self.val_ty(&v);
@@ -2129,8 +2128,8 @@ impl<'e, 'p> Body<'e, 'p> {
                         let stored = self.new_local("s", t)?;
                         self.pending.push(format!("(let {} {op_text})", self.lname(stored)));
                         self.stored.push(stored);
-                        let ty = self.borrow_ty(false, t)?;
-                        self.temp(format!("(& {})", self.lname(stored)), ty)
+                        let ty = self.borrow_ty(mutable, t)?;
+                        self.temp(format!("({op} {})", self.lname(stored)), ty)
                     }
                 }
             }
@@ -2476,6 +2475,8 @@ impl<'e, 'p> Body<'e, 'p> {
                     // `memory.exchange(&mut a, &mut b)`: two places of one type that holds no
                     // reference, each lent `&mut` for the call (calls.rs). Nothing comes back.
                     if n == "memory" && method == "exchange" && let [left, right] = args {
+                        // Of values that hold references: the call the checker makes of it.
+                        if self.settled_arguments(crate::parser::EXCHANGED).is_some() { return self.invoke(crate::parser::EXCHANGED, None, args, expected); }
                         let mut given = Vec::new();
                         for (arg, name) in [(left, "a"), (right, "b")] {
                             let v = self.expr(arg, None)?;
@@ -2672,13 +2673,12 @@ impl<'e, 'p> Body<'e, 'p> {
                     match rv {
                         Val::Place(p, _) => { let kw = if mutable { "&mut" } else { "&" }; let v = self.temp(format!("({kw} {})", self.place_text(&p)), ty)?; (v, ty) }
                         other => {
-                            if mutable { return out("borrow of a value with no name", key.to_string()); }
                             let o = self.operand(other, Use::Pass)?;
                             self.unnamed(t)?;
                             let stored = self.new_local("s", t)?;
                             self.pending.push(format!("(let {} {o})", self.lname(stored)));
                             self.stored.push(stored);
-                            let v = self.temp(format!("(& {})", self.lname(stored)), ty)?;
+                            let v = self.temp(format!("({} {})", if mutable { "&mut" } else { "&" }, self.lname(stored)), ty)?;
                             (v, ty)
                         }
                     }

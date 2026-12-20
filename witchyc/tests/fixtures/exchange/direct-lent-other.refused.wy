@@ -1,4 +1,4 @@
-// Refused: `memory.exchange` itself names two places and ties no lifetimes; a call does.
+// Refused: the same of the other.
 import console
 import replace
 
@@ -14,3 +14,5 @@ fn main(console: Console<Write>):
     let mut s = Seen(&a)
     let mut t = Seen(&b)
     memory.exchange(&mut s, &mut t)
+    a = 9
+    console.print_int(*t.n)

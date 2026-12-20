@@ -72,8 +72,8 @@ type, gives that instance methods. Each is an ordinary function whose
 parameters are of that instance, so calling it on another instance is refused
 as a type mismatch (`tests/fixtures/methods/instance-other.refused.wy`). A
 type's own methods are still one namespace across its instances: two instances
-cannot each have a method of one name (`instance-twice.refused.wy`), and a
-trait is implemented for every instance or none (`instance-trait.refused.wy`).
+cannot each have a method of one name (`instance-twice.refused.wy`). A trait may
+be implemented for one instance too ([wasm-traits.md](wasm-traits.md#one-instance-of-a-type)).
 Sealing is unchanged: such a block outside the type's file cannot reach its
 fields (`instance-sealed.refused.wy`).
 

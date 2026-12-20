@@ -1,0 +1,25 @@
+// An owner a `let` lends is disposed of where the name's scope ends, on every way out.
+import console
+import vec
+
+fn count(allocator: &Allocator, early: Bool) -> U64:
+    let items: &mut Vec<U64> = &mut Vec.new()
+    let _ = items.push_mut(allocator, 4)
+    if early:
+        let one = items.len()
+        return one
+    let _ = items.push_mut(allocator, 5)
+    let n = items.len()
+    return n
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(count(&allocator, true))
+    console.print_int(count(&allocator, false))
+    let mut i: U64 = 0
+    while i < 3:
+        i = i + 1
+        let items: &mut Vec<U64> = &mut Vec.new()
+        if i == 2:
+            continue
+        let _ = items.push_mut(&allocator, i)
+        console.print_int(items.len() + i)

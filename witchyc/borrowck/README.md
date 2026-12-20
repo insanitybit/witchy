@@ -868,6 +868,10 @@ message where it refuses. A compiler hole, which no class may cover, is listed s
 (`seed N FUNCTION CATEGORY # why`) until it is fixed, and such an entry that no longer
 happens among the seeds run fails the run.
 
+From seed 2000 some programs also have a function of one kind each: arrays, sums, vectors, maps,
+records that tie a `&mut`, cursors, captures, generators, and values with no name lent `&mut`,
+exchanged in place or called through a trait for one reference type (`unnamed`).
+
 On seeds 0 to 19999 (2026-12-19): 20000 programs and 121851 functions, 120251 of them inside the
 model (98.7%; most of the rest are elements lent in a `for` or a `match` the core has no form for).
 102788 agree-accept and 17334 agree-refuse. The model accepts every function the compiler

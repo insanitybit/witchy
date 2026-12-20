@@ -1,0 +1,9 @@
+// Refused: the value ends with the function.
+import console
+
+fn made() -> &'static U64:
+    let r = &(2 + 2)
+    return r
+
+fn main(console: Console<Write>):
+    console.print_int(*made())

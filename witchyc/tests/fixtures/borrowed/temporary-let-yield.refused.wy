@@ -1,0 +1,12 @@
+// Refused: a generator moves between steps, and the value is its own.
+import console
+
+gen fn steps() -> U64:
+    let r: &mut U64 = &mut 4
+    yield 1
+    *r = *r + 1
+    yield *r
+
+fn main(console: Console<Write>):
+    for n in steps():
+        console.print_int(n)

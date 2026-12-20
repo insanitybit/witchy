@@ -1,0 +1,23 @@
+// The name in a loop's condition and invariant.
+import console
+
+fn small(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    return n + 1
+
+fn a() -> U64:
+    ensures result <= 51
+    proof:
+        auto
+    let mut x: U64 = 4
+    let r = &mut x
+    while *r < 50:
+        invariant *r <= 50
+        *r = *r + 1
+    return small(x)
+
+fn main(console: Console<Write>):
+    console.print_int(a())

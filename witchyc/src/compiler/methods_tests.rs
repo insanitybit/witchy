@@ -42,7 +42,10 @@ fn a_copy_value_with_no_name_is_borrowed_where_it_is_written(){
     assert!(refused("fn pick(value: &U64) -> &U64:\n    return value\n\nfn run() -> U64:\n    let kept = pick(&7)\n    return *kept\n").contains("still borrowed where its statement ends"));
 }
 #[test]
-fn a_borrowed_temporary_is_shared_and_copy(){
-    assert!(refused("fn bump(value: &mut U64):\n    *value += 1\n\nfn run():\n    bump(&mut 3)\n").contains("bind it with `let mut`"));
-    assert!(refused("fn run():\n    Counter(1).bump()\n").contains("bind it with `let mut`"));
+fn a_value_with_no_name_is_lent_unique_for_its_statement(){
+    let bump="fn bump(value: &mut U64) -> &mut U64:\n    *value += 1\n    return value\n\n";
+    checked(&format!("{bump}fn run():\n    let n = *bump(&mut 3)\n    Counter(1).bump()\n")).unwrap();
+    checked(&format!("{bump}fn run() -> U64:\n    let r = &mut 3\n    *r = 4\n    return *r\n")).unwrap();
+    assert!(refused(&format!("{bump}fn run() -> U64:\n    let kept = bump(&mut 3)\n    return *kept\n")).contains("still borrowed where its statement ends"));
+    assert!(refused(&format!("{bump}fn run():\n    let mut n = 1\n    let mut r = &mut n\n    r = &mut 3\n")).contains("bind the value with `let mut` first"));
 }

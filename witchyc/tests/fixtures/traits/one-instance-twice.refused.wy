@@ -1,0 +1,20 @@
+// Refused: two impls for one instance.
+import console
+
+trait Area:
+    fn area(self: &Self) -> U64
+
+type Pair<T>:
+    a: T
+    b: T
+
+impl Area for &U64:
+    fn area(self: &&U64) -> U64:
+        return **self
+
+impl Area for &U64:
+    fn area(self: &&U64) -> U64:
+        return 2
+
+fn main(console: Console<Write>):
+    console.print_int(1)

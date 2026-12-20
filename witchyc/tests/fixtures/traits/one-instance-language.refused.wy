@@ -1,0 +1,13 @@
+// Refused: `==` calls `Pair.eq` by the type's name, one method for the whole type.
+import console
+import hash
+
+type Pair<T>:
+    a: T
+
+impl Eq for Pair<U64>:
+    fn eq(self: &Pair<U64>, other: &Pair<U64>) -> Bool:
+        return (*self).a == (*other).a
+
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -78,7 +78,7 @@ impl Suffix {
         Self { len: body.len(), last }
     }
     fn eligible(&self, name: &str, rest: &[a::Statement]) -> bool {
-        if name.starts_with('?') || (name.contains('#') && !super::iteration::sequence(name)) { return false; }
+        if (name.starts_with('?') && !name.starts_with(crate::parser::OUTLIVES)) || (name.contains('#') && !super::iteration::sequence(name)) { return false; }
         match &self.last {
             Some(last) => last.get(name).is_none_or(|&at| at < self.len - rest.len()),
             None => !names_in(rest, true, &mut |n| n == name),
@@ -221,7 +221,7 @@ impl Walk<'_> {
 /// own, but for the sequence a `for` took (iteration.rs `SEQUENCE`), which ends as a binding does.
 fn scoped(statement: &a::Statement) -> Option<Bound<'_>> {
     match statement {
-        a::Statement::Bind { name, value, .. } if super::iteration::sequence(name) => Some((name, value.span.clone())),
+        a::Statement::Bind { name, value, .. } if super::iteration::sequence(name) || name.starts_with(crate::parser::OUTLIVES) => Some((name, value.span.clone())),
         a::Statement::Bind { name, value, .. } | a::Statement::Guard { binding: name, value, .. } if !name.starts_with('?') && !name.contains('#') => Some((name, value.span.clone())),
         // `let name = value?`, and `let name = match ...:`, once written out.
         a::Statement::Choose { name, .. } if !name.starts_with('?') && !name.contains('#') => Some((name, 0..0)),

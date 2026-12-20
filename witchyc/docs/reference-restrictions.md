@@ -1,13 +1,13 @@
 # What references may not do, and why
 
-Each row was tried against the compiler on 2026-12-19. A restriction is one of four kinds:
+Each row was tried against the compiler on 2026-12-19. A restriction is one of two kinds:
 
 - **Soundness**: lifting it as it stands admits a program that reads freed or changed memory, or
   that uses authority no signature shows.
 - **Limit**: a bound on work or size, kept so checking stays predictable.
-- **Choice**: a sound rule could admit it. It is left out on purpose, and what to write instead does
-  the same.
-- **Not built**: a sound rule exists and the compiler does not have it yet.
+
+No row is left out by choice. In a few programs a rule is also applied more strictly than it need be;
+those are in the allowlists named at the end, each with its reason.
 
 | Refused | Kind | Why, and what to write |
 |---|---|---|
@@ -20,12 +20,11 @@ Each row was tried against the compiler on 2026-12-19. A restriction is one of f
 | References in work that starts a task or a thread | Soundness | The work may outlive the call: it is bounded `'static`. |
 | A `&mut` given for a plain `T` (`v.get(i)`, `Vec.filled`, `close`) | Soundness | A plain `T` is copied, and a `&mut` is never copied. A `T: Any` takes one: `at`, `at_mut`, `take_last_mut`, `discard`. |
 | A `&mut` (or an `&` into what it points at) used after it is written into what a parameter points at | Soundness | The caller reads it there once the function returns: `(*d).q = v`, then `*v = 3`. Use it first. |
-| `impl Trait for &U64`, a trait for one reference type | Choice | An impl is for every instance of its type, and one is never chosen over another. `impl<T: Any + Trait> Trait for &T` is written. |
 | A capability, or a reference to one, in an array | Soundness | An array's methods are generic over the element, and a capability is never a type argument: that is what lets `wasm-caps` and `pure fn` say exactly who holds authority (`capabilities/array*.refused.wy`). Use a record with a field for each, or a `Group` of connections. |
 | A record that holds a `&mut`, or a reference to what changes through `&`, in a function proved about an `Allocation` or a record's buffers | Soundness | Those proofs keep one value for each place, and a write through a second name for it would leave that value wrong. A record of `&` references is followed (`views/proof-buffer*.wy`), and a proof over numbers follows either. Pass the `&mut` as its own parameter. |
-| In a proof, what a place holds once a `&mut` to it is kept in a name, a record or a sum | Choice | A write through the kept reference may come at any later point. A proof forgets the number there, for a plain local too, and does not track which name points where; read the number into a local and test it. Written in place (`*r.n = v`) or lent to a call, a `&mut` in a record is followed as a `&mut` parameter is (`views/contract-field-unique*.wy`). |
-| `memory.exchange` of two values that hold references, written directly | Choice | It names two places and has no signature to tie what they hold. Call `replace.replace`, or a `swap<T: Any>` of your own (`exchange/holder*.wy`). |
-| `&mut` of a value with no name (`f(&mut Point(1, 2))`) | Choice | What is written there would be lost with the value, which is more often a mistake. Bind it with `let mut`. |
+| In a proof, what a place holds once a `&mut` to it is chosen by a branch, reached by an index, reseated, or kept in a record or a sum | Soundness | The write may reach any of several places, at any later point, and a number kept for one of them would be wrong. The proof forgets it (`views/contract-named-*.refused.wy`, `views/contract-field-unique-{option,kept}.refused.wy`): read it into a local and test it. A name given one `&mut`, once, is followed as the place itself (`views/contract-named*.wy`), and so is a `&mut` in a record written in place or lent to a call (`views/contract-field-unique*.wy`). |
+| `&mut` of a value with no name, kept past its statement by anything but the `let` that lends it | Soundness | The value is gone there, and so is what the reference points at (`borrowed/temporary-unique-kept.refused.wy`). `let r = &mut Point(1, 2)` keeps it as long as `r`'s scope (`borrowed/temporary-let.wy`). |
+| `&mut` of a value with no name whose disposal reads what it borrows | Soundness | The call could give it something else to borrow, which the disposal would read after it is gone. Bind it with `let`. |
 | More than 16 layers of reference in a written type | Limit | The bound on how deep any written type nests. |
 
 Records that borrow their own fields, and values that never move
