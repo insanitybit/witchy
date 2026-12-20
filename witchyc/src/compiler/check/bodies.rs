@@ -742,6 +742,7 @@ fn check_bodies(
                 clause_limit: std::cell::RefCell::new(None),
                 observed: Default::default(),
                 adopt: Vec::new(),
+                beyond: BTreeMap::new(),
                 opened_views: Vec::new(),
                 standing_copies: Vec::new(),
                 standing_taking: false,

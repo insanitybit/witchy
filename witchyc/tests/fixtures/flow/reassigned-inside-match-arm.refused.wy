@@ -1,0 +1,24 @@
+// One arm of two gives a new value.
+import console
+import option
+
+fn change(x: &mut U64):
+    *x += 1
+
+fn f(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    change(&mut a)
+    let k: Option<U64> = if n > 1: Some(n) else: None
+    match k:
+        Some(x):
+            r = &b
+            t += x
+        None:
+            t += 1
+    return t + *r
+
+fn main(console: Console<Write>):
+    console.print_int(f(1))

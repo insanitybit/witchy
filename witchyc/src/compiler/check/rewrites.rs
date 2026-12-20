@@ -118,6 +118,7 @@ impl Checker<'_> {
             overwrites: self.overwrites.clone(), addressed: self.addressed.clone(), paths: self.paths.clone(),
             own: (self.own.clone(), self.own_keeps.clone()),
             adopt: self.adopt.clone(),
+            beyond: self.beyond.clone(),
             calls: (self.calls.len(), self.sites.len(), self.call_spans.len()),
         }
     }
@@ -133,6 +134,7 @@ impl Checker<'_> {
         (self.overwrites, self.addressed, self.paths) = (saved.overwrites, saved.addressed, saved.paths);
         (self.own, self.own_keeps) = saved.own;
         self.adopt = saved.adopt;
+        self.beyond = saved.beyond;
         self.calls.truncate(saved.calls.0); self.sites.truncate(saved.calls.1); self.call_spans.truncate(saved.calls.2);
     }
     /// A local holding a shared reference to a Copy value.
@@ -266,6 +268,7 @@ pub(super) struct Snapshot {
     addressed: BTreeSet<u32>,
     paths: Vec<(u32, Vec<u32>)>,
     own: (std::rc::Rc<Reading>, Vec<usize>),
-    adopt: Vec<(String, u32)>,
+    adopt: Vec<(String, u32, crate::compiler::lending::Beyond)>,
+    beyond: BTreeMap<u32, crate::compiler::lending::Beyond>,
     calls: (usize, usize, usize),
 }

@@ -679,7 +679,7 @@ The last use is found inside the statement that makes it (`flow/last-use*.wy`):
   arguments are worked out in the order written, and one that only takes an address runs
   nothing.
 
-A loop's body runs again, so a use anywhere in it is a use after everything in it. A value
+A loop's body runs again, so a use in it is a use after everything that can come round to it. A value
 whose scope's end disposes of it, reading what it borrows, lends to that disposal. A call's
 early operands must be copied values that borrow nothing.
 
@@ -695,12 +695,15 @@ fn last(list: &mut List) -> &mut List:
     return cur
 ```
 
-Assigned in a block inside the one that declares it (a branch, a loop body), the local keeps
-its old loans as well (a weak update): another path may not assign it. Where the branches meet,
+Assigned in a block inside the one that declares it (a branch, a loop body), the local is in use
+there only while the value it has may still be read: later in the block, after it, or where a
+`break` or a `continue` goes (`flow/reassigned-inside.wy`). So `change(&mut a)` may stand between the
+last read of `r` and `r = &a`, in each round of a loop, and not where some path reads the old value
+(`flow/reassigned-inside-*.refused.wy`). Past the block the local holds what it held before it as well
+as what it was given: another path may not assign it. Where the branches meet,
 a local that holds its loans at several positions (`Pair<'a, 'b>`) and was given them at other
-positions on some path holds them at every position. A branch that leaves the function on every
-path (`return`) is the exception: nothing after it runs on its path, so a local assigned there
-is updated strongly, and what it held before is free in the rest of the branch
+positions on some path holds them at every position. Nothing after a branch that leaves the
+function runs on its path, so a local read in neither is free there
 (`flow/reassigned-in-leaving-branch.wy`).
 
 A loop is checked again, with each holder from outside it also holding what the previous pass

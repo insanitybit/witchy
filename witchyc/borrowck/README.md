@@ -956,8 +956,8 @@ each way out of a loop) is tested the same way. `loans owners` writes a random p
 seed that makes, lends, grows, hands on and binds again owned text under `if`, loops, `break`, `continue` and
 `return` (`tools/dev/src/loans/owners.rs`). It walks every path itself to say whether one reads text that is
 gone, and works out what the program prints. The run fails when a program with such a path is accepted,
-when one prints something else or fills a heap of three pages in 480 calls, and when one with no such
-path is refused for a reason not listed in `STRICT`.
+when one with no such path is refused, and when one prints something else or fills a heap of three
+pages in 480 calls.
 
 ```
 witchyc/target/release/loans owners --seeds 0:600

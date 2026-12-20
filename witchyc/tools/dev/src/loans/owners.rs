@@ -14,15 +14,6 @@ use crate::process::{Scratch, run};
 use crate::random::Random;
 use std::{collections::{BTreeMap, BTreeSet}, path::Path, process::Command, time::Duration};
 
-/// What a program right on every path is refused for, each a rule that is stricter than it need be
-/// (docs/reference-restrictions.md).
-const STRICT: &[&str] = &[
-    // A reference whose name is given another inside a branch or a loop is in use until there.
-    "this value is lent: a reference into it is still in use",
-    // The same, met where the owner's scope ends.
-    "still holds a reference into it (a value put into it through `&mut`, or assigned to it)",
-    "still holds an owner: hand it on, or close or discard it before returning",
-];
 const ROUNDS: u64 = 40;
 const STARTS: u64 = 12;
 const PRIME: u64 = 1_000_003;
@@ -152,7 +143,7 @@ impl Run {
     }
 }
 
-struct Writer { random: Random, names: usize }
+struct Writer { random: Random, names: usize, risk: f64 }
 impl Writer {
     fn fresh(&mut self) -> usize { self.names += 1; self.names }
     /// One of `all` that every state allows, or now and then any.
@@ -160,7 +151,7 @@ impl Writer {
         let first = states.first()?;
         let all: Vec<usize> = if names { first.names.keys().copied().collect() } else { first.owners.keys().copied().collect() };
         let good: Vec<usize> = all.iter().copied().filter(|n| states.iter().all(|s| if names { s.names[n].is_some() } else { s.owners[n] })).collect();
-        let from = if self.random.chance(0.004) { all } else { good };
+        let from = if self.random.chance(self.risk) { all } else { good };
         (!from.is_empty()).then(|| from[self.random.below(from.len())])
     }
     fn block(&mut self, mut states: States, depth: usize, looped: bool, count: usize) -> Vec<Stmt> {
@@ -200,7 +191,7 @@ impl Writer {
                         walk.one(&lap, states.clone());
                         let wrong = walk.wrong;
                         made = Some(lap);
-                        if !wrong || self.random.chance(0.02) { break; }
+                        if !wrong || self.random.chance(self.risk * 3.0) { break; }
                     }
                     made.into_iter().collect()
                 }
@@ -262,7 +253,7 @@ fn written(body: &[Stmt], depth: usize, out: &mut String) {
 
 /// A seed's program, what it prints where no path reads what is gone, and whether one does.
 pub fn program(seed: u64) -> (String, String, bool) {
-    let mut writer = Writer { random: Random::new(seed ^ 0x6f77_6e73), names: 0 };
+    let mut writer = Writer { random: Random::new(seed ^ 0x6f77_6e73), names: 0, risk: if seed % 3 == 2 { 0.05 } else { 0.004 } };
     let start = States::from([State::default()]);
     let count = writer.random.below(7) + 5;
     let mut body = vec![Stmt::Make { owner: writer.fresh(), size: 2, again: false }];
@@ -334,16 +325,16 @@ pub fn compare(comparer: &Comparer, host: &Path, seeds: std::ops::Range<u64>, jo
         let output = run(&mut build, Duration::from_secs(120))?.ok_or("a program took two minutes to compile")?;
         let found = if output.code != 0 {
             let why = output.stderr.lines().chain(output.stdout.lines()).find(|line| line.contains(": W")).unwrap_or(&output.stderr).to_owned();
-            if wrong { ("refused, and wrong on some path", None) } else { ("refused, and right on every path", Some((!STRICT.iter().any(|known| why.contains(known)), format!("seed {seed}: {why}")))) }
+            if wrong { ("refused, and wrong on some path", None) } else { ("refused, and right on every path", Some(format!("seed {seed}: refused, and no path reads text that is gone: {why}"))) }
         } else if wrong {
-            ("accepted, and wrong on some path", Some((true, format!("seed {seed}: accepted, and some path reads text that is gone"))))
+            ("accepted, and wrong on some path", Some(format!("seed {seed}: accepted, and some path reads text that is gone")))
         } else {
             let mut start = if native { Command::new(&built) } else { Command::new(host) };
             if !native { start.arg(&built).args(["--unmetered", "--memory-pages=4"]); }
             start.args(["--output", "--allocator"]);
             let output = run(&mut start, Duration::from_secs(60))?.ok_or("a program ran for a minute")?;
             if output.code == 0 && output.stdout == wanted { ("as worked out here", None) }
-            else { ("printed something else", Some((true, format!("seed {seed}: printed {:?} and not {wanted:?} {}", output.stdout, output.stderr)))) }
+            else { ("printed something else", Some(format!("seed {seed}: printed {:?} and not {wanted:?} {}", output.stdout, output.stderr))) }
         };
         if let (Some(save), (_, Some(_))) = (save, &found) { crate::write(&save.join(format!("{seed}.wy")), &source)?; }
         Ok(found)
@@ -353,9 +344,9 @@ pub fn compare(comparer: &Comparer, host: &Path, seeds: std::ops::Range<u64>, jo
     let shown: Vec<String> = counts.iter().map(|(kind, count)| format!("{count} {kind}")).collect();
     println!("{} programs of owners: {}", found.len(), shown.join(", "));
     let mut agreed = true;
-    for (fails, what) in found.iter().filter_map(|(_, what)| what.as_ref()) {
-        if *fails { println!("FAIL: {what}"); agreed = false; }
-        else if save.is_some() { println!("strict: {what}"); }
+    for failure in found.iter().filter_map(|(_, failure)| failure.as_ref()) {
+        println!("FAIL: {failure}");
+        agreed = false;
     }
     Ok(agreed)
 }

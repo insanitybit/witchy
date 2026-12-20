@@ -9024,3 +9024,26 @@ back after it. And a branch that leaves the loop ends what the loop last reads, 
 does: each of its paths must end in a `break`, a `return` or a trap, with no `continue` in it.
 
 **Tested** by `loans owners`, which works out each path for itself. It found the second of these.
+
+## A reference is in use while its value may be read (2026-12-20)
+
+`loans owners` refused 41 programs of 1,600 that are right on every path, nearly all for one reason. A name was in use to
+the last statement that named it, unless the same block assigned it. So `change(&mut a)` between the
+last read of `r` and an `r = &a` was accepted in a straight line and refused in a loop.
+
+**Read backwards.** `lending::last_live` now works out, from a block's end to its start, whether the value a
+name has may be read: through branches, loops to their fixpoint, `break` and `continue`. An
+assignment ends it wherever it is written. This is what the model does with the control-flow graph, on the tree.
+
+**A block takes the name over.** A branch or a loop's body that assigns a name lends through it as the block that
+made it does, told where the name is read beyond the block: after it, at its `break` and at its `continue`
+(`Beyond`). At the block's end the name is given back what it held before as well, so the joins, the loop's
+passes and the counts of loans are what they were. A jump counts as a read where it leads to one. Without
+that, a `continue` in a branch that never names `r` would take its new value to the loop's head unseen
+(`flow/reassigned-inside-continue.refused.wy`).
+
+**Only where needed.** A name bound once takes the old way, and so does a block that assigns none, except around a
+loop with a statement that leaves it: what follows the last read there cannot come round to it. Every
+fixture accepted before compiles to the same bytes, for between none and 0.5% more instructions.
+
+`loans owners` now accepts no refusal of a program that is right on every path.

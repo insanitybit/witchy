@@ -55,7 +55,7 @@ impl Checker<'_> {
                 if matches!(payload, Ty::Borrow { .. }) { held.through = inner.map(|inner| self.known_inner(lent, inner.clone())); }
                 self.holds.insert(local.id, held);
                 if let Some(declared) = declared { self.declared_locals.insert(local.id, declared); }
-                self.adopt.push((name.clone(), local.id));
+                self.adopt.push((name.clone(), local.id, Default::default()));
             }
             Some(local.id)
         } else {

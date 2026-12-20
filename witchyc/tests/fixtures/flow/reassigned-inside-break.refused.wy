@@ -1,0 +1,22 @@
+// The `break` leaves before `r` is given a new value, and it is read after the loop.
+import console
+import option
+
+fn change(x: &mut U64):
+    *x += 1
+
+fn f(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    for i in 0..4:
+        t += *r
+        change(&mut a)
+        if i == n:
+            break
+        r = &a
+    return t + *r
+
+fn main(console: Console<Write>):
+    console.print_int(f(1))

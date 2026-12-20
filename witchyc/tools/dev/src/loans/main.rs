@@ -42,8 +42,7 @@ programs. --execute builds and runs those the compiler accepts and the model ref
 for, which is to agree with it. --save keeps the two where they do not.
 
 `owners` compiles and runs a random program for each seed whose owners are given up on some paths,
-against what is worked out here of each path. --save keeps those that differ, and says why each
-program that is right on every path is refused.
+against what is worked out here of each path. --save keeps those that differ.
 
 A disagreement fails the run unless the allowlist names it.";
 

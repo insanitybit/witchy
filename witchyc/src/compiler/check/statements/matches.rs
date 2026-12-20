@@ -9,6 +9,8 @@ impl Checker<'_> {
         watch: &mut Vec<(usize, u32)>,
         index: usize,
         around: &[a::Statement],
+        tracked: (&[(String, u32)], bool),
+        beyond: &dyn Fn(&Self, &str, u32) -> crate::compiler::lending::Beyond,
     ) -> Result<(Stmt, bool)> {
         let matched_at = value.span.clone();
         let try_site = value.span.clone();
@@ -235,7 +237,7 @@ impl Checker<'_> {
             let body = &arm.expect("checked above").body;
             let unmentioned = |this: &Self, local: u32| {
                 let mut names = this.scope.iter().filter(|(_, held)| held.id == local).map(|(name, _)| name);
-                names.next().is_some_and(|name| !crate::compiler::lending::held(body, name, this.disposal_reads(local))) && names.next().is_none()
+                names.next().is_some_and(|name| !crate::compiler::lending::held(body, name, this.disposal_reads(local))) && names.next().is_none() && !this.beyond.get(&local).is_some_and(|beyond| beyond.any())
             };
             let mut unread: Vec<u32> = watch.iter().filter(|(at, local)| *at == index && unmentioned(self, *local)).map(|(_, local)| *local).collect();
             // An arm that leaves the function on every path runs nothing after this
@@ -252,6 +254,7 @@ impl Checker<'_> {
             if leaves { self.adopt_read_holders(body); }
             let mut back = if leaves { Vec::new() } else { self.lend_to_branch(watch, index, body) };
             if !leaves { back.extend(self.lend_to_leaving(body)); }
+            let assigned = if leaves { Vec::new() } else { self.lend_assigned(tracked, body, beyond) };
             let own = parts.as_ref().map(|parts| parts[tag].as_slice()).unwrap_or(&lent);
             let outer_try = self.try_exit.clone();
             if arm.expect("checked above").binding.as_deref() == Some(crate::compiler::early_exit::ERROR) { self.try_exit = Some(try_site.clone()); }
@@ -262,6 +265,7 @@ impl Checker<'_> {
             // (With what was last read in this match ended, as it is where the arm ends.)
             cleanups.push(if arm_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) });
             self.give_back(back);
+            self.give_back_assigned(assigned);
             for (local, held) in restore {
                 if self.holds.contains_key(&local) { continue; }
                 self.lend_again(&held.loans);

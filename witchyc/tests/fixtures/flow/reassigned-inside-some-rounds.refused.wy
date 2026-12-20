@@ -1,0 +1,21 @@
+// Only some rounds give `r` a new value, so the next may read the old one.
+import console
+import option
+
+fn change(x: &mut U64):
+    *x += 1
+
+fn f(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    for i in 0..4:
+        t += *r
+        change(&mut a)
+        if i > 1:
+            r = &a
+    return t
+
+fn main(console: Console<Write>):
+    console.print_int(f(1))

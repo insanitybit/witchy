@@ -12,20 +12,92 @@ pub(super) fn last_held(body: &[a::Statement], from: usize, name: &str, disposed
     let _loan_time = super::loan_time::span();
     (from..body.len()).rev().find(|index| statement(&body[*index], name, disposed))
 }
+/// Where a name's value may be read once a block is left: after it, and where a `break` and a
+/// `continue` that leave it go. None of them for a name the block itself made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Beyond { pub after: bool, pub at_break: bool, pub at_continue: bool }
+impl Beyond {
+    pub fn any(self) -> bool { self.after || self.at_break || self.at_continue }
+}
+/// The index `last_live` gives for a value still read once the block is left.
+pub(super) const BEYOND: usize = usize::MAX;
+
 /// As `last_held`, for a local that an assignment gives new loans (strong update, OWNERSHIP-
-/// DESIGN §4): its value is live only up to its last read before an assignment of this block,
-/// `name = value` with a `value` that does not read it. What comes after that statement reads
-/// the new value, which holds loans of its own from there.
-pub(super) fn last_live(body: &[a::Statement], from: usize, name: &str, disposed: bool) -> Option<usize> {
+/// DESIGN §4): the last statement at or after `from` that the value held at `from` may reach
+/// before it is read for the last time. `name = value` with a `value` that does not read it ends it,
+/// in a branch or a loop's body for the paths that come there. What is read after that is the
+/// new value, which holds loans of its own from there.
+pub(super) fn last_live(body: &[a::Statement], from: usize, name: &str, beyond: Beyond) -> Option<usize> {
     let _loan_time = super::loan_time::span();
-    let mut last = None;
-    for (index, s) in body.iter().enumerate().skip(from) {
-        if let a::Statement::Assign { target, operation: "=", value } = s
-            && matches!(&target.kind, a::Expression::Name(n) if n == name) && !expr(value, name) { break; }
-        if statement(s, name, disposed) { last = Some(index); }
+    let mut last = beyond.after.then_some(BEYOND);
+    let mut read = beyond.after;
+    for (index, s) in body.iter().enumerate().skip(from).rev() {
+        let before = live(s, name, Beyond { after: read, ..beyond });
+        if before && !read { last = Some(index); } else if !before { last = None; }
+        read = before;
     }
     last
 }
+/// Whether the value `name` has before the block may be read, in it or after.
+pub(super) fn live_before(body: &[a::Statement], name: &str, beyond: Beyond) -> bool {
+    body.iter().rev().fold(beyond.after, |after, s| live(s, name, Beyond { after, ..beyond }))
+}
+/// Whether the value `name` has where a loop goes round may be read: by its condition, by its
+/// body, or after it.
+pub(super) fn live_at_head(condition: Option<&a::Expr>, invariants: &[a::Expr], body: &[a::Statement], name: &str, after: bool) -> bool {
+    let named = after || condition.is_some_and(|e| expr(e, name)) || invariants.iter().any(|e| expr(e, name));
+    named || live_before(body, name, Beyond { after: false, at_break: after, at_continue: false })
+}
+fn live(s: &a::Statement, name: &str, beyond: Beyond) -> bool {
+    use a::Statement as S;
+    match s {
+        S::Assign { target, operation: "=", value } if matches!(&target.kind, a::Expression::Name(n) if n == name) => expr(value, name),
+        S::Return(value, _) => value.as_ref().is_some_and(|v| expr(v, name)),
+        S::Break(_) => beyond.at_break,
+        S::Continue(_) => beyond.at_continue,
+        S::Unreachable(_) => false,
+        S::Guard { value, failure, .. } => expr(value, name) || beyond.after || live_before(&failure.body, name, beyond),
+        S::While { condition, invariants, body } => live_at_head(Some(condition), invariants, body, name, beyond.after),
+        S::For { start, end, invariants, body, .. } => expr(start, name) || end.as_ref().is_some_and(|e| expr(e, name)) || live_at_head(None, invariants, body, name, beyond.after),
+        S::If { condition, yes, no } => expr(condition, name) || live_before(yes, name, beyond) || live_before(no, name, beyond),
+        S::Match { value, arms } => expr(value, name) || arms.is_empty() && beyond.after || arms.iter().any(|arm| live_before(&arm.body, name, beyond)),
+        S::Choose { inner, .. } => live(inner, name, beyond),
+        S::Using { value, body, .. } => expr(value, name) || live_before(body, name, beyond),
+        S::Block(body) => live_before(body, name, beyond),
+        _ => beyond.after || statement(s, name, false),
+    }
+}
+/// Whether a loop in the statement has a body that a statement of its own leaves: what comes before
+/// that may be on no way back to what the loop read.
+pub(super) fn loop_leaves(s: &a::Statement) -> bool {
+    use a::Statement as S;
+    let any = |body: &[a::Statement]| body.iter().any(loop_leaves);
+    match s {
+        S::While { body, .. } | S::For { body, .. } => body.iter().any(|s| matches!(s, S::Return(..) | S::Break(_) | S::Unreachable(_))) || any(body),
+        S::If { yes, no, .. } => any(yes) || any(no),
+        S::Match { arms, .. } => arms.iter().any(|arm| any(&arm.body)),
+        S::Guard { failure, .. } => any(&failure.body),
+        S::Using { body, .. } | S::Block(body) => any(body),
+        S::Choose { inner, .. } => loop_leaves(inner),
+        _ => false,
+    }
+}
+/// Whether `name = value` is written anywhere in the block.
+pub(super) fn assigns(body: &[a::Statement], name: &str) -> bool { body.iter().any(|s| gives(s, name)) }
+fn gives(s: &a::Statement, name: &str) -> bool {
+    use a::Statement as S;
+    match s {
+        S::Assign { target, operation: "=", .. } => matches!(&target.kind, a::Expression::Name(n) if n == name),
+        S::Guard { failure, .. } => assigns(&failure.body, name),
+        S::If { yes, no, .. } => assigns(yes, name) || assigns(no, name),
+        S::Match { arms, .. } => arms.iter().any(|arm| assigns(&arm.body, name)),
+        S::While { body, .. } | S::For { body, .. } | S::Using { body, .. } | S::Block(body) => assigns(body, name),
+        S::Choose { inner, .. } => gives(inner, name),
+        _ => false,
+    }
+}
+/// Whether the statement holds others, and one of them is `name = value`.
+pub(super) fn assigns_inside(s: &a::Statement, name: &str) -> bool { !matches!(s, a::Statement::Assign { .. }) && gives(s, name) }
 /// Whether a function's body or clauses use `name` anywhere.
 pub(super) fn function_names(f: &a::Function, name: &str) -> bool {
     fn clause(p: &a::Postcondition, name: &str) -> bool {

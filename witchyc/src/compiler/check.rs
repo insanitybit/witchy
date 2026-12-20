@@ -562,7 +562,9 @@ struct Checker<'a> {
     /// `return` is named with the `?` that leaves, and `using` is suggested.
     try_exit: Option<std::ops::Range<usize>>,
     /// Match binders that take over the loans of the value matched, for the arm's block to release.
-    adopt: Vec<(String, u32)>,
+    adopt: Vec<(String, u32, crate::compiler::lending::Beyond)>,
+    /// Of the names the blocks being checked took over, where each is read beyond its block.
+    beyond: BTreeMap<u32, crate::compiler::lending::Beyond>,
     /// A `let` just checked, whose value's loans become the local's.
     bound: Option<(String, u32)>,
     /// The names an opening just bound to parts that hold a reference (`Two(a, b)` of two

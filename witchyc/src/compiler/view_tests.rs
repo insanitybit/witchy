@@ -156,9 +156,10 @@ fn a_view_variable_is_given_new_loans_in_place_of_its_old_ones() {
     // after it, which lives as long.
     checked("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen = Seen(b, 2)\n    return sum(seen)\n").unwrap();
     checked("fn run(a: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    let local = Point(3, 4)\n    seen = Seen(&local, 2)\n    return sum(seen)\n").unwrap();
-    // Assigned in a block inside its own, it keeps its old loans as well: `b` is still lent
-    // when it is changed on the next pass.
-    refused("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut b = Point(3, 4)\n    let mut seen = Seen(&a, 1)\n    let mut total: U64 = 0\n    for round in 0..3:\n        total += sum(seen)\n        bump(&mut b)\n        seen = Seen(&b, 2)\n    return total\n", LENT);
+    // Assigned in a loop's body: `b` is free once `seen` is read for the last time in a round, and
+    // still lent at the start of the next.
+    checked("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut b = Point(3, 4)\n    let mut seen = Seen(&a, 1)\n    let mut total: U64 = 0\n    for round in 0..3:\n        total += sum(seen)\n        bump(&mut b)\n        seen = Seen(&b, 2)\n    return total\n").unwrap();
+    refused("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut b = Point(3, 4)\n    let mut seen = Seen(&a, 1)\n    let mut total: U64 = 0\n    for round in 0..3:\n        bump(&mut b)\n        total += sum(seen)\n        seen = Seen(&b, 2)\n    return total\n", LENT);
     // The loans it holds do not end at the assignment.
     refused("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let mut seen = Seen(&point, 0)\n    seen = Seen(seen.point, 2)\n    bump(&mut point)\n    return sum(seen)\n", LENT);
     // A reference field, or a view inside a record, is assigned too: the whole variable keeps

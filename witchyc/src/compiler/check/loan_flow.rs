@@ -1,3 +1,4 @@
+use crate::compiler::lending::Beyond;
 use super::*;
 
 impl Checker<'_> {
@@ -583,7 +584,7 @@ impl Checker<'_> {
             let disposed = self.disposal_reads(local);
             let mut names = self.scope.iter().filter(|(_, held)| held.id == local).map(|(name, _)| name.clone());
             let (Some(name), None) = (names.next(), names.next()) else { continue };
-            if crate::compiler::lending::held(body, &name, disposed) && !self.adopt.iter().any(|(_, adopted)| *adopted == local) { self.adopt.push((name, local)); }
+            if crate::compiler::lending::held(body, &name, disposed) && !self.adopt.iter().any(|(_, adopted, _)| *adopted == local) { self.adopt.push((name, local, Default::default())); }
         }
     }
     /// What a refusal of a use of `root` adds where a holder that its scope's end discards,
@@ -630,7 +631,7 @@ impl Checker<'_> {
     /// written use, or the disposal its scope's end makes where that reads what it borrows.
     pub(super) fn last_use(&self, body: &[a::Statement], from: usize, name: &str, local: u32) -> Option<usize> {
         let _loan_time = crate::compiler::loan_time::span();
-        if self.locals.get(local as usize).is_some_and(|held| self.rebinds(held)) { return crate::compiler::lending::last_live(body, from, name, false); }
+        if self.locals.get(local as usize).is_some_and(|held| (held.mutable || self.beyond.contains_key(&local)) && self.rebinds(held)) { return crate::compiler::lending::last_live(body, from, name, self.beyond.get(&local).copied().unwrap_or_default()); }
         crate::compiler::lending::last_held(body, from, name, self.disposal_reads(local))
     }
     /// A value written through `&mut` into a place this local holds itself (`all.push_mut(&a)`
@@ -888,7 +889,7 @@ impl Checker<'_> {
             let disposed = self.disposal_reads(*local);
             let mut names = self.scope.iter().filter(|(_, held)| held.id == *local).map(|(name, _)| name);
             names.next().is_some_and(|name| !blocks.iter().any(|block| crate::compiler::lending::held(block, name, disposed))) && names.next().is_none()
-        }) || (*at > index && self.moved_away(*local, body, index))).map(|(_, local)| *local).collect();
+        } && !self.beyond.get(local).is_some_and(|beyond| beyond.any())) || (*at > index && self.moved_away(*local, body, index))).map(|(_, local)| *local).collect();
         watch.retain(|(_, local)| !finished.contains(local));
         for local in finished { self.drop_holder(local); }
     }
@@ -911,11 +912,48 @@ impl Checker<'_> {
         let mut back = Vec::new();
         for (name, local) in self.last_here(watch, index) {
             let Some(held) = self.holds.get(&local).cloned() else { continue };
-            if self.adopt.iter().any(|(_, adopted)| *adopted == local) { continue; }
+            if self.adopt.iter().any(|(_, adopted, _)| *adopted == local) { continue; }
             back.push((local, held));
-            if crate::compiler::lending::held(branch, &name, false) { self.adopt.push((name, local)); } else { self.drop_holder(local); }
+            // (Read where a jump out of the branch goes, it is in use until there.)
+            let beyond = Beyond { after: false, ..self.beyond.get(&local).copied().unwrap_or_default() };
+            if beyond.any() || crate::compiler::lending::held(branch, &name, false) { self.adopt.push((name, local, beyond)); } else { self.drop_holder(local); }
         }
         back
+    }
+    /// Before a branch or a loop's body: each name of the block being checked (`tracked`) that it
+    /// gives a new value, or every one where `all` (a loop there may not go round: `loop_leaves`), lends in it only while the value it has there may be read, and from then
+    /// what the new one borrows. `beyond`: where the name is read once the branch is left. What each
+    /// held is given back after (`give_back_assigned`), so past the branch it holds both.
+    pub(super) fn lend_assigned(&mut self, (tracked, all): (&[(String, u32)], bool), branch: &[a::Statement], beyond: &dyn Fn(&Self, &str, u32) -> Beyond) -> Vec<(u32, Held)> {
+        let mut back = Vec::new();
+        for (name, local) in tracked {
+            if !all && !crate::compiler::lending::assigns(branch, name) || self.adopt.iter().any(|(_, adopted, _)| adopted == local) { continue; }
+            let Some(held) = self.holds.get(local).cloned() else { continue };
+            let beyond = beyond(self, name, *local);
+            back.push((*local, held));
+            self.adopt.push((name.clone(), *local, beyond));
+        }
+        back
+    }
+    pub(super) fn give_back_assigned(&mut self, back: Vec<(u32, Held)>) {
+        for (local, before) in back {
+            let Some(now) = self.holds.get_mut(&local) else {
+                self.lend_again(&before.loans);
+                self.holds.insert(local, before);
+                continue;
+            };
+            let missing: Vec<u32> = before.loans.iter().copied().filter(|loan| !now.loans.contains(loan)).collect();
+            now.loans.extend(missing.iter().copied());
+            (now.positions, now.variants, now.through) = (None, None, None);
+            self.lend_again(&missing);
+            self.joins += 1;
+        }
+    }
+    /// The names `lend_assigned` may lend: those of the block being checked that a new value
+    /// gives new loans, and those it took over. `fixed`: those bound once as well.
+    pub(super) fn tracked(&self, watch: &[(usize, u32)], adopted: &[u32], outside: &BTreeMap<String, Local>, fixed: bool) -> Vec<(String, u32)> {
+        self.scope.iter().filter(|(name, local)| (local.mutable || fixed) && (adopted.contains(&local.id) || !outside.contains_key(*name) || watch.iter().any(|(_, held)| *held == local.id)) && self.rebinds(local))
+            .map(|(name, local)| (name.clone(), local.id)).collect()
     }
     /// After the branch `lend_to_branch` lent to.
     pub(super) fn give_back(&mut self, back: Vec<(u32, Held)>) {

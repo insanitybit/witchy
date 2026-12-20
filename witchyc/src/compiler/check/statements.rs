@@ -2,6 +2,7 @@ mod assignments;
 mod matches;
 
 use super::diagnostics::shadowed;
+use crate::compiler::lending::{BEYOND, Beyond};
 use super::loan_flow::{grown_between, merge_grown};
 use super::*;
 
@@ -84,10 +85,10 @@ impl Checker<'_> {
         }
         let mut back = Vec::new();
         for (at, (local, name)) in ending.iter().enumerate() {
-            if ending.iter().enumerate().any(|(k, (other, _))| k != at && other == local) || self.adopt.iter().any(|(_, adopted)| adopted == local) { continue; }
+            if ending.iter().enumerate().any(|(k, (other, _))| k != at && other == local) || self.adopt.iter().any(|(_, adopted, _)| adopted == local) { continue; }
             let Some(held) = self.holds.get(local).cloned() else { continue };
             back.push((*local, held));
-            if crate::compiler::lending::held(branch, name, false) { self.adopt.push((name.clone(), *local)); } else { self.drop_holder(*local); }
+            if crate::compiler::lending::held(branch, name, false) { self.adopt.push((name.clone(), *local, Default::default())); } else { self.drop_holder(*local); }
         }
         back
     }
@@ -369,7 +370,9 @@ impl Checker<'_> {
     }
     pub(super) fn block(&mut self, body: &[a::Statement]) -> Result<(Vec<Stmt>, bool)> {
         let looping = self.loop_starts.len();
+        let beyond = self.beyond.clone();
         let checked = self.nested(|this| this.block_inner(body));
+        self.beyond = beyond;
         self.loop_starts.truncate(looping);
         checked.map_err(|mut e| {
             // Statement-level refusals name the nearest expression already visited.
@@ -393,8 +396,9 @@ impl Checker<'_> {
         // Holders from around a branch that leaves the function, which this block, the branch,
         // takes over: nothing after it runs on its path, so one assigned here is given new loans
         // in place of its old ones, as a local of the block is (review of stage B1, `r3`).
-        let adopted: Vec<u32> = self.adopt.iter().map(|(_, local)| *local).collect();
-        for (name, local) in std::mem::take(&mut self.adopt) {
+        let adopted: Vec<u32> = self.adopt.iter().map(|(_, local, _)| *local).collect();
+        for (name, local, beyond) in std::mem::take(&mut self.adopt) {
+            if beyond.any() { self.beyond.insert(local, beyond); } else { self.beyond.remove(&local); }
             match self.last_use(body, 0, &name, local) {
                 Some(last) => watch.push((last, local)),
                 None => self.drop_holder(local),
@@ -443,6 +447,20 @@ impl Checker<'_> {
             self.loop_starts.truncate(looping);
             if matches!(stmt, a::Statement::While { .. } | a::Statement::For { .. }) { self.loop_starts.push(self.locals.len() as u32); }
             if index > 0 { self.standing_settled(&watch, index - 1)?; self.settle(&mut watch, index - 1, body); }
+            // The names a branch or a loop's body in this statement may give a new value. One whose
+            // old value is read no more holds nothing here, and what the paths give it after.
+            let all = crate::compiler::lending::loop_leaves(stmt);
+            let tracked = if matches!(stmt, a::Statement::If { .. } | a::Statement::While { .. } | a::Statement::For { .. } | a::Statement::Match { .. } | a::Statement::Choose { .. } | a::Statement::Block(_)) { self.tracked(&watch, &adopted, &saved, all) } else { Vec::new() };
+            let tracked = (tracked.as_slice(), all);
+            let beyond = |this: &Self, name: &str, local: u32| {
+                let own = this.beyond.get(&local).copied().unwrap_or_default();
+                Beyond { after: crate::compiler::lending::live_before(&body[index + 1..], name, own), ..own }
+            };
+            for (name, local) in tracked.0 {
+                if self.holds.contains_key(local) || !crate::compiler::lending::assigns_inside(stmt, name) { continue; }
+                self.holds.insert(*local, Held::default());
+                watch.push((self.last_use(body, index + 1, name, *local).unwrap_or(index), *local));
+            }
             // Disposals a scope's end asks for, then a value that leaves, which may read one of
             // the owners: where one is to be made, the value is worked out first.
             if let Some((end, first)) = self.late_disposals(body, index, &mut ordinary_end) {
@@ -892,8 +910,10 @@ impl Checker<'_> {
                 }
                 a::Statement::Block(inner) => {
                     let back = self.lend_to_branch(&watch, index, inner);
+                    let assigned = self.lend_assigned(tracked, inner, &beyond);
                     let (inner, inner_returns) = self.block(inner)?;
                     self.give_back(back);
+                    self.give_back_assigned(assigned);
                     out.extend(inner);
                     returns |= inner_returns;
                 }
@@ -1107,6 +1127,7 @@ impl Checker<'_> {
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } self.adopt_read_holders(yes); }
                     let mut back = if yes_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, yes) };
                     if !yes_leaves { back.extend(self.lend_to_leaving(yes)); }
+                    let assigned = if yes_leaves { Vec::new() } else { self.lend_assigned(tracked, yes, &beyond) };
                     let jumped_mark = (self.jump_released.len(), self.jump_given.len());
                     let (mut yes, yes_returns) = self.block(yes)?;
                     self.restore_jumped(jumped_mark, yes_returns);
@@ -1116,6 +1137,7 @@ impl Checker<'_> {
                     // was last read in this `if` has ended by here, so it is given back after.)
                     let yes_cleanup = if yes_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) };
                     self.give_back(back);
+                    self.give_back_assigned(assigned);
                     let yes_loans = self.loan_change(&loans);
                     let yes_holds = self.holds.clone();
                     self.loans = loans.clone();
@@ -1125,6 +1147,7 @@ impl Checker<'_> {
                     if no_leaves { for local in self.unread_holders(no) { self.drop_holder(local); } self.adopt_read_holders(no); }
                     let mut back = if no_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, no) };
                     if !no_leaves { back.extend(self.lend_to_leaving(no)); }
+                    let assigned = if no_leaves { Vec::new() } else { self.lend_assigned(tracked, no, &beyond) };
                     let (mut no, no_returns) = self.block(no)?;
                     self.restore_jumped(jumped_mark, no_returns);
                     if !yes_returns && !no_returns {
@@ -1143,6 +1166,7 @@ impl Checker<'_> {
                         }
                     }
                     self.give_back(back);
+                    self.give_back_assigned(assigned);
                     let no_loans = self.loan_change(&loans);
                     let no_holds = self.holds.clone();
                     self.loans = loans;
@@ -1172,8 +1196,10 @@ impl Checker<'_> {
                     self.chosen.push(Vec::new());
                     let outside = self.locals.len() as u32;
                     let back = self.lend_to_branch(&watch, index, std::slice::from_ref(&**inner));
+                    let assigned = self.lend_assigned(tracked, std::slice::from_ref(&**inner), &beyond);
                     let checked = self.block(std::slice::from_ref(&**inner));
                     self.give_back(back);
+                    self.give_back_assigned(assigned);
                     let (_, _, _, local) = self.yields.pop().expect("the choice being checked");
                     let lent = self.chosen.pop().expect("the choice being checked");
                     let (inner, inner_returns) = checked?;
@@ -1218,7 +1244,7 @@ impl Checker<'_> {
                 }
                 a::Statement::Match { value, arms } => {
                     self.guard_match = Some((index, lent_copies));
-                    let (matched, all_return) = self.match_statement(value, arms, &mut watch, index, body)?;
+                    let (matched, all_return) = self.match_statement(value, arms, &mut watch, index, body, tracked, &beyond)?;
                     returns |= all_return;
                     out.push(matched);
                 }
@@ -1292,7 +1318,10 @@ impl Checker<'_> {
                         let over = a::Expr { kind: a::Expression::Unary(op, Box::new(named)), span: start.span.clone() };
                         let statements = [a::Statement::Bind { mutable: false, name: held, ty: None, value: start.clone(), proof: None },
                             a::Statement::For { index: index.clone(), binding: binding.clone(), start: over, end: None, invariants: invariants.clone(), body: body.clone() }];
-                        let (inner, _) = self.block(&statements)?;
+                        let assigned = self.lend_assigned(tracked, &statements, &beyond);
+                        let checked = self.block(&statements);
+                        self.give_back_assigned(assigned);
+                        let (inner, _) = checked?;
                         out.extend(inner);
                         break 'walk;
                     }
@@ -1312,7 +1341,10 @@ impl Checker<'_> {
                         let over = match &start.kind { a::Expression::Unary(op @ ("&" | "&mut"), _) => a::Expr { kind: a::Expression::Unary(op, Box::new(named)), span: start.span.clone() }, _ => named };
                         let statements = [a::Statement::Bind { mutable: unique, name: held, ty: None, value: walked.clone(), proof: None },
                             a::Statement::For { index: index.clone(), binding: binding.clone(), start: over, end: None, invariants: invariants.clone(), body: body.clone() }];
-                        let (inner, _) = self.block(&statements)?;
+                        let assigned = self.lend_assigned(tracked, &statements, &beyond);
+                        let checked = self.block(&statements);
+                        self.give_back_assigned(assigned);
+                        let (inner, _) = checked?;
                         out.extend(inner);
                         break 'walk;
                     }
@@ -1333,7 +1365,10 @@ impl Checker<'_> {
                         let callee = a::Expr { kind: a::Expression::Field(Box::new(a::Expr { kind: a::Expression::Name("IntoIterator".into()), span: at.clone() }), "into_iter".into()), span: at.clone() };
                         let over = a::Expr { kind: a::Expression::Call(Box::new(callee), vec![given]), span: at };
                         let statements = [a::Statement::For { index: None, binding: binding.clone(), start: over, end: None, invariants: invariants.clone(), body: body.clone() }];
-                        let (inner, _) = self.block(&statements)?;
+                        let assigned = self.lend_assigned(tracked, &statements, &beyond);
+                        let checked = self.block(&statements);
+                        self.give_back_assigned(assigned);
+                        let (inner, _) = checked?;
                         out.extend(inner);
                         break 'walk;
                     }
@@ -1401,7 +1436,10 @@ impl Checker<'_> {
                         None if stepped => crate::compiler::iteration::Way::Iterator, None => crate::compiler::iteration::Way::At };
                     let statements = measured.into_iter().chain(crate::compiler::iteration::walk(index.as_deref(), binding, start, invariants, body, way)).collect::<Vec<_>>();
                     if super::core_emit::recording() { super::core_emit::record_loop(&start.span, &statements); }
-                    let (inner, _) = self.block(&statements).map_err(|mut e| {
+                    let assigned = self.lend_assigned(tracked, &statements, &beyond);
+                    let checked = self.block(&statements);
+                    self.give_back_assigned(assigned);
+                    let (inner, _) = checked.map_err(|mut e| {
                         // The sequence the loop took is ended with the loop: say so of one that cannot be.
                         if stepped && e.span == start.span && e.message.starts_with("a value with no name of its own still holds an owner") {
                             e.message = "the sequence this `for` takes holds an owner and has no `Discard`, so the end of the loop cannot dispose of it: give its type `Discard`, or bind it with `let mut` and step it with `next()`, then end it yourself".into();
@@ -1416,6 +1454,7 @@ impl Checker<'_> {
                     body,
                 } => {
                     let at = (condition.span != (0..0)).then(|| (condition.span.start, condition.span.end));
+                    let (written_test, written_invariants) = (condition, invariants);
                     let mut invariants = if invariants.is_empty() { Invariants::default() } else {
                         let scope=self.scope.iter().map(|(n,l)|(n.clone(),(l.id,l.ty))).collect();
                         if let Some((parameters,element))=self.record_proof {
@@ -1485,7 +1524,13 @@ impl Checker<'_> {
                         // after it keeps what it gave (review of B1: a condition's loan was lost
                         // at the exit when the body only broke out).
                         self.edges.push(LoopEdges { joins: joins_at_head, ended: lost.clone(), over: self.last_here(&watch, index).into_iter().map(|(_, local)| local).collect(), ..LoopEdges::default() });
+                        let assigned = self.lend_assigned(tracked, body, &|this, name, local| {
+                            let after = beyond(this, name, local).after;
+                            let round = crate::compiler::lending::live_at_head(Some(written_test), written_invariants, body, name, after);
+                            Beyond { after: round, at_break: after, at_continue: round }
+                        });
                         let checked = self.block(body);
+                        self.give_back_assigned(assigned);
                         self.loops.pop();
                         let edges = self.edges.pop().expect("the loop being checked");
                         let (mut body, body_returns) = checked?;
@@ -1605,7 +1650,7 @@ impl Checker<'_> {
             }
         }
         if !body.is_empty() { self.standing_settled(&watch, body.len() - 1)?; self.settle(&mut watch, body.len() - 1, body); }
-        for (_, local) in watch { self.drop_holder(local); }
+        for (at, local) in watch { if at != BEYOND { self.drop_holder(local); } }
         // The slots made since the block began. Names from the outer scope normally still
         // point to the same slots in the same order; a renamed one is looked for.
         let mut outer = saved.values().map(|outer| outer.id).peekable();

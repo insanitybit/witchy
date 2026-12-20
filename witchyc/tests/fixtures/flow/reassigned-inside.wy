@@ -1,0 +1,101 @@
+// A reference is in use while the value it has may still be read, not while its name is: a new one
+// given in a branch or a loop ends what the old one borrowed, on the paths that come there.
+import console
+
+fn change(x: &mut U64):
+    *x += 1
+
+fn branch(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    change(&mut a)
+    if n > 1:
+        r = &a
+        t += *r
+    return t
+
+
+fn both(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    change(&mut a)
+    if n > 1:
+        r = &a
+    else:
+        r = &b
+    return t + *r
+
+
+fn loop(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    for i in 0..3:
+        t += *r
+        change(&mut a)
+        r = &a
+    return t + *r
+
+
+fn jumps(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    let mut i: U64 = 0
+    while i < 6:
+        i += 1
+        t += *r
+        change(&mut a)
+        change(&mut b)
+        r = &b
+        if i == n:
+            continue
+        r = &a
+        if i == 5:
+            break
+    return t + *r
+
+
+fn chosen(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    for i in 0..4:
+        t += *r
+        change(&mut a)
+        let k: U64 = if i == n: 1 else: 2
+        if k == 1:
+            r = &b
+        else:
+            r = &a
+    return t
+
+
+fn never_round(n: U64) -> U64:
+    let mut a: U64 = n
+    let mut b: U64 = 10
+    let mut r: &U64 = &a
+    let mut t: U64 = *r
+    for i in 0..4:
+        t += *r
+        if i < n:
+            continue
+        change(&mut a)
+        return t + a
+    return t
+
+fn main(console: Console<Write>):
+    for n in 0..5:
+        console.print_int(branch(n))
+        console.print_int(both(n))
+        console.print_int(loop(n))
+        console.print_int(jumps(n))
+        console.print_int(chosen(n))
+        console.print_int(never_round(n))
