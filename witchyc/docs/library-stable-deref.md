@@ -32,6 +32,10 @@ let view = items.deref()
 let index = Index(items, view)
 ```
 
+`owner.deref_mut()` borrows the contents uniquely: the slice `for item in &mut items` walks for a
+`Vec`, and `&mut T` for a `Box`. A `String` has none, as its text is written only through its own
+methods. A field that takes it is written `&'self.items mut [T]`.
+
 What it rests on: the contents of a `String` or `Vec` move only when it grows, shrinks or is
 dropped, which needs `&mut` or ownership of the owner field, and a record with dependents
 refuses both while it exists; a `Box`'s value never moves.

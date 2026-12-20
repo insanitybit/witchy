@@ -377,7 +377,7 @@ impl Checker<'_> {
             return Err(error("cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through a shared reference (`&`), and nothing is written through one"));
         }
         self.available(&place)?;
-        if mutable { self.unsealed_lend(&place, true, false)?; }
+        if mutable { self.unsealed_through(&place, true, false)?; }
         if !place.pointer { self.addressed.insert(place.root); }
         let mut lent = place.clone();
         lent.projections.extend(beyond.iter().map(|ordinal| Projection::Field { ordinal: *ordinal }));
@@ -598,7 +598,7 @@ impl Checker<'_> {
         for name in fields {
             let layout = self.layouts.get(ty).filter(|layout| matches!(layout.kind, Kind::Record(_))).ok_or_else(|| error("field access requires a record"))?;
             let (ordinal, field) = layout.fields.iter().enumerate().find(|(_, f)| f.name == *name).ok_or_else(|| unknown_field(&layout.fields, name))?;
-            self.field_reached(ty, field.ty)?;
+            self.field_reached(ty, ordinal, field.ty)?;
             path.push(ordinal as u32);
             ty = field.ty;
         }
@@ -811,7 +811,12 @@ impl Checker<'_> {
         ])))
     }
     /// What may be read out of a type by naming its field, wherever the value is reached from.
-    pub(super) fn field_reached(&self, owner: Ty, field: Ty) -> Result<()> {
+    pub(super) fn field_reached(&self, owner: Ty, ordinal: usize, field: Ty) -> Result<()> {
+        if let Some(by) = self.standing_unique(owner, ordinal as u32) {
+            let fields = &self.layouts.get(owner).expect("a record").fields;
+            let (by, name) = (&fields[by as usize].name, &fields[ordinal].name);
+            return Err(error(format!("`{name}` is lent to `{by}`, which may write what it keeps on the heap (`&'self.{name} mut`): while the record exists, reach it through `{by}`, or take the record apart")));
+        }
         // Another file may read a sealed type's data, but never the authority it holds:
         // that is what makes a sealed record a narrower capability.
         if !self.sealed_reach(owner) && self.layouts.holds_capability(field) {
@@ -860,7 +865,7 @@ impl Checker<'_> {
                 let layout = self.layouts.get(place.ty).ok_or_else(|| error("field place requires a record"))?;
                 if !matches!(layout.kind, Kind::Record(_)) { return Err(error("field place requires a record")); }
                 let (ordinal, field) = layout.fields.iter().enumerate().find(|(_,f)| f.name == *name).ok_or_else(|| unknown_field(&layout.fields, name))?;
-                self.field_reached(place.ty, field.ty)?;
+                self.field_reached(place.ty, ordinal, field.ty)?;
                 place.projections.push(Projection::Field { ordinal: ordinal as u32 });
                 place.ty = field.ty;
                 Ok(place)

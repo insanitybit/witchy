@@ -531,8 +531,26 @@ borrows there (`parameter-in-*.refused.wy`, `lifetime-in-*.refused.wy`). A field
 siblings (`both: Both<'self.first, 'self.second>`, `two-siblings.wy`); taken apart, it keeps both
 lent (`two-siblings-*.refused.wy`).
 
-Not accepted ([restrictions](reference-restrictions.md)): `&'self.text mut` (`unique.refused.wy`);
-`'self` in a sum or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
+**Writing the sibling's contents.** `rest: &'self.items mut [U64]` borrows them uniquely, from
+`items.deref_mut()` of a `Vec` or a `Box` (a `String` lends its text for reading only):
+
+```witchy
+type Writer:
+    items: Vec<U64>
+    cursor: Cursor<'self.items>          // at: &'a mut [U64], index: U64
+
+self.cursor.at[self.cursor.index] = value
+self.cursor.index += 1
+```
+
+While the record exists its contents are reached through that field alone: `items` is not even
+read, and no other field borrows it. What the field points at is written, and so is a part of the
+field that holds no reference (`index`). The field itself is not assigned or lent `&mut`, since
+something that borrows elsewhere could be put there. Taken apart, the owner stays lent while the
+`&mut` is in use (`unique-*.wy`).
+
+Not accepted ([restrictions](reference-restrictions.md)): `'self` in a sum or a signature
+(`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
 
 ## Values that never move: `!Move`
 
@@ -591,9 +609,14 @@ not given one (`move-generic*.refused.wy`).
 `memory.box_into_word` is. The scheduler's list uses it and the trusted library reads the
 word back as a box. Two values' addresses tell them apart; the word is nothing more.
 
-Not accepted ([restrictions](reference-restrictions.md)): a `'self.field` that borrows a `!Move` record's own inline field (`self-inline.refused.wy`:
-a reference field holds a reference from the start, and the record's place is known only once
-it is made; link by address instead); a generator that keeps a reference into its own state
+**Pointing at its own field.** `at: Option<&'self.value U64>` may borrow a sibling kept in the record
+itself, which stays where the record does. The place is known only once the record is made, so the
+field starts `None` and is assigned after: `c.at = Some(&c.value)`, or in a method `self.at =
+Some(&self.value)`. What is assigned borrows that field of the same value and nothing else, and the
+field it points at is never written. What is read out of `at` borrows the record
+(`self-inline*.wy`).
+
+Not accepted ([restrictions](reference-restrictions.md)): a generator that keeps a reference into its own state
 across a `yield` (a generator is a value that moves: refused, and a reference into an owner's
 heap contents is kept instead); a `!Move` local in a `gen fn` kept past a `yield` (its state
 is a value that moves: refused where the generator is declared, naming the local,

@@ -260,14 +260,21 @@ fn headers(
             let (owner_name, owner_ty) = (&fields[owner as usize].0, types[owner as usize]);
             let owner_type = &fields[owner as usize].1;
             let stable_deref = matches!(owner_ty, Ty::OwnedBox(_)) || matches!(owner_type, a::Type::Named(n, _) if stable.contains(n.as_str()));
+            // A sibling kept in a `!Move` record stays where it is too. The record is made before
+            // anything can borrow it, so the field starts empty (standing.rs, `standing_inline`).
             if !stable_deref && layouts.immovable_type(record) {
-                return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows `{owner_name}` itself, in the record: `{shown}` is `!Move`, so that would stay valid, but no such record can be made yet (a reference field holds a reference from the start, and the record's own place is known only once it is made). Link by address (`memory.address`), as `Waiter` does (library/wasm-scheduler.wy), or keep `{owner_name}` on the heap")));
+                let held = types[field as usize];
+                if matches!(held, Ty::Borrow { .. }) || layouts.lends_unique(held) || !layouts.properties(held).copy {
+                    return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` borrows `{owner_name}`, kept in the record itself, whose place is known only once the record is made: it starts empty and is given the reference after, so it is an `Option<&'self.{owner_name} {}>` (`c.{} = Some(&c.{owner_name})`)", fields[field as usize].0, owner_type.render(), fields[field as usize].0)));
+                }
+                continue;
             }
             if !stable_deref {
                 return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows the heap contents of `{owner_name}`, a `{}`, which is not `StableDeref`: a field may borrow only what a `String`, a `Vec` or a `Box` keeps in an allocation of its own, which stays where it is when the record moves", owner_type.render())));
             }
-            if layouts.lends_unique(types[field as usize]) {
-                return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` holds a `&mut` reference: a field borrows a sibling's heap contents shared; a unique one is not built yet", fields[field as usize].0)));
+            // One field that may write it, and no other that reads it beside.
+            if layouts.lends_unique(types[field as usize]) && let Some((other, _)) = layouts.standing(record).iter().find(|(d, o)| *o == owner && *d != field) {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` may write the heap contents of `{owner_name}`, and `{}` borrows them too: a `&'self.{owner_name} mut` is the only borrow of them. Hold both in one field, made from two halves (`split_at_mut`)", fields[field as usize].0, fields[*other as usize].0)));
             }
         }
     }

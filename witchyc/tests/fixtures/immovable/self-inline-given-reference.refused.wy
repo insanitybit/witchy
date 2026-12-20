@@ -1,0 +1,27 @@
+// Nor a reference whose source is not seen.
+import console
+
+type Node:
+    value: U64
+    at: Option<&'self.value U64>
+impl !Move for Node
+
+impl Node:
+    fn tie(self: &mut Node):
+        self.at = Some(&self.value)
+
+    fn seen(self: &Node) -> U64:
+        match self.at:
+            Some(r):
+                return *r
+            None:
+                return 0
+
+fn node(value: U64) -> Node:
+    return Node(value, None)
+
+fn tie(a: &mut Node, r: &U64):
+    a.at = Some(r)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

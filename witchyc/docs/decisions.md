@@ -8812,3 +8812,21 @@ a `return`. A local is still refused there, and so is any other expression.
 **The restrictions table says "Choice" and "Not built" where it said "Limit"** (2026-12-19). A
 limit bounds work or size. Three rows are choices with something as good to write, and the gaps in
 what a proof follows are not built, so each row now says which it is.
+
+**A `'self` field may hold a `&mut`** (2026-12-19): `rest: &'self.items mut [U64]`, made from
+`items.deref_mut()`. The design asked that such a field make its owner inaccessible, and it does:
+every way of naming a field goes through one test (`field_reached`), which refuses the owner while
+a field may write it. The loan is taken, given to the record and handed back when it is taken apart
+as the shared one is, and it is unique throughout. A `&mut` local given by name is used up by the
+literal; a parameter is not taken, since its loan is the caller's. `deref_mut` is lowered to the
+method `for item in &mut v` already walks, so the library did not change. A part of a `'self` field
+that can hold no reference may be written, which is what lets a cursor advance; before, no part of
+one was.
+
+**A `!Move` record may point at its own inline field** (2026-12-19). The field starts empty and is
+assigned from the same value; the loans of what is assigned are compared with the place assigned, so
+the rule needs nothing new in types. Building it showed that a `return` judged a loan on a `'self`
+field by the field's type, as "what it carries is judged beside it", where a `'self` field carries
+nothing beside: a reference into a local's own field could have left. No record that could be built
+before reached this, since each owns something on the heap and its disposal was refused while lent.
+The `return` check now says so itself (`external_origin`, `self-inline-returned*.refused.wy`).

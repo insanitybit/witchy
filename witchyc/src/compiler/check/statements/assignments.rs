@@ -95,6 +95,16 @@ impl Checker<'_> {
             }
             return Err(error("assignment requires a mutable root or unique referent: a `let` is never changed; declare it with `let mut` (or pass `&mut` to change a caller's value)"));
         }
+        if operation == "=" && !self.modelled() && self.standing_inline(&place) {
+            lent?;
+            self.available(&place)?;
+            let (mark, temporaries) = (self.carried.len(), self.temporaries.len());
+            let value = self.expect(value, place.ty)?;
+            self.unread_after_write(id, temporaries)?;
+            self.standing_tied(&place, mark)?;
+            out.push(Stmt::StorePlace(self.check_site(), place, None, value));
+            return Ok(());
+        }
         // A generator's step puts a local it keeps back in its field (`KEPT`), which no program
         // names: checking the body as written found that what it borrows is outside the
         // generator, given by its caller for as long as the generator lives (OWNERSHIP-DESIGN §8).

@@ -1974,10 +1974,19 @@ impl<'e, 'p> Body<'e, 'p> {
         let a::Expression::Index(base, index) = &element.kind else { return Ok(None) };
         let mutable = std::mem::take(&mut self.writes);
         let (began, made) = (self.pending.len(), self.locals.len());
+        // `self.at[self.index]`: lending `self.at` lends all of `self` in the model, so an index
+        // that only reads fields is read first. Reading it changes nothing the place is found by.
+        let first = if matches!(index.kind, a::Expression::Name(_)) || !only_reads(index) { None } else {
+            self.writes = false;
+            let at = self.expr(index, Some(Ty::U64))?;
+            let at = self.operand(at, Use::Pass)?;
+            let Val::Temp(at, _) = self.temp(at, Ty::U64)? else { unreachable!() };
+            Some(format!("(copy {})", self.locals[at].0))
+        };
         self.writes = mutable;
         let place = self.try_place(base);
         self.writes = mutable;
-        let Some((p, t)) = place? else { return Ok(None) };
+        let Some((p, t)) = place? else { self.pending.truncate(began); self.locals.truncate(made); return Ok(None) };
         let inside = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
         let held = match (inside, self.e.layouts.get(inside).map(|a| a.kind.clone())) {
             (Ty::Slice(id), _) if slices && !self.e.layouts.is_str(id) => self.e.layouts.slice_element(id),
@@ -1988,8 +1997,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let (p, t) = self.referent(p, t)?;
         let Some(pointee) = Pointee::from_ty(held) else { return out("index", self.e.show(held)) };
         self.writes = false;
-        let at = self.expr(index, Some(Ty::U64))?;
-        let at = self.operand(at, Use::Pass)?;
+        let at = match first { Some(at) => at, None => { let at = self.expr(index, Some(Ty::U64))?; self.operand(at, Use::Pass)? } };
         self.writes = mutable;
         let Val::Temp(root, _) = self.lent_whole("element-of", &p, t, Ty::Borrow { mutable, pointee }, mutable, Some(at))? else { unreachable!() };
         let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
@@ -3275,6 +3283,17 @@ mod visited_tests {
         record_loan(Counted::Shared);
         record_place(&(1..2));
         assert!(!recording());
+    }
+}
+
+/// Whether an expression is made of names, their fields, literals and arithmetic on them: it
+/// calls nothing, so working it out changes nothing.
+fn only_reads(e: &a::Expr) -> bool {
+    match &e.kind {
+        a::Expression::Name(_) | a::Expression::Integer(_) => true,
+        a::Expression::Field(inner, _) => only_reads(inner),
+        a::Expression::Binary(_, left, right) => only_reads(left) && only_reads(right),
+        _ => false,
     }
 }
 

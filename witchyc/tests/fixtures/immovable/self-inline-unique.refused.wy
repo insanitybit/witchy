@@ -1,0 +1,10 @@
+// It points for reading only.
+import console
+
+type Node:
+    value: U64
+    at: Option<&'self.value mut U64>
+impl !Move for Node
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

@@ -491,6 +491,9 @@ impl Checker<'_> {
         let by_value = !path.is_empty() && !matches!(whole, Ty::Borrow { .. });
         let ty = if by_value { match self.part_type(whole, path) { Some(part) => part, None => return false } } else { whole };
         if by_value && !self.layouts.lends(ty) { return false; }
+        // Read through a `'self` field, it points into the record itself, and nothing beside the
+        // loan says so: this frame's, as the record is.
+        if by_value && self.standing_path(whole, path) { return false; }
         if id >= self.parameters {
             // A local that holds a reference is not where the reference points: what it
             // borrows is carried beside it and is judged on its own.

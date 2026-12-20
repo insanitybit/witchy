@@ -227,6 +227,7 @@ impl Checker<'_> {
                         Ok(value)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                if standing { self.standing_given(ty, args, mark, &mut each); }
                 let taken: Vec<Vec<u32>> = each.iter().map(|(loans, _)| loans.clone()).collect();
                 self.built_places(ty, None, &expr.span, &values, &taken)?;
                 if standing { self.standing_values(ty, args, &each.iter().map(|(loans, _)| loans.clone()).collect::<Vec<_>>())?; }

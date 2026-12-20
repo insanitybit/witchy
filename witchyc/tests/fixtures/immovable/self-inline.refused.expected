@@ -1,1 +1,0 @@
-`'self.value` in `Cursor` borrows `value` itself, in the record: `Cursor` is `!Move`, so that would stay valid, but no such record can be made yet (a reference field holds a reference from the start, and the record's own place is known only once it is made). Link by address (`memory.address`), as `Waiter` does (library/wasm-scheduler.wy), or keep `value` on the heap

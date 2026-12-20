@@ -1,0 +1,9 @@
+// A record that moves has no such field.
+import console
+
+type Node:
+    value: U64
+    at: Option<&'self.value U64>
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

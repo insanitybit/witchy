@@ -109,6 +109,11 @@ impl Checker<'_> {
     pub(super) fn unsealed_write(&self, place: &Place, lends: bool) -> Result<()> { self.unsealed_lend(place, lends, false) }
     pub(super) fn unsealed_lend(&self, place: &Place, lends: bool, brief: bool) -> Result<()> {
         self.standing_write(place, if lends { "lent `&mut`" } else { "written" })?;
+        self.unsealed_through(place, lends, brief)
+    }
+    /// The same of what a `&mut` held at `place` points at: it is written through the reference,
+    /// and a `'self` field that holds the reference is not.
+    pub(super) fn unsealed_through(&self, place: &Place, lends: bool, brief: bool) -> Result<()> {
         let mut ty = match place.root_ty { Ty::Borrow { pointee, .. } => pointee.ty(), ty => ty };
         // A field of a `&mut` parameter's value: the contract shows its invariant at every return.
         // (`root_ty` is the pointee here; the parameter's own type says it is a `&mut`.)

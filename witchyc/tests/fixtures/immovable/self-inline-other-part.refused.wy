@@ -1,0 +1,30 @@
+// Nor of another record beside it.
+import console
+
+type Node:
+    value: U64
+    at: Option<&'self.value U64>
+impl !Move for Node
+
+impl Node:
+    fn tie(self: &mut Node):
+        self.at = Some(&self.value)
+
+    fn seen(self: &Node) -> U64:
+        match self.at:
+            Some(r):
+                return *r
+            None:
+                return 0
+
+fn node(value: U64) -> Node:
+    return Node(value, None)
+
+type Pair:
+    left: Node
+    right: Node
+impl !Move for Pair
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut p = Pair(node(6), node(7))
+    p.left.at = Some(&p.right.value)

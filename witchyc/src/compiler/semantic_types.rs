@@ -2831,22 +2831,9 @@ fn standing_fields(record: &str, generics: &[String], fields: &[(String, a::Type
             }
             out.push((k as u32, at as u32));
         }
-        if unique_self(t) { return Err(error(format!("the field `{name}` of `{shown}` holds a `&'self.{} mut` reference: a field borrows a sibling's heap contents shared (`&'self.{} T`); a unique one is not built yet", t.self_owners()[0], t.self_owners()[0]))); }
     }
     Ok(out)
 }
-/// Whether a `&'self.field mut` is written in it.
-fn unique_self(t: &a::Type) -> bool {
-    match t {
-        a::Type::Borrow { mutable, inner, lifetime } => (*mutable && lifetime.as_deref().is_some_and(|l| l.starts_with("'self."))) || unique_self(inner),
-        a::Type::Named(_, arguments) => arguments.iter().any(unique_self),
-        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique_self(inner),
-        a::Type::Record(fields) => fields.iter().any(|(_, t)| unique_self(t)),
-        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(unique_self),
-        a::Type::Unit | a::Type::Lifetime(_) => false,
-    }
-}
-
 // Forget cached answers about graph walks. Only the graph is semantic.
 impl crate::image::Image for Walked {
     fn encode(&self, _: &mut crate::image::Writer) {}
