@@ -144,8 +144,12 @@ by value and passes its fields on can forward private copies even when
 each field is read once. The compiler requires a straight-line handoff
 with no loads after the first call. If a consuming traversal becomes a
 finite walk over accessible cells with no observable body, the final
-cursor is the greater of the start and limit. Every path must advance it
-by one. The allocation releases and any observable destructors remain.
+cursor is the greater of the start and limit. Each path back to the
+header must advance the cursor by one and preserve all other carried
+values. If every entry starts at zero, the final cursor is exactly the
+limit. This can also discharge a completion check. The allocation
+releases and any observable destructors remain. A possible exit, trap,
+observable write, call or divergent inner loop keeps the traversal.
 
 For a private shared table, the compiler can combine the upper bound on
 all values written to a row with the minimum proven extent of a second
@@ -2182,6 +2186,19 @@ These facts share the existing 24-bound limit and cost at most 4,096 work
 units per function and 65,536 per module. Set
 `WITCHY_NATIVE_OPT_DISABLE=choicebounds` to omit them.
 
+The `joinbounds` analysis translates a requested unsigned comparison or
+checked addition or subtraction through the actual arguments of a forward
+join. For instance, different branches can each establish that the selected
+count is positive before a common decrement. Every edge must prove the
+same conclusion, including both arms when they share a destination. An
+unknown edge, a later latch or exhausted budget prevents publication.
+The analysis can still reuse a dominating equality between two extents
+inside a loop when checking the same index against both original extents.
+It considers bodies of at most 768 instructions, up to eight incoming
+edges, four goals per join and sixteen per function. It has a separate
+65,536-unit module budget and requires `choicebounds` and `joined`.
+Use `WITCHY_NATIVE_RANGE_REPORT` to inspect individual proofs.
+
 An entry loop may carry an integer field of an exclusive record loan
 through branches and back edges. The first read must be unconditional
 and stay after every effect before the loop. Subsequent stores must
@@ -2219,6 +2236,11 @@ observers. Other stores stay in place. Disable this step with
 
 Loop optimization checks for remaining calls when inlining has left
 unused function declarations in a body of at most 640 instructions.
+For larger control-flow graphs, the initial and revisit passes can
+track up to sixteen blocks containing calls. Each loop containing any
+of these blocks, including a call inside a nested loop, keeps the
+conservative cost decision. Other loops in the function remain eligible.
+Look for `loop-local` and `crosses-call` in the `induction` report.
 Once a field becomes a loop argument, induction analysis can run once
 more on a call-free body to combine equal recurrences. It checks the
 seed and every backedge again. This step adds no new strides or branch
@@ -2238,6 +2260,15 @@ to eight incoming edges and twelve parameters per join, charging
 comparisons to the existing work budget. The post-inline report
 records `/forward=`. Use `WITCHY_NATIVE_OPT_DISABLE=forwardjoins` to
 disable this rule independently. Disabling `joined` also turns it off.
+
+After inlining, a local address can still be an argument to a join
+even though the last call borrowing it now takes the word directly.
+For up to four private slots of at most 64 bytes in a body of at most
+384 instructions, `forwardjoins` can remove such a column when the same
+address dominates every incoming edge. Only then does `captures`
+recheck initialization, overlapping accesses and escape for the whole
+frame. A loop's register-pressure refusal still applies. This retry
+requires `recordtemps`, `fragments` and `revisit`.
 
 Range analysis accepts a loop bound either as a header parameter or
 as its original value defined in a strict dominator. For a checked
@@ -2369,12 +2400,19 @@ It moves no instruction across an edge. Live outputs are due before
 the terminator. The threshold on ARM64 is twelve overlapping intervals
 in either register bank, with at least 24 reads for the floating-point
 case. On x86-64 these thresholds are ten and sixteen. Limits are 96 reads,
-64 stores and 2,048 instructions. The `pressure` report shows `live-int`
-and `live-vector`. Disable it with `WITCHY_NATIVE_OPT_DISABLE=pressure`.
+64 stores and 2,048 instructions in the layout. Inlining and unrolling
+can leave unused instruction numbers. Both allocated instructions and
+SSA values are capped at 3,072 and the full scan is charged to the
+budget. The `pressure` report shows `live-int` and `live-vector`.
+Disable it with `WITCHY_NATIVE_OPT_DISABLE=pressure`.
 
 On ARM64 and x86-64 the scheduler can pair adjacent F64 and I64 fields.
 The integer path covers wrapping addition, subtraction and bitwise logic.
-A single block must read the original state and write disjoint results.
+Each candidate block must read the original state and write disjoint
+results. A loop or conditional arm can qualify independently. Both
+producers in a pair must be local to that block. A common scalar can
+come from a dominator. Scalar results used on outgoing edges remain
+available through lane extraction before the terminator.
 Starting with pairs of stores, the compiler checks operand order and
 lane correspondence back to the loads, including scalar broadcasts.
 An early scalar use can prevent packing. Extracting a lane leaves the
@@ -2725,6 +2763,27 @@ This review is limited to 128 instructions and 256 values per leaf and
 `specialize` report identifies an inlined call. Disable this review with
 `WITCHY_NATIVE_OPT_DISABLE=promotedleaves`.
 
+The `leafwrappers` review runs after inlining and before attaching
+callee-local alias regions. A private wrapper returning a scalar or
+nothing can qualify as a `resolved-leaf` if all calls have disappeared
+and at most 48 live instructions remain. A two-word result can instead
+qualify for `tested-return` at a caller that tests the first word. The
+wrapper must have a data-bearing direct return and exactly one remaining
+direct fallback call whose results are returned unchanged. This path
+requires `partial` and `tagcalls`. The fallback stays a call and argument
+evaluation, loads and checks keep their order. Both reviews reject
+stack slots, global values and alias regions. They allow at most 128
+allocated instructions and 256 values per candidate, share 16,384
+instructions of module review and charge the caller for nested frames.
+
+The `recordtemps` pass can promote fields of small private records
+initialized inside a loop. For larger bodies with at most 768 allocated
+instructions, the sparse case requires up to four updated fields, each
+with one definition after entry. The compiler checks that the definition
+reaches each read, then charges just the edges that carry live fields
+against the existing limit of 128 added arguments. An escaping address,
+ambiguous initialization or overlapping store keeps the affected storage.
+
 For a direct leaf of 49 to 64 instructions, the compiler can discount
 extracts from a splat or a known inserted lane when estimating the
 remaining work. The estimate must fit the normal 48-instruction limit.
@@ -2794,6 +2853,15 @@ block memory reuse. See the `motion` stage of `regions`. For an invariant
 factor and a counter with a fixed step of magnitude one through sixteen,
 `strength` can update a wrapping product on the latch. A checked overflow
 result still needs its own justification.
+
+For an exclusive record loan, `fieldmotion` can use the checked
+descriptor inventory to move up to four distinct initialized words
+from a group of reads to the loop preheader. The proof separates
+writes to payloads and private storage from the record itself. Direct
+record writes, unknown destinations, calls and ordered accesses block
+this rule. It never speculates an element load, even on an empty loop.
+Look for `descriptors=` at the `motion` stage. Disabling `descriptors`
+or `fieldmotion` disables this rule.
 
 **Word arithmetic and recursion.** On ARM64, `wordchains` peels a limb
 to establish the incoming carry or borrow for a grouped loop. Cranelift

@@ -64,6 +64,25 @@ def reported_body(source, name, phase, stage="post-simplify", *, decision="", re
     return code, row["decisions"]
 
 
+def reported_functions(source, names, phase, stage, **options):
+    """Check all consumers of one fixture against the same two executable images."""
+    report = source.with_suffix(f".{phase}.tsv")
+    expected = source.with_suffix(".expected").read_bytes()
+    code = inspected_functions(source, expected, WITCHY_NATIVE_OPT_REPORT=str(report), **options)
+    image = exe.read_bytes()
+    with report.open() as stream:
+        rows = [row for row in csv.DictReader(stream, delimiter="\t")
+                if row["pass"] == phase and row["stage"] == stage]
+    report.unlink()
+    plain = inspected_functions(source, expected, **options)
+    assert plain == code and exe.read_bytes() == image
+    found = {}
+    for name in names:
+        row, = (r for r in rows if r["instance_key"].startswith(name + "@"))
+        found[name] = code[name], row["decisions"]
+    return found
+
+
 isolated = {"WITCHY_NATIVE_INLINING": "off"}
 arm_counts = platform.machine() in ("aarch64", "arm64")
 
@@ -300,7 +319,7 @@ fn main(out: Console<Write>):
 """)
     expected = [v for i in range(64) for v in (0, i - i % 16 if i % 2 == 0 else 0, 0)]
     joined.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
-    for disabled in ("", "revisit"):
+    for disabled in ("", "revisit", "joinbounds", "revisit,joinbounds"):
         report = Path(tmp) / f"joined-{disabled}.tsv"
         result = run(compiler, "build", joined, "-o", exe, "--target=native", "--profile=release",
                      WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_REPORT=str(report),
@@ -309,11 +328,14 @@ fn main(out: Console<Write>):
         with report.open() as stream:
             revisits = [r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
                         if r["pass"] == "revisit"]
-        for name in ("delta", "distance"):
+        # The masked argument is at most the original on every edge.
+        # The identity OR still needs the later simplification wave.
+        revisit = "revisit" not in disabled
+        bounds = "joinbounds" not in disabled
+        for name, safe in (("delta", revisit), ("difference", bounds), ("distance", revisit or bounds)):
             kernel = result.stderr.decode().split(f"; {name} after Cranelift's mid-end\n")[1].split("}", 1)[0]
-            assert ("usub_overflow" in kernel) == bool(disabled), kernel
-            assert revisits.count(name) == int(not disabled), revisits
-        assert "difference" not in revisits, revisits
+            assert ("usub_overflow" not in kernel) == safe, kernel
+            assert revisits.count(name) == int(revisit and name != "difference"), revisits
 
     # Cross two sparse edge batches. A third wave verifies stability.
     arm = "    if mode == 7:\n        mode = 7\n    else:\n        mode = 12\n"
@@ -3306,7 +3328,7 @@ fn main(console: Console<Write>):
     assert traps[0] == traps[1]
 
 
-def check_streams():
+def check_stream_trips():
     # A large slice can have a statically short interior range. Test
     # the same decision through a count, a store and an iterator filter.
     ranges = Path(tmp) / "vector-trips.wy"
@@ -3376,11 +3398,16 @@ fn below(a: U8, b: U8) -> Bool:
     console.print_int(count""")
     ranges.write_text(nested)
     ranges.with_suffix(".expected").write_bytes(b"3\n3\n")
-    for name in ("count", "filtered"):
-        assert "load.i8x16" in body(ranges, name)
-        assert "load.i8x16" not in body(ranges, name, WITCHY_NATIVE_OPT_DISABLE="lateconditions")
-    for switch in ("streamconditions", "stream"):
-        assert "load.i8x16" not in body(ranges, "filtered", WITCHY_NATIVE_OPT_DISABLE=switch)
+    # Private iterator fields exposed after inlining give the later
+    # vectorizer a second opportunity even without the source stream.
+    for switch in ("", "recordtemps", "lateconditions", "lateconditions,recordtemps",
+                   "streamconditions", "streamconditions,recordtemps", "stream", "stream,recordtemps"):
+        codes = inspected_functions(ranges, b"3\n3\n", WITCHY_NATIVE_OPT_DISABLE=switch)
+        disabled = set(switch.split(","))
+        source_scan = not disabled.intersection({"lateconditions", "streamconditions", "stream"})
+        promoted = "recordtemps" not in disabled
+        assert ("load.i8x16" in codes["count"]) == ("lateconditions" not in disabled), switch
+        assert ("load.i8x16" in codes["filtered"]) == (source_scan or promoted), switch
     # Finish on the last visit, but never publish a partially evaluated filter.
     ranges.write_text(nested.replace("widen(a) < widen(b)", "a < b").replace(
         "below(needle, bytes[at])", "below(needle, bytes[at]) && true"))
@@ -3397,6 +3424,8 @@ fn below(a: U8, b: U8) -> Bool:
     ranges.with_suffix(".expected").write_bytes(b"3\n39\n")
     assert "load.i8x16" not in body(ranges, "filtered")
 
+
+def check_streams():
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter
@@ -3493,9 +3522,14 @@ fn main(console: Console<Write>):
     assert "explicit_slot" in unpromoted and "load.i64" in unpromoted, unpromoted
 
     streams.write_text(streams.read_text().replace("count += 1", "count = 1 + count"))
-    for name in ("mapped", "filtered"):
-        assert_scan(body(streams, name), "count")
-        assert "load.i8x16" not in body(streams, name, WITCHY_NATIVE_OPT_DISABLE="canonical")
+    expected = streams.with_suffix(".expected").read_bytes()
+    for switch in ("", "recordtemps", "canonical", "canonical,recordtemps"):
+        codes = inspected_functions(streams, expected, WITCHY_NATIVE_OPT_DISABLE=switch)
+        for name in ("mapped", "filtered"):
+            if "canonical" not in switch:
+                assert_scan(codes[name], "count")
+            else:
+                assert ("load.i8x16" in codes[name]) == (name == "filtered" and switch == "canonical")
 
 
 def check_closure_conditions():
@@ -3647,12 +3681,15 @@ fn main(console: Console<Write>):
     console.print_int(dynamic(input.slice(), 1))
 """)
     private_fields.with_suffix(".expected").write_bytes(b"293\n408\n44\n3\n")
+    expected = private_fields.with_suffix(".expected").read_bytes()
+    fast = inspected_functions(private_fields, expected)
+    slow = inspected_functions(private_fields, expected, WITCHY_NATIVE_OPT_DISABLE="fragments")
     for name in ("spreads", "samples"):
-        carried = body(private_fields, name)
+        carried = fast[name]
         assert carried.count("load.i8 ") == 1 and "store " not in carried
-        memory = body(private_fields, name, WITCHY_NATIVE_OPT_DISABLE="fragments")
+        memory = slow[name]
         assert memory.count("load.i8 ") > 1 and "store " in memory
-    assert "store " in body(private_fields, "dynamic")
+    assert "store " in fast["dynamic"]
 
     # The inlined constructor splits the initialization across two jumps.
     # Promote the borrowed slice and its bound before entering the loop.
@@ -3685,7 +3722,9 @@ fn main(out: Console<Write>):
 """)
     view.with_suffix(".expected").write_bytes(b"26\n")
     assert "explicit_slot" not in body(view, "tally")
-    assert "explicit_slot 24" in body(view, "tally", WITCHY_NATIVE_OPT_DISABLE="linear")
+    for switch in ("linear", "recordtemps"):
+        assert "explicit_slot" not in body(view, "tally", WITCHY_NATIVE_OPT_DISABLE=switch)
+    assert "explicit_slot 24" in body(view, "tally", WITCHY_NATIVE_OPT_DISABLE="linear,recordtemps")
 
     # The helper sees a mutable loan. After inlining, each destination
     # is a private byte. Carry both fields even when a complete, dense
@@ -8517,6 +8556,111 @@ fn main(out: Console<Write>):
     assert decision.count("short-return") == 2 and "stack_addr" not in code, (decision, code)
 
 
+def check_resolved_wrappers():
+    # The method vanishes in this generic wrapper. Charge the remaining
+    # checked arithmetic and both return arms when exposing it to a loop.
+    source = Path(tmp) / "score.wy"
+    source.write_text("""import console
+
+trait Score:
+    fn value(self: Self) -> U64
+
+impl Score for U64:
+    fn value(self: U64) -> U64:
+        return self & 255
+
+fn weight<T: Score>(value: T, n: U64) -> U64:
+    let base = value.value()
+    let scale = n + 7
+    let shifted = (base ^ n) + 11
+    if shifted > 33:
+        return (shifted + scale) ^ 1
+    return shifted * scale
+
+fn sum(n: U64) -> U64:
+    let mut result: U64 = 0
+    for i in 0..n:
+        result += weight(i, n)
+    return result
+
+fn gather(v: U64, n: U64) -> Result<U64, U64>:
+    let mut total = n
+    for i in 0..v:
+        if i % 5 == 3:
+            total += i * 9
+        else if i % 3 == 2:
+            total += i * 4
+        else:
+            total += 1
+    if total % 7 == 2:
+        return Err(total)
+    return Ok(total)
+
+fn classify<T: Score>(v: T, n: U64) -> Result<U64, U64>:
+    let index = v.value() % 17 + 1
+    if index > n:
+        return Err(index + 5)
+    if index % 3 != 1:
+        let price = index * 3 + n
+        if price < 300:
+            return Ok(price + 7)
+    return gather(index, n)
+
+fn scan(n: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n + 2:
+        match classify(i, n):
+            Ok(value):
+                total += value
+            Err(code):
+                total += 2 * code
+    return total
+
+fn main(out: Console<Write>):
+    out.print_int(sum(0))
+    out.print_int(sum(8))
+    out.print_int(sum(129))
+    out.print_int(scan(0))
+    out.print_int(scan(8))
+    out.print_int(scan(129))
+""")
+    def weight(i, n):
+        v = ((i & 255) ^ n) + 11
+        return (v + n + 7) ^ 1 if v > 33 else v * (n + 7)
+
+    # An immediate tag test exposes the two direct exits of classify.
+    # The remaining call must execute on its original path, including
+    # both outcomes of the more expensive fallback.
+    def item(i, n):
+        index = i % 17 + 1
+        if index > n:
+            return 2 * (index + 5)
+        price = index * 3 + n
+        if index % 3 != 1 and price < 300:
+            return price + 7
+        total = n + sum(j * 9 if j % 5 == 3 else j * 4 if j % 3 == 2 else 1 for j in range(index))
+        return 2 * total if total % 7 == 2 else total
+
+    sizes = (0, 8, 129)
+    expected = "".join(f"{sum(weight(i, n) for i in range(n))}\n" for n in sizes)
+    expected += "".join(f"{sum(item(i, n) for i in range(n + 2))}\n" for n in sizes)
+    source.with_suffix(".expected").write_text(expected)
+    results = reported_functions(source, ("sum", "scan"), "specialize", "inline")
+    code, decisions = results["sum"]
+    assert "resolved-leaf" in decisions and "call " not in code, (decisions, code)
+    assert "trapnz" in code and "brif" in code, code
+    code, decisions = results["scan"]
+    assert "tested-return" in decisions and code.count("call ") == 1, (decisions, code)
+    assert "umulhi" in code and "trapnz" in code, code
+    for options in (dict(WITCHY_NATIVE_OPT_DISABLE="leafwrappers"), dict(WITCHY_NATIVE_OPT_BUDGET="1"),
+                    dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_CHECKED="1")):
+        codes = inspected_functions(source, expected.encode(), **options)
+        assert "call " in codes["sum"] and "umulhi" not in codes["scan"], codes
+    for switch in ("tagcalls", "partial"):
+        codes = inspected_functions(source, expected.encode(), WITCHY_NATIVE_OPT_DISABLE=switch)
+        assert "call " not in codes["sum"] and "umulhi" not in codes["scan"], codes
+
+
 def check_tag_wrappers():
     # Two independent error tags, a successful payload, and out-of-range
     # indices. The consumer should execute the leaf without either call.
@@ -8592,8 +8736,8 @@ fn main(out: Console<Write>):
     result = "".join(f"{total + sum(i for i in range(min(n, 8)) if i != 2)}\n"
                      f"{109 if n >= 8 else 105 if n == 2 else 15}\n" for n, total in enumerate(totals))
     source.with_suffix(".expected").write_text(result)
-    for name in ("visit", "read_one"):
-        code, decision = reported_body(source, name, "specialize", stage="inline")
+    results = reported_functions(source, ("visit", "read_one"), "specialize", "inline")
+    for code, decision in results.values():
         assert "result-slot-wrapper" in decision, decision
         assert "call " not in code and "explicit_slot" not in code, code
     for options in (dict(WITCHY_NATIVE_OPT_DISABLE="tagcalls"), dict(WITCHY_NATIVE_OPT_BUDGET="1")):
@@ -13124,14 +13268,15 @@ fn main(out: Console<Write>):
     source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in values))
     # With the call present, carry the word across iterations. Keep
     # both stores so the callee observes each updated value.
-    code, decisions = reported_body(source, "shared", "captures", stage="post-inline", **isolated)
+    results = reported_functions(source, ("shared", "indirect", "changing"), "captures", "post-inline", **isolated)
+    code, decisions = results["shared"]
     assert "loan-read=2" in decisions and "load.i64" not in code, (code, decisions)
     assert code.count("store ") == 2 and "call " in code, code
     slow = body(source, "shared", WITCHY_NATIVE_OPT_DISABLE="loanreads", **isolated)
     assert slow.count("load.i64") == 2, slow
     # A forwarded loan and a writer must each retain the reloads.
     for name in ("indirect", "changing"):
-        code, decisions = reported_body(source, name, "captures", stage="post-inline", **isolated)
+        code, decisions = results[name]
         assert "loan-read=" not in decisions and code.count("load.i64") == 2, (code, decisions)
     body(source, "shared")
 
@@ -13470,7 +13615,15 @@ fn main(out: Console<Write>, heap: Allocator):
 """)
     expected = b"90\n80\n0\n"
     fast = inspected_functions(src, expected, "--allocator")["change"]
-    slow = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="boundinputs")["change"]
+    # Isolate the independent routes through the bound input and the
+    # stable descriptor in the loop preheader.
+    for switch in ("boundinputs", "fieldmotion", "boundinputs,descriptors"):
+        alternative = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE=switch)["change"]
+        if switch == "boundinputs,descriptors":
+            assert " uge " in alternative and alternative.count("trapnz") == 3, alternative
+        else:
+            assert " uge " not in alternative and alternative.count("trapnz") == 2, alternative
+    slow = inspected_functions(src, expected, "--allocator", WITCHY_NATIVE_OPT_DISABLE="boundinputs,fieldmotion")["change"]
     # A write to an element cannot change the vector's length. Keep
     # both overflow checks, including the one on the final increment.
     assert fast.count("trapnz") == slow.count("trapnz") - 1 == 2, (fast, slow)
@@ -14752,6 +14905,10 @@ fn main(out: Console<Write>):
     disabled = body(source, "mix", WITCHY_NATIVE_OPT_DISABLE="pressure", **isolated)
     assert "brif" in scheduled and scheduled.split("store", 1)[0].count("load.i64") == 2, scheduled
     assert disabled.split("store", 1)[0].count("load.i64") == 2 * n, disabled
+    if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+        assert scheduled.count("load.i64x2") == n and scheduled.count("store") == n // 2, scheduled
+        scalar = body(source, "mix", WITCHY_NATIVE_OPT_DISABLE="fieldpairs", **isolated)
+        assert "load.i64x2" not in scalar and scalar.count("store") == n, scalar
 
 
 def check_recursive_folds():
@@ -15536,12 +15693,12 @@ fn main(out: Console<Write>):
 
 
 # Queue the multi-build dispatch fixture early so shorter checks can finish alongside it.
-CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_dispatch_state, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_divide_folds, check_indexed_updates, check_bit_runs, check_cell_pairs, check_shift_counts, check_increments, check_pointer_locals, check_register_results, check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_guarded_base, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_dispatch_state, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_stream_trips, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_table_bounds, check_local_tables, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 CHECKS.extend([check_loop_bounds, check_extent_guards, check_ordered_extrema, check_remainder_bounds, check_forwarded_words, check_callee_order, check_field_loads, check_vector_helpers, check_array_moves, check_word_stores, check_tag_demand, check_frame_inputs, check_bound_inputs, check_table_contents, check_shared_table_inputs, check_choices])
 
 
-CHECKS.extend([check_linked_table_inputs, check_resumed_guards, check_owned_cleanup])
+CHECKS.extend([check_linked_table_inputs, check_resumed_guards, check_owned_cleanup, check_resolved_wrappers])
 
 
 def run_checks(checks, jobs):

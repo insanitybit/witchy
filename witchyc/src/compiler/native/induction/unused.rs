@@ -79,6 +79,7 @@ struct Loop {
     cmp: Inst,
     cursor: Value,
     limit: Value,
+    from_zero: bool,
 }
 
 fn plan(f: &Function, flow: &Flow, block: Block, left: &mut usize) -> Option<Loop> {
@@ -86,10 +87,9 @@ fn plan(f: &Function, flow: &Flow, block: Block, left: &mut usize) -> Option<Loo
     let term = f.layout.last_inst(block)?;
     let Data::Brif { arg, blocks: [body, exit], .. } = d.insts[term] else { return None };
     let header = Header::incoming(f, flow, block, |b| flow.domtree.block_dominates(block, b))?;
-    if header.inputs.len() != 2 || header.inputs.iter().filter(|edge| edge.latch).count() != 1 {
+    if !header.inputs.iter().any(|e| e.latch) || !header.inputs.iter().any(|e| !e.latch) {
         return None;
     }
-    let edge = header.inputs.iter().find(|edge| edge.latch)?;
     let def = |v| match d.value_def(d.resolve_aliases(v)) {
         ValueDef::Result(i, 0) => Some(i),
         _ => None,
@@ -113,16 +113,26 @@ fn plan(f: &Function, flow: &Flow, block: Block, left: &mut usize) -> Option<Loo
     }
     // No updated accumulator or changing endpoint can escape through
     // the exit. Resolve joins only over reachable predecessors.
-    for (j, &param) in d.block_params(block).iter().enumerate() {
-        let next = flow.resolved(f, edge.values[j]);
-        if j == usize::from(slot) {
-            let update = def(next)?;
-            let Data::Binary { opcode: Op::Iadd, args: [base, step] } = d.insts[update] else { return None };
-            if flow.resolved(f, base) != cursor || literal(f, step) != Some(1) {
+    // Inlined dispatch may have separate latches for an empty and a
+    // populated cell. Require exactly one unit step on *each* latch.
+    let mut from_zero = true;
+    for edge in &header.inputs {
+        *left = left.checked_sub(edge.values.len())?;
+        if !edge.latch {
+            from_zero &= literal(f, edge.values[slot]) == Some(0);
+            continue;
+        }
+        for (j, &param) in d.block_params(block).iter().enumerate() {
+            let next = flow.resolved(f, edge.values[j]);
+            if j == slot {
+                let update = def(next)?;
+                let Data::Binary { opcode: Op::Iadd, args: [base, step] } = d.insts[update] else { return None };
+                if flow.resolved(f, base) != cursor || literal(f, step) != Some(1) {
+                    return None;
+                }
+            } else if next != param {
                 return None;
             }
-        } else if next != param {
-            return None;
         }
     }
     let start = body.block(&d.value_lists);
@@ -139,7 +149,7 @@ fn plan(f: &Function, flow: &Flow, block: Block, left: &mut usize) -> Option<Loo
         left,
     }
     .reaches_latch(start)?;
-    Some(Loop { term, exit, cmp, cursor, limit })
+    Some(Loop { term, exit, cmp, cursor, limit, from_zero })
 }
 
 pub(in crate::compiler::native) fn bypass(f: &mut Function, budget: &mut usize) -> usize {
@@ -173,7 +183,13 @@ pub(in crate::compiler::native) fn bypass(f: &mut Function, budget: &mut usize) 
     // Reconstruct the final cursor even when the loop has zero trips.
     for p in &plans {
         let start = f.dfg.replace_block_param(p.cursor, I64);
-        let last = FuncCursor::new(f).at_inst(p.cmp).ins().umax(start, p.limit);
+        // Every unsigned endpoint is at least zero. Passing the exact
+        // endpoint also discharges subsequent completion checks.
+        let last = if p.from_zero {
+            p.limit
+        } else {
+            FuncCursor::new(f).at_inst(p.cmp).ins().umax(start, p.limit)
+        };
         f.dfg.change_to_alias(p.cursor, last);
         f.dfg.insts[p.term] = Data::Jump { opcode: Op::Jump, destination: p.exit };
     }
@@ -186,7 +202,9 @@ fn bypass_requires_a_total_traversal_and_recovers_the_last_cursor() {
         ir::{AbiParam, TrapCode},
         settings,
     };
-    for case in ["live", "unknown", "write", "trap", "cycle", "break", "stride", "stall", "budget"] {
+    for case in ["live", "zero", "two", "mixed-entry", "zero-entries", "bad-latch",
+        "unknown", "write", "trap", "cycle", "break", "stride", "stall", "budget"]
+    {
         let mut f = Function::new();
         f.signature.params.resize(3, AbiParam::new(I64));
         f.signature.returns.push(AbiParam::new(I64));
@@ -198,7 +216,16 @@ fn bypass_requires_a_total_traversal_and_recovers_the_last_cursor() {
         let [first, end, addr] = std::array::from_fn(|_| f.dfg.append_block_param(entry, I64));
         let index = f.dfg.append_block_param(header, I64);
         let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
-        pos.ins().jump(header, &[first.into()]);
+        if matches!(case, "mixed-entry" | "zero-entries") {
+            // Two arms of the same terminator can carry different seeds.
+            // If one exceeds the limit the loop has zero trips on that arm.
+            let zero = pos.ins().iconst(I64, 0);
+            let other = if case == "mixed-entry" { first } else { zero };
+            pos.ins().brif(first, header, &[other.into()], header, &[zero.into()]);
+        } else {
+            let seed = if case == "zero" { pos.ins().iconst(I64, 0) } else { first };
+            pos.ins().jump(header, &[seed.into()]);
+        }
         pos.goto_bottom(header);
         let more = pos.ins().icmp(IntCC::UnsignedLessThan, index, end);
         let branch = pos.ins().brif(more, test, &[], exit, &[]);
@@ -219,7 +246,13 @@ fn bypass_requires_a_total_traversal_and_recovers_the_last_cursor() {
             "break" => exit,
             _ => latch,
         };
-        pos.ins().jump(target, &[]);
+        if matches!(case, "two" | "bad-latch") {
+            let step = if case == "two" { 1 } else { 2 };
+            let next = pos.ins().iadd_imm_s(index, step);
+            pos.ins().jump(header, &[next.into()]);
+        } else {
+            pos.ins().jump(target, &[]);
+        }
         pos.goto_bottom(latch);
         let step = match case {
             "stride" => 2,
@@ -233,8 +266,12 @@ fn bypass_requires_a_total_traversal_and_recovers_the_last_cursor() {
 
         let before = f.display().to_string();
         let mut fuel = if case == "budget" { f.dfg.num_insts() } else { 1024 };
-        assert_eq!(bypass(&mut f, &mut fuel), usize::from(case == "live"), "{case}");
-        if case == "live" {
+        let removed = matches!(case, "live" | "zero" | "two" | "mixed-entry" | "zero-entries");
+        assert_eq!(bypass(&mut f, &mut fuel), usize::from(removed), "{case}");
+        if matches!(case, "zero" | "zero-entries") {
+            assert_eq!(f.dfg.resolve_aliases(index), end);
+            assert_eq!(f.dfg.insts[branch].opcode(), Op::Jump);
+        } else if removed {
             assert_eq!(f.dfg.insts[branch].opcode(), Op::Jump);
             let value = f.dfg.value_def(f.dfg.resolve_aliases(index)).unwrap_inst();
             assert_eq!(f.dfg.insts[value].opcode(), Op::Umax);

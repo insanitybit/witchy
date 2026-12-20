@@ -4,25 +4,47 @@
 //! only facts from the immediate dominator survive. New facts about block
 //! parameters require a separate proof covering every incoming edge.
 mod choices;
+mod edges;
 mod tables;
 pub(super) use tables::Tables;
 use cranelift_codegen::ir::{
     Block, Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use smallvec::{SmallVec, smallvec};
+use std::collections::BTreeMap;
+
+// Count edges, not predecessor blocks. In particular, the two arms of
+// one branch may supply different tuples to the same destination.
+#[derive(Clone, Default)]
+struct BlockInfo {
+    incoming: usize,
+    parent: Option<Block>,
+    seen: bool,
+    backward: bool,
+    // How many joins still need the facts available at this dominator?
+    users: usize,
+    // Before a single-predecessor block is visited this holds its input.
+    // Afterwards it can hold the output needed by later dominated joins.
+    snapshot: Option<Box<Facts>>,
+    has_output: bool,
+}
+
+type Graph = cranelift_codegen::entity::SecondaryMap<Block, BlockInfo>;
 
 const MAX: i128 = u64::MAX as i128;
 #[derive(Clone, Default, Debug)]
 struct Form {
     offset: i128,
-    terms: Vec<(Value, i32)>,
+    // Most checks relate one index to a constant or two SSA names.
+    // Keep those forms inline when branching or translating a join.
+    terms: SmallVec<[(Value, i32); 2]>,
 }
 
 impl Form {
     fn constant(offset: i128) -> Self {
         Self {
             offset,
-            terms: vec![],
+            terms: smallvec![],
         }
     }
     fn combine(&self, other: &Self, sign: i32) -> Option<Self> {
@@ -60,14 +82,32 @@ impl Form {
 
 #[derive(Clone, Default)]
 struct Facts {
-    forms: BTreeMap<Value, Form>,
+    // Keep bounded path facts contiguous. Branch snapshots are common
+    // and most lookups name a value defined just a few operations ago.
+    forms: Vec<(Value, Form)>,
     bounds: Vec<Form>,
-    safe: BTreeSet<Value>,
+    safe: SmallVec<[Value; 4]>,
     single_fact: bool,
     directed: bool,
 }
 
 impl Facts {
+    fn remember(&mut self, v: Value, form: Form) {
+        // A checked operation can be visited at its definition and
+        // again after its flag check. Preserve the distinct-value cap.
+        if let Some((_, old)) = self.forms.iter_mut().rev().find(|(name, _)| *name == v) {
+            *old = form;
+        } else {
+            self.forms.push((v, form));
+        }
+    }
+
+    fn mark_safe(&mut self, flag: Value) {
+        if !self.safe.contains(&flag) {
+            self.safe.push(flag);
+        }
+    }
+
     // Both facts refer to one SSA value. They apply on the successful
     // path only and use the same snapshot limits as branch inequalities.
     fn interval(&mut self, value: Value, low: u64, high: u64) {
@@ -75,10 +115,10 @@ impl Facts {
             return;
         }
         if low > 0 {
-            self.bounds.push(Form { offset: -i128::from(low), terms: vec![(value, 1)] });
+            self.bounds.push(Form { offset: -i128::from(low), terms: smallvec![(value, 1)] });
         }
         if high < u64::MAX {
-            self.bounds.push(Form { offset: i128::from(high), terms: vec![(value, -1)] });
+            self.bounds.push(Form { offset: i128::from(high), terms: smallvec![(value, -1)] });
         }
     }
 
@@ -151,7 +191,7 @@ impl Facts {
             let Data::Binary { opcode, args: [a, b] } = f.dfg.insts[i] else { return false };
             let proves = |operand, strict: bool| {
                 let mut rest = goal.clone();
-                rest.terms.retain(|&(word, _)| word != v);
+                rest.terms.retain(|(word, _)| *word != v);
                 rest.offset += i128::from(strict);
                 rest.minus(&self.form(f, operand)).is_some_and(|g| self.proves(&g))
             };
@@ -217,7 +257,7 @@ impl Facts {
             && c <= d
             && let Some(high) = b.checked_mul(d)
         {
-            self.safe.insert(results[1]);
+            self.mark_safe(results[1]);
             self.interval(results[0], a * c, high);
         }
     }
@@ -266,7 +306,7 @@ impl Facts {
     }
     fn form(&self, f: &Function, v: Value) -> Form {
         let v = f.dfg.resolve_aliases(v);
-        if let Some(form) = self.forms.get(&v) {
+        if let Some((_, form)) = self.forms.iter().rev().find(|(name, _)| *name == v) {
             return form.clone();
         }
         if let ValueDef::Result(i, 0) = f.dfg.value_def(v)
@@ -279,7 +319,7 @@ impl Facts {
         }
         Form {
             offset: 0,
-            terms: vec![(v, 1)],
+            terms: smallvec![(v, 1)],
         }
     }
     fn comparison(f: &Function, v: Value) -> Option<(IntCC, [Value; 2])> {
@@ -474,7 +514,7 @@ impl Facts {
         };
         self.bounds.push(Form {
             offset: i128::from(upper),
-            terms: vec![(result, -1)],
+            terms: smallvec![(result, -1)],
         });
     }
 
@@ -498,9 +538,9 @@ impl Facts {
             if checked && self.bounds.len() < 24 && let Some(bound) = limit {
                 self.bounds.push(bound);
             }
-            self.forms.insert(results[0], result);
+            self.remember(results[0], result);
             if let Some(&flag) = results.get(1) {
-                self.safe.insert(flag);
+                self.mark_safe(flag);
             }
         }
     }
@@ -515,11 +555,11 @@ fn descending_bound(
     f: &Function,
     flow: &super::alias::Flow,
     header: Block,
-    incoming: &BTreeMap<Block, usize>,
+    graph: &Graph,
     budget: &mut usize,
 ) -> Option<(Value, Value)> {
     let dfg = &f.dfg;
-    let count = incoming[&header];
+    let count = graph[header].incoming;
     if count > 8 || Some(header) == f.layout.entry_block() {
         return None;
     }
@@ -528,7 +568,7 @@ fn descending_bound(
     let raw = Facts::default();
     let guarded = |(arm, call): (usize, &cranelift_codegen::ir::BlockCall)| {
         let body = call.block(&dfg.value_lists);
-        if incoming.get(&body) != Some(&1) || body == header || Some(body) == f.layout.entry_block() {
+        if graph[body].incoming != 1 || body == header || Some(body) == f.layout.entry_block() {
             return None;
         }
         // With only one positive term, all remaining unsigned terms
@@ -601,7 +641,8 @@ fn eliminate_with(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
     choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool,
 ) {
-    eliminate_with_tables(f, flow, mode, descending_budget, choice_budget, bounds, call_ranges,
+    let mut join_budget = *choice_budget;
+    eliminate_with_tables(f, flow, mode, descending_budget, choice_budget, &mut join_budget, bounds, call_ranges,
         &Tables::default(), &[], &Relations::default());
 }
 
@@ -662,54 +703,83 @@ impl Lookup {
 
 pub(super) fn eliminate_with_tables(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
-    choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool, tables: &Tables, lookups: &[Lookup],
+    choice_budget: &mut usize, join_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool, tables: &Tables, lookups: &[Lookup],
     relations: &Relations,
 ) {
     let dfg = &f.dfg;
     let lookup = *choice_budget > 0 && (tables.available(f) || !relations.fields.is_empty());
-    if !f.layout.blocks().any(|b| {
-        f.layout
-            .block_insts(b)
-            .any(|i| dfg.insts[i].opcode() == Op::Trapnz || ((lookup || !bounds.is_empty()) && dfg.insts[i].opcode() == Op::Brif))
-    }) {
+    if dfg.num_blocks() > 4096 {
+        return;
+    }
+    let guards = f.layout.blocks().any(|b| f.layout.block_insts(b).any(|i|
+        dfg.insts[i].opcode() == Op::Trapnz
+        || ((lookup || !bounds.is_empty()) && dfg.insts[i].opcode() == Op::Brif)
+    ));
+    if !guards && (*choice_budget == 0 || dfg.num_insts() > (*join_budget).min(768)
+        || matches!(mode, "no-guards" | "no-joins" | "no-dispatch")
+        || !f.layout.blocks().any(|b| {
+            let Some(i) = f.layout.last_inst(b) else { return false };
+            let Data::Brif { arg, .. } = dfg.insts[i] else { return false };
+            Facts::comparison(f, arg).is_some_and(|(_, args)| args.iter().any(|&v| {
+                matches!(dfg.value_def(dfg.resolve_aliases(v)), ValueDef::Param(owner, _)
+                    if Some(owner) != f.layout.entry_block())
+            }))
+        }))
+    {
         return;
     }
     let explain = std::env::var_os("WITCHY_NATIVE_RANGE_REPORT").is_some();
     // Bound both the number of snapshots and the number of proof
     // searches. Skip before mutating the function on budget exhaustion.
     let mut remaining = 65536usize;
-    let mut incoming = BTreeMap::new();
-    for (index, b) in f.layout.blocks().enumerate() {
-        for (local, i) in f.layout.block_insts(b).enumerate() {
-            if index >= 4096 || local >= 8192 || remaining == 0 {
-                if explain {
-                    eprintln!("{} range budget exceeded at {b} {i}", f.name);
+    let mut graph = Graph::new();
+    graph.resize(dfg.num_blocks());
+    for b in f.layout.blocks() {
+        graph[b].seen = true;
+        // Only a terminator has successors. When even the allocated
+        // instruction count fits, avoid walking every instruction twice.
+        if dfg.num_insts() > 8192 {
+            for (local, i) in f.layout.block_insts(b).enumerate() {
+                if local >= 8192 || remaining == 0 {
+                    if explain {
+                        eprintln!("{} range budget exceeded at {b} {i}", f.name);
+                    }
+                    return;
                 }
-                return;
+                remaining -= 1;
             }
-            remaining -= 1;
-            for call in dfg.insts[i].branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
-                *incoming
-                    .entry(call.block(&dfg.value_lists))
-                    .or_insert(0usize) += 1;
-            }
+        }
+        let Some(i) = f.layout.last_inst(b) else { continue };
+        for call in dfg.insts[i].branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
+            let slot = &mut graph[call.block(&dfg.value_lists)];
+            slot.incoming += 1;
+            slot.backward |= slot.seen;
         }
     }
     // Keep a single snapshot per dominator of a merge. Never use a
     // predecessor-specific fact as a loop invariant.
-    let mut joins = BTreeMap::new();
-    let mut save = BTreeSet::new();
-    if mode != "no-joins" && incoming.values().any(|n| *n > 1) {
-        let tree = &flow.domtree;
-        for (&block, &count) in &incoming {
-            if count > 1
-                && let Some(parent) = tree.idom(block)
-            {
-                joins.insert(block, parent);
-                save.insert(parent);
+    let mut forward = false;
+    if mode != "no-joins" {
+        for block in f.layout.blocks() {
+            if graph[block].incoming > 1 && let Some(parent) = flow.domtree.idom(block) {
+                graph[block].parent = Some(parent);
+                graph[parent].users += 1;
+                forward |= !graph[block].backward && graph[block].incoming <= 8
+                    && !dfg.block_params(block).is_empty();
             }
         }
     }
+    // Even without a forward join, a branch on a loop parameter can
+    // follow from a comparison dominating the header and the current
+    // iteration's bound. Charge that walk to the same module budget.
+    let mut edges = if forward && *join_budget > 0 && mode != "no-guards" {
+        edges::Edges::collect(f, flow, &graph, join_budget)
+    } else {
+        if !guards {
+            *join_budget -= dfg.num_insts();
+        }
+        edges::Edges::default()
+    };
     // Candidate invariant: limit >= cursor at entry to a merge. Loop
     // simplification may have replaced one column with its dominating
     // seed. Use that exact SSA definition on every edge. A calculation
@@ -722,7 +792,7 @@ pub(super) fn eliminate_with_tables(
         Fixed(Value),
     }
     let mut candidates = BTreeMap::new();
-    for &b in joins.keys().filter(|_| mode != "no-induction") {
+    for b in f.layout.blocks().filter(|&b| mode != "no-induction" && graph[b].parent.is_some()) {
         if Some(b) == f.layout.entry_block() {
             continue;
         }
@@ -759,17 +829,29 @@ pub(super) fn eliminate_with_tables(
             }
         }
     }
-    let mut snapshots = BTreeMap::<_, Facts>::new();
     let allowance = if mode == "no-guards" { 0 } else { (*choice_budget).min(4096) };
     let mut choices = choices::Choices { remaining: allowance, explain };
-    let mut pending = BTreeMap::new();
+    // A straight-line successor consumes its input immediately.
+    let mut following = None;
     let mut remove = vec![];
     let mut decisions = Vec::new();
     for b in f.layout.blocks() {
-        let mut facts: Facts = pending
-            .remove(&b)
-            .or_else(|| joins.get(&b).and_then(|p| snapshots.get(p)).cloned())
-            .unwrap_or_default();
+        let mut facts = following.take().or_else(|| {
+            let Some(parent) = graph[b].parent else {
+                return graph[b].snapshot.take().map(|x| *x);
+            };
+            let info = &mut graph[parent];
+            info.users -= 1;
+            // Layout order can place a join before its dominator.
+            if !info.has_output {
+                return None;
+            }
+            if info.users == 0 {
+                info.snapshot.take().map(|x| *x)
+            } else {
+                info.snapshot.as_deref().cloned()
+            }
+        }).unwrap_or_default();
         facts.single_fact = mode == "no-combination";
         facts.directed = call_ranges;
         if Some(b) == f.layout.entry_block() {
@@ -788,16 +870,19 @@ pub(super) fn eliminate_with_tables(
             if dfg.value_type(param) == I64 {
                 let value = flow.resolved(f, param);
                 if value != param {
-                    facts.forms.insert(param, facts.form(f, value));
+                    facts.remember(param, facts.form(f, value));
                 }
             }
         }
-        if choices.remaining > 0 && let Some(&parent) = joins.get(&b) {
-            choices.join(f, b, parent, &flow.domtree, &incoming, &mut facts);
+        if !edges.is_empty() && graph[b].parent.is_some() {
+            edges.publish(f, b, graph[b].incoming, &mut facts, explain);
         }
-        if *descending_budget > 0 && joins.contains_key(&b) && facts.bounds.len() < 24
+        if choices.remaining > 0 && let Some(parent) = graph[b].parent {
+            choices.join(f, b, parent, &flow.domtree, &graph, &mut facts);
+        }
+        if *descending_budget > 0 && graph[b].parent.is_some() && facts.bounds.len() < 24
             && !matches!(mode, "no-induction" | "no-guards")
-            && let Some((limit, cursor)) = descending_bound(f, flow, b, &incoming, descending_budget)
+            && let Some((limit, cursor)) = descending_bound(f, flow, b, &graph, descending_budget)
             && let Some(bound) = facts.form(f, limit).minus(&facts.form(f, cursor))
         {
             if explain {
@@ -916,11 +1001,8 @@ pub(super) fn eliminate_with_tables(
                             }
                         }
                     }
-                    for (index, call) in data
-                        .branch_destination(&dfg.jump_tables, &dfg.exception_tables)
-                        .iter()
-                        .enumerate()
-                    {
+                    let outgoing = data.branch_destination(&dfg.jump_tables, &dfg.exception_tables);
+                    for (index, call) in outgoing.iter().enumerate() {
                         let target = call.block(&dfg.value_lists);
                         if let Some((_, limit, cursor, proved)) = candidates.get_mut(&target) {
                             let given = |input| {
@@ -937,28 +1019,50 @@ pub(super) fn eliminate_with_tables(
                                 *proved += 1;
                             }
                         }
-                        if incoming[&target] != 1 || Some(target) == f.layout.entry_block() {
+                        if !edges.is_empty() && graph[target].incoming > 1 && flow.domtree.is_reachable(b) {
+                            let branch = match *data {
+                                Data::Brif { arg, .. } => Some((arg, index == 0)),
+                                _ => None,
+                            };
+                            edges.prove(f, call, branch, &mut facts, join_budget);
+                        }
+                        // Never overwrite the output of an earlier block
+                        // with input from a later predecessor.
+                        if graph[target].incoming != 1 || graph[target].backward
+                            || Some(target) == f.layout.entry_block()
+                        {
                             continue;
                         }
-                        let mut next = facts.clone();
+                        // Transfer the snapshot to its last consumer when
+                        // no merge needs to inherit from this dominator.
+                        let mut next = if index + 1 == outgoing.len() && graph[b].users == 0 {
+                            std::mem::take(&mut facts)
+                        } else {
+                            facts.clone()
+                        };
                         if mode != "no-guards"
                             && let Data::Brif { arg, .. } = *data
                         {
                             next.assume(f, arg, index == 0);
                         }
-                        pending.insert(target, next);
+                        if Some(target) == f.layout.next_block(b) {
+                            following = Some(next);
+                        } else {
+                            graph[target].snapshot = Some(Box::new(next));
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        if save.contains(&b) {
-            snapshots.insert(b, facts);
+        if graph[b].users > 0 {
+            graph[b].snapshot = Some(Box::new(facts));
+            graph[b].has_output = true;
         }
     }
     *choice_budget -= allowance - choices.remaining;
     for (b, (trap, _, _, count)) in candidates {
-        if count == incoming[&b] && !remove.contains(&trap) {
+        if count == graph[b].incoming && !remove.contains(&trap) {
             if explain {
                 eprintln!("{} {trap} eliminated by induction on {count} edges", f.name);
             }
@@ -1052,11 +1156,11 @@ mod tests {
             (pos.ins().bor(six, x), MAX),
         ];
         for (value, max) in cases {
-            let goal = |offset| Form { offset, terms: vec![(value, -1)] };
+            let goal = |offset| Form { offset, terms: smallvec![(value, -1)] };
             assert!(facts.proves_range(&f, &goal(max)));
             assert!(!facts.proves_range(&f, &goal(max - 1)));
         }
-        let sum = Form { offset: 510, terms: vec![(low, -1), (high, -1)] };
+        let sum = Form { offset: 510, terms: smallvec![(low, -1), (high, -1)] };
         assert!(facts.proves_range(&f, &sum));
         assert!(!Facts::default().proves_range(&f, &sum));
         assert!(!facts.proves_range(&f, &Form { offset: 509, ..sum }));
@@ -1070,12 +1174,12 @@ mod tests {
         let [n, i, j] = [(); 3].map(|_| f.dfg.append_block_param(b, I64));
         let mut facts = Facts { directed: true, ..Default::default() };
         facts.interval(n, 4, 17);
-        facts.bounds.push(Form { offset: -1, terms: vec![(n, 1), (i, -1)] });
+        facts.bounds.push(Form { offset: -1, terms: smallvec![(n, 1), (i, -1)] });
         for k in 1..=9 {
             facts.interval(f.dfg.append_block_param(b, I64), k, k + 100);
         }
-        let at_most = |v, hi| Form { offset: hi, terms: vec![(v, -1)] };
-        assert!(facts.proves(&Form { offset: -4, terms: vec![(n, 1)] }));
+        let at_most = |v, hi| Form { offset: hi, terms: smallvec![(v, -1)] };
+        assert!(facts.proves(&Form { offset: -4, terms: smallvec![(n, 1)] }));
         assert!(facts.proves(&at_most(i, 16)));
         assert!(!facts.proves(&at_most(i, 15)));
         assert!(!facts.proves(&at_most(j, 16)));

@@ -9,6 +9,8 @@ mod wide;
 
 const MAX_STORES: usize = 64;
 const MAX_READS: usize = 96;
+const MAX_LIVE: usize = 2048;
+const MAX_ALLOCATED: usize = 3072;
 
 // A read may slide past an interval of stores up to its first user
 // or the first overlapping store. Count how many such intervals are
@@ -50,8 +52,8 @@ pub(in crate::compiler::native) fn run(
 ) -> (&'static str, usize) {
     let d = &f.dfg;
     let n = d.num_insts();
-    if n > 2048
-        || d.num_values() > 3072
+    if n > MAX_ALLOCATED
+        || d.num_values() > MAX_ALLOCATED
         || roots.len() > 4
         || !roots.iter().any(|(_, loan)| loan.mutable)
         || roots.iter().any(|(_, loan)| !loan.owners.is_empty())
@@ -59,10 +61,21 @@ pub(in crate::compiler::native) fn run(
     {
         return ("shape", 0);
     }
+    // Inlining and unrolling leave dead handles in the DFG. Price the
+    // remaining work by layout, but bound and charge the full side tables.
+    if n > MAX_LIVE {
+        if *budget < n {
+            return ("budget", 0);
+        }
+        *budget -= n;
+        if f.layout.blocks().flat_map(|b| f.layout.block_insts(b)).nth(MAX_LIVE).is_some() {
+            return ("shape", 0);
+        }
+    }
     if f.layout.blocks().nth(1).is_some() {
         // Never move a read across an edge. A value used by another
-        // block is due at the terminator. Pairing, which rewrites users,
-        // remains restricted to the original single-block domain.
+        // block is due at the terminator. Packing leaves extracted
+        // scalar definitions in the same block for those users.
         if n > *budget {
             return ("budget", 0);
         }
@@ -72,14 +85,15 @@ pub(in crate::compiler::native) fn run(
         let mut attempts = 0;
         while let Some(block) = next {
             next = f.layout.next_block(block);
-            if attempts == 4 || n > *budget {
+            if attempts == 4 || f.dfg.num_insts() > (*budget).min(MAX_ALLOCATED)
+                || f.dfg.num_values() > MAX_ALLOCATED {
                 break;
             }
             if f.layout.block_insts(block).nth(47).is_none() {
                 continue;
             }
             attempts += 1;
-            let (_, count) = schedule(f, block, roots, budget, sites.as_deref_mut(), false);
+            let (_, count) = schedule(f, block, roots, budget, sites.as_deref_mut(), pack);
             moved += count;
         }
         return (if moved > 0 { "applied" } else { "no-window" }, moved);
@@ -248,7 +262,7 @@ fn schedule(
     }
     apply(f, plan, sites.as_deref_mut());
     if pack {
-        let paired = wide::pack(f, roots, budget);
+        let paired = wide::pack(f, block, roots, budget);
         if paired > 0
             && let Some(s) = sites
         {
@@ -285,6 +299,62 @@ mod tests {
             types::{F64, I64},
         },
     };
+
+    #[test]
+    fn price_live_updates_and_keep_packed_lanes_available_at_the_exit() {
+        use cranelift_codegen::{ir::condcodes::IntCC, settings, verify_function};
+        for case in ["sparse", "full", "oversize", "budget"] {
+            let mut f = Function::new();
+            let [entry, body, exit] = [(); 3].map(|_| f.dfg.make_block());
+            for block in [entry, body, exit] {
+                f.layout.append_block(block);
+            }
+            f.signature.params.push(AbiParam::new(I64));
+            f.signature.returns.push(AbiParam::new(I64));
+            let base = f.dfg.append_block_param(entry, I64);
+            let remaining = f.dfg.append_block_param(body, I64);
+            let out = f.dfg.append_block_param(exit, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let extra = if case == "oversize" { MAX_ALLOCATED } else { MAX_LIVE };
+            for _ in 0..extra {
+                let value = pos.ins().iconst(I64, 0);
+                if case != "full" {
+                    let ValueDef::Result(i, _) = pos.func.dfg.value_def(value) else { unreachable!() };
+                    pos.func.layout.remove_inst(i);
+                }
+            }
+            let step = pos.ins().iconst(I64, 1);
+            pos.ins().jump(body, &[step.into()]);
+            pos.goto_bottom(body);
+            let flags = MemFlagsData::new();
+            let values: Vec<_> = (0..24)
+                .map(|k| pos.ins().load(I64, flags, base, k * 8))
+                .collect();
+            let mut last = step;
+            for (k, value) in values.into_iter().enumerate() {
+                last = pos.ins().bxor(value, step);
+                pos.ins().store(flags, last, base, k as i32 * 8);
+            }
+            let next = pos.ins().isub(remaining, step);
+            let again = pos.ins().icmp(IntCC::UnsignedGreaterThan, remaining, step);
+            pos.ins().brif(again, body, &[next.into()], exit, &[last.into()]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[out]);
+            let root = Root { bytes: 192, mutable: true, owners: Default::default() };
+            let mut budget = if case == "budget" { MAX_LIVE } else { 65536 };
+            let (status, moved) = run(&mut f, &[(base, root)], &mut budget, None, true);
+            if case == "sparse" {
+                assert_eq!(status, "applied");
+                assert_eq!(moved, 23);
+                assert!(f.dfg.value_type(f.dfg.resolve_aliases(last)) == I64);
+                assert_eq!(f.display().to_string().matches("load.i64x2").count(), 12);
+            } else {
+                assert_eq!(moved, 0);
+                assert_eq!(status, if case == "budget" { "budget" } else { "shape" });
+            }
+            verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+        }
+    }
 
     #[test]
     fn a_loop_keeps_the_branch_and_the_live_out_in_the_original_block() {

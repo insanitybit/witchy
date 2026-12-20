@@ -28,7 +28,7 @@ pub(in crate::compiler::native) struct Work {
     known: BTreeMap<Value, i64>,
 }
 
-fn literal(d: &ir::DataFlowGraph, v: Value) -> Option<i64> {
+pub(super) fn literal(d: &ir::DataFlowGraph, v: Value) -> Option<i64> {
     let ValueDef::Result(i, 0) = d.value_def(d.resolve_aliases(v)) else {
         return None;
     };
@@ -44,7 +44,7 @@ fn literal(d: &ir::DataFlowGraph, v: Value) -> Option<i64> {
 // Both the wrapper and its consumer must test the first result of a
 // two-word call. This locates a potential tag dispatch. The inliner
 // preserves both comparisons, even when this is an ordinary integer.
-fn tests_result(f: &ir::Function, site: ir::Inst) -> bool {
+pub(super) fn tests_result(f: &ir::Function, site: ir::Inst) -> bool {
     let d = &f.dfg;
     let [tag, _] = d.inst_results(site) else {
         return false;
