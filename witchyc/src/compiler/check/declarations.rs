@@ -160,6 +160,21 @@ pub(super) fn declarations(
             });
         }
         layouts.remember_bounds(definition, &f.generics, &f.bounds, &projections);
+        let mut predicates = Vec::new();
+        let mut require = |layouts: &mut Types, receiver: Ty, bounds: &[String]| -> Result<()> {
+            for bound in bounds {
+                if bound == "?Move" { continue; }
+                predicates.push(Predicate::read(layouts, definition, &f.generics, receiver, bound)?);
+            }
+            Ok(())
+        };
+        for (index, bounds) in f.bounds.iter().enumerate() {
+            require(&mut layouts, Ty::Param { owner: definition, index: index as u32 }, bounds)?;
+        }
+        for (receiver, bounds) in &f.predicates {
+            let ty = layouts.ty_in(receiver, definition, &f.generics)?;
+            require(&mut layouts, ty, bounds)?;
+        }
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {
                 program.declarations.iter().filter_map(|declaration| match declaration {
@@ -351,6 +366,7 @@ pub(super) fn declarations(
             .insert(
                 f.name.clone(),
                 Signature {
+                    predicates,
                     definition,
                     generics: f.generics.clone(),
                     inherited: f.inherited,

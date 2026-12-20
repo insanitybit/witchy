@@ -627,4 +627,14 @@ fn projection_evidence() {
     assert!(matches!(sig.params[0], Ty::Param { index: 0, .. }));
     println!("projection-v1 default p0.{} {} p0.0", p.parameter, p.trait_name);
     super::check::program(&add).unwrap();
+
+    let event = "trait Encode:\n    fn encode(self: &Self) -> U64\ntype Event<T>:\n    payload: T\nimpl Encode for Event<U64>:\n    fn encode(self: &Event<U64>) -> U64:\n        self.payload\nfn emit<T>(e: &Event<T>) -> U64 where Event<T>: Encode:\n    e.encode()\nfn outer<T>(e: &Event<T>) -> U64 where Event<T>: Encode:\n    emit(e)\n";
+    for ty in ["U64", "Bool"] {
+        let result = checked(&format!("{event}fn run(e: &Event<{ty}>) -> U64:\n    outer(e)\n"));
+        if let Err(err) = &result {
+            assert!(err.message.contains("does not implement `Encode`"), "{err:?}");
+        }
+        assert_eq!(result.is_ok(), ty == "U64");
+        println!("projection-v1 where Event<{ty}> Encode {}", result.is_ok());
+    }
 }

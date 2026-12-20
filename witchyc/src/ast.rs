@@ -327,6 +327,8 @@ pub struct PostconditionArm {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct Function {
+    /// Additional trait premises on constructed types and references.
+    pub predicates: Vec<(Type, Vec<String>)>,
     /// A body checked for both ordinary calls and compile-time evaluation.
     pub const_fn: bool,
     pub name: String,
@@ -741,7 +743,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, [body], const_fn, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, [body], const_fn, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, predicates, projections, lifetimes, made),
                 _ => false,
             }
         })

@@ -157,7 +157,7 @@ impl Types {
                 self.function_argument(ty, data.any[index], true)?;
             }
             for bound in &data.bounds[index] {
-                self.require_data(impls, ty, bound, &data.parameters, &given, 0)?;
+                self.require_data(impls, ty, bound, &data.parameters, &given)?;
             }
         }
         for projection in &data.projections {
@@ -182,7 +182,7 @@ impl Types {
         }
         if given.len() != data.parameters.len() { return Err(error("unresolved data projection")); }
         for (index, &ty) in given.iter().enumerate().skip(data.arity) {
-            for bound in &data.bounds[index] { self.require_data(impls, ty, bound, &data.parameters, &given, 0)?; }
+            for bound in &data.bounds[index] { self.require_data(impls, ty, bound, &data.parameters, &given)?; }
         }
         Ok(given)
     }
@@ -201,12 +201,16 @@ impl Types {
         }).collect()
     }
 
-    fn require_data(&mut self, impls: &Impls, ty: Ty, bound: &str, names: &[String], args: &[Ty], depth: usize) -> Result<()> {
-        if depth > 32 { return Err(error("data bounds are nested too deeply")); }
+    fn require_data(&mut self, impls: &Impls, ty: Ty, bound: &str, names: &[String], args: &[Ty]) -> Result<()> {
         let name = crate::compiler::methods::bound_name(bound);
         let inputs = if bound.contains('<') {
             self.apply_data(&crate::parser::parse_bound(bound)?.1, names, args)?
         } else { Vec::new() };
+        self.require_trait(impls, ty, name, &inputs, bound, 0)
+    }
+
+    fn require_trait(&mut self, impls: &Impls, ty: Ty, name: &str, inputs: &[Ty], bound: &str, depth: usize) -> Result<()> {
+        if depth > 32 { return Err(error("data bounds are nested too deeply")); }
         let scope = self.formation_scope(ty);
         if let (Ty::Param { owner, index }, Some((_, env))) = (ty, &scope) {
             for premise in env.bounds.get(index as usize).into_iter().flatten() {
@@ -218,7 +222,7 @@ impl Types {
             }
         }
         let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
-        let Some((found, given)) = impls.select(self, name, ty, &inputs, own.as_ref(), 0)? else {
+        let Some((found, given)) = impls.select(self, name, ty, inputs, own.as_ref(), 0)? else {
             if let Ty::Param { index, .. } = ty {
                 return Err(error(format!("type parameter {} needs a `{bound}` bound to form this type", index + 1)));
             }
@@ -229,12 +233,15 @@ impl Types {
             && (found.blanket || !env.reach.finds(module, None, found.home, &found.owner)) {
             return Err(error(format!("`{}` is in a file this one does not import", found.header)));
         }
-        for (idx, (&argument, bounds)) in given.iter().zip(&found.bounds).enumerate() {
+        for (idx, &argument) in given.iter().enumerate() {
             if self.lends(argument) || matches!(argument, Ty::Borrow { .. }) {
                 return Err(error("a data prerequisite on a borrowed argument needs a lifetime origin"));
             }
             self.function_argument(argument, found.any[idx], false)?;
-            for requirement in bounds { self.require_data(impls, argument, requirement, &found.parameters, &given, depth + 1)?; }
+        }
+        for premise in &found.predicates {
+            let (receiver, inputs) = premise.apply(self, IMPL, &given)?;
+            self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name, depth + 1)?;
         }
         Ok(())
     }

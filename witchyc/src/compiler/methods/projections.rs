@@ -128,6 +128,7 @@ impl Written {
     pub(super) fn function(&self, f: &mut a::Function) -> Result<(), Diagnostic> {
         if self.is_empty() { return Ok(()); }
         let at = f.span.clone();
+        for (ty, _) in &mut f.predicates { self.read(ty, &at)?; }
         for (_, ty) in &mut f.parameters { self.read(ty, &at)?; }
         self.read(&mut f.result, &at)?;
         self.block(&mut f.body, &at)

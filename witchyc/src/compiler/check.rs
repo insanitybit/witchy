@@ -78,6 +78,7 @@ fn leading(stmt: &a::Statement) -> Option<std::ops::Range<usize>> {
 #[derive(Clone, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Signature {
+    predicates: Vec<Predicate>,
     definition: FunctionId,
     pub(super) generics: Vec<String>,
     /// How many of them, the first, are its impl block's.
@@ -294,7 +295,7 @@ impl Reach {
 fn standard_import(reach: &Reach, home: u32, module: Option<String>) -> String {
     match module.filter(|_| reach.standard(home)) { Some(module) => format!(" (`import {module}`)"), None => String::new() }
 }
-use crate::compiler::impls::{Associated, Impl, Impls, Own, IMPL};
+use crate::compiler::impls::{Associated, Impl, Impls, Own, Predicate, IMPL};
 type Local = LogicalLocal;
 /// The loans before an operation's operands are read, and how many joins (`Checker::joined`)
 /// there had been.
@@ -580,6 +581,7 @@ struct Checker<'a> {
     bounds: Vec<Vec<String>>,
     /// The associated types of this function's own type parameters' bounds.
     projections: Vec<Associated>,
+    predicates: &'a [Predicate],
     impls: &'a Impls,
     /// The opening being checked (`brand value as name:`): the value's own call, and the brand new
     /// there. `fresh_for` offers the brand to that call alone; `opened` says it took it.

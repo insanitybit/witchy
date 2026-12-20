@@ -226,7 +226,17 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
         }
         let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
         layouts.made_at(&(i.at..i.at + 4))?;
+        let mut predicates = Vec::new();
+        for (index, bounds) in i.bounds.iter().enumerate() {
+            let receiver = Ty::Param { owner: IMPL, index: index as u32 };
+            for bound in bounds {
+                if bound != "?Move" {
+                    predicates.push(Predicate::read(layouts, IMPL, &i.parameters, receiver, bound).map_err(placed)?);
+                }
+            }
+        }
         impls.add(Impl {
+            predicates,
             trait_name: i.trait_name.clone(), owner: if blanket { format!("#{}", i.trait_name) } else { i.target.clone() }, blanket, number: i.number,
             parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
         });
@@ -763,6 +773,7 @@ fn check_bodies(
                 emptied: Vec::new(),
                 bound: None,
                 bounds: sig.bounds.clone(),
+                predicates: &sig.predicates,
                 projections: sig.projections.clone(),
                 impls: &impls,
                 opening: None,
@@ -773,6 +784,18 @@ fn check_bodies(
                 for_reach: BTreeSet::new(),
                 for_outer: None,
             };
+            if !f.predicates.is_empty() {
+                // A closed requirement has no future substitution that could
+                // establish it. Check it without assuming the conclusion.
+                checker.predicates = &[];
+                for premise in &sig.predicates {
+                    if checker.layouts.concrete(premise.receiver)
+                        && premise.arguments.iter().all(|ty| checker.layouts.concrete(*ty)) {
+                        checker.satisfies(premise.receiver, &premise.name, &premise.arguments)?;
+                    }
+                }
+                checker.predicates = &sig.predicates;
+            }
             if let Some(derived) = checker.derived.clone().filter(|d| d.module != f.module) {
                 if let Some(given) = &derived.for_type {
                     let ty = checker.layouts.ty_in(given, sig.definition, &sig.generics)

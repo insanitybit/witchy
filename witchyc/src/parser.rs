@@ -1121,7 +1121,7 @@ impl Parser {
     /// an associated type the parameter's bounds give, which the list cannot say: it is kept
     /// among the parameter's bounds as `.Item: Show` until its type parameter is made
     /// (methods.rs `project`).
-    fn where_clauses(&mut self, generics: &[String], any: &mut [bool], bounds: &mut [Vec<String>], lifetimes: &mut Lifetimes) -> Result<(), Diagnostic> {
+    fn where_clauses(&mut self, generics: &[String], any: &mut [bool], bounds: &mut [Vec<String>], lifetimes: &mut Lifetimes, mut predicates: Option<&mut Vec<(Type, Vec<String>)>>) -> Result<(), Diagnostic> {
         loop {
             let at = self.token().span.clone();
             if let Kind::Lifetime(lifetime) = self.token().kind.clone() {
@@ -1137,6 +1137,18 @@ impl Parser {
                     lifetimes.outlives.push((lifetime.clone(), shorter));
                     if !self.symbol("+") { break; }
                 }
+            } else if let Some(terms) = predicates.as_deref_mut()
+                && (matches!(self.token().kind, Kind::Symbol("&" | "[" | "("))
+                    || matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("<")))) {
+                let receiver = self.ty()?;
+                self.expect(Kind::Symbol(":"))?;
+                let (mut any, mut required) = (false, Vec::new());
+                let before = lifetimes.types.len();
+                self.bound_list(&receiver.render(), lifetimes, &mut any, &mut required)?;
+                if any || lifetimes.types.len() != before || required.is_empty() || required.iter().any(|b| b == "?Move" || b == "'static") {
+                    return Err(Diagnostic::new("W0100", at, "a constructed type in a where clause needs trait bounds"));
+                }
+                terms.push((receiver, required));
             } else {
                 let name = self.name()?;
                 let Some(index) = generics.iter().position(|g| *g == name) else {
@@ -1750,7 +1762,7 @@ impl Parser {
                 head_end = self.cursor;
                 (Some(name), arguments, target)
             } else { (None, Vec::new(), first) };
-            if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes)?; }
+            if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes, None)?; }
             // `impl StableDeref for String`: a marker trait's impl, with nothing in it.
             if implements.is_some() && matches!(self.token().kind, Kind::Newline) {
                 self.take();
@@ -1874,7 +1886,7 @@ impl Parser {
             let mut type_defaults = Vec::new();
             let (generics, mut any, mut bounds, quiet) = self.generic_list(&mut lifetime_params, Some(&mut type_defaults))?;
             if self.keyword("where") {
-                self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetime_params)?;
+                self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetime_params, None)?;
             }
             if !lifetime_params.outlives.is_empty() || !lifetime_params.types.is_empty() || quiet.contains(&true) {
                 return Err(Diagnostic::new("W0100", span, "a data declaration takes trait bounds on its type parameters"));
@@ -2546,10 +2558,11 @@ impl Parser {
         let suspends = self.keyword("suspends");
         // A parameter made generic by the signature has `nosuspend` where its function type says so.
         nosuspend.resize(generics.len(), false);
-        if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes)?; }
+        let mut predicates = Vec::new();
+        if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes, Some(&mut predicates))?; }
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { const_fn: false, name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
+            return Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
         let (requires, ensures, keeps, body) = self.nested(|parser| {
             parser.open_block()?;
@@ -2586,7 +2599,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { const_fn: false, name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
+        Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;

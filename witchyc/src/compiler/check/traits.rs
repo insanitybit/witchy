@@ -1,5 +1,14 @@
 use super::*;
 
+// Only active obligations participate in a cycle. Sibling requirements
+// may share a witness and independent calls may substitute different types.
+struct Obligation<'a> {
+    receiver: Ty,
+    name: &'a str,
+    arguments: &'a [Ty],
+    parent: Option<&'a Obligation<'a>>,
+}
+
 impl Checker<'_> {
     /// The name of this function's own type parameter bounded `Brand` or `Fresh` among a type's
     /// arguments (`H` in `Node<H>`), when there is one.
@@ -53,15 +62,30 @@ impl Checker<'_> {
     /// Whether `ty` implements the trait `name` with these type arguments: as this function's own
     /// parameter, by a bound that gives exactly these arguments; otherwise by an impl that does.
     pub(super) fn satisfies(&mut self, ty: Ty, name: &str, arguments: &[Ty]) -> Result<()> {
-        let refused = self.satisfies_once(ty, name, arguments);
+        self.establish(ty, name, arguments, None)
+    }
+    fn establish(&mut self, ty: Ty, name: &str, arguments: &[Ty], parent: Option<&Obligation<'_>>) -> Result<()> {
+        let mut ancestor = parent;
+        let mut depth = 0;
+        while let Some(goal) = ancestor {
+            if goal.receiver == ty && goal.name == name && goal.arguments == arguments {
+                return Err(error(format!("circular requirement for `{name}`")));
+            }
+            depth += 1;
+            if depth > 128 { return Err(error("trait requirements nested too deeply")); }
+            ancestor = goal.parent;
+        }
+        let goal = Obligation { receiver: ty, name, arguments, parent };
+        let refused = self.satisfies_once(&goal);
         // A lending sequence where an `Iterator` is asked for: said so, with the fix.
-        if let Err(refusal) = &refused && name == "Iterator" && self.satisfies_once(ty, "LendingIterator", &[]).is_ok() {
+        if let Err(refusal) = &refused && name == "Iterator" && self.satisfies_once(&Obligation { receiver: ty, name: "LendingIterator", arguments: &[], parent: Some(&goal) }).is_ok() {
             let shown = self.layouts.type_name(ty).unwrap_or_default();
             return Err(Diagnostic::new(refusal.code, refusal.span.clone(), format!("`{shown}` is not an `Iterator`: it is a `LendingIterator`, which lends each item from its own state, so an item lives only until the next step and cannot be handed on as an `Iterator`'s can (a generator that holds an owner and yields references into it is one); walk it with `for` and work on each item in the loop's body")));
         }
         refused
     }
-    fn satisfies_once(&mut self, ty: Ty, name: &str, arguments: &[Ty]) -> Result<()> {
+    fn satisfies_once(&mut self, goal: &Obligation<'_>) -> Result<()> {
+        let (ty, name, arguments) = (goal.receiver, goal.name, goal.arguments);
         // What the type's own impls of this trait give it, for the refusal's hint.
         let own = if matches!(ty, Ty::Param { .. }) { Vec::new() } else { self.impl_trait_arguments(name, ty).unwrap_or_default() };
         let refuse = |this: &Self| {
@@ -144,13 +168,11 @@ impl Checker<'_> {
             return Ok(());
         }
         if name == super::LENT { return Ok(()); }
-        if let Ty::Param { owner, index } = ty {
+        if self.predicates.iter().any(|p| p.receiver == ty && p.name == name && p.arguments == arguments) {
+            return Ok(());
+        }
+        if let Ty::Param { owner, .. } = ty {
             if owner != self.definition { return Err(refuse(self)); }
-            let (definition, generics) = (self.definition, self.generics.clone());
-            for bound in self.bounds[index as usize].clone() {
-                if crate::compiler::methods::bound_name(&bound) != name { continue; }
-                if self.bound_arguments(&bound, definition, &generics, None)? == arguments { return Ok(()); }
-            }
             // Or by an impl for every type, whose own bounds this parameter's then meet (below):
             // `T: Coded` has `Doubled` from `impl<T: Coded> Doubled for T`.
             if self.impls.blankets(name).is_empty() { return Err(refuse(self)); }
@@ -161,7 +183,7 @@ impl Checker<'_> {
         // The impl's own bounds, each asked of the type's argument for that parameter; a bound's
         // arguments may name the impl's parameters (`X: Extract<C>`), which are those arguments.
         // An impl for every type asks its bounds of the type itself.
-        for (index, (argument, bounds)) in given.clone().into_iter().zip(&found.bounds).enumerate() {
+        for (index, (argument, bounds)) in given.iter().copied().zip(&found.bounds).enumerate() {
             // A reference, or a value that holds one, is given to the impl's type parameter as
             // to a function's: its methods were checked for the kinds it declares.
             if matches!(argument, Ty::Borrow { .. }) || self.layouts.lends(argument) {
@@ -170,8 +192,6 @@ impl Checker<'_> {
                 admitted.map_err(|refusal| error(format!("{} (a type parameter of `{}`)", refusal.message, found.header)))?;
             }
             for bound in bounds {
-                let wanted = self.bound_arguments(bound, IMPL, &found.parameters, Some(&given))?;
-                self.satisfies(argument, crate::compiler::methods::bound_name(bound), &wanted)?;
                 // A function type the impl bounds its parameter by is held to its lifetimes as a
                 // function's own bound is (review of stage 4, `t1`, `t3`: `impl<F: fn(&Vec<U64>)
                 // -> R, R> Runs<R> for Runner<F, R>` given a closure that gives back its argument).
@@ -179,6 +199,10 @@ impl Checker<'_> {
                     self.function_type_given(argument, bound, &found.parameters)?;
                 }
             }
+        }
+        for premise in &found.predicates {
+            let (receiver, inputs) = premise.apply(self.layouts, IMPL, &given)?;
+            self.establish(receiver, &premise.name, &inputs, Some(goal))?;
         }
         Ok(())
     }

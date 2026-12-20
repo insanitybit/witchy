@@ -1,0 +1,14 @@
+trait Red:
+    fn red(self: &Self) -> U64
+trait Blue:
+    fn blue(self: &Self) -> U64
+impl<T: Red> Blue for T:
+    fn blue(self: &T) -> U64:
+        1
+impl<T: Blue> Red for T:
+    fn red(self: &T) -> U64:
+        2
+fn test<T: Red>(x: T) -> U64:
+    x.red()
+fn main():
+    let n = test(3)

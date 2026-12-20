@@ -18,6 +18,36 @@ fn error(message: String) -> Diagnostic { Diagnostic::new("W0401", 0..0, message
 /// Whose type parameters an impl's own are, where its trait arguments and bounds are read.
 pub(super) const IMPL: FunctionId = FunctionId(u32::MAX);
 
+/// A trait premise scoped to a checked signature. The receiver and inputs
+/// are substituted together. Associated outputs remain separate equations.
+#[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
+pub(super) struct Predicate {
+    pub receiver: Ty,
+    pub name: String,
+    pub arguments: Vec<Ty>,
+}
+
+impl Predicate {
+    pub fn read(types: &mut Types, owner: FunctionId, names: &[String], receiver: Ty, bound: &str) -> Result<Self> {
+        let name = super::methods::bound_name(bound);
+        let arguments = if name == bound { Vec::new() } else {
+            let (_, terms, _) = crate::parser::parse_bound(bound)?;
+            terms.iter().map(|ty| types.ty_in(ty, owner, names)).collect::<Result<_>>()?
+        };
+        Ok(Self { receiver, name: name.to_owned(), arguments })
+    }
+
+    pub fn apply(&self, types: &mut Types, owner: FunctionId, given: &[Ty]) -> Result<(Ty, Vec<Ty>)> {
+        let receiver = match self.receiver {
+            Ty::Param { owner: scope, index } if owner == scope => *given.get(index as usize)
+                .ok_or_else(|| error("missing substitution for a trait premise".into()))?,
+            ty => types.substitute(ty, owner, given)?,
+        };
+        let arguments = self.arguments.iter().map(|ty| types.substitute(*ty, owner, given)).collect::<Result<_>>()?;
+        Ok((receiver, arguments))
+    }
+}
+
 /// The associated type `name` of the bound `trait_name<arguments>` on a type parameter: the type
 /// it is, a type parameter of its own (`I.Item`) or what the bound binds it to.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +68,7 @@ pub(super) struct Impl {
     pub parameters: Vec<String>,
     pub any: Vec<bool>,
     pub bounds: Vec<Vec<String>>,
+    pub predicates: Vec<Predicate>,
     /// The implementing type and the trait's arguments, over the impl's parameters ([`IMPL`]).
     pub this: Ty,
     pub arguments: Vec<Ty>,

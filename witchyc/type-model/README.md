@@ -18,3 +18,15 @@ It is not a general certificate format.
 equations. `distinctScopes` distinguishes parameters of different scopes.
 The definitions assume the environment and omit source elaboration, impl
 selection, lifetimes, ownership, effects and code generation.
+
+The `alias`, `default` and `where` examples cover formation, filling an
+omitted input and passing a requirement through two generic functions.
+The last example compares the final decision for a unary nominal type
+`Event<T>`. The Rust side checks the error category for the refused call.
+It does not export the intermediate substitutions.
+
+`form_iff` and `call_iff` characterize success given explicit facts.
+`Term.bind_id` and `Term.bind_comp` cover simultaneous substitution under
+unary nominal and shared reference constructors. References in this
+fragment carry no lifetime evidence. `complete_sound` covers fixed
+terms and references to earlier slots in a list of defaults.

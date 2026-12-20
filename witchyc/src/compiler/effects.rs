@@ -81,7 +81,13 @@ impl Analysis<'_> {
             return Ok(Summary { always: false, via: vec![(index, m, arguments.to_vec())] });
         }
         let mut out = Summary::default();
-        for (implementation, substitutions) in self.implementations(m, this, arguments)? { out.join(self.apply(f, implementation, &substitutions)?); }
+        let selected = self.implementations(m, this, arguments)?;
+        if selected.is_empty() {
+            // A where premise can be known before any impl matches the rigid
+            // receiver. Only the trait contract is available in that scope.
+            out.always = self.program.effects[m as usize].suspends;
+        }
+        for (implementation, substitutions) in selected { out.join(self.apply(f, implementation, &substitutions)?); }
         Ok(out)
     }
     /// The methods of `this` that a call of trait method `m` may run, each with what the impl's
@@ -95,7 +101,10 @@ impl Analysis<'_> {
         let program = &mut *self.program;
         let inputs = arguments.get(..program.impls.inputs(trait_name).unwrap_or(0)).ok_or_else(none)?;
         if inputs.iter().all(|t| program.types.concrete(*t)) {
-            let Some((found, mut given)) = program.impls.select(&mut program.types, trait_name, this, inputs, None, 0)? else { return Err(none()) };
+            let Some((found, mut given)) = program.impls.select(&mut program.types, trait_name, this, inputs, None, 0)? else {
+                if !program.types.concrete(this) { return Ok(Vec::new()); }
+                return Err(none());
+            };
             given.extend_from_slice(found.method_arguments(arguments)?);
             let g = *self.by_name.get(&found.method(method)).ok_or_else(none)?;
             return Ok(vec![(g, given)]);
@@ -112,7 +121,7 @@ impl Analysis<'_> {
             given.extend_from_slice(found.method_arguments(arguments)?);
             out.push((g, given));
         }
-        if out.is_empty() { return Err(none()); }
+        if out.is_empty() && program.types.concrete(this) { return Err(none()); }
         Ok(out)
     }
     /// Function `g` called from `f` with these type arguments, in terms of `f`'s parameters.

@@ -76,11 +76,10 @@ impl Checker<'_> {
                 let shown = self.moveless(*given);
                 return Err(Diagnostic::new("W0401", call_span.clone(), format!("`{name}` would be given `{shown}` for a type parameter, and `{shown}` is `!Move`: generic code may move a value of its type parameter unless the parameter says `?Move` (`fn {name}<T: ?Move>`)", name = name.split('@').next().unwrap_or(name))));
             }
-            for bound in wanted {
-                if bound == "?Move" { continue; }
-                let arguments = self.bound_arguments(bound, sig.definition, &sig.generics, Some(&substitutions))?;
-                self.satisfies(*given, crate::compiler::methods::bound_name(bound), &arguments)?;
-            }
+        }
+        for premise in &sig.predicates {
+            let (receiver, arguments) = premise.apply(self.layouts, sig.definition, &substitutions)?;
+            self.satisfies(receiver, &premise.name, &arguments)?;
         }
         let params=sig.params.iter().map(|t|self.layouts.substitute(*t,sig.definition,&substitutions)).collect::<Result<Vec<_>>>()?;
         let result=self.layouts.substitute(sig.result,sig.definition,&substitutions)?;

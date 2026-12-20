@@ -1,0 +1,13 @@
+import console
+trait Tag:
+    fn tag(self: Self) -> U64
+type Card:
+    n: U64
+impl Tag for &Card:
+    fn tag(self: &Card) -> U64:
+        self.n
+fn score<T>(x: &T) -> U64 where &T: Tag:
+    x.tag()
+fn main(console: Console<Write>):
+    let c = false
+    console.print_int(score(&c))

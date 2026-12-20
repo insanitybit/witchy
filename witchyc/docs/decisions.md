@@ -9173,3 +9173,13 @@ before matching a header or checking overlap. An associated output
 default instead applies after selection. The Add trait exercises the
 receiver default in the library. Normalizing nested data defaults checks
 the active declarations and retains explicit arguments.
+
+## Function requirements on constructed types (2026-12-20)
+
+Store each trait premise in the signature with a scoped receiver and
+typed inputs. At a call substitute both together. A generic body may use
+its premises to call through a trait signature. If the receiver still
+contains parameters and the implementation is unknown, retain the
+signature's suspension permission. Check fully concrete requirements
+without the function's own premises, even for unused bodies. Detect
+repeated goals on the active path of impl requirements.

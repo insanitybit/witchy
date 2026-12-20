@@ -1,0 +1,7 @@
+import console
+trait Tag:
+    fn tag(self: Self) -> U64
+fn never(x: &Bool) -> U64 where &Bool: Tag:
+    x.tag()
+fn main(console: Console<Write>):
+    console.print_int(0)

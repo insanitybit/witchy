@@ -935,3 +935,22 @@ Use `Duo<Duration>` for two durations or `Duo<Instant, Duration>` for
 the mixed pair. An explicit argument takes precedence. Defaults must be
 trailing. A forward reference or a cycle in the missing arguments is an
 error. See `traits/defaults-args.wy` and `traits/defaults-nested.wy`.
+
+### Bounds on a constructed type
+
+A function can require an implementation for the whole receiver.
+
+```wy
+fn emit<T>(e: &Event<T>) -> U64 where Event<T>: Encode:
+    e.encode()
+
+fn outer<T>(e: &Event<T>) -> U64 where Event<T>: Encode:
+    emit(e)
+```
+
+The first call uses the signature of `Encode.encode`. The second function
+can pass its own guarantee to `emit`. A caller with `Event<U64>` must
+supply `Encode` for that event. An implementation for `U64` alone would
+leave the call unsatisfied. A reference can have its own requirement,
+as in `where &T: Tag`. See `where/constructed.wy` and `where/ref-dot.wy`.
+This form currently accepts trait inputs and excludes output bindings.

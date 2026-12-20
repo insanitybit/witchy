@@ -1,0 +1,15 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        self.payload
+fn emit<T>(e: &Event<T>) -> U64 where Event<T>: Encode:
+    e.encode()
+fn outer<T>(e: &Event<T>) -> U64 where Event<T>: Encode:
+    emit(e)
+fn main(console: Console<Write>):
+    let e: Event<U64> = Event(42)
+    console.print_int(outer(&e))

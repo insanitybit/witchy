@@ -4,6 +4,8 @@ namespace Witchy
 inductive Term where
   | param (scope index : Nat)
   | scalar (name : String)
+  | nominal (name : String) (arg : Term)
+  | shared (arg : Term)
   deriving DecidableEq, Repr
 
 structure Head where
@@ -135,6 +137,36 @@ theorem form_iff {facts required : List Requirement} {body result : Term} :
       body = result ∧ ∀ r ∈ required, r ∈ facts := by
   simp [form, List.all_eq_true, and_comm]
 
+def Term.bind (σ : Nat → Nat → Term) : Term → Term
+  | .param s i => σ s i
+  | .scalar n => .scalar n
+  | .nominal n t => .nominal n (t.bind σ)
+  | .shared t => .shared (t.bind σ)
+
+theorem Term.bind_id (t : Term) : t.bind Term.param = t := by
+  induction t <;> simp_all [Term.bind]
+
+theorem Term.bind_comp (t : Term) (σ τ : Nat → Nat → Term) :
+    (t.bind σ).bind τ = t.bind (fun s i => (σ s i).bind τ) := by
+  induction t <;> simp_all [Term.bind]
+
+def Requirement.bind (σ : Nat → Nat → Term) (r : Requirement) : Requirement :=
+  ⟨r.receiver.bind σ, ⟨r.head.traitId, r.head.inputs.map (Term.bind σ)⟩⟩
+
+theorem call_iff {facts required : List Requirement} {σ : Nat → Nat → Term}
+    {body result : Term} :
+    form facts (required.map (Requirement.bind σ)) (body.bind σ) = some result ↔
+      body.bind σ = result ∧ ∀ r ∈ required, r.bind σ ∈ facts := by
+  simp [form_iff]
+
+def encode (x : Term) : Requirement := ⟨.nominal "Event" x, ⟨"Encode", []⟩⟩
+
+def atSlot (s : Nat) (x : Term) : Nat → Nat → Term :=
+  fun t i => if t = s ∧ i = 0 then x else .param t i
+
+example : (Term.shared (.param 1 0)).bind (atSlot 0 (.scalar "Bool")) =
+    .shared (.param 1 0) := by decide
+
 def score (ty : Term) : Requirement := ⟨ty, ⟨"Score", []⟩⟩
 
 example : form [score (.param 1 0)] [score (.param 0 0)] (.scalar "U64") = none := by decide
@@ -189,6 +221,8 @@ open Witchy
 def atom : Term → String
   | .param s i => s!"p{s}.{i}"
   | .scalar n => n
+  | .nominal n arg => s!"{n}<{atom arg}>"
+  | .shared arg => s!"&{atom arg}"
 
 def main : IO Unit := do
   let env := exampleEnv 0
@@ -220,3 +254,10 @@ def main : IO Unit := do
   let some [self, rhs] := complete [.param 0 0] [.earlier 0]
     | throw (IO.userError "missing default")
   IO.println s!"projection-v1 default {atom self} Add {atom rhs}"
+
+  let premise := encode (.param 0 0)
+  let outer := premise.bind (atSlot 0 (.param 1 0))
+  for t in ["U64", "Bool"] do
+    let req := outer.bind (atSlot 1 (.scalar t))
+    let result := form [encode (.scalar "U64")] [req] (.scalar "U64")
+    IO.println s!"projection-v1 where {atom req.receiver} {req.head.traitId} {result.isSome}"

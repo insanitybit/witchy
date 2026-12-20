@@ -569,6 +569,27 @@ impl Checker<'_> {
             };
             return Ok(Some(call(function, Some(argument))));
         }
+        // A premise on a constructed receiver supplies the trait signature.
+        // Resolve its implementation only after substituting the caller's types.
+        if !self.predicates.is_empty() && (!matches!(owner, Ty::Param { .. }) || lent) {
+            let mut methods = self.predicates.iter().filter(|p| !matches!(p.receiver, Ty::Param { .. }) && (p.receiver == owner || p.receiver == ty))
+                .map(|p| (crate::compiler::methods::name(&p.name, method), p.receiver))
+                .filter(|(f, _)| self.signatures.contains_key(f));
+            if let Some((function, subject)) = methods.next() {
+                if methods.any(|(other, receiver)| other != function || receiver != subject) {
+                    return Err(error("multiple where bounds supply this method"));
+                }
+                let arg = match self.signatures[&function].params.first() {
+                    Some(Ty::Borrow { mutable, .. }) if !lent || subject == ty => a::Expr {
+                        kind: a::Expression::Unary(if *mutable { "&mut" } else { "&" }, receiver.clone()),
+                        span: receiver.span.clone(),
+                    },
+                    Some(_) => (**receiver).clone(),
+                    None => return Err(error("this trait method needs a receiver")),
+                };
+                return Ok(Some(call(function, Some(arg))));
+            }
+        }
         let function = match owner {
             // A value of a type parameter has the methods of the traits the parameter is bound by.
             Ty::Param { owner: declared, index } if declared == self.definition => {
