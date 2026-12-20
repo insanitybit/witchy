@@ -278,6 +278,7 @@ pub(super) struct Pipeline {
     specialize: bool,
     pub(super) tag_calls: bool,
     trap_tags: bool,
+    arm_results: bool,
     recursion: bool,
     tail_budget: Option<usize>,
     split_recursion: bool,
@@ -481,6 +482,7 @@ impl Pipeline {
         let mut resume = literals;
         let mut tag_calls = literals;
         let mut trap_tags = literals;
+        let mut arm_results = literals && cfg!(target_endian = "little");
         let mut recursion = literals;
         let mut tail_calls = literals;
         let mut split_recursion = literals;
@@ -536,6 +538,7 @@ impl Pipeline {
                 "resume" => resume = false,
                 "tagcalls" => tag_calls = false,
                 "traptags" => trap_tags = false,
+                "armresults" => arm_results = false,
                 "recursion" => recursion = false,
                 "tailcalls" => tail_calls = false,
                 "splitrecursion" => split_recursion = false,
@@ -851,6 +854,7 @@ impl Pipeline {
             special_clones: cap(128),
             tag_calls: tag_calls && specialize && edges && joined,
             trap_tags,
+            arm_results,
             residual: residual && relations && specialize,
             recursion: recursion && specialize && joined,
             split_recursion,
@@ -2163,7 +2167,7 @@ impl Pipeline {
         let choose = |trace| inputs(
             plan, marker, layout, self.calls, self.local_budget, self.expression_budget,
             self.returns, self.result_budget, self.scan && (self.fold || self.rangescan),
-            self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.trap_tags, self.compact && self.expression_budget != 0,
+            self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.trap_tags, self.arm_results, self.compact && self.expression_budget != 0,
             if self.loan_values && self.calls && selective { self.loan_reads.remaining.min(128) } else { 0 },
             if selective { self.callee_budget } else { 0 }, trace,
         );
@@ -2175,7 +2179,7 @@ impl Pipeline {
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, false, 0, 0, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, false, false, 0, 0, None)?)
         } else {
             None
         };
@@ -2223,6 +2227,10 @@ impl Pipeline {
                     write!(detail, "{}->", result(old.results[index])).unwrap();
                 }
                 detail.push_str(&result(decisions.results[index]));
+                if decisions.arm_results.get(index) == Some(&true) {
+                    projected = 1;
+                    detail.push_str(";return=active-arm");
+                }
             }
             let registers = if self.wide_returns {
                 let lanes = layout.lanes(instance.function.result)?;

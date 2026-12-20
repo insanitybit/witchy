@@ -4,7 +4,7 @@ use super::{Body, Expr, Local, Location, Logical, Result, Ty, Value};
 use crate::compiler::logical_body::InstanceCall;
 use crate::compiler::logical_place::{Place, Projection};
 use cranelift_codegen::ir::{
-    InstBuilder, InstructionData, MemFlagsData, Opcode, StackSlot, StackSlotData, StackSlotKind, ValueDef,
+    InstBuilder, InstructionData, MemFlagsData, Opcode, StackSlot, ValueDef,
     types::{I8, I8X16, I16, I32, I64},
 };
 
@@ -176,12 +176,7 @@ impl Body<'_, '_> {
             Some(at) => self.spare_slots.swap_remove(at).1,
             None => {
                 // The words it replaces had no logical frame charge either.
-                let storage = self.layout.storage(arg.ty)?;
-                let slot = self.fb.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    storage.size.max(1),
-                    storage.align.trailing_zeros() as u8,
-                ));
+                let slot = self.physical_slot(arg.ty)?;
                 self.argument_slots.push(slot);
                 slot
             }

@@ -2110,6 +2110,22 @@ uses the specialization visit and clone budgets. The inliner copies
 the original arguments and operations in order. It assumes no meaning
 for the first word. Only subsequent analysis can eliminate a branch.
 
+For a private sum larger than four words, `armresults` lets a constructor
+write the tag and only the active payload into the usual return slot.
+A match reads the tag first, checks it, then loads only the fields of
+the selected binding at their typed offsets. This uses the little-endian
+payload layout. A tail call can forward the slot without opening it.
+The original frame charge, evaluation of the payload, drop paths and
+invalid-tag trap are unchanged.
+
+Every reader must immediately match the result or return it unchanged
+to another such reader. A saved result, unknown use, task adapter or
+caller needing a full value propagates full demand back through all
+tail returns, including cycles. This shares the bounded private result
+graph, skips plans above 4096 instances and requires `tagcalls`. The
+signature report records `return=active-arm`. Checked builds keep the
+ordinary result layout.
+
 For a small branching recursion, the inliner can expose the base case at
 both direct self calls. The entry must branch to disjoint straight-line
 returns. One arm makes exactly two self calls and the other makes none.

@@ -110,7 +110,21 @@ impl Body<'_, '_> {
         arms: &[Arm],
         loop_blocks: Option<(Block, Block)>,
     ) -> Result<bool> {
-        let lanes = self.expr(value)?;
+        // An active-arm call has the usual slot and logical frame charge.
+        // Its tag is always initialized, its inactive payload is not. Wait
+        // for the dispatch before reading any bytes of the selected arm.
+        let mut active = None;
+        let lanes = if let super::Logical::Call(call) = &value.kind
+            && self.functions[call.instance.expect("specialized call") as usize].arm_result
+        {
+            let slot = self.physical_slot(value.ty)?;
+            let address = self.fb.ins().stack_addr(I64, slot, 0);
+            self.emit_call(call, Some(address))?;
+            active = Some(address);
+            vec![self.load_word(address)]
+        } else {
+            self.expr(value)?
+        };
         let reference = if matches!(
             value.ty,
             Ty::Borrow {
@@ -182,7 +196,15 @@ impl Body<'_, '_> {
         let mut falls_through = false;
         for (arm, block) in arms.iter().zip(blocks) {
             self.switch_to(block);
-            self.bind_arm(arm, reference, &lanes, zero_arm.is_some())?;
+            if let Some(address) = active {
+                if let Some(local) = arm.binding {
+                    let at = self.fb.ins().iadd_imm_s(address, i64::from(LANE_BYTES));
+                    let payload = self.load_typed(at, arm.payload)?;
+                    self.set(local, &payload)?;
+                }
+            } else {
+                self.bind_arm(arm, reference, &lanes, zero_arm.is_some())?;
+            }
             if self.block(&arm.body, loop_blocks)? {
                 self.fb.ins().jump(join, &[]);
                 falls_through = true;

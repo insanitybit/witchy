@@ -58,6 +58,7 @@ impl Body<'_, '_> {
             .instance
             .ok_or_else(|| error("unresolved function instance"))?;
         let callee = &self.functions[instance as usize];
+        debug_assert!(!callee.arm_result || destination.is_some());
         // Tabulation proves totality of the callee only. Preserve the
         // argument's effects, including traps, exactly once at this site.
         if let Some(table) = &callee.byte_table
@@ -234,7 +235,15 @@ impl Body<'_, '_> {
         if let Logical::Call(call) = &expr.kind
             && self.functions[call.instance.unwrap() as usize].indirect_result()
         {
+            debug_assert!(self.abi.arm_result || !self.functions[call.instance.unwrap() as usize].arm_result);
             self.emit_call(call, Some(slot))?;
+        } else if self.abi.arm_result && let Logical::Sum { arm, payload } = &expr.kind {
+            // Only the selected arm's typed fields will be read. The
+            // caller's private return area cannot alias the arguments.
+            let at = self.fb.ins().iadd_imm_s(slot, i64::from(super::LANE_BYTES));
+            self.store_value(at, payload)?;
+            let tag = self.constant(u64::from(*arm));
+            self.fb.ins().store(super::MemFlagsData::new(), tag, slot, 0);
         } else if !self.store_bundle_result(slot, expr)? {
             self.store_value(slot, expr)?;
         }

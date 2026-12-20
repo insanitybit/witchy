@@ -361,6 +361,8 @@ pub(super) struct Private {
     pub reuse_stack: bool,
     pub short_slices: Vec<u64>,
     pub results: Vec<Option<u64>>,
+    // An indirect private result whose only readers immediately match it.
+    pub arm_results: Vec<bool>,
 }
 
 impl Private {
@@ -485,6 +487,7 @@ struct Demand {
     // Every call must immediately match this sum. Every non-unit arm
     // must trap before doing anything with its binding, including drop.
     trap_only: Vec<bool>,
+    arm_results: Vec<bool>,
     return_edges: BTreeMap<usize, Vec<ResultEdge>>,
     // A zero mask is meaningful only for a producer with a recorded caller.
     tracked: BTreeSet<usize>,
@@ -543,6 +546,7 @@ pub(super) fn inputs(
     literal_limit: usize,
     tag_limit: usize,
     trap_tags: bool,
+    arm_results: bool,
     zero_fields: bool,
     word_limit: usize,
     order_budget: usize,
@@ -616,6 +620,9 @@ pub(super) fn inputs(
         literal_sources: Vec::new(),
         results: vec![0; plan.instances.len()],
         trap_only: if trap_tags && tag_limit != 0 { vec![true; plan.instances.len()] } else { vec![] },
+        arm_results: if arm_results && tag_limit != 0 && plan.instances.len() <= 4096 {
+            vec![true; plan.instances.len()]
+        } else { vec![] },
         return_edges: BTreeMap::new(),
         tracked: BTreeSet::new(),
         scalar_return: false,
@@ -873,6 +880,38 @@ pub(super) fn inputs(
             results[i] = Some(bits);
         }
     }
+    // One caller storing, passing or otherwise retaining an entire sum
+    // requires the full layout through every chain of tail returns. Reuse
+    // the bounded result graph. Each wrapper loses permission at most once,
+    // even on recursive paths. A local result node is never a sum wrapper.
+    let mut arm_results = d.arm_results;
+    if let Some(tasks) = &adapters {
+        for (id, allowed) in arm_results.iter_mut().enumerate() {
+            let f = &plan.instances[id].function;
+            *allowed &= id != d.main && !f.suspends && !tasks.contains(&id)
+                && results[id].is_none() && matches!(f.result, Ty::Sum(_))
+                && layout.lanes(f.result)? > 4;
+        }
+        if !arm_results.is_empty() {
+            d.work.extend(d.return_edges.keys().copied().filter(|&id| {
+                id < arm_results.len() && !arm_results[id]
+                    && matches!(plan.instances[id].function.result, Ty::Sum(_))
+            }));
+            while let Some(wrapper) = d.work.pop() {
+                let Some(edges) = d.return_edges.get(&wrapper) else { continue };
+                for edge in edges {
+                    if let ResultEdge::Copy(target) = *edge
+                        && let Some(allowed) = arm_results.get_mut(target)
+                        && std::mem::take(allowed)
+                    {
+                        d.work.push(target);
+                    }
+                }
+            }
+        }
+    } else {
+        arm_results.clear();
+    }
     let short_slices = if track_short {
         d.offsets
             .windows(2)
@@ -948,6 +987,7 @@ pub(super) fn inputs(
         adapters,
         short_slices,
         results,
+        arm_results,
         inputs: d
             .offsets
             .windows(2)
@@ -1583,6 +1623,14 @@ impl Visit for Demand {
         // A value returned through another function, retained in a
         // local, or passed as an argument can still own a live payload.
         if self.projection != Some(1) && let Some(only) = self.trap_only.get_mut(target) {
+            *only = false;
+        }
+        // For a sum, only a direct match records this projection. Only
+        // unchanged tail calls can relay it. An exhausted visitor records
+        // neither, requiring a complete value instead.
+        if self.projection != Some(1) && !self.returning
+            && let Some(only) = self.arm_results.get_mut(target)
+        {
             *only = false;
         }
         // Reuse the mandatory argument visit. A truncated graph cannot

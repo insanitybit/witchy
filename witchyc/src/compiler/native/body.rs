@@ -649,6 +649,10 @@ impl Body<'_, '_> {
 
     fn slot(&mut self, ty: Ty) -> Result<StackSlot> {
         self.charge_frame(self.layout.lanes(ty)?)?;
+        self.physical_slot(ty)
+    }
+
+    fn physical_slot(&mut self, ty: Ty) -> Result<StackSlot> {
         let storage = self.layout.storage(ty)?;
         Ok(self.fb.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
