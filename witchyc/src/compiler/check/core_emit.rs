@@ -2529,6 +2529,23 @@ impl<'e, 'p> Body<'e, 'p> {
                     let f = self.e.op("host-read");
                     return self.temp(format!("(call {f} {handle})"), Ty::U64);
                 }
+                // A value of this function's own type parameter has the methods of the traits the
+                // parameter is bound by (methods.rs): the trait's own method, with no body, when
+                // one bound alone has it.
+                if let Ty::Param { owner: declared, index } = owner_ty && declared == self.owner
+                    && !matches!(method.as_str(), "call" | "call_once")
+                    && let Some(bounds) = self.e.signatures.values().find(|sig| sig.definition == declared).and_then(|sig| sig.bounds.get(index as usize)) {
+                    let mut found = bounds.iter().map(|bound| crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)).filter(|f| self.e.signatures.contains_key(f));
+                    if let (Some(key), None) = (found.next(), found.next()) {
+                        // Lending a value of the parameter's type would be a reference to what the
+                        // core already sees as one.
+                        if !matches!(rt, Ty::Borrow { .. }) && matches!(self.e.signatures.get(&key).and_then(|sig| sig.params.first()), Some(Ty::Borrow { .. })) {
+                            return out("method", format!("{method} lends a value of a type parameter"));
+                        }
+                        self.receiver = Some(((**receiver).clone(), began));
+                        return self.invoke(&key, Some(rv), args, expected);
+                    }
+                }
                 let Some(owner) = self.e.layouts.impl_owner(owner_ty).map(|c| c.into_owned()) else { return out("method", format!("on {}", self.e.show(rt))) };
                 let key = format!("{owner}.{method}");
                 if matches!(rt, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool) && self.resolve(&key, module).is_none() { return self.number_op(method, Some(rv), args); }

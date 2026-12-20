@@ -1,0 +1,21 @@
+// A method of a type parameter's trait gives back a reference that lives as long as its
+// receiver: one from the second argument is refused elsewhere; this one is from the first.
+import console
+
+type Count:
+    n: U64
+
+trait Pick:
+    fn pick<'a>(self: &'a Self) -> &'a U64
+
+impl Pick for Count:
+    fn pick<'a>(self: &'a Count) -> &'a U64:
+        return &self.n
+
+fn first<'a, 'b, T: Pick>(x: &'a T, y: &'b T) -> &'a U64:
+    return x.pick()
+
+fn main(console: Console<Write>):
+    let a = Count(1)
+    let b = Count(2)
+    console.print_int(*first(&a, &b))

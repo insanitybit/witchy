@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value that may point into what `y` refers to, where the signature promises `'a`
