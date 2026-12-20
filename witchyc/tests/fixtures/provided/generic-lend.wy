@@ -1,0 +1,15 @@
+import console
+trait Lend:
+    fn lend<'a, T>(self: &Self, x: &'a T) -> &'a T
+type Parser:
+    id: U64
+impl Lend for Parser:
+    fn lend<'a, R>(self: &Parser, x: &'a R) -> &'a R:
+        x
+fn apply<'a, I: Lend, T>(i: &I, x: &'a T) -> &'a T:
+    i.lend(x)
+fn main(console: Console<Write>):
+    let i = Parser(1)
+    let mut n = 42
+    let answer = apply(&i, &n)
+    console.print_int(*answer)

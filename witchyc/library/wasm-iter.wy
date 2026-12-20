@@ -164,12 +164,12 @@ impl<I: Any + Discard, J: Any + Discard> Discard for Zip<I, J>:
 pub fn zip<I: Any + Iterator, J: Any + Iterator>(first: I, second: J) -> Zip<I, J> where I.Item: Discard:
     return Zip(first: first, second: second)
 
-// The methods of every `Iterator`. Each has type parameters of its own or a `where` clause, so it
+// The methods of every `Iterator`. Each has a `where` clause, so it
 // is the trait's one function and no type writes it again (docs/wasm-traits.md). A consumer steps
 // the sequence in a `for`, which disposes of it, so it asks that the sequence has `Discard`;
 // a function it takes is a closure that holds numbers and shared references.
 pub trait Iter: Iterator:
-    fn map<R: Any, F: Any + fn(Self.Item) -> R nosuspend>(self: Self, f: F) -> Map<R, Self, F>:
+    fn map<R: Any, F: Any + fn(Self.Item) -> R nosuspend>(self: Self, f: F) -> Map<R, Self, F> where Self: Iterator:
         return map(self, f)
 
     // An adapter over copied items names their type: `T`, which the sequence's `Item` is.

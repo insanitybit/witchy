@@ -1,5 +1,3 @@
-// A trait's method with type parameters of its own is the trait's one function: every type
-// that implements the trait has it, and no impl writes it.
 import console
 
 trait Scored:
@@ -8,7 +6,7 @@ trait Scored:
     fn beats<T: Any + Scored>(self: &Self, other: &T) -> Bool:
         return self.score() > other.score()
 
-    fn scaled<F: fn(U64) -> U64>(self: &Self, f: F) -> U64:
+    fn scaled<F: fn(U64) -> U64 nosuspend>(self: &Self, f: F) -> U64:
         return f(self.score())
 
 type Card:

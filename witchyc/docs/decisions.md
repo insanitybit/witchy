@@ -9150,3 +9150,17 @@ which are already in the scope of the impl. Check cycles both at the
 declaration and after overrides. The generic signature retains an
 abstract output and the obligations of the item. Lifetime families pass
 through the existing check of an impl's borrowed output.
+
+## Generic static trait methods (2026-12-20)
+
+A method can require or provide a body universally quantified over its
+own parameters. Check kinds, premises, signature and contracts against
+the trait. Dispatch selects a unique impl from the receiver and trait
+inputs. Forward the method arguments after the selected impl's parameters,
+including the projections of method arguments. Use the same order for
+effects and authority propagation.
+
+Only parameters fixed by choosing the impl share the implicit lifetime
+family of Self. Explicit ties, references and bounds still apply to
+method parameters. A body with a where clause remains a shared helper.
+The Iter map helper states its Iterator requirement in that form.

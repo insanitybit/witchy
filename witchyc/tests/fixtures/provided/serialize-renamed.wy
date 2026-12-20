@@ -1,0 +1,28 @@
+import console
+trait Serializer:
+    type Ok
+    type Error
+    fn write(self: &Self, n: U64) -> Result<Self.Ok, Self.Error>
+trait Serialize:
+    fn serialize<S: Serializer>(self: &Self, s: S) -> Result<S.Ok, S.Error>
+type Value:
+    n: U64
+impl Serialize for Value:
+    fn serialize<R: Serializer>(self: &Value, s: R) -> Result<R.Ok, R.Error>:
+        s.write(self.n)
+type Number:
+    offset: U64
+impl Serializer for Number:
+    type Ok = U64
+    type Error = Bool
+    fn write(self: &Number, n: U64) -> Result<U64, Bool>:
+        Ok(self.offset + n)
+fn run<T: Serialize, S: Serializer>(x: &T, s: S) -> Result<S.Ok, S.Error>:
+    x.serialize(s)
+fn main(console: Console<Write>):
+    let x = Value(41)
+    match run(&x, Number(1)):
+        Ok(n):
+            console.print_int(n)
+        Err(b):
+            console.print("${b}")

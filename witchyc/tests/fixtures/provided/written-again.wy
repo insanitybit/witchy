@@ -1,0 +1,19 @@
+import console
+trait Scored:
+    fn score(self: &Self) -> U64
+    fn beats<T: Any + Scored>(self: &Self, other: &T) -> Bool:
+        self.score() < other.score()
+type Card:
+    rank: U64
+impl Scored for Card:
+    fn score(self: &Card) -> U64:
+        self.rank
+    fn beats<R: Any + Scored>(self: &Card, other: &R) -> Bool:
+        self.rank > other.score()
+fn compare<A: Scored, B: Scored>(a: &A, b: &B) -> Bool:
+    a.beats(b)
+fn main(console: Console<Write>):
+    let a = Card(42)
+    let b = Card(41)
+    console.print("${compare(&a, &b)}")
+    console.print("${b.beats(&a)}")

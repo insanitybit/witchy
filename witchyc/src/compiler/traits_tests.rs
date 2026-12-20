@@ -501,8 +501,8 @@ fn a_default_method_is_checked_against_its_trait_alone(){
     // A message names `Self` as the source does.
     let message=refused("trait Sized:\n    fn size(self: &Self) -> U64\n    fn other(self: &Self) -> U64:\n        return held(self)\n\nfn held<T: Any + Area>(shape: &T) -> U64:\n    return shape.area()\n");
     assert!(crate::diagnostic::source_spelling(&message).contains("`Self` does not implement `Area`"),"{message}");
-    // A signature alone has no type parameters of its own: each impl would write another.
-    assert!(refused("trait Sized:\n    fn size(self: &Self) -> U64\n    fn plus<T>(self: &Self, other: T) -> U64\n").contains("no type parameters of its own"));
+    // A required generic method can be declared without a default.
+    checked("trait Sized:\n    fn size(self: &Self) -> U64\n    fn plus<T>(self: &Self, other: T) -> U64\n").unwrap();
 }
 #[test]
 fn a_type_parameter_has_a_trait_from_an_impl_for_every_type(){
@@ -553,8 +553,8 @@ fn a_trait_gives_a_method_with_type_parameters_of_its_own(){
     // On a type that implements the trait, and through a bound.
     checked(&format!("{given}fn run(square: Square, plain: Plain) -> U64:\n    return square.plus(&plain)\n")).unwrap();
     checked(&format!("{given}fn held<A: Sized, B: Sized>(a: &A, b: &B) -> U64:\n    return a.plus(b)\n\nfn run(square: Square, plain: Plain) -> U64:\n    return held(&square, &plain)\n")).unwrap();
-    // No impl writes it again, and a type without the trait has none.
-    assert!(refused(&format!("{given}type Other:\n    n: U64\n\nimpl Sized for Other:\n    fn size(self: &Other) -> U64:\n        return 1\n    fn plus<T: Sized>(self: &Other, other: &T) -> U64:\n        return 2\n")).contains("this method is not one of the trait's"));
+    // An override keeps the generic signature. A type without the trait has no method.
+    checked(&format!("{given}type Other:\n    n: U64\n\nimpl Sized for Other:\n    fn size(self: &Other) -> U64:\n        return 1\n    fn plus<T: Sized>(self: &Other, other: &T) -> U64:\n        return 2\n")).unwrap();
     assert!(refused(&format!("{given}fn run(holder: Holder, plain: Plain) -> U64:\n    return holder.plus(&plain)\n")).contains("no method of this name"));
 }
 

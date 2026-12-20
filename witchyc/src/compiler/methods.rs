@@ -60,6 +60,14 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     match ty {
         // `Self.Item<'a>` as `Self.Item`: lifetimes are not types.
         a::Type::Named(name, arguments) if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && names.contains_key(name) => names[name].clone(),
+        a::Type::Named(name, arguments) if name.contains('.') => {
+            let (root, tail) = name.split_once('.').unwrap();
+            let path = match names.get(root) {
+                Some(a::Type::Named(new, args)) if args.is_empty() => format!("{new}.{tail}"),
+                _ => name.clone(),
+            };
+            a::Type::Named(path, arguments.iter().map(|t| for_type(t, names)).collect())
+        }
         a::Type::Named(name, arguments) => a::Type::Named(name.clone(), arguments.iter().map(|t| for_type(t, names)).collect()),
         a::Type::Borrow { mutable, inner, lifetime } => a::Type::Borrow { mutable: *mutable, inner: Box::new(for_type(inner, names)), lifetime: lifetime.clone() },
         a::Type::Array { element, length } => a::Type::Array { element: Box::new(for_type(element, names)), length: *length },
@@ -196,7 +204,7 @@ fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target:
     method.span = span.clone();
     for (_, ty) in &mut method.parameters { *ty = for_type(ty, &header.names); }
     method.result = for_type(&method.result, &header.names);
-    let given = std::iter::once(target).chain(trait_arguments).map(a::Type::render).collect::<Vec<_>>().join(", ");
+    let given = std::iter::once(target).chain(trait_arguments).map(a::Type::render).chain(signature.generics.iter().filter(|g| !g.contains('#')).cloned()).collect::<Vec<_>>().join(", ");
     let at = |kind: a::Expression| a::Expr { kind, span: span.clone() };
     let callee = at(a::Expression::Name(format!("{}<{given}>", crate::parser::default_function(trait_name, &signature.name))));
     let call = at(a::Expression::Call(Box::new(callee), method.parameters.iter().map(|(name, _)| at(a::Expression::Name(name.clone()))).collect()));
@@ -390,15 +398,36 @@ struct Header<'t> {
 
 /// An impl's methods against its trait's: each one of the trait's, with the trait's signature
 /// once `Self`, the trait's parameters and its associated types are put in, and none missing.
-fn matches_trait(header: &Header, methods: &[(a::Function, std::ops::Range<usize>)], span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
-    for (method, at) in methods {
+fn matches_trait(header: &Header, traits: &BTreeMap<String, Trait>, methods: &mut [(a::Function, std::ops::Range<usize>)], span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
+    for (method, at) in methods.iter_mut() {
         let Some(signature) = header.declared.methods.iter().find(|m| m.name == method.name) else { return Err(refuse(at, "this method is not one of the trait's")); };
-        if !method.generics.is_empty() { return Err(refuse(at, "a trait method has no type parameters of its own")); }
+        if method.generics.len() != signature.generics.len() || signature.any != method.any || signature.nosuspend != method.nosuspend {
+            return Err(refuse(at, "the method's generic parameters must match the trait's"));
+        }
+        let mut names = std::borrow::Cow::Borrowed(&header.names);
+        for (wanted, actual) in signature.generics.iter().zip(&method.generics) {
+            names.to_mut().insert(wanted.clone(), a::Type::Named(actual.clone(), Vec::new()));
+        }
+        for ((wanted, actual), param) in signature.bounds.iter().zip(&mut method.bounds).zip(&method.generics) {
+            let mut expected = Vec::new();
+            for bound in wanted {
+                if !bound.contains('<') { expected.push(bound.clone()); continue; }
+                let (name, args, bindings) = crate::parser::parse_bound(bound)?;
+                let inputs = args.iter().map(|arg| for_type(arg, &names)).chain(bindings.iter().map(|(key, ty)| a::Type::Named(format!("={key}"), vec![for_type(ty, &names)])));
+                expected.push(a::Type::Named(name, inputs.collect()).render());
+            }
+            widen(param, &mut expected, traits, at)?;
+            if expected.len() != actual.len() || expected.iter().any(|b| !actual.contains(b)) {
+                return Err(refuse(at, "the method's generic bounds must match the trait's"));
+            }
+            // Slot order follows the signature even when bounds were reordered.
+            *actual = expected;
+        }
         // Callers see only the trait's signature, so they could not be asked to establish more.
         if !method.requires.is_empty() { return Err(refuse(at, "an implementation of a trait method cannot add `requires`")); }
         let same = signature.parameters.len() == method.parameters.len()
-            && signature.parameters.iter().zip(&method.parameters).all(|((_, wanted), (_, given))| for_type(wanted, &header.names).erased() == given.erased())
-            && for_type(&signature.result, &header.names).erased() == method.result.erased();
+            && signature.parameters.iter().zip(&method.parameters).all(|((_, wanted), (_, given))| for_type(wanted, &names).erased() == given.erased())
+            && for_type(&signature.result, &names).erased() == method.result.erased();
         if !same { return Err(refuse(at, "this method's parameters and result must match the trait's, with `Self` as the implementing type")); }
     }
     if header.declared.methods.iter().any(|m| !header.declared.defaults.contains(&m.name) && !methods.iter().any(|(given, _)| given.name == m.name)) { return Err(refuse(span, "an impl of a trait provides every method of the trait that has no default")); }
@@ -533,7 +562,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
         if generics.iter().any(|g| g == "Self") { return Err(refuse(span, "`Self` is the implementing type, not a parameter of the trait")); }
         let mut listed = Vec::new();
         for (method, at) in methods {
-            if !method.generics.is_empty() { return Err(refuse(at, "a trait method has no type parameters of its own")); }
+            if method.generics.iter().any(|p| p == "Self" || generics.contains(p)) {
+                return Err(refuse(at, "a method parameter repeats one of its trait"));
+            }
             if listed.iter().any(|m: &a::Function| m.name == method.name) { return Err(refuse(at, "a trait lists each method once")); }
             listed.push(method.clone());
         }
@@ -715,11 +746,18 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 let associated = |output: &a::AssociatedType| format!("Self.{}", output.name);
                 for (mut method, _) in methods {
                     method.name = name(&trait_name, &method.name);
-                    method.generics = std::iter::once("Self".to_string()).chain(generics.iter().cloned()).chain(outputs.iter().map(associated)).collect();
-                    // `Self` and the trait's parameters may be owners; an associated type as it is declared.
-                    method.any = std::iter::repeat_n(true, 1 + generics.len()).chain(outputs.iter().map(|o| o.any)).collect();
-                    method.bounds = std::iter::once(of_self.clone()).chain(std::iter::repeat_n(Vec::new(), generics.len())).chain(outputs.iter().map(kinds)).collect();
-                    method.projections = outputs.iter().map(|output| a::Projection { parameter: 0, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }).collect();
+                    let prefix = 1 + generics.len() + outputs.len();
+                    if !method.generics.is_empty() {
+                        widen_all(&method.generics, &mut method.bounds, &traits, &method.span)?;
+                        project_function(&mut method, &traits)?;
+                        for p in &mut method.projections { p.parameter += prefix as u32; }
+                        method.inherited = prefix;
+                        method.nosuspend.splice(..0, std::iter::repeat_n(false, prefix));
+                    }
+                    method.generics.splice(..0, std::iter::once("Self".to_string()).chain(generics.iter().cloned()).chain(outputs.iter().map(associated)));
+                    method.any.splice(..0, std::iter::repeat_n(true, 1 + generics.len()).chain(outputs.iter().map(|o| o.any)));
+                    method.bounds.splice(..0, std::iter::once(of_self.clone()).chain(std::iter::repeat_n(Vec::new(), generics.len())).chain(outputs.iter().map(kinds)));
+                    method.projections.splice(..0, outputs.iter().map(|output| a::Projection { parameter: 0, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }));
                     out.push(a::Declaration::Function(method));
                 }
             }
@@ -848,7 +886,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         }
                     } else {
                         let header = Header { declared, names };
-                        matches_trait(&header, &methods, &span)?;
+                        matches_trait(&header, &traits, &mut methods, &span)?;
                         // Each default method the impl leaves out, as a method of the type.
                         let module = file(&methods, &span);
                         for signature in declared.methods.iter().filter(|m| declared.defaults.contains(&m.name)) {
@@ -953,6 +991,12 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                                 }
                             },
                         }
+                    }
+                    if implements.is_some() && !method.generics.is_empty() {
+                        let inherited = std::mem::take(&mut method.projections);
+                        project_function(&mut method, &traits)?;
+                        for item in &mut method.projections { item.parameter += generics.len() as u32; }
+                        method.projections.splice(..0, inherited);
                     }
                     method.name = lifted(owner, &method.name, number);
                     // An impl's own parameters come first, with the block's `nosuspend` flags

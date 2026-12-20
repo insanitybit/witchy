@@ -51,6 +51,13 @@ pub(super) struct Impl {
     pub header: String,
 }
 impl Impl {
+    /// After Self, a trait call carries inputs, associated outputs and
+    /// method arguments. Only the last group follows the impl parameters.
+    pub fn method_arguments<'a>(&self, after_self: &'a [Ty]) -> Result<&'a [Ty]> {
+        after_self.get(self.arguments.len() + self.outputs.len()..)
+            .ok_or_else(|| error("missing trait arguments or associated outputs".into()))
+    }
+
     /// The function this impl's `method` is.
     pub fn method(&self, method: &str) -> String { super::methods::lifted(&self.owner, method, self.number) }
     /// Whether it is for one instance of a type with arguments (`&U64`, `Pair<Bool>`), which has

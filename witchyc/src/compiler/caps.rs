@@ -546,6 +546,15 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
                         if !fits(found) { continue; }
                         let Some(&target) = by_name.get(found.method(method).as_str()) else { continue };
                         changed |= reached.insert(target);
+                        // A generic method can receive a callback carrying authority.
+                        // Keep its slot separate from the implementing type's slots.
+                        let start = 1 + found.arguments.len() + found.outputs.len();
+                        for source in start..f.type_parameters.len() {
+                            let slot = found.parameters.len() + source - start;
+                            for argument in given.get(&(at, source as u32)).cloned().unwrap_or_default() {
+                                changed |= give(types, &mut given, (target, slot as u32), argument);
+                            }
+                        }
                         let mut solved: Vec<Option<Ty>> = vec![None; found.parameters.len()];
                         let fits = types.unify(found.this, t, super::impls::IMPL, &mut solved).is_ok();
                         for (index, fixed) in solved.into_iter().enumerate() {

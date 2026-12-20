@@ -1655,7 +1655,7 @@ impl Parser {
                 // A method with a body is a default: an impl that leaves it out has it.
                 let provided = self.default_method_ahead();
                 // One with a `where` clause is not every implementation's: it is the trait's
-                // alone, as one with type parameters of its own is.
+                // alone because its receiver may need additional bounds.
                 let narrowed = provided && {
                     let mut at = self.cursor;
                     loop {
@@ -2334,10 +2334,9 @@ impl Parser {
     fn default_method(&mut self, trait_name: &str, generics: &[String], mut function: Function, at: &std::ops::Range<usize>, narrowed: bool) -> Result<Option<Function>, Diagnostic> {
         if function.required || function.body.is_empty() { return Err(Diagnostic::new("W0100", at.clone(), "a trait's default method has a body: statements after its clauses")); }
         let inherited = 1 + generics.len();
-        // A method with type parameters of its own, or a `where` clause, is the trait's alone:
-        // the one function, which no impl writes again and a call reaches directly
-        // (check/methods.rs `provided`).
-        if narrowed || function.generics.len() != inherited {
+        // A narrowed helper is available only where its extra premises hold.
+        // A call reaches the helper directly (check/methods.rs `provided`).
+        if narrowed {
             function.name = default_function(trait_name, &function.name);
             function.public = true;
             self.extra.push(Declaration::Function(function));

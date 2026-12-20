@@ -648,27 +648,25 @@ trait Scored:
     fn beats<T: Any + Scored>(self: &Self, other: &T) -> Bool:
         return self.score() > other.score()
 
-    fn scaled<F: fn(U64) -> U64>(self: &Self, f: F) -> U64:
+    fn scaled<F: fn(U64) -> U64 nosuspend>(self: &Self, f: F) -> U64:
         return f(self.score())
 ```
 
-A method of a trait that has type parameters of its own has a body, and is the trait's
-one function: every type that implements the trait has it, and no impl writes it again
-("this method is not one of the trait's", `provided/written-again.refused.wy`). So a
-trait's methods are of two kinds. Those with only the trait's type parameters are each
-impl's to write or to leave to a default, and are found by the impl. Those with their
-own are written once, generic over `Self` and over their parameters, and a call is a call
-of that function; there is nothing to find. A signature alone with type parameters of
-its own is refused (`signature-alone.refused.wy`): each impl would then write a function
-per type it is given.
+The caller chooses the method's own type arguments on each call. A
+signature without a body requires an impl for every implementing type.
+An ordinary generic default can be overridden. Both the default and
+each override must work for every argument admitted by the bounds.
+An override may rename a parameter, including the receiver of an
+associated projection. Adding a new requirement is an error.
 
-`value.method(...)` reaches one where the value's type has no method of the name and
-implements the trait: a type that implements it directly or through an impl for every
-type, a type parameter bound by it, and an opaque return. `Trait.method(value, ...)`
-names it outright (`provided/basic.wy`). Two such traits a type implements, with a method
-of one name, are told apart that way. The trait has no type parameters of its own: a
-method call does not write them.
+`provided/signature-alone.wy` and `provided/written-again.wy` exercise
+required and overridden methods through a bound. In
+`provided/serialize-renamed.wy` the serializer chosen by the caller
+determines both arms of the result. In `provided/basic.wy`, `scaled`
+calls a callback from a method that cannot pause. The callback needs
+a `nosuspend` bound.
 
+A shared helper can place additional requirements on the receiver.
 Its `where` clauses may bound `Self` and its associated types further (`where Self:
 Discard, Self.Item: Show`), so one method asks more of the type than the trait does, and
 a type that lacks it is refused at that call alone. A method with a body and a `where`

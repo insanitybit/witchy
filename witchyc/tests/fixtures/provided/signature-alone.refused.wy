@@ -1,9 +1,0 @@
-// A method with type parameters of its own has a body: a signature alone would have each
-// impl write another function for every type it is given.
-import console
-
-trait Scored:
-    fn beats<T: Any + Scored>(self: &Self, other: &T) -> Bool
-
-fn main(console: Console<Write>):
-    console.print_int(1)

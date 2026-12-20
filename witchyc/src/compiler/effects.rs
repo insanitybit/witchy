@@ -93,8 +93,10 @@ impl Analysis<'_> {
         let (trait_name, method) = name.split_once('.').expect("a trait method name");
         let none = || Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation");
         let program = &mut *self.program;
-        if program.impls.inputs(trait_name) == Some(arguments.len()) && arguments.iter().all(|t| program.types.concrete(*t)) {
-            let Some((found, given)) = program.impls.select(&mut program.types, trait_name, this, arguments, None, 0)? else { return Err(none()) };
+        let inputs = arguments.get(..program.impls.inputs(trait_name).unwrap_or(0)).ok_or_else(none)?;
+        if inputs.iter().all(|t| program.types.concrete(*t)) {
+            let Some((found, mut given)) = program.impls.select(&mut program.types, trait_name, this, inputs, None, 0)? else { return Err(none()) };
+            given.extend_from_slice(found.method_arguments(arguments)?);
             let g = *self.by_name.get(&found.method(method)).ok_or_else(none)?;
             return Ok(vec![(g, given)]);
         }
@@ -107,6 +109,7 @@ impl Analysis<'_> {
             let mut given = of;
             // The impl's associated types, where its bounds are met; one whose are not is never called.
             if given.len() < found.parameters.len() && program.impls.complete(&mut program.types, &found.projections, super::impls::IMPL, &mut given, None, 0).is_err() { continue; }
+            given.extend_from_slice(found.method_arguments(arguments)?);
             out.push((g, given));
         }
         if out.is_empty() { return Err(none()); }
@@ -130,10 +133,7 @@ impl Analysis<'_> {
     fn call(&mut self, f: u32, edge: &CallEdge) -> Result<Summary> {
         let g = edge.definition.0;
         if self.program.functions[g as usize].required {
-            // A trait method's type arguments: `Self`, the trait's, then its associated types.
-            let inputs = self.program.functions[g as usize].name.split_once('.').and_then(|(trait_name, _)| self.program.impls.inputs(trait_name)).unwrap_or(0);
-            let arguments = edge.substitutions.get(1..1 + inputs).unwrap_or(&[]).to_vec();
-            return self.method(f, g, edge.substitutions[0], &arguments);
+            return self.method(f, g, edge.substitutions[0], &edge.substitutions[1..]);
         }
         self.apply(f, g, &edge.substitutions)
     }
@@ -197,7 +197,9 @@ impl Quiet {
         let name = program.functions[m as usize].name.clone();
         let Some((trait_name, method)) = name.split_once('.') else { return Ok(false) };
         let none = || Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation");
-        let Some((found, given)) = program.impls.select(program.types, trait_name, this, arguments, None, 0)? else { return Err(none()) };
+        let inputs = arguments.get(..program.impls.inputs(trait_name).unwrap_or(0)).ok_or_else(none)?;
+        let Some((found, mut given)) = program.impls.select(program.types, trait_name, this, inputs, None, 0)? else { return Err(none()) };
+        given.extend_from_slice(found.method_arguments(arguments)?);
         let h = program.by_name.get(&found.method(method)).ok_or_else(none)?.0;
         self.runs(program, h, &given, active)
     }

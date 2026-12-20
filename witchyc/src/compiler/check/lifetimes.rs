@@ -1015,8 +1015,12 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
     // Wrapped<'a>`), and in Rust the types say so; read here per parameter, a result of `Self`
     // may carry what any of them carries.
     if f.required {
-        let family: BTreeSet<Lifetime> = parameters.values().flatten().copied().collect();
-        for g in &f.generics { parameters.insert(g.clone(), family.clone()); }
+        // A method parameter is universally quantified inside each impl.
+        // Only the parameters fixed by selecting the impl can alias Self
+        // implicitly. Explicit lifetime and bound ties still apply below.
+        let inherited = if f.inherited == 0 { &f.generics[..] } else { &f.generics[..f.inherited] };
+        let family: BTreeSet<Lifetime> = inherited.iter().filter_map(|g| parameters.get(g)).flatten().copied().collect();
+        for g in inherited { parameters.insert(g.clone(), family.clone()); }
     }
     // A type parameter is a set too, under `#T`, so `T: 'a` and `&'a T` close over it.
     for (t, set) in &parameters { sets.insert(format!("#{t}"), set.clone()); }
