@@ -212,9 +212,10 @@ out or kept beside it, and `x` is used again once that one is not (`kept-mutable
 Refused, though each would be safe: parts of a local used apart that cannot be kept so
 (`kept-inline-part-whole.refused.wy`), for which each part is written as a local; a `&mut` into the
 generator's own local kept beside a `&mut` made from it (`kept-mutable-beside.refused.wy`), or into a
-local that itself borrows another (`kept-mutable-into-borrower.refused.wy`); a `Box` owner, which the end of a scope cannot
-dispose of; an owner moved away on some paths to a `yield` and kept on others, where the
-checker's own disposal at the join leaves no way to write it.
+local that itself borrows another (`kept-mutable-into-borrower.refused.wy`). A
+generator may be given up at any `yield`, so an owner it keeps there is one its scope's end could
+dispose of: not a `Box`, which a plain function ends by name too. One handed on along some paths to a
+`yield` is disposed of at the end of the others (`kept-heap-maybe.wy`).
 
 A generator's steps are one function, and taking out and putting back what is kept counts toward the
 4,096 operations a function may have.

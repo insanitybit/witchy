@@ -49,7 +49,7 @@ fn break_and_continue_belong_to_a_loop_and_keep_its_ownership(){
     // An owner from outside the loop must be where the loop expects it.
     let outer="fn run(data: Box<U8>) -> U64:\n    let mut count: U64 = 0\n    while count < 3:\n        count += 1\n        if count == 2:\n            let _ = memory.unbox(data)\n            JUMP\n    let _ = memory.unbox(data)\n    return count\n";
     assert!(refused(&outer.replace("JUMP","continue")).contains("loop backedge changes outer ownership"));
-    assert!(refused(&outer.replace("JUMP","break")).contains("loop backedge changes outer ownership"));
+    assert!(refused(&outer.replace("JUMP","break")).contains("a `break` leaves this loop with `data` handed on"));
     // A loop that a proof reasons about ends only by its condition.
     // A proof over numbers follows a loop that jumps, with invariants or without; a body a
     // memory model follows cannot jump yet.

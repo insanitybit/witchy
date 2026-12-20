@@ -1,0 +1,32 @@
+// Leaving the inner loop goes round the outer one, where the reference is read again.
+import console
+import option
+import string
+import vec
+
+fn made(allocator: &Allocator) -> String:
+    let Ok(s): String = String.new(allocator) else Err(_):
+        unreachable
+    let mut t = s
+    for i in 0..15000:
+        let _ = t.push_text(allocator, "-")
+    return t
+
+fn f(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    let r: &String = &a
+    let mut t: U64 = 0
+    for i in 0..3:
+        for j in 0..3:
+            t += r.byte_len()
+            if j == 1:
+                a.discard()
+                break
+    return t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut total: U64 = 0
+    for round in 0..20:
+        for n in 0..10:
+            total += f(n, &allocator)
+    console.print_int(total)

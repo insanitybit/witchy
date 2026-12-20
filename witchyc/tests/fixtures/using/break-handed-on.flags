@@ -1,0 +1,2 @@
+build: --heap-pages=3
+run: --memory-pages=4 --unmetered

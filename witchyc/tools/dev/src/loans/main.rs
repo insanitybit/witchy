@@ -8,6 +8,7 @@ mod compare;
 mod coverage;
 mod generate;
 mod minimise;
+mod owners;
 mod random;
 mod steps;
 
@@ -24,6 +25,7 @@ use std::{
 const USAGE: &str = "usage: loans fixtures [--allow FILE] [--list CATEGORY]... [--coverage FILE] [OPTIONS] PATH...
        loans generated [--seeds A:B] [--allow FILE] [--quiet] [--save DIR] [--minimise | --minimise-all] [--execute] [OPTIONS]
        loans steps [--seeds A:B] [--save DIR] [OPTIONS]
+       loans owners [--seeds A:B] [--save DIR] [OPTIONS]
        loans print SEED
 options: --witchyc BIN, --checker BIN, --host BIN, --cache DIR, --jobs N
 
@@ -38,6 +40,10 @@ programs. --execute builds and runs those the compiler accepts and the model ref
 
 `steps` compiles and runs a random generator for each seed beside the plain function it stands
 for, which is to agree with it. --save keeps the two where they do not.
+
+`owners` compiles and runs a random program for each seed whose owners are given up on some paths,
+against what is worked out here of each path. --save keeps those that differ, and says why each
+program that is right on every path is refused.
 
 A disagreement fails the run unless the allowlist names it.";
 
@@ -117,7 +123,8 @@ fn main() -> ExitCode {
     let result = match words.split_first() {
         Some((command, rest)) if command == "fixtures" => fixtures(rest),
         Some((command, rest)) if command == "generated" => generated(rest),
-        Some((command, rest)) if command == "steps" => steps(rest),
+        Some((command, rest)) if command == "steps" => against(rest, steps::compare),
+        Some((command, rest)) if command == "owners" => against(rest, owners::compare),
         Some((command, [seed])) if command == "print" => seed.parse().map_err(|_| USAGE.to_owned()).map(|seed| {
             print!("{}", generate::generate(seed).text);
             true
@@ -136,10 +143,10 @@ fn main() -> ExitCode {
 
 // Fixtures.
 
-fn steps(words: &[String]) -> Result<bool, String> {
+fn against(words: &[String], compare: fn(&Comparer, &Path, std::ops::Range<u64>, usize, Option<&Path>) -> Result<bool, String>) -> Result<bool, String> {
     let options = Options::parse(words, &["--witchyc", "--checker", "--cache", "--jobs", "--host", "--seeds", "--save"], &[], false)?;
     let host = options.path("--host", "witchyc/target/release/witchy-wasmtime-host");
-    steps::compare(&options.comparer()?, &host, options.seeds("0:600")?, options.jobs()?, options.values.get("--save").map(Path::new))
+    compare(&options.comparer()?, &host, options.seeds("0:600")?, options.jobs()?, options.values.get("--save").map(Path::new))
 }
 
 /// The `.wy` files at and below a path, each directory's own before those of its directories.

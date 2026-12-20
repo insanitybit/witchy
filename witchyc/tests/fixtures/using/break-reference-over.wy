@@ -1,0 +1,76 @@
+// What a loop last reads has ended where a branch leaves the loop, so the owner may go there.
+import console
+import option
+import string
+import vec
+
+fn made(allocator: &Allocator) -> String:
+    let Ok(s): String = String.new(allocator) else Err(_):
+        unreachable
+    let mut t = s
+    for i in 0..15000:
+        let _ = t.push_text(allocator, "-")
+    return t
+
+fn lent(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    let r: &String = &a
+    let mut t: U64 = 0
+    for i in 0..5:
+        t += r.byte_len()
+        if i == n:
+            a.discard()
+            break
+        if i + 5 == n:
+            break
+    return t
+
+fn tested(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    let r: &String = &a
+    let mut t: U64 = 0
+    while r.byte_len() > t:
+        t += 1
+        if t == 2:
+            a.discard()
+            break
+    return t
+
+fn chosen(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    let r: &String = &a
+    let mut t: U64 = 0
+    for i in 0..3:
+        let o: Option<U64> = if i == 1: Some(i) else: None
+        let k: U64 = match o:
+            Some(x):
+                a.discard()
+                break
+            None:
+                r.byte_len()
+        t += k
+    return t
+
+fn both_ways(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    let r: &String = &a
+    let mut t: U64 = r.byte_len()
+    if n > 5:
+        t += r.byte_len()
+        a.discard()
+    else:
+        t += r.byte_len()
+    return n + t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut total: U64 = 0
+    for round in 0..20:
+        for n in 0..10:
+            total += lent(n, &allocator)
+        for n in 0..10:
+            total += tested(n, &allocator)
+        for n in 0..10:
+            total += chosen(n, &allocator)
+        for n in 0..10:
+            total += both_ways(n, &allocator)
+    console.print_int(total)

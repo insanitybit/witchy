@@ -949,12 +949,26 @@ things, and when the generator alone is refused for a reason not listed in `ALON
 witchyc/target/release/loans steps --seeds 0:600
 ```
 
+### Owners given up on some paths
+
+The core has no disposal that a path was given, so where the compiler writes one (the end of a branch,
+each way out of a loop) is tested the same way. `loans owners` writes a random program for each
+seed that makes, lends, grows, hands on and binds again owned text under `if`, loops, `break`, `continue` and
+`return` (`tools/dev/src/loans/owners.rs`). It walks every path itself to say whether one reads text that is
+gone, and works out what the program prints. The run fails when a program with such a path is accepted,
+when one prints something else or fills a heap of three pages in 480 calls, and when one with no such
+path is refused for a reason not listed in `STRICT`.
+
+```
+witchyc/target/release/loans owners --seeds 0:600
+```
+
 ### When to run it
 
 `t/test borrowck` builds the compiler and this project, runs `run-tests.sh` and
 `check-proof.sh`, compares every fixture with the allowlist, and runs `loans generated` on seeds
 0 to 19999 with `compare-gen-allowlist.txt` (about a minute once the model's verdicts are
-cached), then `loans steps` on 600 seeds (about 25 s). Run it before merging a change to the compiler's checking
+cached), then `loans steps` and `loans owners` on 600 seeds each (about 25 s each). Run it before merging a change to the compiler's checking
 (`src/compiler/check`, which holds loan checking and `emit-core`), to this project or to the
 comparison tools. A plain `t/test` runs the comparison on seeds 0 to 1999 (about 10 s) when
 those files differ from every version that has passed before, and skips it otherwise. A

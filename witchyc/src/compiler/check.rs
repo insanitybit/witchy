@@ -309,6 +309,12 @@ struct LoopEdges {
     joins: u32,
     continues: Vec<BTreeMap<u32, Held>>,
     breaks: Vec<BTreeMap<u32, Held>>,
+    /// The owners from before the loop that this pass disposes of on each way out of it that
+    /// still holds them, and those a `break` was found to have handed on.
+    ended: BTreeSet<u32>,
+    handed: BTreeSet<u32>,
+    /// What was last read in the loop: a reference that has ended on every way out of it.
+    over: Vec<u32>,
 }
 
 struct Checker<'a> {

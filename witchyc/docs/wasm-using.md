@@ -102,7 +102,14 @@ each path that still holds it. Every path then reaches the code after the
 (`conditional-if.wy`, `conditional-match.wy`). Nothing after the join could
 have used the owner: a value moved on some path is refused at any later use.
 A path that leaves the function is not given this; its own exit disposes of
-the owner.
+the owner. A name that held nothing before the `if` and is given an owner on one
+path is the same: it is disposed of where that path ends (`given-on-one-path.wy`).
+
+A `break` that leaves a loop with the owner handed on is such a path too. Each
+other way out of the loop, its end and any `break` that still holds the owner,
+disposes of it there (`break-handed-on.wy`). What the loop last reads has ended
+at a branch that leaves the loop, so a reference read in each round does not keep
+its owner there (`break-reference-over.wy`, `break-*.refused.wy`).
 
 No runtime flag records which path ran. The disposal is an ordinary
 `name.discard()` call, checked as a move where the path ends, with the loans
@@ -110,8 +117,8 @@ and ownership state of that path. It is therefore seen by the authority
 report, the trap report, the suspension check and the proofs like any other
 call, and a double discard is still refused as a second move.
 
-Two shapes are still refused. A loop that hands the owner on in some rounds
-changes what the next round would find (`conditional-loop.refused.wy`). A move
+Two shapes are still refused. A loop that hands the owner on in a round that goes
+on to another changes what the next round would find (`conditional-loop.refused.wy`). A move
 on only one side of `&&` or `||` has no statement on the other side where a
 disposal could go (`some-paths.refused.wy`).
 

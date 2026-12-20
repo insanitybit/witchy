@@ -1,0 +1,119 @@
+// An owner handed on before a `break`: every other way out of the loop disposes of it. Run often
+// enough that one left behind would fill the heap.
+import console
+import option
+import string
+import vec
+
+fn made(allocator: &Allocator) -> String:
+    let Ok(s): String = String.new(allocator) else Err(_):
+        unreachable
+    let mut t = s
+    for i in 0..15000:
+        let _ = t.push_text(allocator, "-")
+    return t
+
+fn either(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    for i in 0..5:
+        if i == n:
+            a.discard()
+            break
+        if i + 5 == n:
+            break
+    return n
+
+fn until(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    let mut i: U64 = 0
+    while true:
+        i += 1
+        if i == n:
+            a.discard()
+            break
+        if i > 5:
+            break
+    return i
+
+fn nested(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    let b = made(allocator)
+    for i in 0..5:
+        let mut k: U64 = 0
+        while k < 4:
+            if k == 2:
+                break
+            k += 1
+        for j in 0..3:
+            if j == 1:
+                break
+        if i == n:
+            a.discard()
+            break
+        if i + 7 == n:
+            b.discard()
+            break
+    return n
+
+fn inner(n: U64, allocator: &Allocator) -> U64:
+    let mut t: U64 = 0
+    for i in 0..5:
+        let a = made(allocator)
+        while t < 100:
+            t += 1
+            if t % 3 == n % 3:
+                a.discard()
+                break
+            let r: &String = &a
+            if r.byte_len() == t:
+                break
+            t += r.byte_len() % 2
+    return t
+
+fn remade(n: U64, allocator: &Allocator) -> U64:
+    let mut a = made(allocator)
+    for i in 0..5:
+        if i == n:
+            a.discard()
+            break
+    a = made(allocator)
+    return a.byte_len()
+
+fn matched(n: U64, allocator: &Allocator) -> U64:
+    let a = made(allocator)
+    for i in 0..5:
+        let o: Option<U64> = if i == n: Some(i) else: None
+        match o:
+            Some(k):
+                a.discard()
+                break
+            None:
+                let l = a.byte_len()
+    return n
+
+fn used(n: U64, allocator: &Allocator) -> U64:
+    using a = made(allocator):
+        for i in 0..5:
+            if i == n:
+                a.discard()
+                break
+    return n
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut total: U64 = 0
+    for round in 0..20:
+        for n in 0..10:
+            total += either(n, &allocator)
+        for n in 0..10:
+            total += until(n, &allocator)
+        for n in 0..10:
+            total += nested(n, &allocator)
+        for n in 0..10:
+            total += inner(n, &allocator)
+        for n in 0..10:
+            total += remade(n, &allocator)
+        for n in 0..10:
+            total += matched(n, &allocator)
+        for n in 0..10:
+            total += used(n, &allocator)
+    console.print_int(total)

@@ -9001,3 +9001,26 @@ twice, nor keep a `&mut *x` beside it. The kept `&mut` is now borrowed where it 
 local is, by the same rule. And parts of a local used apart are kept as locals of their own. That was taken over
 naming parts in types (`'self.pair.left`): it needs no new type, and what is checked is the body with
 the parts. Two safe shapes are still refused, listed as "Strict" in reference-restrictions.md.
+
+## An owner handed on before a `break` (2026-12-20)
+
+`wasm-generators.md` listed two owners a generator could not keep: a `Box`, and one moved away on some paths to a
+`yield`. Both were tried. The second was already accepted, and the first is a rule of plain functions: a
+`Box` is ended by name everywhere. What was refused beside them was refused in plain functions too, and was
+a gap of the ownership rules.
+
+**Disposed of on the other ways out of the loop.** An owner given up right before a `break` was refused, since
+the loop's end still held it. Each way out that holds it now disposes of it, as the branches of an `if` do, and no
+flag says at run time which was taken. Which owners those are is known once the body was checked, so the loop
+is checked again with them, and only then: a loop that needs none is checked as before. The test of the
+`while` moves into its body, whose `else` disposes and breaks.
+
+**Either way round.** A name that held nothing and is given an owner on one path is the same join. It was refused
+because the rule asked that the owner was held before the `if`.
+
+**What was last read has ended.** The disposal at a branch's end was tried with the loans of what the `if` last
+reads given back already, so one `let r = &a` read for the last time in a branch refused it. They are given
+back after it. And a branch that leaves the loop ends what the loop last reads, as one that leaves the function
+does: each of its paths must end in a `break`, a `return` or a trap, with no `continue` in it.
+
+**Tested** by `loans owners`, which works out each path for itself. It found the second of these.

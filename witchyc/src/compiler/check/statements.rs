@@ -46,7 +46,51 @@ fn leaves(body: &[a::Statement], looped: bool) -> bool {
         _ => false,
     })
 }
+/// Whether `body` leaves the innermost loop around it on every path and never goes round again:
+/// each path ends in a `break`, a `return` or a trap, and no `continue` in it is that loop's.
+fn leaves_loop(body: &[a::Statement]) -> bool {
+    fn ends(body: &[a::Statement]) -> bool {
+        match body.last() {
+            Some(a::Statement::Return(..) | a::Statement::Break(_) | a::Statement::Unreachable(_)) => true,
+            Some(a::Statement::If { yes, no, .. }) => ends(yes) && ends(no),
+            Some(a::Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| ends(&arm.body)),
+            Some(a::Statement::Block(inner)) => ends(inner),
+            _ => false,
+        }
+    }
+    fn again(body: &[a::Statement]) -> bool {
+        body.iter().any(|s| match s {
+            a::Statement::Continue(_) => true,
+            a::Statement::If { yes, no, .. } => again(yes) || again(no),
+            a::Statement::Match { arms, .. } => arms.iter().any(|arm| again(&arm.body)),
+            a::Statement::Guard { failure, .. } => again(&failure.body),
+            a::Statement::Using { body, .. } | a::Statement::Block(body) => again(body),
+            a::Statement::Choose { inner, .. } => again(std::slice::from_ref(&**inner)),
+            _ => false,
+        })
+    }
+    ends(body) && !again(body)
+}
 impl Checker<'_> {
+    /// For a branch that leaves the loop around it: what is read last in that loop, and the
+    /// loop's own names, lend to their last use in the branch, as in a branch that leaves the
+    /// function. They are given back after it (`give_back`), for the paths that go on.
+    pub(super) fn lend_to_leaving(&mut self, branch: &[a::Statement]) -> Vec<(u32, Held)> {
+        let (Some((_, _, outer)), Some(edges)) = (self.loops.last(), self.edges.last()) else { return Vec::new() };
+        if !leaves_loop(branch) { return Vec::new(); }
+        let mut ending: Vec<(u32, String)> = Vec::new();
+        for (name, local) in &self.scope {
+            if edges.over.contains(&local.id) || !outer.contains(&local.id) && !self.disposal_reads(local.id) { ending.push((local.id, name.clone())); }
+        }
+        let mut back = Vec::new();
+        for (at, (local, name)) in ending.iter().enumerate() {
+            if ending.iter().enumerate().any(|(k, (other, _))| k != at && other == local) || self.adopt.iter().any(|(_, adopted)| adopted == local) { continue; }
+            let Some(held) = self.holds.get(local).cloned() else { continue };
+            back.push((*local, held));
+            if crate::compiler::lending::held(branch, name, false) { self.adopt.push((name.clone(), *local)); } else { self.drop_holder(*local); }
+        }
+        back
+    }
     /// Records the disposal call of each `using` name in an expanded block.
     pub(super) fn note_disposers(&mut self, body: &[a::Statement]) {
         for statement in body {
@@ -270,11 +314,11 @@ impl Checker<'_> {
         }
         Some((end, first))
     }
-    /// The `using` owners in scope that were held when a branching statement began.
+    /// The owners in scope that were there when a branching statement began, held or handed on.
     fn cleanup_names(&self, starting: &Flow, needed: impl Fn(u32) -> bool) -> Vec<(u32, String)> {
         self.disposers.keys().filter_map(|name| {
             let local = self.scope.get(name)?;
-            (needed(local.id) && starting.held(local.id) == Some(true)).then(|| (local.id, name.clone()))
+            (needed(local.id) && starting.held(local.id).is_some()).then(|| (local.id, name.clone()))
         }).collect()
     }
     /// Checks the disposal of a `using` owner at this point. With `keep`, the checked state
@@ -294,6 +338,23 @@ impl Checker<'_> {
             Ok((statements, _)) => { (self.flow, self.loans, self.holds, self.carried) = saved; self.nodes = counted; Some(statements) }
             Err(_) => { (self.flow, self.loans, self.holds, self.carried) = saved; self.nodes = counted; None }
         }
+    }
+    /// The disposal of an owner on a way out of a loop that holds it, where a `break` does not.
+    fn ended_leaving(&mut self, slot: u32, name: &str) -> Result<Vec<Stmt>> {
+        if Self::scope_end(&self.disposers[name]).is_none() || self.to_drop(name) {
+            if let Some(disposal) = self.checked_disposal(name.to_string(), true) && self.flow.held(slot) == Some(false) { return Ok(disposal); }
+        }
+        Err(error(format!("a `break` leaves this loop with `{name}` handed on, and another way out of it has `{name}` still held, where it is not disposed of by itself: hand it on, or close or discard it, on every way out of the loop")))
+    }
+    /// Where a loop goes round again: the disposals of the names that had no value at its head and
+    /// were given one in this round. The next round gives them another.
+    fn ended_going_round(&mut self, head: &Flow) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        for (slot, name) in self.cleanup_names(head, |slot| head.held(slot) == Some(false)) {
+            if self.flow.held(slot) != Some(true) || Self::scope_end(&self.disposers[&name]).is_some() && !self.to_drop(&name) { continue; }
+            out.extend(self.checked_disposal(name, true).into_iter().flatten());
+        }
+        out
     }
     /// For each `using` owner still held at the end of a branch: its checked disposal, not
     /// applied. `only`: restrict to these slots.
@@ -795,7 +856,29 @@ impl Checker<'_> {
                     if !expired.is_empty() { out.push(Stmt::Expire(expired)); }
                     // And what was there before must be as the loop expects to find it.
                     let expected = if leaving { exit } else { before };
-                    if self.flow.within(&expected) != expected {
+                    // An owner a `break` has handed on is held on no way out of the loop: each
+                    // other way out disposes of it, as the branches of an `if` do.
+                    if leaving {
+                        // (The loop's own names, and those last read in it, have ended here.)
+                        let saved = (self.loans.clone(), self.holds.clone());
+                        let over = self.edges.last().expect("the loop left").over.clone();
+                        for local in inside.iter().map(|local| local.id).chain(over) { self.drop_holder(local); }
+                        for (slot, name) in self.cleanup_names(&expected, |_| true) {
+                            let edges = self.edges.last_mut().expect("the loop left");
+                            let ended = edges.ended.contains(&slot);
+                            match (self.flow.held(slot), expected.held(slot)) {
+                                (Some(false), Some(true)) => { edges.handed.insert(slot); }
+                                // (Or one given a value in the loop, under a name with none after it.)
+                                (Some(true), wanted) if ended || wanted == Some(false) => out.extend(self.ended_leaving(slot, &name)?),
+                                _ => {}
+                            }
+                        }
+                        (self.loans, self.holds) = saved;
+                    }
+                    if !leaving { out.extend(self.ended_going_round(&expected)); }
+                    let mut found = self.flow.within(&expected);
+                    if leaving { let edges = self.edges.last().expect("the loop left"); for slot in edges.handed.union(&edges.ended) { if found.held(*slot) == Some(false) { found.introduce(*slot); } } }
+                    if found != expected {
                         return Err(error("loop backedge changes outer ownership availability"));
                     }
                     // The holders here reach the loop's head again, or its exit: kept where any
@@ -1022,15 +1105,17 @@ impl Checker<'_> {
                     let holds = self.holds.clone(); let joins_before = self.joins; let killed_before = self.killed.len();
                     let (yes_leaves, no_leaves) = (leaves_function(yes), leaves_function(no));
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } self.adopt_read_holders(yes); }
-                    let back = if yes_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, yes) };
+                    let mut back = if yes_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, yes) };
+                    if !yes_leaves { back.extend(self.lend_to_leaving(yes)); }
                     let jumped_mark = (self.jump_released.len(), self.jump_given.len());
                     let (mut yes, yes_returns) = self.block(yes)?;
                     self.restore_jumped(jumped_mark, yes_returns);
-                    self.give_back(back);
                     // Conditional cleanup: a `using` owner this branch still holds is disposed of
                     // here if the other branch turns out to have handed it on. The disposal is
-                    // checked now, where this branch ends, and kept only if it is needed.
+                    // checked now, where this branch ends, and kept only if it is needed. (What
+                    // was last read in this `if` has ended by here, so it is given back after.)
                     let yes_cleanup = if yes_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) };
+                    self.give_back(back);
                     let yes_loans = self.loan_change(&loans);
                     let yes_holds = self.holds.clone();
                     self.loans = loans.clone();
@@ -1038,10 +1123,10 @@ impl Checker<'_> {
                     let mut yes_flow = self.flow.clone();
                     self.flow = starting.clone();
                     if no_leaves { for local in self.unread_holders(no) { self.drop_holder(local); } self.adopt_read_holders(no); }
-                    let back = if no_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, no) };
+                    let mut back = if no_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, no) };
+                    if !no_leaves { back.extend(self.lend_to_leaving(no)); }
                     let (mut no, no_returns) = self.block(no)?;
                     self.restore_jumped(jumped_mark, no_returns);
-                    self.give_back(back);
                     if !yes_returns && !no_returns {
                         // What the first branch handed on and this one holds is disposed of here.
                         for (slot, name) in self.cleanup_names(&starting, |slot| yes_flow.held(slot) == Some(false)) {
@@ -1057,6 +1142,7 @@ impl Checker<'_> {
                             }
                         }
                     }
+                    self.give_back(back);
                     let no_loans = self.loan_change(&loans);
                     let no_holds = self.holds.clone();
                     self.loans = loans;
@@ -1374,6 +1460,7 @@ impl Checker<'_> {
                     // what an earlier one gave, where two holders feed each other: an arena and
                     // the reference to its newest element).
                     let mut widened: Vec<(u32, Vec<u32>, bool)> = Vec::new();
+                    let mut lost = BTreeSet::new();
                     let (condition, body, body_returns, before, exit, tested, breaks) = loop {
                         passes += 1;
                         // The head is before the condition: the condition runs every time round,
@@ -1397,11 +1484,12 @@ impl Checker<'_> {
                         // A join in the condition counts for the pass: a `break` or `continue`
                         // after it keeps what it gave (review of B1: a condition's loan was lost
                         // at the exit when the body only broke out).
-                        self.edges.push(LoopEdges { joins: joins_at_head, ..LoopEdges::default() });
+                        self.edges.push(LoopEdges { joins: joins_at_head, ended: lost.clone(), over: self.last_here(&watch, index).into_iter().map(|(_, local)| local).collect(), ..LoopEdges::default() });
                         let checked = self.block(body);
                         self.loops.pop();
                         let edges = self.edges.pop().expect("the loop being checked");
-                        let (body, body_returns) = checked?;
+                        let (mut body, body_returns) = checked?;
+                        if !body_returns { body.extend(self.ended_going_round(&before)); }
                         // The head is reached again from the body's end, where it can be reached,
                         // and from every `continue`: what any of them gave a holder from before
                         // the loop is held at the head the next time round.
@@ -1409,8 +1497,12 @@ impl Checker<'_> {
                             let ends = (!body_returns).then_some(&self.holds).into_iter().chain(edges.continues.iter());
                             ends.fold(Vec::new(), |grown, holds| merge_grown(grown, grown_between(&head.1, holds, outer)))
                         };
-                        if grown.is_empty() { break (condition, body, body_returns, before, exit, tested, edges.breaks); }
-                        if passes == LOOP_PASSES {
+                        // Checked again where a `break` handed an owner on: the other ways out
+                        // dispose of it.
+                        let handed = edges.handed.difference(&lost).copied().collect::<Vec<_>>();
+                        if grown.is_empty() && handed.is_empty() { break (condition, body, body_returns, before, exit, tested, edges.breaks); }
+                        lost.extend(handed);
+                        if passes >= LOOP_PASSES && !grown.is_empty() {
                             let (local, _, _) = &grown[0];
                             let name = self.local_name(*local).map_or_else(|| "a value".to_string(), |n| format!("`{n}`"));
                             return Err(Diagnostic::new("W0401", condition_span, format!("this loop's loans are not stable after {LOOP_PASSES} passes: each time round, {name} holds loans it did not hold before; bind what it is given inside the loop, or give it its value before the loop")));
@@ -1437,7 +1529,19 @@ impl Checker<'_> {
                         return Err(error("loop backedge changes outer ownership availability"));
                     }
                     self.flow = exit;
-                    out.push(Stmt::While(condition, body, invariants));
+                    if lost.is_empty() {
+                        out.push(Stmt::While(condition, body, invariants));
+                    } else {
+                        // `while true:` with the test inside, and what is disposed of where it fails.
+                        let back = self.lend_to_branch(&watch, index, &[]);
+                        let mut last = Vec::new();
+                        for (slot, name) in self.cleanup_names(&before, |slot| lost.contains(&slot)) {
+                            if self.flow.held(slot) == Some(true) { last.extend(self.ended_leaving(slot, &name)?); }
+                        }
+                        self.give_back(back);
+                        last.push(Stmt::Break);
+                        out.push(Stmt::While(Expr { ty: Ty::Bool, kind: Value::Bool(true) }, vec![Stmt::If(condition, body, last)], invariants));
+                    }
                 }
                 _ => {
                     return Err(error(

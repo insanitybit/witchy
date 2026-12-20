@@ -894,7 +894,7 @@ impl Checker<'_> {
     }
     /// Holders of this block whose last use is the statement at `index`, by their one name. Not
     /// one its scope's end disposes of, whose disposal may read what it borrows.
-    fn last_here(&self, watch: &[(usize, u32)], index: usize) -> Vec<(String, u32)> {
+    pub(super) fn last_here(&self, watch: &[(usize, u32)], index: usize) -> Vec<(String, u32)> {
         watch.iter().filter(|(at, local)| *at == index && !self.disposal_reads(*local)).filter_map(|(_, local)| {
             let mut names = self.scope.iter().filter(|(_, held)| held.id == *local).map(|(name, _)| name);
             match (names.next(), names.next()) { (Some(name), None) => Some((name.clone(), *local)), _ => None }
