@@ -681,7 +681,7 @@ impl Checker<'_> {
                         match self.expr(value) {
                             Ok(value) => value,
                             // `let mut names = Vec.with_capacity(&allocator, 4)` with `names.push_mut(&allocator, 7)`
-                            // later: the first later method call says what the type arguments are.
+                            // later: use the constraints on the result to settle the type arguments.
                             Err(e) if e.message == "generic call has ambiguous type arguments" || e.message.contains("is already a reference: pass") => match self.later_use(name, value, &body[index + 1..])? {
                                 Some(expected) => self.expect(value, expected)?,
                                 None => return Err(e),

@@ -1,0 +1,25 @@
+import console
+
+trait Source:
+    type Item
+    fn get(self: &Self) -> Self.Item
+
+type Hold<T>:
+    value: T
+
+impl<T> Source for Hold<T>:
+    type Item = T
+    fn get(self: &Hold<T>) -> T:
+        self.value
+
+fn left<A: Source, B: Source>(a: &A, b: &B) -> B.Item where A.Item = B.Item:
+    a.get()
+
+fn right<A: Source, B: Source>(a: &A, b: &B) -> A.Item where B.Item = A.Item:
+    b.get()
+
+fn main(console: Console<Write>):
+    let a: Hold<U64> = Hold(17)
+    let b: Hold<U64> = Hold(31)
+    console.print_int(left(&a, &b))
+    console.print_int(right(&a, &b))

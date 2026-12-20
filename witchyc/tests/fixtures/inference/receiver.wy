@@ -1,0 +1,47 @@
+import console
+import vec
+
+fn count(values: &Vec<U64>) -> U64:
+    values.len()
+
+fn from_argument(allocator: &Allocator) -> Result<U64, U64>:
+    let values = Vec.with_capacity(allocator, 2)?
+    let n = count(&values)
+    values.close()
+    return Ok(n)
+
+fn from_method(allocator: &Allocator, left: Bool) -> Result<U64, U64>:
+    let mut values = Vec.with_capacity(allocator, 2)?
+    let before = values.len()
+    if left:
+        let n: U64 = 17
+        match values.push_mut(allocator, n):
+            Ok:
+                let after = values.len()
+            Err(item):
+                values.close()
+                return Err(item)
+    else:
+        let n: U64 = 31
+        match values.push_mut(allocator, n):
+            Ok:
+                let after = values.len()
+            Err(item):
+                values.close()
+                return Err(item)
+    let answer = values.index(before)
+    values.close()
+    return Ok(answer)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    match from_argument(&allocator):
+        Ok(n):
+            console.print_int(n)
+        Err(code):
+            console.print_int(code)
+    for i in 0..2:
+        match from_method(&allocator, i == 0):
+            Ok(n):
+                console.print_int(n)
+            Err(code):
+                console.print_int(code)

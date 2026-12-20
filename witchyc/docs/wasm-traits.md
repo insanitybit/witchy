@@ -207,6 +207,9 @@ parameter bound by the trait.
 - A bound may bind it, after the trait's arguments: `I: Seq<Item = U64>`, or `<T: Eq, I:
   Seq<Item = T>>` to give it a name with bounds of its own, or `B: Seq<Item = A.Item>`.
   Then it is that type, and a call must give an `I` whose impl says so.
+  For two source parameters, `where A.Item = B.Item` and
+  `where B.Item = A.Item` both require the same item type. The left side
+  must name an unambiguous output. Circular bindings are rejected.
 - Knowing `I` gives `I.Item`, at a call and in each instance. The item's type never says
   what `I` is: `fn pick<I: Seq>(item: I.Item)` called with a number leaves `I` open.
 - If two bounds declare `Item`, write `(I as Seq).Item` or `(I as Bag).Item`.

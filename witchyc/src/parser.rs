@@ -1153,25 +1153,31 @@ impl Parser {
                     while self.symbol(".") { path.push('.'); path.push_str(&self.name()?); }
                     Some(path)
                 } else { None };
-                self.expect(Kind::Symbol(":"))?;
-                let (mut more_any, mut more) = (false, Vec::new());
-                let outlived = lifetimes.types.len();
-                self.bound_list(&name, lifetimes, &mut more_any, &mut more)?;
-                for (_, shorter) in &lifetimes.types[outlived..] {
-                    if shorter != "'static" { self.used_lifetime(shorter, &at)?; }
-                }
-                match output {
-                    None => {
-                        any[index] |= more_any;
-                        for bound in more { if !bounds[index].contains(&bound) { bounds[index].push(bound); } }
-                        self.generic_bounds.push((name, any[index], bounds[index].clone()));
+                if self.symbol("=") {
+                    let Some(path) = output else { return Err(self.error("an equality assumption needs an associated type on the left")); };
+                    let value = self.ty()?;
+                    bounds[index].push(format!(".{path} = {}", value.render()));
+                } else {
+                    self.expect(Kind::Symbol(":"))?;
+                    let (mut more_any, mut more) = (false, Vec::new());
+                    let outlived = lifetimes.types.len();
+                    self.bound_list(&name, lifetimes, &mut more_any, &mut more)?;
+                    for (_, shorter) in &lifetimes.types[outlived..] {
+                        if shorter != "'static" { self.used_lifetime(shorter, &at)?; }
                     }
-                    Some(output) => {
-                        if more_any || lifetimes.types.len() != outlived || more.iter().any(|bound| bound == "?Move") {
-                            return Err(Diagnostic::new("W0100", at, format!("a `where` clause gives an associated type traits (`{name}.{output}: Show`): its kind is its trait's (`type {output}: Any`), and what it borrows is the parameter's")));
+                    match output {
+                        None => {
+                            any[index] |= more_any;
+                            for bound in more { if !bounds[index].contains(&bound) { bounds[index].push(bound); } }
+                            self.generic_bounds.push((name, any[index], bounds[index].clone()));
                         }
-                        if more.is_empty() { return Err(Diagnostic::new("W0100", at, "a `where` clause names at least one trait")); }
-                        bounds[index].push(format!(".{output}: {}", more.join(WHERE_BETWEEN)));
+                        Some(output) => {
+                            if more_any || lifetimes.types.len() != outlived || more.iter().any(|bound| bound == "?Move") {
+                                return Err(Diagnostic::new("W0100", at, format!("a `where` clause gives an associated type traits (`{name}.{output}: Show`): its kind is its trait's (`type {output}: Any`), and what it borrows is the parameter's")));
+                            }
+                            if more.is_empty() { return Err(Diagnostic::new("W0100", at, "a `where` clause names at least one trait")); }
+                            bounds[index].push(format!(".{output}: {}", more.join(WHERE_BETWEEN)));
+                        }
                     }
                 }
             }

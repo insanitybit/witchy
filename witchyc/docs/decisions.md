@@ -9108,3 +9108,16 @@ The offline comparison in `witchyc/type-model/compare` checks scoped inputs,
 ambiguity, conflicting equations and a path through three receivers against
 a Lean definition. The proof starts with supplied equations. Establishing
 that a source implementation justifies an equation remains separate work.
+
+## Equality of two outputs and inference from local uses (2026-12-20)
+
+A projection equality in a where clause uses the same equation as an
+associated binding in a trait bound. Either order of two item projections
+works. Unknown, ambiguous and circular left sides cannot establish a fact.
+
+For a constructor result with an unsolved parameter, looking at only the
+first receiver call made an unrelated length read change the verdict.
+Inspect later receiver arguments and concrete helper parameters within the
+binding's scope. Keep hints for later locals apart from checked locals.
+Defer a number's fallback while a stronger constraint may follow. The usual
+body check enforces the answer at every use, including branches.

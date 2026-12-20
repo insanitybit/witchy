@@ -94,14 +94,17 @@ selected [runtime profile](wasm-store-confinement.md).
 
 ## Type arguments from a later use
 
-`let mut numbers = Vec.with_capacity(allocator, 2)?` names no element type. When a `let` or `let mut` of a
-`Type.constructor(...)` call (with or without `?`) leaves type arguments open, the first
-later call of one of `Type`'s methods on it settles them: `numbers.push_mut(allocator, 0)`
-says the elements are `U64` (`inference/later-use.wy`). That call's arguments are typed
-as they would be at the binding: literals, and variables already in scope. A loop counter
-or a variable bound later says nothing, and an annotation is still needed
-(`inference/no-use.refused.wy` is the case with no use at all). Implemented in
-`src/compiler/check/statements.rs`, `later_use`, feeding the same hint a `match` arm's typed `let` gives.
+`let mut numbers = Vec.with_capacity(allocator, 2)?` leaves the element type
+open. Reading `numbers.len()` before the first push is fine. A push can
+take its type from a later local such as `let n: U64 = 17`, including one
+inside a branch. An ordinary helper taking `&Vec<U64>` also determines the
+element when passed `&numbers`. Every use must agree, including in the other
+branch. A number without a determining context falls back to U64.
+
+Reading only the length still leaves the element ambiguous. Annotate the
+binding in that case. This recovery covers results of `Type.constructor(...)`
+and `Type.constructor(...)?`. It does not infer a signature from its callers.
+See [the branch and helper examples](../tests/fixtures/inference/receiver.wy).
 
 ## Type arguments written at a call
 

@@ -207,8 +207,14 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
     // `where` clauses on associated types (`.Item: Show`, parser.rs `where_clauses`), taken
     // out of the bounds: each is for the type parameter its associated type becomes.
     let mut clauses: Vec<(String, Vec<String>)> = Vec::new();
+    let mut equations = Vec::new();
     for (parameter, bounds) in bounds.iter_mut().enumerate() {
         bounds.retain(|bound| {
+            if let Some((output, value)) = bound.strip_prefix('.').and_then(|rest| rest.split_once(" = "))
+                && !output.contains(": ") {
+                equations.push((format!("{}.{output}", generics[parameter]), value.to_owned()));
+                return false;
+            }
             let Some((output, listed)) = bound.strip_prefix('.').and_then(|rest| rest.split_once(": ")) else { return true };
             clauses.push((format!("{}.{output}", generics[parameter]), listed.split(crate::parser::WHERE_BETWEEN).map(str::to_string).collect()));
             false
@@ -262,6 +268,22 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                 unique.push((parameter, head, inputs, output, binding));
             }
         }
+        // An equality on a short name selects a unique bound. Keep a nested
+        // path pending until its receiver has been introduced.
+        let mut i = 0;
+        while i < equations.len() {
+            let (path, value) = &equations[i];
+            let mut matches = unique.iter_mut().filter(|(p, _, _, item, _)| {
+                path.rsplit_once('.').is_some_and(|(root, name)| root == generics[*p] && name == item.name)
+            });
+            let Some((_, _, _, item, binding)) = matches.next() else { i += 1; continue; };
+            if matches.next().is_some() { return Err(refused(at, format!("ambiguous associated type `{path}` in equality"))); }
+            if !item.lifetimes.is_empty() { return Err(refused(at, format!("missing generics for associated type `{path}`"))); }
+            let ty = crate::parser::parse_type(value).map_err(|e| refused(at, e.message.to_string()))?;
+            if binding.as_ref().is_some_and(|prior| prior != &ty) { return Err(refused(at, format!("conflicting bindings for `{path}`"))); }
+            *binding = Some(ty);
+            equations.swap_remove(i);
+        }
         let found = unique;
         for (index, (parameter, trait_name, arguments, output, bound_to)) in found.iter().enumerate() {
             let spelled = format!("{}.{}", generics[*parameter], output.name);
@@ -290,6 +312,9 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
             projections.push(a::Projection { parameter: *parameter as u32, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
+    }
+    if let Some((path, _)) = equations.first() {
+        return Err(refused(at, format!("no bound declares `{path}` in this equality")));
     }
     if let Some((spelled, _)) = clauses.first() {
         return Err(refused(at, format!("a `where` clause bounds an associated type that a bound of the parameter gives and leaves open: `{spelled}` is not one (no bound gives it, a bound binds it to a type, or two bounds each give one)")));
