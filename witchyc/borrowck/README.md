@@ -579,6 +579,8 @@ reason (`a part lent beside another field`, `reference to a reference`, `compile
   written before a `return` that gives it;
 - `f(x)` of a local is the call the checker read it as, its function type's `call` or
   `call_once`, lowered as `f.call(x)` written out is;
+- a `&Dir` or `&File` with both rights given where one right is taken (`&Dir<Write>`) is the
+  same value: a right is no part of the core's type;
 - a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
   body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
   and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,

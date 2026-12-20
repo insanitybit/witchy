@@ -2713,6 +2713,11 @@ impl<'e, 'p> Body<'e, 'p> {
                         let arg = self.operand(v, Use::Pass)?;
                         self.temp(format!("(call {name} {arg})"), pt)?
                     }
+                    // A directory or file with both rights given where one right is taken (`&Dir` for
+                    // `&Dir<Write>`): a right is no part of the core's type, so it is the same value.
+                    (Ty::Borrow { mutable: false, pointee: pp }, Ty::Borrow { mutable: false, pointee: tp }, _)
+                        if { use crate::compiler::host::Host; matches!((pp.ty(), tp.ty()), (Ty::Host(Host::Dir(_)), Ty::Host(Host::Dir(_))) | (Ty::Host(Host::File(_)), Ty::Host(Host::File(_)))) }
+                        && self.e.local_ty(pt)? == self.e.local_ty(t)? => v,
                     _ => return out("argument coercion", format!("{key}: {} for {}", self.e.show(t), self.e.show(pt))),
                 }
             } else { v };
