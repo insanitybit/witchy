@@ -883,7 +883,7 @@ compiler-accepts-model-refuses case for Wasm and native and runs it, keeping the
 with a `Vec` closed under a reference, a read of the freed cell shows as a value another
 `Vec` wrote there.
 
-`compare-gen-allowlist.txt` names classes, not programs: `CATEGORY /REGEX/ # why`, the regex
+`compare-gen-allowlist.txt` is empty. What it may hold names classes, not programs: `CATEGORY /REGEX/ # why`, the regex
 matched against the model's reason where the compiler accepts and against the compiler's
 message where it refuses. A compiler hole, which no class may cover, is listed seed by seed
 (`seed N FUNCTION CATEGORY # why`) until it is fixed, and such an entry that no longer
@@ -893,12 +893,8 @@ From seed 2000 some programs also have a function of one kind each: arrays, sums
 records that tie a `&mut`, cursors, captures, generators, and values with no name lent `&mut`,
 exchanged in place or called through a trait for one reference type (`unnamed`).
 
-On seeds 0 to 19999 (2026-12-19): 20000 programs and 121851 functions, 120251 of them inside the
-model (98.7%; most of the rest are elements lent in a `for` or a `match` the core has no form for).
-102788 agree-accept and 17334 agree-refuse. The model accepts every function the compiler
-accepts. The 129 disagreements left are all of the compiler being stricter: a reference read in a
-loop or a nested statement in a way its last use does not yet follow (127), and a reference to a
-block's local that outlives the block unread (2).
+On seeds 0 to 19999 (2026-12-20) the compiler and the model agree on every function inside the model:
+neither accepts one that the other refuses. The allowlist is empty.
 
 Before the `grow` step, and before a holder's loans ended at its last use inside a statement, on
 the same seeds (2026-12-11): 20000 programs and 90072 functions, of which 90066 are

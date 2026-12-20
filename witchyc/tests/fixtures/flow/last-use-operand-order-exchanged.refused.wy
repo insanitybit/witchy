@@ -1,0 +1,31 @@
+// What `m` points at holds what `w` did.
+import console
+
+type Pair:
+    a: U64
+    b: U64
+
+type Peek<'a>:
+    n: U64
+    f: &'a U64
+
+type Cur<'a>:
+    item: &'a mut Pair
+    at: U64
+
+fn change(x: &mut U64) -> U64:
+    *x += 1
+    return *x
+
+fn f(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let mut v = Peek(1, &x)
+    let mut w = Peek(2, &y)
+    let m = &mut v
+    memory.exchange(m, &mut w)
+    let t = change(&mut y)
+    return *v.f + t
+
+fn main(console: Console<Write>):
+    console.print_int(f(1))

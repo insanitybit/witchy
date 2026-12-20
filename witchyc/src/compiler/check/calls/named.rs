@@ -130,7 +130,7 @@ impl Checker<'_> {
             this.reread = None;
             let value = this.argument(arg, t);
             if let Some(inner) = arg_inner.get_mut(index) { *inner = this.reread_of(&arg.span, t); }
-            if let Some((at, Held { positions: Some(parts), loans, .. })) = this.parted.take() && at == arg.span {
+            if let Some((at, Held { positions: Some(parts), loans, fields: None, .. })) = this.parted.take() && at == arg.span {
                 arg_parts[index] = Some(parts).filter(|_| !loans.is_empty());
             }
             // `&mut pair` of a local whose positions stand apart, as the call finds them. A
@@ -268,8 +268,8 @@ impl Checker<'_> {
                 _ => true,
             })) || !borrowed.iter().any(|taken| taken.contains(root));
             let parts: Vec<Vec<u32>> = reading.positions.iter().map(|position| kept.iter().copied().filter(|root| at(position, root)).collect()).collect();
-            if reading.by_variant { self.split = Some((call_span.clone(), sig.definition, Held { loans: kept, variants: Some(parts), positions: None, through: None })); }
-            else { self.parted = Some((call_span.clone(), Held { loans: kept, variants: None, positions: Some(parts), through: None })); }
+            if reading.by_variant { self.split = Some((call_span.clone(), sig.definition, Held { loans: kept, variants: Some(parts), positions: None, through: None, fields: None })); }
+            else { self.parted = Some((call_span.clone(), Held { loans: kept, variants: None, positions: Some(parts), through: None, fields: None })); }
         }
         drop(loan_time);
         let contract_site=if sig.contracted {let site=self.contract_sites;self.contract_sites+=1;self.call_spans.push((call_span.start,call_span.end));Some(site)}else{None};

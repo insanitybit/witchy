@@ -713,6 +713,8 @@ fn check_bodies(
                 reread: None,
                 pending_through: None,
                 parted: None,
+                recorded: None,
+                whole_lent: Default::default(),
                 bind_as: None,
                 shapes: shapes.clone(),
                 declared_locals: BTreeMap::new(),
@@ -825,7 +827,7 @@ fn check_bodies(
                         // What it carries at each lifetime position stands apart (`Lifetime::Part`).
                         Some(count) => {
                             let parts: Vec<u32> = (0..count).map(|k| checker.path_loan(local.id, vec![PART + k as u32])).collect();
-                            Held { loans: parts.clone(), variants: None, positions: Some(parts.iter().map(|loan| vec![*loan]).collect()), through: None }
+                            Held { loans: parts.clone(), variants: None, positions: Some(parts.iter().map(|loan| vec![*loan]).collect()), through: None, fields: None }
                         }
                         // A value of a type parameter: what it carries is the caller's, apart
                         // from the parameter's own place (`&x` points into this frame).

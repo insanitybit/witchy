@@ -1,0 +1,50 @@
+// `s` is given a reference to `b` through `m`.
+import console
+
+type Peek<'a>:
+    n: U64
+    f: &'a U64
+
+type Tie<'m, 'a>:
+    m: &'m mut Peek<'a>
+    u: &'a U64
+
+type Two<'a, 'b>:
+    x: &'a U64
+    y: &'b mut U64
+
+type Pick<'a, 'b>:
+    Both(&'a U64, &'b mut U64)
+    Inside(Two<'a, 'b>)
+    Neither
+
+type Wrote<'m, 'a>:
+    Into(&'m mut Peek<'a>, &'a U64)
+    Not
+
+fn change(x: &mut U64) -> U64:
+    *x += 1
+    return *x
+
+fn put(k: Wrote):
+    match k:
+        Into(m, u):
+            (*m).f = u
+        Not:
+            return
+
+fn sum(p: Peek, n: U64) -> U64:
+    return *p.f * 100 + p.n * 10 + n
+
+fn f() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let mut s = Peek(1, &a)
+    let m = &mut s
+    (*m).f = &b
+    t += change(&mut b)
+    return *s.f + t
+
+fn main(console: Console<Write>):
+    console.print_int(f())

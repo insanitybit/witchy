@@ -152,7 +152,9 @@ impl Checker<'_> {
                 let arm = u8::from(name == "Err");
                 let mark = self.carried.len();
                 self.result_payload(expr, ty, arm, payload);
+                let temporaries = self.temporaries.len();
                 let payload = self.expect(payload, arms[arm as usize])?;
+                self.read_out(mark, arms[arm as usize], temporaries);
                 if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
@@ -172,7 +174,12 @@ impl Checker<'_> {
                 };
                 let mark = self.carried.len();
                 if args.len() == 1 { self.result_payload(expr, ty, arm, payload); }
+                let written = payload.span.clone();
+                (self.parted, self.recorded) = (None, None);
+                let temporaries = self.temporaries.len();
                 let payload = self.expect(payload, payload_ty)?;
+                self.read_out(mark, payload_ty, temporaries);
+                let mut given = Some(self.given_since(mark, &written));
                 if args.len() == 1 && let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
                 let payload = [payload];
                 self.built_places(ty, Some(arm as usize), &expr.span, &payload, &[self.carried[mark..].to_vec()])?;
@@ -180,17 +187,11 @@ impl Checker<'_> {
                 // A sum with several lifetime parameters: the payload's loans are at the
                 // positions the variant's declared type names (§4.1).
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && let Some(part) = table.parts.get(arm as usize) {
-                    let given = self.carried[mark..].to_vec();
-                    let apart = self.lent_apart(part, &payload, &given);
+                    let given = given.take().unwrap_or_default();
+                    let mut positions = self.given_at(table.count, part, &payload, &given);
                     let loans = self.carried[mark..].to_vec();
-                    let positions = match apart {
-                        Some(at) => (0..table.count).map(|k| at.iter().filter(|(at, _)| *at == k).map(|(_, loan)| *loan).collect()).collect(),
-                        None => {
-                            let named = if part.named.is_empty() { (0..table.count).collect() } else { part.named.clone() };
-                            (0..table.count).map(|k| if named.contains(&k) { loans.clone() } else { Vec::new() }).collect()
-                        }
-                    };
-                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None }));
+                    for loan in &loans { if !positions.iter().any(|p| p.contains(loan)) { for p in &mut positions { p.push(*loan); } } }
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None, fields: None }));
                 }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
@@ -223,41 +224,36 @@ impl Checker<'_> {
                 let standing = !self.layouts.standing(ty).is_empty();
                 if standing { self.standing_literal(ty, args)?; }
                 let mark = self.carried.len();
-                let mut each: Vec<(Vec<u32>, Option<Vec<Vec<u32>>>)> = Vec::new();
+                let mut each: Vec<super::loan_flow::Carries> = Vec::new();
                 let values = args
                     .iter()
                     .zip(fields)
                     .map(|(arg, field)| {
                         let before = self.carried.len();
-                        self.parted = None;
+                        (self.parted, self.recorded) = (None, None);
+                        let temporaries = self.temporaries.len();
                         let value = self.expect(arg, field.ty)?;
-                        let inner = match self.parted.take() { Some((at, held)) if at == arg.span && same_loans(&held.loans, &self.carried[before..]) => held.positions, _ => None };
-                        each.push((self.carried[before..].to_vec(), inner));
+                        self.read_out(before, field.ty, temporaries);
+                        let given = self.given_since(before, &arg.span);
+                        each.push(given);
                         Ok(value)
                     })
                     .collect::<Result<Vec<_>>>()?;
                 if standing { self.standing_given(ty, args, mark, &mut each); }
-                let taken: Vec<Vec<u32>> = each.iter().map(|(loans, _)| loans.clone()).collect();
+                let taken: Vec<Vec<u32>> = each.iter().map(|given| given.loans.clone()).collect();
                 self.built_places(ty, None, &expr.span, &values, &taken)?;
-                if standing { self.standing_values(ty, args, &each.iter().map(|(loans, _)| loans.clone()).collect::<Vec<_>>())?; }
-                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each.iter().map(|(loans, _)| loans.clone()).collect())); }
+                if standing { self.standing_values(ty, args, &each.iter().map(|given| given.loans.clone()).collect::<Vec<_>>())?; }
+                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each.iter().map(|given| given.loans.clone()).collect())); }
                 // A type with several lifetime parameters: each field's loans are at the
                 // positions its declared type names (§4.1).
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && table.parts.len() == each.len() {
                     let mut positions: Vec<Vec<u32>> = vec![Vec::new(); table.count];
-                    for (((loans, inner), part), value) in each.iter().zip(&table.parts).zip(&values) {
-                        if let Some(at) = self.lent_apart(part, value, loans) {
-                            for (k, loan) in at { positions[k].push(loan); }
-                            continue;
-                        }
-                        match (inner, &part.inner) {
-                            (Some(inner), Some(map)) if inner.len() == map.len() => for (loans, outer) in inner.iter().zip(map) { for k in outer { positions[*k].extend(loans.iter().copied()); } },
-                            _ => for k in &part.named { positions[*k].extend(loans.iter().copied()); },
-                        }
+                    for ((given, part), value) in each.iter().zip(&table.parts).zip(&values) {
+                        for (k, loans) in self.given_at(table.count, part, value, given).into_iter().enumerate() { positions[k].extend(loans); }
                     }
                     let loans = self.carried[mark..].to_vec();
                     for loan in &loans { if !positions.iter().any(|p| p.contains(loan)) { for p in &mut positions { p.push(*loan); } } }
-                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None }));
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None, fields: None }));
                 }
                 (ty, Value::Aggregate(values))
             }

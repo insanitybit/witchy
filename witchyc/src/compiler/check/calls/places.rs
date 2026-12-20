@@ -148,6 +148,7 @@ impl Checker<'_> {
                         .copied().filter(|loan| *loan & UNIQUE == 0 && !self.written_root(self.decode(*loan).0))
                         .fold(Vec::new(), |mut all, loan| { if !all.contains(&loan) { all.push(loan); } all })).unwrap_or_default(),
                     (Ty::Borrow { .. }, Value::Address(at)) if !at.pointer => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
+                    (Ty::Borrow { mutable: true, .. }, Value::Address(at) | Value::ReadPlace(at)) if at.projections.is_empty() && let Some(held) = self.held_behind(at.root) => held,
                     (Ty::Borrow { .. }, Value::Stored(at, _)) if let Some(held) = self.holds.get(&at.root) => held.loans.clone(),
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     // A place in what a parameter points at: what is there borrows what its caller
@@ -171,7 +172,8 @@ impl Checker<'_> {
                 if pointed && matches!(params[*other], Ty::Borrow { pointee, .. } if !self.layouts.carries(pointee.ty()) && !matches!(pointee.ty(), Ty::Param { .. })) { continue; }
                 // (A loan the place already holds may be another borrow of the same value, which the
                 // model counts apart.)
-                if !inner.is_empty() { super::super::core_emit::record_grown(call_span, *place); }
+                let held_already = itself_other && by_value && reached.as_ref().is_some_and(|(_, _, _, start)| borrowed[*place].iter().any(|loan| !start.contains(&self.decode(*loan & !UNIQUE).0)));
+                if !inner.is_empty() || held_already { super::super::core_emit::record_grown(call_span, *place); }
                 // Written where the caller holds it (`keep_for_caller`). Of a reference given
                 // only to be read through, what its referent holds is written, not the reference.
                 let callers = match &reached {

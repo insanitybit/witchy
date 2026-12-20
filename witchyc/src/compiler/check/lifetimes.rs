@@ -612,28 +612,32 @@ impl Shapes {
             let mut out = BTreeMap::new();
             for (name, shape) in &self.types {
                 if shape.made || shape.lifetimes.len() < 2 { continue; }
-                let part = |t: Option<&a::Type>| -> PositionPart {
-                    let Some(t) = t else { return PositionPart::default() };
+                fn part_of(shapes: &Shapes, shape: &Shape, t: &a::Type, depth: usize) -> PositionPart {
                     let (mut named, mut opaque) = (BTreeSet::new(), false);
-                    self.named_positions(t, shape, &mut named, &mut opaque, 0);
+                    shapes.named_positions(t, shape, &mut named, &mut opaque, 0);
                     let named = if opaque { (0..shape.lifetimes.len()).collect() } else { named.into_iter().collect() };
                     let inner = match t {
-                        a::Type::Named(inner, arguments) if self.types.get(inner).is_some_and(|s| !s.made && s.lifetimes.len() >= 2) => {
+                        a::Type::Named(inner, arguments) if shapes.types.get(inner).is_some_and(|s| !s.made && s.lifetimes.len() >= 2) => {
                             let given: Vec<&String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l), _ => None }).collect();
-                            (given.len() == self.types[inner].lifetimes.len()).then(|| given.iter().map(|l| shape.lifetimes.iter().position(|own| own == *l).into_iter().collect()).collect())
+                            (given.len() == shapes.types[inner].lifetimes.len()).then(|| given.iter().map(|l| shape.lifetimes.iter().position(|own| own == *l).into_iter().collect()).collect())
                         }
                         _ => None,
                     };
                     let lent = match t {
                         a::Type::Borrow { lifetime: Some(l), inner, .. } => shape.lifetimes.iter().position(|own| own == l).map(|own| {
                             let (mut inside, mut opaque) = (BTreeSet::new(), false);
-                            self.named_positions(inner, shape, &mut inside, &mut opaque, 0);
+                            shapes.named_positions(inner, shape, &mut inside, &mut opaque, 0);
                             (own, if opaque { (0..shape.lifetimes.len()).collect() } else { inside.into_iter().collect() })
                         }),
                         _ => None,
                     };
-                    PositionPart { named, inner, lent }
-                };
+                    let fields = match t {
+                        a::Type::Record(fields) if depth < 8 => fields.iter().map(|(n, t)| (n.clone(), part_of(shapes, shape, t, depth + 1))).collect(),
+                        _ => Vec::new(),
+                    };
+                    PositionPart { named, inner, lent, fields }
+                }
+                let part = |t: Option<&a::Type>| t.map(|t| part_of(self, shape, t, 0)).unwrap_or_default();
                 let parts = match &shape.body {
                     Body::Fields(fields) => fields.iter().map(|(_, t)| part(Some(t))).collect(),
                     Body::Variants(variants) => variants.iter().map(|(_, t)| part(t.as_ref())).collect(),
@@ -2028,13 +2032,26 @@ pub(super) struct Held {
     /// out carries neither. None where not known; a holder given a loan later forgets it. Each
     /// loan here is in `loans`, but for the caller's own (`THROUGH` of a parameter).
     pub(super) through: Option<Vec<u32>>,
+    /// Of a record with no name read out of a type with several lifetimes (the values of a
+    /// variant): `positions` are those of that type, and this is which each field reads.
+    pub(super) fields: Option<std::rc::Rc<Vec<(String, crate::compiler::semantic_types::PositionPart)>>>,
 }
 impl Held {
     /// The loans it holds at every position and variant.
     pub(super) fn everywhere(&self) -> Vec<u32> {
         self.loans.iter().copied().filter(|loan| self.positions.iter().flatten().chain(self.variants.iter().flatten()).all(|at| at.contains(loan))).collect()
     }
-    pub(super) fn whole(loans: Vec<u32>) -> Held { Held { loans, variants: None, positions: None, through: None } }
+    pub(super) fn whole(loans: Vec<u32>) -> Held { Held { loans, ..Held::default() } }
+    /// What a field or payload of this value carries, at each position where that is known.
+    pub(super) fn part(&self, part: &crate::compiler::semantic_types::PositionPart) -> Held {
+        let loans = self.at(&part.named);
+        let Some(outer) = &self.positions else { return Held::whole(loans) };
+        if !part.fields.is_empty() {
+            let positions = outer.iter().enumerate().map(|(k, at)| if part.named.contains(&k) { at.clone() } else { Vec::new() }).collect();
+            return Held { loans, positions: Some(positions), fields: Some(std::rc::Rc::new(part.fields.clone())), ..Held::default() };
+        }
+        Held { loans, positions: part.inner.as_ref().map(|map| map.iter().map(|outer| self.at(outer)).collect()), ..Held::default() }
+    }
     /// The loans at the positions listed (each once, as many times as the whole has it).
     pub(super) fn at(&self, named: &[usize]) -> Vec<u32> {
         let Some(positions) = &self.positions else { return self.loans.clone() };

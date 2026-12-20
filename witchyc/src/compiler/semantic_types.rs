@@ -134,6 +134,9 @@ pub struct PositionPart {
     /// Where it is a reference with its own lifetime written: the position of that, and those
     /// the type it points at names.
     pub lent: Option<(usize, Vec<usize>)>,
+    /// Where it is a record with no name (the values of `Both(&'a U64, &'b U64)`): each field's,
+    /// of the same outer positions.
+    pub fields: Vec<(String, PositionPart)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]

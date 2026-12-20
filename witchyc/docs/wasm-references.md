@@ -679,6 +679,11 @@ The last use is found inside the statement that makes it (`flow/last-use*.wy`):
   arguments are worked out in the order written, and one that only takes an address runs
   nothing.
 
+- Among the operands of arithmetic and of a value built here. `Pair(*m, x)` and `*m * 10 + x` of
+  `m = &mut x` read `*m` first, so `x` is free where it is read, and `Pair(x, *m)` is refused. An
+  operand read before the rest is a copied value that borrows nothing
+  (`flow/last-use-operand-order*.wy`).
+
 A loop's body runs again, so a use in it is a use after everything that can come round to it. A value
 whose scope's end disposes of it, reading what it borrows, lends to that disposal. A call's
 early operands must be copied values that borrow nothing.
@@ -734,6 +739,16 @@ Calling a function value through a function type that takes `&mut` (`F: fn(&mut 
 borrows stays lent while that place is in use. A function value whose `call` ties two of its
 arguments' lifetimes is not given for a function type that leaves them apart ("implementation
 is not general enough"); name one lifetime in both places of the bound.
+
+A value of a type with several lifetimes holds, at each, what its parts of that lifetime borrow. Opened
+(`let Two(x, y) = k`, or `Both(x, y):` in a `match`), each name borrows what a read of its own field does:
+`x` at `'a` and `y` at `'b`, so `a` may change once `x` is read no more while `y` is still in use. Where two
+parts name one lifetime, both names borrow what either holds (`flow/opened-apart*.wy`). A number given
+for a part carries nothing of what it was read from: `Peek(s.n, &b)` borrows `b` and not `s`.
+
+A reference in a field of a local may be given another while one made through the old is in use:
+after `let r = &mut c.item.n` and `c.item = &mut o`, `r` still points into what `c.item` was, which stays
+lent for `r`, and not into `o`. A reference to the field itself (`&c.item`) does conflict.
 
 ## Passing on what a call returns
 

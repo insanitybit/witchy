@@ -80,7 +80,7 @@ impl Checker<'_> {
         let id = self.loan_id(&place);
         // `n = *r + n` with this the last use of `r: &n`: the write is made once the value is
         // worked out, and `r` is read by nothing from there.
-        let lent = self.access(id, true);
+        let lent = if operation == "=" { self.access_replacing(&place, id) } else { self.access(id, true) };
         let temporaries = self.temporaries.len();
         if !place.mutable {
             // Through a shared reference (`*x = v` where `x: &T`, as `for x in v` lends):
@@ -148,12 +148,9 @@ impl Checker<'_> {
             let (watch, index) = ending;
             // A number carries none of what was read to work it out. (A value with no name made on
             // the way is disposed of after the write, and may read what it borrows.)
-            if !self.layouts.carries(place.ty) && self.temporaries.len() == temporaries {
-                let read = self.carried.split_off(mark.min(self.carried.len()));
-                self.release(&read);
-            }
+            self.read_out(mark, place.ty, temporaries);
             self.finish_operands(watch, index, &[target]);
-            self.access(id, true).map_err(|_| refused)?;
+            self.access_replacing(&place, id).map_err(|_| refused)?;
         }
         if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); if self.write_into(&place, &value, &written)? { super::super::core_emit::record_grown(&target.span, 0); } }
         // A value of a type parameter (or a record of one) assigned another: the name keeps
@@ -265,18 +262,18 @@ impl Checker<'_> {
         if reference { self.kill_through(local.id); }
         let mark = mark.min(self.carried.len());
         let given: Vec<u32> = self.carried[mark..].to_vec();
-        let positions = match self.parted.take() { Some((at, held)) if at == written && same_loans(&held.loans, &given) => held.positions, _ => None };
+        let (positions, fields) = match self.parted.take() { Some((at, held)) if at == written && same_loans(&held.loans, &given) => (held.positions, held.fields), _ => (None, None) };
         let through = inner.map(|inner| self.known_inner(&given, inner));
         let alive = self.holds.contains_key(&local.id);
         if own && !alive {
             // Not in use since its last read: bound afresh, as a `let` is.
             self.bound = Some((name.to_string(), local.id));
-            if positions.is_some() { self.pending_parts = Some((local.id, Held { loans: given, variants: None, positions, through: None })); }
+            if positions.is_some() { self.pending_parts = Some((local.id, Held { loans: given, variants: None, positions, through: None, fields })); }
             if let Some(through) = through { self.pending_through = Some((local.id, through)); }
         } else if own {
             self.drop_holder(local.id);
             self.lend_again(&given);
-            self.holds.insert(local.id, Held { loans: given, variants: None, positions, through });
+            self.holds.insert(local.id, Held { loans: given, variants: None, positions, through, fields });
         } else {
             let held = self.holds.entry(local.id).or_default();
             let added: Vec<u32> = given.into_iter().filter(|loan| !held.loans.contains(loan)).collect();

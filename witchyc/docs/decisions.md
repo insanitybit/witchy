@@ -9047,3 +9047,28 @@ loop with a statement that leaves it: what follows the last read there cannot co
 fixture accepted before compiles to the same bytes, for between none and 0.5% more instructions.
 
 `loans owners` now accepts no refusal of a program that is right on every path.
+
+## The compiler refuses nothing the model accepts, on generated programs (2026-12-20)
+
+The comparison with the model allowed 137 functions of 20,000 generated programs to be refused by the compiler
+alone, as "stricter". Each was minimised. They were five rules, each wider than its reason:
+
+- **Opening a value** gave every name all that the value borrows, where reading the same field gave only its
+  lifetime's. `PositionPart` now also says what each value of a variant holds, and opening uses the field's rule
+  (`Held::part`). Building a variant of several values records each at its own lifetimes too (`given_at`).
+- **A number given for a part** (`Peek(s.n, &b)`) passed on what it was read from. It has been read by then, as one
+  read from a name has, so its loans end there (`read_out`).
+- **A part of a local given a reference** was taken as a write into all that the local points at, so other holders
+  of those joined it. Only a write through a reference lands there.
+- **Operands** of a constructor and of arithmetic were in use until the whole was worked out. `early_operands`, which
+  calls had, now covers both, in a `let`, an assignment, a condition and a `return`. In arithmetic each
+  operation done before the last such read is worked out early whole, so no effect passes an overflow.
+- **`memory.exchange(m, &mut w)`** with `m = &mut v` gave `w` the loan on `v` itself. What is moved is what `v` holds
+  (`held_behind`). It is known of a `let m = &mut v` alone: what a call returns may point elsewhere.
+  And a field given another `&mut` beside a reference made through the old one is accepted, as a local is.
+
+**The translation, not the checker, was wrong twice.** A constructor given a value its place already borrows had no
+`grow` step, and operands read one after another were written as one step. Both made the model refuse
+programs that are safe, and were fixed in `core_emit.rs`.
+
+`compare-gen-allowlist.txt` is now empty, so any disagreement on generated programs fails the run.

@@ -1,0 +1,144 @@
+// Each name an opening gives borrows what its own field does, where the type says they differ.
+import console
+
+type Peek<'a>:
+    n: U64
+    f: &'a U64
+
+type Tie<'m, 'a>:
+    m: &'m mut Peek<'a>
+    u: &'a U64
+
+type Two<'a, 'b>:
+    x: &'a U64
+    y: &'b mut U64
+
+type Pick<'a, 'b>:
+    Both(&'a U64, &'b mut U64)
+    Inside(Two<'a, 'b>)
+    Neither
+
+type Wrote<'m, 'a>:
+    Into(&'m mut Peek<'a>, &'a U64)
+    Not
+
+fn change(x: &mut U64) -> U64:
+    *x += 1
+    return *x
+
+fn put(k: Wrote):
+    match k:
+        Into(m, u):
+            (*m).f = u
+        Not:
+            return
+
+fn sum(p: Peek, n: U64) -> U64:
+    return *p.f * 100 + p.n * 10 + n
+
+fn record() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let Two(x, y) = Two(&a, &mut b)
+    t += *x
+    t += change(&mut a)
+    *y += 1
+    return t + a * 10 + b * 100
+
+
+fn other_part() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let k = Two(&a, &mut b)
+    let Two(x, y) = k
+    *y += 1
+    b += 1
+    return *x + b * 10
+
+
+fn arm() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let k: Pick = Both(&a, &mut b)
+    match k:
+        Both(x, y):
+            t += *x
+            t += change(&mut a)
+            *y += 1
+        Inside(two):
+            t += *two.x
+        Neither:
+            t = 1
+    return t + a * 10 + b * 100
+
+
+fn nested() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let k: Pick = Inside(Two(&a, &mut b))
+    match k:
+        Both(x, y):
+            t += *x + *y
+        Inside(two):
+            let Two(x, y) = two
+            t += *x
+            t += change(&mut a)
+            *y += 5
+        Neither:
+            t = 1
+    return t + a * 10 + b * 100
+
+
+fn written() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let mut w = Peek(1, &a)
+    let Tie(m, u) = Tie(&mut w, &b)
+    (*m).f = u
+    return *w.f
+
+
+fn number() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let s = Peek(4, &a)
+    let p = Peek(s.n, &b)
+    t += change(&mut a)
+    return t + p.n * 10 + *p.f * 100
+
+
+fn in_order() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let s = Peek(4, &b)
+    return sum(Peek(a, s.f), change(&mut a))
+
+
+fn one_field() -> U64:
+    let mut a: U64 = 1
+    let mut b: U64 = 2
+    let mut t: U64 = 0
+    let mut c: U64 = 7
+    let w = Peek(1, &a)
+    let mut s = Peek(2, w.f)
+    s.f = &c
+    t += *s.f
+    c += 1
+    return t + *w.f * 10 + c * 100
+
+fn main(console: Console<Write>):
+    console.print_int(record())
+    console.print_int(other_part())
+    console.print_int(arm())
+    console.print_int(nested())
+    console.print_int(written())
+    console.print_int(number())
+    console.print_int(in_order())
+    console.print_int(one_field())

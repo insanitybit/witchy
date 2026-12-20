@@ -74,17 +74,68 @@ impl Checker<'_> {
                 self.parted = Some((at.clone(), Held { variants: None, ..held }));
                 return;
             }
-            let table = self.layouts.nominal(place.root_ty).and_then(|name| self.layouts.positional.get(name)).cloned();
-            if let (Some(Projection::Field { ordinal }), Some(table)) = (place.projections.first(), table) && let Some(part) = table.parts.get(*ordinal as usize) {
-                let loans = held.at(&part.named);
-                let inner = (place.projections.len() == 1).then_some(()).and(part.inner.as_ref()).map(|map| map.iter().map(|outer| held.at(outer)).collect::<Vec<_>>());
-                self.lend_again(&loans);
-                self.carried.extend(loans.iter().copied());
-                if let Some(positions) = inner { self.parted = Some((at.clone(), Held { loans, variants: None, positions: Some(positions), through: None })); }
+            let held = held.clone();
+            if let Some(Projection::Field { ordinal }) = place.projections.first() && let Some(part) = self.part_at(&held, place.root_ty, *ordinal as usize) {
+                let of = held.part(&part);
+                self.lend_again(&of.loans);
+                self.carried.extend(of.loans.iter().copied());
+                if place.projections.len() == 1 && of.positions.is_some() { self.parted = Some((at.clone(), of)); }
                 return;
             }
         }
         self.inherit(place.root);
+    }
+    /// What a field of a value of type `ty` that holds `held` reads of it, where that is known.
+    pub(super) fn part_at(&self, held: &Held, ty: Ty, ordinal: usize) -> Option<crate::compiler::semantic_types::PositionPart> {
+        held.positions.as_ref()?;
+        if let Some(fields) = &held.fields {
+            let name = &self.layouts.get(ty)?.fields.get(ordinal)?.name;
+            return fields.iter().find(|(field, _)| field == name).map(|(_, part)| part.clone());
+        }
+        self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name))?.parts.get(ordinal).cloned()
+    }
+    /// The loans of a value given for a field or payload, at each of the `count` positions of the
+    /// type it is put in: by what the value itself holds at each, or is made of, where known.
+    pub(super) fn given_at(&mut self, count: usize, part: &crate::compiler::semantic_types::PositionPart, value: &Expr, given: &Carries) -> Vec<Vec<u32>> {
+        let mut positions: Vec<Vec<u32>> = vec![Vec::new(); count];
+        if let Some(at) = self.lent_apart(part, value, &given.loans) {
+            for (k, loan) in at { positions[k].push(loan); }
+            return positions;
+        }
+        if let (Value::Aggregate(values), false, true) = (&value.kind, part.fields.is_empty(), given.each.len() == part.fields.len()) {
+            let names: Option<Vec<String>> = self.layouts.get(value.ty).map(|layout| layout.fields.iter().map(|field| field.name.clone()).collect());
+            let found: Option<Vec<_>> = names.filter(|names| names.len() == values.len()).and_then(|names| names.iter().zip(values).map(|(name, value)| {
+                let part = part.fields.iter().find(|(field, _)| field == name)?;
+                let given = given.each.iter().find(|(field, _)| field == name)?;
+                Some((&part.1, value, &given.1))
+            }).collect());
+            if let Some(found) = found {
+                for (part, value, given) in found {
+                    for (k, loans) in self.given_at(count, part, value, given).into_iter().enumerate() { positions[k].extend(loans); }
+                }
+                return positions;
+            }
+        }
+        match (&given.positions, &part.inner) {
+            (Some(inner), Some(map)) if inner.len() == map.len() => for (loans, outer) in inner.iter().zip(map) { for k in outer { positions[*k].extend(loans.iter().copied()); } },
+            _ => for k in &part.named { positions[*k].extend(given.loans.iter().copied()); },
+        }
+        positions
+    }
+    /// A number given for a part of a value has been read: what it was read from is not held by
+    /// the value (`Ref1(&b, s.n)`), as of one read from a name. (A value with no name made on the
+    /// way is disposed of where the statement ends, and may read what it borrows.)
+    pub(super) fn read_out(&mut self, mark: usize, ty: Ty, temporaries: usize) {
+        if self.layouts.carries(ty) || self.temporaries.len() != temporaries { return; }
+        let read = self.carried.split_off(mark.min(self.carried.len()));
+        self.release(&read);
+    }
+    /// What the value just checked, written at `at`, carries past `mark`.
+    pub(super) fn given_since(&mut self, mark: usize, at: &std::ops::Range<usize>) -> Carries {
+        let loans = self.carried[mark.min(self.carried.len())..].to_vec();
+        let positions = match self.parted.take() { Some((span, held)) if span == *at && held.fields.is_none() && same_loans(&held.loans, &loans) => held.positions, _ => None };
+        let each = match self.recorded.take() { Some((span, each)) if span == *at => each, _ => Vec::new() };
+        Carries { loans, positions, each }
     }
     /// What a value read out of the reference just checked carries, where that is known: the
     /// reference is the one written at `at`, of type `ty` (a rewriting may give two expressions
@@ -707,7 +758,8 @@ impl Checker<'_> {
         super::core_emit::record_loan(super::core_emit::Counted::Write);
         let _loan_time = crate::compiler::loan_time::span();
         let start: Vec<u32> = if place.pointer && self.holds.contains_key(&place.root) { self.holds[&place.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect() } else { vec![place.root] };
-        let targets = self.write_targets(start);
+        // Written into a local itself, and not through what it holds, it is in that local alone.
+        let targets = if place.pointer { self.write_targets(start) } else { start };
         // A parameter reached: what it points at is its caller's. One whose referent holds no
         // reference is never what a value that holds one is written into (`token: &mut GhostToken<G>`).
         let parameters: Vec<usize> = targets.iter().copied().filter(|t| *t < self.parameters && (place.pointer || *t != place.root)).map(|t| t as usize)
@@ -855,7 +907,7 @@ impl Checker<'_> {
         let rest = std::mem::take(&mut self.carried);
         if let Some((name, local)) = self.bound.take() {
             let held = match self.pending_parts.take() {
-                Some((bound, held)) if bound == local && same_loans(&held.loans, &rest) => Held { loans: rest, variants: held.variants, positions: held.positions, through: None },
+                Some((bound, held)) if bound == local && same_loans(&held.loans, &rest) => Held { loans: rest, variants: held.variants, positions: held.positions, through: None, fields: held.fields },
                 _ => Held::whole(rest),
             };
             let mut held = held;
@@ -955,6 +1007,14 @@ impl Checker<'_> {
         self.scope.iter().filter(|(name, local)| (local.mutable || fixed) && (adopted.contains(&local.id) || !outside.contains_key(*name) || watch.iter().any(|(_, held)| *held == local.id)) && self.rebinds(local))
             .map(|(name, local)| (name.clone(), local.id)).collect()
     }
+    /// What the value a kept `&mut v` points at holds (`whole_lent`): what the reference does, but
+    /// its own loan on `v`. Not where `v` holds a reference into itself.
+    pub(super) fn held_behind(&self, reference: u32) -> Option<Vec<u32>> {
+        let whole = *self.whole_lent.get(&reference)?;
+        let on_it = |loan: &u32| self.decode(*loan & !UNIQUE).0 == whole;
+        if self.holds.get(&whole)?.loans.iter().any(on_it) { return None; }
+        Some(self.holds.get(&reference)?.loans.iter().copied().filter(|loan| !on_it(loan)).collect())
+    }
     /// After the branch `lend_to_branch` lent to.
     pub(super) fn give_back(&mut self, back: Vec<(u32, Held)>) {
         let _loan_time = crate::compiler::loan_time::span();
@@ -981,13 +1041,24 @@ impl Checker<'_> {
     /// early is worked out early too, or is an address, a literal or a name never bound again.
     pub(super) fn early_operands(&mut self, out: &mut Vec<Stmt>, watch: &mut Vec<(usize, u32)>, index: usize, stmt: &a::Statement) -> Result<Option<a::Statement>> {
         if self.modelled() || !watch.iter().any(|(at, _)| *at == index) { return Ok(None); }
-        let (a::Statement::Expr(call) | a::Statement::Bind { value: call, .. } | a::Statement::Match { value: call, .. }) = stmt else { return Ok(None) };
-        let a::Expression::Call(callee, args) = &call.kind else { return Ok(None) };
+        let Some(mut call) = first_value(stmt) else { return Ok(None) };
+        // Of `a && b`, what `a` reads: `b` may not be worked out at all.
+        let mut after = Vec::new();
+        while let a::Expression::Binary("&&" | "||", left, right) = &call.kind { after.push(&**right); call = &**left; }
+        let leaves = vec![call.clone()];
+        let arithmetic = matches!(&call.kind, a::Expression::Binary(op, ..) if !matches!(*op, "&&" | "||"));
+        let nothing = a::Expr { kind: a::Expression::Unit, span: call.span.clone() };
+        let (callee, args) = match &call.kind {
+            a::Expression::Call(callee, args) => (&**callee, args),
+            a::Expression::Binary(..) if arithmetic => (&nothing, &leaves),
+            _ => return Ok(None),
+        };
         // What the call may be lent: the receiver, and each `&mut place`.
         let mut lent: Vec<&a::Expr> = args.iter().filter(|arg| matches!(arg.kind, a::Expression::Unary("&mut", _)) && self.still(arg)).collect();
         match &callee.kind {
             a::Expression::Name(name) if !self.scope.contains_key(name) => {}
             a::Expression::Field(receiver, _) if matches!(receiver.kind, a::Expression::Name(_) | a::Expression::Field(..)) => lent.push(receiver),
+            _ if arithmetic => {}
             _ => return Ok(None),
         }
         let mut roots = std::collections::BTreeSet::new();
@@ -998,11 +1069,30 @@ impl Checker<'_> {
                 if let Some(held) = self.holds.get(&local.id) { roots.extend(held.loans.iter().map(|loan| self.decode(*loan & !UNIQUE).0)); }
             }
         }
+        // And what a `&mut` that ends here lends, where an argument reads it by its own name
+        // (`Pair(*m, n)` of `m = &mut n`).
+        for (_, local) in self.last_here(watch, index) {
+            for loan in self.holds.get(&local).map(|held| held.loans.as_slice()).unwrap_or(&[]).iter().filter(|loan| **loan & UNIQUE != 0) {
+                let lent = self.decode(*loan & !UNIQUE).0;
+                if self.scope.iter().any(|(name, held)| held.id == lent && args.iter().chain(after.iter().copied()).any(|arg| crate::compiler::lending::mentions(arg, name))) { roots.insert(lent); }
+            }
+        }
         let ending: Vec<(String, u32)> = self.last_here(watch, index).into_iter().filter(|(name, local)| {
             self.holds.get(local).is_some_and(|held| held.loans.iter().any(|loan| roots.contains(&self.decode(*loan & !UNIQUE).0)))
                 && !crate::compiler::lending::mentions(callee, name)
-                && !matches!(stmt, a::Statement::Match { arms, .. } if arms.iter().any(|arm| crate::compiler::lending::held(&arm.body, name, false)))
+                && !after.iter().any(|e| crate::compiler::lending::mentions(e, name))
+                && !match stmt {
+                    a::Statement::Match { arms, .. } => arms.iter().any(|arm| crate::compiler::lending::held(&arm.body, name, false)),
+                    a::Statement::If { yes, no, .. } => [yes, no].into_iter().any(|body| crate::compiler::lending::held(body, name, false)),
+                    a::Statement::Assign { target, .. } => crate::compiler::lending::mentions(target, name),
+                    _ => false,
+                }
         }).collect();
+        // Of arithmetic, what is worked out up to the last operand that names one of them, each
+        // operation whole.
+        let named = |e: &a::Expr| ending.iter().any(|(name, _)| crate::compiler::lending::mentions(e, name));
+        let parts: Vec<a::Expr> = if arithmetic { let mut parts = Vec::new(); worked_out(call, &named, &mut |e| { parts.push(e.clone()); None }); parts } else { Vec::new() };
+        let args = if arithmetic { &parts } else { args };
         let Some(last) = args.iter().rposition(|arg| ending.iter().any(|(name, _)| crate::compiler::lending::mentions(arg, name))) else { return Ok(None) };
         let mut early = Vec::new();
         for (at, arg) in args[..=last].iter().enumerate() {
@@ -1013,11 +1103,14 @@ impl Checker<'_> {
             // A number or another copied value that borrows nothing.
             let Ok(Some(ty)) = self.infer_hint(arg, None, 0, &mut 0) else { return Ok(None) };
             if ty == Ty::Unit || !self.layouts.properties(ty).copy || self.layouts.carries(ty) || matches!(ty, Ty::Borrow { .. }) { return Ok(None); }
+            // A literal's type is what it is beside: left where it is.
+            if arithmetic && !crate::compiler::lending::any(arg, &mut |e| matches!(e.kind, a::Expression::Name(_))) { return Ok(None); }
             early.push((at, ty));
         }
         let mut given = args.clone();
         for (at, ty) in early {
             let span = args[at].span.clone();
+            super::core_emit::record_early(&span);
             let value = self.expect(&args[at], ty)?;
             let ended = std::mem::take(&mut self.carried); self.release(&ended);
             let local = self.new_local(ty, false, Some((span.start, span.end)))?;
@@ -1026,14 +1119,17 @@ impl Checker<'_> {
             out.push(Stmt::Set(local.id, value));
             given[at] = a::Expr { kind: a::Expression::Name(name), span };
         }
-        let made = a::Expr { kind: a::Expression::Call(callee.clone(), given), span: call.span.clone() };
+        let mut made = call.clone();
+        if arithmetic { let mut given = given.into_iter(); made = worked_out(call, &named, &mut |_| given.next()).unwrap_or(made); } else { made.kind = a::Expression::Call(Box::new(callee.clone()), given); }
         let mut rest = stmt.clone();
-        if let a::Statement::Expr(call) | a::Statement::Bind { value: call, .. } | a::Statement::Match { value: call, .. } = &mut rest { *call = made; }
         for (name, local) in ending {
-            let (a::Statement::Expr(call) | a::Statement::Bind { value: call, .. } | a::Statement::Match { value: call, .. }) = &rest else { continue };
-            if crate::compiler::lending::mentions(call, &name) { continue; }
+            if crate::compiler::lending::mentions(&made, &name) { continue; }
             watch.retain(|(_, held)| *held != local);
             self.drop_holder(local);
+        }
+        if let Some(mut value) = first_value_mut(&mut rest) {
+            for _ in &after { let a::Expression::Binary(_, left, _) = &mut value.kind else { unreachable!("read above") }; value = &mut **left; }
+            *value = made;
         }
         Ok(Some(rest))
     }
@@ -1152,4 +1248,38 @@ fn blurs(before: &Held, after: &Held) -> bool {
         (Some(before), Some(after)) => after.iter().any(|loan| !before.contains(loan)),
     };
     read || apart(&before.positions, &after.positions) || apart(&before.variants, &after.variants)
+}
+/// What a value given for a field or payload carries: its loans, those at each position of its
+/// own type where known, and those of each value a record with no name was written with.
+#[derive(Clone, Default, Debug)]
+pub(super) struct Carries {
+    pub(super) loans: Vec<u32>,
+    pub(super) positions: Option<Vec<Vec<u32>>>,
+    pub(super) each: Vec<(String, Carries)>,
+}
+/// The value a statement works out first, before anything else it does.
+fn first_value(stmt: &a::Statement) -> Option<&a::Expr> {
+    match stmt {
+        a::Statement::Expr(value) | a::Statement::Bind { value, .. } | a::Statement::Match { value, .. } | a::Statement::Return(Some(value), _)
+            | a::Statement::If { condition: value, .. } | a::Statement::Assign { operation: "=", value, .. } => Some(value),
+        _ => None,
+    }
+}
+fn first_value_mut(stmt: &mut a::Statement) -> Option<&mut a::Expr> {
+    match stmt {
+        a::Statement::Expr(value) | a::Statement::Bind { value, .. } | a::Statement::Match { value, .. } | a::Statement::Return(Some(value), _)
+            | a::Statement::If { condition: value, .. } | a::Statement::Assign { operation: "=", value, .. } => Some(value),
+        _ => None,
+    }
+}
+/// Gives `part`, in the order they are worked out, the operands of arithmetic up to the last one
+/// that is `named`, each operation that is done before it whole: `a + b`, then `f(m)`, of
+/// `a + b + f(m) + c`. The arithmetic again, with what `part` gives in place of each.
+fn worked_out(e: &a::Expr, named: &dyn Fn(&a::Expr) -> bool, part: &mut dyn FnMut(&a::Expr) -> Option<a::Expr>) -> Option<a::Expr> {
+    let a::Expression::Binary(op, left, right) = &e.kind else { return part(e) };
+    if matches!(*op, "&&" | "||") { return part(e); }
+    let (left, right) = if named(right) { let left = part(left); (left, worked_out(right, named, part)) } else { (worked_out(left, named, part), None) };
+    let (a::Expression::Binary(_, was, beside), mut made) = (&e.kind, e.clone()) else { unreachable!("arithmetic") };
+    made.kind = a::Expression::Binary(op, Box::new(left.unwrap_or_else(|| (**was).clone())), Box::new(right.unwrap_or_else(|| (**beside).clone())));
+    Some(made)
 }

@@ -192,7 +192,7 @@ impl Checker<'_> {
     /// the local itself. Where the local gave its loans to this literal (`standing_literal`) it is
     /// used up here (`standing_settled`), and that loan ends. A parameter's stays: it stands for
     /// what the caller lent.
-    pub(super) fn standing_given(&mut self, ty: Ty, args: &[a::Expr], mark: usize, each: &mut [(Vec<u32>, Option<Vec<Vec<u32>>>)]) {
+    pub(super) fn standing_given(&mut self, ty: Ty, args: &[a::Expr], mark: usize, each: &mut [super::loan_flow::Carries]) {
         let lowered = self.layouts.record_name(ty).is_some_and(|name| name.contains(crate::parser::generator::KEPT_RECORD));
         for (dependent, _) in self.layouts.standing(ty).to_vec() {
             let Some(a::Expression::Name(name)) = args.get(dependent as usize).map(|arg| &arg.kind) else { continue };
@@ -203,7 +203,8 @@ impl Checker<'_> {
             let carried = std::mem::take(&mut self.carried);
             self.carried = carried.into_iter().filter(|loan| { at += 1; at <= mark || !own.contains(loan) }).collect();
             self.release(&own);
-            each[dependent as usize].0.retain(|loan| !own.contains(loan));
+            each[dependent as usize].loans.retain(|loan| !own.contains(loan));
+            each[dependent as usize].positions = None;
         }
     }
     /// After the values of such a literal are checked: a value given to a `'self` field carries

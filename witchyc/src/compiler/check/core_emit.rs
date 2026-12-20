@@ -27,6 +27,8 @@ struct Recorded {
     /// The calls that may write loans into a place passed `&mut`, and which argument each place
     /// was: a local lent there has its lifetime made short enough for them (`Body::grow`).
     grown: BTreeMap<(usize, usize), BTreeSet<usize>>,
+    /// Where an operand worked out before the rest of its statement is written (`early_operands`).
+    early: BTreeSet<(usize, usize)>,
     settled: Settled,
     /// The loans taken (shared, unique), the reference writes judged, and the owners moved and
     /// disposed of in the body being checked, and those of each function whose outcome is known
@@ -132,6 +134,9 @@ pub(super) fn record_body(name: &str, body: Vec<a::Statement>) {
 pub(super) fn record_grown(call: &std::ops::Range<usize>, place: usize) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.grown.entry((call.start, call.end)).or_default().insert(place); });
 }
+pub(super) fn record_early(at: &std::ops::Range<usize>) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.early.insert((at.start, at.end)); });
+}
 fn settle<K: Ord, V: PartialEq>(known: &mut BTreeMap<K, Option<V>>, key: K, given: V) {
     match known.entry(key) {
         std::collections::btree_map::Entry::Vacant(e) => { e.insert(Some(given)); }
@@ -204,7 +209,7 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     let user = |module: u32| syntax.packages.get(module as usize).is_none_or(|p| !p.1) && !standard.get(module as usize).copied().unwrap_or(false);
     let (counted, judged, kept) = (recorded.counted, recorded.judged, recorded.kept);
     let mut emitter = recorded.declarations.map(|(layouts, signatures, shapes)|
-        Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards, recorded.grown, recorded.settled));
+        Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards, recorded.grown, recorded.early, recorded.settled));
     let mut lines = Vec::new();
     for declaration in &expanded.declarations {
         let a::Declaration::Function(f) = declaration else { continue };
@@ -397,6 +402,8 @@ struct Emitter<'p> {
     bodies: BTreeMap<String, String>,
     guards: BTreeSet<(usize, usize)>,
     grown: BTreeMap<(usize, usize), BTreeSet<usize>>,
+    /// Where an operand worked out before the rest of its statement is written (`early_operands`).
+    early: BTreeSet<(usize, usize)>,
     /// Of the function being written: the names of what the caller keeps (`record_kept`), and
     /// those among them handed over where they were last named.
     kept: BTreeMap<String, BTreeSet<u32>>,
@@ -408,7 +415,7 @@ struct Emitter<'p> {
 }
 
 impl<'p> Emitter<'p> {
-    fn new(program: &'p a::Program, layouts: Types, signatures: BTreeMap<String, Signature>, shapes: std::rc::Rc<super::lifetimes::Shapes>, guards: BTreeSet<(usize, usize)>, grown: BTreeMap<(usize, usize), BTreeSet<usize>>, settled: Settled) -> Self {
+    fn new(program: &'p a::Program, layouts: Types, signatures: BTreeMap<String, Signature>, shapes: std::rc::Rc<super::lifetimes::Shapes>, guards: BTreeSet<(usize, usize)>, grown: BTreeMap<(usize, usize), BTreeSet<usize>>, early: BTreeSet<(usize, usize)>, settled: Settled) -> Self {
         let mut functions = BTreeMap::new();
         let mut records = BTreeMap::new();
         let mut sums = BTreeMap::new();
@@ -423,7 +430,7 @@ impl<'p> Emitter<'p> {
             }
         }
         let used = ["int", "raw", "pt", "range", "atok", "alloc", "Parts", "Halves", "CellSplit", "static"].iter().map(|s| s.to_string()).collect();
-        Emitter { layouts, brands: BTreeMap::new(), shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, kept: BTreeMap::new(), handed: Default::default(), accepted: false, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown, settled, packed: BTreeMap::new() }
+        Emitter { layouts, brands: BTreeMap::new(), shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, kept: BTreeMap::new(), handed: Default::default(), accepted: false, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown, early, settled, packed: BTreeMap::new() }
     }
 
     fn fresh_name(&mut self, wanted: &str) -> String {
@@ -2153,7 +2160,11 @@ impl<'e, 'p> Body<'e, 'p> {
 
     fn expr(&mut self, e: &a::Expr, expected: Option<Ty>) -> R<Val> {
         visit(&e.span);
-        if let Some((p, t)) = self.try_place(e)? { return Ok(Val::Place(p, t)); }
+        if let Some((p, t)) = self.try_place(e)? {
+            // Read where it is written, before the operands after it.
+            if self.e.early.contains(&(e.span.start, e.span.end)) && self.e.layouts.properties(t).copy && !self.e.layouts.carries(t) { return self.temp(format!("(copy {})", self.place_text(&p)), t); }
+            return Ok(Val::Place(p, t));
+        }
         match &e.kind {
             a::Expression::Integer(n) => Ok(Val::Const(*n as i128, expected.filter(|t| matches!(t, Ty::Unsigned(_) | Ty::I64 | Ty::F64)).unwrap_or(Ty::U64))),
             a::Expression::Bool(b) => Ok(Val::Const(*b as i128, Ty::Bool)),

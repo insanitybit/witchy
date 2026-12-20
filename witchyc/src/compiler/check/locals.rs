@@ -22,6 +22,7 @@ impl Checker<'_> {
             }
             self.flow.introduce(id);
         }
+        self.whole_lent.remove(&id);
         let local = Local { id, ty, mutable, span };
         self.locals.push(local);
         Ok(local)

@@ -9,12 +9,13 @@ impl Checker<'_> {
             // `_` names nothing, so it may stand for several fields.
             if name != "_" && (self.scope.contains_key(name) || names[..index].iter().any(|(_, seen)| seen == name)) { return Err(error(shadowed(name, self.bound_at.get(name.as_str()).copied()))); }
         }
-        // Each name that holds a reference needs the loans the whole value carries, as a field
-        // read from it does (`inherit`): every such name takes them all again and keeps them
-        // to its own last use (`settle`). A `let mut` could be bound again, which a reference is not.
+        // Each name that holds a reference needs the loans a read of its field does
+        // (`inherit_place`): the whole value's, or of a type with several lifetimes those its
+        // type names. It keeps them to its own last use (`settle`). A `let mut` could be bound again, which a reference is not.
         let lends = self.layouts.carries(value.ty);
         if lends && mutable { return Err(error("a value that holds a reference is opened with `let`, not `let mut`: a reference is bound once")); }
         let carried = if lends { self.carried.clone() } else { Vec::new() };
+        let carried = match self.parted.take() { Some((at, held)) if span == Some((at.start, at.end)) && held.variants.is_none() && same_loans(&held.loans, &carried) => held, _ => Held::whole(carried) };
         let ty = value.ty;
         let fields = self.layouts.get(ty).unwrap().fields.clone();
         let whole = self.new_local(ty, false, span)?;
@@ -32,8 +33,14 @@ impl Checker<'_> {
             // owner there has to be closed, and cannot be, so it is refused as any live owner is.
             if name != "_" { self.local_names.insert(local.id, name.clone()); bound.push((ordinal as u32, local.id, name.clone())); }
             if lends && name != "_" && self.layouts.carries(field.ty) {
-                self.lend_again(&carried);
-                self.holds.insert(local.id, Held::whole(carried.clone()));
+                let mut held = match self.part_at(&carried, ty, ordinal) { Some(part) => {
+                    let mut held = carried.part(&part);
+                    if self.rereads(field.ty) && let Some((_, inside)) = &part.lent { held.through = Some(self.known_inner(&held.loans, carried.at(inside))); }
+                    held
+                }, None => Held::whole(carried.loans.clone()) };
+                held.variants = None;
+                self.lend_again(&held.loans);
+                self.holds.insert(local.id, held);
                 if let Some(declared) = self.declared_place(&place) { self.declared_locals.insert(local.id, declared); }
                 self.opened_views.push((name.clone(), local.id));
             }

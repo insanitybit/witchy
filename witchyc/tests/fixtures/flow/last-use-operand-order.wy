@@ -1,0 +1,111 @@
+// Operands are read in the order written, and a reference read for the last time among them
+// is in use no longer for those after it.
+import console
+
+type Pair:
+    a: U64
+    b: U64
+
+type Peek<'a>:
+    n: U64
+    f: &'a U64
+
+type Cur<'a>:
+    item: &'a mut Pair
+    at: U64
+
+fn change(x: &mut U64) -> U64:
+    *x += 1
+    return *x
+
+fn record(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let m = &mut x
+    let p = Pair(*m, x)
+    return p.a * 10 + p.b
+
+
+fn sum(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let m = &mut x
+    let t = change(m) * 100 + x * 10 + y
+    return t
+
+
+fn call_after(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let m = &mut x
+    let t = *m * 1000 + y * 100 + change(m) * 10 + x
+    return t
+
+fn on_the_right(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let m = &mut x
+    let t = y * 100 + (3 + change(m)) * 10 + (x - 1)
+    return t
+
+fn condition(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let m = &mut x
+    if *m > 1 && x < 3 || y == 7:
+        x += 10
+    else:
+        x += 20
+    return x
+
+
+fn returned(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let m = &mut x
+    return *m * 10 + x
+
+
+fn assigned(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let m = &mut x
+    x = *m * x + x
+    return x
+
+
+fn exchanged(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let mut v = Peek(1, &x)
+    let mut w = Peek(2, &y)
+    let m = &mut v
+    memory.exchange(m, &mut w)
+    let t = *v.f * 10 + *w.f
+    memory.exchange(&mut v, &mut w)
+    return t * 100 + *v.f * 10 + *w.f
+
+
+fn given_another(i: U64) -> U64:
+    let mut x: U64 = i + 1
+    let mut y: U64 = 2
+    let mut h = Pair(1, 2)
+    let mut o = Pair(3, 4)
+    let mut c = Cur(&mut h, 0)
+    let r = &mut c.item.a
+    c.item = &mut o
+    *r = 9
+    c.item.a = 8
+    return h.a * 10 + o.a + x
+
+fn main(console: Console<Write>):
+    for i in 0..3:
+        console.print_int(record(i))
+        console.print_int(sum(i))
+        console.print_int(call_after(i))
+        console.print_int(on_the_right(i))
+        console.print_int(condition(i))
+        console.print_int(returned(i))
+        console.print_int(assigned(i))
+        console.print_int(exchanged(i))
+        console.print_int(given_another(i))

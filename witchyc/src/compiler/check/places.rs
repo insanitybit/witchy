@@ -47,6 +47,19 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    /// `access` to write a place whole, of loan `root`. A reference in a part of a local is given
+    /// another beside what was lent through the old one (`let r = &mut c.item.n`, `c.item = &mut
+    /// o`): that is about what the old one pointed at, which its holder keeps lent for itself.
+    pub(super) fn access_replacing(&self, place: &Place, root: u32) -> Result<()> {
+        if matches!(place.ty, Ty::Borrow { .. }) && !place.pointer && place.identity == place.root && place.root >= self.parameters
+            && place.projections.iter().all(|step| matches!(step, Projection::Field { .. })) && self.layouts.view(place.root_ty) {
+            let path = self.decode(root).1;
+            let behind = |loan: u32| { let (_, at) = self.decode(loan); at.starts_with(path) && at.get(path.len()) != Some(&VIEW_ITSELF) };
+            let kept = self.scope_kept.iter().any(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root));
+            if !kept && self.loans.iter().all(|(loan, count)| *count == (0, 0) || !self.overlaps(*loan, root) || behind(*loan)) { return Ok(()); }
+        }
+        self.access(root, true)
+    }
     pub(super) fn access(&self, root: u32, write: bool) -> Result<()> {
         let (mut shared, mut unique) = self.related(root);
         // Its own disposal: the loans it holds on itself (elements of an arena that point at one

@@ -4,17 +4,4 @@
 # where the compiler accepts, and against the compiler's message where it refuses.
 # `seed N FUNCTION CATEGORY  # why` names one generated function.
 #
-# No class covers compiler-accepts-model-refuses: the model accepts every generated function the
-# compiler accepts.
-#
-# The compiler is stricter (a refusal never lets a bad program through; each class was read
-# on minimised programs, borrowck/README.md). A holder ends at its last use in an `if`, a
-# `match`, an assignment or a call's arguments (wasm-references.md, "Flow-sensitive loans"), and
-# otherwise at the end of the last statement that names it. The model, as Rust, ends a loan at
-# the last use itself.
-compiler-refuses-model-accepts /this value is lent: a reference into it is still in use/  # a last use the compiler does not follow into the statement; Rust and the model end the loan at the use itself
-# A reference local declared outside a block and assigned in it a reference to one of the
-# block's own locals is refused where the block ends, even when it is not used after it (the
-# weak update keeps the loan, and the end of the block counts as a use). The model ends the
-# loan where the local is last used, as Rust does.
-compiler-refuses-model-accepts /is declared in a block that ends here, and `[^`]+`, declared outside it, still holds a reference into it/  # a reference assigned in a block holds its loan past the block though it is never used again
+# There are none: the two agree on every generated function.

@@ -700,6 +700,7 @@ impl Checker<'_> {
                     let local = self.new_local(value.ty, *mutable, span)?;
                     self.local_names.insert(local.id, name.clone()); if self.at.start > 0 { self.bound_at.insert(name.clone(), self.at.start); } self.scope.insert(name.clone(), local);
                     if self.layouts.carries(value.ty) { self.bound = Some((name.clone(), local.id)); }
+                    if let (false, Ty::Borrow { mutable: true, .. }, Value::Address(at)) = (*mutable, value.ty, &value.kind) && !at.pointer && at.projections.is_empty() { self.whole_lent.insert(local.id, at.root); }
                     // `let got = choose(&a, &b, flag)`: what each variant borrows, for a later `match got`.
                     if let (false, Value::Call(call), Some((at, definition, held))) = (*mutable, &value.kind, self.split.take())
                         && at == written && call.definition == definition { self.pending_parts = Some((local.id, held)); }

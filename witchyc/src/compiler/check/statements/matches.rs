@@ -77,10 +77,10 @@ impl Checker<'_> {
         let inner = self.reread_of(&matched_at, value.ty);
         let lent = std::mem::take(&mut self.carried);
         let parts = match (&value.kind, split) {
-            (Value::Call(call), Some((at, definition, held))) if at == matched_at && call.definition == definition && same_loans(&held.loans, &lent) => held.variants,
+            (Value::Call(call), Some((at, definition, held))) if at == matched_at && call.definition == definition && same_loans(&held.loans, &lent) => held.variants.map(|each| each.into_iter().map(Held::whole).collect::<Vec<_>>()),
             // A local bound to such a call, matched whole.
             (Value::ReadPlace(place) | Value::Move { place, .. }, _) if place.projections.is_empty() && !place.pointer =>
-                self.holds.get(&place.root).filter(|held| same_loans(&held.loans, &lent)).and_then(|held| held.variants.clone()),
+                self.holds.get(&place.root).filter(|held| same_loans(&held.loans, &lent)).and_then(|held| held.variants.clone()).map(|each| each.into_iter().map(Held::whole).collect()),
             _ => None,
         };
         // A sum with several lifetime parameters whose loans are known position by position:
@@ -90,7 +90,7 @@ impl Checker<'_> {
             let (at, held) = parted?;
             if at != matched_at || !same_loans(&held.loans, &lent) || held.positions.is_none() { return None; }
             let table = self.layouts.nominal(value.ty).and_then(|name| self.layouts.positional.get(name))?;
-            Some(table.parts.iter().map(|part| held.at(&part.named)).collect())
+            Some(table.parts.iter().map(|part| held.part(part)).collect())
         });
         self.release(&lent);
         // As for an `if`: a reference last used in the matched value is in use in no arm.
@@ -255,7 +255,7 @@ impl Checker<'_> {
             let mut back = if leaves { Vec::new() } else { self.lend_to_branch(watch, index, body) };
             if !leaves { back.extend(self.lend_to_leaving(body)); }
             let assigned = if leaves { Vec::new() } else { self.lend_assigned(tracked, body, beyond) };
-            let own = parts.as_ref().map(|parts| parts[tag].as_slice()).unwrap_or(&lent);
+            let own = parts.as_ref().map_or_else(|| Held::whole(lent.clone()), |parts| parts[tag].clone());
             let outer_try = self.try_exit.clone();
             if arm.expect("checked above").binding.as_deref() == Some(crate::compiler::early_exit::ERROR) { self.try_exit = Some(try_site.clone()); }
             let checked = self.match_arm(arm.expect("checked above"), payloads[tag], own, inner.as_ref().filter(|_| through.is_none()), declared.as_ref().and_then(|t| self.declared_payload(t, tag)), covered[tag]);
