@@ -315,10 +315,7 @@ fn headers(
             }
         }
     }
-    let traits = program.declarations.iter().filter_map(|d| match d {
-        a::Declaration::Function(f) if f.required => f.name.split_once('.').map(|(t, _)| t),
-        _ => None,
-    }).chain(program.implements.iter().map(|i| i.trait_name.as_str())).collect::<BTreeSet<_>>();
+    let traits = program.declared_traits.iter().map(String::as_str).collect::<BTreeSet<_>>();
     for declaration in &program.declarations {
         let a::Declaration::Function(f) = declaration else { continue; };
         // Placed at the function, naming the bound (it had no place: a library's was found nowhere).

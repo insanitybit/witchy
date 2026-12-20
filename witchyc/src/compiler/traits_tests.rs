@@ -556,3 +556,57 @@ fn a_trait_gives_a_method_with_type_parameters_of_its_own(){
     assert!(refused(&format!("{given}type Other:\n    n: U64\n\nimpl Sized for Other:\n    fn size(self: &Other) -> U64:\n        return 1\n    fn plus<T: Sized>(self: &Other, other: &T) -> U64:\n        return 2\n")).contains("this method is not one of the trait's"));
     assert!(refused(&format!("{given}fn run(holder: Holder, plain: Plain) -> U64:\n    return holder.plus(&plain)\n")).contains("no method of this name"));
 }
+
+#[test]
+fn projection_evidence() {
+    use super::logical_body::Ty;
+    let prelude = "trait Read<T>:\n    type Out\n    fn read(self: &Self, arg: T) -> Self.Out\n";
+    let source = |bounds: &str, result: &str| format!(
+        "{prelude}fn probe<I: {bounds}, T>(input: &I, x: {result}) -> {result}:\n    return x\nfn main():\n    return\n"
+    );
+    let bounds = "Read<T, Out = U64> + Read<Bool, Out = Bool>";
+    let program = super::parse(&source(bounds, "(I as Read<T>).Out")).unwrap();
+    let declarations = super::check::reflect(&program).unwrap();
+    let sig = &declarations.signatures["probe"];
+    let Ty::Param { owner, index: 1 } = sig.projections[0].arguments[0] else { panic!("lost scoped argument") };
+    let atom = |ty: Ty| match ty {
+        Ty::Param { owner: scope, index } if scope == owner => format!("p0.{index}"),
+        Ty::U64 => "U64".into(),
+        Ty::Bool => "Bool".into(),
+        _ => panic!("unsupported evidence term {ty:?}"),
+    };
+    assert_eq!(sig.projections.len(), 2);
+    for p in &sig.projections {
+        assert_eq!(p.arguments.len(), 1);
+        println!("projection-v1 premise p0.{} {} {} {} {}", p.parameter, p.trait_name, atom(p.arguments[0]), p.name, atom(p.ty));
+    }
+    assert_eq!(sig.result, Ty::U64);
+    println!("projection-v1 result {}", atom(sig.result));
+    super::check::program(&program).unwrap();
+    for (given, result, expected, verdict) in [
+        (bounds, "I.Out", "(I as Read<Bool>).Out", "ambiguous"),
+        ("Read<T, Out = U64> + Read<T, Out = Bool>", "U64", "conflicting bindings", "conflict"),
+        (bounds, "(I as Read<U64>).Out", "no bound gives", "missing"),
+    ] {
+        let message = refused(&source(given, result).replace("fn main():\n    return\n", ""));
+        assert!(message.contains(expected), "{message}");
+        println!("projection-v1 {verdict}");
+    }
+
+    let schema = "trait Row:\n    type Key\ntrait Table:\n    type Row: Row\ntrait Database:\n    type Table: Table\n";
+    let db = super::parse(&format!("{schema}fn key<D: Database>(db: &D, k: D.Table.Row.Key) -> D.Table.Row.Key:\n    return k\nfn main():\n    return\n")).unwrap();
+    let declarations = super::check::reflect(&db).unwrap();
+    let sig = &declarations.signatures["key"];
+    let Ty::Param { owner, index: 3 } = sig.result else { panic!("lost key projection") };
+    assert_eq!(sig.projections.len(), 3);
+    for (i, p) in sig.projections.iter().enumerate() {
+        assert!(p.arguments.is_empty());
+        assert_eq!(p.parameter, i as u32);
+        let Ty::Param { owner: scope, index } = p.ty else { panic!("missing path step") };
+        assert_eq!(scope, owner);
+        assert_eq!(index, i as u32 + 1);
+        println!("projection-v1 path p0.{} {} {} p0.{index}", p.parameter, p.trait_name, p.name);
+    }
+    println!("projection-v1 key p0.3");
+    super::check::program(&db).unwrap();
+}

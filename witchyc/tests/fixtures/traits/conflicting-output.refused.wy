@@ -1,0 +1,8 @@
+import console
+trait Read<T>:
+    type Out
+    fn read(self: &Self, n: T) -> Self.Out
+fn probe<I: Read<U64, Out = U64> + Read<U64, Out = Bool>>(x: &I):
+    return
+fn main(console: Console<Write>):
+    console.print_int(1)

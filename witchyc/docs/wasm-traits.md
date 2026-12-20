@@ -200,14 +200,23 @@ name its own parameters and their associated types (`impl<I: Seq> Seq for Skip<I
 Item = I.Item`). The type is `Self.Item` in the trait and its impls, and `I.Item` on a type
 parameter bound by the trait.
 
-- In generic code `I.Item` is opaque: it is itself and nothing else, and has no methods.
+- Generic code may use the bounds declared on the output. For example,
+  `type Key: Eq + Hash` lets a caller compare and hash a key. Each implementation
+  must establish both bounds, even for a type parameter and even if unused.
+  A plain `type Item` promises no methods.
 - A bound may bind it, after the trait's arguments: `I: Seq<Item = U64>`, or `<T: Eq, I:
   Seq<Item = T>>` to give it a name with bounds of its own, or `B: Seq<Item = A.Item>`.
   Then it is that type, and a call must give an `I` whose impl says so.
 - Knowing `I` gives `I.Item`, at a call and in each instance. The item's type never says
   what `I` is: `fn pick<I: Seq>(item: I.Item)` called with a number leaves `I` open.
-- With two bounds that each declare an `Item`, `I.Item` is refused; bind it in the bound
-  meant and use that name.
+- If two bounds declare `Item`, write `(I as Seq).Item` or `(I as Bag).Item`.
+  Include the trait arguments, as in `(I as Read<T>).Out`. Two different
+  equations for the same receiver, trait, arguments and item are refused.
+- Follow a chain of outputs when the intermediate bounds are known. For
+  `D: Database`, a database declaring `type Table: Table`, a table declaring
+  `type Row: Row`, and a row declaring `type Key: Eq + Hash` give
+  `D.Table.Row.Key` both key bounds. See [the downstream client](../tests/fixtures/traits/database.wy)
+  and [its declarations](../tests/fixtures/traits/parts/database.wy).
 
 An associated type is a type parameter no source spells, after the written ones:
 `head<I, I.Item>`, and `Seq.first<Self, Self.Item>`. A bound that binds it puts the bound

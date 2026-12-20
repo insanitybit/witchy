@@ -1,0 +1,14 @@
+import console
+import hash
+
+trait Row:
+    type Key: Eq + Hash
+
+type Entry<K>:
+    value: K
+
+impl<K: Eq> Row for Entry<K>:
+    type Key = K
+
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -1,0 +1,43 @@
+import hash
+
+pub trait Row:
+    type Key: Eq + Hash
+    fn key(self: &Self) -> Self.Key
+
+pub trait Table:
+    type Row: Row
+    fn row(self: &Self) -> Self.Row
+
+pub trait Database:
+    type Table: Table
+    fn table(self: &Self) -> Self.Table
+
+pub type Entry<K>:
+    value: K
+
+pub type Sheet<R>:
+    entry: R
+
+pub type Store<T>:
+    sheet: T
+
+impl<K: Eq + Hash> Row for Entry<K>:
+    type Key = K
+    fn key(self: &Entry<K>) -> K:
+        self.value
+
+impl<R: Row> Table for Sheet<R>:
+    type Row = R
+    fn row(self: &Sheet<R>) -> R:
+        self.entry
+
+impl<T: Table> Database for Store<T>:
+    type Table = T
+    fn table(self: &Store<T>) -> T:
+        self.sheet
+
+pub fn matches<D: Database>(db: &D, key: D.Table.Row.Key) -> Bool:
+    let sheet: D.Table = db.table()
+    let entry: D.Table.Row = sheet.row()
+    let found: D.Table.Row.Key = entry.key()
+    found == key && found.hash() == key.hash()

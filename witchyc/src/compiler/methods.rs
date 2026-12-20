@@ -181,63 +181,17 @@ fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target:
     method
 }
 
-/// What a projection written in one declaration means: the type each stands for, and those
-/// that two bounds give.
-#[derive(Default, Clone)]
-struct Written { types: BTreeMap<String, a::Type>, ambiguous: BTreeSet<String> }
-impl Written {
-    fn is_empty(&self) -> bool { self.types.is_empty() && self.ambiguous.is_empty() }
-    /// `ty` with each projection replaced by what it stands for.
-    fn read(&self, ty: &mut a::Type, at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
-        match ty {
-            a::Type::Named(name, arguments) => {
-                if arguments.is_empty() && name.contains('.') {
-                    if self.ambiguous.contains(name.as_str()) {
-                        let (parameter, associated) = name.split_once('.').unwrap_or((name, ""));
-                        return Err(refused(at, format!("`{name}` is the associated type of two of `{parameter}`'s bounds: bind it in the bound meant, `{parameter}: Trait<{associated} = T>`, and write `T`")));
-                    }
-                    if let Some(found) = self.types.get(name.as_str()) { *ty = found.clone(); }
-                    return Ok(());
-                }
-                for argument in arguments { self.read(argument, at)?; }
-            }
-            a::Type::Borrow { inner, .. } | a::Type::Slice(inner) => self.read(inner, at)?,
-            a::Type::Array { element, .. } => self.read(element, at)?,
-            a::Type::Record(fields) => for (_, field) in fields { self.read(field, at)?; },
-            a::Type::Union(variants) => for (_, held) in variants { if let Some(held) = held { self.read(held, at)?; } },
-            a::Type::Unit | a::Type::Lifetime(_) => {}
-        }
-        Ok(())
-    }
-    /// Every type a function writes: its parameters, its result, and its body's annotations.
-    fn function(&self, f: &mut a::Function) -> Result<(), Diagnostic> {
-        if self.is_empty() { return Ok(()); }
-        let at = f.span.clone();
-        for (_, ty) in &mut f.parameters { self.read(ty, &at)?; }
-        self.read(&mut f.result, &at)?;
-        self.block(&mut f.body, &at)
-    }
-    fn block(&self, body: &mut [a::Statement], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
-        for statement in body {
-            match statement {
-                a::Statement::Bind { ty, .. } | a::Statement::OpenFields { ty, .. } => if let Some(ty) = ty { self.read(ty, at)?; },
-                a::Statement::Guard { ty, failure, .. } => { if let Some(ty) = ty { self.read(ty, at)?; } self.block(&mut failure.body, at)?; }
-                a::Statement::Using { ty, body, .. } => { if let Some(ty) = ty { self.read(ty, at)?; } self.block(body, at)?; }
-                a::Statement::Choose { ty, inner, .. } => { if let Some(ty) = ty { self.read(ty, at)?; } self.block(std::slice::from_mut(&mut **inner), at)?; }
-                a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Block(body) => self.block(body, at)?,
-                a::Statement::If { yes, no, .. } => { self.block(yes, at)?; self.block(no, at)?; }
-                a::Statement::Match { arms, .. } => for arm in arms { self.block(&mut arm.body, at)?; },
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-}
+mod projections;
+use projections::Written;
 
 /// The bounds of the type parameter an associated type becomes: a generic associated type
 /// (`type Item<'a>`) is held as a view, its value borrowing what gave it. (`Any` is kept beside
 /// the bounds.)
-fn kinds(output: &a::AssociatedType) -> Vec<String> { if output.lifetimes.is_empty() { Vec::new() } else { vec![crate::compiler::check::LENT.to_string()] } }
+fn kinds(output: &a::AssociatedType) -> Vec<String> {
+    let mut bounds = output.bounds.clone();
+    if !output.lifetimes.is_empty() { bounds.push(crate::compiler::check::LENT.to_string()); }
+    bounds
+}
 
 /// Whether any bound here may give or bind an associated type.
 fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
@@ -293,6 +247,22 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                 *bound = if arguments.is_empty() { trait_name } else { a::Type::Named(trait_name, arguments).render() };
             }
         }
+        // Several paths through supertraits can reach one output. One equation
+        // supplies the evidence for them all. Never choose by declaration order.
+        let mut unique: Vec<(usize, String, Vec<a::Type>, &a::AssociatedType, Option<a::Type>)> = Vec::new();
+        for (parameter, head, inputs, output, binding) in found {
+            if let Some((.., prior)) = unique.iter_mut().find(|(p, t, args, o, _)| *p == parameter && *t == head && *args == inputs && o.name == output.name) {
+                if let Some(value) = binding {
+                    if prior.as_ref().is_some_and(|other| other != &value) {
+                        return Err(refused(at, format!("conflicting bindings for `({} as {}).{}`", generics[parameter], a::Type::Named(head, inputs).render(), output.name)));
+                    }
+                    *prior = Some(value);
+                }
+            } else {
+                unique.push((parameter, head, inputs, output, binding));
+            }
+        }
+        let found = unique;
         for (index, (parameter, trait_name, arguments, output, bound_to)) in found.iter().enumerate() {
             let spelled = format!("{}.{}", generics[*parameter], output.name);
             let shared = found.iter().enumerate().any(|(other, (p, _, _, o, _))| other != index && p == parameter && o.name == output.name);
@@ -301,12 +271,13 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                 None => {
                     // Two bounds each give one: neither takes the plain name.
                     let name = if shared { format!("{spelled}#{index}") } else { spelled.clone() };
+                    if generics.len() >= 4096 { return Err(refuse(at, "associated type expansion exceeds 4096 parameters")); }
                     generics.push(name.clone());
                     any.push(output.any);
                     // What `where` clauses ask of it (`I.Item: Show`) are this parameter's bounds.
                     let mut asked = kinds(output);
                     clauses.retain(|(of, traits)| {
-                        if *of != spelled { return true; }
+                        if *of != spelled || shared { return true; }
                         for bound in traits { if !asked.contains(bound) { asked.push(bound.clone()); } }
                         false
                     });
@@ -315,7 +286,7 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                     a::Type::Named(name, Vec::new())
                 }
             };
-            if shared { written.ambiguous.insert(spelled); } else if bound_to.is_some() { written.types.insert(spelled, ty.clone()); }
+            written.add(spelled, a::Type::Named(trait_name.clone(), arguments.clone()), ty.clone(), bound_to.is_some());
             projections.push(a::Projection { parameter: *parameter as u32, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
@@ -324,13 +295,9 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
         return Err(refused(at, format!("a `where` clause bounds an associated type that a bound of the parameter gives and leaves open: `{spelled}` is not one (no bound gives it, a bound binds it to a type, or two bounds each give one)")));
     }
     // A bound type may itself be written as a projection (`J: Seq<Item = I.Item>`).
-    for _ in 0..4 {
-        for projection in &mut projections {
-            written.read(&mut projection.ty, at)?;
-            for argument in &mut projection.arguments { written.read(argument, at)?; }
-            let spelled = format!("{}.{}", generics[projection.parameter as usize], projection.name);
-            if let Some(known) = written.types.get_mut(&spelled) { *known = projection.ty.clone(); }
-        }
+    for projection in &mut projections {
+        written.read(&mut projection.ty, at)?;
+        for argument in &mut projection.arguments { written.read(argument, at)?; }
     }
     Ok((projections, written))
 }
@@ -476,6 +443,24 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             pending.extend(declared.supers.iter().map(|bound| bound_name(bound)));
         }
     }
+    // A requirement on an output must be available for every impl. As for
+    // supertraits, reject cyclic derivations before expanding any signatures.
+    for (name, declared) in &traits {
+        for item in declared.outputs.iter().filter(|o| !o.bounds.is_empty()) {
+            let mut pending: Vec<&str> = item.bounds.iter().map(String::as_str).collect();
+            let mut seen = BTreeSet::new();
+            while let Some(next) = pending.pop() {
+                if next == name { return Err(refused(&item.span, format!("cyclic associated bound through `{name}.{}`", item.name))); }
+                if !seen.insert(next) { continue; }
+                let Some(parent) = traits.get(next) else { return Err(refused(&item.span, format!("unknown trait `{next}` on associated type `{}`", item.name))); };
+                if item.bounds.iter().any(|b| b == next) && !parent.generics.is_empty() {
+                    return Err(refused(&item.span, format!("associated bound `{next}` needs trait arguments")));
+                }
+                pending.extend(parent.supers.iter().map(|s| bound_name(s)));
+                pending.extend(parent.outputs.iter().flat_map(|o| o.bounds.iter().map(String::as_str)));
+            }
+        }
+    }
     // Each record's type parameters and fields, for view receivers (`self: Self { &mut count }`).
     let records: BTreeMap<String, (Vec<String>, Vec<(String, a::Type)>, bool)> = program.declarations.iter().filter_map(|d| match d {
         a::Declaration::Record { name, generics, fields, invariants, conditions, .. } => Some((name.clone(), (generics.clone(), fields.clone(), !invariants.is_empty() || !conditions.is_empty()))),
@@ -514,6 +499,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     for declaration in program.declarations.drain(..) {
         match declaration {
             a::Declaration::Trait { name: trait_name, generics, supers, outputs, methods, span, .. } => {
+                // A trait may have neither methods nor implementations.
+                program.declared_traits.push(trait_name.clone());
                 // `Self` must implement the trait, with the trait's own parameters as its arguments.
                 let arguments: Vec<a::Type> = generics.iter().map(|g| a::Type::Named(g.clone(), Vec::new())).collect();
                 let bound = if generics.is_empty() { trait_name.clone() } else { a::Type::Named(trait_name.clone(), arguments.clone()).render() };
@@ -533,6 +520,18 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     widen(this, &mut above, &traits, &span)?;
                     above.remove(0);
                     witness.bounds = std::iter::once(above).chain(std::iter::repeat_n(Vec::new(), generics.len())).collect();
+                    project_function(&mut witness, &traits)?;
+                    out.push(a::Declaration::Function(witness));
+                }
+                // A call of this witness checks the actual output using the
+                // ordinary trait solver, including the selected impl's premises.
+                for item in outputs.iter().filter(|o| !o.bounds.is_empty()) {
+                    let mut witness = written(format!("{trait_name}#requires#{}", item.name), file(&methods, &span), &item.span, vec![a::Statement::Return(None, item.span.clone())]);
+                    witness.generics.push("Output".into());
+                    witness.any.push(item.any);
+                    witness.nosuspend.push(false);
+                    witness.bounds.push(item.bounds.clone());
+                    widen_all(&witness.generics, &mut witness.bounds, &traits, &item.span)?;
                     project_function(&mut witness, &traits)?;
                     out.push(a::Declaration::Function(witness));
                 }
@@ -631,6 +630,20 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         project_function(&mut witness, &traits)?;
                         out.push(a::Declaration::Function(witness));
                     }
+                    for item in declared.outputs.iter().filter(|o| !o.bounds.is_empty()) {
+                        let (_, actual, at) = outputs.iter().find(|(n, ..)| n == &item.name).expect("given_outputs checked completeness");
+                        let callee = a::Expr { kind: a::Expression::Name(format!("{trait_name}#requires#{}<{}>", item.name, actual.render())), span: at.clone() };
+                        let call = a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at.clone() };
+                        let mut witness = written(format!("{trait_name}#checks#{}#{}", item.name, span.start), file(&methods, &span), at, vec![a::Statement::Expr(call)]);
+                        witness.public = false;
+                        witness.generics = generics.clone();
+                        witness.any = any.clone();
+                        witness.bounds = bounds.clone();
+                        witness.nosuspend = vec![false; generics.len()];
+                        witness.lifetimes = lifetimes.clone();
+                        project_function(&mut witness, &traits)?;
+                        out.push(a::Declaration::Function(witness));
+                    }
                     // The impl's own associated types (`impl<I: Seq> Seq for Skip<I>` has `I.Item`),
                     // written out in its header, its trait arguments and what it gives.
                     let (projections, written) = project(&mut generics, &mut any, &mut bounds, &traits, &span)?;
@@ -640,7 +653,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // the impl gives.
                     let bare = match &target { a::Type::Named(name, _) => name.as_str(), _ => "Self" };
                     let mut inside = written.clone();
-                    for (output, given, _) in &outputs { inside.types.insert(format!("{bare}.{output}"), given.clone()); }
+                    for (output, given, _) in &outputs { inside.bind(format!("{bare}.{output}"), given.clone()); }
                     for (method, _) in &mut methods { inside.function(method)?; }
                     // The arguments may name the block's own parameters (`impl<T> Walk<T> for
                     // Vec<T>`); the methods are compared with the trait's as written, the

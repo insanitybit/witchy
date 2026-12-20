@@ -1,0 +1,7 @@
+import console
+trait Source:
+    type Item
+fn cycle<A: Source<Item = B.Item>, B: Source<Item = A.Item>>(a: &A, b: &B):
+    return
+fn main(console: Console<Write>):
+    console.print_int(1)

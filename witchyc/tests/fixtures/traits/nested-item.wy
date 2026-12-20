@@ -1,0 +1,28 @@
+import console
+
+trait Source:
+    type Item
+    fn current(self: &Self) -> Self.Item
+
+type Counter:
+    n: U64
+
+impl Source for Counter:
+    type Item = U64
+    fn current(self: &Counter) -> U64:
+        self.n
+type Stream:
+    counter: Counter
+
+impl Source for Stream:
+    type Item = Counter
+    fn current(self: &Stream) -> Counter:
+        self.counter
+
+fn read<J: Source, I: Source<Item = J>>(source: &I) -> I.Item.Item:
+    let inner = source.current()
+    inner.current()
+
+fn main(console: Console<Write>):
+    let stream = Stream(Counter(23))
+    console.print_int(read<Counter, Stream>(&stream))

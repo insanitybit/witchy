@@ -77,6 +77,8 @@ impl Type {
                 format!("{name} {}", arguments[0].render()),
             Type::Named(name, bounds) if name == "#OpaqueResult" =>
                 format!("impl {}", bounds.iter().map(Type::render).collect::<Vec<_>>().join(" + ")),
+            Type::Named(name, args) if name.starts_with("#as:") && args.len() == 2 =>
+                format!("({} as {}).{}", args[0].render(), args[1].render(), &name[4..]),
             // An associated type a bound binds: `Seq<Item = U64>`.
             Type::Named(name, arguments) if name.starts_with('=') && arguments.len() == 1 => format!("{} = {}", &name[1..], arguments[0].render()),
             Type::Named(name, arguments) if arguments.is_empty() => name.clone(),
@@ -424,6 +426,8 @@ pub struct AssociatedType {
     pub name: String,
     /// Declared `: Any`, so an impl may give an owner.
     pub any: bool,
+    /// Predicates every implementation must establish for this output.
+    pub bounds: Vec<String>,
     /// `type Item<'a>`: its lifetime parameters, a generic associated type's
     /// (`Self.Item<'a>`).
     pub lifetimes: Vec<String>,
@@ -600,6 +604,8 @@ pub struct Program {
     pub type_limits: Vec<(String, TypeLimit, Range<usize>)>,
     /// `type Links<T: ?Move>`: each record's type parameters that may be given a `!Move` type.
     pub unmoved: Vec<(String, usize)>,
+    /// Trait declarations after lifting, including traits with only associated items.
+    pub declared_traits: Vec<String>,
 }
 
 /// A `gen fn` whose record is written after its body is checked: the function as the parser
@@ -686,7 +692,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -699,13 +705,13 @@ impl Program {
             && *generators == other.generators && *inline_generators == other.inline_generators
             && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
             && *type_limits == other.type_limits
-            && *immovable == other.immovable && *unmoved == other.unmoved
+            && *immovable == other.immovable && *unmoved == other.unmoved && *declared_traits == other.declared_traits
     }
 
     // The checkpoint compares the literal table separately. A literal in the syntax
     // names a slot, so equal syntax alone cannot establish that its bytes still match.
     pub(crate) fn same_except_body_and_literals(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved)
+        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits)
             || self.declarations.len() != other.declarations.len()
         {
             return false;

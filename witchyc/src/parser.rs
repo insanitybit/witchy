@@ -595,7 +595,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         }
         true
     });
-    let program = Program { type_limits, immovable: std::mem::take(&mut parser.immovable), unmoved: std::mem::take(&mut parser.unmoved), pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
+    let program = Program { declared_traits: Vec::new(), type_limits, immovable: std::mem::take(&mut parser.immovable), unmoved: std::mem::take(&mut parser.unmoved), pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
     #[cfg(test)]
     if reused || from_library {
         let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, None, None)?;
@@ -1148,7 +1148,11 @@ impl Parser {
                 let Some(index) = generics.iter().position(|g| *g == name) else {
                     return Err(Diagnostic::new("W0100", at, format!("a `where` clause bounds a type parameter declared here, or an associated type of one (`T: Eq`, `I.Item: Show`): `{name}` is not one")));
                 };
-                let output = if self.symbol(".") { Some(self.name()?) } else { None };
+                let output = if self.symbol(".") {
+                    let mut path = self.name()?;
+                    while self.symbol(".") { path.push('.'); path.push_str(&self.name()?); }
+                    Some(path)
+                } else { None };
                 self.expect(Kind::Symbol(":"))?;
                 let (mut more_any, mut more) = (false, Vec::new());
                 let outlived = lifetimes.types.len();
@@ -1266,6 +1270,14 @@ impl Parser {
             // `(U64, Bool)`: a tuple's type, the anonymous record `.{0: U64, 1: Bool}`.
             let at = self.token().span.clone();
             let mut types = vec![self.ty()?];
+            if self.keyword("as") {
+                // Keep the trait and its inputs as syntax until names have been resolved.
+                types.push(self.ty()?);
+                self.expect(Kind::Symbol(")"))?;
+                self.expect(Kind::Symbol("."))?;
+                let item = self.name()?;
+                return Ok(Type::Named(format!("#as:{item}"), types));
+            }
             if !self.at(&Kind::Symbol(",")) { self.expect(Kind::Symbol(")"))?; return Ok(types.pop().expect("one")); }
             while self.symbol(",") { if self.at(&Kind::Symbol(")")) { break; } types.push(self.ty()?); }
             self.expect(Kind::Symbol(")"))?;
@@ -1314,7 +1326,12 @@ impl Parser {
         // `T.Item`, `Self.Item`: the associated type a trait's impl for that type gives.
         if matches!(self.token().kind, Kind::Symbol(".")) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
             self.take();
-            let associated = self.name()?;
+            let mut associated = self.name()?;
+            while matches!(self.token().kind, Kind::Symbol(".")) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
+                self.take();
+                associated.push('.');
+                associated.push_str(&self.name()?);
+            }
             // `Self.Item<'a>`: a generic associated type given its lifetimes, and nothing else.
             let mut lifetimes = Vec::new();
             if self.symbol("<") {
@@ -1595,9 +1612,20 @@ impl Parser {
                     let lifetimes = self.associated_lifetimes(&method_span)?;
                     // Its kind, as a type parameter's: `Any` where an impl may give an owner.
                     let mut any = false;
+                    let mut bounds = Vec::new();
                     if self.symbol(":") {
-                        if !self.keyword("Any") || matches!(self.token().kind, Kind::Symbol("+")) { return Err(Diagnostic::new("W0100", method_span, "an associated type is declared `type Name`, for a copied value, or `type Name: Any`, for an owner too")); }
-                        any = true;
+                        loop {
+                            let at = self.token().span.clone();
+                            let bound = self.name()?;
+                            if bound == "Any" {
+                                if any { return Err(Diagnostic::new("W0100", at, "an associated type is declared `type Name`, for a copied value, or `type Name: Any`, for an owner too. Write `Any` once")); }
+                                any = true;
+                            } else {
+                                self.type_use(&bound, at);
+                                if !bounds.contains(&bound) { bounds.push(bound); }
+                            }
+                            if !self.symbol("+") { break; }
+                        }
                     }
                     // `where Self: 'a`, as Rust asks of a lending iterator's item: a value of the
                     // item's type lives no longer than the `Self` it was lent from.
@@ -1609,7 +1637,7 @@ impl Parser {
                     }
                     if matches!(self.token().kind, Kind::Symbol("=")) { return Err(Diagnostic::new("W0100", method_span, "an associated type has no default: each impl gives it, `type Name = Type`")); }
                     self.expect(Kind::Newline)?;
-                    outputs.push(AssociatedType { name, any, lifetimes, span: method_span });
+                    outputs.push(AssociatedType { name, any, bounds, lifetimes, span: method_span });
                     continue;
                 }
                 if matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const") {

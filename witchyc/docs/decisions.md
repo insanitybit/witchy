@@ -9088,3 +9088,23 @@ there for another form:
   holds on itself is repeated in `r`, and stays.
 
 `compare-allowlist.txt` lists nothing.
+
+## Associated outputs retain their trait and arguments (2026-12-20)
+
+A projection in a generic function may select a particular bound with
+`(I as Read<T>).Out`. The short form requires a unique choice. Two equations
+about the same input must agree. A binding can refer to a later parameter's
+output. Expand the referenced equation with cycle and work checks. The old
+four passes could leave a long chain unresolved and gave no cycle diagnostic.
+
+An ordinary output can require traits with no inputs, as in `type Key: Eq + Hash`.
+A check at each implementation uses its own premises. Like the check of a
+supertrait, this is a call in a compiler-written function outside the entry
+point's call graph. The database fixtures exercise three steps in a separate
+module. Keep the declared trait names through checking, including a trait
+whose entire interface consists of associated types.
+
+The offline comparison in `witchyc/type-model/compare` checks scoped inputs,
+ambiguity, conflicting equations and a path through three receivers against
+a Lean definition. The proof starts with supplied equations. Establishing
+that a source implementation justifies an equation remains separate work.
