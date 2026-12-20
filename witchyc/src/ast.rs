@@ -595,8 +595,8 @@ pub struct Program {
     /// `impl !Move for Name`: records whose values are made in their final place and never
     /// moved (OWNERSHIP-DESIGN §8, case 3), with where each was said.
     pub immovable: Vec<(String, Range<usize>)>,
-    /// Type families which opt out of transfer or concurrent reads.
-    pub worker_limits: Vec<(String, WorkerLimit, Range<usize>)>,
+    /// Type families which opt out of copying, transfer or concurrent reads.
+    pub type_limits: Vec<(String, TypeLimit, Range<usize>)>,
     /// `type Links<T: ?Move>`: each record's type parameters that may be given a `!Move` type.
     pub unmoved: Vec<(String, usize)>,
 }
@@ -651,7 +651,7 @@ macro_rules! equal_fields_except {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
-pub enum WorkerLimit { Local, Exclusive }
+pub enum TypeLimit { Local, Exclusive, NoCopy }
 
 impl Program {
     // These metadata affect the checked program outside the imported prefix.
@@ -662,7 +662,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, worker_limits, immovable, unmoved,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -674,14 +674,14 @@ impl Program {
             && *capabilities == other.capabilities && *grantable == other.grantable
             && *generators == other.generators && *inline_generators == other.inline_generators
             && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
-            && *worker_limits == other.worker_limits
+            && *type_limits == other.type_limits
             && *immovable == other.immovable && *unmoved == other.unmoved
     }
 
     // The checkpoint compares the literal table separately. A literal in the syntax
     // names a slot, so equal syntax alone cannot establish that its bytes still match.
     pub(crate) fn same_except_body_and_literals(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, worker_limits, immovable, unmoved)
+        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved)
             || self.declarations.len() != other.declarations.len()
         {
             return false;

@@ -150,7 +150,7 @@ impl Context<'_> {
         program.generators.encode(&mut bytes);
         program.key_roots.encode(&mut bytes);
         program.immovable.encode(&mut bytes);
-        program.worker_limits.encode(&mut bytes);
+        program.type_limits.encode(&mut bytes);
         program.unmoved.encode(&mut bytes);
         program.inline_generators.encode(&mut bytes);
         program.derived.encode(&mut bytes);

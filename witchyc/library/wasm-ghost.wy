@@ -18,7 +18,7 @@
 // what a cell lends as unknown, and the token's loans say when it can change.
 
 // The one value of its brand `G` that lends `G`'s cells: `&` to read them, `&mut` to change
-// them. Never copied (the compiler knows this type by name), dropped like a `&mut`.
+// them. Passed by move and dropped like a `&mut`.
 pub sealed type GhostToken<G>:
     issued: Bool
 
@@ -71,6 +71,10 @@ impl<G: Brand, T: Any + Discard> Discard for GhostCell<G, T>:
     fn discard(self: GhostCell<G, T>):
         let GhostCell(value) = self
         value.discard()
+
+// Even a token or cell holding a plain number moves by value.
+impl !Copy for GhostToken
+impl !Copy for GhostCell
 
 // State kept on one executor or accessed only by its owner.
 impl !Send for GhostCell

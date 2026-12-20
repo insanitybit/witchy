@@ -48,9 +48,9 @@ value; the brand cannot be named outside generic code.
 
 - **One token per brand.** `GhostToken.new()` has a `Fresh` type parameter,
   so only a `brand` opening calls it, and each opening is a brand of its own
-  ([brands](design-brands.md)). A `GhostToken` is never copied, whatever its
-  fields: the compiler knows the standard library's type by name, as it knows
-  `Cell`. It can be moved, lent and dropped; dropping one ends nothing. A token
+  ([brands](design-brands.md)). The library declares [`impl !Copy`](language.md#owners)
+  for both `GhostToken` and `GhostCell`. A token can be moved, lent and
+  dropped. Once dropped, it can no longer lend any cells. A token
   of one brand does not fit a cell of another (`other-brand-token`,
   `cells-of-two-brands`), and neither leaves the opening's block
   (`brand-escape`, `token-escape`).

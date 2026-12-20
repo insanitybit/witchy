@@ -260,6 +260,26 @@ owners. `using name = value:` calls the type's `Discard` implementation
 on block exit if the binding still holds the owner.
 [Discard](wasm-discard.md) · [Scoped cleanup](wasm-using.md)
 
+A record can opt out of copying even when all of its fields are numbers.
+
+```witchy
+sealed type Ticket<G>:
+    index: U64
+
+impl !Copy for Ticket
+```
+
+Declare this once in the record's file, without type arguments. It applies to
+all instances. A by-value use moves the ticket, and a record holding it
+moves too. Borrow a ticket for repeated reads. A generic function that moves
+one takes `T: Any`. Record update with `..base` cannot copy the marked record.
+
+The declaration leaves layout, cleanup and worker access unchanged. A ticket
+containing only a number can go unused. A field that needs closing still
+needs closing. Use `sealed` to control who can create a ticket, and a
+[brand](design-brands.md) to distinguish openings. A public constructor
+could issue another ticket with the same index.
+
 References (`&v`, `&mut v`) lend a place without moving it. A unique loan
 excludes overlapping loans, while disjoint fields can be lent independently.
 A live loan prevents conflicting writes, moves and consumption of the owner.

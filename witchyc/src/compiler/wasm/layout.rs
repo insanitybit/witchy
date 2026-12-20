@@ -116,8 +116,7 @@ impl Layouts {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
             Ty::Allocation(_) | Ty::OwnedBox | Ty::Host(crate::compiler::host::Host::File(crate::compiler::host::Right::Write) | crate::compiler::host::Host::Task | crate::compiler::host::Host::Thread | crate::compiler::host::Host::P384Key) => true,
             // One with a `discard` of its own is an owner whatever it holds, numbers alone too.
-            // One that is moved though every field is copied: `GhostToken` and `GhostCell`, which
-            // the semantic types keep from being copied (`Types::unique`).
+            // A record marked `!Copy` can have only scalar fields.
             Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty)
                 // So is an array of `&mut`, or of records that hold one.
                 || (!self.properties(ty).copy && self.get(ty).is_some()),

@@ -88,9 +88,8 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
     Slice(Box<Self>),
     Str }
 #[derive(Clone, Debug, PartialEq)]
-/// `unique`: the standard library's `GhostToken<G>` or `GhostCell<G, T>` (`import ghost`), never
-/// copied whatever its fields: one token exists per brand, and a cell's value is read only
-/// through the token (OWNERSHIP-DESIGN §6). Each is dropped as its fields would be.
+/// `impl !Copy` makes every instance move by value even when all fields
+/// copy. Ending a value still follows the rules for its fields.
 #[derive(witchy_library_image::Image)]
 struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool, interior: bool,
     /// Fields whose type names `'self.field` (OWNERSHIP-DESIGN §8): (the field, the sibling whose
@@ -316,21 +315,26 @@ impl Types {
             unmoved: program.unmoved.iter().cloned().collect(),
             ..Self::default()
         };
-        for (name, limit, span) in &program.worker_limits {
+        let mut noncopy = BTreeSet::new();
+        for (name, limit, span) in &program.type_limits {
             *at = place(span);
             let file = program.starts.partition_point(|first| *first <= span.start).saturating_sub(1) as u32;
             let (marker, names) = match limit {
-                a::WorkerLimit::Local => ("!Send", &mut types.worker_local),
-                a::WorkerLimit::Exclusive => ("!Sync", &mut types.worker_exclusive),
+                a::TypeLimit::Local => ("!Send", &mut types.worker_local),
+                a::TypeLimit::Exclusive => ("!Sync", &mut types.worker_exclusive),
+                a::TypeLimit::NoCopy => ("!Copy", &mut noncopy),
             };
             let declared_here = program.declarations.iter().any(|declaration| match declaration {
-                a::Declaration::Record { name: found, module, .. } | a::Declaration::Sum { name: found, module, .. } =>
+                a::Declaration::Record { name: found, module, .. } =>
                     found == name && *module == file && !program.language.contains(name),
+                a::Declaration::Sum { name: found, module, .. } => *limit != a::TypeLimit::NoCopy
+                    && found == name && *module == file && !program.language.contains(name),
                 _ => false,
             });
             let shown = name.split('@').next().unwrap_or(name);
             if !declared_here {
-                return Err(error(format!("`impl {marker} for {shown}` belongs in the file declaring that record or sum")));
+                let kind = if *limit == a::TypeLimit::NoCopy { "record" } else { "record or sum" };
+                return Err(error(format!("`impl {marker} for {shown}` belongs in the file declaring that {kind}")));
             }
             if !names.insert(name.clone()) {
                 return Err(error(format!("`impl {marker} for {shown}` is said twice")));
@@ -408,7 +412,7 @@ impl Types {
                 if reserved(name) || types.names.insert(name.clone(), types.definitions.len()).is_some() {
                     return Err(error("duplicate or reserved record name"));
                 }
-                let unique = matches!(name.as_str(), "GhostToken" | "GhostCell") && *sealed && program.packages.get(*module as usize).is_some_and(|package| package.1);
+                let unique = noncopy.contains(name);
                 types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name), standing: Vec::new(), plain: None });
             }
         }
@@ -700,7 +704,7 @@ impl Types {
             role.leaves += field.leaves; role.owners += field.owners;
             if role.leaves>MOST_SLOTS { return Err(error(SLOTS)); }
         }
-        // A `GhostToken` or `GhostCell` is held as an owner is: an array never holds one.
+        // A record marked `!Copy` counts as an owner even with plain fields.
         if self.definitions[id].unique { role.owners = role.owners.max(1); }
         stack.remove(&id); Ok(role)
     }
@@ -1994,8 +1998,7 @@ impl Types {
             }
             return Err(error(format!("`{shown}` holds a `{held}` in its field `{}`, and `{held}` is `!Move`: a record holding one inline is made in place and never moved either; say `impl !Move for {shown}`, or hold it behind a `Box` or a reference", field.name)));
         }
-        // A `GhostToken` or `GhostCell` is moved, never copied (`Definition`), and so is a `!Move`
-        // record.
+        // A record marked `!Copy` or `!Move` cannot be copied even when all its fields can.
         // A record that reaches itself does so through indirection, whose properties never depend
         // on what it points at: a raw pointer is copied, a box or allocation owns. So its fields
         // say what it is, as for any record (an arena's chunk header, which names the previous
@@ -2015,11 +2018,12 @@ impl Types {
     pub fn has_alias(&self,name:&str)->bool { self.aliases.contains_key(name) }
     /// Why `Name(..base)` cannot make a record of this name, if it cannot: one with a `discard`
     /// of its own would be disposed of twice (the base and the copy each run it), and a `!Move`
-    /// one would be copied out of its place.
+    /// one would be copied out of its place. A `!Copy` base must be moved explicitly.
     pub fn spread_refusal(&self,name:&str)->Option<&'static str> {
         let id=*self.names.get(name)?;
         let declared=self.definitions[id].name.as_str();
         if self.immovable.contains(declared) { return Some("is `!Move`: a copy of its fields would be a second one, made from one in its place. Write each field of the new one"); }
+        if self.definitions[id].unique { return Some("is `!Copy`: take the value apart before constructing another one"); }
         if self.own_discard.contains(declared) { return Some("has a `discard` of its own: the copy and the base would each be disposed of. Take the base apart (`let Name(...) = base`) and make the new one from its parts"); }
         None
     }
@@ -2427,7 +2431,7 @@ impl Types {
     pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..)=>true,
         // A file being written: it must be finished or abandoned, never dropped.
         Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::Thread|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t)||self.unique(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
-    /// Whether the type is the standard library's `GhostToken` or `GhostCell` (`Definition`).
+    /// Whether this record family opts out of copying.
     pub fn unique(&self,t:Ty)->bool { self.get(t).and_then(|a| a.origin.as_ref()).is_some_and(|(id,_)| self.definitions[*id].unique) }
     /// Whether values of the type are made in their final place and never moved: a record that
     /// says `impl !Move` (OWNERSHIP-DESIGN §8, case 3), a `?Move` type parameter, or a sum that

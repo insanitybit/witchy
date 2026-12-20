@@ -27,3 +27,66 @@ fn the_defining_file_and_unsealed_types_are_unrestricted(){
     let open=crate::compiler::exported(&LIBRARY.replace("sealed type","type"));let source=format!("{open}import 0\nfn forge(data: Box<U8>) -> Meter:\n    return Meter(data, 99)\n\nfn main():\n    return\n");
     super::check::program(&crate::compiler::parse_modules(&source,&[0,open.len()]).unwrap()).unwrap();
 }
+
+// A marker on the family changes how existing instances are passed by value.
+// Its fields still have their original properties.
+#[test]
+fn copying_is_independent_of_sealing_and_propagates_to_holders() {
+    let record = "type Ticket<T>:\n    value: T\n";
+    let program = "
+type Holder:
+    ticket: Ticket<U64>
+
+fn relay<T: Any>(item: T) -> T:
+    return item
+
+fn copy<T>(item: T) -> T:
+    return item
+
+fn main():
+    let first: Ticket<U64> = Ticket(7)
+    let holder = Holder(first)
+    let current = relay(holder)
+    let number = copy(current.ticket.value)
+";
+    for sealed in ["", "sealed "] {
+        let marked = format!("{sealed}{record}impl !Copy for Ticket\n{program}");
+        let plain = format!("{sealed}{record}{program}");
+        checked(&marked).unwrap();
+        for (use_again, message) in [
+            ("let again = first.value", "moved value"),
+            ("let again = holder.ticket.value", "moved value"),
+            ("let again = copy(current)", "not copied"),
+        ] {
+            checked(&format!("{plain}    {use_again}\n")).unwrap();
+            let why = refused(&format!("{marked}    {use_again}\n"));
+            assert!(why.contains(message), "{why}");
+        }
+    }
+}
+
+#[test]
+fn no_copy_is_local_to_the_declaring_file_and_all_instances() {
+    let family = "type Claim<T>:\n    key: T\n    rank: U64\n";
+    for (line, message) in [
+        ("impl !Copy for Meter", "file declaring that record"),
+        ("impl !Copy for Claim<U64>", "without arguments"),
+        ("impl !Copy for Claim\nimpl !Copy for Claim", "said twice"),
+    ] {
+        let why = refused(&format!("{family}{line}\nfn main():\n    return\n"));
+        assert!(why.contains(message), "{why}");
+    }
+    let spread = "fn main():\n    let base: Claim<U64> = Claim(7, 1)\n    let next = Claim(..base, rank: 2)\n";
+    checked(&format!("{family}{spread}")).unwrap();
+    let why = refused(&format!("{family}impl !Copy for Claim\n{spread}"));
+    assert!(why.contains("is `!Copy`"), "{why}");
+}
+
+#[test]
+fn changing_a_negative_marker_invalidates_a_checkpoint_even_at_the_same_offset() {
+    let text = "type A:\n    value: U64\nimpl !Send for A\nfn main():\n    return\n";
+    let local = crate::compiler::parse(text).unwrap();
+    let moved = crate::compiler::parse(&text.replace("!Send", "!Copy")).unwrap();
+    assert!(!local.same_checkpoint_metadata(&moved));
+    assert!(!local.same_except_body_and_literals(&moved, 1));
+}
