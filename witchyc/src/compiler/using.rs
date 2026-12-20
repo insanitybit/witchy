@@ -19,9 +19,11 @@ fn refuse(at: &a::Expr, message: &'static str) -> Diagnostic { Diagnostic::new("
 /// makes it where the value has a `Discard` and is still held, and nothing otherwise.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Asked { Using, Scope }
-/// The method name of a disposal a scope's end asks for, and of one whose `return` reads the owner.
+/// The method name of a disposal a scope's end asks for, of one made once the value that leaves is
+/// worked out, and of a `using` owner's made so (the checker's `late_disposals`).
 pub(super) const DROP: &str = "?drop";
 pub(super) const DROP_LATE: &str = "?drop-late";
+pub(super) const DISCARD_LATE: &str = "?discard-late";
 
 /// Names that prevent adding a scope-end disposal. A rebinding would
 /// redirect the disposal to another value. An existing disposal means the
@@ -106,13 +108,13 @@ struct Walk<'a> { owners: Vec<Owner>, loops: u32, chosen: Vec<String>, result: &
 
 impl Walk<'_> {
     /// Disposals of the owners `leaving` picks, before a way out. One the leaving value
-    /// moves is handed on; one it reads is disposed of after the value is worked out (a
-    /// `return`), or left to the rules for owners (the value of a `let x = match`).
-    fn exit(&self, leaving: impl Fn(&Owner) -> bool, value: Option<&a::Expr>, yields: bool, out: &mut Vec<a::Statement>) {
+    /// moves is handed on; any other is disposed of once the value is worked out, which may read
+    /// it by its name or by a name lent from it.
+    fn exit(&self, leaving: impl Fn(&Owner) -> bool, value: Option<&a::Expr>, out: &mut Vec<a::Statement>) {
         for owner in self.owners.iter().rev().filter(|owner| leaving(owner)) {
             match value {
                 Some(value) if moves(value, &owner.name) => {}
-                Some(value) if super::lending::mentions(value, &owner.name) => if !yields { out.push(dispose_at(&owner.name, &owner.span, DROP_LATE)); },
+                Some(value) if works(value) => out.push(dispose_at(&owner.name, &owner.span, DROP_LATE)),
                 _ => out.push(dispose_at(&owner.name, &owner.span, DROP)),
             }
         }
@@ -164,15 +166,15 @@ impl Walk<'_> {
     }
     fn one(&mut self, statement: a::Statement, out: &mut Vec<a::Statement>) -> Result<(), Diagnostic> {
         match statement {
-            a::Statement::Return(value, span) => { self.exit(|_| true, value.as_ref(), false, out); out.push(a::Statement::Return(value, span)); }
-            a::Statement::Break(_) | a::Statement::Continue(_) => { let depth = self.loops; self.exit(|owner| owner.loops >= depth, None, false, out); out.push(statement); }
+            a::Statement::Return(value, span) => { self.exit(|_| true, value.as_ref(), out); out.push(a::Statement::Return(value, span)); }
+            a::Statement::Break(_) | a::Statement::Continue(_) => { let depth = self.loops; self.exit(|owner| owner.loops >= depth, None, out); out.push(statement); }
             // A deferred generator's places and steps, in its body checked as written
             // (check/generators.rs): nothing leaves there.
             a::Statement::Yield { ref name, .. } if crate::parser::generator::placed(name) => out.push(statement),
             a::Statement::Yield { name: choice, value } => {
                 // The value leaves every block inside the `let x = match` it is for.
                 let inside = self.chosen.iter().rposition(|name| *name == choice).map_or(0, |at| at + 1);
-                self.exit(|owner| owner.chosen >= inside, Some(&value), true, out);
+                self.exit(|owner| owner.chosen >= inside, Some(&value), out);
                 out.push(a::Statement::Yield { name: choice, value });
             }
             a::Statement::If { condition, yes, no } => {
@@ -319,13 +321,13 @@ fn one(statement: a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &B
             a::Statement::Return(Some(value), span) => {
                 if moves(&value, name) {
                     out.push(a::Statement::Return(Some(value), span));
-                } else if asked == Asked::Scope && super::lending::mentions(&value, name) {
+                } else if asked == Asked::Scope && works(&value) {
                     // The checker works the value out first only where there is something to
                     // dispose of: most names a `return` reads hold nothing.
                     out.push(self::dispose(name, at, DROP_LATE));
                     out.push(a::Statement::Return(Some(value), span));
-                } else if super::lending::mentions(&value, name) {
-                    // The value reads the owner: work it out first, then discard, then return it.
+                } else if works(&value) {
+                    // The value may read the owner: work it out first, then discard, then return it.
                     let hidden = format!("?using{}.{}", value.span.start, value.span.end);
                     let value_span = value.span.clone();
                     out.push(a::Statement::Bind { mutable: false, name: hidden.clone(), ty: Some(result.clone()), value, proof: None });
@@ -341,10 +343,12 @@ fn one(statement: a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &B
             a::Statement::Yield { name: choice, value } if !chosen.contains(&choice) && !crate::parser::generator::placed(&choice) => {
                 if moves(&value, name) {
                     out.push(a::Statement::Yield { name: choice, value });
-                } else if super::lending::mentions(&value, name) && asked == Asked::Scope {
+                } else if works(&value) && asked == Asked::Scope {
+                    out.push(self::dispose(name, at, DROP_LATE));
                     out.push(a::Statement::Yield { name: choice, value });
-                } else if super::lending::mentions(&value, name) {
-                    return Err(refuse(&value, "a value that leaves a `using` block reads what it holds: bind the value to a name inside the block first"));
+                } else if works(&value) {
+                    out.push(self::dispose(name, at, DISCARD_LATE));
+                    out.push(a::Statement::Yield { name: choice, value });
                 } else {
                     out.push(dispose(name, at));
                     out.push(a::Statement::Yield { name: choice, value });
@@ -395,10 +399,26 @@ fn statement_moves(statement: &a::Statement, name: &str) -> bool {
     }
 }
 
+/// Whether the order of working `e` out and disposing of an owner can matter: it calls, or reads
+/// a place. A literal, a name, or a value built of those reads no owner and does nothing else.
+fn works(e: &a::Expr) -> bool {
+    use a::Expression as E;
+    match &e.kind {
+        E::Name(_) | E::Unit | E::Integer(_) | E::Float(_) | E::Bool(_) | E::SourceSite(_) => false,
+        E::Unary("move", inner) | E::Labelled(_, inner) => works(inner),
+        E::Array(items) => items.iter().any(works),
+        E::Record(fields) => fields.iter().any(|(_, e)| works(e)),
+        E::Inject(_, inner) => inner.as_deref().is_some_and(works),
+        // `Ok(n)`: a constructor, which a capital names; a function's or a method's call works.
+        E::Call(callee, args) => !matches!(&callee.kind, E::Name(n) if n.starts_with(|c: char| c.is_ascii_uppercase()) && !n.contains('.')) || args.iter().any(works),
+        _ => true,
+    }
+}
+
 /// Whether the expression names `name` by value somewhere, which moves an owner: not where
 /// it is only lent (`&name`), read through (`*name`), compared, or the value a field, an
 /// element or a method is taken of.
-fn moves(e: &a::Expr, name: &str) -> bool {
+pub(super) fn moves(e: &a::Expr, name: &str) -> bool {
     use a::Expression as E;
     let named = |e: &a::Expr| matches!(&e.kind, E::Name(n) if n == name);
     match &e.kind {

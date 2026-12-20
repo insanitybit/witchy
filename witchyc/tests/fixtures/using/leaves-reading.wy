@@ -1,0 +1,20 @@
+// A `let x = match` outside the block takes a value that reads the owner: it is worked out, then
+// the owner is disposed of, then the name has it.
+import console
+import string
+
+fn work(allocator: &Allocator, flag: Bool) -> U64:
+    let length = match String.from_str(allocator, "seven"):
+        Ok(made):
+            using text = made:
+                if flag:
+                    text.byte_len()
+                else:
+                    0
+        Err(code):
+            0
+    return length
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(work(&allocator, true))
+    console.print_int(work(&allocator, false))

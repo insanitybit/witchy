@@ -1,0 +1,48 @@
+// A value that leaves is worked out before the owners in scope are disposed of, however it reads
+// them: by the owner's name, or by a name lent from it.
+import console
+import string
+
+fn returned(allocator: &Allocator) -> Result<U64, U64>:
+    let text: String = String.from_str(allocator, "seven")?
+    let seen = text.as_str()
+    return Ok(seen.len() + 1)
+
+// The branch of a `let x = if` ends the scope of what it binds.
+fn chosen(allocator: &Allocator, which: U64) -> Result<U64, U64>:
+    let n = if which == 0:
+        let text: String = String.from_str(allocator, "seven")?
+        let seen = text.as_str()
+        seen.len() + 1
+    else if which == 1:
+        let text: String = String.from_str(allocator, "eleven")?
+        text.byte_len()
+    else:
+        3
+    return Ok(n)
+
+// Two owners, one name lent from each.
+fn both(allocator: &Allocator) -> Result<U64, U64>:
+    let one: String = String.from_str(allocator, "ab")?
+    let two: String = String.from_str(allocator, "cde")?
+    let (left, right) = (one.as_str(), two.as_str())
+    return Ok(left.len() * 10 + right.len())
+
+fn using_lent(allocator: &Allocator) -> Result<U64, U64>:
+    using text: String = String.from_str(allocator, "seven")?:
+        let seen = text.as_str()
+        return Ok(seen.len() + 2)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    // Many times over: each is disposed of once, and a lost one would fill the heap.
+    for round in 0..300:
+        let _ = returned(&allocator)?
+        let _ = chosen(&allocator, round % 3)?
+        let _ = both(&allocator)?
+        let _ = using_lent(&allocator)?
+    console.print_int(returned(&allocator)?)
+    for which in 0..3:
+        console.print_int(chosen(&allocator, which)?)
+    console.print_int(both(&allocator)?)
+    console.print_int(using_lent(&allocator)?)
+    return Ok(())

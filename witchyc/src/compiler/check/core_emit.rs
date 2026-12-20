@@ -83,6 +83,8 @@ struct Settled {
     calls: BTreeMap<((usize, usize), bool), Option<a::Expr>>,
     /// The statements the checker read a `for` over a container or a sequence as.
     loops: BTreeMap<(usize, usize), Option<Vec<a::Statement>>>,
+    /// The owners disposed of before the value that leaves, by the value and the owner's name.
+    first: BTreeSet<((usize, usize), String)>,
 }
 
 /// From where `name` is written at `at` in `body`, whether some path names it again, and whether
@@ -147,6 +149,9 @@ pub(super) fn record_arguments(layouts: &Types, call: &std::ops::Range<usize>, n
 /// `lent`: the reading of `&v[i]` or `&mut v[i]`, which some messages place where `v[i]` is.
 pub(super) fn record_call(at: &std::ops::Range<usize>, lent: bool, call: &a::Expr) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { settle(&mut r.settled.calls, ((at.start, at.end), lent), call.clone()); });
+}
+pub(super) fn disposed_first(value: &std::ops::Range<usize>, name: &str) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.settled.first.insert(((value.start, value.end), name.to_string())); });
 }
 pub(super) fn record_loop(start: &std::ops::Range<usize>, body: &[a::Statement]) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { settle(&mut r.settled.loops, (start.start, start.end), body.to_vec()); });
@@ -1288,25 +1293,44 @@ impl<'e, 'p> Body<'e, 'p> {
         let mut leaves = false;
         for (at, stmt) in body.iter().enumerate() {
             if leaves { break; }
-            // A `return` whose value reads what is disposed of first: the value is worked out
-            // before the disposals, as the checker does (check/statements.rs, `late_disposals`).
+            // A value that leaves, worked out before the disposals it is written after, as the
+            // checker does (check/statements.rs, `late_disposals`).
             if let a::Statement::Dispose { .. } = stmt
                 && let run = body[at..].iter().take_while(|s| matches!(s, a::Statement::Dispose { .. })).count()
-                && let Some(a::Statement::Return(Some(value), _)) = body.get(at + run)
+                && let Some(leaving) = body.get(at + run)
                 && body[at..at + run].iter().any(|s| matches!(s, a::Statement::Dispose { call: a::Expr { kind: a::Expression::Call(callee, _), .. }, .. }
-                    if matches!(&callee.kind, a::Expression::Field(_, method) if method == crate::compiler::using::DROP_LATE)))
+                    if matches!(&callee.kind, a::Expression::Field(_, method) if [crate::compiler::using::DROP_LATE, crate::compiler::using::DISCARD_LATE].contains(&method.as_str()))))
             {
-                let result = self.result;
-                let v = self.expr(value, Some(result))?;
-                let t = self.val_ty(&v);
-                let o = self.operand(v, Use::Give)?;
-                let v = self.temp(o, t)?;
-                let o = self.operand(v, Use::Give)?;
+                let (a::Statement::Return(Some(value), _) | a::Statement::Yield { value, .. }) = leaving else { return self::out("disposal order", "") };
+                let (before, after): (Vec<&a::Statement>, Vec<&a::Statement>) = body[at..at + run].iter()
+                    .partition(|s| matches!(s, a::Statement::Dispose { name, .. } if self.e.settled.first.contains(&((value.span.start, value.span.end), name.clone()))));
+                for disposal in before { out.append(&mut self.statement(disposal)?.0); }
+                let given = match leaving {
+                    a::Statement::Return(Some(value), _) if self.result == Ty::Unit => {
+                        out.append(&mut self.statement(&a::Statement::Expr(value.clone()))?.0);
+                        out.extend(after.iter().map(|s| self.statement(s)).collect::<R<Vec<_>>>()?.into_iter().flat_map(|(lines, _)| lines));
+                        out.append(&mut self.statement(&a::Statement::Return(None, value.span.clone()))?.0);
+                        leaves = true;
+                        break;
+                    }
+                    a::Statement::Return(Some(value), _) => {
+                        let result = self.result;
+                        let v = self.expr(value, Some(result))?;
+                        let t = self.val_ty(&v);
+                        let o = self.operand(v, Use::Give)?;
+                        let v = self.temp(o, t)?;
+                        Some(self.operand(v, Use::Give)?)
+                    }
+                    a::Statement::Yield { name, .. } if !crate::parser::generator::placed(name) => {
+                        out.append(&mut self.statement(leaving)?.0);
+                        None
+                    }
+                    _ => return self::out("disposal order", ""),
+                };
                 let mut ready = std::mem::take(&mut self.pending);
-                for disposal in &body[at..at + run] { ready.append(&mut self.statement(disposal)?.0); }
-                ready.push(format!("(return {o})"));
+                for disposal in after { ready.append(&mut self.statement(disposal)?.0); }
+                if let Some(o) = given { ready.push(format!("(return {o})")); leaves = true; }
                 out.append(&mut ready);
-                leaves = true;
                 break;
             }
             let mut lowered = self.statement(stmt)?;

@@ -1,0 +1,52 @@
+// The value that leaves is worked out, then the owners are disposed of, the last first; but an
+// owner that borrows what the value hands on ends before it.
+import console
+
+type Noisy<'a>:
+    n: U64
+    log: &'a Console<Write>
+
+impl Discard for Noisy:
+    fn discard(self: Noisy):
+        let Noisy(n, log) = self
+        log.print_int(n)
+
+fn said(log: &Console<Write>, n: U64) -> U64:
+    log.print_int(n)
+    return n
+
+fn plain(log: &Console<Write>) -> U64:
+    let one = Noisy(1, log)
+    let two = Noisy(2, log)
+    return said(log, 10)
+
+fn chosen(log: &Console<Write>, yes: Bool) -> U64:
+    let n = if yes:
+        let three = Noisy(3, log)
+        said(log, 20)
+    else:
+        0
+    return said(log, n + 1)
+
+type Watch<'a>:
+    over: &'a Noisy<'a>
+    log: &'a Console<Write>
+
+impl Discard for Watch:
+    fn discard(self: Watch):
+        let Watch(over, log) = self
+        log.print_int(over.n + 100)
+
+fn taken(one: Noisy) -> U64:
+    return one.n + 40
+
+fn handed(log: &Console<Write>) -> U64:
+    let four = Noisy(4, log)
+    let five = Noisy(5, log)
+    let watch = Watch(&four, log)
+    return taken(four)
+
+fn main(console: Console<Write>):
+    console.print_int(plain(&console))
+    console.print_int(chosen(&console, true))
+    console.print_int(handed(&console))

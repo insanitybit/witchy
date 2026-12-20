@@ -1,0 +1,15 @@
+// Refused: the value still borrows the owner whose scope ends.
+import console
+import string
+
+fn kept(allocator: &Allocator, yes: Bool) -> Result<U64, U64>:
+    let seen = if yes:
+        let text: String = String.from_str(allocator, "seven")?
+        let whole = text.as_str()
+        whole.part(0, 2)
+    else:
+        "no"
+    return Ok(seen.len())
+
+fn main(console: Console<Write>):
+    console.line("ran")

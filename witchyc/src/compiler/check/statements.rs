@@ -51,7 +51,7 @@ impl Checker<'_> {
     pub(super) fn note_disposers(&mut self, body: &[a::Statement]) {
         for statement in body {
             match statement {
-                a::Statement::Dispose { name, call } => { self.disposers.entry(name.clone()).or_insert_with(|| call.clone()); }
+                a::Statement::Dispose { name, call } => { self.disposers.entry(name.clone()).or_insert_with(|| Self::disposed_now(call)); }
                 a::Statement::If { yes, no, .. } => { self.note_disposers(yes); self.note_disposers(no); }
                 a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => self.note_disposers(body),
                 a::Statement::Match { arms, .. } => for arm in arms { self.note_disposers(&arm.body); },
@@ -59,11 +59,24 @@ impl Checker<'_> {
             }
         }
     }
-    /// The method a scope-end disposal is written with, if `call` is one.
-    fn scope_end(call: &a::Expr) -> Option<&str> {
+    /// The method a disposal is written with.
+    fn method(call: &a::Expr) -> Option<&str> {
         let a::Expression::Call(callee, _) = &call.kind else { return None };
         let a::Expression::Field(_, method) = &callee.kind else { return None };
-        [crate::compiler::using::DROP, crate::compiler::using::DROP_LATE].into_iter().find(|m| m == method)
+        Some(method)
+    }
+    /// The method a scope-end disposal is written with, if `call` is one.
+    fn scope_end(call: &a::Expr) -> Option<&str> {
+        Self::method(call).filter(|m| [crate::compiler::using::DROP, crate::compiler::using::DROP_LATE].contains(m))
+    }
+    /// A disposal asked for once a value is worked out, as one made where it stands.
+    fn disposed_now(call: &a::Expr) -> a::Expr {
+        use crate::compiler::using::{DISCARD_LATE, DROP, DROP_LATE};
+        let mut now = call.clone();
+        if let a::Expression::Call(callee, _) = &mut now.kind && let a::Expression::Field(_, method) = &mut callee.kind {
+            match method.as_str() { DROP_LATE => *method = DROP.into(), DISCARD_LATE => *method = "discard".into(), _ => {} }
+        }
+        now
     }
     /// `name.discard()` for a scope-end disposal of `name`.
     fn discard_call(call: &a::Expr) -> a::Expr {
@@ -227,24 +240,43 @@ impl Checker<'_> {
         let immovable = self.layouts.any_immovable() && self.layouts.immovable_type(ty);
         if fields.into_iter().all(|field| (immovable && matches!(field, Ty::Borrow { mutable: false, .. })) || self.drop_way(field, depth + 1) != DropWay::Cannot) { DropWay::Fields } else { DropWay::Cannot }
     }
-    /// At `index`: scope-end disposals, one at least of them for a `return` that reads its
-    /// owner and that would be made, then that `return`. Its place in `body`.
-    fn late_disposals(&mut self, body: &[a::Statement], index: usize, ordinary_end: &mut usize) -> Option<usize> {
+    /// At `index`: scope-end disposals, one at least of them asked for after the value that
+    /// leaves and that would be made, then the `return`, or the value given to a `let x =
+    /// match`. Its place in `body`, and the owners to dispose of before the value all the same.
+    fn late_disposals(&mut self, body: &[a::Statement], index: usize, ordinary_end: &mut usize) -> Option<(usize, BTreeSet<String>)> {
         if index < *ordinary_end { return None; }
         let mut end = index;
         let mut late = false;
         let mut ordinary = true;
         while let Some(a::Statement::Dispose { name, call }) = body.get(end) {
-            if Self::scope_end(call) == Some(crate::compiler::using::DROP_LATE) {
-                ordinary = false;
-                if self.to_drop(name) { late = true; }
+            match Self::method(call) {
+                Some(crate::compiler::using::DROP_LATE) => { ordinary = false; late |= self.to_drop(name); }
+                // A `using` owner's: refused, as ever, where it cannot be made.
+                Some(crate::compiler::using::DISCARD_LATE) => { ordinary = false; late = true; }
+                _ => {}
             }
             end += 1;
         }
         // Presence of a late marker is syntactic. The ownership test for
         // such a marker must still run with the current flow at each point.
         if ordinary { *ordinary_end = end; }
-        (late && end > index && matches!(body.get(end), Some(a::Statement::Return(Some(_), _)))).then_some(end)
+        if !late || end == index { return None; }
+        let value = match body.get(end) {
+            Some(a::Statement::Return(Some(value), _)) => value,
+            Some(a::Statement::Yield { name, value }) if !crate::parser::generator::placed(name) => value,
+            _ => return None,
+        };
+        // `return shut(b)` with `c` borrowing `b`: the value takes `b` over, so `c` ends first.
+        let mut first = BTreeSet::new();
+        for disposal in &body[index..end] {
+            let a::Statement::Dispose { name, .. } = disposal else { continue };
+            let Some(holds) = self.scope.get(name).and_then(|local| self.holds.get(&local.id)) else { continue };
+            let lent: BTreeSet<u32> = holds.loans.iter().map(|loan| self.decode(*loan).0).collect();
+            let taken = lent.iter().any(|root| self.local_names.get(root).is_some_and(|owner| owner != name && crate::compiler::using::moves(value, owner))
+                && self.locals.get(*root as usize).is_some_and(|local| !self.layouts.properties(local.ty).copy));
+            if taken { first.insert(name.clone()); super::core_emit::disposed_first(&value.span, name); }
+        }
+        Some((end, first))
     }
     /// The `using` owners in scope that were held when a branching statement began.
     fn cleanup_names(&self, starting: &Flow, needed: impl Fn(u32) -> bool) -> Vec<(u32, String)> {
@@ -353,32 +385,42 @@ impl Checker<'_> {
                 }
             }
             self.hoisting = false;
-            // Disposals a scope's end asks for, then a `return` whose value reads one of the
-            // owners: where one is to be made, the value is worked out first.
-            if let Some(end) = self.late_disposals(body, index, &mut ordinary_end) {
-                let a::Statement::Return(Some(value), _) = &body[end] else { unreachable!() };
-                let hidden = format!("?using{}.{}", value.span.start, value.span.end);
-                let mut ordered = vec![a::Statement::Bind { mutable: false, name: hidden.clone(), ty: (!self.infer_constant).then(|| self.written_result.clone()), value: value.clone(), proof: None }];
-                ordered.extend(body[index..end].iter().map(|disposal| match disposal {
-                    a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() => {
-                        let mut early = call.clone();
-                        if let a::Expression::Call(callee, _) = &mut early.kind && let a::Expression::Field(_, method) = &mut callee.kind { *method = crate::compiler::using::DROP.into(); }
-                        a::Statement::Dispose { name: name.clone(), call: early }
-                    }
+            // A loop's condition, header and body run again after what the body did.
+            self.loop_starts.truncate(looping);
+            if matches!(stmt, a::Statement::While { .. } | a::Statement::For { .. }) { self.loop_starts.push(self.locals.len() as u32); }
+            if index > 0 { self.standing_settled(&watch, index - 1)?; self.settle(&mut watch, index - 1, body); }
+            // Disposals a scope's end asks for, then a value that leaves, which may read one of
+            // the owners: where one is to be made, the value is worked out first.
+            if let Some((end, first)) = self.late_disposals(body, index, &mut ordinary_end) {
+                let (before, after): (Vec<&a::Statement>, Vec<&a::Statement>) = body[index..end].iter().partition(|s| matches!(s, a::Statement::Dispose { name, .. } if first.contains(name)));
+                let now = |disposal: &a::Statement| match disposal {
+                    a::Statement::Dispose { name, call } => a::Statement::Dispose { name: name.clone(), call: Self::disposed_now(call) },
                     other => other.clone(),
-                }));
-                let held = a::Expr { kind: a::Expression::Name(hidden), span: value.span.clone() };
-                ordered.push(a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(held)), span: value.span.clone() }), value.span.clone()));
+                };
+                let (before, disposals) = (before.into_iter().map(now), after.into_iter().map(now));
+                let ordered: Vec<a::Statement> = match &body[end] {
+                    // A value of no kind is work alone (`return list.close()`).
+                    a::Statement::Return(Some(value), span) if self.result == Ty::Unit && !self.infer_constant =>
+                        before.chain([a::Statement::Expr(value.clone())]).chain(disposals).chain([a::Statement::Return(None, span.clone())]).collect(),
+                    a::Statement::Return(Some(value), _) => {
+                        let hidden = format!("?using{}.{}", value.span.start, value.span.end);
+                        let held = a::Expr { kind: a::Expression::Name(hidden.clone()), span: value.span.clone() };
+                        let first = a::Statement::Bind { mutable: false, name: hidden, ty: (!self.infer_constant).then(|| self.written_result.clone()), value: value.clone(), proof: None };
+                        let last = a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(held)), span: value.span.clone() }), value.span.clone());
+                        before.chain([first]).chain(disposals).chain([last]).collect()
+                    }
+                    // The chosen name is outside the blocks that end here: it is given its value,
+                    // whose loans stay taken, and then the owners are disposed of.
+                    given => before.chain([given.clone()]).chain(disposals).collect(),
+                };
+                // What these statements read last ends in them, as in a branch that leaves.
+                self.adopt_read_holders(&ordered);
                 let (inner, inner_returns) = self.block(&ordered)?;
                 out.extend(inner);
                 returns |= inner_returns;
                 skip = end + 1;
                 continue;
             }
-            // A loop's condition, header and body run again after what the body did.
-            self.loop_starts.truncate(looping);
-            if matches!(stmt, a::Statement::While { .. } | a::Statement::For { .. }) { self.loop_starts.push(self.locals.len() as u32); }
-            if index > 0 { self.standing_settled(&watch, index - 1)?; self.settle(&mut watch, index - 1, body); }
             // A scope's end where there is nothing to dispose of is no work of the function's.
             if !matches!(stmt, a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() && !self.to_drop(name)) { self.count()?; }
             // A type the statement before wrote that no value may have is refused at it.

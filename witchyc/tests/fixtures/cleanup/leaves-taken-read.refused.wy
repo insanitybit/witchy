@@ -1,0 +1,18 @@
+// Refused: the value takes over what another owner borrows, and reads that owner too.
+import console
+import string
+
+type Watch<'a> derive(Discard):
+    over: &'a String
+    own: String
+
+fn taken(text: String, n: U64) -> U64:
+    return text.byte_len() + n
+
+fn both(allocator: &Allocator) -> Result<U64, U64>:
+    let text: String = String.from_str(allocator, "seven")?
+    let watch = Watch(&text, String.from_str(allocator, "own")?)
+    return Ok(taken(text, watch.over.byte_len()))
+
+fn main(console: Console<Write>):
+    console.line("ran")
