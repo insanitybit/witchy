@@ -1,0 +1,14 @@
+pub trait Storage:
+    type Buffer<T, const N: U64>: Any = [T; N]
+pub type Inline:
+    marker: U64
+pub type Heap:
+    marker: U64
+impl Storage for Inline
+impl Storage for Heap:
+    type Buffer<E, const M: U64> = Box<[E; M]>
+pub type Buffers<S: Storage>:
+    short: S.Buffer<U8, 16>
+    long: S.Buffer<U8, 64>
+pub fn pass<S: Storage>(b: Buffers<S>) -> Buffers<S>:
+    return b

@@ -1,0 +1,25 @@
+import console
+import result
+import "parts/policy.wy"
+fn main(console: Console<Write>, allocator: Allocator):
+    let small: [U8; 16] = [40; 16]
+    let large: [U8; 64] = [2; 64]
+    let both: Buffers<Inline> = Buffers(small, large)
+    let stack = pass(both)
+    console.print_int(U8.to_u64(stack.short[15]) + U8.to_u64(stack.long[63]))
+    let box_small: Result<Box<[U8; 16]>, [U8; 16]> = memory.try_box(&allocator, small)
+    match box_small:
+        Err(_):
+            console.print_int(0)
+        Ok(first):
+            let box_large: Result<Box<[U8; 64]>, [U8; 64]> = memory.try_box(&allocator, large)
+            match box_large:
+                Err(_):
+                    let _ = memory.unbox(first)
+                    console.print_int(0)
+                Ok(second):
+                    let owned: Buffers<Heap> = Buffers(first, second)
+                    let Buffers(x, y) = pass(owned)
+                    let a = memory.unbox(x)
+                    let b = memory.unbox(y)
+                    console.print_int(U8.to_u64(a[15]) + U8.to_u64(b[63]))

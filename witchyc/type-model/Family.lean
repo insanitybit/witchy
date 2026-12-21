@@ -88,6 +88,27 @@ example : eval ⟨[.scalar 8],[16]⟩ (.box (.array (.param 0) 0)) =
     some (.box (.array (.scalar 8) 16)) := by decide
 example : eval ⟨[.scalar 8],[]⟩ (.array (.param 0) 0) = none := by decide
 
+inductive Selection where
+  | unknown
+  | chosen (equation : Option Term)
+
+def resolve (fallback : Term) : Selection → Option Term
+  | .unknown => none
+  | .chosen override => some (override.getD fallback)
+
+theorem default_origin {fallback : Term} {choice : Selection} {args : Args} {ty : Ty}
+    (ok : (resolve fallback choice).bind (eval args) = some ty) :
+    (choice = .chosen none ∧ Gives args fallback ty) ∨
+    ∃ term, choice = .chosen (some term) ∧ Gives args term ty := by
+  cases choice with
+  | unknown => contradiction
+  | chosen override =>
+    cases override with
+    | none => exact .inl ⟨rfl, sound ok⟩
+    | some term => exact .inr ⟨term, rfl, sound ok⟩
+
+example : resolve (.param 0) .unknown = none := rfl
+
 end Family
 
 open Family
@@ -95,10 +116,11 @@ open Family
 def main : IO Unit := do
   let array := Term.array (.param 0) 0
   let lookup (head : Head) := match head.receiver with
-    | 0 => some array
-    | 1 => some (Term.box array)
-    | _ => none
-  for (id, policy) in [(0, "Inline"), (1, "Heap")] do
+    | 0 => resolve array (.chosen (some array))
+    | 1 => resolve array (.chosen (some (Term.box array)))
+    | 2 => resolve array (.chosen none)
+    | _ => resolve array .unknown
+  for (id, policy) in [(0, "Inline"), (1, "Heap"), (2, "Defaulted")] do
     for length in [16, 64] do
       let some answer := project lookup ⟨0,id,[]⟩ ⟨[.scalar 64],[length]⟩
         | throw (IO.userError "missing family equation")

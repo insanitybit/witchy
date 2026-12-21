@@ -131,3 +131,19 @@ remaining alias, default, predicate and family examples are checked by
 comparing the entire transcript with the independent output. The reader
 handles only these fixed examples. The parser, Rust reflection and source
 elaboration are outside the proof.
+
+The separate `grid-v1` comparison uses seeds 0 through 39. Divide
+the seed by five to get the two scalar output bits and the declaration
+order bit. The remainder selects the first or second qualification,
+an unqualified lookup, a missing input, or conflicting equations for
+one input. Conflict forces opposite outputs. This intentionally repeats
+some conflict cases. A successful Rust query reports the output type
+from the elaborated signature and checks the body. A refusal must
+match its category. Lean builds the same environment independently.
+The comparison checks these decisions only. The source generators
+and their correspondence are outside the proof.
+
+The family comparison includes explicit, overridden and omitted
+equations. `Family.default_origin` distinguishes applying a selected
+override from applying a default. An unknown selection has no result.
+The premise that an implementation was selected still needs evidence.

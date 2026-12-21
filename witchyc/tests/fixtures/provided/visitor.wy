@@ -1,0 +1,45 @@
+import console
+import "parts/visitor.wy"
+
+type Number:
+    offset: U64
+impl Serializer for Number:
+    type Ok = U64
+    type Error = Bool
+    fn write(self: &Number, n: U64) -> Result<U64, Bool>:
+        Ok(self.offset + n)
+type Flag:
+    limit: U64
+impl Serializer for Flag:
+    type Ok = Bool
+    type Error = U64
+    fn write(self: &Flag, n: U64) -> Result<Bool, U64>:
+        if n > self.limit:
+            return Err(n)
+        return Ok(n == 0)
+
+fn main(console: Console<Write>):
+    let shown = Value(41)
+    let hidden = Hidden(41)
+    let a: Result<U64, Bool> = inspect(&shown, Number(1))
+    match a:
+        Ok(n):
+            console.print_int(n)
+        Err(b):
+            console.print("${b}")
+    match inspect(&hidden, Number(1)):
+        Ok(n):
+            console.print_int(n)
+        Err(b):
+            console.print("${b}")
+    let b: Result<Bool, U64> = inspect(&shown, Flag(40))
+    match b:
+        Ok(flag):
+            console.print("${flag}")
+        Err(n):
+            console.print_int(n)
+    match inspect(&hidden, Flag(40)):
+        Ok(flag):
+            console.print("${flag}")
+        Err(n):
+            console.print_int(n)

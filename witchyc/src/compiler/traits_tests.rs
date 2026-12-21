@@ -640,7 +640,10 @@ fn projection_evidence() {
     }
 
     let storage = "trait Storage:
-    type Buffer<T, const N: U64>: Any
+    type Buffer<T, const N: U64>: Any = [T; N]
+type Defaulted:
+    tag: U64
+impl Storage for Defaulted
 type Inline:
     tag: U64
 type Heap:
@@ -653,7 +656,7 @@ fn main():
     return
 ";
     let mut program = super::check::program(&super::parse(storage).unwrap()).unwrap();
-    for policy in ["Inline", "Heap"] {
+    for policy in ["Inline", "Heap", "Defaulted"] {
         let [implementation] = program.impls.own("Storage", policy) else { panic!("missing storage impl") };
         for length in [16, 64] {
             let result = program.impls.project(&mut program.types, implementation.this, "Storage",
@@ -714,4 +717,49 @@ fn one_path_in_a_branching_schema() {
     assert_eq!(signature.projections.len(),14);
     assert_eq!(signature.params[1],signature.result);
     super::check::program(&program).unwrap();
+}
+
+/// Run only in the offline type-model comparison. A rejection must
+/// concern the mutation itself, even in the absence of a concrete call.
+#[test]
+#[ignore = "offline projection comparison"]
+fn projection_grid() {
+    for seed in 0..40 {
+        let query = seed % 5;
+        let outputs = ["U64", "Bool"];
+        let a = outputs[seed / 5 % 2];
+        let b = outputs[if query == 4 { 1 - seed / 5 % 2 } else { seed / 10 % 2 }];
+        let input = if query == 4 { "T" } else { "Bool" };
+        let mut bounds = [format!("Read<T, Out = {a}>"), format!("Read<{input}, Out = {b}>")];
+        if seed >= 20 { bounds.reverse(); }
+        let path = match query {
+            1 => "(I as Read<Bool>).Out",
+            2 => "I.Out",
+            3 => "(I as Read<U64>).Out",
+            _ => "(I as Read<T>).Out",
+        };
+        let source = format!("trait Read<K>:\n    type Out\n    fn read(self: &Self, key: K) -> Self.Out\nfn probe<I: {}, T>(input: &I, x: {path}) -> {path}:\n    return x\nfn main():\n    return\n", bounds.join(" + "));
+        let checked = super::parse(&source).and_then(|program| {
+            let decls = super::check::reflect(&program)?;
+            super::check::program(&program)?;
+            Ok(decls.signatures["probe"].result)
+        });
+        let verdict = match checked {
+            Ok(result) => {
+                match result {
+                    super::logical_body::Ty::U64 => "U64",
+                    super::logical_body::Ty::Bool => "Bool",
+                    t => panic!("seed {seed}: unexpected output {t:?}\n{source}"),
+                }
+            }
+            Err(error) => {
+                let message = error.message;
+                if message.contains("conflicting bindings") { "conflict" }
+                else if message.contains("no bound gives") { "missing" }
+                else if message.contains("associated type of two") { "ambiguous" }
+                else { panic!("seed {seed}: {message}\n{source}"); }
+            }
+        };
+        println!("grid-v1 {seed} {verdict}");
+    }
 }

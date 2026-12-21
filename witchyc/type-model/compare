@@ -22,3 +22,8 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Evidence.lean "$dir/e
 "$lean_bin/lean" --run witchyc/type-model/Family.lean >>"$dir/lean"
 diff -u "$dir/lean" "$dir/rust"
 cat "$dir/rust"
+t/test rust --incremental --lib compiler::traits_tests::projection_grid -- --ignored --exact --nocapture >"$dir/grid-test" || { cat "$dir/grid-test"; exit 1; }
+grep '^grid-v1 ' "$dir/grid-test" >"$dir/grid-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Grid.lean >"$dir/grid-lean"
+diff -u "$dir/grid-lean" "$dir/grid-rust"
+cat "$dir/grid-rust"

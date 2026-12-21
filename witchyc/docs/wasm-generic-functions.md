@@ -239,6 +239,13 @@ can differ. A typed family can declare a bound such as
 An impl can override that default. Generic callers know only the
 guarantees in the trait.
 
+A [storage policy](../tests/fixtures/typed-family/parts/policy.wy) can
+declare `type Buffer<T, const N: U64>: Any = [T; N]`. The default uses
+a copied element parameter and a length from this family. A boxed
+default requires an `Any` output. The impl can omit the equation or
+supply a different one. A caller given only `S: Storage` cannot
+index a buffer as an array.
+
 Lengths here are U64 arguments. The supported length equations are
 arrays and boxed arrays using a length parameter directly. The fixed
 array and total layout limits still apply. A family combining type
@@ -375,3 +382,14 @@ A fixed bound such as `type Slot = U64 where self < 3` continues to
 hold when a vector shrinks. It says nothing about the vector's current
 length. Handle the error from `get` or prove a bound for the current
 collection. See `tests/fixtures/refinements/vec.wy`.
+
+### Calling a generic default from another module
+
+The [visitor library](../tests/fixtures/provided/parts/visitor.wy)
+requires a generic `serialize` method. Its default `preview` calls
+that method with the same serializer. A hidden value overrides
+`preview` to send zero. The [client](../tests/fixtures/provided/visitor.wy)
+supplies one serializer returning `Result<U64, Bool>` and another
+returning `Result<Bool, U64>`. Both the default and the override must
+work for any serializer. Swapping the result and error in an
+implementation fails at the method declaration.

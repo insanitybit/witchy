@@ -1,0 +1,10 @@
+import console
+import "parts/cases.wy"
+import "parts/forward.wy"
+fn main(console: Console<Write>):
+    let exact: Wrap<U64> = Wrap(9)
+    let shape: Wrap<Bool> = Wrap(true)
+    let plain = false
+    console.print_int(forward(&exact))
+    console.print_int(forward(&shape))
+    console.print_int(forward(&plain))

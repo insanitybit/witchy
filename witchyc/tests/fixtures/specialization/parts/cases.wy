@@ -1,0 +1,16 @@
+pub type Wrap<T>:
+    item: T
+
+fn tag<T>(value: &T) -> U64:
+    ensures result < 100
+    return 0
+
+specialize<Wrap<T>> fn tag<T>(value: &Wrap<T>) -> U64:
+    return 1
+
+specialize<Wrap<U64>> fn tag(value: &Wrap<U64>) -> U64:
+    return 2
+
+pub fn relay<T>(value: &T) -> U64:
+    ensures result < 100
+    return tag(value)

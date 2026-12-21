@@ -1,0 +1,8 @@
+trait Storage:
+    type Buffer<T, const N: U64> = Box<[T; N]>
+type Inline:
+    marker: U64
+impl Storage for Inline:
+    type Buffer<E, const M: U64> = [E; M]
+fn main():
+    return

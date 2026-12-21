@@ -1,0 +1,4 @@
+trait Storage:
+    type Buffer<T: Any, const N: U64>: Any = [T; N]
+fn main():
+    return

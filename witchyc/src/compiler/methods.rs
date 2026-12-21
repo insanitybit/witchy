@@ -535,7 +535,12 @@ fn fill_defaults(declared: &Trait, target: &a::Type, arguments: &[a::Type], outp
         if !item.parameters.is_empty() {
             // Avoid binding the impl's parameters when a default uses
             // the same spelling for one of its own parameters.
-            let fresh = item.parameters.iter().enumerate().map(|(i,(_,kind))| (format!("#family{i}"),*kind)).collect::<Vec<_>>();
+            // A counted array carries its length by name. Its length
+            // binder already has a scope separate from all impl types.
+            let fresh = item.parameters.iter().enumerate().map(|(i,(name,kind))| {
+                let key = if *kind == a::FamilyKind::Length { name.clone() } else { format!("#family{i}") };
+                (key, *kind)
+            }).collect::<Vec<_>>();
             let slots = item.parameters.iter().zip(&fresh).map(|((n,_),(key,_))| (n.clone(),a::Type::Named(key.clone(),vec![]))).collect();
             let renamed = for_type(default,&slots);
             value = a::family_equation(for_type(&renamed,&rename),fresh);
@@ -657,9 +662,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             listed.push(method.clone());
         }
         for (index, output) in outputs.iter().enumerate() {
-            if !output.parameters.is_empty() && (!output.lifetimes.is_empty() ||
-                (output.default.is_some() && output.parameters.iter().any(|(_, k)| *k == a::FamilyKind::Length))) {
-                return Err(refuse(&output.span,"a typed family currently needs separate lifetime binders and explicit length equations"));
+            if !output.parameters.is_empty() && !output.lifetimes.is_empty() {
+                return Err(refuse(&output.span,"a typed family currently needs separate lifetime binders"));
             }
             if outputs[..index].iter().any(|other| other.name == output.name) || generics.contains(&output.name) { return Err(refuse(&output.span, "a trait declares each associated type once, under a name none of its type parameters has")); }
         }
@@ -845,6 +849,10 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     project_function(&mut witness, &traits, &program.data_bounds)?;
                     out.push(a::Declaration::Function(witness));
                     if let Some(value) = &item.default {
+                        if item.parameters.iter().any(|(_,kind)| *kind == a::FamilyKind::Length) {
+                            families::storage_default(item, value)?;
+                            continue;
+                        }
                         let this = crate::parser::DEFAULT_SELF;
                         let mut rename = BTreeMap::from([("Self".to_string(), a::Type::Named(this.to_string(), Vec::new()))]);
                         for other in &outputs {

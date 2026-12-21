@@ -202,3 +202,31 @@ impl Applications<'_> {
         Ok(())
     }
 }
+
+/// The two storage equations have a structural kind check, independent
+/// of any particular layout. Check the trait even when every impl
+/// overrides the default. Lengths live in a separate namespace.
+pub(super) fn storage_default(item: &a::AssociatedType, value: &a::Type) -> Result<(), Diagnostic> {
+    if !item.bounds.is_empty() {
+        return Err(refuse(&item.span, "a length-dependent guarantee needs a symbolic trait witness"));
+    }
+    let array = match value {
+        a::Type::Named(n, args) if n == "Box" && args.len() == 1 => {
+            if !item.any {
+                return Err(refuse(&item.span, "a boxed family requires an Any output"));
+            }
+            &args[0]
+        }
+        _ => value,
+    };
+    if let a::Type::Named(marker, args) = array
+        && let Some(length) = marker.strip_prefix("#counted#")
+        && let [a::Type::Named(element, inner)] = args.as_slice()
+        && inner.is_empty()
+        && item.parameters.iter().any(|(n,k)| n == length && *k == FamilyKind::Length)
+        && item.parameters.iter().any(|(n,k)| n == element && *k == FamilyKind::Copy)
+    {
+        return Ok(());
+    }
+    Err(refuse(&item.span, "a storage default needs an array of a copied parameter and a family length"))
+}

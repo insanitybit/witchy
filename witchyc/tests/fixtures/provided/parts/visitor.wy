@@ -1,0 +1,26 @@
+pub trait Serializer:
+    type Ok
+    type Error
+    fn write(self: &Self, n: U64) -> Result<Self.Ok, Self.Error>
+
+pub trait Serialize:
+    fn serialize<S: Serializer>(self: &Self, s: S) -> Result<S.Ok, S.Error>
+    fn preview<S: Serializer>(self: &Self, s: S) -> Result<S.Ok, S.Error>:
+        self.serialize(s)
+
+pub type Value:
+    n: U64
+pub type Hidden:
+    n: U64
+
+impl Serialize for Value:
+    fn serialize<R: Serializer>(self: &Value, s: R) -> Result<R.Ok, R.Error>:
+        s.write(self.n)
+impl Serialize for Hidden:
+    fn serialize<R: Serializer>(self: &Hidden, s: R) -> Result<R.Ok, R.Error>:
+        s.write(self.n)
+    fn preview<R: Serializer>(self: &Hidden, s: R) -> Result<R.Ok, R.Error>:
+        s.write(0)
+
+pub fn inspect<V: Serialize, S: Serializer>(v: &V, s: S) -> Result<S.Ok, S.Error>:
+    v.preview(s)

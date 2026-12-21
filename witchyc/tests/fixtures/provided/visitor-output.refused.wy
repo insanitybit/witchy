@@ -1,0 +1,8 @@
+import "parts/visitor.wy"
+type Wrong:
+    n: U64
+impl Serialize for Wrong:
+    fn serialize<S: Serializer>(self: &Wrong, s: S) -> Result<S.Error, S.Ok>:
+        Err(self.n)
+fn main():
+    return

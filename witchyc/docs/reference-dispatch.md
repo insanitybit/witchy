@@ -83,7 +83,11 @@ The fallback supplies the preconditions and postconditions. Each case must
 prove the inherited guarantees and may add no preconditions. Purity and
 the no-panic guarantee must agree. The checker resolves projected types
 before checking a projected signature. Suspending and compile-time
-functions remain excluded. See `tests/fixtures/specialization`.
+functions remain excluded. In the [downstream example](../tests/fixtures/specialization/downstream.wy),
+the forwarding module accepts any copied type. The defining module picks
+the exact case for `Wrap<U64>`, the structural case for `Wrap<Bool>` and
+the fallback for `Bool`. Removing the exact case changes the first result
+from 2 to 1.
 
 ## Choose an optimization
 

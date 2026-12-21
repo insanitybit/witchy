@@ -1,0 +1,13 @@
+import console
+trait Storage:
+    type Buffer<T, const N: U64, const M: U64> = [T; M]
+type Inline<T>:
+    marker: T
+impl<T> Storage for Inline<T>
+fn keep<S: Storage>(s: S, b: S.Buffer<Bool, 3, 2>) -> S.Buffer<Bool, 3, 2>:
+    return b
+fn main(console: Console<Write>):
+    let storage: Inline<U64> = Inline(4)
+    let result = keep(storage, [false, true])
+    if result[1]:
+        console.print_int(42)

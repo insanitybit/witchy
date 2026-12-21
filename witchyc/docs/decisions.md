@@ -9387,3 +9387,12 @@ independent of unresolved captures. The ordinary check still handles
 moves, loans and effects in source order. Delay the U64 fallback for
 a literal until typed uses in other branches have had a chance to
 determine its width.
+
+### Defaults for storage families
+
+Check a direct array or boxed array equation structurally at the
+trait, including when all current implementations override it.
+The element must be a copied family parameter. Resolve a length
+against the family's own length binders. Apply the default only
+after selecting an implementation that omits its equation. Each
+application still passes the ordinary layout and disposal checks.

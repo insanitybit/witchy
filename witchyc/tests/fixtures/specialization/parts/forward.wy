@@ -1,0 +1,4 @@
+import "cases.wy"
+pub fn forward<T>(value: &T) -> U64:
+    ensures result < 100
+    return relay(value)
