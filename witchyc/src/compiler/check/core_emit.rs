@@ -8,7 +8,7 @@
 //!
 //! The lowering reads the body the checker reads (recorded by `check_bodies` while this runs,
 //! `record_body`), expands it as `block_inner` does, and types it with the program's declarations.
-//! Nothing here runs unless the command is given: a build pays one thread-local read per function.
+//! Recording and lowering are confined to this command. Ordinary builds skip them.
 use super::*;
 use std::cell::RefCell;
 use std::fmt::Write as _;
@@ -79,6 +79,9 @@ pub(super) fn record_loan(what: Counted) {
 /// `None` where two readings of one place gave two answers.
 #[derive(Default)]
 struct Settled {
+    // A lifted expression may share its span with the original or with
+    // another instance. Identify the expression within its function.
+    conversions: Vec<(FunctionId, a::Expr, Option<Conversion>)>,
     types: BTreeMap<(usize, usize), Option<String>>,
     arguments: BTreeMap<((usize, usize), String), Option<Vec<String>>>,
     /// The call the checker read a method call, `v[i]`, `&v[i]` or an operator as.
@@ -142,6 +145,28 @@ fn settle<K: Ord, V: PartialEq>(known: &mut BTreeMap<K, Option<V>>, key: K, give
         std::collections::btree_map::Entry::Vacant(e) => { e.insert(Some(given)); }
         std::collections::btree_map::Entry::Occupied(mut e) => if e.get().as_ref() != Some(&given) { e.insert(None); },
     }
+}
+/// Checked steps of a scalar conversion. Only the scalar type is
+/// independent of the checker's layout table. Name records by the
+/// keys of the constructors whose result types identify them.
+#[derive(Clone, PartialEq)]
+struct Conversion {
+    read: Option<String>,
+    base: Ty,
+    build: Option<String>,
+}
+
+pub(super) fn record_conversion(owner: FunctionId, expr: &a::Expr, layouts: &Types, from: Ty, base: Ty, build: Option<String>) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
+        let read = layouts.refinement(from).map(|(name, _)| crate::compiler::refinement::constructor(name));
+        let conversion = Conversion { read, base, build };
+        let entries = &mut r.settled.conversions;
+        if let Some((_, _, known)) = entries.iter_mut().find(|(f, e, _)| *f == owner && e.span == expr.span && e == expr) {
+            if known.as_ref() != Some(&conversion) { *known = None; }
+        } else {
+            entries.push((owner, expr.clone(), Some(conversion)));
+        }
+    });
 }
 pub(super) fn record_type(layouts: &Types, at: &std::ops::Range<usize>, ty: Ty) {
     let Ok(written) = layouts.type_name(ty) else { return };
@@ -211,8 +236,14 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     let mut emitter = recorded.declarations.map(|(layouts, signatures, shapes)|
         Emitter::new(&expanded, layouts, signatures, shapes, recorded.guards, recorded.grown, recorded.early, recorded.settled));
     let mut lines = Vec::new();
-    for declaration in &expanded.declarations {
-        let a::Declaration::Function(f) = declaration else { continue };
+    // Check the generated constructors before their users, so conversion
+    // calls refer to bodies in this core program and need no assumed callee.
+    let functions = expanded.declarations.iter().filter_map(|d| match d {
+        a::Declaration::Function(f) => Some(f),
+        _ => None,
+    });
+    for f in functions.clone().filter(|f| f.name.starts_with(crate::compiler::refinement::PREFIX))
+        .chain(functions.filter(|f| !f.name.starts_with(crate::compiler::refinement::PREFIX))) {
         if f.required || !user(f.module) { continue; }
         let verdict = match (recorded.outcomes.get(&f.name), &early) {
             (Some(Ok(())), _) => "accepted".to_string(),
@@ -1919,6 +1950,9 @@ impl<'e, 'p> Body<'e, 'p> {
         let v = if self.e.local_ty(given)? != self.e.local_ty(t)? {
             // Where neither type carries a loan, the `from` that `?` calls (traits.rs,
             // `conversion`) takes one value and gives another, and ties nothing.
+            if self.e.layouts.refinement(given).is_some() || self.e.layouts.refinement(t).is_some() {
+                return out("argument coercion", "missing checked refinement conversion");
+            }
             if matches!(v, Val::Const(..)) || self.e.slots(given)? != 0 || self.e.slots(t)? != 0 { return out("argument coercion", format!("{} as {}", self.e.show(given), self.e.show(t))); }
             let (from, to) = (self.e.with_names(given, &[]), self.e.with_names(t, &[]));
             let o = self.operand(v, Use::Pass)?;
@@ -2158,7 +2192,57 @@ impl<'e, 'p> Body<'e, 'p> {
         }
     }
 
+    fn conversion(&self, e: &a::Expr) -> Option<&Option<Conversion>> {
+        self.e.settled.conversions.iter().find(|(owner, written, _)| *owner == self.owner && written.span == e.span && written == e)
+            .map(|(_, _, conversion)| conversion)
+    }
+
     fn expr(&mut self, e: &a::Expr, expected: Option<Ty>) -> R<Val> {
+        let Some(step) = self.conversion(e) else { return self.unconverted(e, expected) };
+        let Some(Conversion { read, base, build }) = step.clone() else {
+            return out("argument coercion", "different scalar conversions at one expression");
+        };
+        // Read the same operand once. A place stays a place, so a projected
+        // read through a loan is still a read through that loan. A call's
+        // result already has its own temporary.
+        let input = match read.as_ref() {
+            Some(key) => self.refined_type(key, base)?,
+            None => base,
+        };
+        let mut v = self.unconverted(e, Some(input))?;
+        if self.val_ty(&v) != input {
+            return out("argument coercion", format!("expected {} before a scalar conversion", self.e.show(input)));
+        }
+        if read.is_some() {
+            let p = match v {
+                Val::Place(p, _) => p,
+                Val::Temp(root, _) => CPlace { root, pf: None, deref: false, qf: None },
+                Val::Const(..) => return out("argument coercion", "refinement without a record"),
+            };
+            let Some((p, t)) = self.field_of(p, input, "#scalar", base, false)? else {
+                return out("field", "#scalar");
+            };
+            v = Val::Place(p, t);
+        }
+        if let Some(key) = build {
+            let result = self.refined_type(&key, base)?;
+            let operand = self.operand(v, Use::Pass)?;
+            let Some(name) = self.e.bodies.get(&key) else { return out("refinement constructor", key) };
+            return self.temp(format!("(call {name} {operand})"), result);
+        }
+        Ok(v)
+    }
+
+    fn refined_type(&self, key: &str, base: Ty) -> R<Ty> {
+        if let Some(sig) = self.e.signatures.get(key)
+            && sig.contracted && sig.params == [base]
+            && self.e.layouts.refinement(sig.result).is_some_and(|(n,t)| t == base && crate::compiler::refinement::constructor(n) == key) {
+            return Ok(sig.result);
+        }
+        out("refinement constructor", key)
+    }
+
+    fn unconverted(&mut self, e: &a::Expr, expected: Option<Ty>) -> R<Val> {
         visit(&e.span);
         if let Some((p, t)) = self.try_place(e)? {
             // Read where it is written, before the operands after it.
@@ -2611,10 +2695,29 @@ impl<'e, 'p> Body<'e, 'p> {
                 let Some(owner) = self.e.layouts.impl_owner(owner_ty).map(|c| c.into_owned()) else { return out("method", format!("on {}", self.e.show(rt))) };
                 let key = format!("{owner}.{method}");
                 if matches!(rt, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool) && self.resolve(&key, module).is_none() { return self.number_op(method, Some(rv), args); }
-                // A method with one implementation under another key (a closure's `call_once#0`): the
-                // one the checker takes (`method_named`).
-                let only = || { let mut found = crate::compiler::methods::implementations(&self.e.signatures, &owner, method); let first = found.next()?; found.next().is_none().then(|| first.0.clone()) };
-                let key = self.resolve(&key, module).or_else(only).ok_or_else(|| Out { reason: "callee without a signature", detail: key.clone() })?;
+                // One numbered implementation for this receiver does not
+                // settle a source call. Blanket impls also take part. Replay
+                // the call the checker chose, with the original receiver.
+                let key = if let Some(direct) = self.resolve(&key, module) { direct } else {
+                    let mut choices = crate::compiler::methods::implementations(&self.e.signatures, &owner, method);
+                    let Some((first, _)) = choices.next() else { return out("callee without a signature", key) };
+                    let selected = self.calls.last().and_then(|at| self.e.settled.calls.get(&(*at, false)))
+                        .and_then(|e| e.as_ref()).and_then(|e| match &e.kind {
+                            a::Expression::Call(callee, _) if let a::Expression::Name(name) = &callee.kind => Some(name),
+                            _ => None,
+                        });
+                    if let Some(name) = selected {
+                        if first != name && !choices.any(|(k, _)| k == name) { return out("method", key); }
+                        name.clone()
+                    } else if owner.starts_with("Closure#") && choices.next().is_none()
+                        && self.e.functions.get(first.as_str()).is_some_and(|f| matches!(f.made, Some(a::Made::Call))) {
+                        // The parser supplies the closure's one call operation.
+                        // Its generated name cannot be mentioned by a user.
+                        // It is needed even after a refused write, when the
+                        // later use keeps the captured reference live.
+                        first.clone()
+                    } else { return out("method", format!("no resolved callee for {key}")); }
+                };
                 self.receiver = Some(((**receiver).clone(), began));
                 self.invoke(&key, Some(rv), args, expected)
             }
@@ -3064,7 +3167,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let rhs = if operation == "=" {
             // `n = *r`: the value is read, and then `n` is written. The model reads an operand of
             // an assignment as in use while the place is written, so the read is a step of its own.
-            if self.e.shape(t)? == Shape::Int && let Some((from, _)) = self.try_place(value)? && (from.deref || from.root != p.root) {
+            if self.e.shape(t)? == Shape::Int && self.conversion(value).is_none() && let Some((from, _)) = self.try_place(value)? && (from.deref || from.root != p.root) {
                 let read = self.temp(format!("(copy {})", self.place_text(&from)), t)?;
                 let read = self.operand(read, Use::Pass)?;
                 self.pending.push(if whole { self.gone.remove(&p.root); format!("(:= {} {read})", self.lname(p.root)) } else { format!("(<- {} {read})", self.place_text(&p)) });
@@ -3340,6 +3443,37 @@ impl Emitter<'_> {
 #[cfg(test)]
 mod visited_tests {
     use super::*;
+
+    fn fixture(file: &str) -> String {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        crate::compiler::emit_core_file(&root.join("tests/fixtures").join(file)).unwrap()
+    }
+
+    #[test]
+    fn scalar_reads_and_constructors_follow_the_checked_conversion() {
+        let core = fixture("refinements/step.wy");
+        assert!(core.contains("(return (copy (. (* x) #scalar)))"));
+        assert!(core.contains("(call #refine#Small (copy (. x #scalar)))"));
+        assert!(core.contains("(:= n (copy (. x #scalar)))"));
+        assert_eq!(core.matches("(call narrow ").count(), 1);
+        assert!(!core.contains("(extern #refine#"));
+        assert!(!core.contains("(extern convert"));
+        assert!(fixture("refinements/free.refused.wy").contains("main outside=refinement-constructor"));
+    }
+
+    #[test]
+    fn a_single_numbered_method_does_not_resolve_an_ambiguous_call() {
+        let core = fixture("traits/constant-ambiguous.refused.wy");
+        assert!(core.contains("main outside=method (no resolved callee for A.read) compiler=refused"));
+        assert!(!core.contains("(call A.read#"));
+        let core = fixture("traits/impl-arguments-literal-one.wy");
+        assert!(core.contains("(call P.hold#0 "));
+        assert!(core.contains("(call Holds.hold<P,U8> "));
+        let core = fixture("methods/instance-trait.wy");
+        assert!(core.contains("(call Total.total<Vec<U64>> "));
+        let core = fixture("closures/capture-reference-kept.refused.wy");
+        assert!(core.contains("main core=main compiler=refused"));
+    }
 
     #[test]
     fn a_judged_place_the_lowering_did_not_read_leaves_the_function_out() {

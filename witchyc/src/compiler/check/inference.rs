@@ -34,6 +34,7 @@ impl Checker<'_> {
             self.layouts.refinement(expected).map_or(expected, |(_,base)|base)
         } else { expected };
         let mut value = self.expr_expected(expr, Some(context))?;
+        let original = value.ty;
         if value.ty != expected && matches!(value.ty, Ty::Aggregate(_)) && let Some((_,base)) = self.layouts.refinement(value.ty) {
             let kind = match value.kind {
                 Value::ReadPlace(mut p) => {
@@ -51,6 +52,9 @@ impl Checker<'_> {
             if !sig.contracted || sig.result != expected || sig.params != [base] {
                 return Err(error("a refinement conversion requires a checked scalar contract"));
             }
+            if super::core_emit::recording() {
+                super::core_emit::record_conversion(self.definition, expr, self.layouts, original, base, Some(key));
+            }
             let definition = sig.definition;
             let edge = CallEdge { definition, substitutions: vec![] };
             self.sites.push((edge.clone(), (expr.span.start, expr.span.end)));
@@ -62,6 +66,9 @@ impl Checker<'_> {
                 definition, instance: None, contract_site, substitutions: vec![], args: vec![value],
                 result: expected, at: (expr.span.start as u32, expr.span.end as u32)
             }) });
+        }
+        if value.ty != original && super::core_emit::recording() {
+            super::core_emit::record_conversion(self.definition, expr, self.layouts, original, value.ty, None);
         }
         if expected == Ty::U64 && matches!(value.ty, Ty::Unsigned(s) if s.is_size()) {
             return Ok(Expr { ty: expected, kind: Value::Widen(Box::new(value)) });

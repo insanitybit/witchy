@@ -9566,3 +9566,23 @@ All prefix, suffix, assertion and source checks remain in force.
 The first-helper edit test compares fresh and live diagnostics. It
 checks reuse of every other function, changes the callee signature
 without editing its callers and confirms recovery after the refusal.
+
+## Translating checked scalar conversions and numbered calls (2026-12-21)
+
+A refinement conversion has two possible steps. Read the hidden scalar
+field of the original place or of a single evaluated temporary. When
+a refined result is required, call its checked constructor. During
+`emit-core`, record those steps by enclosing definition and expression.
+Recover the record type from the constructor signature in the exported
+layout table. Emit constructors before users and require the body for
+each construction. A missing body, conflicting readings or an unsupported
+place leaves the function outside the loan model. The ordinary proof
+checker still establishes the predicate.
+
+A single numbered method in a receiver's table does not determine the
+method at a source call. A blanket implementation can also apply. Use
+the recorded target or replay the checker's rewritten call. A generated
+closure has a unique compiler-supplied call operation, which also makes
+a later use visible when the checker stopped at an earlier loan error.
+Report an unresolved method when no selection is available. A method
+checked by signature still needs a separate justification for its body.

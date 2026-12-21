@@ -443,6 +443,10 @@ compilation. There is no generated predicate test.
 Reads and arithmetic use the base value. An assignment, including
 through `&mut NonZero`, needs evidence again when assigning a scalar.
 A reference to a refined value cannot be used as `&mut U64`.
+To pass a `NonZero` to a function taking `Small` with `self < 100`,
+prove the upper bound on that value. Knowing that the value is
+nonzero alone is insufficient. See `tests/fixtures/refinements/step.wy`.
+
 Trait aliases can require a particular refinement as an associated
 type. Trait selection uses its name and never asks a prover.
 

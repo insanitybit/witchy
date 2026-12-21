@@ -3,8 +3,10 @@
 use super::{logical_body::Ty, semantic_types::Types};
 use crate::ast::*;
 
+pub(super) const PREFIX: &str = "#refine#";
+
 pub(super) fn constructor(name: &str) -> String {
-    format!("#refine#{name}")
+    format!("{PREFIX}{name}")
 }
 
 impl Types {

@@ -1,0 +1,17 @@
+import console
+type NonZero = U64 where self != 0
+type Small = U64 where self < 100
+fn get(x: &NonZero) -> U64:
+    return *x
+fn narrow(x: NonZero) -> Small:
+    requires x < 100
+    proof:
+        auto
+    return x
+fn main(console: Console<Write>):
+    let x: NonZero = 42
+    let mut n = 1
+    n = x
+    console.print_int(n)
+    console.print_int(get(&x))
+    console.print_int(narrow(x))
