@@ -121,8 +121,41 @@ def trial (seed : Nat) : Bool :=
   let hi := if seed / 8 % 2 == 0 then 4 else 5
   covers ⟨head, lo, hi⟩ ⟨need, 2, 4⟩
 
+-- A length projection omits the element type. Two arrays with
+-- different elements can instantiate the same const parameter.
+structure ArrayShape where
+  element : Nat
+  length : Key
+
+def acceptsPair (known : RangeFact) (left right : ArrayShape) (lo hi : Nat) : Bool :=
+  decide (left.length = right.length) && covers known ⟨left.length, lo, hi⟩
+
+-- Use an arbitrary realization of the keys, not just the endpoints
+-- tested below. The size the callee receives describes both arguments.
+theorem pair_sound (sizes : Key → Nat) (known : RangeFact) (left right : ArrayShape)
+    (lo hi : Nat) (validGiven : holds sizes known)
+    (ok : acceptsPair known left right lo hi = true) :
+    ∃ n, sizes left.length = n ∧ sizes right.length = n ∧ lo ≤ n ∧ n ≤ hi := by
+  simp only [acceptsPair, Bool.and_eq_true, decide_eq_true_eq] at ok
+  exact ⟨_, rfl, congrArg sizes ok.1.symm, transfer sizes known _ validGiven ok.2⟩
+
+theorem pair_identity (known : RangeFact) (left right : ArrayShape) (lo hi : Nat)
+    (ok : acceptsPair known left right lo hi = true) :
+    known.key = left.length ∧ left.length = right.length := by
+  simp [acceptsPair, covers] at ok
+  exact ⟨ok.2.1, ok.1⟩
+
+def dimensionTrial (seed : Nat) : Bool :=
+  let first : Key := ⟨0, 0, 0, [seed % 2], 0⟩
+  let second : Key := ⟨0, seed / 32 % 2, 0, [seed / 2 % 2], 0⟩
+  let a : ArrayShape := ⟨8, first⟩
+  let b : ArrayShape := ⟨if seed / 64 % 2 == 0 then 64 else 16, second⟩
+  acceptsPair ⟨first, 1 + seed / 4 % 2, 4 + seed / 8 % 2⟩ a b 2 4
+
 end Associated
 
 def main : IO Unit := do
   for seed in [:32] do
     IO.println s!"constant-v1 {seed} {Associated.trial seed}"
+  for seed in [:128] do
+    IO.println s!"dimension-v1 {seed} {Associated.dimensionTrial seed}"

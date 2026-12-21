@@ -1,1 +1,1 @@
-where [U8; 2] is required
+the associated constant `WIDTH` gives length 4 where 2 is required

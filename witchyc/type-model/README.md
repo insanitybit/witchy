@@ -127,7 +127,12 @@ selection. `local_change` proves isolation of distinct keys.
 `transfer` proves interval weakening at a fixed key, and
 `foreign_input` excludes transport to another input. The comparison
 runs 32 variants across the two inputs, two endpoints and order of
-bounds. The valuation of size keys is supplied. Resolving
+bounds. The `dimension-v1` comparison adds 128 calls using two
+arrays. It varies the receiver, inputs, bound order, interval endpoints
+and second element type. Theorem `pair_identity` ties both lengths to
+the selected key. Theorem `pair_sound` shows they have a common value
+inside the required interval for every valuation satisfying the supplied
+range. The valuation of size keys is supplied. Resolving
 dependencies between items, translating layouts and proving that
 concrete branches preserve the typed program remain open.
 

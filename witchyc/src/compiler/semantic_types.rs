@@ -607,6 +607,10 @@ impl Types {
             let trait_name = trait_name.split('#').next().unwrap_or(trait_name);
             return Diagnostic::new("W0403", 0..0, format!("a borrowed interface needs a `dyn trait {trait_name}` with a matching implementation and receiver"));
         }
+        if let Some((receiver, item)) = name.split_once(".#extent#") {
+            return Diagnostic::new("W0403", 0..0, format!(
+                "an array length needs `{receiver}.{item}` from a bound declaring `const {item}: U64`"));
+        }
         let shown = name.split('@').next().unwrap_or(name);
         // `I.Other`: an associated type no bound of `I` declares.
         if let Some((of, output)) = shown.split_once('.') {

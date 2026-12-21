@@ -10000,3 +10000,25 @@ catalog entry and proves execution preserves the declared result shape
 and quiet-call guarantee. Its comparison includes wrong bodies as well
 as wrong input and result identities. The catalog and heap are supplied.
 A proof relating them to generated code remains open.
+
+### Array lengths selected through a trait
+
+Project one U64 for each associated length on a receiver, trait
+application and item. Use the existing scoped scalar representation.
+An array keeps its element, access and storage restrictions. Distinct
+element types can now share one length without sharing a layout. Check
+the layout when forming the array. Another implementation of the same
+trait can still have a scalar too large to use as an array length.
+
+Resolve the projection from the receiver even if an operand or result
+suggested a length first. Bind an exact requirement only on its chosen
+head. Pass interval evidence to the size checker and the existing
+program proof checks only for the same receiver, trait, inputs and item.
+Look for the projection in local annotations as well as in signatures.
+Report both qualified choices when a short name collides.
+
+The independent comparison uses two arrays and a helper that needs
+one common length from two to four. The proof assumes a valuation of
+the declared size keys. It establishes identity and range transfer.
+Implementation selection, translation and memory layout need separate
+justification. The loan core still excludes symbolic arrays.

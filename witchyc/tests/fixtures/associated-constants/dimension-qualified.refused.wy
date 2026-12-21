@@ -1,0 +1,12 @@
+import console
+import "parts/widths.wy"
+
+fn make<T: Any + Layout<Bool> + Layout<U64>>(x: &T) -> [U64; (T as Layout<Bool>).WIDTH] where (T as Layout<U64>).WIDTH = 2:
+    let _ = x
+    return [2; 2]
+
+fn total<T: Any + Layout<U64> + Layout<Bool>>(x: &T, values: &[U64; (T as Layout<Bool>).WIDTH]) -> U64 where (T as Layout<U64>).WIDTH = 2:
+    return (T as Layout<U64>).WIDTH + values[1]
+
+fn main(console: Console<Write>):
+    console.print_int(42)

@@ -444,9 +444,21 @@ rely on that width for Bool. It says nothing about
 `(T as Layout<U64>).WIDTH`, even when the two implementations
 happen to agree. See [the two-input client](../tests/fixtures/associated-constants/inputs.wy).
 
-A signature can use an associated length for a fixed scalar array.
-`where E.WIDTH = 4` allows a caller to use its result as `[U8; 4]`.
-A default of four on the trait alone gives no such guarantee.
+An array length can refer to an associated U64 in a signature, field
+or local type annotation. In `[E; T.WIDTH]` the element has the usual
+array storage rules. The selected implementation fixes the length.
+`where T.WIDTH = 4` permits use as `[E; 4]`. A default of four on
+the trait alone gives no such guarantee.
+
+When two bounds declare the same constant, write
+`[U8; (T as Layout<Bool>).WIDTH]`. A range on that application can
+justify passing the array to a [helper](../tests/fixtures/associated-constants/dimension-choice.wy)
+requiring `N >= 2`. A range on `Layout<U64>` cannot justify that call.
+Two arrays of [different elements](../tests/fixtures/associated-constants/dimension-two.wy)
+can supply a common length parameter when their lengths come from the
+same receiver, trait, inputs and item. The
+[mutation example](../tests/fixtures/associated-constants/dimension-mutable.wy)
+still needs an exclusive loan of the array.
 
 The same constraint can guard a record, sum, alias or implementation.
 This record names the exact width needed to read the last byte.

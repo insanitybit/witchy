@@ -106,6 +106,10 @@ impl Written {
                     } else if let Some(choices) = self.choices.get(&path) {
                         let [choice] = choices.as_slice() else {
                             let receiver = path.rsplit_once('.').expect("projection").0;
+                            if let Some(item) = part.strip_prefix("#extent#") {
+                                let options = choices.iter().map(|c| format!("({receiver} as {}).{item}", c.head.render())).collect::<Vec<_>>();
+                                return Err(refused(at, format!("ambiguous associated length: write {}", options.join(" or "))));
+                            }
                             let alternatives = choices.iter().map(|c| format!("`({receiver} as {}).{part}`", c.head.render())).collect::<Vec<_>>();
                             return Err(refused(at, format!("`{path}` is the associated type of two of `{receiver}`'s bounds: bind it in the bound meant or write {}", alternatives.join(" or "))));
                         };

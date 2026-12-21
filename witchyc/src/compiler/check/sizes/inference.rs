@@ -54,7 +54,7 @@ impl Checker<'_> {
         &mut self, sig: &Signature, args: &[a::Expr], expected: Option<Ty>,
         solved: &mut [Option<Ty>], depth: usize, visits: &mut usize,
     ) -> Result<()> {
-        let slots: Vec<_> = solved.iter().zip(&sig.bounds).enumerate()
+        let mut slots: Vec<_> = solved.iter().zip(&sig.bounds).enumerate()
             .filter_map(|(i,(ty,b))| (ty.is_none() && scalar_bound(b) == Some("U64")).then_some(i)).collect();
         let n = slots.len();
         let failed = || error("this function has const parameters and the array lengths do not determine one whole-number solution");
@@ -106,7 +106,21 @@ impl Checker<'_> {
             return Ok(());
         }
         if rows.len() > 128 { return Err(failed()); }
-        let result = solve_system(rows, n, false).ok_or_else(failed)?;
+        // A receiver can determine an associated length even when
+        // the caller supplies no shape equation for it. Leave those
+        // slots for projection. A length constrained here is also
+        // checked against the selected impl once its receiver is known.
+        for i in (0..n).rev() {
+            let slot = Ty::Param { owner: sig.definition, index: slots[i] as u32 };
+            if rows.iter().all(|r| r[i] == 0)
+                && (sig.projections.iter().any(|p| p.ty == slot)
+                    || sig.predicates.iter().any(|p| p.arguments.contains(&slot))) {
+                slots.remove(i);
+                for row in &mut rows { row.remove(i); }
+            }
+        }
+        if slots.is_empty() { return Ok(()); }
+        let result = solve_system(rows, slots.len(), false).ok_or_else(failed)?;
         let empty = Domains::default();
         let env = self.sizes.as_deref().unwrap_or(&empty);
         for (slot, answer) in slots.into_iter().zip(result) {

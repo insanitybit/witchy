@@ -1485,20 +1485,33 @@ impl Parser {
                     self.expect(Kind::Symbol("]"))?;
                     return Ok(array);
                 }
-                if matches!(&self.token().kind,Kind::Name(_)) && matches!(self.peek_token(self.cursor+1).map(|t|&t.kind),Some(Kind::Symbol("."))) {
-                    let at=self.token().span.clone();
-                    let root=self.name()?;
-                    let root=if root.starts_with(IMPL_SELF) { "Self".into() } else { root };
-                    self.take();
-                    let item=self.name()?;
+                let qualified = self.at(&Kind::Symbol("("))
+                    && matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as");
+                if qualified || (matches!(self.token().kind, Kind::Name(_))
+                    && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(".")))) {
+                    let at = self.token().span.clone();
+                    let (root, item, head) = if qualified {
+                        let Type::Named(key, args) = self.ty()? else {
+                            return Err(self.error("expected a qualified associated constant"));
+                        };
+                        let Some(item) = key.strip_prefix("#as:") else {
+                            return Err(self.error("expected a qualified associated constant"));
+                        };
+                        (String::new(), item.to_owned(), args)
+                    } else {
+                        let root = self.name()?;
+                        let root = if root.starts_with(IMPL_SELF) { "Self".into() } else { root };
+                        self.take();
+                        (root, self.name()?, vec![])
+                    };
                     self.expect(Kind::Symbol("]"))?;
-                    let Type::Named(scalar, args) = *element else { return Err(self.error("an associated length needs a fixed scalar element")); };
-                    if !args.is_empty() || !matches!(scalar.as_str(),"U8"|"U16"|"U32"|"U64"|"I64"|"Bool") {
-                        return Err(self.error("an associated length needs a fixed scalar element"));
-                    }
-                    let key=format!("#extent#{item}#{scalar}");
-                    self.uses.push((key.clone(),at));
-                    return Ok(Type::Named(format!("{root}.{key}"),vec![]));
+                    let key = format!("#extent#{item}");
+                    self.uses.push((key.clone(), at));
+                    // Project the size, retaining the element and array
+                    // shape while the implementation is still abstract.
+                    let path = if qualified { format!("#as:{key}") } else { format!("{root}.{key}") };
+                    let length = const_generics::length_of(Type::Named(path, head));
+                    return Ok(Type::Named("Witchy#Array".into(), vec![*element, length]));
                 }
                 let length = self.integer()?;
                 self.expect(Kind::Symbol("]"))?;

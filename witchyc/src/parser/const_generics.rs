@@ -11,7 +11,11 @@ use std::collections::BTreeMap;
 /// Witness for one open length. No source type can spell this name.
 pub(crate) fn length_slot(name: &str) -> crate::ast::Type {
     use crate::ast::Type;
-    Type::Named(format!("Witchy#Linear#0#{}#0#1", u64::MAX), vec![Type::Named(name.into(), vec![])])
+    length_of(Type::Named(name.into(), vec![]))
+}
+
+pub(super) fn length_of(slot: crate::ast::Type) -> crate::ast::Type {
+    crate::ast::Type::Named(format!("Witchy#Linear#0#{}#0#1", u64::MAX), vec![slot])
 }
 
 pub(crate) fn scalar_bound(bounds: &[String]) -> Option<&'static str> {

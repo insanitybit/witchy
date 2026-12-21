@@ -60,7 +60,14 @@ impl Constant {
             if k < 0 { out.push_str(if out.is_empty() { "-" } else { " - " }); }
             else if !out.is_empty() { out.push_str(" + "); }
             if k.unsigned_abs() != 1 { out.push_str(&format!("{} * ", k.unsigned_abs())); }
-            out.push_str(param.map_or("?", String::as_str));
+            let slot = param.map_or("?", String::as_str);
+            if let Some((root, name)) = slot.split_once(".#extent#") {
+                out.push_str(root);
+                out.push('.');
+                out.push_str(name.split('#').next().unwrap_or(name));
+            } else {
+                out.push_str(slot);
+            }
         }
         if out.is_empty() { return base.to_string(); }
         if base != 0 {

@@ -38,6 +38,10 @@ cat "$dir/grid-rust"
 "$lean_bin/lean" --run witchyc/type-model/Associated.lean >"$dir/constant-lean"
 t/test rust --incremental --lib compiler::traits_tests::constant_grid -- --ignored --exact --nocapture >"$dir/constant-test" || { cat "$dir/constant-test"; exit 1; }
 grep '^constant-v1 ' "$dir/constant-test" >"$dir/constant-rust"
+t/test rust --incremental --lib compiler::traits_tests::dimension_grid -- --ignored --exact --nocapture >"$dir/dimension-test" || { cat "$dir/dimension-test"; exit 1; }
+grep '^dimension-v1 ' "$dir/dimension-test" >>"$dir/constant-rust"
+test "$(grep -c '^constant-v1 ' "$dir/constant-lean")" -eq 32
+test "$(grep -c '^dimension-v1 ' "$dir/constant-lean")" -eq 128
 diff -u "$dir/constant-lean" "$dir/constant-rust"
 cat "$dir/constant-rust"
 "$lean_bin/lean" --run witchyc/type-model/Coherence.lean >"$dir/impl-lean"

@@ -1,0 +1,1 @@
+`[U64; 2]` where a `[U64; (T as Layout<Bool>).WIDTH]` is expected

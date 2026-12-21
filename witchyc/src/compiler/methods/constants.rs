@@ -99,36 +99,36 @@ fn value(
 
 // A layout demand is scoped to the selecting trait. A second trait
 // with the same item name may use the entire U64 range as a scalar.
-type Sizes = BTreeMap<String, BTreeMap<String, BTreeSet<String>>>;
-fn demands(program: &a::Program) -> Sizes {
+type Sizes = BTreeMap<String, BTreeSet<String>>;
+fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
     let mut sizes = Sizes::new();
     if !program
         .type_uses
         .iter()
         .any(|(name, _)| name.starts_with("#extent#"))
     {
-        return sizes;
+        return Ok(sizes);
     }
     let parents: BTreeMap<_, _> = program
         .declarations
         .iter()
         .filter_map(|d| match d {
-            D::Trait { name, supers, .. } => Some((name.as_str(), supers)),
+            D::Trait { name, supers, .. } => Some((name.clone(), supers.clone())),
             _ => None,
         })
         .collect();
-    fn signature(f: &Function) -> Vec<&Type> {
-        f.parameters.iter().map(|(_, t)| t).chain([&f.result]).collect()
-    }
     let mut read = |mut todo: Vec<&Type>, generics: &[String], bounds: &[Vec<String>], this: Option<(&str, &str)>| {
         while let Some(t) = todo.pop() {
             match t {
                 Type::Named(path, args) => {
                     todo.extend(args);
-                    let Some((receiver, key)) = path.split_once(".#extent#") else {
+                    if let Some(item) = path.strip_prefix("#as:#extent#")
+                        && let [_, Type::Named(head, _)] = args.as_slice()
+                    {
+                        sizes.entry(head.clone()).or_default().insert(format!("#const#{item}"));
                         continue;
-                    };
-                    let Some((item, scalar)) = key.split_once('#') else {
+                    }
+                    let Some((receiver, item)) = path.split_once(".#extent#") else {
                         continue;
                     };
                     let mut owners = Vec::new();
@@ -148,12 +148,7 @@ fn demands(program: &a::Program) -> Sizes {
                         if let Some(supers) = parents.get(name.as_str()) {
                             owners.extend(supers.iter().map(|b| super::bound_name(b).to_string()))
                         }
-                        sizes
-                            .entry(name)
-                            .or_default()
-                            .entry(format!("#const#{item}"))
-                            .or_default()
-                            .insert(scalar.to_string());
+                        sizes.entry(name).or_default().insert(format!("#const#{item}"));
                     }
                 }
                 Type::Borrow { inner, .. }
@@ -165,15 +160,31 @@ fn demands(program: &a::Program) -> Sizes {
             }
         }
     };
-    for d in &program.declarations {
+    // An annotation can be the only occurrence of a projected length.
+    // Visit it under the same binders as the surrounding signature.
+    for d in &mut program.declarations {
+        let mut function = |f: &mut Function, outer: Option<(&[String], &[Vec<String>])>, this: Option<(&str, &str)>| {
+            let mut inspect = |ty: &Type| {
+                if let Some((generics, bounds)) = outer {
+                    read(vec![ty], generics, bounds, None);
+                }
+                read(vec![ty], &f.generics, &f.bounds, this);
+            };
+            for (_, ty) in &f.parameters { inspect(ty); }
+            inspect(&f.result);
+            super::projections::annotations(&mut f.body, &mut |ty| {
+                inspect(ty);
+                Ok(())
+            })
+        };
         match d {
-            D::Function(f) => read(signature(f), &f.generics, &f.bounds, None),
+            D::Function(f) => function(f, None, None)?,
             D::Record { name, .. } | D::Sum { name, .. } | D::Alias { name, .. } => {
                 if let Some(data) = program.data_bounds.iter().find(|a| a.name == *name) {
                     let fields = match d {
                         D::Record { fields, .. } => fields.iter().map(|(_, t)| t).collect(),
                         D::Sum { variants, .. } => variants.iter().filter_map(|(_, t)| t.as_ref()).collect(),
-                        D::Alias { ty, .. } => vec![ty],
+                        D::Alias { ty, .. } => vec![&*ty],
                         _ => unreachable!(),
                     };
                     read(fields, &data.parameters, &data.bounds, None);
@@ -181,7 +192,7 @@ fn demands(program: &a::Program) -> Sizes {
             }
             D::Trait { name, methods, .. } => {
                 for (f, _) in methods {
-                    read(signature(f), &f.generics, &f.bounds, Some(("Self", name)))
+                    function(f, None, Some(("Self", name)))?;
                 }
             }
             D::Impl {
@@ -193,22 +204,40 @@ fn demands(program: &a::Program) -> Sizes {
                 ..
             } => {
                 for (f, _) in methods {
-                    if !generics.is_empty() {
-                        read(signature(f), generics, bounds, None);
-                    }
-                    read(signature(f), &f.generics, &f.bounds, implements.as_ref().map(|t| (owner.as_str(), t.as_str())))
+                    let outer = (!generics.is_empty()).then_some((generics.as_slice(), bounds.as_slice()));
+                    function(f, outer, implements.as_ref().map(|t| (owner.as_str(), t.as_str())))?;
                 }
             }
             _ => {}
         }
     }
-    sizes
+    Ok(sizes)
 }
 
 pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
     let mut tables = BTreeMap::new();
     let mut items = BTreeSet::new();
-    let sizes = demands(program);
+    let sizes = demands(program)?;
+    // When a program has only associated lengths, parsing has not
+    // introduced the scalar interface used by explicit const formals.
+    if !sizes.is_empty() && !program.declarations.iter().any(|d| {
+        matches!(d, D::Trait { name, .. } if name == "Witchy#ConstU64")
+    }) {
+        program.declarations.push(D::Trait {
+            name: "Witchy#ConstU64".into(),
+            dynamic: false,
+            alias: false,
+            generics: vec![],
+            input_bounds: vec![],
+            type_defaults: vec![],
+            supers: vec![],
+            constraints: vec![],
+            outputs: vec![],
+            methods: vec![],
+            defaults: vec![],
+            span: 0..0,
+        });
+    }
     for d in &mut program.declarations {
         // Resolve an impl by fixed arguments and parameters before
         // applying any associated defaults. Its prerequisites are
@@ -237,19 +266,17 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             if let Some(item) = f.name.strip_prefix("#const#") {
                 items.insert(item.to_string());
                 if matches!(&f.result,Type::Named(k,_) if k=="U64")
-                    && let Some(elements) = sizes.get(name).and_then(|table| table.get(&f.name))
+                    && sizes.get(name).is_some_and(|items| items.contains(&f.name))
                 {
-                    for scalar in elements {
-                        outputs.push(a::AssociatedType {
-                            name: format!("#extent#{item}#{scalar}"),
-                            parameters: vec![],
-                            default: None,
-                            any: false,
-                            bounds: vec![],
-                            lifetimes: vec![],
-                            span: at.clone(),
-                        });
-                    }
+                    outputs.push(a::AssociatedType {
+                        name: format!("#extent#{item}"),
+                        parameters: vec![],
+                        default: None,
+                        any: false,
+                        bounds: vec![],
+                        lifetimes: vec![],
+                        span: at.clone(),
+                    });
                 }
                 if table
                     .insert(f.name.clone(), (f.clone(), at.clone()))
@@ -333,21 +360,17 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
                     format!("missing required associated constant `{}`", &key[7..]),
                 ));
             };
-            if let Some(elements) = sizes.get(name).and_then(|table| table.get(key)) {
-                for scalar in elements {
-                    let field = format!("#extent#{}#{scalar}", &key[7..]);
-                    let element = Type::Named(scalar.clone(), vec![]);
-                    let ty = match &kind {
-                        E::Integer(length) => Type::Array { element: Box::new(element), length: *length },
-                        E::Field(root, _) if let E::Name(n) = &root.kind && slots[n.as_str()] == "U64" => {
-                            let length = crate::parser::const_generics::length_slot(n);
-                            Type::Named("Witchy#Array".into(), vec![element, length])
-                        }
-                        _ => return Err(refuse(at, "an array length is a U64 associated constant")),
-                    };
-                    resolved.insert(format!("{owner}.{field}"), ty.clone());
-                    outputs.push((field, ty, at.clone()));
-                }
+            if sizes.get(name).is_some_and(|items| items.contains(key)) {
+                let field = format!("#extent#{}", &key[7..]);
+                let ty = match &kind {
+                    E::Integer(length) => Type::Named(format!("Witchy#U64#{length}"), vec![]),
+                    E::Field(root, _) if let E::Name(n) = &root.kind && slots[n.as_str()] == "U64" => {
+                        Type::Named(n.clone(), vec![])
+                    }
+                    _ => return Err(refuse(at, "an array length is a U64 associated constant")),
+                };
+                resolved.insert(format!("{owner}.{field}"), ty.clone());
+                outputs.push((field, ty, at.clone()));
             }
             let mut f = f.clone();
             f.required = false;
@@ -460,7 +483,6 @@ pub(super) fn requirements(
             let head = Type::Named(name, inputs.clone()).render();
             owners.insert(head, (decl, method, inputs.len()));
         }
-        let unique = owners.len() == 1;
         if let Some(wanted) = qualified {
             owners.retain(|head, _| head == wanted);
         }
@@ -484,7 +506,7 @@ pub(super) fn requirements(
             ));
         }
         let entry = ranges
-            .entry((index, owner, item.to_owned(), unique))
+            .entry((index, owner, item.to_owned()))
             .or_insert((0, u64::MAX));
         entry.0 = entry.0.max(lo);
         entry.1 = entry.1.min(hi);
@@ -494,11 +516,21 @@ pub(super) fn requirements(
         bounds.clear();
     }
     predicates.retain(|(_, bounds)| !bounds.is_empty());
-    for ((i, owner, item, unique), (lo, hi)) in ranges {
-        if unique && lo == hi {
+    for ((i, owner, item), (lo, hi)) in ranges {
+        // Bind the equation on the selected head, never on a short
+        // name that may also belong to a different application.
+        if lo == hi {
             for output in &traits[super::bound_name(&owner)].outputs {
-                if let Some(scalar) = output.name.strip_prefix(&format!("#extent#{item}#")) {
-                    parameters[i].push(format!(".{} = [{scalar}; {lo}]", output.name));
+                if output.name.strip_prefix("#extent#") != Some(item.as_str()) { continue; }
+                for bound in &mut parameters[i] {
+                    if super::bound_name(bound) != super::bound_name(&owner) { continue; }
+                    let (name, mut args, bindings) = crate::parser::parse_bound(bound)?;
+                    if Type::Named(name.clone(), args.clone()).render() != owner { continue; }
+                    if bindings.iter().any(|(label, _)| *label == output.name) { continue; }
+                    args.extend(bindings.into_iter().map(|(n, t)| Type::Named(format!("={n}"), vec![t])));
+                    let value = Type::Named(format!("Witchy#U64#{lo}"), vec![]);
+                    args.push(Type::Named(format!("={}", output.name), vec![value]));
+                    *bound = Type::Named(name, args).render();
                 }
             }
         }

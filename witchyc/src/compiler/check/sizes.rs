@@ -22,6 +22,10 @@ pub(super) fn premises(sig: &Signature) -> Option<std::sync::Arc<Vec<ScalarPremi
         } else if matches!(p.name.as_str(), "Witchy#ConstU64" | "Witchy#ConstBool")
             && let Some(d) = &p.interval && d.item == "VALUE" {
             out.push(ScalarPremise::Between(p.receiver, d.lo, d.hi));
+        } else if let Some(d) = &p.interval {
+            for ty in p.dimensions(sig.definition, &sig.projections, d) {
+                out.push(ScalarPremise::Between(ty, d.lo, d.hi));
+            }
         }
     }
     (!out.is_empty()).then(|| std::sync::Arc::new(out))
@@ -33,7 +37,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn declared_sizes(&self) -> Result<Option<Box<Domains>>> {
-        self.layouts.size_context(self.definition, self.bounds, self.predicates)
+        self.layouts.size_context(self.definition, self.bounds, self.predicates, self.projections)
     }
 
     pub(super) fn check_relation(&self, name: &str, x: Ty, arguments: &[Ty]) -> Result<()> {
@@ -157,7 +161,33 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    pub(super) fn length_name(&self, index: u32) -> Option<String> {
+        let (root, name) = self.generics.get(index as usize)?.rsplit_once(".#extent#")?;
+        let Some((item, _)) = name.split_once('#') else {
+            return Some(format!("{root}.{name}"));
+        };
+        let ty = Ty::Param { owner: self.definition, index };
+        let p = self.projections.iter().find(|p| p.ty == ty)?;
+        let mut head = p.trait_name.split('@').next()?.to_owned();
+        if !p.arguments.is_empty() {
+            let inputs = p.arguments.iter().map(|&arg| {
+                self.layouts.display_type(arg, self.definition, self.generics).unwrap_or_else(|_| "?".into())
+            }).collect::<Vec<_>>();
+            head.push_str(&format!("<{}>", inputs.join(", ")));
+        }
+        Some(format!("({root} as {head}).{item}"))
+    }
+
     pub(super) fn show_type(&self, ty: Ty) -> String {
+        if !matches!(ty, Ty::Param { .. }) && self.projections.iter().any(|p| p.name.starts_with("#extent#")) {
+            let mut names = self.generics.to_vec();
+            for (i, name) in names.iter_mut().enumerate() {
+                if let Some(label) = self.length_name(i as u32) { *name = label; }
+            }
+            if let Ok(label) = self.layouts.display_type(ty, self.definition, &names) {
+                return label;
+            }
+        }
         let display = |t| self.layouts.display_type(t, self.definition, self.generics).unwrap_or_else(|_| "?".into());
         if let Ty::Param { owner, index } = ty && owner == self.definition
             && let Some(slot) = self.generics.get(index as usize).filter(|s| s.contains("#family"))

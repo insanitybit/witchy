@@ -1194,3 +1194,40 @@ fn main(allocator: Allocator):
         println!("view-v1 {seed} {verdict}");
     }
 }
+
+/// The shared length comes from a selected application. The element
+/// types do not contribute to its identity. The receiver and inputs do.
+#[test]
+#[ignore = "offline comparison of associated lengths"]
+fn dimension_grid() {
+    for seed in 0..128 {
+        let inputs = ["U64", "Bool"];
+        let first = inputs[seed % 2];
+        let second = inputs[seed / 2 % 2];
+        let lo = 1 + seed / 4 % 2;
+        let hi = 4 + seed / 8 % 2;
+        let heads = if seed / 16 % 2 == 0 {
+            "Layout<U64> + Layout<Bool>"
+        } else {
+            "Layout<Bool> + Layout<U64>"
+        };
+        let receiver = if seed / 32 % 2 == 0 { "T" } else { "U" };
+        let element = if seed / 64 % 2 == 0 { "U64" } else { "U16" };
+        let source = format!("trait Layout<K>:
+    const WIDTH: U64
+fn pair<const N: U64>(xs: &[U8; N], ys: &[{element}; N]) -> U64 where N >= 2, N <= 4:
+    return N
+fn probe<T: Any + {heads}, U: Any + {heads}>(t: &T, u: &U, xs: &[U8; (T as Layout<{first}>).WIDTH], ys: &[{element}; ({receiver} as Layout<{second}>).WIDTH]) -> U64 where (T as Layout<{first}>).WIDTH >= {lo}, (T as Layout<{first}>).WIDTH <= {hi}:
+    return pair(xs, ys)
+fn main():
+    return
+");
+        let verdict = match super::parse(&source).and_then(|p| super::check::program(&p)) {
+            Ok(_) => true,
+            Err(e) if e.message.contains("associated length") && e.message.contains("2..=4") => false,
+            Err(e) if e.message.contains("pointee mismatch") && e.message.contains(".WIDTH") => false,
+            Err(e) => panic!("seed {seed}: {}\n{source}", e.message),
+        };
+        println!("dimension-v1 {seed} {verdict}");
+    }
+}

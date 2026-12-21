@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+
+type Sample:
+    reading: U64
+fn read<E, T: Any + Layout<Bool>>(x: &T, data: &[E; T.WIDTH]) -> E:
+    let _ = x
+    return data[1]
+
+fn main(console: Console<Write>):
+    let p = Packet(true)
+    let samples = [Sample(0), Sample(42), Sample(0)]
+    console.print_int(read(&p, &samples).reading)

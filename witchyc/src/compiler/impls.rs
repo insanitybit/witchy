@@ -80,6 +80,23 @@ impl AssociatedValue {
 }
 
 impl Predicate {
+    /// Transfer a range only to projections of this trait application.
+    /// The same receiver may implement another head with the same item.
+    pub fn dimensions<'a>(
+        &'a self,
+        definition: FunctionId,
+        projections: &'a [Associated],
+        range: &'a ConstInterval,
+    ) -> impl Iterator<Item = Ty> + 'a {
+        projections.iter().filter_map(move |p| {
+            let item = p.name.strip_prefix("#extent#")?;
+            (item == range.item
+                && self.receiver == (Ty::Param { owner: definition, index: p.parameter })
+                && self.name == p.trait_name
+                && self.arguments == p.arguments).then_some(p.ty)
+        })
+    }
+
     pub fn read(types: &mut Types, owner: FunctionId, names: &[String], receiver: Ty, bound: &str) -> Result<Self> {
         // A range refines one trait application. Preserve its arguments,
         // including scoped parameters, through the ordinary substitution.
@@ -337,8 +354,11 @@ impl Impls {
 /// Why a type does not meet a bound that binds an associated type.
 pub(super) fn bound_mismatch(types: &Types, of: Ty, name: &str, actual: Ty, bound: Ty) -> String {
     let shown = |t: Ty| types.type_name(t).unwrap_or_else(|_| "a type parameter".into());
-    if let Some((item,_)) = name.strip_prefix("#extent#").and_then(|s|s.split_once('#')) {
-        return format!("the associated constant `{item}` gives {} where {} is required",shown(actual),shown(bound));
+    if let Some(item) = name.strip_prefix("#extent#") {
+        if matches!(actual, Ty::Param { .. }) {
+            return format!("the associated constant `{item}` is still symbolic where length {} is required", shown(bound));
+        }
+        return format!("the associated constant `{item}` gives length {} where {} is required", shown(actual), shown(bound));
     }
     format!("`{}` gives `{}` as its `{name}`, and a `{}` is asked for here", shown(of), shown(actual), shown(bound))
 }

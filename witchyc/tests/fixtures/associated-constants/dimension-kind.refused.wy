@@ -1,0 +1,8 @@
+import console
+trait Source:
+    const WIDTH: Bool
+fn invalid<T: Source>(x: &[U64; T.WIDTH]) -> U64:
+    return x[0]
+
+fn main(console: Console<Write>):
+    console.print_int(42)

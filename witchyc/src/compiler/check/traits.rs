@@ -133,6 +133,12 @@ impl Checker<'_> {
                 }
             }
             let name = &self.generics[index as usize];
+            if let Some(path) = self.length_name(index)
+                && let Some((lo, hi)) = self.scalar_range(ty) {
+                return Err(Diagnostic::new("W0402", 0..0, format!(
+                    "associated length `{path}` expected {}..={}, found {lo}..={hi} under its declared bounds",
+                    required.lo, required.hi)));
+            }
             return Err(Diagnostic::new("W0402", 0..0, format!(
                 "const parameter `{name}` expected {}..={}, found {lo}..={hi} under its declared bounds",
                 required.lo, required.hi)));

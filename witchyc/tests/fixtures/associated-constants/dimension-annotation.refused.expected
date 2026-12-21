@@ -1,0 +1,1 @@
+this is a `&[E; 2]` where a `&[E; T.WIDTH]` is expected

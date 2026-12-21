@@ -1,0 +1,43 @@
+import console
+
+dyn trait Source:
+    const LEN: U64 = 2
+    fn read(self: &Self) -> [U64; Self.LEN]
+
+type Pair:
+    value: U64
+type Triple:
+    value: U64
+type Extra:
+    value: U64
+
+impl Source for Pair:
+    fn read(self: &Pair) -> [U64; 2]:
+        return [self.value; 2]
+impl Source for Triple:
+    const LEN: U64 = 3
+    fn read(self: &Triple) -> [U64; 3]:
+        return [self.value; 3]
+impl Source for Extra:
+    fn read(self: &Extra) -> [U64; 2]:
+        return [self.value + 2; 2]
+
+fn second<const N: U64>(values: &[U64; N]) -> U64 where N >= 2:
+    return values[1]
+
+fn take<T: Any + Source>(x: &T) -> U64 where T.LEN >= 1:
+    let values = x.read()
+    return second(&values) + T.LEN
+
+fn pair(x: &dyn Source<LEN = 2>) -> U64:
+    return take(x)
+fn triple(x: &dyn Source<LEN = 3>) -> U64:
+    return take(x)
+
+fn main(console: Console<Write>):
+    let a = Pair(40)
+    let b = Triple(39)
+    let c = Extra(38)
+    console.print_int(pair(&a))
+    console.print_int(triple(&b))
+    console.print_int(pair(&c))

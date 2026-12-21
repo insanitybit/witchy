@@ -220,6 +220,20 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
         let mut outputs = Vec::with_capacity(i.outputs.len());
         for (name, given, any, borrowed) in &i.outputs {
             let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
+            if name.starts_with("#extent#") {
+                // An impl fixes the scalar, independently of which
+                // element types use it. Check each layout at formation.
+                let kind = match ty {
+                    Ty::Param { owner: IMPL, index } =>
+                        crate::parser::const_generics::scalar_bound(&i.bounds[index as usize]),
+                    _ => layouts.constant(ty).map(|c| c.kind()),
+                };
+                if kind != Some("U64") {
+                    return Err(placed(error("an associated length must have kind U64")));
+                }
+                outputs.push((name.clone(), ty));
+                continue;
+            }
             // An associated type admits what a type parameter of its kind does: `type Item` a
             // copied value, `type Item: Any` an owner too; either a reference or a value that
             // holds one; never a capability. Read here for every type the impl could give: one

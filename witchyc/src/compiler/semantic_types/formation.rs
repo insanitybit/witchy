@@ -270,13 +270,19 @@ impl Types {
             }
             if let a::Type::Named(slot, inner) = &projection.ty
                 && inner.is_empty() && data.parameters.get(given.len()) == Some(slot) {
-                self.associated_argument(actual, data.any[given.len()], lending)?;
+                if let Some(kind) = crate::parser::const_generics::scalar_bound(&data.bounds[given.len()]) {
+                    if self.scalar_kind(actual) != Some(kind) {
+                        return Err(error("wrong kind of associated dimension"));
+                    }
+                } else {
+                    self.associated_argument(actual, data.any[given.len()], lending)?;
+                }
                 given.push(actual);
             } else {
                 let expected = self.ty_in(&projection.ty, IMPL, &data.parameters)?;
                 let want = self.substitute(expected, IMPL, &given)?;
                 if want != actual {
-                    if let Some((item, _)) = projection.name.strip_prefix("#extent#").and_then(|s| s.split_once('#')) {
+                    if let Some(item) = projection.name.strip_prefix("#extent#") {
                         let shown = |t| self.type_name(t).unwrap_or_else(|_| "_".into());
                         return Err(Diagnostic::new("W0402", 0..0, format!(
                             "associated length `{}.{item}` on `{}` expected `{}`, found `{}`",
@@ -320,7 +326,8 @@ impl Types {
         let (bounds, facts) = scope.map_or((&[][..], &[][..]), |s| (s.bounds.as_slice(), s.conditions.as_slice()));
         let Some(left) = self.scoped_size(x, definition, bounds) else { return Ok(false) };
         let Some(right) = self.scoped_size(y, definition, bounds) else { return Ok(false) };
-        let domain = self.size_context(definition, bounds, facts)?.unwrap_or_default();
+        let projections = scope.map_or(&[][..], |s| s.projections.as_slice());
+        let domain = self.size_context(definition, bounds, facts, projections)?.unwrap_or_default();
         domain.entails(&left, op, &right).ok_or_else(|| error("data size bound exceeds the arithmetic budget"))
     }
 

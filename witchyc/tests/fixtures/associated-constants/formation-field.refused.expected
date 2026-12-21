@@ -1,1 +1,1 @@
-associated length `Spec.WIDTH` on `Frame` expected `[U8; 42]`, found `[U8; 43]`
+associated length `Spec.WIDTH` on `Frame` expected `42`, found `43`

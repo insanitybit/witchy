@@ -249,6 +249,9 @@ use projections::Written;
 /// (`type Item<'a>`) is held as a view, its value borrowing what gave it. (`Any` is kept beside
 /// the bounds.)
 fn kinds(output: &a::AssociatedType) -> Vec<String> {
+    if output.name.starts_with("#extent#") {
+        return vec!["Witchy#ConstU64".to_owned()];
+    }
     let mut bounds = output.bounds.clone();
     if !output.lifetimes.is_empty() { bounds.push(crate::compiler::check::LENT.to_string()); }
     bounds

@@ -1,6 +1,6 @@
 //! Size expressions relative to the binder that supplies their slots.
 use super::*;
-use crate::compiler::impls::Predicate;
+use crate::compiler::impls::{Associated, Predicate};
 use crate::parser::const_generics::{scalar_bound, sizes::{Domain, Domains, Form}};
 
 pub(in crate::compiler) fn operation(name: &str) -> Option<&'static str> {
@@ -32,16 +32,19 @@ impl Types {
         }
     }
 
-    pub(in crate::compiler) fn size_context(&self, definition: FunctionId, bounds: &[Vec<String>], predicates: &[Predicate]) -> Result<Option<Box<Domains>>> {
+    pub(in crate::compiler) fn size_context(&self, definition: FunctionId, bounds: &[Vec<String>], predicates: &[Predicate], projections: &[Associated]) -> Result<Option<Box<Domains>>> {
         if !bounds.iter().any(|b| scalar_bound(b) == Some("U64")) { return Ok(None); }
         let mut env = Domains::new(vec![Domain { lo: 0, hi: u64::MAX }; bounds.len()]);
         for p in predicates {
-            if p.name == "Witchy#ConstU64" && let Some(d) = &p.interval
-                && let Ty::Param { owner, index } = p.receiver && owner == definition {
-                let range = &mut env.ranges[index as usize];
-                range.lo = range.lo.max(d.lo);
-                range.hi = range.hi.min(d.hi);
-                if range.lo > range.hi { return Err(error("contradictory size bounds")); }
+            let Some(d) = &p.interval else { continue };
+            let direct = (p.name == "Witchy#ConstU64" && d.item == "VALUE").then_some(p.receiver);
+            for ty in direct.into_iter().chain(p.dimensions(definition, projections, d)) {
+                if let Ty::Param { owner, index } = ty && owner == definition {
+                    let range = &mut env.ranges[index as usize];
+                    range.lo = range.lo.max(d.lo);
+                    range.hi = range.hi.min(d.hi);
+                    if range.lo > range.hi { return Err(error("contradictory size bounds")); }
+                }
             }
         }
         for p in predicates {

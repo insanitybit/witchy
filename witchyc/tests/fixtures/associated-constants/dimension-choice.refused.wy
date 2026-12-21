@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+
+fn second<const N: U64>(values: &[U64; N]) -> U64 where N >= 2:
+    return values[1]
+
+fn take<T: Any + Layout<U64> + Layout<Bool>>(x: &T, values: &[U64; (T as Layout<Bool>).WIDTH]) -> U64 where (T as Layout<U64>).WIDTH >= 2:
+    return (T as Layout<U64>).WIDTH + second(values)
+
+fn main(console: Console<Write>):
+    let p = Packet(true)
+    let a: [U64; 2] = [0, 2]
+    console.print_int(take(&p, &a))

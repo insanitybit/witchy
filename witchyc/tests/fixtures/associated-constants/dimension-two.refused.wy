@@ -1,0 +1,14 @@
+import console
+import "parts/widths.wy"
+
+fn combine<const N: U64>(bytes: &[U8; N], words: &[U64; N]) -> U64:
+    return U8.to_u64(bytes[0]) + words[1]
+
+fn take<T: Any + Layout<Bool>>(x: &T, bytes: &[U8; T.WIDTH], words: &[U64; T.WIDTH]) -> U64:
+    return combine(bytes, words)
+
+fn main(console: Console<Write>):
+    let p = Packet(true)
+    let a: [U64; 2] = [0, 2]
+    let b: [U8; 3] = [40, 0, 0]
+    console.print_int(take(&p, &b, &a))
