@@ -44,6 +44,9 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Method.lean "$dir/met
 t/test rust --incremental --lib compiler::traits_tests::alias_evidence::comparisons -- --ignored --exact --nocapture >"$dir/alias-test" || { cat "$dir/alias-test"; exit 1; }
 grep '^alias-v1 ' "$dir/alias-test" >"$dir/alias-rows"
 "$lean_bin/lean" --run witchyc/type-model/AliasSize.lean "$dir/alias-rows"
+t/test rust --incremental --lib compiler::traits_tests::subject_evidence::comparisons -- --ignored --exact --nocapture >"$dir/subject-test" || { cat "$dir/subject-test"; exit 1; }
+grep '^subject-v1 ' "$dir/subject-test" >"$dir/subject-rows"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Subject.lean "$dir/subject-rows"
 t/test rust --incremental --lib compiler::traits_tests::projection_evidence -- --exact --nocapture >"$dir/test" || { cat "$dir/test"; exit 1; }
 grep '^projection-v1 ' "$dir/test" >"$dir/rust"
 head -n 10 "$dir/rust" >"$dir/evidence"

@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+impl Layout<Bool> for &Packet:
+    const WIDTH: U64 = 2
+
+fn good<T, const M: U64>(x: &T) -> U64 where for<'a> &'a T: Fits<Bool, M>:
+    let _ = x
+    return 42
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good<4>(&p))

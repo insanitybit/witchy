@@ -43,7 +43,7 @@ fn main():
         let function = |s: &str| program.functions.iter().find(|f| f.name == s).unwrap();
         let f = function("demand");
         let [out] = &f.outputs.as_ref().unwrap()[..] else { panic!("expected one associated output") };
-        assert_eq!(out.parameter, 0);
+        assert_eq!(out.receiver, Ty::Param { owner: f.definition, index: 0 });
         assert_eq!(out.trait_name, "Layout");
         assert_eq!(out.name, "#extent#WIDTH");
         let key = match out.arguments.as_slice() {

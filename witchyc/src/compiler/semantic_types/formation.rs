@@ -157,11 +157,7 @@ impl Types {
                 }
                 let mut projections = Vec::new();
                 for item in &data.projections {
-                    projections.push(Associated {
-                        parameter: item.parameter, trait_name: item.trait_name.clone(),
-                        name: item.name.clone(), arguments: item.arguments.iter().map(|t| types.ty_in(t, owner, names)).collect::<Result<_>>()?,
-                        ty: types.ty_in(&item.ty, owner, names)?,
-                    });
+                    projections.push(Associated::read(types, item, owner, names)?);
                 }
                 types.remember_bounds(owner, names, &data.bounds, &projections);
                 if !data.predicates.is_empty() {
@@ -251,8 +247,17 @@ impl Types {
             }
         }
         for projection in &data.projections {
-            let ty = *given.get(projection.parameter as usize).ok_or_else(|| error("missing associated receiver"))?;
-            let scope = self.formation_scope(ty);
+            let ty = match &projection.receiver {
+                a::ProjectionRoot::Slot(index) => *given.get(*index as usize).ok_or_else(|| error("missing associated receiver"))?,
+                a::ProjectionRoot::Applied(source) => {
+                    let pattern = self.ty_in(source, IMPL, &data.parameters)?;
+                    self.substitute(pattern, IMPL, &given)?
+                }
+            };
+            let scope = self.formation_scope(ty).or_else(|| match projection.receiver {
+                a::ProjectionRoot::Slot(_) => None,
+                a::ProjectionRoot::Applied(_) => self.parameters_of(ty).into_iter().find_map(|p| self.formation_scope(p)),
+            });
             let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
             let inputs = self.apply_data(&projection.arguments, &data.parameters, &given)?;
             let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.name, own.as_ref(), 0)?;

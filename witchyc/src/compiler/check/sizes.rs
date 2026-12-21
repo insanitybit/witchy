@@ -23,7 +23,7 @@ pub(super) fn premises(sig: &Signature) -> Option<std::sync::Arc<Vec<ScalarPremi
             && let Some(d) = &p.interval && d.item == "VALUE" {
             out.push(ScalarPremise::Between(p.receiver, d.lo, d.hi));
         } else if let Some(d) = &p.interval {
-            for ty in p.selected_scalars(sig.definition, &sig.projections, d) {
+            for ty in p.selected_scalars(&sig.projections, d) {
                 out.push(ScalarPremise::Between(ty, d.lo, d.hi));
             }
         }
@@ -95,7 +95,7 @@ impl Checker<'_> {
                 // Matching source spelling alone loses the trait inputs.
                 for p in self.projections {
                     let Some(item) = p.name.strip_prefix("#extent#") else { continue };
-                    if *receiver != (Ty::Param { owner: self.definition, index: p.parameter })
+                    if *receiver != p.receiver
                         || !inputs.starts_with(&p.arguments) { continue; }
                     let key = format!("{}.#const#{item}", p.trait_name);
                     if self.signatures.get(&key).is_some_and(|sig| sig.definition == c.definition) {
@@ -239,8 +239,9 @@ impl Checker<'_> {
         let display = |t| self.layouts.display_type(t, self.definition, self.generics).unwrap_or_else(|_| "?".into());
         if let Ty::Param { owner, index } = ty && owner == self.definition
             && let Some(slot) = self.generics.get(index as usize).filter(|s| s.contains("#family"))
-            && let Some(p) = self.projections.iter().find(|p| p.ty == ty) {
-            let root = p.parameter as usize;
+            && let Some(p) = self.projections.iter().find(|p| p.ty == ty)
+            && let Ty::Param { index, .. } = p.receiver {
+            let root = index as usize;
             let arity = self.impls.inputs(&p.trait_name).or_else(|| self.bounds[root].iter()
                 .find(|b| crate::compiler::methods::bound_name(b) == p.trait_name)
                 .and_then(|b| crate::parser::parse_bound(b).ok()).map(|(_, args, _)| args.len())).unwrap_or(0);

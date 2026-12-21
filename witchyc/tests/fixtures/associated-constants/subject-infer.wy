@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/wrapped.wy"
+trait Match<K, const N: U64> = Layout<K> where Self.WIDTH == N
+
+fn good<T, const M: U64>(x: &T) -> U64 where Wrap<T>: Match<Bool, M>:
+    let _ = x
+    return M + 40
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p))

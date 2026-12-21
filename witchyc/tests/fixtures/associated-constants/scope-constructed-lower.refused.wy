@@ -1,0 +1,15 @@
+import console
+import "parts/widths.wy"
+
+trait Admit = Layout<Bool> where Self.WIDTH >= 39
+type Wrap<A>:
+    item: A
+impl<A> Layout<Bool> for Wrap<A>:
+    const WIDTH: U64 = 2
+fn good<T>(x: &T) -> U64 where Wrap<T>: Admit:
+    let _ = x
+    return 42
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p))

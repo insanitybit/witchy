@@ -1702,7 +1702,7 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
     for (index, (g, bounds)) in f.generics.iter().zip(&f.bounds).enumerate() {
         for bound in bounds {
             let name = crate::compiler::methods::bound_name(bound);
-            let projections: Vec<&a::Projection> = f.projections.iter().filter(|p| p.parameter as usize == index && p.trait_name == name).collect();
+            let projections: Vec<&a::Projection> = f.projections.iter().filter(|p| p.receiver == a::ProjectionRoot::Slot(index as u32) && p.trait_name == name).collect();
             if !bound.contains('<') && projections.is_empty() { continue; }
             // A function type that takes `&mut` (`F: fn(&mut T) -> R`): a call through it may
             // write what the function value holds into what that argument points at, so the

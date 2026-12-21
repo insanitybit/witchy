@@ -10220,3 +10220,21 @@ constant must still identify just one head. Callers must establish
 each predicate before relying on it in a generic body or field.
 See the [qualified case](../tests/fixtures/associated-constants/predicate-qualified.wy)
 and [unused overflow](../tests/fixtures/associated-constants/predicate-overflow.refused.wy).
+
+### Scoped receivers in size predicates
+
+Resolve short reads against the supertraits in scope where the alias
+is declared. Substitute an applied receiver in the selected predicates
+as a whole. A direct input keeps its index through syntax processing.
+After lowering, all associated lookups use a typed receiver, trait
+identity, ordered arguments and item. An additional demand can arrive
+with a bound on a projected item. Add its required width to that
+scope before computing the next path component. The same receiver is
+used for inference, range transfer, formation, forwarding and checking
+the final application. A borrowed receiver retains its reference
+layer. In particular, `Self.WIDTH` in a reference impl is a scalar.
+
+[The two heads](../tests/fixtures/associated-constants/scope-nested-plus.wy)
+test selection. [The wrong receiver](../tests/fixtures/associated-constants/subject-relay-role.refused.wy)
+and [the unproved comparison](../tests/fixtures/associated-constants/subject-relay-weak.refused.wy)
+test the two separate obligations at a generic call.

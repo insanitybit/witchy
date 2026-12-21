@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/wrapped.wy"
+trait Bound<const Z: U64> = Layout<Bool> where Self.WIDTH <= 32, Self.WIDTH + 1 >= Z, 2 * Self.WIDTH >= Z
+
+fn good<T, const M: U64>(x: &T) -> U64 where Wrap<T>: Bound<M>:
+    let _ = x
+    return 42
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good<4>(&p))

@@ -448,14 +448,27 @@ pub enum Made {
     Call,
 }
 
+/// A direct input or an entire receiver from a where clause. The
+/// latter must be substituted as a unit before instance selection.
+#[derive(Clone, Debug, PartialEq, Eq, witchy_library_image::Image)]
+pub enum ProjectionRoot {
+    Slot(u32),
+    Applied(Box<Type>),
+}
+
+impl ProjectionRoot {
+    pub fn prepend(&mut self, count: usize) {
+        if let Self::Slot(index) = self { *index += count as u32; }
+    }
+}
+
 /// `I.Item` for a type parameter `I: Seq`: the type `Seq`'s impl for `I` gives as `Item`. It is
 /// a type parameter no source names (`I.Item`), or the type the bound binds it to
 /// (`I: Seq<Item = U64>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct Projection {
-    /// Which type parameter, by position.
-    pub parameter: u32,
+    pub receiver: ProjectionRoot,
     pub trait_name: String,
     /// Trait inputs followed by the family's type and scalar arguments in binder order.
     pub arguments: Vec<Type>,

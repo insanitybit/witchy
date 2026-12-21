@@ -160,8 +160,9 @@ impl Applications<'_> {
                         if projection.arguments.len() <= decl.generics.len() {
                             continue;
                         }
+                        let a::ProjectionRoot::Slot(index) = projection.receiver else { continue };
                         let Some(a::Type::Named(root, inner)) =
-                            map.get(&data.parameters[projection.parameter as usize])
+                            map.get(&data.parameters[index as usize])
                         else {
                             continue;
                         };
@@ -280,7 +281,7 @@ impl Applications<'_> {
             inputs.push(arg.clone());
         }
         if let Some(prior) = self.projections.iter().find(|p| {
-            p.parameter == i as u32
+            p.receiver == a::ProjectionRoot::Slot(i as u32)
                 && p.trait_name == head
                 && p.name == name
                 && p.arguments == inputs
@@ -298,7 +299,7 @@ impl Applications<'_> {
         self.bounds.push(required);
         let result = a::Type::Named(slot, vec![]);
         self.projections.push(a::Projection {
-            parameter: i as u32,
+            receiver: a::ProjectionRoot::Slot(i as u32),
             trait_name: head,
             arguments: inputs,
             name: name.to_string(),

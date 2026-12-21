@@ -804,3 +804,30 @@ possible overflow in the alias itself, even before its first use.
 With two possible inputs in scope, qualify the access as
 `(Self as Layout<K>).WIDTH`. A [bounded record](../tests/fixtures/associated-constants/predicate-frame.wy)
 can use a lower bound to subtract a reserved length in a field type.
+
+### Requiring a width on a wrapper
+
+A bound on a constructed type applies to the entire type. Pass
+the same bound through a helper when the helper makes that call.
+
+```witchy
+fn good<T, const M: U64>(x: &T) -> U64 where Wrap<T>: Fits<Bool, M>:
+    let _ = x
+    return 42
+
+fn relay<A, const N: U64>(x: &A) -> U64 where Wrap<A>: Fits<Bool, N>:
+    return good<N>(x)
+```
+
+[Run this example](../tests/fixtures/associated-constants/subject-relay.wy)
+with the [wrapper implementations](../tests/fixtures/associated-constants/parts/wrapped.wy).
+For the Bool input, `Wrap<Packet>` has width 2 and `Wrap<U64>`
+has width 7. Only the latter can supply `Fits<Bool, 8>`. Requiring
+`A: Fits<Bool, N>` in the relay leaves the wrapper unchecked and
+the call fails. The receiver can also be a [projected item](../tests/fixtures/associated-constants/subject-item.wy)
+or [a fresh shared reference](../tests/fixtures/associated-constants/subject-ref.wy).
+
+If a bound such as `Readable<N>` chooses `Layout<Bool>` for its
+constant, it keeps this meaning when the caller also has
+`Layout<U64>`. A fresh read of WIDTH at that call site still
+requires qualification where both heads are visible.

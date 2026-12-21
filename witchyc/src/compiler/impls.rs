@@ -84,14 +84,13 @@ impl Predicate {
     /// The same receiver may implement another head with the same item.
     pub fn selected_scalars<'a>(
         &'a self,
-        definition: FunctionId,
         projections: &'a [Associated],
         range: &'a ConstInterval,
     ) -> impl Iterator<Item = Ty> + 'a {
         projections.iter().filter_map(move |p| {
             let (item, _) = super::methods::scalar(&p.name)?;
             (item == range.item
-                && self.receiver == (Ty::Param { owner: definition, index: p.parameter })
+                && self.receiver == p.receiver
                 && self.name == p.trait_name
                 && self.arguments == p.arguments).then_some(p.ty)
         })
@@ -120,11 +119,33 @@ impl Predicate {
     }
 }
 
-/// The associated type `name` of the bound `trait_name<arguments>` on a type parameter: the type
-/// it is, a type parameter of its own (`I.Item`) or what the bound binds it to.
+/// The full scoped receiver and trait application determine an output.
+/// Its value is an output slot (`I.Item`) or the type bound to it.
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
-pub(super) struct Associated { pub parameter: u32, pub trait_name: String, pub arguments: Vec<Ty>, pub name: String, pub ty: Ty }
+pub(super) struct Associated { pub receiver: Ty, pub trait_name: String, pub arguments: Vec<Ty>, pub name: String, pub ty: Ty }
+
+impl Associated {
+    pub fn read(types: &mut Types, p: &crate::ast::Projection, owner: FunctionId, names: &[String]) -> Result<Self> {
+        let receiver = match &p.receiver {
+            crate::ast::ProjectionRoot::Slot(index) => Ty::Param { owner, index: *index },
+            crate::ast::ProjectionRoot::Applied(ty) => types.ty_in(ty, owner, names)?,
+        };
+        Ok(Self {
+            receiver, trait_name: p.trait_name.clone(), name: p.name.clone(),
+            arguments: p.arguments.iter().map(|t| types.ty_in(t, owner, names)).collect::<Result<_>>()?,
+            ty: types.ty_in(&p.ty, owner, names)?,
+        })
+    }
+
+    fn apply_receiver(&self, types: &mut Types, owner: FunctionId, given: &[Ty]) -> Result<Ty> {
+        match self.receiver {
+            Ty::Param { owner: scope, index } if owner == scope => given.get(index as usize).copied()
+                .ok_or_else(|| error("an associated type of a type parameter that is not given".into())),
+            ty => types.substitute(ty, owner, given),
+        }
+    }
+}
 
 mod family;
 pub(super) use family::Family;
@@ -311,9 +332,10 @@ impl Impls {
             for p in outputs.iter() {
                 let Ty::Param { owner, index } = p.ty else { continue };
                 if owner != body.definition || index as usize != given.len() { continue; }
-                if let Some(own) = &own && let Some(Ty::Param { owner, index }) = given.get(p.parameter as usize)
-                    && (*owner != own.definition || !own.projections.iter().any(|q|
-                        q.parameter == *index && q.trait_name == p.trait_name && q.name == p.name)) {
+                if let Some(own) = &own
+                    && let receiver @ Ty::Param { owner: scope, .. } = p.apply_receiver(types, owner, given)?
+                    && (scope != own.definition || !own.projections.iter().any(|q|
+                        q.receiver == receiver && q.trait_name == p.trait_name && q.name == p.name)) {
                     return Ok(false);
                 }
                 self.complete(types, std::slice::from_ref(p), owner, given, own.as_ref(), 0)?;
@@ -328,7 +350,7 @@ impl Impls {
     /// checked to be the type bound.
     pub fn complete(&self, types: &mut Types, projections: &[Associated], owner: FunctionId, given: &mut Vec<Ty>, own: Option<&Own>, depth: u32) -> Result<()> {
         for projection in projections {
-            let Some(&of) = given.get(projection.parameter as usize) else { return Err(error("an associated type of a type parameter that is not given".into())) };
+            let of = projection.apply_receiver(types, owner, given)?;
             let mut arguments = Vec::with_capacity(projection.arguments.len());
             for argument in &projection.arguments { arguments.push(types.substitute(*argument, owner, given)?); }
             let actual = self.project(types, of, &projection.trait_name, &arguments, &projection.name, own, depth + 1)?;
@@ -346,14 +368,16 @@ impl Impls {
     pub fn project(&self, types: &mut Types, ty: Ty, trait_name: &str, arguments: &[Ty], name: &str, own: Option<&Own>, depth: u32) -> Result<Ty> {
         let shown = trait_name.split('@').next().unwrap_or(trait_name);
         if depth > 32 { return Err(error(format!("the associated type `{name}` of `{shown}` is nested too deep to read here"))); }
-        if let Ty::Param { owner, index } = ty {
-            let found = own.filter(|own| own.definition == owner).and_then(|own| own.projections.iter()
-                .find(|p| p.parameter == index && p.trait_name == trait_name && p.name == name && p.arguments == arguments));
-            if found.is_none() && own.is_some_and(|o| o.definition == owner && o.projections.iter().any(|p|
-                p.parameter == index && p.trait_name == trait_name && p.name == name && p.arguments != arguments)) {
+        if let Some(here) = own && let Some(output) = here.projections.iter().find(|p|
+            p.receiver == ty && p.trait_name == trait_name && p.name == name && p.arguments == arguments) {
+            return Ok(output.ty);
+        }
+        if let Ty::Param { owner, .. } = ty {
+            if own.is_some_and(|o| o.definition == owner && o.projections.iter().any(|p|
+                p.receiver == ty && p.trait_name == trait_name && p.name == name && p.arguments != arguments)) {
                 return Err(error(format!("the arguments of the associated output `{shown}.{name}` do not match this bound")));
             }
-            return found.map(|p| p.ty).ok_or_else(|| error(format!("this type parameter is not bound by `{shown}`, so it has no `{name}`: bound it, `T: {shown}`")));
+            return Err(error(format!("this type parameter is not bound by `{shown}`, so it has no `{name}`: bound it, `T: {shown}`")));
         }
         if types.opaque_return_parts(ty).is_some() {
             return types.opaque_bound(ty, trait_name, arguments)?

@@ -580,7 +580,7 @@ fn projection_evidence() {
     assert_eq!(sig.projections.len(), 2);
     for p in &sig.projections {
         assert_eq!(p.arguments.len(), 1);
-        println!("projection-v1 premise p0.{} {} {} {} {}", p.parameter, p.trait_name, atom(p.arguments[0]), p.name, atom(p.ty));
+        println!("projection-v1 premise {} {} {} {} {}", atom(p.receiver), p.trait_name, atom(p.arguments[0]), p.name, atom(p.ty));
     }
     assert_eq!(sig.result, Ty::U64);
     println!("projection-v1 result {}", atom(sig.result));
@@ -603,11 +603,11 @@ fn projection_evidence() {
     assert_eq!(sig.projections.len(), 3);
     for (i, p) in sig.projections.iter().enumerate() {
         assert!(p.arguments.is_empty());
-        assert_eq!(p.parameter, i as u32);
+        assert_eq!(p.receiver, Ty::Param { owner, index: i as u32 });
         let Ty::Param { owner: scope, index } = p.ty else { panic!("missing path step") };
         assert_eq!(scope, owner);
         assert_eq!(index, i as u32 + 1);
-        println!("projection-v1 path p0.{} {} {} p0.{index}", p.parameter, p.trait_name, p.name);
+        println!("projection-v1 path p0.{} {} {} p0.{index}", i, p.trait_name, p.name);
     }
     println!("projection-v1 key p0.3");
     super::check::program(&db).unwrap();
@@ -626,7 +626,8 @@ fn projection_evidence() {
     let [p] = sig.projections.as_slice() else { panic!("missing output") };
     assert_eq!(p.arguments, [sig.params[0]]);
     assert!(matches!(sig.params[0], Ty::Param { index: 0, .. }));
-    println!("projection-v1 default p0.{} {} p0.0", p.parameter, p.trait_name);
+    assert_eq!(p.receiver, sig.params[0]);
+    println!("projection-v1 default p0.0 {} p0.0", p.trait_name);
     super::check::program(&add).unwrap();
 
     let event = "trait Encode:\n    fn encode(self: &Self) -> U64\ntype Event<T>:\n    payload: T\nimpl Encode for Event<U64>:\n    fn encode(self: &Event<U64>) -> U64:\n        self.payload\nfn emit<T>(e: &Event<T>) -> U64 where Event<T>: Encode:\n    e.encode()\nfn outer<T>(e: &Event<T>) -> U64 where Event<T>: Encode:\n    emit(e)\n";
@@ -1290,7 +1291,9 @@ fn main():
             let arg = if *arg == slot(0) { "p0.0" } else { assert_eq!(*arg, Ty::Bool); "Bool" };
             let (item, family) = super::methods::scalar(&p.name).unwrap();
             assert_eq!(family, kind);
-            format!("p0.{} {} {arg} {item}", p.parameter, p.trait_name)
+            let Ty::Param { owner, index } = p.receiver else { panic!("expected a direct input") };
+            assert_eq!(owner, f.definition);
+            format!("p0.{index} {} {arg} {item}", p.trait_name)
         };
         let clause = &f.contract.as_ref().unwrap().ensures[0].value;
         let written = match clause {
@@ -1310,7 +1313,7 @@ fn main():
         let body = call.substitutions[i];
         let p = sig.projections.iter().find(|p| p.ty == body).unwrap();
         assert_eq!(p.trait_name, head);
-        assert_eq!(call.substitutions[0], slot(p.parameter));
+        assert_eq!(call.substitutions[0], p.receiver);
         assert_eq!(call.substitutions[1..2], p.arguments);
         assert_eq!(super::methods::scalar(&p.name), Some((item, kind)));
         println!("clause-v1 {seed} {kind} {} {} {}", key(written), key(body), written == body);
@@ -1551,3 +1554,5 @@ fn main():
 mod method_evidence;
 
 mod alias_evidence;
+
+mod subject_evidence;

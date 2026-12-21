@@ -81,7 +81,7 @@ impl Checker<'_> {
         if !heads.is_empty() {
             for p in &sig.projections {
                 if !p.name.starts_with("#extent#") { continue; }
-                let Some(of) = heads[p.parameter as usize] else { continue };
+                let Some(of) = self.layouts.partial(p.receiver, sig.definition, &heads)? else { continue };
                 let mut args = Vec::new();
                 for &t in &p.arguments {
                     let Some(t) = self.layouts.partial(t, sig.definition, &heads)? else { break };

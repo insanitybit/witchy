@@ -445,3 +445,24 @@ connect the text check to that judgment. The model takes the two
 implementations and the alias shape as inputs. Deriving that
 environment from source, expanding arbitrary aliases and checking
 general arithmetic in Rust remain outside these proofs.
+
+## Forwarded projection receivers
+
+`Subject.lean` reads 360 `subject-v1` lines from the same offline
+command. Each program calls a generic relay which forwards a direct,
+wrapped or shared receiver. The two functions have different binder
+scopes. Successful lines give the shape, both receiver slots, the
+closed type, the selected Layout input, both width slots and the
+closed comparison. For example, the second line is
+`subject-v1 1 wrapped p0.0 p1.0 Packet Layout U64 WIDTH p0.2 p1.2 1 ≥ 0`.
+The producer also checks slot 1 for the threshold and the substitutions
+on both edges. A refusal ends with `reject missing` for an absent
+implementation or `reject range` for an insufficient width.
+
+`Subject.forward_eq` and `bind_qualified` describe substitution.
+`Subject.verified` relates the exact accepted row to a unique matching
+equation and its threshold test or to the absence of a match. An
+ambiguous or inconsistent environment produces no valid row. One
+group has equal widths for every receiver and both trait inputs.
+The equations, the origin of a shared reference and the connection
+between source and this term language still need separate justification.

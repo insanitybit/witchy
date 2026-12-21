@@ -252,7 +252,7 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
                 for (ty, _) in constraints { read(vec![ty], &[], &[], Some(("Self", name))); }
             }
             D::Impl {
-                target: Type::Named(owner, _),
+                target,
                 implements,
                 methods,
                 generics,
@@ -260,9 +260,10 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
                 predicates,
                 ..
             } => {
+                let owner = match target { Type::Named(n, _) => n.as_str(), _ => "Self" };
                 for (f, _) in methods {
                     let outer = (!generics.is_empty()).then_some((generics.as_slice(), bounds.as_slice()));
-                    function(f, outer, implements.as_ref().map(|t| (owner.as_str(), t.as_str())))?;
+                    function(f, outer, implements.as_ref().map(|t| (owner, t.as_str())))?;
                 }
                 for (ty, _) in predicates { read(vec![ty], generics, bounds, None); }
             }
@@ -356,7 +357,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         let D::Impl {
             implements: Some(name),
             trait_arguments,
-            target: Type::Named(owner, _),
+            target,
             methods,
             bounds,
             generics,
@@ -370,6 +371,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         let Some((required, parameters)) = tables.get(name) else {
             continue;
         };
+        let owner = match target { Type::Named(n, _) => n.as_str(), _ => "Self" };
         let slots = generics.iter().zip(bounds.iter()).filter_map(|(n, b)|
             crate::parser::const_generics::scalar_bound(b).map(|k| (n.as_str(), k))).collect();
         let mut entries = required.clone();
@@ -534,6 +536,62 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
 
 pub(super) const ALIAS: &str = "Witchy#Alias#";
 
+// An alias has a closed list of supertraits. Resolve short reads
+// against that list once, before any caller can add a competing
+// application or identify two previously distinct type arguments.
+pub(super) fn qualify_aliases(
+    program: &a::Program,
+    traits: &mut BTreeMap<String, super::Trait>,
+) -> Result<(), Diagnostic> {
+    for d in &program.declarations {
+        let D::Trait { name, supers, constraints, span, .. } = d else { continue };
+        if constraints.is_empty() { continue; }
+        let mut own = supers.clone();
+        super::widen("Self", &mut own, traits, span)?;
+        // Parents supply their own, separately scoped clauses at use.
+        own.retain(|bound| !bound.starts_with(ALIAS));
+        let mut clauses = constraints.clone();
+        let mut parameters = [own];
+        requirements(&["Self".into()], &mut parameters, &mut clauses, span, traits)?;
+        let mut pending: Vec<_> = clauses.iter_mut().map(|(ty, _)| ty).collect();
+        while let Some(ty) = pending.pop() {
+            let Type::Named(path, children) = ty else { continue };
+            if let Some(item) = path.strip_prefix("Self.#extent#") {
+                let owner = owner("Self", &parameters[0], item, None, Some("U64"), traits, span)?;
+                let (head, args, _) = crate::parser::parse_bound(&owner)?;
+                *path = format!("#as:#extent#{item}");
+                *children = vec![Type::Named("Self".into(), vec![]), Type::Named(head, args)];
+            } else {
+                pending.extend(children);
+            }
+        }
+        traits.get_mut(name).expect("declared trait").constraints = clauses;
+    }
+    Ok(())
+}
+
+pub(super) fn attach(
+    receiver: &Type,
+    bounds: &mut Vec<String>,
+    predicates: &mut Vec<(Type, Vec<String>)>,
+    at: &Range<usize>,
+    traits: &BTreeMap<String, super::Trait>,
+) -> Result<(), Diagnostic> {
+    for bound in bounds.iter() {
+        let Some(applied) = bound.strip_prefix(ALIAS) else { continue };
+        let (head, args, _) = crate::parser::parse_bound(applied)?;
+        let declared = traits.get(&head).filter(|t| t.alias && t.generics.len() == args.len())
+            .ok_or_else(|| refuse(at, "invalid constrained trait alias"))?;
+        let mut names: BTreeMap<_, _> = declared.generics.iter().cloned().zip(args).collect();
+        names.insert("Self".into(), receiver.clone());
+        let mut clauses = declared.constraints.clone();
+        super::instantiate_predicates(&mut clauses, &names)?;
+        predicates.extend(clauses);
+    }
+    bounds.retain(|b| !b.starts_with(ALIAS));
+    Ok(())
+}
+
 pub(super) fn requirements(
     generics: &[String],
     parameters: &mut [Vec<String>],
@@ -546,22 +604,14 @@ pub(super) fn requirements(
         return Ok(());
     }
     for (name, bounds) in generics.iter().zip(parameters.iter_mut()) {
-        for bound in bounds.iter().filter(|s| attached(s)) {
-            let receiver = Type::Named(name.clone(), vec![]);
-            if let Some(applied) = bound.strip_prefix(ALIAS) {
-                let (head, args, _) = crate::parser::parse_bound(applied)?;
-                let declared = traits.get(&head).filter(|t| t.alias && t.generics.len() == args.len())
-                    .ok_or_else(|| refuse(at, "invalid constrained trait alias"))?;
-                let mut names: BTreeMap<_, _> = declared.generics.iter().cloned().zip(args).collect();
-                names.insert("Self".into(), receiver);
-                let mut clauses = declared.constraints.clone();
-                super::instantiate_predicates(&mut clauses, &names)?;
-                predicates.extend(clauses);
-            } else {
-                predicates.push((receiver, vec![bound.clone()]));
-            }
-        }
-        bounds.retain(|b| !attached(b));
+        if !bounds.iter().any(attached) { continue; }
+        let receiver = Type::Named(name.clone(), vec![]);
+        attach(&receiver, bounds, predicates, at, traits)?;
+        bounds.retain(|b| {
+            if !b.starts_with("#test:") { return true; }
+            predicates.push((receiver.clone(), vec![b.clone()]));
+            false
+        });
     }
     let mut ranges = BTreeMap::new();
     for (receiver, bounds) in predicates.iter_mut() {
@@ -586,36 +636,7 @@ pub(super) fn requirements(
             let hi = fields.next().and_then(|v| v.parse().ok()).ok_or_else(invalid)?;
             (item, Some(kind), lo, hi, fields.next())
         };
-        let mut owners = BTreeMap::new();
-        for bound in &parameters[index] {
-            let Some(decl) = traits.get(super::bound_name(bound)) else { continue };
-            let Some(method) = decl.methods.iter().find(|m| m.name == format!("#const#{item}")) else { continue };
-            let (name, inputs, _) = crate::parser::parse_bound(bound)?;
-            let head = Type::Named(name, inputs.clone()).render();
-            owners.insert(head, (decl, method, inputs.len()));
-        }
-        if let Some(wanted) = qualified {
-            owners.retain(|head, _| head == wanted);
-        }
-        if owners.len() > 1 {
-            let choices = owners.keys().map(|head| format!("({root} as {head}).{item}")).collect::<Vec<_>>().join(" or ");
-            return Err(refused(at, format!("ambiguous associated constant predicate: write {choices}")));
-        }
-        let Some((owner, (decl, method, arity))) = owners.pop_first() else {
-            return Err(refuse(at, "no bound declares this associated constant"));
-        };
-        if arity != decl.generics.len() {
-            return Err(refuse(
-                at,
-                "a constant predicate requires a fully resolved trait input",
-            ));
-        }
-        if let Some(kind) = kind && method.result != Type::Named(kind.into(), vec![]) {
-            return Err(refuse(
-                at,
-                "wrong kind in associated constant predicate",
-            ));
-        }
+        let owner = owner(&root, &parameters[index], item, qualified, kind, traits, at)?;
         let entry = ranges
             .entry((index, owner, item.to_owned()))
             .or_insert((0, u64::MAX));
@@ -649,6 +670,122 @@ pub(super) fn requirements(
             Type::Named(generics[i].clone(), vec![]),
             vec![format!("#range:{owner}:{item}:{lo}:{hi}")],
         ));
+    }
+    Ok(())
+}
+
+fn owner(
+    root: &str,
+    parameters: &[String],
+    item: &str,
+    qualified: Option<&str>,
+    kind: Option<&str>,
+    traits: &BTreeMap<String, super::Trait>,
+    at: &Range<usize>,
+) -> Result<String, Diagnostic> {
+    let mut owners = BTreeMap::new();
+    for bound in parameters {
+        let Some(decl) = traits.get(super::bound_name(bound)) else { continue };
+        let Some(method) = decl.methods.iter().find(|m| m.name == format!("#const#{item}")) else { continue };
+        let (name, inputs, _) = crate::parser::parse_bound(bound)?;
+        let head = Type::Named(name, inputs.clone()).render();
+        owners.insert(head, (decl, method, inputs.len()));
+    }
+    if let Some(wanted) = qualified {
+        owners.retain(|head, _| head == wanted);
+    }
+    if owners.len() > 1 {
+        let choices = owners.keys().map(|head| format!("({root} as {head}).{item}")).collect::<Vec<_>>().join(" or ");
+        return Err(refused(at, format!("ambiguous associated constant predicate: write {choices}")));
+    }
+    let Some((owner, (decl, method, arity))) = owners.pop_first() else {
+        return Err(refuse(at, "no bound declares this associated constant"));
+    };
+    if arity != decl.generics.len() {
+        return Err(refuse(
+            at,
+            "a constant predicate requires a fully resolved trait input",
+        ));
+    }
+    if let Some(kind) = kind && method.result != Type::Named(kind.into(), vec![]) {
+        return Err(refused(at, format!(
+            "wrong kind in associated constant predicate: expected a bound declaring `const {item}: {kind}`"
+        )));
+    }
+    Ok(owner)
+}
+
+// A bound on T.Item can itself require T.Item.WIDTH. The first path
+// pass runs before the bound expands in the new output's scope.
+pub(super) fn needs(clauses: &[(Type, Vec<String>)], paths: &mut BTreeSet<String>) {
+    let mut pending: Vec<_> = clauses.iter().map(|(ty, _)| ty).collect();
+    while let Some(ty) = pending.pop() {
+        let Type::Named(name, args) = ty else { continue };
+        if let Some(item) = name.strip_prefix("#as:#extent#")
+            && let [Type::Named(root, inputs), _] = args.as_slice()
+            && inputs.is_empty() {
+            paths.insert(format!("{root}.#extent#{item}"));
+        }
+        pending.extend(args);
+    }
+}
+
+// A comparison from `where Wrapper<T>: Fits<N>` needs the width of
+// Wrapper<T>. The receiver is substituted together with the selected
+// trait inputs. Equal applications in one scope share an output slot.
+pub(super) fn applied(
+    predicates: &mut [(Type, Vec<String>)],
+    written: &super::Written,
+    projections: &mut Vec<a::Projection>,
+    generics: &mut Vec<String>,
+    any: &mut Vec<bool>,
+    bounds: &mut Vec<Vec<String>>,
+    traits: &BTreeMap<String, super::Trait>,
+    at: &Range<usize>,
+) -> Result<(), Diagnostic> {
+    for (operand, _) in predicates {
+        if !matches!(operand, Type::Named(n, _) if n == "Witchy#Operands") { continue; }
+        let mut pending = vec![operand];
+        while let Some(ty) = pending.pop() {
+            if !matches!(ty, Type::Named(name, _) if name.starts_with("#as:#extent#")) {
+                if let Type::Named(_, args) = ty { pending.extend(args); }
+                continue;
+            }
+            let Type::Named(name, args) = &*ty else { unreachable!() };
+            let item = &name["#as:#extent#".len()..];
+            let [source, Type::Named(head, inputs)] = args.as_slice() else {
+                return Err(refuse(at, "expected a qualified associated length"));
+            };
+            if matches!(source, Type::Named(n, v) if v.is_empty() && generics.contains(n)) {
+                continue;
+            }
+            let key = format!("#extent#{item}");
+            let Some(output) = traits.get(head)
+                .filter(|t| t.generics.len() == inputs.len())
+                .and_then(|t| t.outputs.iter().find(|o| o.name == key)) else {
+                return Err(refused(at, format!("no bound declares the associated length `{item}`")));
+            };
+            let mut source = source.clone();
+            written.read(&mut source, at)?;
+            let mut inputs = inputs.clone();
+            for input in &mut inputs { written.read(input, at)?; }
+            let receiver = a::ProjectionRoot::Applied(Box::new(source));
+            if let Some(p) = projections.iter().find(|p| p.receiver == receiver && p.trait_name == *head
+                && p.name == key && p.arguments == inputs) {
+                *ty = p.ty.clone();
+                continue;
+            }
+            if generics.len() >= 4096 { return Err(refuse(at, "associated type expansion exceeds 4096 parameters")); }
+            let slot = format!("{}.{key}#{}", args[0].render(), generics.len());
+            any.push(output.any);
+            bounds.push(super::kinds(output));
+            generics.push(slot.clone());
+            let result = Type::Named(slot, vec![]);
+            projections.push(a::Projection {
+                receiver, trait_name: head.clone(), arguments: inputs, name: key, ty: result.clone(),
+            });
+            *ty = result;
+        }
     }
     Ok(())
 }

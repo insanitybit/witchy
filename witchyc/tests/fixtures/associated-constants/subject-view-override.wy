@@ -1,0 +1,18 @@
+import console
+trait Source:
+    const WIDTH: U64
+    const COPY: U64
+    fn read(self: Self) -> U64
+type Frame:
+    x: Bool
+impl Source for &Frame:
+    const WIDTH: U64 = 42
+    const COPY: U64 = Self.WIDTH
+    fn read(self: &Frame) -> U64:
+        let _ = self
+        return Self.COPY
+fn ask<T>(x: &T) -> U64 where for<'a> &'a T: Source:
+    return x.read()
+fn main(out: Console<Write>):
+    let x = Frame(true)
+    out.print_int(ask(&x))

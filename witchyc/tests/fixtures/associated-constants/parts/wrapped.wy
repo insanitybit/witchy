@@ -1,0 +1,10 @@
+import "widths.wy"
+
+pub type Wrap<A>:
+    item: A
+impl Layout<Bool> for Wrap<Packet>:
+    const WIDTH: U64 = 2
+impl Layout<Bool> for Wrap<U64>:
+    const WIDTH: U64 = 7
+impl Layout<U64> for Wrap<Packet>:
+    const WIDTH: U64 = 5

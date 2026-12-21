@@ -2965,6 +2965,9 @@ impl Types {
             _=>t })
     }
     pub fn partial(&mut self,t:Ty,owner:FunctionId,args:&[Option<Ty>])->Result<Option<Ty>> {
+        if let Ty::Param { owner: source, index } = t {
+            return Ok(if source == owner { args[index as usize] } else { Some(t) });
+        }
         let mut needed=vec![false;args.len()];self.parameters_in(t,owner,&mut needed);
         if needed.iter().enumerate().any(|(i,n)|*n&&args[i].is_none()){return Ok(None);}
         // Unused entries retain THEIR real symbolic identity, never a physical stand-in.

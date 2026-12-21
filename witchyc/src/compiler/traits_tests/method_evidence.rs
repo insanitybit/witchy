@@ -30,7 +30,7 @@ fn slots(f: &Function) -> Vec<String> {
     };
     f.outputs.as_ref().unwrap().iter().map(|p| {
         assert!(p.arguments.is_empty());
-        format!("{}.{}.{}={}", p.parameter, p.trait_name, p.name, slot(p.ty))
+        format!("{}.{}.{}={}", slot(p.receiver), p.trait_name, p.name, slot(p.ty))
     }).collect()
 }
 

@@ -2774,7 +2774,11 @@ impl Parser {
                 Kind::Name(word) if word == "Self" => {
                     let view = at >= 2 && matches!(&self.read_token(at - 2).kind, Kind::Name(w) if w == "self") && matches!(self.read_token(at - 1).kind, Kind::Symbol(":"))
                         && matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol("{")));
-                    if blanket && matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol(".")))
+                    let member = matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol(".")));
+                    if member && matches!(written.first().map(|t| &t.kind), Some(Kind::Symbol("&" | "("))) {
+                        // Keep Self.WIDTH on the whole receiver. Replacing
+                        // Self with &T here would instead borrow T.WIDTH.
+                    } else if blanket && member
                         && let [Token { kind: Kind::Name(root), .. }] = written.as_slice() {
                         self.invalidate_checkpoint();
                         self.tokens[at].kind = Kind::Name(format!("{IMPL_SELF}{root}"));

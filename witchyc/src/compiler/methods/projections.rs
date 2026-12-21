@@ -309,7 +309,8 @@ fn demand(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]) -> 
         // An equation is a premise with no new parameter. Count
         // projections directly instead of assuming one slot per item.
         for projection in &decl.projections {
-            let root = decl.parameters.get(projection.parameter as usize)?;
+            let a::ProjectionRoot::Slot(index) = projection.receiver else { return None };
+            let root = decl.parameters.get(index as usize)?;
             let path = format!("{root}.{}", projection.name);
             transfer(paths, decl, args, &path)?;
         }

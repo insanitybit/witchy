@@ -140,7 +140,8 @@ impl Resolve<'_>{
             .map_or((None, key.as_str()), |(owner, key)| (Some(owner), key));
         let mut choices = Vec::new();
         for p in self.projections {
-            if self.generics.get(p.parameter as usize) != Some(root) { continue; }
+            let a::ProjectionRoot::Slot(index) = p.receiver else { continue };
+            if self.generics.get(index as usize) != Some(root) { continue; }
             let Some((item, kind)) = super::methods::scalar(&p.name) else { continue };
             if item != key { continue; }
             let head = a::Type::Named(p.trait_name.clone(), p.arguments.clone()).render();

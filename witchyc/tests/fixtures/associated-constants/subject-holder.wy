@@ -1,0 +1,16 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/wrapped.wy"
+
+type Holder<T, const N: U64> where Wrap<T>: Fits<Bool, N>:
+    packet: T
+fn good<T, const M: U64>(x: &T) -> U64 where Wrap<T>: Fits<Bool, M>:
+    let _ = x
+    return 42
+fn send<T, const N: U64>(h: &Holder<T, N>) -> U64:
+    return good<N>(&h.packet)
+
+fn main(out: Console<Write>):
+    let p = Holder<Packet, 3>(Packet(true))
+    out.print_int(send(&p))

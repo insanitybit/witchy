@@ -1,0 +1,15 @@
+import console
+import "parts/widths.wy"
+
+trait Admit = Layout<Bool> where Self.WIDTH >= 39
+trait Feed:
+    type Item: Admit
+impl Feed for Packet:
+    type Item = Packet
+fn good<T: Any + Feed>(x: &T) -> U64:
+    let _ = x
+    return 42
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p))

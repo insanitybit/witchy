@@ -1,0 +1,16 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/wrapped.wy"
+trait Feed:
+    type Item
+impl Feed for Packet:
+    type Item = Packet
+
+fn good<T: Feed, const M: U64>(x: &T) -> U64 where T.Item: Fits<Bool, M>:
+    let _ = x
+    return 42
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good<3>(&p))

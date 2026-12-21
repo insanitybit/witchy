@@ -247,7 +247,7 @@ impl Checker<'_> {
     /// (a parameter of its own, `I.Item`, or what a bound binds it to, which must agree).
     fn project_into(&mut self,sig:&Signature,solved:&mut Vec<Option<Ty>>)->Result<()> {
         for projection in &sig.projections {
-            let Some(of)=solved[projection.parameter as usize] else { continue };
+            let Some(of) = self.layouts.partial(projection.receiver, sig.definition, solved)? else { continue };
             let mut arguments=Vec::with_capacity(projection.arguments.len());
             for argument in &projection.arguments { if let Some(t)=self.layouts.partial(*argument,sig.definition,solved)? { arguments.push(t); } }
             if arguments.len()!=projection.arguments.len() { continue; }
@@ -257,6 +257,14 @@ impl Checker<'_> {
                 Err(refusal)=>{
                     let n = self.impls.inputs(&projection.trait_name).unwrap_or(arguments.len()).min(arguments.len());
                     self.satisfies(of,&projection.trait_name,&arguments[..n])?;
+                    if let Some(item) = projection.name.strip_prefix("#extent#")
+                        && self.predicates.iter().any(|p| p.receiver == of && p.name == projection.trait_name
+                            && p.arguments == arguments[..n]) {
+                        let who = self.show_type(of);
+                        let head = &projection.trait_name;
+                        return Err(Diagnostic::new("W0402", 0..0, format!(
+                            "the bound on `{who}` provides no evidence for the required `{head}.{item}` relation")));
+                    }
                     return Err(refusal);
                 }
             };

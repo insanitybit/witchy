@@ -1,0 +1,14 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/wrapped.wy"
+
+fn good<T, const M: U64>(x: &T) -> U64 where Wrap<T>: Fits<Bool, M>:
+    let _ = x
+    return 42
+fn relay<A, const N: U64>(x: &A) -> U64:
+    return good<N>(x)
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(relay<3>(&p))

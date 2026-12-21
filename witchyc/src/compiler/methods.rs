@@ -323,9 +323,9 @@ fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
 /// The associated types of these type parameters' bounds, written out: each bound loses what it
 /// binds (`Seq<Item = U64>` is `Seq`), and each associated type left unbound becomes one more
 /// type parameter, after the others, named `Parameter.Name`.
-fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, traits: &BTreeMap<String, Trait>, at: &std::ops::Range<usize>) -> Result<(Vec<a::Projection>, Written), Diagnostic> {
+fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, predicates: &mut Vec<(a::Type, Vec<String>)>, traits: &BTreeMap<String, Trait>, at: &std::ops::Range<usize>) -> Result<(Vec<a::Projection>, Written), Diagnostic> {
     let mut written = Written::default();
-    if !projects(bounds, traits) { return Ok((Vec::new(), written)); }
+    if predicates.is_empty() && !projects(bounds, traits) { return Ok((Vec::new(), written)); }
     // `where` clauses on associated types (`.Item: Show`, parser.rs `where_clauses`), taken
     // out of the bounds: each is for the type parameter its associated type becomes.
     let mut clauses = Vec::new();
@@ -346,6 +346,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
     let mut projections = Vec::new();
     // The parameters written, then those made here, whose own bounds may give more
     // (`where I.Item: Seq`).
+    let mut attached_paths = BTreeSet::new();
     let mut from = 0;
     while from < generics.len() {
         let end = generics.len();
@@ -367,9 +368,9 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                         return Err(refused(at, format!("missing generics for associated type `{shown}.{}`: it is a generic associated type (`type {}<{}>`), whose type depends on the step that gives it, so a bound cannot bind it to one type: name it where it is used, `{}.{}<'a>`, with the lifetime of the `&'a mut` it is given by", output.name, output.name, output.lifetimes.join(", "), generics[parameter], output.name)));
                     }
                     if bindings.iter().any(|(name, _)| *name == output.name) { return Err(refused(at, format!("a bound binds each associated type once: `{}` is bound twice in `{bound}`", output.name))); }
-                    if bound_to.is_none() && demand.is_some_and(|paths|
-                        !paths.contains(&format!("{}.{}", generics[parameter], output.name))) {
-                        continue;
+                    if bound_to.is_none() && let Some(paths) = demand {
+                        let key = format!("{}.{}", generics[parameter], output.name);
+                        if !paths.contains(&key) && !attached_paths.contains(&key) { continue; }
                     }
                     found.push((parameter, trait_name.clone(), arguments.clone(), output, bound_to));
                 }
@@ -439,12 +440,21 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                         false
                     });
                     widen(&name, &mut asked, traits, at)?;
+                    if asked.iter().any(|b| b.starts_with(constants::ALIAS)) {
+                        let mut attached = Vec::new();
+                        constants::requirements(std::slice::from_ref(&name), std::slice::from_mut(&mut asked),
+                            &mut attached, at, traits)?;
+                        if demand.is_some() {
+                            constants::needs(&attached, &mut attached_paths);
+                        }
+                        predicates.extend(attached);
+                    }
                     bounds.push(asked);
                     a::Type::Named(name, Vec::new())
                 }
             };
             written.add(spelled, a::Type::Named(trait_name.clone(), arguments.clone()), ty.clone(), bound_to.is_some());
-            projections.push(a::Projection { parameter: *parameter as u32, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
+            projections.push(a::Projection { receiver: a::ProjectionRoot::Slot(*parameter as u32), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
     }
@@ -459,19 +469,24 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
         written.read(&mut projection.ty, at)?;
         for argument in &mut projection.arguments { written.read(argument, at)?; }
     }
+    constants::applied(predicates, &written, &mut projections, generics, any, bounds, traits, at)?;
     Ok((projections, written))
 }
 
 // A premise on a constructed type stays on that complete receiver.
 // Alias expansion and missing input defaults apply in all scopes.
 fn expand_predicates(
-    predicates: &mut [(a::Type, Vec<String>)],
+    predicates: &mut Vec<(a::Type, Vec<String>)>,
     traits: &BTreeMap<String, Trait>,
     at: &std::ops::Range<usize>,
 ) -> Result<(), Diagnostic> {
-    for (receiver, bounds) in predicates {
+    let mut additional = Vec::new();
+    for (receiver, bounds) in predicates.iter_mut() {
         if bounds.first().is_some_and(|s|s.starts_with("#range:") || s.starts_with("Witchy#Compare#")) { continue; }
         widen(&receiver.render(), bounds, traits, at)?;
+        if bounds.iter().any(|b| b.starts_with(constants::ALIAS)) {
+            constants::attach(receiver, bounds, &mut additional, at, traits)?;
+        }
         for bound in bounds {
             let (name, args, bindings) = crate::parser::parse_bound(bound)?;
             let Some(decl) = traits.get(&name) else { return Err(refused(at, format!("unknown trait `{name}` in where clause"))); };
@@ -480,6 +495,7 @@ fn expand_predicates(
             }
         }
     }
+    predicates.extend(additional);
     Ok(())
 }
 
@@ -492,7 +508,7 @@ fn project_method(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &
     forwarded: Option<&BTreeSet<String>>) -> Result<(), Diagnostic> {
     constants::requirements(&f.generics, &mut f.bounds, &mut f.predicates, &f.span, traits)?;
     expand_predicates(&mut f.predicates, traits, &f.span)?;
-    if !projects(&f.bounds, traits) { return Ok(()); }
+    if f.predicates.is_empty() && !projects(&f.bounds, traits) { return Ok(()); }
     let demand = if let Some(used) = forwarded {
         // Only the method's own binders are left here. Self and the
         // enclosing arguments have been applied by defaulted().
@@ -517,7 +533,7 @@ fn project_body(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a
     demand: projections::Demand) -> Result<(), Diagnostic> {
     let at = f.span.clone();
     let before = f.generics.len();
-    let (projections, written) = project(demand.paths.as_ref(), &mut f.generics, &mut f.any, &mut f.bounds, traits, &at)?;
+    let (projections, written) = project(demand.paths.as_ref(), &mut f.generics, &mut f.any, &mut f.bounds, &mut f.predicates, traits, &at)?;
     f.projections = projections;
     written.function(f)?;
     if families::requested_by(&f.bounds, traits) {
@@ -864,6 +880,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             pending.extend(declared.supers.iter().map(|bound| bound_name(bound)));
         }
     }
+    constants::qualify_aliases(&program, &mut traits)?;
     // A requirement on an output must be available for every impl. As for
     // supertraits, reject cyclic derivations before expanding any signatures.
     for (name, declared) in &traits {
@@ -900,7 +917,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     }
     let paths = projections::data_paths(&program.data_bounds, &program.declarations);
     for (data, demand) in program.data_bounds.iter_mut().zip(paths) {
-        let (projections, written) = project(demand.as_ref(), &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
+        let (projections, written) = project(demand.as_ref(), &mut data.parameters, &mut data.any, &mut data.bounds, &mut data.predicates, &traits, &data.span)?;
         data.projections = projections;
         for (receiver, _) in &mut data.predicates { written.read(receiver, &data.span)?; }
         for bound in data.bounds.iter().flatten() {
@@ -1033,7 +1050,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         out.push(a::Declaration::Function(check));
                     } else {
                         let demand = projections::alias(&parameters, &requirements, &program.data_bounds);
-                        project(demand.as_ref(), &mut parameters, &mut any, &mut requirements, &traits, &span)?;
+                        project(demand.as_ref(), &mut parameters, &mut any, &mut requirements, &mut clauses, &traits, &span)?;
                     }
                     continue;
                 }
@@ -1128,14 +1145,14 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     if !method.generics.is_empty() || !method.predicates.is_empty() {
                         widen_all(&method.generics, &mut method.bounds, &traits, &method.span)?;
                         project_function(&mut method, &traits, &program.data_bounds)?;
-                        for p in &mut method.projections { p.parameter += prefix as u32; }
+                        for p in &mut method.projections { p.receiver.prepend(prefix); }
                         method.inherited = prefix;
                         method.nosuspend.splice(..0, std::iter::repeat_n(false, prefix));
                     }
                     method.generics.splice(..0, std::iter::once("Self".to_string()).chain(generics.iter().cloned()).chain(outputs.iter().map(associated)));
                     method.any.splice(..0, std::iter::repeat_n(true, 1 + generics.len()).chain(outputs.iter().map(|o| o.any)));
                     method.bounds.splice(..0, std::iter::once(of_self.clone()).chain(traits[&trait_name].input_bounds.iter().cloned()).chain(outputs.iter().map(kinds)));
-                    method.projections.splice(..0, outputs.iter().map(|output| a::Projection { parameter: 0, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }));
+                    method.projections.splice(..0, outputs.iter().map(|output| a::Projection { receiver: a::ProjectionRoot::Slot(0), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }));
                     if has_families {
                         let mut apps = families::Applications { data: &program.data_bounds, traits: &traits,
                             generics: &mut method.generics, any: &mut method.any, bounds: &mut method.bounds,
@@ -1279,7 +1296,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     // The impl's own associated types (`impl<I: Seq> Seq for Skip<I>` has `I.Item`),
                     // written out in its header, its trait arguments and what it gives.
-                    let (projections, written) = project(demand.paths.as_ref(), &mut generics, &mut any, &mut bounds, &traits, &span)?;
+                    let (projections, written) = project(demand.paths.as_ref(), &mut generics, &mut any, &mut bounds, &mut predicates, &traits, &span)?;
                     for argument in &mut trait_arguments { written.read(argument, &span)?; }
                     for (receiver, _) in &mut predicates { written.read(receiver, &span)?; }
                     for (_, given, at) in &mut outputs { written.read(given, at)?; }
@@ -1418,7 +1435,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         let forwarded = implements.as_ref().filter(|_| index >= explicit_methods)
                             .and_then(|head| provided.get(&crate::parser::default_function(head, &method.name)));
                         project_method(&mut method, &traits, &program.data_bounds, forwarded)?;
-                        for item in &mut method.projections { item.parameter += generics.len() as u32; }
+                        for item in &mut method.projections { item.receiver.prepend(generics.len()); }
                         method.projections.splice(..0, inherited);
                     }
                     method.name = lifted(owner, &method.name, number);
@@ -1454,7 +1471,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
             }
             a::Declaration::Function(mut function) => {
-                if projects(&function.bounds, &traits) {
+                if !function.predicates.is_empty() || projects(&function.bounds, &traits) {
                     project_body(&mut function, &traits, &program.data_bounds, demand)?;
                 }
                 out.push(a::Declaration::Function(function));
