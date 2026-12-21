@@ -9293,3 +9293,20 @@ witness still has to establish every declared bound. Generated names
 here keep their written lifetime parameters. The first implementation
 requires an explicit constructor or concrete call to determine layout,
 matching capture order, and a method without its own type parameters.
+
+## Applied associated families (2026-12-20)
+
+Select by receiver and trait inputs. Keep the family's type inputs
+and U64 lengths in the projection key. An impl equation extends the
+impl's rigid scope with local binders. For a variable array size,
+store the length parameter's index until application. Validate the
+element kind at declaration and check the actual layout after
+substitution. Check typed output requirements using a witness generic
+over the family arguments. Carry a record's required applications into
+a generic caller under the record's argument substitution.
+
+Expose only the requested applications as hidden type slots. A typed
+family contributes no single output argument to every trait call.
+The offline model covers array and boxed array equations with a given
+selection function. Layout, borrowing and implementation selection
+remain separate obligations.

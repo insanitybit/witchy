@@ -416,6 +416,8 @@ pub enum Made {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct Projection {
+    /// Closed U64 inputs of the associated family, in binder order.
+    pub lengths: Vec<u64>,
     /// Which type parameter, by position.
     pub parameter: u32,
     pub trait_name: String,
@@ -425,10 +427,28 @@ pub struct Projection {
     pub ty: Type,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, witchy_library_image::Image)]
+pub enum FamilyKind { Copy, Any, Length }
+
+/// Keep the equation and its own binders together until the implementing
+/// trait is known. The internal marker cannot be written in source.
+pub(crate) fn family_equation(body: Type, params: Vec<(String, FamilyKind)>) -> Type {
+    if params.is_empty() { return body; }
+    let mut terms = vec![body];
+    terms.extend(params.into_iter().map(|(n, kind)| Type::Named(n, match kind {
+        FamilyKind::Copy => vec![],
+        FamilyKind::Any => vec![Type::Named("Any".into(), vec![])],
+        FamilyKind::Length => vec![Type::Named("U64".into(), vec![])],
+    })));
+    Type::Named("#Family".into(), terms)
+}
+
 /// `type Item`, `type Item: Any` or `type Item<'a>` in a trait: a type each impl gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct AssociatedType {
+    /// Rigid inputs, each with its own type or length kind.
+    pub parameters: Vec<(String, FamilyKind)>,
     pub name: String,
     /// Used only when the selected implementation omits the equation.
     pub default: Option<Type>,
@@ -764,6 +784,9 @@ pub fn shape_name<'a>(labels: impl Iterator<Item = &'a str>) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct Implements {
+    /// The equation body is scoped under the impl binders followed by
+    /// the family's own binders. It is never a single output of the impl.
+    pub families: Vec<(String, Vec<(String, FamilyKind)>, Type, bool)>,
     /// The impl's header as a message shows it: `impl Clamp<U64> for Limit`.
     pub header: String,
     pub trait_name: String,

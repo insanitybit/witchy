@@ -1,0 +1,11 @@
+import console
+trait Measure:
+    fn size(self: &Self) -> U64
+trait Storage:
+    type Buffer<T>: Any + Measure
+type Inline:
+    marker: U64
+impl Storage for Inline:
+    type Buffer<T> = T
+fn main(console: Console<Write>):
+    console.print_int(42)

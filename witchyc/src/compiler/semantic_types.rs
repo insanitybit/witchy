@@ -808,6 +808,9 @@ impl Types {
             _ => Err(error("record fields require stored values: loans and capabilities are unsupported")),
         }
     }
+    pub(super) fn boxed_value(&mut self, element: Ty) -> Result<Ty> {
+        Ok(Ty::OwnedBox(self.element_layout_id(element, element == Ty::Unit)?))
+    }
     fn element_layout_id(&mut self, element: Ty, direct: bool) -> Result<u32> {
         // A `Box<Waiter>` is a place a `!Move` value is made in (`memory.try_box_with`); storage
         // reached otherwise (an allocation's cells, a raw pointer, a token) moves values in and out.
@@ -850,7 +853,7 @@ impl Types {
             }
             T::OwnedBox(element) => {
                 let element = self.materialize(element, params)?;
-                Ok(Ty::OwnedBox(self.element_layout_id(element, element == Ty::Unit)?))
+                self.boxed_value(element)
             }
             T::Allocation(element) => {
                 let element = self.materialize(element, params)?;

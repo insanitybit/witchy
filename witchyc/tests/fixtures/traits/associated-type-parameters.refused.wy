@@ -1,6 +1,10 @@
-// Refused: an associated type takes no type parameters.
+// An equation must be valid for each type argument.
 import console
 trait Seq:
     type Item<T>
+type Source:
+    n: U64
+impl Seq for Source:
+    type Item = U64
 fn main(console: Console<Write>):
     console.print_int(1)

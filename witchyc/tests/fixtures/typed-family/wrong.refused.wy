@@ -1,0 +1,17 @@
+import console
+trait Storage:
+    type Buffer<T>: Any
+type Inline:
+    marker: U64
+impl Storage for Inline:
+    type Buffer<T> = [T; 2]
+type Buffers<S: Storage>:
+    short: S.Buffer<U64>
+    flags: S.Buffer<Bool>
+fn get(b: &Buffers<Inline>) -> U64:
+    if b.flags[0]:
+        return b.short[1]
+    return 0
+fn main(console: Console<Write>):
+    let b: Buffers<Inline> = Buffers([1, 42, 12], [true, false])
+    console.print_int(get(&b))

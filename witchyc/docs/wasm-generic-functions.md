@@ -200,3 +200,41 @@ return `Self.Made<'s>` instead. An impl can then give
 `type Made<'s> = impl Readout + 's`. The examples in
 [the opaque fixtures](../tests/fixtures/opaque-alias/) exercise both
 forms with two different borrowing records.
+
+### Associated families with element types and lengths
+
+A storage policy can supply a different buffer representation for
+each element type and length.
+
+```wy
+trait Storage:
+    type Buffer<T, const N: U64>: Any
+
+impl Storage for Inline:
+    type Buffer<E, const M: U64> = [E; M]
+
+impl Storage for Heap:
+    type Buffer<E, const M: U64> = Box<[E; M]>
+
+type Buffers<S: Storage>:
+    short: S.Buffer<U8, 16>
+    long: S.Buffer<U8, 64>
+```
+
+Here `Inline` and `Heap` are record types. The trait's `Any` lets
+the heap policy return an owner. Open the record and consume both
+boxes, as shown in the [storage example](../tests/fixtures/typed-family/storage.wy).
+The element parameter is copied. Write `T: Any` on both declarations
+for a family that accepts owners as inputs.
+
+Use the same parameter kinds in the trait and the impl. Parameter names
+can differ. A typed family can declare a bound such as
+`type Entry<T>: Read<T>` or a default such as `type Item<T> = T`.
+An impl can override that default. Generic callers know only the
+guarantees in the trait.
+
+Lengths here are U64 arguments. The supported length equations are
+arrays and boxed arrays using a length parameter directly. The fixed
+array and total layout limits still apply. A family combining type
+parameters with lifetimes or length-dependent trait guarantees needs
+further checking and is currently refused.

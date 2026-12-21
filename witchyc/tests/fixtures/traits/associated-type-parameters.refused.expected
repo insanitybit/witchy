@@ -1,1 +1,1 @@
-an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters
+missing family parameters

@@ -1,0 +1,6 @@
+trait Storage:
+    type Buffer<T>: Any
+fn invalid<'a, S: Storage>(s: S, b: S.Buffer<&'a U64>) -> S.Buffer<&'a U64>:
+    return b
+fn main():
+    return

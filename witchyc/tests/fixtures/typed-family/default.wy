@@ -1,0 +1,16 @@
+import console
+trait Store:
+    type Item<T> = T
+type Basic:
+    n: U64
+type Other:
+    n: U64
+impl Store for Basic
+impl Store for Other:
+    type Item<A> = [A; 2]
+fn keep<S: Store>(store: S, x: S.Item<U64>) -> S.Item<U64>:
+    return x
+fn main(console: Console<Write>):
+    let x = keep(Basic(0), 40)
+    let y = keep(Other(0), [1, 2])
+    console.print_int(x + y[1])

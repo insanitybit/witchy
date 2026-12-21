@@ -323,6 +323,6 @@ impl<'a> Checker<'a> {
     pub(super) fn project(&mut self, ty: Ty, name: &str, arguments: &[Ty], output: &str) -> Result<Ty> {
         let impls = self.impls;
         let own = Own { definition: self.definition, projections: &self.projections };
-        impls.project(self.layouts, ty, name, arguments, output, Some(&own), 0)
+        impls.project(self.layouts, ty, name, arguments, &[], output, Some(&own), 0)
     }
 }

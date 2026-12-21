@@ -976,15 +976,37 @@ impl Parser {
             Ok((Vec::new(), Vec::new()))
         }
     }
-    /// `<'a>` after an associated type's name: its lifetime parameters, the only kind it takes.
-    fn associated_lifetimes(&mut self, at: &std::ops::Range<usize>) -> Result<Vec<String>, Diagnostic> {
-        if !matches!(self.token().kind, Kind::Symbol("<")) { return Ok(Vec::new()); }
-        let scope = (self.generic_scope.len(), self.lifetime_scope.len());
-        let (lifetimes, generics) = self.generics()?;
-        self.generic_scope.truncate(scope.0);
-        self.lifetime_scope.truncate(scope.1);
-        if !generics.is_empty() || lifetimes.is_empty() { return Err(Diagnostic::new("W0100", at.clone(), "an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters")); }
-        Ok(lifetimes)
+    fn associated_parameters(&mut self, at: &std::ops::Range<usize>) -> Result<(Vec<String>, Vec<(String, FamilyKind)>), Diagnostic> {
+        if !self.symbol("<") { return Ok(Default::default()); }
+        let mut regions = Vec::new();
+        let mut params = Vec::new();
+        self.parameters(">", |parser| {
+            if let Kind::Lifetime(l) = parser.token().kind.clone() {
+                if !params.is_empty() { return Err(parser.error("lifetime parameters come first")); }
+                parser.declare_lifetime(&l, &regions, at)?;
+                parser.take();
+                regions.push(l);
+                return Ok(());
+            }
+            let constant = parser.keyword("const");
+            let name = parser.name()?;
+            if parser.generic_scope.contains(&name) || params.iter().any(|(n,_)| n == &name) || name == "Self" {
+                return Err(parser.error("a family parameter must have a fresh name"));
+            }
+            let kind = if constant {
+                if !parser.symbol(":") || !parser.keyword("U64") { return Err(parser.error("a family length has kind U64")); }
+                FamilyKind::Length
+            } else if parser.symbol(":") {
+                if !parser.keyword("Any") { return Err(parser.error("a family parameter takes a kind, without extra impl requirements")); }
+                FamilyKind::Any
+            } else { FamilyKind::Copy };
+            params.push((name,kind));
+            Ok(())
+        })?;
+        if !regions.is_empty() && !params.is_empty() {
+            return Err(Diagnostic::new("W0100", at.clone(), "a typed family needs a separate lifetime origin"));
+        }
+        Ok((regions,params))
     }
     /// A lifetime parameter declared here: not `'_` or `'static`, and not twice in one list or
     /// over one already in scope (an impl's, in its method).
@@ -1334,6 +1356,13 @@ impl Parser {
         if self.symbol("[") {
             let element = Box::new(self.ty()?);
             if self.symbol(";") {
+                if let Kind::Name(n) = &self.token().kind
+                    && self.generic_scope.iter().any(|g| g.strip_prefix("#length#") == Some(n)) {
+                    let array = Type::Named(format!("#counted#{n}"), vec![*element]);
+                    self.take();
+                    self.expect(Kind::Symbol("]"))?;
+                    return Ok(array);
+                }
                 let length = self.integer()?;
                 self.expect(Kind::Symbol("]"))?;
                 return Ok(Type::Array { element, length });
@@ -1378,17 +1407,7 @@ impl Parser {
                 associated.push('.');
                 associated.push_str(&self.name()?);
             }
-            // `Self.Item<'a>`: a generic associated type given its lifetimes, and nothing else.
-            let mut lifetimes = Vec::new();
-            if self.symbol("<") {
-                lifetimes = self.parameters(">", |parser| {
-                    let Kind::Lifetime(lifetime) = parser.token().kind.clone() else { return Err(parser.error("an associated type is given lifetime arguments only (`Self.Item<'a>`)")); };
-                    let at = parser.take().span.clone();
-                    parser.used_lifetime(&lifetime, &at)?;
-                    Ok(Type::Lifetime(lifetime))
-                })?;
-            }
-            return Ok(Type::Named(format!("{name}.{associated}"), lifetimes));
+            name = format!("{name}.{associated}");
         }
         let recorded = self.uses.len();
         let args = if self.symbol("<") {
@@ -1402,6 +1421,10 @@ impl Parser {
                     return Ok(Type::Lifetime(lifetime));
                 }
                 typed = true;
+                if name.contains('.') && let Kind::Integer(value) = parser.token().kind {
+                    parser.take();
+                    return Ok(Type::Named(format!("#length#{value}"),Vec::new()));
+                }
                 parser.ty()
             })?
         } else {
@@ -1671,8 +1694,9 @@ impl Parser {
                 // `type Item`, `type Item: Any`: a type each impl gives, written `Self.Item`.
                 if self.keyword("type") {
                     let name = self.name()?;
-                    // `type Item<'a>`: a generic associated type, of lifetime parameters only.
-                    let lifetimes = self.associated_lifetimes(&method_span)?;
+                    let (lifetimes, parameters) = self.associated_parameters(&method_span)?;
+                    let outer = self.generic_scope.len();
+                    self.generic_scope.extend(parameters.iter().map(|(n, kind)| if *kind == FamilyKind::Length { format!("#length#{n}") } else { n.clone() }));
                     // Its kind, as a type parameter's: `Any` where an impl may give an owner.
                     let mut any = false;
                     let mut bounds = Vec::new();
@@ -1709,7 +1733,8 @@ impl Parser {
                         Some(value?)
                     } else { None };
                     self.expect(Kind::Newline)?;
-                    outputs.push(AssociatedType { name, default, any, bounds, lifetimes, span: method_span });
+                    self.generic_scope.truncate(outer);
+                    outputs.push(AssociatedType { name, parameters, default, any, bounds, lifetimes, span: method_span });
                     continue;
                 }
                 if matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const") {
@@ -1825,13 +1850,16 @@ impl Parser {
                 if matches!(&self.token().kind, Kind::Name(n) if n == "type") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
                     self.take();
                     let name = self.name()?;
-                    let lifetimes = self.associated_lifetimes(&method_span)?;
+                    let (lifetimes, parameters) = self.associated_parameters(&method_span)?;
+                    let outer = self.generic_scope.len();
+                    self.generic_scope.extend(parameters.iter().map(|(n, kind)| if *kind == FamilyKind::Length { format!("#length#{n}") } else { n.clone() }));
                     if !self.symbol("=") { return Err(Diagnostic::new("W0100", method_span, "an impl gives each associated type of its trait: `type Name = Type`")); }
                     let scope = self.lifetime_scope.len();
                     self.lifetime_scope.extend(lifetimes);
                     let given = if self.keyword("impl") { self.opaque_result() } else { self.ty() };
                     self.lifetime_scope.truncate(scope);
-                    let given = given?;
+                    self.generic_scope.truncate(outer);
+                    let given = family_equation(given?, parameters);
                     self.expect(Kind::Newline)?;
                     outputs.push((name, given, method_span));
                     continue;

@@ -159,6 +159,7 @@ pub(super) fn lower(program: &mut a::Program) -> Result<bool, Diagnostic> {
             let item = format!("#return#{}", method.name);
             required.insert((name.clone(), method.name.clone()), (item.clone(), bounds.clone()));
             outputs.push(a::AssociatedType {
+                parameters: Vec::new(),
                 name: item.clone(),
                 default: None,
                 any: true,

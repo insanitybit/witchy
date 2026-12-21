@@ -154,7 +154,7 @@ pub(super) fn declarations(
         let mut projections = Vec::with_capacity(f.projections.len());
         for projection in &f.projections {
             projections.push(Associated {
-                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
+                lengths: projection.lengths.clone(), parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
                 arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, definition, &f.generics)).collect::<Result<_>>()?,
                 ty: layouts.ty_in(&projection.ty, definition, &f.generics)?,
             });

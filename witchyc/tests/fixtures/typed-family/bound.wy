@@ -1,0 +1,18 @@
+import console
+trait Read<T>:
+    fn value(self: &Self) -> T
+type Cell<T>:
+    inner: T
+impl<T> Read<T> for Cell<T>:
+    fn value(self: &Cell<T>) -> T:
+        return self.inner
+trait Store:
+    type Entry<T>: Read<T>
+type Basic:
+    selector: U64
+impl Store for Basic:
+    type Entry<E> = Cell<E>
+fn unpack<S: Store, T>(store: S, entry: S.Entry<T>, hint: T) -> T:
+    return entry.value()
+fn main(console: Console<Write>):
+    console.print_int(unpack(Basic(0), Cell(42), 0))

@@ -191,10 +191,15 @@ impl Checker<'_> {
             let mut arguments=Vec::with_capacity(projection.arguments.len());
             for argument in &projection.arguments { if let Some(t)=self.layouts.partial(*argument,sig.definition,solved)? { arguments.push(t); } }
             if arguments.len()!=projection.arguments.len() { continue; }
-            let actual=match self.project(of,&projection.trait_name,&arguments,&projection.name) {
+            let own = Own { definition:self.definition, projections:&self.projections };
+            let actual=match self.impls.project(self.layouts,of,&projection.trait_name,&arguments,&projection.lengths,&projection.name,Some(&own),0) {
                 Ok(actual)=>actual,
                 // No impl for these arguments: said as a bound not met is, with the impls the type has.
-                Err(refusal)=>{ self.satisfies(of,&projection.trait_name,&arguments)?; return Err(refusal); }
+                Err(refusal)=>{
+                    let n = self.impls.inputs(&projection.trait_name).unwrap_or(arguments.len()).min(arguments.len());
+                    self.satisfies(of,&projection.trait_name,&arguments[..n])?;
+                    return Err(refusal);
+                }
             };
             if self.layouts.unify(projection.ty,actual,sig.definition,solved).is_err() {
                 let asked=self.layouts.partial(projection.ty,sig.definition,solved)?.unwrap_or(projection.ty);

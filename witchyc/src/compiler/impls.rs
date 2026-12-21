@@ -54,11 +54,15 @@ impl Predicate {
 /// it is, a type parameter of its own (`I.Item`) or what the bound binds it to.
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
-pub(super) struct Associated { pub parameter: u32, pub trait_name: String, pub arguments: Vec<Ty>, pub name: String, pub ty: Ty }
+pub(super) struct Associated { pub lengths: Vec<u64>, pub parameter: u32, pub trait_name: String, pub arguments: Vec<Ty>, pub name: String, pub ty: Ty }
+
+mod family;
+pub(super) use family::Family;
 
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Impl {
+    pub families: Vec<Family>,
     pub trait_name: String,
     /// The name its methods are filed under: the type's, or `#Trait` for an impl for every type.
     pub owner: String,
@@ -198,7 +202,7 @@ impl Impls {
             let Some(&of) = given.get(projection.parameter as usize) else { return Err(error("an associated type of a type parameter that is not given".into())) };
             let mut arguments = Vec::with_capacity(projection.arguments.len());
             for argument in &projection.arguments { arguments.push(types.substitute(*argument, owner, given)?); }
-            let actual = self.project(types, of, &projection.trait_name, &arguments, &projection.name, own, depth + 1)?;
+            let actual = self.project(types, of, &projection.trait_name, &arguments, &projection.lengths, &projection.name, own, depth + 1)?;
             match projection.ty {
                 Ty::Param { owner: whose, index } if whose == owner && index as usize == given.len() => given.push(actual),
                 written => {
@@ -210,12 +214,12 @@ impl Impls {
         Ok(())
     }
     /// `ty`'s associated type `name` of `trait_name<arguments>`.
-    pub fn project(&self, types: &mut Types, ty: Ty, trait_name: &str, arguments: &[Ty], name: &str, own: Option<&Own>, depth: u32) -> Result<Ty> {
+    pub fn project(&self, types: &mut Types, ty: Ty, trait_name: &str, arguments: &[Ty], lengths: &[u64], name: &str, own: Option<&Own>, depth: u32) -> Result<Ty> {
         let shown = trait_name.split('@').next().unwrap_or(trait_name);
         if depth > 32 { return Err(error(format!("the associated type `{name}` of `{shown}` is nested too deep to read here"))); }
         if let Ty::Param { owner, index } = ty {
             let found = own.filter(|own| own.definition == owner).and_then(|own| own.projections.iter()
-                .find(|p| p.parameter == index && p.trait_name == trait_name && p.name == name && p.arguments == arguments));
+                .find(|p| p.parameter == index && p.trait_name == trait_name && p.name == name && p.arguments == arguments && p.lengths == lengths));
             return found.map(|p| p.ty).ok_or_else(|| error(format!("this type parameter is not bound by `{shown}`, so it has no `{name}`: bound it, `T: {shown}`")));
         }
         if types.opaque_return_parts(ty).is_some() {
@@ -224,10 +228,16 @@ impl Impls {
                 .map(|(_, ty)| ty)
                 .ok_or_else(|| error(format!("the opaque return does not bind associated type `{shown}.{name}`")));
         }
+        let arity = if arguments.is_empty() { 0 } else { self.inputs(trait_name).unwrap_or(arguments.len()) };
+        let Some((arguments, family)) = arguments.split_at_checked(arity) else { return Err(error("missing trait inputs".into())); };
         let Some((found, given)) = self.select(types, trait_name, ty, arguments, own, depth)? else {
             let written = types.type_name(ty).unwrap_or_else(|_| "this type".into());
             return Err(error(format!("`{written}` does not implement `{shown}`")));
         };
+        if let Some(equation) = found.families.iter().find(|f| f.name == name) {
+            return equation.instantiate(types, given, family, lengths);
+        }
+        if !family.is_empty() || !lengths.is_empty() { return Err(error(format!("unexpected arguments for associated type `{name}`"))); }
         let Some((_, written)) = found.outputs.iter().find(|(output, _)| output == name) else { return Err(error(format!("`{shown}` has no associated type `{name}`"))) };
         types.substitute(*written, IMPL, &given)
     }

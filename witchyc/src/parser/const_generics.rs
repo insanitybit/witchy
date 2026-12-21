@@ -261,7 +261,11 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         // A method's list is not one: a method has the const parameters of its impl.
         let elsewhere = |from: usize| (from..declaration.len()).find(|i| declares(declaration, *i));
         if !listed {
-            if let Some(stray) = elsewhere(0) {
+            // An associated equation is scoped to its trait. Its length
+            // binder survives parsing and never enters the top-level map.
+            if let Some(stray) = elsewhere(0) && !(matches!(keyword, Some("trait" | "impl"))
+                && declaration[..stray].iter().rev().take_while(|t| !matches!(t.kind, Kind::Newline))
+                    .any(|t| word(Some(t)) == Some("type"))) {
                 return Err(refuse(&declaration[stray], "a const parameter is declared by a function, a type, a trait or an impl, not by a method or a function type: a method has the const parameters of its impl"));
             }
             kept.extend_from_slice(declaration);

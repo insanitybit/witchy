@@ -227,7 +227,8 @@ fn an_impl_gives_each_associated_type_of_its_trait_once(){
     assert!(refused("impl Seq for Holder:\n    type Item = &U64\n    fn first(self: &Holder) -> &U64:\n        return self.first()\n").contains("missing lifetime specifier"));
     with("type Held<'a>:\n    s: &'a Square\n\nimpl<'a> Seq for Held<'a>:\n    type Item = &'a Square\n    fn first(self: &Held<'a>) -> &'a Square:\n        return self.s\n").unwrap();
     with(&format!("{view}impl<T> Seq for Wrap<T>:\n    type Item = T\n    fn first(self: &Wrap<T>) -> T:\n        return self.first()\n\nfn count<I: Seq>(seq: &I) -> U64:\n    return 1\n\nfn run(wrap: Wrap<View>) -> U64:\n    return count(&wrap)\n")).unwrap();
-    assert!(refused("trait Bad:\n    type Item<T>\n").contains("takes lifetime parameters only"));
+    with("trait Family:\n    type Item<T>\nimpl Family for Square:\n    type Item<U> = U\n").unwrap();
+    assert!(refused("trait Family:\n    type Item<T>\nimpl Family for Square:\n    type Item = U64\n").contains("missing family parameters"));
     with("trait Defaulted:\n    type Item = U64\nimpl Defaulted for Square\n").unwrap();
     assert!(refused("trait Bad:\n    type Item = Self.Item\n").contains("cyclic associated type binding"));
     assert!(refused("trait Bad:\n    const SIZE: U64\n").contains("a trait has no associated constants"));
@@ -636,5 +637,36 @@ fn projection_evidence() {
         }
         assert_eq!(result.is_ok(), ty == "U64");
         println!("projection-v1 where Event<{ty}> Encode {}", result.is_ok());
+    }
+
+    let storage = "trait Storage:
+    type Buffer<T, const N: U64>: Any
+type Inline:
+    tag: U64
+type Heap:
+    tag: U64
+impl Storage for Inline:
+    type Buffer<E, const K: U64> = [E; K]
+impl Storage for Heap:
+    type Buffer<E, const K: U64> = Box<[E; K]>
+fn main():
+    return
+";
+    let mut program = super::check::program(&super::parse(storage).unwrap()).unwrap();
+    for policy in ["Inline", "Heap"] {
+        let [implementation] = program.impls.own("Storage", policy) else { panic!("missing storage impl") };
+        for length in [16, 64] {
+            let result = program.impls.project(&mut program.types, implementation.this, "Storage",
+                &[Ty::U64], &[length], "Buffer", None, 0).unwrap();
+            let (boxed, inner) = match result {
+                Ty::OwnedBox(id) => (true, program.types.element_layouts()[id as usize].element),
+                _ => (false, result),
+            };
+            let super::semantic_types::Kind::Array(Ty::U64, width) = program.types.get(inner).unwrap().kind
+                else { panic!("wrong family representation") };
+            assert_eq!(width as u64, length);
+            assert_eq!(boxed, policy == "Heap");
+            println!("projection-v1 family {policy} U64 {width} {boxed}");
+        }
     }
 }

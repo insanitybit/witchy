@@ -187,7 +187,7 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
         let mut projections = Vec::with_capacity(i.projections.len());
         for projection in &i.projections {
             projections.push(Associated {
-                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
+                lengths: projection.lengths.clone(), parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
                 arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<_>>().map_err(placed)?,
                 ty: layouts.ty_in(&projection.ty, IMPL, &i.parameters).map_err(placed)?,
             });
@@ -202,6 +202,10 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
                 _ => return Err(placed(refusal)),
             },
         };
+        let mut families = Vec::new();
+        for (name, params, body, any) in &i.families {
+            families.push(crate::compiler::impls::Family::check(layouts,i,name,params,body,any).map_err(placed)?);
+        }
         let mut outputs = Vec::with_capacity(i.outputs.len());
         for (name, given, any, borrowed) in &i.outputs {
             let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
@@ -236,6 +240,7 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
             }
         }
         impls.add(Impl {
+            families,
             predicates,
             trait_name: i.trait_name.clone(), owner: if blanket { format!("#{}", i.trait_name) } else { i.target.clone() }, blanket, number: i.number,
             parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),

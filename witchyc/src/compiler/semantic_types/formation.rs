@@ -105,7 +105,7 @@ impl Types {
                                 let mut projections = Vec::new();
                                 for item in &data.projections {
                                     projections.push(Associated {
-                                        parameter: item.parameter, trait_name: item.trait_name.clone(),
+                                        lengths: item.lengths.clone(), parameter: item.parameter, trait_name: item.trait_name.clone(),
                                         name: item.name.clone(), arguments: item.arguments.iter().map(|t| types.ty_in(t, owner, names)).collect::<Result<_>>()?,
                                         ty: types.ty_in(&item.ty, owner, names)?,
                                     });
@@ -165,7 +165,7 @@ impl Types {
             let scope = self.formation_scope(ty);
             let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
             let inputs = self.apply_data(&projection.arguments, &data.parameters, &given)?;
-            let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.name, own.as_ref(), 0)?;
+            let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.lengths, &projection.name, own.as_ref(), 0)?;
             if self.lends(actual) || matches!(actual, Ty::Borrow { .. }) {
                 return Err(error("a projected field that borrows needs an explicit lifetime origin"));
             }
