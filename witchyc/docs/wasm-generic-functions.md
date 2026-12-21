@@ -211,6 +211,14 @@ return `Self.Made<'s>` instead. An impl can then give
 [the opaque fixtures](../tests/fixtures/opaque-alias/) exercise both
 forms with two different borrowing records.
 
+An opaque alias can hide the reply from a database adapter. In
+[the adapter](../tests/fixtures/traits/parts/adapter.wy), the
+request must implement `Policy` for the database's key type.
+The [downstream caller](../tests/fixtures/traits/middleware.wy)
+forwards that condition as `where Request<D.Table.Row.Key>: Policy`.
+It can call `present()` on `Response<D>`. It cannot read the
+private field that holds the answer.
+
 ### Associated families with element types and lengths
 
 A storage policy can supply a different buffer representation for

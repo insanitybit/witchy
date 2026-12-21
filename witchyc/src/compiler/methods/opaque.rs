@@ -40,7 +40,14 @@ pub(super) fn prepare(
             if !regions.iter().all(|r| matches!(r, a::Type::Lifetime(l) if f.lifetimes.names.contains(l))) {
                 return Err(refuse(&f.span, "name each captured lifetime on the opaque result"));
             }
-            if f.generics.len() != parameters.len()
+            // Projection witnesses follow the declared inputs. They are
+            // determined by the inputs and do not bind new alias arguments.
+            if f.generics.len() < parameters.len()
+                || f.generics[parameters.len()..].iter().any(|n| {
+                    !n.contains('.') || !f.projections.iter().any(|p| {
+                        matches!(&p.ty, a::Type::Named(witness, args) if witness == n && args.is_empty())
+                    })
+                })
                 || args.len() != parameters.len()
                 || !args.iter().zip(&f.generics).all(|(arg, n)| *arg == a::Type::Named(n.clone(), vec![]))
             {

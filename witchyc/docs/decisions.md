@@ -9440,3 +9440,12 @@ receiver and substituted inputs. Compare both endpoints. Keep
 the shorthand when one application supplies the item. With
 several applications, report the qualified choices and avoid
 assigning an unqualified array length from one of them.
+
+### Projected inputs to opaque producers
+
+A named opaque alias takes the declared inputs in order. Permit
+additional parameters introduced for projections when the producer
+has the corresponding projection witness. Check the body with
+all those parameters in scope. Apply the alias only to its declared
+inputs and still compare the computed hidden type with its seed.
+The database adapter exercises this distinction at three levels.

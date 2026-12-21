@@ -960,10 +960,11 @@ impl Types {
     pub fn named_opaque(&mut self, definition: FunctionId, names: &[String]) -> Result<Option<(String, FunctionId, Ty, Ty)>> {
         let Some(name) = self.opaque_producers.get(&definition.0).cloned() else { return Ok(None); };
         let owner = self.opaque_aliases[&name];
-        if names.len() != self.aliases[&name].0.len() {
+        let arity = self.aliases[&name].0.len();
+        if names.len() < arity {
             return Err(error("opaque producer has unresolved associated parameters"));
         }
-        let inputs = names.iter().map(|n| a::Type::Named(n.clone(), Vec::new())).collect();
+        let inputs = names[..arity].iter().map(|n| a::Type::Named(n.clone(), Vec::new())).collect();
         let published = self.ty_in(&a::Type::Named(name.clone(), inputs), definition, names)?;
         let (_, _, hidden) = self.opaque_return_parts(published).ok_or_else(|| error("missing opaque alias layout"))?;
         Ok(Some((name, owner, published, hidden)))

@@ -1,0 +1,29 @@
+import "database.wy"
+pub trait Status:
+    fn present(self: &Self) -> Bool
+
+type Verdict:
+    hit: Bool
+
+impl Status for Verdict:
+    fn present(self: &Verdict) -> Bool:
+        return self.hit
+
+pub type Response<D> = impl Status
+
+pub trait Policy:
+    fn allow(self: &Self) -> Bool
+
+pub type Request<K>:
+    key: K
+
+impl Policy for Request<U64>:
+    fn allow(self: &Request<U64>) -> Bool:
+        return self.key != 0
+
+impl Policy for Request<Bool>:
+    fn allow(self: &Request<Bool>) -> Bool:
+        return self.key
+
+pub fn find<D: Database>(db: &D, query: Request<D.Table.Row.Key>) -> Response<D> where Request<D.Table.Row.Key>: Policy:
+    return Verdict(query.allow() && matches(db, query.key))

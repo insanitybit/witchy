@@ -1,0 +1,14 @@
+import console
+import "parts/database.wy"
+import "parts/adapter.wy"
+
+fn relay<D: Database>(db: &D, key: D.Table.Row.Key) -> Response<D> where Request<D.Table.Row.Key>: Policy:
+    return find(db, Request(key))
+
+fn main(console: Console<Write>):
+    let a: Store<Sheet<Entry<U64>>> = Store(Sheet(Entry(9)))
+    let b: Store<Sheet<Entry<Bool>>> = Store(Sheet(Entry(false)))
+    let yes = relay(&a, false)
+    let no = relay(&b, false)
+    console.print("${yes.present()}")
+    console.print("${no.present()}")
