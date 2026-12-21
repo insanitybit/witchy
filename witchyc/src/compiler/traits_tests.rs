@@ -704,19 +704,52 @@ fn main():
 
 #[test]
 fn one_path_in_a_branching_schema() {
-    let mut source = String::new();
-    for n in 0..13 {
-        let next = n+1;
-        source.push_str(&format!("trait T{n}:\n    type Left: T{next}\n    type Right: T{next}\n"));
+    for depth in [4, 8, 13] {
+        let mut source = String::new();
+        for n in 0..depth {
+            let next = n+1;
+            source.push_str(&format!("trait T{n}:
+    type Left: T{next}
+    type Right: T{next}
+    fn left(self: Self) -> Self.Left
+    fn right(self: Self) -> Self.Right
+"));
+        }
+        let path = format!("D{}.Value", ".Left".repeat(depth));
+        let chain = ".left()".repeat(depth);
+        source.push_str(&format!("trait T{depth}:
+    type Value
+    fn get(self: Self) -> Self.Value
+type Record<D: T0>:
+    value: {path}
+    input: D
+fn leaf<D: T0>(d: &D, x: {path}) -> {path}:
+    return x
+fn read<D: T0>(r: &Record<D>) -> {path}:
+    return r.value
+fn carry<P: T0>(r: Record<P>) -> Record<P>:
+    return r
+fn deep<D: T0>(d: D) -> {path}:
+    return d{chain}.get()
+fn main():
+    return
+"));
+        let program = super::parse(&source).unwrap();
+        let declarations = super::check::reflect(&program).unwrap();
+        let signature = &declarations.signatures["leaf"];
+        assert_eq!(signature.params[1],signature.result);
+        for name in ["leaf", "read", "carry"] {
+            assert_eq!(declarations.signatures[name].projections.len(), depth + 1);
+        }
+        // Each trait method has two immediate output slots. The
+        // unselected sibling's descendants should never be needed.
+        assert_eq!(declarations.signatures["deep"].projections.len(), depth * 2 + 1);
+        super::check::program(&program).unwrap();
+        let other = source.replacen("d.left()", "d.right()", 1);
+        let error = super::check::program(&super::parse(&other).unwrap()).err().unwrap();
+        let sibling = path.replacen("D.Left", "D.Right", 1);
+        assert!(error.message.contains(&format!("expected `{path}`, found `{sibling}`")), "{}", error.message);
     }
-    let path = format!("D{}.Value", ".Left".repeat(13));
-    source.push_str(&format!("trait T13:\n    type Value\nfn leaf<D: T0>(d: &D, x: {path}) -> {path}:\n    return x\nfn main():\n    return\n"));
-    let program = super::parse(&source).unwrap();
-    let declarations = super::check::reflect(&program).unwrap();
-    let signature = &declarations.signatures["leaf"];
-    assert_eq!(signature.projections.len(),14);
-    assert_eq!(signature.params[1],signature.result);
-    super::check::program(&program).unwrap();
 }
 
 /// Run only in the offline type-model comparison. A rejection must

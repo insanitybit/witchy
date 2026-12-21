@@ -428,7 +428,7 @@ fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data:
     if !projects(&f.bounds, traits) { return Ok(()); }
     let at = f.span.clone();
     let before = f.generics.len();
-    let demand = if data.is_empty() { projections::leaf_paths(f) } else { None };
+    let demand = projections::leaf_paths(f, data, traits);
     let (projections, written) = project(demand.as_ref(), &mut f.generics, &mut f.any, &mut f.bounds, traits, &at)?;
     f.projections = projections;
     written.function(f)?;
@@ -720,7 +720,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     }
     for data in &mut program.data_bounds {
         widen_all(&data.parameters, &mut data.bounds, &traits, &data.span)?;
-        let (projections, written) = project(None, &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
+        let demand = projections::data_paths(data, &program.declarations);
+        let (projections, written) = project(demand.as_ref(), &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
         data.projections = projections;
         for bound in data.bounds.iter().flatten() {
             let Some(declared) = traits.get(bound_name(bound)) else {

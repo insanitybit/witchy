@@ -455,3 +455,11 @@ supplies one serializer returning `Result<U64, Bool>` and another
 returning `Result<Bool, U64>`. Both the default and the override must
 work for any serializer. Swapping the result and error in an
 implementation fails at the method declaration.
+
+### Reading a projected type mismatch
+
+A type parameter can supply several outputs with the same final
+name. For example, `D.Left.Value` and `D.Right.Value` can differ
+even when both implement the same traits. A function promised to
+return the first cannot return the second without an equation.
+A bounded record may store the first without naming the second.

@@ -235,6 +235,13 @@ impl Checker<'_> {
             };
             if self.layouts.unify(projection.ty,actual,sig.definition,solved).is_err() {
                 let asked=self.layouts.partial(projection.ty,sig.definition,solved)?.unwrap_or(projection.ty);
+                if let (Ty::Param { owner: a, index: i }, Ty::Param { owner: b, index: j }) = (actual, asked)
+                    && a == self.definition && b == self.definition
+                    && let (Some(found), Some(wanted)) = (self.generics.get(i as usize), self.generics.get(j as usize))
+                    && !found.contains('#') && !wanted.contains('#')
+                {
+                    return Err(error(format!("associated type mismatch for `{}`: expected `{wanted}`, found `{found}`", projection.name)));
+                }
                 return Err(error(crate::compiler::impls::bound_mismatch(self.layouts,of,&projection.name,actual,asked)));
             }
         }

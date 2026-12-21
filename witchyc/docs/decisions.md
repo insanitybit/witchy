@@ -9461,3 +9461,14 @@ byte. Native uses byte addressing in scratch storage. Evaluate a
 repeat operand once. Pack a static initializer from its evaluated
 byte list, preserving byte order. This enables the 16 and 1024 byte
 storage family with an inline or boxed implementation.
+
+### Paths required by a bounded representation
+
+For plain bounded records, sums and aliases, collect prefixes of
+the written field paths. A caller that merely forwards such a type
+needs its representation paths with the caller's parameter names.
+For chains of receiver-only calls, include all immediate outputs of
+each required signature and follow the output used by the next
+receiver. Other calls and unresolved layouts retain the full
+expansion. The branching test counts witnesses at three depths and
+requires a sibling substitution to fail with both paths named.
