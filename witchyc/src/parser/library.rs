@@ -29,8 +29,9 @@ pub(crate) fn preparing<T>(run: impl FnOnce() -> T) -> (T, Record) {
     (result, RECORD.take().unwrap_or_default())
 }
 
-// A later client can instantiate a library pattern with new arguments.
-// The saved parser only has the expansions for the original arguments.
+// A client can pass a new argument to a scalar function or method.
+// The checkpoint does not carry its argument grammar or ownership of
+// the program's synthetic kind declarations.
 pub(super) fn omit_syntax() {
     RECORD.take();
 }
@@ -367,13 +368,12 @@ pub(super) fn resume(
         state.constants.extend(constants);
         tokens
     };
-    // Match prepare(): specialize after resolving module constants, before
-    // collecting result types. A pattern is recognized by name across files.
-    // If a library token could be one of its uses (or an ordinary function
-    // of the same name), expansion needs the original source of both.
+    // As in prepare(), normalize scalar arguments after resolving
+    // module constants. A matching library word might be a call to
+    // a function or method whose argument interpretation just changed.
     let tokens = if suffix.contains("const") {
-        let (tokens, patterns) = super::const_generics::expand(tokens, &state.constants).ok()?;
-        if patterns.iter().any(|name| tail.words.contains(name)) {
+        let (tokens, names) = super::const_generics::expand(tokens, &state.constants).ok()?;
+        if names.iter().flatten().any(|name| tail.words.contains(name)) {
             standard::trace(|| "syntax miss (client const parameter in prefix)".into());
             return None;
         }

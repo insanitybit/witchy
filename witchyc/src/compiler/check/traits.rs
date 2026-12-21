@@ -343,16 +343,6 @@ impl Checker<'_> {
             }
             [(first, _), rest @ ..] => {
                 let other = rest.iter().map(|(other, _)| *other).find(|other| other != first).unwrap_or(first);
-                let marker = crate::parser::const_generics::MARK;
-                if let (Some((left, _)), Some((right, _))) = (first.split_once(marker), other.split_once(marker))
-                    && left == right {
-                    let headers = found.iter().filter_map(|(head, function)| {
-                        self.impls.own(head, owner).iter().chain(self.impls.blankets(head))
-                            .find(|i| i.method(method) == *function).map(|i| i.header.as_str())
-                    }).collect::<Vec<_>>().join("`, `");
-                    return Err(Diagnostic::new("W0401", at.clone(), format!(
-                        "ambiguous method `{method}` from `{headers}`: use a bound with the intended trait arguments")));
-                }
                 let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
                 Err(Diagnostic::new("W0401", at.clone(), format!("two traits give this type a method `{method}`, `{}` and `{}`: call the one meant as `Trait.{method}(value, ...)`", shown(first), shown(other))))
             }

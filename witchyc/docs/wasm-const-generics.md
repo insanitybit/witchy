@@ -118,8 +118,8 @@ See `const-generics/flags.wy` and `const-generics/default-width.wy`.
 
 ## Scalar arguments
 
-A function using its const parameters as values can have a single
-generic body. For example, `pick<2>(40)` and `pick<99, false>(42)`
+The checker uses one generic body for all choices of the scalar
+parameters, including when a parameter determines an array length. For example, `pick<2>(40)` and `pick<99, false>(42)`
 in [scalar.wy](../tests/fixtures/const-generics/scalar.wy) share a
 definition. Each argument has its own kind and value in the instance
 key. A caller in another module can omit a trailing default.
@@ -353,11 +353,13 @@ a `&Ring<3>` and a `&Ring<6>`.
 - Method-local const parameters support scalar values, linear arguments,
   array lengths and linear static conditions. They cannot yet have
   defaults. Generic methods require static dispatch.
-- An impl cannot be for every length of an array, `impl<const N: U64> Show for [U64; N]`:
-  an array's length is not a use the compiler can list. Wrap the array in a type with
-  the parameter.
-- Two declarations with const parameters cannot share a name, in one file or in two
-  (`two-named.refused.wy`): a use names the pattern by its name alone.
+- A parameter of an impl must appear as an argument of its receiver
+  or trait. A bound alone leaves it undetermined. To implement a
+  trait for many lengths of an array, wrap it in a named type that
+  takes the length as an argument.
+- Two declarations with const parameters cannot share a name, in one
+  file or in two (`two-named.refused.wy`). The compiler looks up the
+  scalar parameters by declaration name before type checking.
 
 `const-generics/basic.wy` and `mixed.wy` run each form.
 

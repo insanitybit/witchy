@@ -9963,3 +9963,19 @@ The stricter cases in generators/kept-inline-part-whole.refused.wy
 and generators/kept-mutable-beside.refused.wy remain. Neither a
 constant length nor a type equation supplies evidence for reassembling
 a split local or preserving the parent of a live reborrow across steps.
+
+### A single declaration for all scalar arguments
+
+Retire the parser queue that wrote one copy of a declaration for
+each tuple of scalar arguments. The generic checker sees the body
+with its own binders even when the program never calls it. The
+instance pass emits reachable substitutions. A named application's
+identity includes its checked arguments. This also removes synthesized
+per-value names from method lookup, overlap checks and diagnostics.
+
+Bind an impl's scalar slots jointly from the receiver and trait inputs.
+A prerequisite can restrict an existing slot. It cannot choose a value
+for a slot absent from both heads. Keep the names of scalar methods in
+the library parser's reuse check. A family alone can introduce a kind
+declaration shared by the program, so a library containing one also
+requires a complete parse when its saved state omits that information.

@@ -40,18 +40,9 @@ pub(super) fn unmark(ts: &mut [Token], scalar: &BTreeSet<String>) -> Result<(), 
 }
 
 impl Pattern {
-    fn scalar(&self) -> bool {
-        let Some(at) = self.name else { return false };
-        let tokens = &self.tokens;
-        if at > 0 && matches!(word(tokens.get(at-1)), Some("type" | "trait")) {
-            return true;
-        }
-        if at == 0 || word(tokens.get(at-1)) != Some("fn")
-            || !(symbol(tokens.get(at+1), "(") || symbol(tokens.get(at+1), "<"))
-        {
-            return false;
-        }
-        true
+    pub(super) fn has_parameters(&self) -> bool {
+        let at = self.name.expect("function name") + 1;
+        symbol(self.tokens.get(at), "(") || symbol(self.tokens.get(at), "<")
     }
 }
 
@@ -198,50 +189,6 @@ pub(super) fn declarations(out: &mut Vec<Token>, at: &Token, kinds: [bool;2]) {
 }
 
 impl Expansion<'_> {
-    // A layout-dependent declaration makes its callers dependent too.
-    // Propagate along reverse edges once. A recursive group of scalar
-    // functions may retain its generic signatures together.
-    pub(super) fn shared_functions(&mut self) {
-        let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let mut pending = Vec::new();
-        // A uniform impl and its nominal type share a header. If
-        // either needs an expanded dependency, keep them together.
-        for p in &self.impls {
-            let (owner, _) = p.of.as_ref().expect("checked impl header");
-            for t in &p.tokens {
-                if let Some(other) = word(Some(t)) && self.named.contains_key(other) && other != owner {
-                    callers.entry(other).or_default().push(owner);
-                }
-            }
-        }
-        for (name, p) in &self.named {
-            if !p.scalar() {
-                pending.push(name.as_str());
-                continue;
-            }
-            self.scalar.insert(name.clone());
-            for (i, t) in p.tokens.iter().enumerate().skip(p.name.unwrap() + 1) {
-                if let Some(other) = word(Some(t)) && self.named.contains_key(other)
-                    && !(symbol(p.tokens.get(i-1), ".") && self.methods.contains(other)) {
-                    callers.entry(other).or_default().push(name);
-                }
-            }
-        }
-        while let Some(name) = pending.pop() {
-            self.scalar.remove(name);
-            if let Some(parents) = callers.remove(name) {
-                for parent in parents {
-                    if self.scalar.remove(parent) { pending.push(parent); }
-                }
-            }
-        }
-        for name in &self.scalar {
-            let p = &self.named[name];
-            self.anchor.get_or_insert_with(|| p.tokens[p.name.unwrap()].clone());
-            for param in &p.consts { self.kinds[usize::from(param.kind == "Bool")] = true; }
-        }
-    }
-
     // Open arguments are checked against the signature of the selected
     // callee, including its intervals. Defaults may repeat an open slot.
     pub(super) fn forwarded(&self, p: &Pattern, at: &Token, args: &[&[Token]]) -> Result<Vec<Token>, Diagnostic> {
@@ -297,7 +244,7 @@ impl Expansion<'_> {
                 // These inputs extend only the equation and its bounds.
                 // Keep the ordered binders for associated_parameters.
                 // A nested nominal application must still see the
-                // forwarded kind before ordinary const expansion.
+                // forwarded kind before argument normalization.
                 let mut family = ts[i..pos].to_vec();
                 let mut params = Vec::new();
                 for j in (i+3..end).filter(|&j| declares(ts, j)) {
@@ -340,9 +287,9 @@ impl Expansion<'_> {
             }
             let domains = sizes::domains(&mut tokens, &consts, self.constants)?;
             let sizes = sizes::check(&tokens, &consts, &domains, self.constants, &BTreeSet::new())?;
-            let method = Pattern { tokens, consts, domains, sizes, name: Some(1), of: None };
-            if !method.scalar() {
-                return Err(refuse(&ts[i+1], "a method const parameter currently needs scalar uses"));
+            let method = Pattern { tokens, consts, domains, sizes, name: Some(1) };
+            if !method.has_parameters() {
+                return Err(refuse(&ts[i+1], "expected the parameters of a method"));
             }
             self.anchor.get_or_insert_with(|| ts[i+1].clone());
             for p in &method.consts { self.kinds[usize::from(p.kind == "Bool")] = true; }

@@ -1,0 +1,17 @@
+import console
+
+trait Width<const N: U64>:
+    fn size(self: &Self) -> U64
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type Holder<T>:
+    item: T
+
+impl<T, const N: U64> Read for Holder<T> where T: Width<N>:
+    fn read(self: &Holder<T>) -> U64:
+        return N
+
+fn main(console: Console<Write>):
+    console.print_int(0)

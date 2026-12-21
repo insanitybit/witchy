@@ -392,21 +392,6 @@ fn headers(
             let Some((owner, method)) = crate::compiler::methods::shown_method(&f.name) else { continue };
             if owner.starts_with('#') || !names.iter().any(|n| n == method) { continue; }
             if impls.own(trait_name, owner).is_empty() {
-                // A numbered trait method has no inherent name. Distinct
-                // fixed const inputs create separate heads of the same
-                // declaration. The overlap pass already checked each head.
-                // Keep unqualified lookup responsible for ambiguities.
-                fn family(s: &str) -> Option<(&str, Option<&str>)> {
-                    let (base, args) = s.split_once(crate::parser::const_generics::MARK)?;
-                    Some((base, args.split_once('@').map(|(_, file)| file)))
-                }
-                if let Some(key) = family(trait_name)
-                    && impls.found_by_trait(owner).iter().any(|other|
-                        family(other) == Some(key)
-                        && impls.own(other, owner).iter().any(|i| i.number.is_some() && i.method(method) == f.name))
-                {
-                    continue;
-                }
                 return Err(error("a type has a method named like one of a trait that has an impl for every type; rename it or implement the trait"));
             }
         }

@@ -191,10 +191,6 @@ impl Size {
         out.push(token(Kind::Symbol(">")));
         out
     }
-
-    pub fn value(&self, args: &[Value]) -> Option<u64> {
-        self.form.at(|slot, _| match args[slot] { Value::U64(n) => n, Value::Bool(_) => unreachable!("checked size parameter") })
-    }
 }
 
 // Remove only size premises, leaving type and trait requirements in
@@ -300,7 +296,7 @@ pub(super) struct Edit {
 
 enum Action {
     Fold(Size),
-    Select { left: Form, op: &'static str, right: Form, arms: [Arm; 2] },
+    Select([Arm; 2]),
 }
 
 #[derive(Default)]
@@ -328,7 +324,7 @@ fn compare(x: u64, op: &str, y: u64) -> bool {
 pub(super) fn shared(ts: &mut Vec<Token>, edits: &[Edit], params: &[Parameter]) {
     for edit in edits.iter().rev() {
         let arms = match &edit.action {
-            Action::Select { arms, .. } => arms,
+            Action::Select(arms) => arms,
             Action::Fold(size) => {
                 let at = &ts[edit.range.start];
                 // A normalized argument with one unit coefficient is
@@ -364,32 +360,6 @@ pub(super) fn shared(ts: &mut Vec<Token>, edits: &[Edit], params: &[Parameter]) 
             }
         }
     }
-}
-
-// An arm's edits are relative to its own slice. Select before evaluating
-// any folds, since an unselected subtraction might be undefined here.
-pub(super) fn apply(tokens: &mut Vec<Token>, edits: &[Edit], args: &[Value]) -> Result<(), Diagnostic> {
-    for edit in edits.iter().rev() {
-        let start = edit.range.start;
-        let invalid = || refuse(&tokens[start], "size expression cannot be represented");
-        let replacement = match &edit.action {
-            Action::Fold(size) => {
-                let mut t = tokens[start].clone();
-                t.kind = Kind::Integer(size.value(args).ok_or_else(invalid)?);
-                t.span.end = tokens[edit.range.end - 1].span.end;
-                vec![t]
-            }
-            Action::Select { left, op, right, arms } => {
-                let eval = |t: &Form| t.at(|slot, _| number(args[slot])).ok_or_else(invalid);
-                let arm = &arms[usize::from(!compare(eval(left)?, op, eval(right)?))];
-                let mut body = tokens[arm.body.clone()].to_vec();
-                apply(&mut body, &arm.edits, args)?;
-                body
-            }
-        };
-        tokens.splice(edit.range.clone(), replacement);
-    }
-    Ok(())
 }
 
 // Intersect a single-variable comparison with the incoming interval.
@@ -508,7 +478,7 @@ impl Branches<'_> {
                 }
                 start = close + 1;
             }
-            edits.push(Edit { range: end..start, action: Action::Select { left, op, right, arms } });
+            edits.push(Edit { range: end..start, action: Action::Select(arms) });
         }
         Ok(edits)
     }

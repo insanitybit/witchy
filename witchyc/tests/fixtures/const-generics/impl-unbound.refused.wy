@@ -1,5 +1,4 @@
-// An impl is written out for the numbers its type is used with, so each of its const
-// parameters is one of the type's const arguments.
+// No receiver or trait argument determines N.
 import console
 
 trait Sized:
