@@ -1,0 +1,33 @@
+import console
+trait Fetch<K, const N: U64>:
+    fn read(self: &Self, k: K) -> U64
+type A:
+    n: U64
+type B:
+    n: U64
+trait Tagged:
+    fn tag(self: &Self) -> U64
+impl Tagged for A:
+    fn tag(self: &A) -> U64:
+        return self.n
+impl Tagged for B:
+    fn tag(self: &B) -> U64:
+        return self.n
+
+impl<T: Tagged> Fetch<U64, 1> for T:
+    fn read(self: &T, k: U64) -> U64:
+        return 11
+impl Fetch<U64, 1> for A:
+    fn read(self: &A, k: U64) -> U64:
+        return 22
+
+fn use_it<R: Fetch<U64, 1>>(r: &R) -> U64:
+    return r.read(1)
+fn second<R: Fetch<U64, 2>>(r: &R) -> U64:
+    return r.read(1)
+fn main(console: Console<Write>):
+    let x = A(4)
+    console.print_int(use_it(&x))
+    console.print_int(second(&x))
+    let y = B(4)
+    console.print_int(use_it(&y))

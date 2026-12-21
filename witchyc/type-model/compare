@@ -5,7 +5,6 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
 "$lean_bin/lean" witchyc/type-model/Scope.lean
-"$lean_bin/lean" witchyc/type-model/Coherence.lean
 "$lean_bin/lean" witchyc/type-model/Size.lean
 "$lean_bin/lean" witchyc/type-model/Bytes.lean
 "$lean_bin/lean" witchyc/type-model/Dispatch.lean
@@ -34,3 +33,8 @@ t/test rust --incremental --lib compiler::traits_tests::constant_grid -- --ignor
 grep '^constant-v1 ' "$dir/constant-test" >"$dir/constant-rust"
 diff -u "$dir/constant-lean" "$dir/constant-rust"
 cat "$dir/constant-rust"
+"$lean_bin/lean" --run witchyc/type-model/Coherence.lean >"$dir/impl-lean"
+t/test rust --incremental --lib compiler::traits_tests::implementation_grid -- --ignored --exact --nocapture >"$dir/impl-test" || { cat "$dir/impl-test"; exit 1; }
+grep '^implementation-v1 ' "$dir/impl-test" >"$dir/impl-rust"
+diff -u "$dir/impl-lean" "$dir/impl-rust"
+cat "$dir/impl-rust"

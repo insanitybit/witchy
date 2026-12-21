@@ -9530,3 +9530,12 @@ bindings. Each lexical block has a separate name table. Combine the
 result with input equations before solving. Ordinary checking still
 checks every subsequent use, including incompatible annotations.
 The index is lazy and local to a single stream of tokens.
+
+### Blanket and concrete constant inputs
+
+A numbered implementation method for a distinct constant input of
+the same trait has no inherent name. Check overlap by the full
+head, preserving the declaring module. Refuse an unqualified call
+with multiple applicable heads. Keep the existing check for an
+inherent method hiding a blanket method. Compare the selected
+instances in both declaration orders with the offline head model.

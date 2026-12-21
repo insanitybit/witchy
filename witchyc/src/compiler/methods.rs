@@ -1082,7 +1082,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // A trait with type parameters, or one of two that give the type a method
                     // of one name (or the one that gives a name the type has of its own).
                     // So has each impl for one instance of a type, which may have others beside it.
-                    if one || !declared.generics.is_empty() || (!blanket && !keeps_name(trait_name) && shared(owner, trait_name)) {
+                    if one || !declared.generics.is_empty() || trait_name.contains(crate::parser::const_generics::MARK) || (!blanket && !keeps_name(trait_name) && shared(owner, trait_name)) {
                         // The call traits (`fn(A) -> R`, one for each number of arguments) all give
                         // `call`, and the call-once traits `call_once`: one count for the type's
                         // impls of any of them, and of any traits with a method of one name, so

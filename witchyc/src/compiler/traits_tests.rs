@@ -825,3 +825,64 @@ fn main():
         println!("constant-v1 {seed} {verdict}");
     }
 }
+
+#[test]
+#[ignore = "offline implementation selection comparison"]
+fn implementation_grid() {
+    for seed in 0..64usize {
+        let types = ["U64", "Bool"];
+        let input = types[seed / 2 % 2];
+        let size = 1 + seed % 2;
+        let wanted = types[seed / 8 % 2];
+        let arg = if wanted == "Bool" { "true" } else { "1" };
+        let n = 1 + seed / 4 % 2;
+        let receiver = if seed / 16 % 2 == 0 { "A" } else { "B" };
+        let blanket = "impl<T: Tagged> Fetch<U64, 1> for T:
+    fn read(self: &T, k: U64) -> U64:
+        return 11
+";
+        let exact = format!("impl Fetch<{input}, {size}> for A:
+    fn read(self: &A, k: {input}) -> U64:
+        return 22
+");
+        let heads = if seed < 32 { format!("{blanket}{exact}") } else { format!("{exact}{blanket}") };
+        let source = format!("trait Fetch<K, const N: U64>:
+    fn read(self: &Self, k: K) -> U64
+type A:
+    n: U64
+type B:
+    n: U64
+trait Tagged:
+    fn tag(self: &Self) -> U64
+impl Tagged for A:
+    fn tag(self: &A) -> U64:
+        return self.n
+impl Tagged for B:
+    fn tag(self: &B) -> U64:
+        return self.n
+{heads}
+fn use_it<R: Fetch<{wanted}, {n}>>(r: &R) -> U64:
+    return r.read({arg})
+fn main():
+    let x = {receiver}(4)
+    if use_it(&x) == 0:
+        unreachable
+");
+        let verdict = match super::parse(&source).and_then(|p| super::check::program(&p)) {
+            Ok(logical) => {
+                let plan = super::instances::prepare(logical).unwrap();
+                let methods: Vec<_> = plan.instances.iter().map(|i| i.function.name.as_str())
+                    .filter(|name| name.contains(".read")).collect();
+                match methods.as_slice() {
+                    [only] if only.starts_with("A.") => "exact",
+                    [only] if only.starts_with('#') => "blanket",
+                    _ => panic!("seed {seed}: {methods:?}"),
+                }
+            }
+            Err(e) if e.message.contains("overlaps another") => "overlap",
+            Err(e) if e.message.contains("does not implement") && e.message.contains("Fetch") => "missing",
+            Err(e) => panic!("seed {seed}: {}\n{source}", e.message),
+        };
+        println!("implementation-v1 {seed} {verdict}");
+    }
+}

@@ -157,3 +157,20 @@ example : checked [specific] implementations key = none := by rfl
 example : checked [blanket] (fun _ => none) key = none := by rfl
 
 end Coherence
+
+def main : IO Unit := do
+  for seed in [:64] do
+    let specific : Coherence.Impl := {
+      Coherence.specific with
+        input := some (2 + seed / 2 % 2)
+        arg := some (.size (1 + UInt64.ofNat (seed % 2))) }
+    let query : Coherence.Key := {
+      Coherence.key with
+        receiver := 8 + seed / 16 % 2
+        input := 2 + seed / 8 % 2
+        arg := .size (1 + UInt64.ofNat (seed / 4 % 2)) }
+    let heads := if seed < 32 then [Coherence.blanket, specific] else [specific, Coherence.blanket]
+    let result := match Coherence.select heads query with
+      | none => if Coherence.coherent heads then "missing" else "overlap"
+      | some i => if i.bodyId == Coherence.blanket.bodyId then "blanket" else "exact"
+    IO.println s!"implementation-v1 {seed} {result}"

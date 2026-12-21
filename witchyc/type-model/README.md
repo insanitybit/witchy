@@ -190,7 +190,12 @@ natural numbers, literals and addition. `fulfills` proves the
 contract for all inputs after successful checking. A missing body
 or a body that doubles its argument fails this check.
 
-These two files run as independent Lean examples. They do not read
-Rust evidence yet. The contract example excludes machine overflow,
+The `implementation-v1` comparison runs 64 combinations of two
+declaration orders, receiver types, type inputs and constant inputs.
+Both receivers meet the blanket prerequisite. Rust reports the method
+body reached in the concrete plan or the kind of refusal. Lean uses
+the erased head model to predict selection. The comparison does not
+check the contents of that Rust body. Scope and the method contract
+example still run in Lean alone. The contract example excludes machine overflow,
 borrowed results, recursion, effects and external calls. The
 coherence proof assumes erasure has already taken place.

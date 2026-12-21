@@ -538,3 +538,13 @@ binding. The solver combines lengths of arguments and the result.
 It requires a unique whole-number solution. For example, a result
 length of 8 would require a fractional N. Use explicit size arguments
 when the expected length is hidden inside a larger expression.
+
+### Blanket implementations with different constant inputs
+
+In the [Fetch example](../tests/fixtures/traits/constant-head.wy),
+every tagged receiver implements `Fetch<U64, 1>`. A also implements
+`Fetch<U64, 2>`. The first generic function calls the blanket method
+and the second calls the method specific to A. A call such as
+`x.read(1)` alone cannot choose between the two constant inputs.
+Changing the second declaration to `Fetch<U64, 1>` creates an
+overlap even if no caller uses the method.
