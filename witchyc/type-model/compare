@@ -10,7 +10,14 @@ lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
 "$lean_bin/lean" witchyc/type-model/Dispatch.lean
 "$lean_bin/lean" witchyc/type-model/Inference.lean
 "$lean_bin/lean" witchyc/type-model/Effects.lean
-"$lean_bin/lean" witchyc/type-model/View.lean
+"$lean_bin/lean" -R witchyc/type-model -o "$dir/View.olean" witchyc/type-model/View.lean
+printf '%s\n' 'import View' 'def main := View.printGrid' >"$dir/RunView.lean"
+LEAN_PATH="$dir" "$lean_bin/lean" --run "$dir/RunView.lean" >"$dir/view-lean"
+t/test rust --incremental --lib compiler::traits_tests::view_grid -- --ignored --exact --nocapture >"$dir/view-test" || { cat "$dir/view-test"; exit 1; }
+grep '^view-v1 ' "$dir/view-test" >"$dir/view-rust"
+test "$(wc -l <"$dir/view-lean")" -eq 128
+diff -u "$dir/view-lean" "$dir/view-rust"
+echo 'view-v1 128 comparisons agree'
 "$lean_bin/lean" witchyc/type-model/Rows.lean
 "$lean_bin/lean" witchyc/type-model/Refinement.lean
 "$lean_bin/lean" witchyc/type-model/Lending.lean

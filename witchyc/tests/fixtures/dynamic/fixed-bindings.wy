@@ -1,0 +1,31 @@
+import console
+
+type Item<const K: U64>:
+    buf: [U64; K]
+
+dyn trait Read<const N: U64>:
+    type Item
+    const LEN: U64 = N
+    const DOUBLE: Bool = false
+    fn get(self: &Self) -> Self.Item
+
+type Reader:
+    value: U64
+
+impl Read<2> for Reader:
+    type Item = U64
+    const DOUBLE: Bool = true
+    fn get(self: &Reader) -> U64:
+        return self.value
+
+fn forward<T: Any + Read<2, Item = U64>>(x: &T) -> U64:
+    static if T.DOUBLE:
+        return x.get() + T.LEN * 2
+    else:
+        return x.get() + T.LEN
+
+fn read(x: &dyn Read<2, DOUBLE = true, Item = U64, LEN = 2>) -> U64:
+    return forward(x)
+fn main(console: Console<Write>):
+    let x = Reader(38)
+    console.print_int(read(&x))

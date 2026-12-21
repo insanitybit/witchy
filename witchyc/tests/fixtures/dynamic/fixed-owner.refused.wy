@@ -1,0 +1,26 @@
+import console
+import result
+
+dyn trait Make:
+    type Out: Any
+    fn create(self: &Self, a: &Allocator) -> Self.Out
+type Factory:
+    n: U64
+impl Make for Factory:
+    type Out = Result<Box<U64>, U64>
+    fn create(self: &Factory, a: &Allocator) -> Result<Box<U64>, U64>:
+        return memory.try_box(a, self.n)
+
+fn forward<T: Any + Make>(f: &T, a: &Allocator) -> T.Out:
+    return f.create(a)
+
+fn use_it(f: &dyn Make<Out = Result<Box<U64>, U64>>, a: &Allocator) -> U64:
+    match forward(f, a):
+        Ok(owned):
+            return 42
+        Err(n):
+            return n
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let src = Factory(42)
+    console.print_int(use_it(&src, &allocator))

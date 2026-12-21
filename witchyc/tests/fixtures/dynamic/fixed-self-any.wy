@@ -1,0 +1,20 @@
+import console
+
+dyn trait Reproduce:
+    type CopyOf: Any = Self
+    fn make(self: &Self) -> Self.CopyOf
+
+type Replay:
+    n: U64
+
+impl Reproduce for Replay:
+    fn make(self: &Replay) -> Replay:
+        return *self
+
+fn read(t: &dyn Reproduce<CopyOf = Replay>) -> Replay:
+    return t.make()
+
+fn main(console: Console<Write>):
+    let a = Replay(42)
+    let x = read(&a)
+    console.print_int(x.n)

@@ -1120,3 +1120,77 @@ fn main():
         }
     }
 }
+
+#[test]
+#[ignore = "offline fixed dynamic interface comparison"]
+fn view_grid() {
+    for seed in 0..128usize {
+        let input = ["Request", "Pulse"][seed & 1];
+        let output = ["Response", "Echo"][seed >> 1 & 1];
+        let wanted = ["Request", "Pulse"][seed >> 2 & 1];
+        let result = ["Response", "Echo"][seed >> 3 & 1];
+        let effect = if seed & 16 == 0 { "" } else { " suspends" };
+        let quiet = if seed & 32 == 0 {
+            ""
+        } else {
+            "    nosuspend:\n    "
+        };
+        let body = if seed & 64 == 0 { output } else { "Wrong" };
+        let source = format!(
+            "dyn trait Read<A>:
+    type Out
+    fn get(self: &Self, value: A) -> Self.Out{effect}
+type Request:
+    n: U64
+type Pulse:
+    n: U64
+type Response<T>:
+    n: T
+type Echo<T>:
+    n: T
+type Wrong<T>:
+    n: T
+type Device:
+    id: U64
+impl Read<{input}> for Device:
+    type Out = {output}<U64>
+    fn get(self: &Device, value: {input}) -> {output}<U64>:
+        return {body}(value.n + 1)
+fn through<T: Any + Read<{wanted}, Out = {result}<U64>>>(r: &T) -> {result}<U64>:
+    return r.get({wanted}(41))
+fn read(r: &dyn Read<{wanted}, Out = {result}<U64>>) -> {result}<U64>:
+{quiet}    return through(r)
+fn worker(n: U64) suspends:
+    let d = Device(n)
+    let x = read(&d)
+    if x.n != 42:
+        unreachable
+fn main(allocator: Allocator):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, worker, 1) else Err(back):
+        return
+    let mut task = made
+    match memory.step(&mut task, 0):
+        Ok:
+            memory.finish(task)
+        Err(token):
+            unreachable
+"
+        );
+        let verdict = match super::parse(&source)
+            .and_then(|p| super::check::program(&p))
+            .and_then(super::instances::prepare)
+        {
+            Ok(_) => true,
+            Err(e)
+                if e.message.contains("with a matching implementation")
+                    || e.message.contains("no matching implementation")
+                    || e.message.contains("nosuspend")
+                    || e.message.contains("Wrong") =>
+            {
+                false
+            }
+            Err(e) => panic!("seed {seed}: {}\n{source}", e.message),
+        };
+        println!("view-v1 {seed} {verdict}");
+    }
+}

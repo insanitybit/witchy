@@ -998,38 +998,109 @@ pub fn disposal_order(count: usize, borrows: &[(u32, u32)]) -> Vec<usize> {
     }
 }
 
-/// Fixed view inputs are positional. Output bindings are named, so
-/// their spelling order cannot affect interface identity. Restrict the
-/// private name to ground terms with no module or lifetime scope.
-pub(crate) fn view_suffix(args: &[Type]) -> Option<String> {
-    fn scalar(ty: &Type) -> Option<&str> {
-        let Type::Named(name, children) = ty else { return None };
-        (children.is_empty() && matches!(name.as_str(), "Bool" | "U8" | "U16" | "U32" | "U64" | "I64" | "F64"))
-            .then_some(name)
-    }
-    fn output(ty: &Type) -> Option<String> {
-        match ty {
-            Type::Array { element, length } => Some(format!("array{length}_{}", output(element)?)),
-            _ => Some(scalar(ty)?.to_owned()),
+/// Encode fixed view arguments in the private sum name. Constructor,
+/// arity and lengths delimit each component. Preserve private module
+/// identity without making its suffix part of the sum's own module.
+/// Structural labels and output equations are independent of order.
+pub(crate) fn view_suffix(args: &[Type], scope: &[String]) -> Result<String, &'static str> {
+    const OPEN: &str =
+        "a dynamic view needs fixed types without open parameters or lifetime arguments";
+    fn labels(
+        out: &mut String,
+        kind: char,
+        mut entries: Vec<(&str, Option<&Type>)>,
+        scope: &[String],
+    ) -> Result<(), &'static str> {
+        use std::fmt::Write;
+        entries.sort_unstable_by_key(|(name, _)| *name);
+        let _ = write!(out, "{kind}{}_", entries.len());
+        let mut previous = None;
+        for (name, item) in entries {
+            if name.contains('#') {
+                return Err(OPEN);
+            }
+            if previous == Some(name) {
+                return Err("a dynamic view cannot repeat a field or tag");
+            }
+            previous = Some(name);
+            let _ = write!(out, "{}_{name}", name.len());
+            if let Some(t) = item {
+                key(out, t, scope)?;
+            } else {
+                out.push('v');
+            }
         }
+        Ok(())
+    }
+    fn key(out: &mut String, ty: &Type, scope: &[String]) -> Result<(), &'static str> {
+        use std::fmt::Write;
+        match ty {
+            Type::Unit => out.push('u'),
+            Type::Named(name, parts)
+                if !scope.contains(name)
+                    && name != "Self"
+                    && (!name.contains(['.', '#'])
+                        || name.starts_with("Witchy#U64#")
+                        || name.starts_with("Witchy#Bool#")) =>
+            {
+                let _ = write!(out, "t{}_{}_", parts.len(), name.len());
+                for c in name.chars() {
+                    match c {
+                        '@' => out.push(':'),
+                        '#' => out.push('!'),
+                        ':' | '!' => return Err(OPEN),
+                        _ => out.push(c),
+                    }
+                }
+                for t in parts {
+                    key(out, t, scope)?;
+                }
+            }
+            Type::Array { element, length } => {
+                let _ = write!(out, "a{length}_");
+                key(out, element, scope)?;
+            }
+            Type::Record(fields) => labels(
+                out,
+                'r',
+                fields.iter().map(|(n, t)| (n.as_str(), Some(t))).collect(),
+                scope,
+            )?,
+            Type::Union(tags) => labels(
+                out,
+                's',
+                tags.iter().map(|(n, t)| (n.as_str(), t.as_ref())).collect(),
+                scope,
+            )?,
+            _ => return Err(OPEN),
+        }
+        Ok(())
     }
     let mut suffix = String::new();
     let mut outputs = std::collections::BTreeMap::new();
     for arg in args {
-        if let Type::Named(key, parts) = arg && let Some(name) = key.strip_prefix('=') {
-            let [term] = parts.as_slice() else { return None };
-            if outputs.insert(name, output(term)?).is_some() { return None; }
+        if let Type::Named(label, parts) = arg
+            && let Some(name) = label.strip_prefix('=')
+        {
+            let [term] = parts.as_slice() else {
+                return Err(OPEN);
+            };
+            if outputs.insert(name, term).is_some() {
+                return Err("a dynamic view cannot bind an output twice");
+            }
         } else {
-            if !outputs.is_empty() { return None; }
+            if !outputs.is_empty() {
+                return Err("write the dynamic interface inputs before its output bindings");
+            }
             suffix.push_str("#in#");
-            suffix.push_str(scalar(arg)?);
+            key(&mut suffix, arg, scope)?;
         }
     }
-    for (key, value) in outputs {
+    for (label, term) in outputs {
         suffix.push_str("#out#");
-        suffix.push_str(key);
+        suffix.push_str(label);
         suffix.push('#');
-        suffix.push_str(&value);
+        key(&mut suffix, term, scope)?;
     }
-    Some(suffix)
+    Ok(suffix)
 }

@@ -1,0 +1,23 @@
+import console
+
+dyn trait Sized<const N: U64>:
+    fn width(self: &Self) -> U64
+type Sample:
+    value: U64
+impl Sized<2> for Sample:
+    fn width(self: &Sample) -> U64:
+        return self.value + 2
+impl Sized<4> for Sample:
+    fn width(self: &Sample) -> U64:
+        return self.value + 4
+
+fn show<T: Any + Sized<2>>(x: &T) -> U64:
+    return x.width()
+fn read(x: &dyn Sized<2>) -> U64:
+    return show(x)
+fn other(x: &dyn Sized<4>) -> U64:
+    return x.width()
+fn main(console: Console<Write>):
+    let x = Sample(40)
+    console.print_int(read(&x))
+    console.print_int(other(&x))

@@ -1,0 +1,1 @@
+a borrowed interface needs a `dyn trait Source` with a matching implementation

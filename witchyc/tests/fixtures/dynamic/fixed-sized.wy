@@ -1,0 +1,25 @@
+import console
+
+type Item<const K: U64>:
+    buf: [U64; K]
+
+type Token<const N: U64>:
+    digits: [U64; N]
+dyn trait Source:
+    type Item
+    fn next_value(self: &Self) -> Self.Item
+
+type Small:
+    digits: [U64; 2]
+
+impl Source for Small:
+    type Item = Token<2>
+    fn next_value(self: &Small) -> Token<2>:
+        return Token<2>(self.digits)
+
+fn read(x: &dyn Source<Item = Token<2>>) -> U64:
+    let value = x.next_value()
+    return value.digits[1]
+fn main(console: Console<Write>):
+    let s = Small([1, 42])
+    console.print_int(read(&s))

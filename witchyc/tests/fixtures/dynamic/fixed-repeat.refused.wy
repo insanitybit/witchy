@@ -1,0 +1,22 @@
+import console
+
+dyn trait Fetch:
+    type Pair
+    fn read(self: &Self) -> Self.Pair
+
+type Store:
+    count: U64
+impl Fetch for Store:
+    type Pair = .{count: U64, ready: Bool}
+    fn read(self: &Store) -> .{count: U64, ready: Bool}:
+        return .{count: self.count, ready: true}
+
+fn size(f: &dyn Fetch<Pair = .{ready: Bool, count: U64, ready: Bool}>) -> U64:
+    let v = f.read()
+    if v.ready:
+        return v.count
+    return 0
+
+fn main(console: Console<Write>):
+    let s = Store(42)
+    console.print_int(size(&s))

@@ -1,0 +1,23 @@
+import console
+
+dyn trait Reply:
+    type State
+    fn read(self: &Self) -> Self.State
+
+type Device:
+    count: U64
+impl Reply for Device:
+    type State = .[Ready(U64) | Closed]
+    fn read(self: &Device) -> .[Ready(U64) | Closed]:
+        return .Ready(self.count)
+
+fn poll(d: &dyn Reply<State = .[Closed | Ready(U64) | Ready(U64)]>) -> U64:
+    match d.read():
+        .Ready(value):
+            return value
+        .Closed:
+            return 0
+
+fn main(console: Console<Write>):
+    let d = Device(42)
+    console.print_int(poll(&d))

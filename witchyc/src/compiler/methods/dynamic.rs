@@ -35,6 +35,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
             outputs,
             span,
             generics,
+            type_defaults,
             ..
         } = declaration
         else {
@@ -52,6 +53,9 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
             }
         }
         for (method, at) in methods {
+            if method.name.starts_with("#const#") {
+                continue;
+            }
             if !method.generics.is_empty() {
                 return Err(refuse(
                     at,
@@ -96,6 +100,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 target,
                 trait_arguments,
                 outputs: given,
+                methods: implemented,
                 ..
             } = d
             else {
@@ -104,10 +109,32 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
             if n != name
                 || !params.is_empty()
                 || !lifetimes.names.is_empty()
-                || trait_arguments.len() != generics.len()
             {
                 continue;
             }
+            // Bind the implementation in exactly the same scopes as
+            // static dispatch. A dependent default can mention Self,
+            // other equations and the completed arguments of the trait.
+            let mut trait_arguments = trait_arguments.clone();
+            super::defaults::complete(
+                generics,
+                type_defaults,
+                &mut trait_arguments,
+                Some(target),
+                span,
+            )?;
+            if trait_arguments.len() != generics.len() {
+                continue;
+            }
+            let mut given = given.clone();
+            super::fill_defaults(
+                generics,
+                outputs,
+                target,
+                false,
+                &trait_arguments,
+                &mut given,
+            )?;
             let mut subst = generics
                 .iter()
                 .cloned()
@@ -120,36 +147,62 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                     .iter()
                     .find(|(key, ..)| key == &output.name)
                     .map(|(_, ty, _)| ty.clone())
-                    .or_else(|| {
-                        output
-                            .default
-                            .as_ref()
-                            .map(|term| super::for_type(term, &subst))
-                    })
                 else {
                     break;
                 };
-                fixed.push(Type::Named(format!("={}", output.name), vec![ty.clone()]));
+                // A generated extent is determined by its constant.
+                // It does not add a separate item to the source view.
+                if !output.name.starts_with("#extent#") {
+                    fixed.push(Type::Named(format!("={}", output.name), vec![ty.clone()]));
+                }
                 subst.insert(format!("Self.{}", output.name), ty.clone());
                 bindings.push((output.name.clone(), ty, output.span.clone()));
             }
             if bindings.len() != outputs.len() {
                 continue;
             }
-            let Some(suffix) = super::a::view_suffix(&fixed) else {
+            // constants::prepare resolves each concrete override and
+            // default. Index the interface by the value AND its kind.
+            for (f, _) in implemented {
+                let Some(item) = f.name.strip_prefix("#const#") else {
+                    continue;
+                };
+                let [Statement::Return(Some(value), _)] = f.body.as_slice() else {
+                    return Err(refuse(
+                        span,
+                        "a dynamic view needs a fixed associated constant",
+                    ));
+                };
+                let key = match value.kind {
+                    Expression::Integer(n) => format!("Witchy#U64#{n}"),
+                    Expression::Bool(true) => "Witchy#Bool#T".into(),
+                    Expression::Bool(false) => "Witchy#Bool#F".into(),
+                    _ => {
+                        return Err(refuse(
+                            span,
+                            "a dynamic view needs a fixed associated constant",
+                        ));
+                    }
+                };
+                fixed.push(Type::Named(
+                    format!("={item}"),
+                    vec![Type::Named(key, vec![])],
+                ));
+            }
+            let Ok(suffix) = super::a::view_suffix(&fixed, &[]) else {
                 continue;
             };
             groups
                 .entry(suffix)
-                .or_insert_with(|| (trait_arguments, bindings, subst, Vec::new()))
-                .3
+                .or_insert_with(|| (trait_arguments, bindings, subst, implemented, Vec::new()))
+                .4
                 .push(target);
         }
-        for (suffix, (trait_arguments, bindings, subst, targets)) in groups {
+        for (suffix, (trait_arguments, bindings, subst, implemented, targets)) in groups {
             let module = methods[0].0.module;
             let unique = methods
                 .iter()
-                .any(|(f, _)| matches!(f.parameters[0].1, Type::Borrow { mutable: true, .. }));
+                .any(|(f, _)| matches!(f.parameters.first(), Some((_, Type::Borrow { mutable: true, .. }))));
             for mutable in [false, true] {
                 // A shared loan can expose the read-only portion of a
                 // mixed interface. Give that view inherent forwarders.
@@ -173,6 +226,23 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 let target = Type::Named(owner.clone(), vec![Type::Lifetime(loan.clone())]);
                 let mut forward = Vec::new();
                 for (signature, at) in methods {
+                    if signature.name.starts_with("#const#") {
+                        if !partial {
+                            let Some((value, _)) =
+                                implemented.iter().find(|(f, _)| f.name == signature.name)
+                            else {
+                                return Err(refuse(
+                                    at,
+                                    "missing associated constant in dynamic implementation",
+                                ));
+                            };
+                            let mut f = signature.clone();
+                            f.required = false;
+                            f.body.clone_from(&value.body);
+                            forward.push((f, at.clone()));
+                        }
+                        continue;
+                    }
                     if partial
                         && matches!(
                             signature.parameters[0].1,

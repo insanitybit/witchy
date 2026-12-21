@@ -1,1 +1,1 @@
-a dynamic view needs fixed scalar inputs followed by distinct scalar or fixed array output bindings
+a dynamic view cannot bind an output twice

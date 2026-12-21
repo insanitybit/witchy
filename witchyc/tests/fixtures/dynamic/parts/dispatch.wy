@@ -1,0 +1,17 @@
+pub type Request:
+    count: U64
+pub type Response<T>:
+    reading: T
+pub type Status:
+    reading: U64
+
+pub dyn trait Read<A>:
+    type Out
+    fn get(self: &Self, a: A) -> Self.Out
+
+pub type Up:
+    n: U64
+impl Read<Request> for Up:
+    type Out = Response<U64>
+    fn get(self: &Up, a: Request) -> Response<U64>:
+        return Response(self.n + a.count)

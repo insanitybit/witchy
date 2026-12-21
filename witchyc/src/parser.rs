@@ -1318,13 +1318,38 @@ impl Parser {
         }
         Ok(first)
     }
+    fn scalar_argument(&mut self) -> Option<Type> {
+        let marker = match &self.token().kind {
+            Kind::Integer(value) => format!("Witchy#U64#{value}"),
+            Kind::Name(n) if n == "true" => "Witchy#Bool#T".into(),
+            Kind::Name(n) if n == "false" => "Witchy#Bool#F".into(),
+            _ => return None,
+        };
+        self.take();
+        Some(Type::Named(marker, vec![]))
+    }
     /// One argument of a bound's trait: a type, or `Name = Type`, an associated type bound to
     /// one (kept as the argument `=Name<Type>`, which no source spells; methods.rs takes it out).
     fn bound_argument(&mut self) -> Result<Type, Diagnostic> {
-        if matches!(&self.token().kind, Kind::Name(_)) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("="))) {
+        self.trait_argument(false)
+    }
+    fn view_argument(&mut self) -> Result<Type, Diagnostic> {
+        self.trait_argument(true)
+    }
+    fn trait_argument(&mut self, view: bool) -> Result<Type, Diagnostic> {
+        if matches!(self.token().kind, Kind::Name(_))
+            && self
+                .peek_token(self.cursor + 1)
+                .is_some_and(|t| t.kind == Kind::Symbol("="))
+        {
             let name = self.name()?;
             self.take();
-            return Ok(Type::Named(format!("={name}"), vec![self.ty()?]));
+            let value = if view && let Some(v) = self.scalar_argument() {
+                v
+            } else {
+                self.ty()?
+            };
+            return Ok(Type::Named(format!("={name}"), vec![value]));
         }
         self.ty()
     }
@@ -1403,8 +1428,8 @@ impl Parser {
                 let name = self.name()?;
                 self.type_use(&name, at);
                 let suffix = if self.symbol("<") {
-                    let args = self.parameters(">", Self::bound_argument)?;
-                    view_suffix(&args).ok_or_else(|| self.error("a dynamic view needs fixed scalar inputs followed by distinct scalar or fixed array output bindings"))?
+                    let args = self.parameters(">", Self::view_argument)?;
+                    view_suffix(&args, &self.generic_scope).map_err(|msg| self.error(msg))?
                 } else { String::new() };
                 Type::Named(format!("Dyn#{mutable}#{name}{suffix}"), Vec::new())
             } else { self.ty()? };
@@ -1552,17 +1577,8 @@ impl Parser {
                 return Ok(Type::Lifetime(lifetime));
             }
             typed = true;
-            if family {
-                let scalar = match &parser.token().kind {
-                    Kind::Integer(value) => Some(format!("Witchy#U64#{value}")),
-                    Kind::Name(n) if n == "true" => Some("Witchy#Bool#T".into()),
-                    Kind::Name(n) if n == "false" => Some("Witchy#Bool#F".into()),
-                    _ => None,
-                };
-                if let Some(marker) = scalar {
-                    parser.take();
-                    return Ok(Type::Named(marker, vec![]));
-                }
+            if family && let Some(marker) = parser.scalar_argument() {
+                return Ok(marker);
             }
             parser.ty()
         })

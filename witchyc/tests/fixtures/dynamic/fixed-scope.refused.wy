@@ -1,0 +1,11 @@
+import console
+
+dyn trait Read:
+    type Item
+    fn read(self: &Self) -> Self.Item
+
+fn check<T>(view: &dyn Read<Item = T>) -> T:
+    return view.read()
+
+fn main(console: Console<Write>):
+    console.print_int(42)

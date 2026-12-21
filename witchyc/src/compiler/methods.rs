@@ -623,21 +623,34 @@ fn matches_trait(header: &Header, traits: &BTreeMap<String, Trait>, methods: &mu
 
 /// Read defaults in the trait scope. An explicit equation wins even when
 /// another default refers to it. Never add a default to a caller's bounds.
-fn fill_defaults(declared: &Trait, target: &a::Type, blanket: bool, arguments: &[a::Type], outputs: &mut Vec<(String, a::Type, std::ops::Range<usize>)>) -> Result<(), Diagnostic> {
-    if declared.outputs.iter().all(|item| item.default.is_none()) { return Ok(()); }
-    let mut rename: BTreeMap<_, _> = declared.generics.iter().cloned().zip(arguments.iter().cloned()).collect();
+fn fill_defaults(
+    generics: &[String],
+    items: &[a::AssociatedType],
+    target: &a::Type,
+    blanket: bool,
+    arguments: &[a::Type],
+    outputs: &mut Vec<(String, a::Type, std::ops::Range<usize>)>,
+) -> Result<(), Diagnostic> {
+    if items.iter().all(|item| item.default.is_none()) {
+        return Ok(());
+    }
+    let mut rename: BTreeMap<_, _> = generics
+        .iter()
+        .cloned()
+        .zip(arguments.iter().cloned())
+        .collect();
     rename.insert("Self".into(), target.clone());
     // Substitute trait parameters only in default terms. An override is
     // already in the impl scope and may shadow a trait parameter's name.
     let mut equations = Written::default();
     let bare = match target { a::Type::Named(name, _) if !blanket => name.as_str(), _ => "Self" };
     if blanket {
-        for item in &declared.outputs {
+        for item in items {
             let path = format!("Self.{}", item.name);
             rename.insert(path.clone(), a::Type::Named(path, vec![]));
         }
     }
-    for item in &declared.outputs {
+    for item in items {
         let value = outputs.iter().find(|(name, ..)| *name == item.name)
             .map(|(_, ty, _)| ty.clone())
             .or_else(|| item.default.as_ref().map(|ty| for_type(ty, &rename)));
@@ -647,7 +660,7 @@ fn fill_defaults(declared: &Trait, target: &a::Type, blanket: bool, arguments: &
         }
     }
     for (_, value, at) in outputs.iter_mut() { equations.read(value, at)?; }
-    for item in &declared.outputs {
+    for item in items {
         let Some(default) = item.default.as_ref() else { continue };
         if outputs.iter().any(|(name, ..)| *name == item.name) { continue; }
         let mut value = for_type(default, &rename);
@@ -983,7 +996,15 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 // Detect cycles without relying on which defaults an impl overrides.
                 if outputs.iter().any(|item| item.default.is_some()) {
-                    fill_defaults(&traits[&trait_name], &a::Type::Named("Self".into(), vec![]), false, &arguments, &mut Vec::new())?;
+                    let declared = &traits[&trait_name];
+                    fill_defaults(
+                        &declared.generics,
+                        &declared.outputs,
+                        &a::Type::Named("Self".into(), vec![]),
+                        false,
+                        &arguments,
+                        &mut Vec::new(),
+                    )?;
                 }
                 // A call of this witness checks the actual output using the
                 // ordinary trait solver, including the selected impl's premises.
@@ -1152,7 +1173,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // `?` hands an error of the function's own type back without a call, so this
                     // impl would say what is never asked.
                     if blanket && trait_name == FROM && trait_arguments.first() == Some(&target) { return Err(refuse(&span, "every type is made of itself already: `?` hands an error of the function's own type back as it is")); }
-                    fill_defaults(declared, &target, blanket, &trait_arguments, &mut outputs)?;
+                    fill_defaults(&declared.generics, &declared.outputs, &target, blanket, &trait_arguments, &mut outputs)?;
                     given_outputs(trait_name, declared, &outputs, &span)?;
                     let mut families = Vec::new();
                     for (name, value, at) in &outputs {

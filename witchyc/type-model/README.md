@@ -97,9 +97,23 @@ permission independently of the remaining entries. The theorem
 `authorized` gives the necessary premises of a successful call and the
 identity of its returned loan. The theorem `stale` excludes a retired
 slot. The theorem `mismatch` excludes a change of inputs or output
-equations. The heap and selected witness are inputs. Construction of a
-witness, method contracts, changes to the heap, transfer of a result
-loan, cancellation, cleanup and correctness of dispatch remain open.
+equations.
+
+For a method with one argument and one associated result, `resolve`
+requires the interface declarations and a body for the specific
+receiver and slot. It checks that body against the declared shapes
+and suspension permission. In this fragment methods can add natural
+numbers, wrap or unwrap nominal values and pause with immediate
+resumption. The theorem `resolves` identifies the checked entry and
+loan. The theorem `accepted_runs` shows execution returns the requested
+shape and rules out pauses in a quiet call. The offline `view-v1`
+comparison varies input and output identities, suspension, the caller's
+permission and an incorrect method body across 128 programs.
+
+The catalog, resolved identities and heap are inputs. Arithmetic here
+has no machine overflow. Witness construction, general method contracts,
+heap changes, result loans, cancellation, cleanup and correctness of
+the compiler's dispatch remain open.
 
 ## Associated constants
 

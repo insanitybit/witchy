@@ -177,6 +177,18 @@ impl Expansion<'_> {
                 out.push(token.clone()); at += 1; continue;
             }
             let typed = name.starts_with(|c: char| c.is_ascii_uppercase());
+            // In a bound or a view, the key of an associated equation
+            // may have the same spelling as a generic type. Only the
+            // expression after the equals sign is a use.
+            if typed
+                && at > 0
+                && symbol(tokens.get(at + 1), "=")
+                && (symbol(tokens.get(at - 1), "<") || symbol(tokens.get(at - 1), ","))
+            {
+                out.push(token.clone());
+                at += 1;
+                continue;
+            }
             // A pattern opens the value at its checked type. Spelling
             // the record name here does not form a new application.
             if typed && at > 0 && symbol(tokens.get(at + 1), "(")
@@ -216,6 +228,17 @@ impl Expansion<'_> {
                 at
             };
             let args: Vec<_> = edges.windows(2).map(|pair| &tokens[pair[0] + 1..pair[1]]).collect();
+            // Named associated equations follow all positional inputs.
+            // Normalize nested uses in their values without counting
+            // the equation as a positional constant.
+            let mut equations = Vec::new();
+            let args = if typed && let Some(i) = args.iter().position(|a| symbol(a.get(1), "=")) {
+                equations = self.uses(tokens[edges[i]..close].to_vec())?;
+                equations[0].kind = Kind::Symbol(",");
+                &args[..i]
+            } else {
+                args.as_slice()
+            };
             let scalar = |arg: &[Token]| -> Result<Option<Value>, Diagnostic> {
                 if arg.len() > 1 && arg.iter().all(|t| matches!(t.kind, Kind::Name(_) | Kind::Integer(_) | Kind::Symbol("(" | ")" | "+" | "-" | "*")))
                     && arg.iter().any(|t| matches!(t.kind, Kind::Symbol("+" | "-" | "*"))) {
@@ -233,6 +256,7 @@ impl Expansion<'_> {
                     out.push(tokens[edges[first]].clone());
                 }
                 out.extend(tail);
+                out.extend(equations);
                 out.push(tokens[close].clone());
                 at = close + 1;
                 continue;
@@ -274,7 +298,7 @@ impl Expansion<'_> {
                 return Err(refuse(token, format!("const arguments do not meet the size bounds on `{name}`")));
             }
             let types = if first == 0 { Vec::new() } else { self.uses(tokens[at + 2..edges[first]].to_vec())? };
-            scalar::call(&mut out, token, &tokens[close], types, &values);
+            scalar::call(&mut out, token, &tokens[close], types, &values, equations);
             at = close + 1;
         }
         Ok(out)

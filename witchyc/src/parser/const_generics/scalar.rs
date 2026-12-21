@@ -54,7 +54,14 @@ fn put(out: &mut Vec<Token>, at: &Token, words: impl IntoIterator<Item=Kind>) {
     out.extend(words.into_iter().map(|kind| Token { kind, span: at.span.clone() }));
 }
 
-pub(super) fn call(out: &mut Vec<Token>, start: &Token, end: &Token, types: Vec<Token>, args: &[Value]) {
+pub(super) fn call(
+    out: &mut Vec<Token>,
+    start: &Token,
+    end: &Token,
+    types: Vec<Token>,
+    args: &[Value],
+    equations: Vec<Token>,
+) {
     out.push(start.clone());
     put(out, start, [Kind::Symbol("<")]);
     if !types.is_empty() {
@@ -65,6 +72,7 @@ pub(super) fn call(out: &mut Vec<Token>, start: &Token, end: &Token, types: Vec<
         if i > 0 { put(out, start, [Kind::Symbol(",")]); }
         put(out, start, [marker(value)]);
     }
+    out.extend(equations);
     put(out, end, [Kind::Symbol(">")]);
 }
 

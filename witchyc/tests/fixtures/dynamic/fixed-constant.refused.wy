@@ -1,0 +1,18 @@
+import console
+
+dyn trait Source:
+    const LEN: U64
+    fn width(self: &Self) -> U64
+type Sample:
+    value: U64
+impl Source for Sample:
+    const LEN: U64 = 2
+    fn width(self: &Sample) -> U64:
+        return self.value + 2
+fn show<T: Any + Source>(x: &T) -> U64:
+    return x.width() + T.LEN
+fn read(x: &dyn Source<LEN = 3>) -> U64:
+    return show(x)
+fn main(console: Console<Write>):
+    let x = Sample(38)
+    console.print_int(read(&x))

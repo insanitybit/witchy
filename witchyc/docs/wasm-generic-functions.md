@@ -391,9 +391,19 @@ borrow site. In the [reader example](../tests/fixtures/dynamic/selector.wy),
 also takes a U64 index but returns Bool, so it cannot join this
 view. Even a method such as `size()` with no index argument uses
 the implementation for the chosen input. Give inputs in order,
-then each associated type by name in any order. Write the output
-even when it agrees with a default. These arguments currently
-support scalar inputs and scalar or fixed scalar array outputs.
+then each associated type and constant by name in any order. Write
+each output even when it agrees with a default. Use closed types
+and concrete scalar constants. A view can include named applications,
+fixed arrays, records and sums. It cannot leave a type variable or
+lifetime argument open.
+
+In the [downstream example](../tests/fixtures/dynamic/fixed-module.wy),
+two readers use `Read<Request, Out = Response<U64>>`. A third returns
+`Status`. The same memory layout does not make those answers interchangeable.
+The [constant example](../tests/fixtures/dynamic/fixed-bindings.wy) uses
+`&dyn Read<2, DOUBLE = true, Item = U64, LEN = 2>`. The selected
+implementation overrides `DOUBLE` and inherits `LEN` from its input.
+A generic helper can use both results in a static branch.
 
 The lowering covers concrete implementations of interfaces
 with borrowed receivers and fixed signatures. A view cannot expose
@@ -586,7 +596,10 @@ provides no implementation of the full mixed trait.
 
 An output may also be a fixed array of scalars. In the
 [frame reader](../tests/fixtures/dynamic/frame.wy), a source
-of three words cannot enter a view promising two.
+of three words cannot enter a view promising two. The
+[length example](../tests/fixtures/dynamic/fixed-extent.wy) ties the
+array in the method signature to an associated constant. Passing the
+view on to a generic function preserves the length equation.
 
 ### Widening through a checked call
 

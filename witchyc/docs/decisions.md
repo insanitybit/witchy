@@ -9979,3 +9979,24 @@ for a slot absent from both heads. Keep the names of scalar methods in
 the library parser's reuse check. A family alone can introduce a kind
 declaration shared by the program, so a library containing one also
 requires a complete parse when its saved state omits that information.
+
+### Fixed evidence for borrowed interfaces
+
+Choose the implementations of a borrowed interface by the full input
+list and each named output, including the kind and value of associated
+constants. Use static dispatch's rules to fill implementation defaults.
+Require the view to state the outputs. A concrete implementation with
+the same layout but a different result cannot enter the forwarding
+match. A constant determining an array length fixes that length too.
+
+Encode closed applications in the private sum name with delimiters for
+constructor, arity and name length. Preserve module identity and ignore
+the order of structural labels and named equations. Reject duplicate
+labels, unresolved variables and lifetime arguments. A shared view of
+an interface with mutable methods still offers only the shared slots.
+
+The independent model checks small method bodies against a selected
+catalog entry and proves execution preserves the declared result shape
+and quiet-call guarantee. Its comparison includes wrong bodies as well
+as wrong input and result identities. The catalog and heap are supplied.
+A proof relating them to generated code remains open.
