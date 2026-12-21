@@ -1,0 +1,17 @@
+import console
+trait Spec:
+    const WIDTH: U64
+    const FAST: Bool = true
+trait Small = Spec where Self.WIDTH <= 42, Self.FAST = true
+type Packet:
+    tag: U64
+impl Spec for Packet:
+    const WIDTH: U64 = 43
+type Frame<T: Small>:
+    Full(T)
+    Empty
+fn read<U>(frame: &Frame<U>) -> U64:
+    return U.WIDTH
+fn main(out: Console<Write>):
+    let frame: Frame<Packet> = Full(Packet(0))
+    out.print_int(read(&frame))

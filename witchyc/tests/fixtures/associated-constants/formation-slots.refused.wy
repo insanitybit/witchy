@@ -1,0 +1,15 @@
+import console
+trait SizedKey:
+    const WIDTH: U64
+type Packet<const N: U64>:
+    id: U64
+impl<const N: U64> SizedKey for Packet<N>:
+    const WIDTH: U64 = N
+type Frame<T: SizedKey> where T.WIDTH <= 42:
+    data: T
+fn length<const K: U64>(data: Packet<K>) -> U64 where K <= 43:
+    let frame: Frame<Packet<K>> = Frame(data)
+    return K
+fn main(out: Console<Write>):
+    let f: Frame<Packet<42>> = Frame(Packet<42>(0))
+    out.print_int(length(f.data))

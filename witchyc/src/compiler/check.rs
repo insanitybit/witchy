@@ -77,13 +77,11 @@ fn leading(stmt: &a::Statement) -> Option<std::ops::Range<usize>> {
     };
     (expr.span != (0..0)).then(|| expr.span.clone())
 }
-#[derive(Clone, Copy, PartialEq, witchy_library_image::Image)]
-enum AssociatedValue { Literal(u64), Parameter(usize) }
+use super::impls::AssociatedValue;
 
 #[derive(Clone, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Signature {
-    associated_value: Option<AssociatedValue>,
     predicates: Vec<Predicate>,
     definition: FunctionId,
     pub(super) generics: Vec<String>,

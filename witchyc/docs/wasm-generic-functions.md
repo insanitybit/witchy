@@ -390,6 +390,25 @@ A signature can use an associated length for a fixed scalar array.
 `where E.WIDTH = 4` allows a caller to use its result as `[U8; 4]`.
 A default of four on the trait alone gives no such guarantee.
 
+The same constraint can guard a record, sum, alias or implementation.
+This record names the exact width needed to read the last byte.
+
+~~~wy
+type Frame<T: Encode> where T.WIDTH = 4:
+    packet: T
+    bytes: [U8; T.WIDTH]
+
+fn last<K>(frame: &Frame<K>) -> U8:
+    return frame.bytes[3]
+~~~
+
+A caller forming `Frame<Packet>` must establish that the selected
+implementation has width four. Inside `last` the input provides that
+fact. A bound of at most four would allow shorter packets and would
+not establish the same array type. [The field example](../tests/fixtures/associated-constants/formation-field.wy)
+uses width 42. [The constrained implementation](../tests/fixtures/associated-constants/formation-forward.wy)
+requires both a width limit and a Boolean flag.
+
 ### Rows of fields and tags
 
 A function can work on just the fields it needs and return every field

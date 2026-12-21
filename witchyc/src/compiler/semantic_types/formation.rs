@@ -1,7 +1,7 @@
 //! Formation of a bounded data type. A field can use an associated
 //! output without making that output a caller-chosen type argument.
 use super::*;
-use crate::compiler::impls::{Associated, Impls, Own, Predicate, IMPL};
+use crate::compiler::impls::{Associated, AssociatedValue, ConstInterval, Impls, Own, Predicate, IMPL};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
@@ -37,7 +37,7 @@ impl Types {
     pub(in crate::compiler) fn remember_predicates(&mut self, owner: FunctionId, predicates: &[Predicate], direct: usize) {
         let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) else { return };
         for (i,p) in predicates.iter().enumerate() {
-            if i >= direct || (p.name == "Witchy#ConstU64" && p.interval.is_some()) {
+            if i >= direct || p.interval.is_some() {
                 Arc::make_mut(scope).conditions.push(p.clone());
             }
         }
@@ -148,7 +148,7 @@ impl Types {
                         if sizes::operation(&p.name).is_none() && types.concrete(p.receiver)
                             && p.arguments.iter().all(|&t| types.concrete(t)) {
                             types.require_trait(env.implementations.as_ref().unwrap(), p.receiver,
-                                &p.name, &p.arguments, &p.name, p.universal, 0)?;
+                                &p.name, &p.arguments, &p.name, p.interval.as_deref(), p.universal, 0)?;
                         }
                     }
                 }
@@ -254,7 +254,14 @@ impl Types {
                 given.push(actual);
             } else {
                 let expected = self.ty_in(&projection.ty, IMPL, &data.parameters)?;
-                if self.substitute(expected, IMPL, &given)? != actual {
+                let want = self.substitute(expected, IMPL, &given)?;
+                if want != actual {
+                    if let Some((item, _)) = projection.name.strip_prefix("#extent#").and_then(|s| s.split_once('#')) {
+                        let shown = |t| self.type_name(t).unwrap_or_else(|_| "_".into());
+                        return Err(Diagnostic::new("W0402", 0..0, format!(
+                            "associated length `{}.{item}` on `{}` expected `{}`, found `{}`",
+                            projection.trait_name, data.name, shown(want), shown(actual))));
+                    }
                     return Err(error(format!("associated type `{}` does not meet the bound on `{}`", projection.name, data.name)));
                 }
             }
@@ -312,14 +319,15 @@ impl Types {
     }
 
     fn require_data(&mut self, impls: &Impls, ty: Ty, bound: &str, names: &[String], args: &[Ty], universal: bool) -> Result<()> {
+        let (bound, interval) = ConstInterval::split(bound)?;
         let name = crate::compiler::methods::bound_name(bound);
         let inputs = if bound.contains('<') {
             self.apply_data(&crate::parser::parse_bound(bound)?.1, names, args)?
         } else { Vec::new() };
-        self.require_trait(impls, ty, name, &inputs, bound, universal, 0)
+        self.require_trait(impls, ty, name, &inputs, bound, interval.as_deref(), universal, 0)
     }
 
-    fn require_trait(&mut self, impls: &Impls, ty: Ty, name: &str, inputs: &[Ty], bound: &str, universal: bool, depth: usize) -> Result<()> {
+    fn require_trait(&mut self, impls: &Impls, ty: Ty, name: &str, inputs: &[Ty], bound: &str, required: Option<&ConstInterval>, universal: bool, depth: usize) -> Result<()> {
         if depth > 32 { return Err(error("data bounds are nested too deeply")); }
         let scope = self.formation_scope(ty).or_else(|| {
             // Only inspect the environment belonging to a slot of this
@@ -329,10 +337,11 @@ impl Types {
                 .find_map(|t| self.parameters_of(t).into_iter().find_map(|p| self.formation_scope(p)))
         });
         if let Some((_, env)) = &scope && env.conditions.iter().any(|p|
-            p.receiver == ty && p.name == name && p.arguments == inputs && (!universal || p.universal)) {
+            p.receiver == ty && p.name == name && p.arguments == inputs && (!universal || p.universal)
+                && required.is_none_or(|r| p.interval.as_ref().is_some_and(|d| d.entails(r)))) {
             return Ok(());
         }
-        if let (Ty::Param { owner, index }, Some((_, env))) = (ty, &scope) {
+        if required.is_none() && let (Ty::Param { owner, index }, Some((_, env))) = (ty, &scope) {
             for premise in env.bounds.get(index as usize).into_iter().flatten() {
                 if crate::compiler::methods::bound_name(premise) != name { continue; }
                 if inputs.is_empty() && !premise.contains('<') { return Ok(()); }
@@ -353,6 +362,9 @@ impl Types {
                 applied = format!("{}<{}>", name, terms.join(", "));
                 &applied
             };
+            if let Some(r) = required {
+                return Err(missing_range(bound, r));
+            }
             if let Ty::Param { index, .. } = ty {
                 return Err(error(format!("type parameter {} needs a `{bound}` bound to form this type", index + 1)));
             }
@@ -383,15 +395,51 @@ impl Types {
                     return Err(error(format!("cannot establish the size relation `{op}` for `{}`", found.header)));
                 }
             } else if let Some(kind) = premise.name.strip_prefix("Witchy#Const") {
-                if self.scalar_kind(receiver) != Some(kind) || !inputs.is_empty() || premise.interval.is_some() {
+                if self.scalar_kind(receiver) != Some(kind) || !inputs.is_empty() {
                     return Err(error("cannot establish scalar prerequisite of the impl"));
                 }
+                if let Some(r) = premise.interval.as_deref() && (r.item != "VALUE" || !self.scalar_fits(receiver, r)?) {
+                    return Err(error("cannot establish scalar range of the impl"));
+                }
             } else {
-                self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name, universal || premise.universal, depth + 1)?;
+                self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name,
+                    premise.interval.as_deref(), universal || premise.universal, depth + 1)?;
             }
+        }
+        if let Some(r) = required {
+            let key = found.method(&format!("#const#{}", r.item));
+            let holds = match impls.constants.get(&key) {
+                Some(&AssociatedValue::Literal(value)) => (r.lo..=r.hi).contains(&value),
+                Some(&AssociatedValue::Parameter(slot)) if slot < given.len() => self.scalar_fits(given[slot], r)?,
+                _ => false,
+            };
+            if !holds { return Err(missing_range(bound, r)); }
         }
         Ok(())
     }
+
+    fn scalar_fits(&mut self, ty: Ty, required: &ConstInterval) -> Result<bool> {
+        if let Some(c) = self.constant(ty) {
+            let (lo, hi) = c.range();
+            if required.lo <= lo && hi <= required.hi { return Ok(true); }
+        }
+        if self.scalar_kind(ty) == Some("Bool") {
+            if required.lo == 0 && required.hi >= 1 { return Ok(true); }
+            return Ok(self.formation_scope(ty).is_some_and(|(_, scope)|
+                scope.conditions.iter().any(|p| p.receiver == ty && p.name == "Witchy#ConstBool"
+                    && p.interval.as_ref().is_some_and(|r| r.item == "VALUE" && required.lo <= r.lo && r.hi <= required.hi))));
+        }
+        if self.scalar_kind(ty) != Some("U64") { return Ok(false); }
+        let lo = self.intern_constant(Constant::Number(required.lo))?;
+        let hi = self.intern_constant(Constant::Number(required.hi))?;
+        Ok(self.entails_size(ty, ">=", lo)? && self.entails_size(ty, "<=", hi)?)
+    }
+}
+
+fn missing_range(head: &str, required: &ConstInterval) -> Diagnostic {
+    Diagnostic::new("W0402", 0..0, format!(
+        "associated constant `{head}.{}` expected {}..={} to form this type, found no sufficient bound",
+        required.item, required.lo, required.hi))
 }
 
 fn size_test<'a>(operands: &'a a::Type, bounds: &'a [String]) -> Result<(&'a a::Type, &'a a::Type, &'a str)> {

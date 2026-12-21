@@ -1,0 +1,1 @@
+write (T as Layout<Bool>).WIDTH or (T as Layout<K>).WIDTH

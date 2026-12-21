@@ -9840,3 +9840,20 @@ Check a closed receiver and closed inputs when reading a data
 declaration. Use a stack keyed by the declaration and arguments
 to report a cycle separately from the bound on expanding terms.
 Discard the temporary layouts after checking the declarations.
+
+## Associated constants in formation premises
+
+Resolve the declaring trait and its inputs before combining ranges
+for one receiver and item. Store the selected value with the impl
+table so declaration checking and ordered body checking see the
+same literal or scoped parameter. Substitution of a data argument
+also applies inside the trait head. Recheck the resulting premise
+before expanding an alias, even if expansion erases the argument.
+
+An exact width can determine a fixed scalar array in a field. The
+width of a second application of the same trait remains independent.
+Use the ordinary impl lookup, discharge that impl's own prerequisites
+and then check its associated value. A width constraint cannot decide
+between competing implementations. On a generic receiver only the
+available bounds can establish the fact. Preserve the obligation
+chain through impl checks so circular requirements still fail.

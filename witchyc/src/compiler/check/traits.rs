@@ -66,6 +66,10 @@ impl Checker<'_> {
         self.establish(ty, name, arguments, None, false)
     }
     pub(super) fn require_premise(&mut self, premise: &super::Predicate, ty: Ty, arguments: &[Ty]) -> Result<()> {
+        self.require_under(premise, ty, arguments, None)
+    }
+
+    fn require_under(&mut self, premise: &super::Predicate, ty: Ty, arguments: &[Ty], parent: Option<&Obligation<'_>>) -> Result<()> {
         if premise.name.starts_with("Witchy#Compare#") {
             return self.check_relation(&premise.name, ty, arguments);
         }
@@ -86,16 +90,18 @@ impl Checker<'_> {
             }
             return Ok(());
         }
-        self.establish(ty, &premise.name, arguments, None, premise.universal)?;
+        let universal = premise.universal || parent.is_some_and(|goal| goal.universal);
+        self.establish(ty, &premise.name, arguments, parent, universal)?;
         let Some(required) = &premise.interval else { return Ok(()) };
         if self.predicates.iter().any(|p|p.receiver==ty && p.name==premise.name && p.arguments==arguments
-            && p.interval.as_ref().is_some_and(|given| given.item==required.item && given.lo>=required.lo && given.hi<=required.hi)) {
+            && (!universal || p.universal || !matches!(ty, Ty::Borrow { .. }))
+            && p.interval.as_ref().is_some_and(|given| given.entails(required))) {
             return Ok(());
         }
         if let Some((found,given)) = self.select(&premise.name,ty,arguments)? {
             let key = found.method(&format!("#const#{}",required.item));
             if let Some(sig) = self.signatures.get(&key)
-                && let Some(value) = sig.associated_value {
+                && let Some(&value) = self.impls.constants.get(&key) {
                 let available = match value {
                     AssociatedValue::Literal(n) => Some((n,n)),
                     AssociatedValue::Parameter(index) => {
@@ -284,11 +290,7 @@ impl Checker<'_> {
         }
         for premise in &found.predicates {
             let (receiver, inputs) = premise.apply(self.layouts, IMPL, &given)?;
-            if self.layouts.constant(receiver).is_some() || premise.name.starts_with("Witchy#Compare#") {
-                self.require_premise(premise, receiver, &inputs)?;
-            } else {
-                self.establish(receiver, &premise.name, &inputs, Some(goal), goal.universal || premise.universal)?;
-            }
+            self.require_under(premise, receiver, &inputs, Some(goal))?;
         }
         Ok(())
     }

@@ -285,6 +285,15 @@ fn instantiate_predicates(predicates: &mut [(a::Type, Vec<String>)], names: &BTr
                 instantiate_bounds(std::slice::from_mut(&mut head), names)?;
                 test.push_str(&head);
             }
+        } else if let [test] = bounds.as_mut_slice() && test.starts_with("#range:") {
+            if test.contains('<') {
+                let (head, range) = super::impls::ConstInterval::split(test)?;
+                let mut head = head.to_owned();
+                instantiate_bounds(std::slice::from_mut(&mut head), names)?;
+                if let Some(r) = range {
+                    *test = format!("#range:{head}:{}:{}:{}", r.item, r.lo, r.hi);
+                }
+            }
         } else {
             instantiate_bounds(bounds, names)?;
         }
@@ -297,7 +306,7 @@ fn predicate_keys(predicates: &mut [(a::Type, Vec<String>)], traits: &BTreeMap<S
     let mut keys = BTreeSet::new();
     for (receiver, bounds) in predicates {
         let root = receiver.render();
-        if !bounds.first().is_some_and(|s| s.starts_with("#test:") || s.starts_with("Witchy#Compare#")) { widen(&root, bounds, traits, at)?; }
+        if !bounds.first().is_some_and(|s| s.starts_with("#test:") || s.starts_with("#range:") || s.starts_with("Witchy#Compare#")) { widen(&root, bounds, traits, at)?; }
         for bound in bounds { keys.insert((root.clone(), bound.clone())); }
     }
     Ok(keys)
@@ -473,9 +482,7 @@ fn expand_predicates(
 
 /// A function's own associated types, written out (`project`).
 fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a::DataBounds]) -> Result<(), Diagnostic> {
-    if !f.predicates.is_empty() || f.bounds.iter().flatten().any(|b| b.starts_with("#test:")) {
-        constants::requirements(f,traits)?;
-    }
+    constants::requirements(&f.generics, &mut f.bounds, &mut f.predicates, &f.span, traits)?;
     expand_predicates(&mut f.predicates, traits, &f.span)?;
     if !projects(&f.bounds, traits) { return Ok(()); }
     let at = f.span.clone();
@@ -818,6 +825,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     }
     for data in &mut program.data_bounds {
         widen_all(&data.parameters, &mut data.bounds, &traits, &data.span)?;
+        constants::requirements(&data.parameters, &mut data.bounds, &mut data.predicates, &data.span, &traits)?;
         expand_predicates(&mut data.predicates, &traits, &data.span)?;
         let demand = projections::data_paths(data, &program.declarations);
         let (projections, written) = project(demand.as_ref(), &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
@@ -901,11 +909,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     widen("Self", &mut requirements[0], &traits, &span)?;
                     requirements[0].extend(traits[&trait_name].constraints.iter().cloned());
                     if requirements[0].iter().any(|b|b.starts_with("#test:")) {
-                        let mut test = written(trait_name.clone(), 0, &span, vec![]);
-                        test.generics = parameters.clone();
-                        test.bounds = std::mem::take(&mut requirements);
-                        constants::requirements(&mut test,&traits)?;
-                        requirements = test.bounds;
+                        constants::requirements(&parameters, &mut requirements, &mut Vec::new(), &span, &traits)?;
                     }
                     for bound in &requirements[0] {
                         let (head, args, _) = crate::parser::parse_bound(bound)?;
@@ -1043,6 +1047,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
                 widen_all(&generics, &mut bounds, &traits, &span)?;
+                constants::requirements(&generics, &mut bounds, &mut predicates, &span, &traits)?;
                 expand_predicates(&mut predicates, &traits, &span)?;
                 for (method, at) in &mut methods {
                     widen_all(&method.generics, &mut method.bounds, &traits, at)?;

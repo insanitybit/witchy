@@ -1,0 +1,11 @@
+import console
+import "parts/widths.wy"
+
+type Frame<K, T: Layout<K> + Layout<Bool>> where (T as Layout<K>).WIDTH <= 40, (T as Layout<Bool>).WIDTH = 40:
+    packet: T
+    key: K
+fn read<A, X>(frame: &Frame<A, X>) -> U64:
+    return checked(&frame.packet, frame.key) + (X as Layout<Bool>).WIDTH
+fn main(out: Console<Write>):
+    let frame: Frame<U64, Packet> = Frame(Packet(true), 0)
+    out.print_int(read(&frame))

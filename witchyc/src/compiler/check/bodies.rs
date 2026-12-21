@@ -185,6 +185,12 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
     // closure made in a generic function): each is a parameter of `IMPL`, which the arguments
     // of the type a bound is asked of take the place of (`satisfies`).
     let mut impls = Impls::default();
+    for d in &program.declarations {
+        if let a::Declaration::Function(f) = d && f.name.contains(".#const#")
+            && let Some(value) = AssociatedValue::read(f) {
+            impls.constants.insert(f.name.clone(), value);
+        }
+    }
     for i in &program.implements {
         let blanket = i.target.starts_with('#');
         let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };

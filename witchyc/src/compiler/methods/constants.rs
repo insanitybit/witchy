@@ -117,13 +117,10 @@ fn demands(program: &a::Program) -> Sizes {
             _ => None,
         })
         .collect();
-    let mut read = |f: &Function, this: Option<(&str, &str)>| {
-        let mut todo: Vec<_> = f
-            .parameters
-            .iter()
-            .map(|(_, t)| t)
-            .chain([&f.result])
-            .collect();
+    fn signature(f: &Function) -> Vec<&Type> {
+        f.parameters.iter().map(|(_, t)| t).chain([&f.result]).collect()
+    }
+    let mut read = |mut todo: Vec<&Type>, generics: &[String], bounds: &[Vec<String>], this: Option<(&str, &str)>| {
         while let Some(t) = todo.pop() {
             match t {
                 Type::Named(path, args) => {
@@ -140,8 +137,8 @@ fn demands(program: &a::Program) -> Sizes {
                     {
                         owners.push(name.to_string())
                     }
-                    if let Some(i) = f.generics.iter().position(|g| g == receiver) {
-                        owners.extend(f.bounds[i].iter().map(|b| super::bound_name(b).to_string()))
+                    if let Some(i) = generics.iter().position(|g| g == receiver) {
+                        owners.extend(bounds[i].iter().map(|b| super::bound_name(b).to_string()))
                     }
                     let mut seen = BTreeSet::new();
                     while let Some(name) = owners.pop() {
@@ -170,20 +167,36 @@ fn demands(program: &a::Program) -> Sizes {
     };
     for d in &program.declarations {
         match d {
-            D::Function(f) => read(f, None),
+            D::Function(f) => read(signature(f), &f.generics, &f.bounds, None),
+            D::Record { name, .. } | D::Sum { name, .. } | D::Alias { name, .. } => {
+                if let Some(data) = program.data_bounds.iter().find(|a| a.name == *name) {
+                    let fields = match d {
+                        D::Record { fields, .. } => fields.iter().map(|(_, t)| t).collect(),
+                        D::Sum { variants, .. } => variants.iter().filter_map(|(_, t)| t.as_ref()).collect(),
+                        D::Alias { ty, .. } => vec![ty],
+                        _ => unreachable!(),
+                    };
+                    read(fields, &data.parameters, &data.bounds, None);
+                }
+            }
             D::Trait { name, methods, .. } => {
                 for (f, _) in methods {
-                    read(f, Some(("Self", name)))
+                    read(signature(f), &f.generics, &f.bounds, Some(("Self", name)))
                 }
             }
             D::Impl {
                 target: Type::Named(owner, _),
                 implements,
                 methods,
+                generics,
+                bounds,
                 ..
             } => {
                 for (f, _) in methods {
-                    read(f, implements.as_ref().map(|t| (owner.as_str(), t.as_str())))
+                    if !generics.is_empty() {
+                        read(signature(f), generics, bounds, None);
+                    }
+                    read(signature(f), &f.generics, &f.bounds, implements.as_ref().map(|t| (owner.as_str(), t.as_str())))
                 }
             }
             _ => {}
@@ -397,36 +410,50 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
 }
 
 pub(super) fn requirements(
-    f: &mut Function,
+    generics: &[String],
+    parameters: &mut [Vec<String>],
+    predicates: &mut Vec<(Type, Vec<String>)>,
+    at: &Range<usize>,
     traits: &BTreeMap<String, super::Trait>,
 ) -> Result<(), Diagnostic> {
-    for (name, bounds) in f.generics.iter().zip(&mut f.bounds) {
+    if predicates.is_empty() && !parameters.iter().flatten().any(|b| b.starts_with("#test:")) {
+        return Ok(());
+    }
+    for (name, bounds) in generics.iter().zip(parameters.iter_mut()) {
         bounds.retain(|bound| {
             if !bound.starts_with("#test:") {
                 return true;
             }
-            f.predicates
+            predicates
                 .push((Type::Named(name.clone(), vec![]), vec![bound.clone()]));
             false
         });
     }
     let mut ranges = BTreeMap::new();
-    for (receiver, bounds) in &mut f.predicates {
-        let Some(spec) = bounds.first().and_then(|s| s.strip_prefix("#test:")) else {
-            continue;
-        };
-        let mut fields = spec.splitn(5, ':');
-        let item = fields.next().unwrap();
-        let kind = fields.next().unwrap();
-        let lo: u64 = fields.next().unwrap().parse().unwrap();
-        let hi: u64 = fields.next().unwrap().parse().unwrap();
+    for (receiver, bounds) in predicates.iter_mut() {
+        let [spec] = bounds.as_slice() else { continue };
+        if !spec.starts_with("#test:") && !spec.starts_with("#range:") { continue; }
         let root = receiver.render();
-        let Some(index) = f.generics.iter().position(|g| *g == root) else {
-            return Err(refuse(&f.span, "unknown receiver in constant predicate"));
+        let Some(index) = generics.iter().position(|g| *g == root) else {
+            // A premise inherited through Frame<Packet<K>> is already
+            // qualified. Keep its constructed receiver for selection.
+            if spec.starts_with("#range:") { continue; }
+            return Err(refuse(at, "unknown receiver in constant predicate"));
         };
-        let qualified = fields.next();
+        let (head, interval) = super::super::impls::ConstInterval::split(spec)?;
+        let (item, kind, lo, hi, qualified) = if let Some(r) = &interval {
+            (r.item.as_str(), None, r.lo, r.hi, Some(head))
+        } else {
+            let invalid = || refuse(at, "invalid associated constant predicate");
+            let mut fields = spec.splitn(6, ':').skip(1);
+            let item = fields.next().ok_or_else(invalid)?;
+            let kind = fields.next().ok_or_else(invalid)?;
+            let lo = fields.next().and_then(|v| v.parse().ok()).ok_or_else(invalid)?;
+            let hi = fields.next().and_then(|v| v.parse().ok()).ok_or_else(invalid)?;
+            (item, Some(kind), lo, hi, fields.next())
+        };
         let mut owners = BTreeMap::new();
-        for bound in &f.bounds[index] {
+        for bound in &parameters[index] {
             let Some(decl) = traits.get(super::bound_name(bound)) else { continue };
             let Some(method) = decl.methods.iter().find(|m| m.name == format!("#const#{item}")) else { continue };
             let (name, inputs, _) = crate::parser::parse_bound(bound)?;
@@ -439,20 +466,20 @@ pub(super) fn requirements(
         }
         if owners.len() > 1 {
             let choices = owners.keys().map(|head| format!("({root} as {head}).{item}")).collect::<Vec<_>>().join(" or ");
-            return Err(refused(&f.span, format!("ambiguous associated constant predicate: write {choices}")));
+            return Err(refused(at, format!("ambiguous associated constant predicate: write {choices}")));
         }
         let Some((owner, (decl, method, arity))) = owners.pop_first() else {
-            return Err(refuse(&f.span, "no bound declares this associated constant"));
+            return Err(refuse(at, "no bound declares this associated constant"));
         };
         if arity != decl.generics.len() {
             return Err(refuse(
-                &f.span,
+                at,
                 "a constant predicate requires a fully resolved trait input",
             ));
         }
-        if method.result != Type::Named(kind.into(), vec![]) {
+        if let Some(kind) = kind && method.result != Type::Named(kind.into(), vec![]) {
             return Err(refuse(
-                &f.span,
+                at,
                 "wrong kind in associated constant predicate",
             ));
         }
@@ -462,21 +489,21 @@ pub(super) fn requirements(
         entry.0 = entry.0.max(lo);
         entry.1 = entry.1.min(hi);
         if entry.0 > entry.1 {
-            return Err(refuse(&f.span, "contradictory associated constant bounds"));
+            return Err(refuse(at, "contradictory associated constant bounds"));
         }
         bounds.clear();
     }
-    f.predicates.retain(|(_, bounds)| !bounds.is_empty());
+    predicates.retain(|(_, bounds)| !bounds.is_empty());
     for ((i, owner, item, unique), (lo, hi)) in ranges {
         if unique && lo == hi {
             for output in &traits[super::bound_name(&owner)].outputs {
                 if let Some(scalar) = output.name.strip_prefix(&format!("#extent#{item}#")) {
-                    f.bounds[i].push(format!(".{} = [{scalar}; {lo}]", output.name));
+                    parameters[i].push(format!(".{} = [{scalar}; {lo}]", output.name));
                 }
             }
         }
-        f.predicates.push((
-            Type::Named(f.generics[i].clone(), vec![]),
+        predicates.push((
+            Type::Named(generics[i].clone(), vec![]),
             vec![format!("#range:{owner}:{item}:{lo}:{hi}")],
         ));
     }

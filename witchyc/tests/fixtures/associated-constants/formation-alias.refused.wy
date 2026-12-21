@@ -1,0 +1,16 @@
+import console
+trait Spec:
+    const WIDTH: U64
+    const FAST: Bool = true
+trait Small = Spec where Self.WIDTH <= 42, Self.FAST = true
+type Packet:
+    tag: U64
+impl Spec for Packet:
+    const WIDTH: U64 = 43
+type Allowed<T: Small> = U64
+fn read<U>(n: Allowed<U>, packet: &U) -> U64:
+    return n + U.WIDTH
+fn main(out: Console<Write>):
+    let packet = Packet(0)
+    let n: Allowed<Packet> = 0
+    out.print_int(read(n, &packet))

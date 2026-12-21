@@ -37,17 +37,53 @@ pub(super) struct ConstInterval {
     pub hi: u64,
 }
 
+impl ConstInterval {
+    pub fn split(bound: &str) -> Result<(&str, Option<Box<Self>>)> {
+        let Some(spec) = bound.strip_prefix("#range:") else { return Ok((bound, None)) };
+        // A qualified trait head may include a type argument with a colon.
+        let mut parts = spec.rsplitn(4, ':');
+        let invalid = || error("invalid associated constant requirement".into());
+        let hi = parts.next().and_then(|n| n.parse().ok()).ok_or_else(invalid)?;
+        let lo = parts.next().and_then(|n| n.parse().ok()).ok_or_else(invalid)?;
+        let item = parts.next().filter(|s| !s.is_empty()).ok_or_else(invalid)?;
+        let head = parts.next().filter(|s| !s.is_empty()).ok_or_else(invalid)?;
+        if lo > hi { return Err(invalid()); }
+        Ok((head, Some(Box::new(ConstInterval { item: item.into(), lo, hi }))))
+    }
+
+    pub fn entails(&self, required: &Self) -> bool {
+        self.item == required.item && self.lo >= required.lo && self.hi <= required.hi
+    }
+}
+
+// Resolved once per impl. Keep a slot open until the impl has been
+// selected and its arguments are known, even for a defaulted constant.
+#[derive(Clone, Copy, Debug, PartialEq, witchy_library_image::Image)]
+pub(super) enum AssociatedValue { Literal(u64), Parameter(usize) }
+
+impl AssociatedValue {
+    pub fn read(f: &crate::ast::Function) -> Option<Self> {
+        use crate::ast::{Expression as E, Statement};
+        let Statement::Return(Some(e), _) = f.body.first()? else { return None };
+        match &e.kind {
+            E::Integer(n) => Some(Self::Literal(*n)),
+            E::Bool(b) => Some(Self::Literal(u64::from(*b))),
+            E::Call(c, args) if args.is_empty()
+                && let E::Field(root, key) = &c.kind && key == "#const#VALUE"
+                && let E::Name(n) = &root.kind =>
+                f.generics.iter().position(|p| p == n)
+                    .filter(|&slot| crate::parser::const_generics::scalar_bound(&f.bounds[slot]).is_some())
+                    .map(Self::Parameter),
+            _ => None,
+        }
+    }
+}
+
 impl Predicate {
     pub fn read(types: &mut Types, owner: FunctionId, names: &[String], receiver: Ty, bound: &str) -> Result<Self> {
         // A range refines one trait application. Preserve its arguments,
         // including scoped parameters, through the ordinary substitution.
-        let (bound, interval) = if let Some(spec) = bound.strip_prefix("#range:") {
-            let mut terms = spec.rsplitn(4, ':');
-            let hi = terms.next().unwrap().parse().unwrap();
-            let lo = terms.next().unwrap().parse().unwrap();
-            let item = terms.next().unwrap().to_owned();
-            (terms.next().unwrap(), Some(Box::new(ConstInterval { item, lo, hi })))
-        } else { (bound, None) };
+        let (bound, interval) = ConstInterval::split(bound)?;
         let name = super::methods::bound_name(bound);
         let arguments = if name == bound { Vec::new() } else {
             let (_, terms, _) = crate::parser::parse_bound(bound)?;
@@ -167,6 +203,7 @@ pub(super) struct Own<'a> { pub definition: FunctionId, pub projections: &'a [As
 #[derive(Clone, Debug, Default, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Impls {
+    pub constants: BTreeMap<String, AssociatedValue>,
     by_trait: BTreeMap<String, BTreeMap<String, Vec<Impl>>>,
     /// Per type, the traits with type parameters it implements: its methods of those are each
     /// impl's own function. Under `#`, every trait with an impl for every type.
