@@ -224,7 +224,7 @@ def atom : Term → String
   | .nominal n arg => s!"{n}<{atom arg}>"
   | .shared arg => s!"&{atom arg}"
 
-def main : IO Unit := do
+def projectionExample : IO Unit := do
   let env := exampleEnv 0
   let query : Query := ⟨.param 0 0, "Out", some ⟨"Read", [.param 0 1]⟩⟩
   for e in env do

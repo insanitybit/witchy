@@ -120,3 +120,14 @@ valid store, validity after replacing one location is equivalent to
 the predicate on its new value. This assumes the location is already
 known. The result does not prove alias analysis, translation of source
 predicates or the program proof checker.
+
+The first ten rows of the Rust transcript form a complete
+`projection-v1` example. `Evidence.lean` reads this block and checks
+the supplied equations against the independently declared environments.
+It recomputes both paths and the three rejection judgments. The theorem
+`Evidence.checked` relates a successful path check to `Witchy.Path`.
+Duplicate, missing, reordered or unknown rows in the block fail. The
+remaining alias, default, predicate and family examples are checked by
+comparing the entire transcript with the independent output. The reader
+handles only these fixed examples. The parser, Rust reflection and source
+elaboration are outside the proof.
