@@ -9586,3 +9586,25 @@ closure has a unique compiler-supplied call operation, which also makes
 a later use visible when the checker stopped at an earlier loan error.
 Report an unresolved method when no selection is available. A method
 checked by signature still needs a separate justification for its body.
+
+## Linear size relations (2026-12-21)
+
+Keep individual parameter ranges and the additional affine comparisons
+from the header and the current static arm. Check each subexpression
+before assuming its relation. A fixed parameter or equality may supply
+an equation for inferring lengths. Require a unique integral substitution
+and check every supplied or inferred argument against the declaration.
+
+Try interval endpoints first. When they cannot establish a bound, add
+its strict denial to the active inequalities. Eliminate one variable at
+a time with nonnegative linear combinations. A common divisor of every
+coefficient permits rounding the upper bound down. Check all arithmetic,
+bound columns, relations, intermediate rows and work, and require an
+actual contradiction. Ignoring a hole in an interval during this proof
+only enlarges the set of possible assignments. The concrete substitution
+still checks the disequality. A failed proof gives no permission.
+
+The independent Lean model validates derivations and counterexamples
+from an offline test. The grid covers transitivity, strict denial,
+negative bounds and nontrivial divisors. Source elaboration, general
+inference completeness and target layout remain separate obligations.

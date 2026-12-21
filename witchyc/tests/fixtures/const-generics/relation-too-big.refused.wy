@@ -1,0 +1,4 @@
+fn total<const N: U64, const M: U64>() -> U64 where N <= 18446744073709551615 - M:
+    return N + M
+fn main():
+    let out = total<1, 18446744073709551615>()

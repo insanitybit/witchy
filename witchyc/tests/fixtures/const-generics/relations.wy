@@ -1,0 +1,14 @@
+import console
+fn total<const N: U64, const M: U64>() -> U64 where N <= 18446744073709551615 - M:
+    return count<N + M>()
+fn count<const N: U64>() -> U64:
+    return N
+fn distance<const N: U64, const M: U64>() -> U64:
+    static if N <= M:
+        return count<M - N>()
+    else:
+        return count<N - M>()
+fn main(console: Console<Write>):
+    console.print_int(total<37, 5>())
+    console.print_int(distance<77, 35>())
+    console.print_int(distance<0, 42>())

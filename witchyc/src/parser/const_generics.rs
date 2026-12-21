@@ -70,7 +70,7 @@ struct Pattern {
     /// Its tokens, without its const parameters.
     tokens: Vec<Token>,
     consts: Vec<Parameter>,
-    domains: Vec<sizes::Domain>,
+    domains: sizes::Domains,
     sizes: Vec<sizes::Edit>,
     /// Where its name is among `tokens`; an impl has none.
     name: Option<usize>,
@@ -164,10 +164,13 @@ impl Expansion<'_> {
                 if value.kind() != param.kind {
                     return Err(refuse(token, format!("const parameter `{}` expects `{}`, got `{}`", param.name, param.kind, value.kind())));
                 }
-                if let Value::U64(n) = value && !pattern.domains[index].contains(n) {
+                if let Value::U64(n) = value && !pattern.domains.ranges[index].contains(n) {
                     return Err(refuse(token, format!("const argument `{n}` does not meet the size bounds on `{}`", param.name)));
                 }
                 values.push(value);
+            }
+            if !pattern.domains.admits(&values) {
+                return Err(refuse(token, format!("const arguments do not meet the size bounds on `{name}`")));
             }
             let instance = named(name, &values);
             out.push(Token { kind: Kind::Name(instance.clone()), span: token.span.start..tokens[close].span.end });
@@ -195,9 +198,10 @@ impl Expansion<'_> {
         if let (Some(at), Some(name)) = (pattern.name, name) { tokens[at].kind = Kind::Name(name); }
         if !pattern.sizes.is_empty() || pattern.name.is_none() {
             let given = pattern.consts.iter().map(|p| values[p.name.as_str()]).collect::<Vec<_>>();
-            for (&d, value) in pattern.domains.iter().zip(&given) {
+            for (&d, value) in pattern.domains.ranges.iter().zip(&given) {
                 if let Value::U64(n) = value && !d.contains(*n) { return Err(refuse(&tokens[0], "impl size bound is not met")); }
             }
+            if !pattern.domains.admits(&given) { return Err(refuse(&tokens[0], "impl size bound is not met")); }
             sizes::apply(&mut tokens, &pattern.sizes, &given)?;
         }
         Ok(tokens)
@@ -328,17 +332,17 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         let mut body: Vec<Token> = declaration[..cut.start].to_vec();
         body.extend_from_slice(&declaration[cut.end..]);
         if keyword == Some("impl") {
-            expansion.impls.push(Pattern { tokens: body, consts, domains: vec![], sizes: vec![], name: None, of: None });
+            expansion.impls.push(Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], name: None, of: None });
             continue;
         }
         let Some(name) = word(declaration.get(head + 1)) else { return Err(refuse(&declaration[head], "a declaration with const parameters has a name")); };
-        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, domains: vec![], sizes: vec![], name: Some(head + 1), of: None }).is_some() {
+        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], name: Some(head + 1), of: None }).is_some() {
             return Err(refuse(&declaration[head + 1], format!("two declarations with const parameters are named `{}`: a use names one by its name alone", name.split('@').next().unwrap_or(name))));
         }
     }
     let patterns = expansion.named.keys().cloned().collect();
     for pattern in expansion.named.values_mut().chain(&mut expansion.impls) {
-        pattern.domains = sizes::domains(&mut pattern.tokens, &pattern.consts)?;
+        pattern.domains = sizes::domains(&mut pattern.tokens, &pattern.consts, constants)?;
         pattern.sizes = sizes::check(&pattern.tokens, &pattern.consts, &pattern.domains, constants, &patterns)?;
     }
     // An impl is written out with the type or the trait whose const arguments are its parameters.

@@ -1,0 +1,4 @@
+fn size<const N: U64, const M: U64>() -> U64 where N > M, M >= N:
+    return N
+fn main():
+    let out = 1

@@ -1,6 +1,8 @@
 //! Affine size expressions. Prove definedness at every operator in source
 //! order before retaining a normalized form for substitution.
 pub(super) mod infer;
+mod linear;
+pub(super) use linear::Domains;
 
 use super::{Diagnostic, Expression, Kind, Parameter, Token, Value, refuse, symbol, word};
 use std::collections::BTreeMap;
@@ -13,7 +15,7 @@ impl Domain {
     pub(super) fn contains(self, n: u64) -> bool { self.lo <= n && n <= self.hi }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Form {
     base: i128,
     factors: BTreeMap<usize, i128>,
@@ -30,7 +32,14 @@ impl Form {
         sum.try_into().ok()
     }
 
-    fn operator(mut self, op: &Token, rhs: Self, domains: &[Domain]) -> Result<Self, Diagnostic> {
+    fn extreme(&self, domains: &Domains, max: bool) -> Option<u64> {
+        self.at(|slot, negative| {
+            let range = domains.ranges[slot];
+            if max ^ negative { range.hi } else { range.lo }
+        })
+    }
+
+    fn operator(mut self, op: &Token, rhs: Self, domains: &Domains) -> Result<Self, Diagnostic> {
         let large = || refuse(op, "size expression exceeds the arithmetic budget");
         if symbol(Some(op), "*") {
             if !rhs.factors.is_empty() {
@@ -50,10 +59,9 @@ impl Form {
         }
         self.factors.retain(|_, f| *f != 0);
         for max in [false, true] {
-            self.at(|slot, negative| {
-                let range = domains[slot];
-                if max ^ negative { range.hi } else { range.lo }
-            }).ok_or_else(|| refuse(op, "size expression may overflow or underflow U64 at this operation"))?;
+            if self.extreme(domains, max).is_none() && !domains.excludes_overflow(&self, max).ok_or_else(large)? {
+                return Err(refuse(op, "size expression may overflow or underflow U64 at this operation"));
+            }
         }
         Ok(self)
     }
@@ -61,7 +69,7 @@ impl Form {
 
 struct Reader<'a> {
     params: &'a [Parameter],
-    domains: &'a [Domain],
+    domains: &'a Domains,
     constants: &'a BTreeMap<String, Expression>,
     tokens: &'a [Token],
     cursor: usize,
@@ -77,7 +85,7 @@ impl Reader<'_> {
             Kind::Name(name) => {
                 if let Some(slot) = self.params.iter().position(|p| p.name == *name) {
                     if self.params[slot].kind != "U64" { return Err(refuse(t, "a size parameter needs U64")); }
-                    let d = self.domains[slot];
+                    let d = self.domains.ranges[slot];
                     if d.lo == d.hi { Form::literal(d.lo) }
                     else { Form { base: 0, factors: BTreeMap::from([(slot, 1)]) } }
                 } else if let Some(Expression::Integer(n)) = self.constants.get(name) {
@@ -114,35 +122,38 @@ impl Size {
     }
 }
 
-// Read a final list of comparisons to literal limits on a generic header.
-pub(super) fn domains(tokens: &mut Vec<Token>, params: &[Parameter]) -> Result<Vec<Domain>, Diagnostic> {
-    let mut ranges: Vec<_> = params.iter().map(|p| Domain {
+// Remove only size premises, leaving type and trait requirements in
+// the header. Prove each arithmetic subexpression before using the fact.
+pub(super) fn domains(tokens: &mut Vec<Token>, params: &[Parameter],
+    constants: &BTreeMap<String, Expression>) -> Result<Domains, Diagnostic> {
+    let mut domains = Domains::new(params.iter().map(|p| Domain {
         lo: 0, hi: if p.kind == "Bool" { 1 } else { u64::MAX },
-    }).collect();
+    }).collect());
     let line = tokens.iter().position(|t| t.kind == Kind::Newline).unwrap_or(tokens.len());
-    let Some(start) = tokens[..line].iter().position(|t| word(Some(t)) == Some("where")) else { return Ok(ranges) };
+    let Some(start) = tokens[..line].iter().position(|t| word(Some(t)) == Some("where")) else { return Ok(domains) };
     let mut pos = start + 1;
     let mut keep = Vec::new();
     let mut angle = 0usize;
     let mut clause = pos;
     while pos < line {
-        if pos == clause && let Some(slot) = params.iter().position(|p| word(tokens.get(pos)) == Some(&p.name))
-            && let Some(Token { kind: Kind::Symbol(op @ ("<=" | ">=" | "==" | ">" | "<")), .. }) = tokens.get(pos + 1) {
-            let Some(Token { kind: Kind::Integer(limit), .. }) = tokens.get(pos+2) else {
-                return Err(refuse(&tokens[pos], "a size bound needs a U64 literal"));
+        let size_clause = || {
+            let first = tokens[pos..line].iter().find(|t| !symbol(Some(t), "("));
+            matches!(first.map(|t| &t.kind), Some(Kind::Integer(_)))
+                || params.iter().any(|p| word(first) == Some(&p.name))
+        };
+        if pos == clause && size_clause() {
+            let mut reader = Reader { params, domains: &domains, constants, tokens: &tokens[..line], cursor: pos };
+            let left = reader.expr(0, 0)?;
+            let Some(Token { kind: Kind::Symbol(op @ ("==" | "!=" | "<=" | ">=" | "<" | ">")), .. }) = tokens.get(reader.cursor) else {
+                return Err(refuse(&tokens[pos], "expected a size comparison"));
             };
-            let d = &mut ranges[slot];
-            let empty = || refuse(&tokens[pos], "contradictory size bounds");
-            if params[slot].kind != "U64" { return Err(refuse(&tokens[pos], "a size bound needs a U64 parameter")); }
-            match *op {
-                "<" => d.hi = d.hi.min(limit.checked_sub(1).ok_or_else(empty)?),
-                ">" => d.lo = d.lo.max(limit.checked_add(1).ok_or_else(empty)?),
-                "<=" => d.hi = d.hi.min(*limit),
-                ">=" => d.lo = d.lo.max(*limit),
-                _ => { d.lo = d.lo.max(*limit); d.hi = d.hi.min(*limit); }
+            reader.cursor += 1;
+            let right = reader.expr(0, 0)?;
+            let end = reader.cursor;
+            if !domains.assume(&left, op, &right, true).ok_or_else(|| refuse(&tokens[pos], "size bound exceeds the arithmetic budget"))? {
+                return Err(refuse(&tokens[pos], "contradictory size bounds"));
             }
-            if d.lo > d.hi { return Err(empty()); }
-            pos += 3;
+            pos = end;
             if symbol(tokens.get(pos), ",") { pos += 1; clause = pos; continue; }
             if pos != line && !symbol(tokens.get(pos), ":") { return Err(refuse(&tokens[pos], "expected the end of a size bound")); }
             break;
@@ -156,17 +167,17 @@ pub(super) fn domains(tokens: &mut Vec<Token>, params: &[Parameter]) -> Result<V
     if keep.last().is_some_and(|t| symbol(Some(t), ",")) { keep.pop(); }
     if !keep.is_empty() { keep.insert(0, tokens[start].clone()); }
     tokens.splice(start..pos, keep);
-    Ok(ranges)
+    Ok(domains)
 }
 
 pub(in crate::parser) fn closed(tokens: &[Token], constants: &BTreeMap<String, Expression>) -> Result<u64, Diagnostic> {
-    let mut reader = Reader { params: &[], domains: &[], constants, tokens, cursor: 0 };
+    let mut reader = Reader { params: &[], domains: &Domains::default(), constants, tokens, cursor: 0 };
     let value = reader.expr(0, 0)?;
     if reader.cursor != tokens.len() { return Err(refuse(&tokens[reader.cursor], "expected linear size arithmetic")); }
     value.at(|_, _| unreachable!()).ok_or_else(|| refuse(&tokens[0], "size is outside U64"))
 }
 
-fn straight(tokens: &[Token], params: &[Parameter], domains: &[Domain],
+fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
     constants: &BTreeMap<String, Expression>, patterns: &std::collections::BTreeSet<String>) -> Result<Vec<Size>, Diagnostic> {
     let mut sizes = Vec::new();
     let mut read = |start: usize, end: usize| -> Result<(), Diagnostic> {
@@ -297,7 +308,7 @@ fn refine(left: &Form, op: &str, right: &Form, yes: bool, domains: &mut [Domain]
     true
 }
 
-pub(super) fn check(tokens: &[Token], params: &[Parameter], domains: &[Domain],
+pub(super) fn check(tokens: &[Token], params: &[Parameter], domains: &Domains,
     constants: &BTreeMap<String, Expression>, patterns: &std::collections::BTreeSet<String>) -> Result<Vec<Edit>, Diagnostic> {
     let checker = Branches { params, constants, patterns };
     checker.block(tokens, domains, 0)
@@ -310,7 +321,7 @@ struct Branches<'a> {
 }
 
 impl Branches<'_> {
-    fn condition(&self, at: &Token, ts: &[Token], domains: &[Domain]) -> Result<(Form, &'static str, Form), Diagnostic> {
+    fn condition(&self, at: &Token, ts: &[Token], domains: &Domains) -> Result<(Form, &'static str, Form), Diagnostic> {
         if let [Token { kind: Kind::Name(name), .. }] = ts
             && let Some(i) = self.params.iter().position(|p| p.name == *name && p.kind == "Bool") {
             return Ok((Form { base: 0, factors: BTreeMap::from([(i, 1)]) }, "==", Form::literal(1)));
@@ -326,7 +337,7 @@ impl Branches<'_> {
         Ok((lhs, op, rhs))
     }
 
-    fn block(&self, ts: &[Token], domains: &[Domain], depth: usize) -> Result<Vec<Edit>, Diagnostic> {
+    fn block(&self, ts: &[Token], domains: &Domains, depth: usize) -> Result<Vec<Edit>, Diagnostic> {
         let mut edits = Vec::new();
         let mut start = 0;
         loop {
@@ -355,8 +366,8 @@ impl Branches<'_> {
                     start = keyword + 3;
                 }
                 let close = super::super::static_if::block(ts, start, at)?;
-                let mut local = domains.to_vec();
-                if refine(&left, op, &right, i == 0, &mut local) {
+                let mut local = domains.clone();
+                if local.assume(&left, op, &right, i == 0).ok_or_else(|| refuse(at, "size guard exceeds the arithmetic budget"))? {
                     arm.body = start + 1..close;
                     arm.edits = self.block(&ts[arm.body.clone()], &local, depth + 1)?;
                 }

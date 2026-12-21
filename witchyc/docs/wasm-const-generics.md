@@ -58,9 +58,17 @@ intermediate results in array lengths, repetitions and const arguments.
 An unused declaration with length `N + 1 - 1` and unconstrained `N`
 fails at the addition. `N - N + 1` is safe and gives length one.
 
-The supported bounds compare a size parameter with a U64 literal.
+A size comparison may relate several parameters. For example,
+`where N <= 18446744073709551615 - M` makes `N + M` safe. Check each
+premise using the bounds already in scope. A comparison cannot justify
+overflowing arithmetic within its own operands. At a call the supplied
+lengths must satisfy every premise. An equality such as `N == M` also
+contributes an equation when inferring lengths.
+
 Multiplication requires a fixed factor. Final array layout must still
-fit the target. See `affine.wy`, `wider.wy` and `intermediate.refused.wy`.
+fit the target. If the checker cannot establish a bound within its
+arithmetic budget, give simpler bounds or split the expression.
+See `affine.wy`, `relations.wy` and `intermediate.refused.wy`.
 
 With type parameters the type arguments come first, `Grid<U64, 3, 2>`. A function's type
 arguments are inferred as they are elsewhere, so a call may write the numbers alone, and
@@ -82,8 +90,9 @@ fn distance<const N: U64>() -> U64:
 
 Both subtractions are valid. Each is checked only for lengths that
 can reach its arm. A Boolean parameter can also be the condition.
-A comparison between linear expressions can narrow one varying size.
-With multiple varying sizes, the check retains the incoming bounds.
+In `static if N <= M`, the first arm can use `M - N` and the other
+arm can use `N - M`. Equality is possible in the first arm, so
+`M - N - 1` there would need a stronger guard.
 Only the selected arm reaches ordinary body checking and emission.
 The compiler checks size operations in the other reachable arm even
 when no caller selects it. Target conditions are selected first.

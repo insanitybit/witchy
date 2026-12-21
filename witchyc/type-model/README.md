@@ -199,3 +199,25 @@ check the contents of that Rust body. Scope and the method contract
 example still run in Lean alone. The contract example excludes machine overflow,
 borrowed results, recursion, effects and external calls. The
 coherence proof assumes erasure has already taken place.
+
+## Relational size evidence
+
+`Linear.lean` checks a postfix derivation from supplied integer
+inequalities. The offline test invokes the compiler's elimination
+routine on 200 cases. Each `linear-v1` line begins with the three
+inputs a, b and t in the grid's fixed order. The checker independently
+rebuilds the facts a(x − y) ≤ b and y ≤ z, and the goal x − z ≤ t.
+
+* `fi` reads fact i. Fact zero is the denial of the goal.
+* `am,n` combines two inequalities using nonnegative multipliers.
+* `dd:q` divides by the positive integer d. q lists the integer
+  coefficients after exact division. Round the upper bound down.
+* `counter x y z` gives a concrete U64 assignment satisfying both
+  facts and violating the goal.
+
+`check_sound` and `counter_valid` justify the two verdicts for supplied
+inputs. The checker rejects missing or extra rows, changed inputs,
+invalid arithmetic and malformed proofs. The test checks one family
+of queries. It leaves parsing, the translation of source assumptions,
+the completeness of the decision procedure and cost accounting open.
+Trace collection is compiled only in Rust tests.

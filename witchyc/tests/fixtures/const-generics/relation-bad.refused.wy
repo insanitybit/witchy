@@ -1,0 +1,9 @@
+fn count<const N: U64>() -> U64:
+    return N
+fn diff<const N: U64, const M: U64>() -> U64:
+    static if M >= N:
+        return count<M - N - 1>()
+    else:
+        return count<N - M>()
+fn main():
+    let out = diff<0, 3>()

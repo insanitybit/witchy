@@ -1,0 +1,6 @@
+import console
+fn add<const N: U64, const M: U64>(a: &[U64; N]) -> U64 where N == M:
+    return M
+fn main(console: Console<Write>):
+    let cells = [1; 42]
+    console.print_int(add(&cells))

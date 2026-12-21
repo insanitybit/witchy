@@ -38,3 +38,6 @@ t/test rust --incremental --lib compiler::traits_tests::implementation_grid -- -
 grep '^implementation-v1 ' "$dir/impl-test" >"$dir/impl-rust"
 diff -u "$dir/impl-lean" "$dir/impl-rust"
 cat "$dir/impl-rust"
+t/test rust --incremental --lib parser::const_generics::sizes::linear::evidence::linear_grid -- --ignored --exact --nocapture >"$dir/sizes" || { cat "$dir/sizes"; exit 1; }
+grep '^linear-v1 ' "$dir/sizes" >"$dir/rows"
+"$lean_bin/lean" --run witchyc/type-model/Linear.lean "$dir/rows"

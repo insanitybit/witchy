@@ -1,0 +1,10 @@
+import console
+fn count<const N: U64>() -> U64:
+    return N
+fn sibling<const M: U64, const N: U64>() -> U64 where N <= M, M <= 50:
+    static if 2 * N <= 30:
+        return count<30 - 2 * N>()
+    else:
+        return count<2 * N - 30>()
+fn main(console: Console<Write>):
+    console.print_int(sibling<50, 36>())

@@ -225,13 +225,14 @@ pub(in crate::parser::const_generics) fn arguments(results: &Results, pattern: &
         constrain(term, len)?;
     }
     if rows.is_empty() { return Ok(None); }
-    for (i, d) in pattern.domains.iter().enumerate() {
+    for (i, d) in pattern.domains.ranges.iter().enumerate() {
         if d.lo != d.hi { continue; }
         let mut row = vec![0; n+1];
         row[i] = 1;
         row[n] = d.lo.into();
         rows.push(row);
     }
+    pattern.domains.equalities(&mut rows).ok_or_else(|| refuse(&ts[at], "array size equation exceeds arithmetic limits"))?;
     let roots = solve(rows, n).ok_or_else(|| {
         let names = pattern.consts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
         refuse(&ts[at], format!("array lengths do not determine one whole-number solution for {names}. Write explicit const arguments at this call"))
