@@ -519,3 +519,22 @@ operation. The caller proves the offset is below 256 before the
 first call. Each helper preserves the unknown payload. The final
 match can see the complete set of variants and must dispose of
 the pending operation if it receives one.
+
+### Determining a length from a later binding
+
+The [array result example](../tests/fixtures/const-generics/length-output.wy)
+defines `fill<const N: U64>() -> [U64; 2 * N + 1]` for small N.
+The length in the last line determines N as 4.
+
+~~~wy
+let later = fill()
+let first = later[0]
+let again = later
+let chosen: [U64; 9] = again
+~~~
+
+An annotation in a nested branch can also constrain an enclosing
+binding. The solver combines lengths of arguments and the result.
+It requires a unique whole-number solution. For example, a result
+length of 8 would require a fractional N. Use explicit size arguments
+when the expected length is hidden inside a larger expression.

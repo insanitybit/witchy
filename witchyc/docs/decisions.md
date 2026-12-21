@@ -9521,3 +9521,12 @@ The method example keeps selection and body satisfaction separate.
 A unique entry with a missing body cannot justify the example
 contract. Its proof uses mathematical naturals. The model stays
 outside both compiler builds and ordinary program proof checks.
+
+### Array result constraints
+
+When a call has unknown size arguments and returns an array, collect
+length equations from a whole initializer and its later direct
+bindings. Each lexical block has a separate name table. Combine the
+result with input equations before solving. Ordinary checking still
+checks every subsequent use, including incompatible annotations.
+The index is lazy and local to a single stream of tokens.

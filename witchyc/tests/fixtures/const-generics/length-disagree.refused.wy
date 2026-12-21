@@ -1,0 +1,9 @@
+import console
+
+fn fill<const N: U64>() -> [U64; 2 * N + 1] where N <= 16:
+    return [N; 2 * N + 1]
+
+fn main(console: Console<Write>):
+    let items = fill()
+    let a: [U64; 9] = items
+    let b: [U64; 11] = items

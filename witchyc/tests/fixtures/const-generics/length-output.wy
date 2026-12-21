@@ -1,0 +1,25 @@
+import console
+
+fn fill<const N: U64>() -> [U64; 2 * N + 1] where N <= 16:
+    return [N; 2 * N + 1]
+
+fn extend<const N: U64, const M: U64>(input: &[U64; N]) -> [U64; N + M] where N <= 8, M <= 8:
+    return [M; N + M]
+
+fn main(console: Console<Write>):
+    let direct: [U64; 7] = fill()
+    let later = fill()
+    let first = later[0]
+    if first == 4:
+        let nested = fill()
+        let other: [U64; 11] = nested
+        console.print_int(other[0])
+    else:
+        let nested = fill()
+        let other: [U64; 13] = nested
+        console.print_int(other[0])
+    let again = later
+    let chosen: [U64; 9] = again
+    let source = [0; 3]
+    let result: [U64; 5] = extend(&source)
+    console.print_int(direct[0] + first + chosen[0] + result[0])

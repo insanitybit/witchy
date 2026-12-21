@@ -1,0 +1,10 @@
+import console
+
+fn fill<const N: U64>() -> [U64; 2 * N + 1] where N <= 16:
+    return [N; 2 * N + 1]
+
+fn main(console: Console<Write>):
+    let items = fill()
+    if items[0] == 2:
+        let chosen: [U64; 5] = items
+        console.print_int(chosen[4])

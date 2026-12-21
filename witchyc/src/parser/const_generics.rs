@@ -110,6 +110,7 @@ impl Expansion<'_> {
     fn uses(&mut self, tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
         if !tokens.iter().any(|t| matches!(&t.kind, Kind::Name(name) if self.named.contains_key(name))) { return Ok(tokens); }
         let mut out = Vec::with_capacity(tokens.len());
+        let results = sizes::infer::Results::default();
         let mut at = 0;
         while at < tokens.len() {
             let token = &tokens[at];
@@ -144,7 +145,7 @@ impl Expansion<'_> {
             let mut first = 0;
             while first < args.len() && scalar(args[first])?.is_none() { first += 1; }
             let inferred = if edges.is_empty() && !typed && pattern.consts.iter().any(|p| p.default.is_none()) {
-                sizes::infer::arguments(pattern, &tokens, at, self.constants)?
+                sizes::infer::arguments(&results, pattern, &tokens, at, self.constants)?
             } else { None };
             let mut values = Vec::with_capacity(count);
             if args.len() - first > count { return Err(refuse(token, wanted())); }

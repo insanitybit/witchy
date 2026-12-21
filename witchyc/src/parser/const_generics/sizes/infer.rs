@@ -116,7 +116,77 @@ fn solve(mut rows: Vec<Vec<i128>>, n: usize) -> Option<Vec<u64>> {
     Some(result)
 }
 
-pub(in crate::parser::const_generics) fn arguments(pattern: &Pattern, ts: &[Token], at: usize,
+// Find the closing parenthesis of the call or parameter list.
+// A callback nested in that list may have its own result arrow.
+fn close_paren(ts: &[Token]) -> Option<usize> {
+    if !symbol(ts.first(), "(") { return None; }
+    let mut depth = 0usize;
+    for (i, t) in ts.iter().enumerate() {
+        match t.kind {
+            Kind::Symbol("(") => depth += 1,
+            Kind::Symbol(")") => {
+                depth -= 1;
+                if depth == 0 { return Some(i); }
+            }
+            Kind::Newline | Kind::End => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+// Build the reverse edges only for files with a pending array result.
+// A whole initializer and a later direct binding have equal lengths.
+// Each branch sees enclosing bindings and keeps its own names local.
+// The ordinary checker verifies every inferred use.
+#[derive(Default)]
+pub(in crate::parser::const_generics) struct Results(
+    std::cell::OnceCell<BTreeMap<usize, u64>>,
+);
+
+impl Results {
+    fn index(ts: &[Token], constants: &BTreeMap<String, Expression>) -> BTreeMap<usize, u64> {
+        let mut hints = BTreeMap::new();
+        let mut scopes = vec![BTreeMap::new()];
+        let mut start = 0;
+        for (end, token) in ts.iter().enumerate() {
+            if !matches!(token.kind, Kind::Newline | Kind::Indent | Kind::Dedent | Kind::End) {
+                continue;
+            }
+            let line = &ts[start..end];
+            let base = start;
+            start = end + 1;
+            match token.kind {
+                Kind::Indent => scopes.push(BTreeMap::new()),
+                Kind::Dedent if scopes.len() > 1 => { scopes.pop(); }
+                _ => {}
+            }
+            if word(line.first()) != Some("let") { continue; }
+            let i = if word(line.get(1)) == Some("mut") { 2 } else { 1 };
+            let Some(name) = word(line.get(i)) else { continue };
+            scopes.last_mut().unwrap().remove(name);
+            let Some(eq) = line.iter().position(|t| symbol(Some(t), "=")) else { continue };
+            if eq != i + 1 && !symbol(line.get(i + 1), ":") { continue; }
+            let rhs = &line[eq + 1..];
+            let Some(source) = word(rhs.first()) else { continue };
+            let pos = if rhs.len() == 1 {
+                let Some(pos) = scopes.iter().rev().find_map(|scope| scope.get(source).copied()) else { continue };
+                pos
+            } else {
+                if close_paren(&rhs[1..]).is_none_or(|j| j + 2 != rhs.len()) { continue; }
+                base + eq + 1
+            };
+            scopes.last_mut().unwrap().insert(name, pos);
+            if eq > i + 2 && let Some(term) = length(&line[i+2..eq])
+                && !term.is_empty() && let Ok(len) = super::closed(term, constants) {
+                hints.entry(pos).or_insert(len);
+            }
+        }
+        hints
+    }
+}
+
+pub(in crate::parser::const_generics) fn arguments(results: &Results, pattern: &Pattern, ts: &[Token], at: usize,
     constants: &BTreeMap<String, Expression>) -> Result<Option<Vec<Value>>, Diagnostic> {
     let Some(name) = pattern.name else { return Ok(None) };
     let head = &pattern.tokens;
@@ -131,18 +201,28 @@ pub(in crate::parser::const_generics) fn arguments(pattern: &Pattern, ts: &[Toke
     let n = pattern.consts.len();
     if n > 64 || pattern.consts.iter().any(|p| p.kind != "U64") { return Ok(None); }
     let mut rows = Vec::new();
+    let mut constrain = |term: &[Token], len: u64| -> Result<(), Diagnostic> {
+        let mut r = Reader { tokens: term, cursor: 0, params: &pattern.consts, domains: &pattern.domains, constants };
+        let form = r.expr(0, 0)?;
+        if r.cursor != term.len() { return Ok(()); }
+        let mut row = vec![0; n+1];
+        for (i, k) in form.factors { row[i] = k; }
+        row[n] = i128::from(len).checked_sub(form.base).ok_or_else(|| refuse(&ts[at], "array size equation exceeds arithmetic limits"))?;
+        rows.push(row);
+        Ok(())
+    };
     for (formal, arg) in formals.iter().zip(args) {
         let Some(colon) = formal.iter().position(|t| symbol(Some(t), ":")) else { continue };
         let Some(term) = length(&formal[colon+1..]) else { continue };
         if term.is_empty() { continue; }
         let Some(len) = actual(&ts[..at], arg, constants) else { continue };
-        let mut r = Reader { tokens: term, cursor: 0, params: &pattern.consts, domains: &pattern.domains, constants };
-        let form = r.expr(0, 0)?;
-        if r.cursor != term.len() { continue; }
-        let mut row = vec![0; n+1];
-        for (i, k) in form.factors { row[i] = k; }
-        row[n] = i128::from(len) - form.base;
-        rows.push(row);
+        constrain(term, len)?;
+    }
+    if let Some(close) = close_paren(&head[open..])
+        && symbol(head.get(open + close + 1), "->")
+        && let Some(term) = length(&head[open + close + 2..]).filter(|t| !t.is_empty())
+        && let Some(&len) = results.0.get_or_init(|| Results::index(ts, constants)).get(&at) {
+        constrain(term, len)?;
     }
     if rows.is_empty() { return Ok(None); }
     for (i, d) in pattern.domains.iter().enumerate() {
