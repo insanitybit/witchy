@@ -233,7 +233,12 @@ impl Parser {
         }
         // `f: fn(U64) -> U64 nosuspend`: as `F: fn(U64) -> U64 nosuspend` bounds a type
         // parameter, for the one a parameter of this type is given (`function_parameters`).
-        if self.impl_parameters && self.keyword("nosuspend") { parts.push(Type::Named(QUIET.into(), Vec::new())); }
+        if self.impl_parameters {
+            let quiet = self.keyword("nosuspend");
+            let flags = self.execution_promises()?;
+            if flags != 0 { parts.push(Type::Named(format!("#effects{flags}"), Vec::new())); }
+            if quiet { parts.push(Type::Named(QUIET.into(), Vec::new())); }
+        }
         Ok(Type::Named(if once { ONCE_TYPE } else { FN_TYPE }.into(), parts))
     }
 
@@ -281,14 +286,30 @@ impl Parser {
 
     /// Each parameter of a function type becomes a type parameter bounded by the call trait
     /// of its shape. Returns the names of those parameters, which calls rewrite.
-    pub(super) fn function_parameters(&mut self, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, nosuspend: &mut Vec<bool>, parameters: &mut [(String, Type)]) -> Result<Vec<String>, Diagnostic> {
+    pub(super) fn execution_promises(&mut self) -> Result<u8, Diagnostic> {
+        let mut flags = 0;
+        loop {
+            let bit = if self.keyword("noalloc") { 1 }
+                else if self.keyword("noblock") { 2 }
+                else if self.keyword("noreentry") { 4 }
+                else { return Ok(flags) };
+            if flags & bit != 0 { return Err(self.error("duplicate execution promise")); }
+            flags |= bit;
+        }
+    }
+
+    pub(super) fn function_parameters(&mut self, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, nosuspend: &mut Vec<bool>, callbacks: &mut Vec<(String, u8)>, parameters: &mut [(String, Type)]) -> Result<Vec<String>, Diagnostic> {
         let span = self.token().span.clone();
         let mut names = Vec::new();
         // `nosuspend` after a function type, taken off its parts: the flag of its type parameter.
-        fn quiet(ty: &mut Type) -> bool {
+        fn quiet(ty: &mut Type, index: usize, callbacks: &mut Vec<(String, u8)>) -> bool {
             let parts = match ty { Type::Named(_, parts) => parts, Type::Borrow { inner, .. } => match inner.as_mut() { Type::Named(_, parts) => parts, _ => return false }, _ => return false };
             let marked = matches!(parts.last(), Some(Type::Named(n, _)) if n == QUIET);
             if marked { parts.pop(); }
+            if let Some(Type::Named(n, _)) = parts.last() && let Some(flags) = n.strip_prefix("#effects") {
+                callbacks.push((format!("#F{index}"), flags.parse().expect("parser effect flags")));
+                parts.pop();
+            }
             marked
         }
         // A function type may also name the type parameters in scope (`fn(T) -> Bool` in a
@@ -307,7 +328,7 @@ impl Parser {
             let function = |t: &Type| matches!(t, Type::Named(n, _) if n == FN_TYPE || n == ONCE_TYPE);
             if function(ty) || matches!(&*ty, Type::Borrow { inner, .. } if function(inner)) {
                 nosuspend.resize(generics.len(), false);
-                nosuspend.push(quiet(ty));
+                nosuspend.push(quiet(ty, index, callbacks));
             }
             match ty {
                 Type::Named(n, parts) if n == FN_TYPE => {

@@ -1,0 +1,15 @@
+import console
+trait Read:
+    fn value(self: &Self) -> U64 noalloc noblock
+type Sample:
+    n: U64
+impl Read for Sample:
+    fn value(self: &Sample) -> U64:
+        return self.n
+fn sample<T: Read>(s: &T, times: U64) -> U64 noalloc noblock:
+    if times == 0:
+        return s.value()
+    return sample(s, times - 1)
+fn main(console: Console<Write>):
+    let s = Sample(42)
+    console.print_int(sample(&s, 2))

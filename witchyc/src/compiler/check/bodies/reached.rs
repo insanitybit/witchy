@@ -97,8 +97,7 @@ impl Waiting {
                 steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 required: false, unchecked: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends,
             };
-            let facts = Facts { suspends: f.suspends, public: f.public, nosuspend: f.nosuspend.clone(), quiet: f.quiet.clone(),
-                contracted: !f.requires.is_empty() || !f.ensures.is_empty(), sites: Vec::new() };
+            let facts = Facts::of(f, &sig.predicates);
             Some((function, facts))
         })
     }

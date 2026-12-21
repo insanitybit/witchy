@@ -1,4 +1,4 @@
-//! The `suspend` effect (docs/design-async.md): which functions may pause their task.
+//! Fixed effect summaries. The `suspend` effect (docs/design-async.md): which functions may pause their task.
 //!
 //! Each function gets a summary: whether it may pause whatever its type arguments are, and
 //! which methods of its own type parameters it calls that may (`(parameter, trait method)`).
@@ -16,8 +16,8 @@
 //! - a type parameter bound `nosuspend` is given only a type whose methods never pause;
 //! - no call in a `nosuspend:` block may pause.
 //!
-//! Nothing here changes code: a function that may pause runs to completion until the
-//! state-machine lowering exists. The check is what makes that lowering safe to add.
+//! Allocation, blocking and reentry use the same dependencies when their
+//! source promises are present. Recheck the concrete call graph after selection.
 use super::logical_body::*;
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,12 +29,33 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 #[derive(witchy_library_image::Image)]
 pub(super) struct Facts {
     pub suspends: bool,
+    pub excludes: u8,
+    pub callbacks: Vec<(u32, u8, String, Vec<Ty>)>,
     pub public: bool,
     pub nosuspend: Vec<bool>,
     pub quiet: Vec<(usize, usize)>,
     /// The function states a contract (`requires`, `ensures`).
     pub contracted: bool,
     pub sites: Vec<(CallEdge, (usize, usize))>,
+}
+
+impl Facts {
+    pub(super) fn of(f: &crate::ast::Function, predicates: &[super::impls::Predicate]) -> Self {
+        let callbacks = f.callback_effects.iter().map(|(name, flags)| {
+            let i = f.generics.iter().position(|n| n == name).expect("lifted callback parameter");
+            let bound = predicates.iter().find(|p| {
+                matches!(p.receiver, Ty::Param { index, .. } if index as usize == i)
+                    && (p.name.starts_with("WitchyFn") || p.name.starts_with("WitchyOnce"))
+            }).expect("function parameter has a call bound");
+            let method = if bound.name.starts_with("WitchyOnce") { "call_once" } else { "call" };
+            (i as u32, *flags, format!("{}.{method}", bound.name), bound.arguments.clone())
+        }).collect();
+        Self {
+            excludes: f.excludes, callbacks, suspends: f.suspends, public: f.public,
+            nosuspend: f.nosuspend.clone(), quiet: f.quiet.clone(),
+            contracted: !f.requires.is_empty() || !f.ensures.is_empty(), sites: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,7 +70,7 @@ impl Summary {
     fn join(&mut self, other: Summary) { self.always |= other.always; for way in other.via { if !self.via.contains(&way) { self.via.push(way); } } }
     /// The same effect, in whatever order its ways were met.
     fn same(&self, other: &Summary) -> bool { self.always == other.always && self.via.len() == other.via.len() && self.via.iter().all(|way| other.via.contains(way)) }
-    fn pauses(&self) -> bool { self.always || !self.via.is_empty() }
+    fn possible(&self) -> bool { self.always || !self.via.is_empty() }
 }
 
 struct Analysis<'a> {
@@ -59,6 +80,11 @@ struct Analysis<'a> {
     /// Whether `nosuspend` bounds drop what passes through them (the effect), or keep it (to
     /// check what a caller gives such a parameter).
     filter: bool,
+    // Zero selects suspension. Each execution promise uses the same
+    // substitution and fixed point with its own independent dependencies.
+    bit: u8,
+    direct: Vec<u8>,
+    cases: BTreeMap<usize, Vec<usize>>,
 }
 
 fn refuse(at: (usize, usize), message: String) -> Diagnostic { Diagnostic::new("W0401", at.0..at.1, message) }
@@ -71,13 +97,23 @@ fn shown(name: &str) -> String {
 }
 
 impl Analysis<'_> {
+    fn allowed(&self, m: u32) -> bool {
+        let facts = &self.program.effects[m as usize];
+        if self.bit == 0 { facts.suspends } else { facts.excludes & self.bit == 0 }
+    }
+    fn bounded(&self, f: u32, index: u32) -> bool {
+        let facts = &self.program.effects[f as usize];
+        if self.bit == 0 { facts.nosuspend.get(index as usize).copied().unwrap_or(false) }
+        else { facts.callbacks.iter().any(|&(i, bits, ..)| i == index && bits & self.bit != 0) }
+    }
+
     /// What calling trait method `m` of the trait with these type `arguments` on a value of
     /// type `this` may do, from function `f`.
     fn method(&mut self, f: u32, m: u32, this: Ty, arguments: &[Ty]) -> Result<Summary> {
         if let Ty::Param { owner, index } = this {
             // One of `f`'s own parameters: its bound decides, and the trait method's permission.
-            if owner.0 != f || !self.program.effects[m as usize].suspends { return Ok(Summary::default()); }
-            if self.filter && self.program.effects[f as usize].nosuspend.get(index as usize).copied().unwrap_or(false) { return Ok(Summary::default()); }
+            if owner.0 != f || !self.allowed(m) { return Ok(Summary::default()); }
+            if self.filter && self.bounded(f, index) { return Ok(Summary::default()); }
             return Ok(Summary { always: false, via: vec![(index, m, arguments.to_vec())] });
         }
         let mut out = Summary::default();
@@ -85,7 +121,7 @@ impl Analysis<'_> {
         if selected.is_empty() {
             // A where premise can be known before any impl matches the rigid
             // receiver. Only the trait contract is available in that scope.
-            out.always = self.program.effects[m as usize].suspends;
+            out.always = self.allowed(m);
         }
         for (implementation, substitutions) in selected { out.join(self.apply(f, implementation, &substitutions)?); }
         Ok(out)
@@ -154,9 +190,15 @@ impl Analysis<'_> {
             let mut changed = false;
             for f in 0..n {
                 if self.program.functions[f].required { continue; }
-                let mut summary = Summary { always: self.program.effects[f].suspends, via: Vec::new() };
+                let mut summary = Summary { always: if self.bit == 0 { self.program.effects[f].suspends } else { self.direct[f] & self.bit != 0 }, via: Vec::new() };
                 let sites = self.program.effects[f].sites.clone();
                 for (edge, _) in &sites { summary.join(self.call(f as u32, edge)?); }
+                // A generic caller cannot rely on the fallback alone. A
+                // structural case may bind different parameters from the
+                // fallback, so conservatively include any unresolved effect.
+                if self.bit != 0 && self.cases.get(&f).is_some_and(|ids| ids.iter().any(|&i| self.summaries[i].possible())) {
+                    summary.always = true;
+                }
                 if !summary.same(&self.summaries[f]) { self.summaries[f] = summary; changed = true; }
             }
             if !changed { return Ok(()); }
@@ -235,7 +277,7 @@ impl Quiet {
 pub(super) fn check(program: &mut Program) -> Result<Quiet> {
     if program.effects.len() != program.functions.len() { return Err(Diagnostic::new("W0401", 0..0, "effect facts do not match the functions")); }
     let by_name = program.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i as u32)).collect();
-    let mut analysis = Analysis { program, by_name, summaries: Vec::new(), filter: true };
+    let mut analysis = Analysis { program, by_name, summaries: Vec::new(), filter: true, bit: 0, direct: Vec::new(), cases: BTreeMap::new() };
     analysis.solve()?;
     let filtered = analysis.summaries.clone();
     // What passes through each `nosuspend` parameter, kept: what a caller must not give it.
@@ -276,13 +318,13 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
             let effect = analysis.call(f as u32, edge)?;
             // Callers were checked against the fallback before case
             // selection. A hidden private case must not add suspension.
-            if specialized && effect.pauses() {
+            if specialized && effect.possible() {
                 return Err(refuse(*at, "a specialization cannot call a function that may pause".to_string()));
             }
             // Names as the source wrote them, made for a refusal only.
             let callee = |program: &Program| shown(&program.functions[edge.definition.0 as usize].name);
             // A `nosuspend:` block: nothing in it may pause.
-            if effect.pauses() && facts.quiet.iter().any(|(start, end)| *start <= at.0 && at.1 <= *end) {
+            if effect.possible() && facts.quiet.iter().any(|(start, end)| *start <= at.0 && at.1 <= *end) {
                 let why = if effect.always { format!("`{}` may pause", callee(analysis.program)) } else { format!("`{}` may pause through a type parameter's method: bound it `nosuspend`", callee(analysis.program)) };
                 return Err(refuse(*at, format!("a call inside `nosuspend:` that may pause its task: {why}")));
             }
@@ -304,7 +346,7 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
                 let Some(&given) = edge.substitutions.get(index) else { continue };
                 for (_, m, arguments) in raw[g].via.iter().filter(|(p, _, _)| *p as usize == index) {
                     let arguments = analysis.given(g as u32, arguments, &edge.substitutions)?;
-                    if analysis.method(f as u32, *m, given, &arguments)?.pauses() {
+                    if analysis.method(f as u32, *m, given, &arguments)?.possible() {
                         let method = shown(&analysis.program.functions[*m as usize].name);
                         return Err(refuse(*at, format!("`{}`{NEVER_PAUSES}{method}` may", callee(analysis.program))));
                     }
@@ -320,7 +362,7 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
             let method_name = format!("{trait_name}.{method}");
             if analysis.program.effects[m].suspends { continue; }
             let Some(&h) = analysis.by_name.get(&found.method(method)) else { continue };
-            if analysis.summaries[h as usize].pauses() {
+            if analysis.summaries[h as usize].possible() {
                 let at = analysis.program.effects[h as usize].sites.iter().map(|(_, at)| *at).next().unwrap_or((0, 0));
                 return Err(refuse(at, format!("`{}` may pause, but `{}` does not allow its implementations to: declare it `suspends` in the trait", shown(&format!("{target}.{method}")), shown(&method_name))));
             }
@@ -330,7 +372,7 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
     // (`Task.spawn`), and `step` is not a pause of whatever calls it.
     let main = analysis.program.main.0 as usize;
     for (edge, at) in &analysis.program.effects[main].sites.clone() {
-        if analysis.call(main as u32, edge)?.pauses() {
+        if analysis.call(main as u32, edge)?.possible() {
             let callee = shown(&analysis.program.functions[edge.definition.0 as usize].name);
             return Err(refuse(*at, format!("`main` may pause here (`{callee}` may), but nothing would resume it: run pausing code in a task, `Task.spawn`")));
         }
@@ -341,6 +383,54 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
         let through: Vec<(u32, u32, Vec<Ty>)> = raw[g].via.iter().filter(|(p, _, _)| quiet.get(*p as usize).copied().unwrap_or(false)).cloned().collect();
         if !through.is_empty() { asks.insert(g as u32, through); }
     }
-    if asks.is_empty() { return Ok(Quiet::default()); }
-    Ok(Quiet { asks, summaries: std::mem::take(&mut analysis.summaries) })
+    let quiet = if asks.is_empty() { Quiet::default() } else { Quiet { asks, summaries: std::mem::take(&mut analysis.summaries) } };
+    let used = analysis.program.effects.iter().fold(0, |bits, f|
+        f.callbacks.iter().fold(bits | f.excludes, |mask, (_, b, ..)| mask | b));
+    if used != 0 {
+        for found in &implements {
+            for (m, method) in methods_of(&found.trait_name) {
+                if let Some(&h) = analysis.by_name.get(&found.method(method)) {
+                    let inherited = analysis.program.effects[*m].excludes;
+                    analysis.program.effects[h as usize].excludes |= inherited;
+                }
+            }
+        }
+        analysis.direct = analysis.program.functions.iter().map(|f|
+            super::execution::direct_flags(&analysis.program.types, &f.body)).collect();
+        for (i, f) in analysis.program.functions.iter().enumerate() {
+            if let Some((base, _)) = f.name.split_once("$case$") && let Some(&id) = analysis.by_name.get(base) {
+                let inherited = analysis.program.effects[id as usize].excludes;
+                analysis.program.effects[i].excludes |= inherited;
+                analysis.cases.entry(id as usize).or_default().push(i);
+            }
+        }
+        for (bit, name) in [(1, "noalloc"), (2, "noblock"), (4, "noreentry")] {
+            if used & bit == 0 { continue; }
+            analysis.bit = bit;
+            analysis.solve()?;
+            for f in 0..n {
+                let facts = &analysis.program.effects[f];
+                if facts.excludes & bit != 0 && analysis.summaries[f].possible() {
+                    let at = analysis.program.functions[f].span;
+                    return Err(refuse(at, format!("`{}` violates `{name}`", shown(&analysis.program.functions[f].name))));
+                }
+                for (edge, at) in facts.sites.clone() {
+                    let g = edge.definition.0 as usize;
+                    // Use the declared callback type even for a required
+                    // method or a body that never calls its argument.
+                    for (index, flags, method, args) in analysis.program.effects[g].callbacks.clone() {
+                        if flags & bit == 0 { continue; }
+                        let m = *analysis.by_name.get(&method).ok_or_else(|| refuse(at, "missing call trait method".into()))?;
+                        let given = *edge.substitutions.get(index as usize).ok_or_else(|| refuse(at, "missing callback argument".into()))?;
+                        let args = analysis.given(g as u32, &args, &edge.substitutions)?;
+                        if analysis.method(f as u32, m, given, &args)?.possible() {
+                            return Err(refuse(at, format!("callback to `{}` violates `{name}`", shown(&analysis.program.functions[g].name))));
+                        }
+                    }
+                }
+            }
+
+        }
+    }
+    Ok(quiet)
 }

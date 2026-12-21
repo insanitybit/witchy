@@ -48,3 +48,10 @@ checks follow slot selection. The lemmas `read_neutral`, `solved_iff` and
 `order_independent` cover inserting nondetermining reads, agreement of
 determining hints and permutation invariance for a solution. Constraint
 collection from Witchy control flow remains outside these proofs.
+
+`Effects.lean` models one effect at a time over a list of dependencies.
+`join_possible` and `substitution` relate summary operations to Boolean
+evaluation. `filter_sound` requires the caller to establish the absence
+of each filtered effect. The model assumes resolved dependencies and
+leaves primitive classification, fixed point construction, elaboration,
+cleanup and lowering open.

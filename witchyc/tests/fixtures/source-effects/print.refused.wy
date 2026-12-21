@@ -1,0 +1,5 @@
+import console
+fn speak(out: &Console<Write>) noblock:
+    out.print_int(1)
+fn main(console: Console<Write>):
+    speak(&console)

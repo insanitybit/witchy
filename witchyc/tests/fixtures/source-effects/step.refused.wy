@@ -1,0 +1,6 @@
+import tasks
+fn tick(task: &mut Task) -> Result<(), U64> noreentry:
+    nosuspend:
+        return task.step()
+fn main():
+    return

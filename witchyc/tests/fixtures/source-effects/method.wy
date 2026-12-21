@@ -1,0 +1,11 @@
+import console
+trait ApplyTo:
+    fn run(self: &Self, f: fn(U64) -> U64 nosuspend noblock) -> U64 noblock
+type MyNumber:
+    n: U64
+impl ApplyTo for MyNumber:
+    fn run(self: &MyNumber, f: fn(U64) -> U64 nosuspend noblock) -> U64:
+        return f(self.n)
+fn main(console: Console<Write>):
+    let x = MyNumber(42)
+    console.print_int(x.run(fn(n: U64) -> U64: n))

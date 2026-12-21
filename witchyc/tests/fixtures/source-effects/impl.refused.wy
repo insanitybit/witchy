@@ -1,0 +1,10 @@
+import console
+trait Speak:
+    fn say(self: &Self, out: &Console<Write>) noalloc
+type Message:
+    value: U64
+impl Speak for Message:
+    fn say(self: &Message, out: &Console<Write>):
+        out.print_int(self.value)
+fn main():
+    return

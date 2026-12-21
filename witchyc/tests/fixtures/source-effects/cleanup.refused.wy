@@ -1,0 +1,10 @@
+import console
+type Loud:
+    out: Console<Write>
+impl Discard for Loud:
+    fn discard(self: Loud):
+        self.out.print_int(1)
+fn quiet(item: Loud) noblock:
+    return
+fn main(console: Console<Write>):
+    quiet(Loud(console))

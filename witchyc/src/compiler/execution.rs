@@ -174,6 +174,7 @@ fn base(e: &Expr) -> String {
 struct Local<'a> {
     types: &'a super::semantic_types::Types,
     instance: usize,
+    source: bool,
     direct: BTreeMap<Effect, String>,
     calls: BTreeSet<usize>,
     deferred: BTreeSet<usize>,
@@ -199,6 +200,7 @@ impl Visit for Local<'_> {
         for arg in &c.args {
             self.expr(arg);
         }
+        if self.source { return; } // effects.rs substitutes the logical call edge.
         if let Some(i) = c.instance {
             if task {
                 self.deferred.insert(i as usize);
@@ -495,6 +497,56 @@ impl Visit for Local<'_> {
     }
 }
 
+/// Direct operations only. The generic fixed point handles call edges,
+/// including calls inserted for cleanup.
+pub(super) fn direct_flags(types: &super::semantic_types::Types, body: &[Stmt]) -> u8 {
+    inspect_body(types, body, true).0
+}
+
+fn inspect_body(types: &super::semantic_types::Types, body: &[Stmt], source: bool) -> (u8, Vec<usize>) {
+    let mut local = Local {
+        instance: 0, source, types,
+        direct: BTreeMap::new(), calls: BTreeSet::new(), deferred: BTreeSet::new(),
+    };
+    local.block(body);
+    let flags = [(1, Promise::NoAlloc), (2, Promise::NoBlock), (4, Promise::NoReentry)]
+        .into_iter().filter(|(_, p)| local.direct.keys().any(|e| p.excludes(e)))
+        .fold(0, |flags, (bit, _)| flags | bit);
+    (flags, local.calls.into_iter().collect())
+}
+
+/// Check the selected bodies, including calls introduced by lowering.
+/// Each recursive component inherits the effects of its outgoing edges.
+pub(super) fn check_selected<'a>(
+    types: &super::semantic_types::Types,
+    bodies: impl Iterator<Item = &'a super::logical_body::Function>,
+    facts: &[super::effects::Facts],
+) -> Result<(), crate::diagnostic::Diagnostic> {
+    if !facts.iter().any(|f| f.excludes != 0) { return Ok(()); }
+    let bodies: Vec<_> = bodies.collect();
+    let (direct, edges): (Vec<_>, Vec<_>) = bodies.iter()
+        .map(|f| inspect_body(types, &f.body, false)).unzip();
+    let groups = super::call_graph::components(&edges);
+    let mut members = vec![Vec::new(); bodies.len()];
+    for (i, &g) in groups.iter().enumerate() { members[g].push(i); }
+    let mut flags = vec![0u8; bodies.len()];
+    for (g, ids) in members.iter().enumerate() {
+        for &i in ids {
+            flags[g] |= direct[i];
+            for &j in &edges[i] { flags[g] |= flags[groups[j]]; }
+        }
+    }
+    for (i, f) in bodies.iter().enumerate() {
+        let conflict = flags[groups[i]] & facts[f.definition.0 as usize].excludes;
+        if conflict != 0 {
+            let name = ["noalloc", "noblock", "noreentry"][conflict.trailing_zeros() as usize];
+            return Err(crate::diagnostic::Diagnostic::new("W0401", f.span.0..f.span.1,
+                format!("selected body of `{}` violates `{name}`", f.name)));
+        }
+    }
+    Ok(())
+}
+
 // Tarjan numbers callees before their callers. Compute the closure once per
 // recursive group. A breadth-first traversal then chooses shortest witnesses
 // and stops as soon as every reachable effect has been explained.
@@ -513,6 +565,7 @@ fn report(
         .map(|(instance, i)| {
             let mut l = Local {
                 instance,
+                source: false,
                 types: &plan.types,
                 direct: BTreeMap::new(),
                 calls: BTreeSet::new(),

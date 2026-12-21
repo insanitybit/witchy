@@ -671,6 +671,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {
         function.locals.iter().map(|local| local.ty).chain(std::iter::once(function.result))
     }))?;
+    super::execution::check_selected(&b.types, b.pending.iter().map(|i| i.body.as_ref().expect("expanded body")), &p.effects)?;
     let unreached=b.pending.split_off(reached).into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
     let instances=b.pending.into_iter().map(|i|Instance{definition:i.definition,arguments:i.arguments,function:i.body.expect("expanded concrete instance")}).collect();
     // Closures are named by where they are written, as before.

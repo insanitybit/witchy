@@ -2554,7 +2554,8 @@ impl Parser {
         if parameters.iter().skip(1).any(|(_, t)| matches!(t, Type::Named(v, _) if v == "#View")) { return Err(Diagnostic::new("W0100", start.clone(), "only a method's first parameter, `self`, may be a view")); }
         // A function's parameters are bound one level inside it: its body's own level.
         let level = self.indent + 1;
-        self.fn_locals = self.function_parameters(&mut generics, &mut any, &mut bounds, &mut nosuspend, &mut parameters)?.into_iter().map(|n| (n, level)).collect();
+        let mut callback_effects = Vec::new();
+        self.fn_locals = self.function_parameters(&mut generics, &mut any, &mut bounds, &mut nosuspend, &mut callback_effects, &mut parameters)?.into_iter().map(|n| (n, level)).collect();
         self.scope_types = parameters.iter().map(|(n, t)| (n.clone(), Some(t.clone()), level, 0)).collect();
         // A function may return a closure: `-> fn(U64) -> U64` (closure.rs `returned`).
         self.fn_types = true;
@@ -2567,13 +2568,14 @@ impl Parser {
         let result = result?;
         // `-> T suspends`: this function may pause its task (docs/design-async.md).
         let suspends = self.keyword("suspends");
+        let excludes = self.execution_promises()?;
         // A parameter made generic by the signature has `nosuspend` where its function type says so.
         nosuspend.resize(generics.len(), false);
         let mut predicates = Vec::new();
         if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes, Some(&mut predicates))?; }
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
+            return Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
         let (requires, ensures, keeps, body) = self.nested(|parser| {
             parser.open_block()?;
@@ -2610,7 +2612,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
+        Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;

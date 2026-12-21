@@ -1,0 +1,5 @@
+import console
+fn render(sample: U64, filter: fn(U64) -> U64) -> U64 noalloc noblock noreentry:
+    return filter(sample)
+fn main(console: Console<Write>):
+    console.print_int(render(41, fn(n: U64) -> U64: n + 1))

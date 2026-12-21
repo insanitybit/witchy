@@ -196,7 +196,7 @@ fn widen_opaque(result: &mut a::Type, traits: &BTreeMap<String, Trait>, at: &std
 fn supertraits(trait_name: &str) -> String { format!("{trait_name}#supertraits") }
 /// A function the compiler writes, with no parameters and no result.
 fn written(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<a::Statement>) -> a::Function {
-    a::Function { predicates: Vec::new(), const_fn: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, nosuspend: Vec::new(), quiet: Vec::new(),
+    a::Function { predicates: Vec::new(), const_fn: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),
         parameters: Vec::new(), defaults: Vec::new(), result: a::Type::Unit, body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes: a::Lifetimes::default(), made: None }
 }
 
@@ -449,7 +449,7 @@ fn matches_trait(header: &Header, traits: &BTreeMap<String, Trait>, methods: &mu
         if !method.predicates.is_empty() || !signature.predicates.is_empty() {
             return Err(refuse(at, "a constructed method predicate needs a matching trait contract"));
         }
-        if method.generics.len() != signature.generics.len() || signature.any != method.any || signature.nosuspend != method.nosuspend {
+        if method.generics.len() != signature.generics.len() || signature.any != method.any || signature.nosuspend != method.nosuspend || signature.callback_effects != method.callback_effects {
             return Err(refuse(at, "the method's generic parameters must match the trait's"));
         }
         let mut names = std::borrow::Cow::Borrowed(&header.names);

@@ -489,6 +489,22 @@ operations always require proof of their memory obligations.
 
 ### Checking execution effects
 
+Write `noalloc`, `noblock` or `noreentry` after a function or trait
+method result to guarantee the corresponding property. Combine them
+with spaces. On a callback type, write them after any `nosuspend` bound.
+
+```witchy
+fn render(sample: U64, filter: fn(U64) -> U64 noalloc) -> U64 noalloc:
+    return filter(sample)
+```
+
+The first `noalloc` requires the caller to supply a callback that cannot
+allocate. The second covers the entire body of `render`, including its
+cleanup. A trait method promise applies to every implementation. Through
+a type parameter, rely only on the promises the bound makes available.
+For example, a callback parameter with no promise could allocate, even
+if today's callers all supply functions that do arithmetic alone.
+
 Run `witchyc native-effects FILE` for the local native target or
 `witchyc wasm-effects FILE` for Wasm. Both commands list each reachable specialization, the
 authority its parameters can carry, and a shortest call path to each modeled

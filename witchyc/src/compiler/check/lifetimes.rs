@@ -576,7 +576,7 @@ impl Shapes {
             for l in written { if l.starts_with("'self.") && !names.contains(&l) { names.push(l); } }
             let f = a::Function { name: format!("{name}#constructor"), generics: shape.generics.clone(), any: vec![true; shape.generics.len()], bounds: vec![Vec::new(); shape.generics.len()],
                 nosuspend: vec![false; shape.generics.len()], lifetimes: a::Lifetimes { names: names.clone(), ..Default::default() }, defaults: vec![None; parameters.len()], parameters, predicates: Vec::new(), const_fn: false, inherited: 0, required: false, module: 0, public: false, sealed: false, pure: false, nopanic: None, span: 0..0,
-                suspends: false, quiet: Vec::new(), result: a::Type::Unit, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), made: None };
+                suspends: false, excludes: 0, callback_effects: Vec::new(), quiet: Vec::new(), result: a::Type::Unit, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), made: None };
             let reading = read_once(&f, &vec![Ty::Unit; f.parameters.len()], Ty::Unit, self, layouts, false).ok()?;
             let lent = f.parameters.iter().enumerate().map(|(p, (_, t))| match reading.declared.as_ref().and_then(|d| d.params.get(p)) { Some(t) => matches!(t, a::Type::Borrow { .. }), None => matches!(t, a::Type::Borrow { .. }) }).collect();
             Some(std::rc::Rc::new(Constructor { names: f.parameters.into_iter().map(|(n, _)| n).collect(), lent, reading }))

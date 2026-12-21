@@ -858,7 +858,7 @@ fn check_bodies(
                     if let Some(name) = checker.layouts.nominal(target) { checker.for_reach.remove(name); }
                 }
             }
-            effects.push(crate::compiler::effects::Facts { suspends: f.suspends, public: f.public, nosuspend: f.nosuspend.clone(), quiet: f.quiet.clone(), contracted: !f.requires.is_empty() || !f.ensures.is_empty(), sites: Vec::new() });
+            effects.push(crate::compiler::effects::Facts::of(f, &sig.predicates));
             if f.required {
                 // A trait method: a signature only. Each call is replaced by the implementing type's
                 // method. Its contract, over its numbers, is what generic callers show and rely on;

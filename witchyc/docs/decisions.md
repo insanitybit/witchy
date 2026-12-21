@@ -9236,3 +9236,15 @@ build a local index of reads and binding dependencies on demand. Visit
 related statements in source order. The ordinary body check still
 accounts for ownership, loans and consistency across both branches.
 Generic call recovery and closure inference remain distinct paths.
+
+## Source execution promises (2026-12-20)
+
+Functions, trait methods and callback parameters can exclude allocation,
+blocking and task reentry independently. Use the target reports' existing
+operation classifications. Solve only the requested effects using the
+suspension analysis's fixed point and method substitutions. Callers must
+meet callback bounds even for an unused argument. An implementation
+inherits its method's promises. Include all possible cases in a fallback
+summary, conservatively counting unresolved case dependencies as possible.
+Recheck the selected call graph after specialization. Purity, authority
+and proof obligations keep their own checks.

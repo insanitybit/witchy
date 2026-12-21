@@ -1,0 +1,12 @@
+import console
+fn render(sample: U64, filter: &fn(U64) -> U64 noblock) -> U64 noblock:
+    return filter(sample)
+type Loud:
+    out: Console<Write>
+impl fn(U64) -> U64 for Loud:
+    fn call(self: &Loud, n: U64) -> U64:
+        self.out.print_int(n)
+        return n
+fn main(console: Console<Write>):
+    let loud = Loud(console)
+    let _ = render(42, &loud)

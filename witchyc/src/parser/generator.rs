@@ -1054,7 +1054,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let made = Made::Step { lent: lends };
     let next = Function {
         predicates: Vec::new(), const_fn: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),
-        suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
+        suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
         parameters: vec![("self".into(), Type::borrow(true, this.clone()))],
         result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(),
         lifetimes: Lifetimes { inherited: lifetimes.names.len(), ..lifetimes.clone() }, made: Some(made),

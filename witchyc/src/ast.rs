@@ -357,6 +357,10 @@ pub struct Function {
     /// `-> T suspends`: it may pause its task (docs/design-async.md). On a trait method, its
     /// implementations may.
     pub suspends: bool,
+    pub excludes: u8,
+    /// Hidden callback parameter name and its execution promises. Trait
+    /// lifting may prepend parameters, so resolve indices after lifting.
+    pub callback_effects: Vec<(String, u8)>,
     /// Per type parameter: `T: Read nosuspend`, so no method of `T` the body calls may pause.
     pub nosuspend: Vec<bool>,
     /// The source ranges of the body's `nosuspend:` blocks: no call inside may pause.
@@ -743,7 +747,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, [body], const_fn, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, predicates, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, [body], const_fn, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, predicates, projections, lifetimes, made),
                 _ => false,
             }
         })

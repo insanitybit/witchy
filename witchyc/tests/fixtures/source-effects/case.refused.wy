@@ -1,0 +1,7 @@
+import console
+fn say<T>(value: T, out: &Console<Write>) noblock:
+    return
+specialize<U64> fn say(value: U64, out: &Console<Write>):
+    out.print_int(value)
+fn main():
+    return
