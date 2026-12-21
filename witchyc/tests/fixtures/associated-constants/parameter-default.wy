@@ -1,0 +1,15 @@
+import console
+trait Frame<const N: U64 = 2>:
+    const WIDTH: U64 = N
+    fn frame(self: &Self) -> [U8; Self.WIDTH]
+type Packet:
+    byte: U8
+impl Frame for Packet:
+    fn frame(self: &Packet) -> [U8; 2]:
+        return [self.byte; 2]
+fn render<T: Any + Frame>(x: &T) -> [U8; T.WIDTH]:
+    return x.frame()
+fn main(out: Console<Write>):
+    let f = Packet(42)
+    let a = render(&f)
+    out.print_int(U8.to_u64(a[1]))

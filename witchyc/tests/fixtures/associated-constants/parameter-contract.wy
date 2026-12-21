@@ -1,0 +1,15 @@
+import console
+trait Count<const N: U64>:
+    fn count(self: &Self) -> U64:
+        ensures result == N
+type Value:
+    n: U64
+impl Count<42> for Value:
+    fn count(self: &Value) -> U64:
+        return 42
+fn read<T: Count<M>, const M: U64>(v: &T) -> U64:
+    ensures result == M
+    return v.count()
+fn main(out: Console<Write>):
+    let v = Value(10)
+    out.print_int(read(&v))

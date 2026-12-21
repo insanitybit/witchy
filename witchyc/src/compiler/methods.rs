@@ -494,8 +494,8 @@ fn requirement(item: &a::AssociatedType, trait_name: &str, output: &a::Type, rec
 
 /// A trait method's contract is every implementation's: `method` proves the trait's clauses (and
 /// any `ensures` of its own), which generic callers rely on.
-fn inherit(method: &mut a::Function, wanted: &[a::Function], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
-    let Some(signature) = wanted.iter().find(|m| m.name == method.name) else { return Ok(()) };
+fn inherit(method: &mut a::Function, declared: &Trait, given: &[a::Type], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
+    let Some(signature) = declared.methods.iter().find(|m| m.name == method.name) else { return Ok(()) };
     // A pure trait method is read by contracts as a value of its receiver: each implementation
     // must be pure too, so two calls on an unchanged receiver agree.
     if signature.pure && !method.pure { return Err(refuse(at, "the trait's method is `pure`: so is every implementation of it (`pure fn`)")); }
@@ -507,8 +507,10 @@ fn inherit(method: &mut a::Function, wanted: &[a::Function], at: &std::ops::Rang
     let mut clauses = signature.ensures.clone();
     // A method may rename the trait's scalar slots. Apply that
     // substitution simultaneously, only to the inherited clauses.
-    if method.generics != signature.generics {
-        let rename = |expr: &mut a::Expr| {
+    let inputs = constants::inputs(&declared.generics, &declared.input_bounds);
+    if method.generics != signature.generics || !inputs.is_empty() {
+        let rename = |expr: &mut a::Expr| -> Result<(), Diagnostic> {
+            let mut failure = None;
             expr.visit_mut(&mut |e| {
                 if let a::Expression::Field(base, field) = &mut e.kind
                     && matches!(field.as_str(), "VALUE" | "#const#VALUE")
@@ -518,22 +520,27 @@ fn inherit(method: &mut a::Function, wanted: &[a::Function], at: &std::ops::Rang
                     name.clone_from(&method.generics[i]);
                     return true;
                 }
-                false
+                match constants::input(e, &inputs, given) {
+                    Ok(done) => done,
+                    Err(why) => { failure = Some(why); true }
+                }
             });
+            failure.map_or(Ok(()), Err)
         };
-        fn posts(clauses: &mut [a::Postcondition], rename: &dyn Fn(&mut a::Expr)) {
+        fn posts(clauses: &mut [a::Postcondition], rename: &dyn Fn(&mut a::Expr) -> Result<(), Diagnostic>) -> Result<(), Diagnostic> {
             for clause in clauses {
                 match &mut clause.kind {
-                    a::PostconditionKind::Predicate(p) => rename(p),
+                    a::PostconditionKind::Predicate(p) => rename(p)?,
                     a::PostconditionKind::Match { value, arms } => {
-                        rename(value);
-                        for arm in arms { posts(&mut arm.clauses, rename); }
+                        rename(value)?;
+                        for arm in arms { posts(&mut arm.clauses, rename)?; }
                     }
                 }
             }
+            Ok(())
         }
-        method.requires.iter_mut().for_each(&rename);
-        posts(&mut clauses, &rename);
+        method.requires.iter_mut().try_for_each(&rename)?;
+        posts(&mut clauses, &rename)?;
     }
     clauses.append(&mut method.ensures);
     method.ensures = clauses;
@@ -1214,7 +1221,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 let record_name = match &target { a::Type::Named(n, _) => n.as_str(), _ => "" };
                 for (mut method, at) in methods {
-                    if let Some(trait_name) = &implements && let Some(declared) = traits.get(trait_name) { inherit(&mut method, &declared.methods, &at)?; }
+                    if let Some(trait_name) = &implements && let Some(declared) = traits.get(trait_name) { inherit(&mut method, declared, &trait_arguments, &at)?; }
                     if method.generics.iter().any(|g| generics.contains(g)) { return Err(refuse(&at, "a method type parameter repeats one of its impl block")); }
                     // A view receiver's fields take their types from the record, as this impl applies it.
                     if method.parameters.iter().any(|(n, _)| n.starts_with("self#")) {

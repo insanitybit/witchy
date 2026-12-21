@@ -12,6 +12,36 @@ use std::ops::Range;
 type Entry = (Function, Range<usize>);
 type Table = BTreeMap<String, Entry>;
 
+// The declaring trait and the chosen impl have distinct, possibly
+// permuted binders. Replace each trait read once, before following a
+// link to another default or an override in the implementation.
+pub(super) fn input(expr: &mut a::Expr, inputs: &BTreeMap<String, usize>, given: &[Type]) -> Result<bool, Diagnostic> {
+    let E::Field(base, field) = &mut expr.kind else { return Ok(false) };
+    if !matches!(field.as_str(), "VALUE" | "#const#VALUE") { return Ok(false); }
+    let E::Name(name) = &mut base.kind else { return Ok(false) };
+    let Some(&i) = inputs.get(name) else { return Ok(false) };
+    let Some(t @ Type::Named(n, args)) = given.get(i) else {
+        return Err(refuse(&expr.span, "missing scalar argument of the selected trait"));
+    };
+    if args.is_empty() && !n.starts_with("Witchy#") {
+        name.clone_from(n);
+    } else if n == "Witchy#Bool#T" || n == "Witchy#Bool#F" {
+        expr.kind = E::Bool(n.ends_with("#T"));
+    } else if let Some(k) = crate::compiler::semantic_types::Constant::length(t) {
+        expr.kind = E::Integer(k);
+    } else {
+        // Leaving the source name in place could capture a different
+        // slot of the impl with the same spelling.
+        return Err(refuse(&expr.span, "a trait constant or contract needs a literal or direct scalar input here"));
+    }
+    Ok(true)
+}
+
+pub(super) fn inputs(names: &[String], bounds: &[Vec<String>]) -> BTreeMap<String, usize> {
+    names.iter().zip(bounds).enumerate().filter_map(|(i, (name, b))|
+        crate::parser::const_generics::scalar_bound(b).map(|_| (name.clone(), i))).collect()
+}
+
 fn value(
     key: &str,
     entries: &Table,
@@ -169,6 +199,8 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
     for d in &mut program.declarations {
         let D::Trait {
             name,
+            generics,
+            input_bounds,
             methods,
             outputs,
             ..
@@ -207,10 +239,12 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         if table.is_empty() {
             continue;
         }
+        let slots = generics.iter().zip(input_bounds.iter()).filter_map(|(n,b)|
+            crate::parser::const_generics::scalar_bound(b).map(|k| (n.as_str(), k))).collect();
         for key in table.keys() {
-            value(key, &table, "Self", &BTreeMap::new(), &mut BTreeSet::new())?;
+            value(key, &table, "Self", &slots, &mut BTreeSet::new())?;
         }
-        tables.insert(name.clone(), table);
+        tables.insert(name.clone(), (table, inputs(generics, input_bounds)));
     }
     if tables.is_empty() {
         return Ok(());
@@ -218,6 +252,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
     for d in &mut program.declarations {
         let D::Impl {
             implements: Some(name),
+            trait_arguments,
             target: Type::Named(owner, _),
             methods,
             bounds,
@@ -229,7 +264,12 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         else {
             continue;
         };
-        let Some(required) = tables.get(name) else {
+        for t in trait_arguments.iter_mut() {
+            if let Some(slot) = crate::compiler::semantic_types::Constant::identity(t) {
+                *t = slot.clone();
+            }
+        }
+        let Some((required, parameters)) = tables.get(name) else {
             continue;
         };
         let slots = generics.iter().zip(bounds.iter()).filter_map(|(n, b)|
@@ -253,6 +293,13 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
                 return Err(refuse(at, "duplicate associated constant in impl"));
             }
             entries.insert(f.name.clone(), (f.clone(), at.clone()));
+        }
+        if !parameters.is_empty() {
+            for (key, (f, _)) in &mut entries {
+                if !supplied.contains(key) && let [S::Return(Some(expr), _)] = f.body.as_mut_slice() {
+                    input(expr, parameters, trait_arguments)?;
+                }
+            }
         }
         methods.retain(|(f, _)| !f.name.starts_with("#const#"));
         let module = program

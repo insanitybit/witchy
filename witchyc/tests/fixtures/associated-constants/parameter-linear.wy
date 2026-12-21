@@ -1,0 +1,11 @@
+import console
+trait Capacity<const N: U64>:
+    const LIMIT: U64 = N
+type Bucket<const K: U64>:
+    data: U64
+impl Capacity<41 + 1> for Bucket<41>
+fn read<S: Capacity<42>>(x: &S) -> U64:
+    return S.LIMIT
+fn main(out: Console<Write>):
+    let v = Bucket<41>(0)
+    out.print_int(read(&v))

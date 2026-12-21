@@ -1,0 +1,16 @@
+import console
+trait Scale<const Width: U64, const Flag: Bool>:
+    const LEN: U64 = Width
+    const SMALL: Bool = Flag
+type TokenValue:
+    a: U64
+impl Scale<40, true> for TokenValue
+impl Scale<2, false> for TokenValue
+fn total<S: Scale<40, true> + Scale<2, false>>(x: &S) -> U64:
+    static if (S as Scale<40, true>).SMALL:
+        return (S as Scale<40, true>).LEN + (S as Scale<2, false>).LEN
+    else:
+        return 0
+fn main(out: Console<Write>):
+    let v = TokenValue(0)
+    out.print_int(total(&v))

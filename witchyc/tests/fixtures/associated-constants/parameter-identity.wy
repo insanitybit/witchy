@@ -1,0 +1,16 @@
+import console
+trait Pair<const L: U64, const R: U64>:
+    const LEFT: U64 = L
+    const RIGHT: U64 = R
+    fn pick(self: &Self) -> U64:
+        ensures result == L
+type Code<const A: U64, const B: U64>:
+    n: U64
+impl<const L: U64, const R: U64> Pair<R + 0, L> for Code<L, R>:
+    fn pick(self: &Code<L, R>) -> U64:
+        return R
+fn digit<T: Pair<4, 2>>(c: &T) -> U64:
+    return T.LEFT * 5 + c.pick() * 5 + T.RIGHT
+fn main(out: Console<Write>):
+    let c = Code<2, 4>(0)
+    out.print_int(digit(&c))

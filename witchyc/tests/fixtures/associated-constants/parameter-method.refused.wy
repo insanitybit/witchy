@@ -1,0 +1,17 @@
+import console
+trait Increment<const Key: U64>:
+    fn get<const A: U64>(self: &Self) -> U64:
+        requires A <= 40
+        ensures result == A + Key
+type Tag<const X: U64>:
+    n: U64
+impl<const Y: U64> Increment<2> for Tag<Y>:
+    fn get<const Key: U64>(self: &Tag<Y>) -> U64:
+        return Key + 1
+fn run<T: Increment<2>, const N: U64>(v: &T) -> U64:
+    requires N <= 40
+    ensures result == N + 2
+    return v.get<N>()
+fn main(out: Console<Write>):
+    let v = Tag<1>(1)
+    out.print_int(run<Tag<1>, 40>(&v))

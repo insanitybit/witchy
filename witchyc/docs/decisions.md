@@ -9798,3 +9798,17 @@ loan exporter that rewrite alone cannot identify a call target.
 Keep the call outside until the checker has determined its inputs.
 The independent header model compares overlaps and selected slots
 offline. It covers a binary receiver with natural dimensions.
+
+## Trait input substitution in a scalar contract
+
+A default associated constant and a trait method contract can read
+a scalar argument of the trait. Substitute all reads from the
+declaring scope together. A scalar supplied by a method binder
+is independent of the enclosing impl. An impl can still override
+the default, including a default that another constant reads.
+
+The impl of Pair<R + 0, L> for Code<L, R> caught a capture bug.
+After checking the addition, recover R for the first trait input.
+A method promising that input cannot return L. Keep the positive
+and negative forms in associated-constants/parameter-identity.
+Refuse a substitution that would retain an unbound trait read.

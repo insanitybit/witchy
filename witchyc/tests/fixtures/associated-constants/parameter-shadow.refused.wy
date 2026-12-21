@@ -1,0 +1,13 @@
+import console
+trait Scale<const N: U64>:
+    const WIDTH: U64 = N
+    const ACTUAL: U64 = Self.WIDTH
+type Tag:
+    v: U64
+impl Scale<1> for Tag:
+    const WIDTH: U64 = 42
+fn emit<S: Scale<1>>(s: &S) -> U64 where S.ACTUAL = 1:
+    return S.ACTUAL
+fn main(out: Console<Write>):
+    let t = Tag(0)
+    out.print_int(emit(&t))

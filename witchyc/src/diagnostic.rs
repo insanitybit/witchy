@@ -101,6 +101,14 @@ pub(crate) fn source_spelling(message: &str) -> Cow<'_, str> {
 
 /// `source_spelling` for the names that carry `@` or `#`.
 fn written_names(message: &str) -> Cow<'_, str> {
+    // Numbered methods acquire their impl header while expanding names,
+    // so convert internal scalar spellings after looking it up.
+    let text = expand_names(message);
+    if !text.contains("Witchy#") { return text; }
+    Cow::Owned(text.replace("Witchy#U64#", "").replace("Witchy#Bool#T", "true").replace("Witchy#Bool#F", "false"))
+}
+
+fn expand_names(message: &str) -> Cow<'_, str> {
     let bytes = message.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     // `.method#n`: where the name of an impl's method starts, and where its number ends.
@@ -213,6 +221,8 @@ mod tests {
         assert_eq!(super::source_spelling("`Unit@7.helper` is private; `#Z.z` too; `Pt@12`"), "`Unit.helper` is private; `Z.z` too; `Pt`");
         assert_eq!(super::source_spelling("user@example 3 # x `#a` a@b"), "user@example 3 # x `#a` a@b");
         // A method of one of a type's impls of a trait: with the impl where it is known.
+        super::name_impl_method("Spelt.cap#2", "impl Cap<Witchy#U64#42, Witchy#Bool#T> for Spelt");
+        assert_eq!(super::source_spelling("function `Spelt.cap#2`"), "function `Spelt.cap (impl Cap<42, true> for Spelt)`");
         super::name_impl_method("Spelt.clamp#1", "impl Clamp<Bool> for Spelt");
         assert_eq!(super::source_spelling("function `Spelt.clamp#1` and `Spelt@3.other#0`; `Closure#4.call#0`, issue #12, `x.y #3`"),
             "function `Spelt.clamp (impl Clamp<Bool> for Spelt)` and `Spelt.other`; `Closure#4.call`, issue #12, `x.y #3`");

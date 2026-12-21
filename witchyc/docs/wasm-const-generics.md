@@ -331,3 +331,21 @@ a `&Ring<3>` and a `&Ring<6>`.
   (`two-named.refused.wy`): a use names the pattern by its name alone.
 
 `const-generics/basic.wy` and `mixed.wy` run each form.
+
+## Trait inputs in defaults and contracts
+
+A trait such as `Frame<const N: U64 = 2>` can declare
+`const WIDTH: U64 = N`. The input default determines N for an
+application that omits it. The associated default then determines
+WIDTH only if the chosen implementation leaves it out.
+[An encoder](../tests/fixtures/associated-constants/parameter-default.wy)
+uses the resulting array length. Another
+[example](../tests/fixtures/associated-constants/parameter-shadow.wy)
+reads an overridden value through a second default.
+
+A method can promise `ensures result == N`. The implementation
+must establish the promise for the supplied N. Renaming the
+implementation's own parameters does not change the promise.
+A generic method can use both its own arguments and the trait's
+in one contract. See [parameter-method.wy](../tests/fixtures/associated-constants/parameter-method.wy)
+and [the wrong sum](../tests/fixtures/associated-constants/parameter-method.refused.wy).

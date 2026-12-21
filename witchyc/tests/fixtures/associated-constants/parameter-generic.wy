@@ -1,0 +1,15 @@
+import console
+trait Width<const K: U64, const B: Bool>:
+    const LEN: U64 = K
+    const ON: Bool = B
+type Value<const N: U64>:
+    n: U64
+impl<const M: U64> Width<M, true> for Value<M>
+fn read<T: Width<N, true>, const N: U64>(x: &T) -> U64:
+    if T.ON:
+        return T.LEN
+    return 0
+fn main(out: Console<Write>):
+    let a = Value<40>(0)
+    let b = Value<2>(0)
+    out.print_int(read(&a) + read(&b))

@@ -1,0 +1,5 @@
+import console
+trait Width<const K: U64>:
+    const LEN: Bool = K
+fn main():
+    return

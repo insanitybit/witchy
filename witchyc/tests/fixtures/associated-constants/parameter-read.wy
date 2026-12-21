@@ -1,0 +1,11 @@
+import console
+trait Width<const K: U64>:
+    const LEN: U64 = K
+type Value:
+    n: U64
+impl Width<42> for Value
+fn read<T: Width<42>>(x: &T) -> U64:
+    return T.LEN
+fn main(out: Console<Write>):
+    let v = Value(0)
+    out.print_int(read(&v))
