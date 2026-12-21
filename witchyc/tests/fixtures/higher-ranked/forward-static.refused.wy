@@ -1,0 +1,13 @@
+import console
+trait Display:
+    fn display(self: Self) -> U64
+impl Display for &U64:
+    fn display(self: &U64) -> U64:
+        return *self
+fn run_ref<C>(x: &C) -> U64 where for<'a> &'a C: Display:
+    return x.display()
+fn pass_ref<C>(x: &C) -> U64 where &'static C: Display:
+    return run_ref(x)
+fn main(console: Console<Write>):
+    let n: U64 = 42
+    console.print_int(pass_ref(&n))

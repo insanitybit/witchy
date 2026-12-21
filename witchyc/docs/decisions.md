@@ -9265,3 +9265,15 @@ exhaustion. Check the substituted signature as for explicit arguments.
 Use resolved premises directly when inferring ordinary type arguments.
 A caller with several applications of the same trait still needs
 other evidence to determine its inputs.
+
+## Higher-ranked receiver bounds (2026-12-20)
+
+Check a lending family over the steps for which its receiver is live.
+Check that a quantified reference bound survives forwarding through
+a generic helper. Validate the binder and family arity before lifetime
+erasure. Keep a universal requirement in the checked premise and its
+recursive obligations. A fixed receiver lifetime or a nontrivial
+outlives restriction on the receiver cannot select a trait impl.
+This also rules out an impl restricted by `where 'x: 'static` even
+when no method signature reveals that restriction. Type and constant
+quantification remain outside this rule.

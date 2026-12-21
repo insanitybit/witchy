@@ -131,3 +131,25 @@ and stays those when `a`, `Floor` or `Roof` is a value: a local, a parameter, a 
 or a variant. A record or a variant takes no type arguments: its type comes from where it
 is used. Fixtures: `generic/type-arguments*.wy`.
 
+
+## A bound for every step
+
+```witchy
+fn show<I: Any + LendingIterator>(it: &mut I) -> U64 where for<'s> I.Item<'s>: Display:
+    match it.next():
+        Some(x):
+            return x.display()
+        None:
+            return 0
+```
+
+Here `Display.display` consumes its receiver and returns a number.
+The bound holds for any step during which the iterator is lent. The
+iterator can borrow local data. Each item still keeps the particular
+step's loan. See `higher-ranked/higher.wy` and `iterators/lending-named-two.refused.wy`.
+
+A reference can also be the receiver, as in `where for<'a> &'a C: Display`.
+A premise for a single long borrow cannot establish this bound. Use
+each fresh lifetime once in binder order in the receiver. The names
+leave scope before the trait inputs and the next clause. These binders
+range over lifetimes only.

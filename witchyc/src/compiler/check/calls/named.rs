@@ -79,7 +79,7 @@ impl Checker<'_> {
         }
         for premise in &sig.predicates {
             let (receiver, arguments) = premise.apply(self.layouts, sig.definition, &substitutions)?;
-            self.satisfies(receiver, &premise.name, &arguments)?;
+            self.require_premise(premise, receiver, &arguments)?;
         }
         let params=sig.params.iter().map(|t|self.layouts.substitute(*t,sig.definition,&substitutions)).collect::<Result<Vec<_>>>()?;
         let result=self.layouts.substitute(sig.result,sig.definition,&substitutions)?;

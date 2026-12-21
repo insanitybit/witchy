@@ -22,6 +22,8 @@ pub(super) const IMPL: FunctionId = FunctionId(u32::MAX);
 /// are substituted together. Associated outputs remain separate equations.
 #[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
 pub(super) struct Predicate {
+    /// Requires an implementation valid for an arbitrary step or reborrow.
+    pub universal: bool,
     pub receiver: Ty,
     pub name: String,
     pub arguments: Vec<Ty>,
@@ -34,7 +36,7 @@ impl Predicate {
             let (_, terms, _) = crate::parser::parse_bound(bound)?;
             terms.iter().map(|ty| types.ty_in(ty, owner, names)).collect::<Result<_>>()?
         };
-        Ok(Self { receiver, name: name.to_owned(), arguments })
+        Ok(Self { universal: false, receiver, name: name.to_owned(), arguments })
     }
 
     pub fn apply(&self, types: &mut Types, owner: FunctionId, given: &[Ty]) -> Result<(Ty, Vec<Ty>)> {

@@ -829,7 +829,7 @@ fn check_bodies(
                 for premise in &sig.predicates {
                     if checker.layouts.concrete(premise.receiver)
                         && premise.arguments.iter().all(|ty| checker.layouts.concrete(*ty)) {
-                        checker.satisfies(premise.receiver, &premise.name, &premise.arguments)?;
+                        checker.require_premise(premise, premise.receiver, &premise.arguments)?;
                     }
                 }
                 checker.predicates = &sig.predicates;

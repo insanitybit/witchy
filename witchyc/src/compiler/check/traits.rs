@@ -3,6 +3,7 @@ use super::*;
 // Only active obligations participate in a cycle. Sibling requirements
 // may share a witness and independent calls may substitute different types.
 struct Obligation<'a> {
+    universal: bool,
     receiver: Ty,
     name: &'a str,
     arguments: &'a [Ty],
@@ -62,9 +63,12 @@ impl Checker<'_> {
     /// Whether `ty` implements the trait `name` with these type arguments: as this function's own
     /// parameter, by a bound that gives exactly these arguments; otherwise by an impl that does.
     pub(super) fn satisfies(&mut self, ty: Ty, name: &str, arguments: &[Ty]) -> Result<()> {
-        self.establish(ty, name, arguments, None)
+        self.establish(ty, name, arguments, None, false)
     }
-    fn establish(&mut self, ty: Ty, name: &str, arguments: &[Ty], parent: Option<&Obligation<'_>>) -> Result<()> {
+    pub(super) fn require_premise(&mut self, premise: &super::Predicate, ty: Ty, arguments: &[Ty]) -> Result<()> {
+        self.establish(ty, &premise.name, arguments, None, premise.universal)
+    }
+    fn establish(&mut self, ty: Ty, name: &str, arguments: &[Ty], parent: Option<&Obligation<'_>>, universal: bool) -> Result<()> {
         let mut ancestor = parent;
         let mut depth = 0;
         while let Some(goal) = ancestor {
@@ -75,10 +79,10 @@ impl Checker<'_> {
             if depth > 128 { return Err(error("trait requirements nested too deeply")); }
             ancestor = goal.parent;
         }
-        let goal = Obligation { receiver: ty, name, arguments, parent };
+        let goal = Obligation { universal, receiver: ty, name, arguments, parent };
         let refused = self.satisfies_once(&goal);
         // A lending sequence where an `Iterator` is asked for: said so, with the fix.
-        if let Err(refusal) = &refused && name == "Iterator" && self.satisfies_once(&Obligation { receiver: ty, name: "LendingIterator", arguments: &[], parent: Some(&goal) }).is_ok() {
+        if let Err(refusal) = &refused && name == "Iterator" && self.satisfies_once(&Obligation { universal, receiver: ty, name: "LendingIterator", arguments: &[], parent: Some(&goal) }).is_ok() {
             let shown = self.layouts.type_name(ty).unwrap_or_default();
             return Err(Diagnostic::new(refusal.code, refusal.span.clone(), format!("`{shown}` is not an `Iterator`: it is a `LendingIterator`, which lends each item from its own state, so an item lives only until the next step and cannot be handed on as an `Iterator`'s can (a generator that holds an owner and yields references into it is one); walk it with `for` and work on each item in the loop's body")));
         }
@@ -86,9 +90,9 @@ impl Checker<'_> {
     }
     fn satisfies_once(&mut self, goal: &Obligation<'_>) -> Result<()> {
         let (ty, name, arguments) = (goal.receiver, goal.name, goal.arguments);
-        // What the type's own impls of this trait give it, for the refusal's hint.
-        let own = if matches!(ty, Ty::Param { .. }) { Vec::new() } else { self.impl_trait_arguments(name, ty).unwrap_or_default() };
-        let refuse = |this: &Self| {
+        let refuse = |this: &mut Self| {
+            // Resolve alternative applications only to explain a failed obligation.
+            let own = if arguments.is_empty() || matches!(ty, Ty::Param { .. }) { Vec::new() } else { this.impl_trait_arguments(name, ty).unwrap_or_default() };
             // A type parameter has no concrete name: its own name, as written.
             let written = match ty { Ty::Param { owner, index } if owner == this.definition => this.generics.get(index as usize).cloned().unwrap_or_default(),
                 // A type with a type parameter inside has no concrete name either: its own name.
@@ -162,13 +166,17 @@ impl Checker<'_> {
         // long enough"). A concrete type's values are held to it by their loans, where the call
         // is checked (lifetimes.rs `statics`).
         if name == "'static" {
+            if goal.universal && (matches!(ty, Ty::Borrow { .. }) || self.layouts.lends(ty)) {
+                return Err(error("a higher-ranked bound cannot require a fresh borrow to be 'static"));
+            }
             if let Some(shown) = self.unbounded_parameter(ty) {
                 return Err(error(format!("the parameter type `{shown}` may not live long enough: it is given here where `'static` is asked, so what is given may be kept for as long as the program runs, and a value of `{shown}` may be a reference; bound it `{shown}: 'static`")));
             }
             return Ok(());
         }
         if name == super::LENT { return Ok(()); }
-        if self.predicates.iter().any(|p| p.receiver == ty && p.name == name && p.arguments == arguments) {
+        if self.predicates.iter().any(|p| p.receiver == ty && p.name == name && p.arguments == arguments
+            && (!goal.universal || p.universal || !matches!(ty, Ty::Borrow { .. }))) {
             return Ok(());
         }
         if let Ty::Param { owner, .. } = ty {
@@ -202,7 +210,7 @@ impl Checker<'_> {
         }
         for premise in &found.predicates {
             let (receiver, inputs) = premise.apply(self.layouts, IMPL, &given)?;
-            self.establish(receiver, &premise.name, &inputs, Some(goal))?;
+            self.establish(receiver, &premise.name, &inputs, Some(goal), goal.universal || premise.universal)?;
         }
         Ok(())
     }

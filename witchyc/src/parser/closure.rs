@@ -284,8 +284,6 @@ impl Parser {
         Ok(())
     }
 
-    /// Each parameter of a function type becomes a type parameter bounded by the call trait
-    /// of its shape. Returns the names of those parameters, which calls rewrite.
     pub(super) fn execution_promises(&mut self) -> Result<u8, Diagnostic> {
         let mut flags = 0;
         loop {
@@ -298,6 +296,8 @@ impl Parser {
         }
     }
 
+    /// Each parameter of a function type becomes a type parameter bounded by the call trait
+    /// of its shape. Returns the names of those parameters, which calls rewrite.
     pub(super) fn function_parameters(&mut self, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, nosuspend: &mut Vec<bool>, callbacks: &mut Vec<(String, u8)>, parameters: &mut [(String, Type)]) -> Result<Vec<String>, Diagnostic> {
         let span = self.token().span.clone();
         let mut names = Vec::new();

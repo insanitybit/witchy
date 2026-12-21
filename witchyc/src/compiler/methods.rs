@@ -258,7 +258,7 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
     if !projects(bounds, traits) { return Ok((Vec::new(), written)); }
     // `where` clauses on associated types (`.Item: Show`, parser.rs `where_clauses`), taken
     // out of the bounds: each is for the type parameter its associated type becomes.
-    let mut clauses: Vec<(String, Vec<String>)> = Vec::new();
+    let mut clauses = Vec::new();
     let mut equations = Vec::new();
     for (parameter, bounds) in bounds.iter_mut().enumerate() {
         bounds.retain(|bound| {
@@ -268,7 +268,8 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                 return false;
             }
             let Some((output, listed)) = bound.strip_prefix('.').and_then(|rest| rest.split_once(": ")) else { return true };
-            clauses.push((format!("{}.{output}", generics[parameter]), listed.split(crate::parser::WHERE_BETWEEN).map(str::to_string).collect()));
+            let (path, arity) = output.split_once('<').map_or((output, None), |(path, args)| (path, Some(args.split(',').count())));
+            clauses.push((format!("{}.{path}", generics[parameter]), arity, listed.split(crate::parser::WHERE_BETWEEN).map(str::to_string).collect::<Vec<_>>()));
             false
         });
     }
@@ -355,7 +356,10 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                         names.extend(traits[trait_name].generics.iter().cloned().zip(arguments.iter().cloned()));
                         instantiate_bounds(&mut asked, &names)?;
                     }
-                    clauses.retain(|(of, traits)| {
+                    if clauses.iter().any(|(of, arity, _)| *of == spelled && arity.is_some_and(|n| n != output.lifetimes.len())) {
+                        return Err(refused(at, format!("higher-ranked bound on `{spelled}` needs {} lifetime arguments", output.lifetimes.len())));
+                    }
+                    clauses.retain(|(of, _, traits)| {
                         if *of != spelled || shared { return true; }
                         for bound in traits { if !asked.contains(bound) { asked.push(bound.clone()); } }
                         false
@@ -373,7 +377,7 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
     if let Some((path, _)) = equations.first() {
         return Err(refused(at, format!("no bound declares `{path}` in this equality")));
     }
-    if let Some((spelled, _)) = clauses.first() {
+    if let Some((spelled, _, _)) = clauses.first() {
         return Err(refused(at, format!("a `where` clause bounds an associated type that a bound of the parameter gives and leaves open: `{spelled}` is not one (no bound gives it, a bound binds it to a type, or two bounds each give one)")));
     }
     // A bound type may itself be written as a projection (`J: Seq<Item = I.Item>`).
@@ -827,6 +831,17 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
             }
             a::Declaration::Impl { mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
+                // The selection key erases lifetimes. Reject a receiver
+                // restricted to a particular lifetime even if no method
+                // happens to mention the restriction.
+                if implements.is_some() {
+                    let mut named = Vec::new();
+                    target.lifetimes_written(&mut named);
+                    if named.iter().any(|l| l == "'static")
+                        || lifetimes.outlives.iter().any(|(a, b)| a != b && named.contains(a)) {
+                        return Err(refuse(&span, "a trait impl must cover every receiver lifetime. A fixed or restricted lifetime cannot select an impl"));
+                    }
+                }
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
                 widen_all(&generics, &mut bounds, &traits, &span)?;
                 for (method, at) in &mut methods {

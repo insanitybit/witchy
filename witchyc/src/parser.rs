@@ -1124,7 +1124,41 @@ impl Parser {
     fn where_clauses(&mut self, generics: &[String], any: &mut [bool], bounds: &mut [Vec<String>], lifetimes: &mut Lifetimes, mut predicates: Option<&mut Vec<(Type, Vec<String>)>>) -> Result<(), Diagnostic> {
         loop {
             let at = self.token().span.clone();
-            if let Kind::Lifetime(lifetime) = self.token().kind.clone() {
+            if matches!(&self.token().kind, Kind::Name(name) if name == "for") && matches!(self.peek_token(self.cursor+1).map(|t| &t.kind), Some(Kind::Symbol("<"))) {
+                let outer = self.lifetime_scope.len();
+                self.for_lifetimes()?;
+                let receiver = self.ty()?;
+                let mut used = Vec::new();
+                receiver.lifetimes_written(&mut used);
+                let fresh = &self.lifetime_scope[outer..];
+                if fresh.is_empty() || used != fresh {
+                    return Err(self.error("a higher-ranked receiver must use each fresh lifetime once in binder order"));
+                }
+                // The binder ends at the receiver. A trait input cannot
+                // capture the rigid lifetime or infer an outer argument from it.
+                self.lifetime_scope.truncate(outer);
+                self.expect(Kind::Symbol(":"))?;
+                let (mut any, mut more) = (false, Vec::new());
+                let mut local = Lifetimes::default();
+                self.bound_list(&receiver.render(), &mut local, &mut any, &mut more)?;
+                if any || !local.types.is_empty() || more.is_empty() || more.iter().any(|b| b == "?Move" || b.contains('\'')) {
+                    return Err(self.error("a higher-ranked predicate needs trait bounds independent of its fresh lifetimes"));
+                }
+                match receiver {
+                    Type::Named(name, args) if name.contains('.') && args.iter().all(|t| matches!(t, Type::Lifetime(_))) => {
+                        let (root, path) = name.split_once('.').unwrap();
+                        let Some(i) = generics.iter().position(|g| g == root) else { return Err(self.error("a higher-ranked output needs a type parameter receiver")); };
+                        bounds[i].push(format!(".{path}<{}>: {}", used.join(","), more.join(WHERE_BETWEEN)));
+                    }
+                    Type::Borrow { mutable, inner, lifetime: Some(_) } if used.len() == 1 && predicates.is_some() => {
+                        // A bound reference is always arbitrary in this
+                        // slot. Its lifetime is never a substitution variable.
+                        let receiver = Type::Borrow { mutable, inner, lifetime: Some("'#bound".into()) };
+                        predicates.as_deref_mut().unwrap().push((receiver, more));
+                    }
+                    _ => return Err(self.error("expected a lending associated type or a borrowed receiver after the lifetime binder")),
+                }
+            } else if let Kind::Lifetime(lifetime) = self.token().kind.clone() {
                 self.take();
                 if !lifetimes.names.contains(&lifetime) { return Err(Diagnostic::new("W0100", at, format!("a `where` clause bounds a lifetime declared here: `{lifetime}` is not one"))); }
                 self.expect(Kind::Symbol(":"))?;

@@ -60,3 +60,9 @@ cleanup and lowering open.
 definedness under each arm's guard. `infer_unique` proves uniqueness
 for a successful inversion of one nonnegative affine length. General
 elimination, collecting equations and interval refinement remain open.
+
+`Lending.lean` models a finite lifetime for a local iterator and two
+implementation domains. `check_iff` and `use_at` characterize universal
+coverage for legal steps. `no_escape` excludes a later name from a
+checked outer assignment. The model does not derive these domains
+from impl headers or cover reference validity after lowering.

@@ -161,19 +161,21 @@ pub(super) fn declarations(
         }
         layouts.remember_bounds(definition, &f.generics, &f.bounds, &projections);
         let mut predicates = Vec::new();
-        let mut require = |layouts: &mut Types, receiver: Ty, bounds: &[String]| -> Result<()> {
+        let mut require = |layouts: &mut Types, receiver: Ty, bounds: &[String], universal: bool| -> Result<()> {
             for bound in bounds {
                 if bound == "?Move" { continue; }
-                predicates.push(Predicate::read(layouts, definition, &f.generics, receiver, bound)?);
+                let mut premise = Predicate::read(layouts, definition, &f.generics, receiver, bound)?;
+                premise.universal = universal;
+                predicates.push(premise);
             }
             Ok(())
         };
         for (index, bounds) in f.bounds.iter().enumerate() {
-            require(&mut layouts, Ty::Param { owner: definition, index: index as u32 }, bounds)?;
+            require(&mut layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
         }
         for (receiver, bounds) in &f.predicates {
             let ty = layouts.ty_in(receiver, definition, &f.generics)?;
-            require(&mut layouts, ty, bounds)?;
+            require(&mut layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
         }
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {

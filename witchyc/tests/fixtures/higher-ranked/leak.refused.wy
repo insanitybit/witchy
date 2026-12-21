@@ -1,0 +1,27 @@
+import console
+
+trait Display:
+    fn display(self: Self) -> U64
+impl Display for &U64:
+    fn display(self: &U64) -> U64:
+        return *self
+
+type View<'a>:
+    value: &'a U64
+
+impl<'a> LendingIterator for View<'a>:
+    type Item<'s> = &'s U64
+    fn next<'s>(self: &'s mut View<'a>) -> Option<&'s U64>:
+        return Some(self.value)
+
+fn show<I: Any + LendingIterator>(it: &mut I) -> U64 where for<'s> I.Item<'s>: Display, &'s I: Display:
+    match it.next():
+        Some(x):
+            return x.display()
+        None:
+            return 0
+
+fn main(console: Console<Write>):
+    let n: U64 = 42
+    let mut iter = View(&n)
+    console.print_int(show(&mut iter))
