@@ -13,6 +13,7 @@ struct Choice {
 #[derive(Default, Clone)]
 pub(super) struct Written {
     pub(super) defaults: BTreeMap<String, (Vec<String>, Vec<a::Type>)>,
+    pub(super) heads: BTreeMap<String, (Vec<String>, Vec<a::Type>)>,
     choices: BTreeMap<String, Vec<Choice>>,
     // Self.Item inside an implementation is determined by that implementation.
     local: BTreeMap<String, a::Type>,
@@ -33,7 +34,7 @@ impl Written {
         self.local.insert(path, value);
     }
 
-    fn is_empty(&self) -> bool { self.local.is_empty() && self.choices.is_empty() && self.defaults.is_empty() }
+    fn is_empty(&self) -> bool { self.local.is_empty() && self.choices.is_empty() && self.defaults.is_empty() && self.heads.is_empty() }
 
     pub(super) fn read(&self, ty: &mut a::Type, at: &Range<usize>) -> Result<(), Diagnostic> {
         self.normalize(ty, at, &mut Expansion::default())
@@ -51,10 +52,45 @@ impl Written {
         Ok(result)
     }
 
+    fn fill<'a>(&'a self, name: &str, args: &mut Vec<a::Type>, receiver: Option<&a::Type>,
+        at: &Range<usize>, state: &mut Expansion<'a>) -> Result<(), Diagnostic> {
+        let definitions = if receiver.is_some() { &self.heads } else { &self.defaults };
+        if let Some((names, defaults)) = definitions.get(name) {
+            let written = args.len();
+            super::defaults::complete(names, defaults, args, receiver, at)?;
+            let first = defaults.len() - (args.len() - written);
+            for (source, value) in defaults[first..].iter().zip(&mut args[written..]) {
+                if state.active.iter().any(|prior| std::ptr::eq(*prior, source)) {
+                    return Err(refused(at, format!("cyclic type argument default for `{name}`")));
+                }
+                if state.active.len() >= 32 { return Err(refuse(at, "type argument default depth exceeds 32")); }
+                state.active.push(source);
+                self.normalize(value, at, state)?;
+                state.active.pop();
+            }
+        }
+        Ok(())
+    }
+
     fn normalize<'a>(&'a self, ty: &mut a::Type, at: &Range<usize>, state: &mut Expansion<'a>) -> Result<(), Diagnostic> {
         state.visits += 1;
         if state.visits > 4096 { return Err(refuse(at, "associated type expansion exceeds 4096 type terms")); }
         match ty {
+            // The initial pass completes defaults before there is a
+            // projection environment. Leave selection to the later pass.
+            a::Type::Named(name, args) if name.starts_with("#as:")
+                && (!self.heads.is_empty() || !self.defaults.is_empty()) => {
+                let [receiver, head, applied @ ..] = args.as_mut_slice() else {
+                    return Err(refuse(at, "a qualified item needs a receiver and a trait"));
+                };
+                self.normalize(receiver, at, state)?;
+                let a::Type::Named(trait_name, inputs) = head else {
+                    return Err(refuse(at, "a qualified item names a trait"));
+                };
+                for input in inputs.iter_mut() { self.normalize(input, at, state)?; }
+                self.fill(trait_name, inputs, Some(receiver), at, state)?;
+                for arg in applied { self.normalize(arg, at, state)?; }
+            }
             a::Type::Named(name, args) if name.starts_with("#as:") && args.len() > 2 => {
                 // An applied family chooses its head after normalizing
                 // all the type arguments in the surrounding scope.
@@ -74,7 +110,10 @@ impl Written {
                         return Err(refused(at, format!("several bounds give `{}`", ty.render())));
                     }
                 }
-                let Some(choice) = found else { return Err(refused(at, format!("no bound gives `{}` here", ty.render()))); };
+                let Some(choice) = found else {
+                    let shown = ty.render().replace(".#extent#", ".").replace(".#flag#", ".");
+                    return Err(refused(at, format!("no bound gives `{shown}` here")));
+                };
                 *ty = if choice.bound { self.expand(&choice.value, at, state)? } else { choice.value.clone() };
             }
             a::Type::Named(name, args) if !args.is_empty() && name.contains('.') && self.local.contains_key(name) => {
@@ -127,20 +166,7 @@ impl Written {
             }
             a::Type::Named(name, args) => {
                 for arg in args.iter_mut() { self.normalize(arg, at, state)?; }
-                if let Some((names, defaults)) = self.defaults.get(name) {
-                    let written = args.len();
-                    super::defaults::complete(names, defaults, args, None, at)?;
-                    let first = defaults.len() - (args.len() - written);
-                    for (source, value) in defaults[first..].iter().zip(&mut args[written..]) {
-                        if state.active.iter().any(|prior| std::ptr::eq(*prior, source)) {
-                            return Err(refused(at, format!("cyclic type argument default for `{name}`")));
-                        }
-                        if state.active.len() >= 32 { return Err(refuse(at, "type argument default depth exceeds 32")); }
-                        state.active.push(source);
-                        self.normalize(value, at, state)?;
-                        state.active.pop();
-                    }
-                }
+                self.fill(name, args, None, at, state)?;
             }
             a::Type::Borrow { inner, .. } | a::Type::Slice(inner) => self.normalize(inner, at, state)?,
             a::Type::Array { element, .. } => self.normalize(element, at, state)?,
@@ -155,7 +181,11 @@ impl Written {
     pub(super) fn function(&self, f: &mut a::Function) -> Result<(), Diagnostic> {
         if self.is_empty() { return Ok(()); }
         let at = f.span.clone();
-        for (ty, _) in &mut f.predicates { self.read(ty, &at)?; }
+        if self.heads.is_empty() && self.defaults.is_empty() {
+            for (ty, _) in &mut f.predicates { self.read(ty, &at)?; }
+        } else {
+            self.clauses(&mut f.predicates, &at)?;
+        }
         for (_, ty) in &mut f.parameters { self.read(ty, &at)?; }
         self.read(&mut f.result, &at)?;
         if self.choices.keys().any(|key| key.contains(".#extent#")) {

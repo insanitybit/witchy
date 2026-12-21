@@ -1,0 +1,12 @@
+import console
+import "parts/default-layout.wy"
+
+fn good<T: Any + Layout + Layout<U64>>(x: &T) -> U64 where (T as Layout).FAST == false:
+    let _ = x
+    static if (T as Layout).FAST:
+        return 7
+    else:
+        return 42
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p))

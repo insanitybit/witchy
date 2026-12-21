@@ -1,0 +1,13 @@
+pub trait Layout<K = Bool>:
+    const WIDTH: U64
+    const FAST: Bool = false
+    type Item
+pub type Packet:
+    tag: Bool
+impl Layout<Bool> for Packet:
+    const WIDTH: U64 = 2
+    type Item = U64
+impl Layout<U64> for Packet:
+    const WIDTH: U64 = 40
+    const FAST: Bool = true
+    type Item = Bool

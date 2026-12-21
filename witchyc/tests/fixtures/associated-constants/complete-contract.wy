@@ -1,0 +1,9 @@
+import console
+import "parts/default-layout.wy"
+
+fn good<T: Any + Layout + Layout<U64>>(x: &T) -> U64:
+    ensures result == (T as Layout).WIDTH
+    return (T as Layout).WIDTH
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p) + 40)

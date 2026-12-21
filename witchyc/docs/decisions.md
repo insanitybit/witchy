@@ -10238,3 +10238,14 @@ layer. In particular, `Self.WIDTH` in a reference impl is a scalar.
 test selection. [The wrong receiver](../tests/fixtures/associated-constants/subject-relay-role.refused.wy)
 and [the unproved comparison](../tests/fixtures/associated-constants/subject-relay-weak.refused.wy)
 test the two separate obligations at a generic call.
+
+### Defaults in a qualified projection
+
+Complete the ordered arguments of the trait in the scope of the receiver
+before comparing the qualifier with the available bounds. A qualifier
+chooses among existing guarantees. It cannot introduce a bound in the
+[declaration of an alias](../tests/fixtures/associated-constants/complete-scope.refused.wy).
+This applies both to types and to constants in expressions,
+[contracts](../tests/fixtures/associated-constants/complete-contract.wy)
+and [array repetitions](../tests/fixtures/associated-constants/complete-repeat.wy).
+Declarations without defaults or qualified paths skip the traversal.

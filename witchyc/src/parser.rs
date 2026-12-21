@@ -1480,6 +1480,7 @@ impl Parser {
             let at = self.token().span.clone();
             let mut types = vec![self.ty()?];
             if self.keyword("as") {
+                self.uses.push(("#qualified".into(), at.clone()));
                 // Keep the trait and its inputs as syntax until names have been resolved.
                 types.push(self.ty()?);
                 self.expect(Kind::Symbol(")"))?;

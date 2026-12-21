@@ -1,0 +1,10 @@
+import console
+import "parts/default-layout.wy"
+
+fn good<T: Any + Layout<Item = U64> + Layout<U64>>(x: &T) -> U64:
+    let _ = x
+    let y: (T as Layout).Item = 42
+    return y
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p))

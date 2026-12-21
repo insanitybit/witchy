@@ -1,0 +1,20 @@
+import console
+type Tag<K = Bool>:
+    item: K
+trait Feed:
+    type Item
+type Packet:
+    tag: Bool
+impl Feed for Packet:
+    type Item = Packet
+trait Mark<K>:
+    fn mark(self: &Self) -> U64
+impl Mark<Tag<U64>> for Packet:
+    fn mark(self: &Packet) -> U64:
+        return 42
+fn good<T: Feed>(p: &T) -> U64 where T.Item: Mark<Tag>:
+    let _ = p
+    return 42
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p))

@@ -192,6 +192,7 @@ impl Parser {
                 let root = self.name()?;
                 self.keyword("as");
                 let owner = self.ty()?.render();
+                self.uses.push(("#qualified".into(), token.span.clone()));
                 self.expect(Kind::Symbol(")"))?;
                 self.expect(Kind::Symbol("."))?;
                 let item = self.name()?;

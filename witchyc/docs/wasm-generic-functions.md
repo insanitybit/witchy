@@ -831,3 +831,25 @@ If a bound such as `Readable<N>` chooses `Layout<Bool>` for its
 constant, it keeps this meaning when the caller also has
 `Layout<U64>`. A fresh read of WIDTH at that call site still
 requires qualification where both heads are visible.
+
+### Qualifying a projection with default inputs
+
+With `trait Layout<K = Bool>`, the paths `(T as Layout).WIDTH` and
+`(T as Layout<Bool>).WIDTH` select the same constant. This also works
+in a condition on a generic function.
+
+```witchy
+fn good<T: Any + Layout + Layout<U64>>(x: &T) -> U64 where (T as Layout).WIDTH < 10:
+    let _ = x
+    static if (T as Layout).WIDTH + 1 > 2:
+        return 42
+    else:
+        return 0
+```
+
+[Run the example](../tests/fixtures/associated-constants/complete-guard-plus.wy).
+The second layout has width 40. A bare `T.WIDTH` would be ambiguous.
+If the default is [an earlier input](../tests/fixtures/associated-constants/complete-ordered.wy)
+it is filled from the preceding arguments. If it is
+[`Self`](../tests/fixtures/associated-constants/complete-self.wy) it is
+filled from the receiver of the projection.
