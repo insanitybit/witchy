@@ -49,6 +49,17 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn scalar_range(&self, ty: Ty) -> Option<(u64, u64)> {
+        if let Some(form) = self.size_form(ty) && let Some(under) = self.sizes.as_deref() {
+            return form.range(under);
+        }
+        if let Ty::Param { owner, index } = ty && owner == self.definition &&
+            crate::parser::const_generics::scalar_bound(&self.bounds[index as usize]) == Some("Bool") {
+            return Some((0, 1));
+        }
+        self.layouts.constant(ty).map(Constant::range)
+    }
+
     pub(super) fn implies_range(&self, ty: Ty, lo: u64, hi: u64) -> bool {
         let Some(env) = self.sizes.as_deref() else { return false };
         let Some(term) = self.size_form(ty) else { return false };

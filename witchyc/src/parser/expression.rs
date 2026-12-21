@@ -117,7 +117,11 @@ impl Parser {
         }
         if round != 0 || square != 0 || at == self.cursor + 1 { return false; }
         if types > 1 && (values || !super::library::contains(&self.results, TYPED)) { return false; }
-        self.peek_token(at + 1).is_some_and(|next| matches!(next.kind, Kind::Symbol("(")) && self.peek_token(at).is_some_and(|close| beside(close, next)))
+        self.peek_token(at + 1).is_some_and(|next| self.peek_token(at).is_some_and(|close| beside(close, next)) &&
+            (matches!(next.kind, Kind::Symbol("(")) || (!callee_value && written.starts_with(|c: char| c.is_ascii_uppercase())
+                && matches!(left.kind, Expression::Name(_)) && matches!(next.kind, Kind::Symbol("."))
+                && matches!(self.peek_token(at+2).map(|t|&t.kind), Some(Kind::Name(_)))
+                && matches!(self.peek_token(at+3).map(|t|&t.kind), Some(Kind::Symbol("(" | "<"))))))
     }
     fn expression_inner(&mut self, minimum: u8) -> Result<Expr, Diagnostic> {
         let token = self.take().clone();
@@ -320,6 +324,16 @@ impl Parser {
             if minimum <= 19 && self.type_arguments_ahead(&left) {
                 self.take();
                 let types = self.parameters(">", Self::ty)?;
+                let mut types = types;
+                // Ring<N>.new() supplies the static method's inherited
+                // parameters. Keep these before its own explicit inputs.
+                if self.symbol(".") {
+                    let name = self.name()?;
+                    left = Expr { span: start..self.read_token(self.cursor-1).span.end,
+                        kind: Expression::Field(Box::new(left), name) };
+                    if self.symbol("<") { types.extend(self.parameters(">", Self::ty)?); }
+                    if !self.at(&Kind::Symbol("(")) { return Err(self.error("expected a static method call")); }
+                }
                 let list = types.iter().map(crate::ast::Type::render).collect::<Vec<_>>().join(", ");
                 if let Expression::Name(name) | Expression::Field(_, name) = &mut left.kind { name.push_str(&format!("<{list}>")); }
                 left.span.end = self.read_token(self.cursor - 1).span.end;

@@ -1,0 +1,15 @@
+import console
+type Fixed<const N: U64>:
+    v: U64
+trait HasWidth:
+    fn width(self: &Self) -> U64
+impl<const N: U64> HasWidth for Fixed<N>:
+    fn width(self: &Fixed<N>) -> U64:
+        return N
+fn size<T: HasWidth>(x: &T) -> U64:
+    return x.width()
+fn apply<const M: U64>(x: &Fixed<M>) -> U64:
+    return size(x) + x.width()
+fn main(out: Console<Write>):
+    let x = Fixed<21>(0)
+    out.print_int(size(&x) + x.width())

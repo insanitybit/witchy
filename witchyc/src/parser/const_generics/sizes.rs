@@ -132,6 +132,11 @@ pub(super) struct Size {
 // both sides through ordinary name resolution so a method's own slots
 // survive lifting into its impl and renaming at a trait boundary.
 impl Domains {
+    pub(super) fn constrained(&self, params: &[Parameter]) -> bool {
+        !self.facts.is_empty() || self.ranges.iter().zip(params).any(|(d,c)|
+            c.kind == "U64" && (d.lo != 0 || d.hi != u64::MAX))
+    }
+
     pub(super) fn data_relations(&self, params: &[Parameter]) -> Self {
         let mut clauses = self.clone();
         for (i, (d,p)) in self.ranges.iter().zip(params).enumerate() {

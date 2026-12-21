@@ -9768,3 +9768,18 @@ the original local indices and drop the unused storage requirement.
 Size assumptions disappear when checking leaves their arm. Preserve
 the original callee identity for proofs and print explicit scalar
 arguments at a failed call.
+
+## Impl parameters and projected sizes (2026-12-21)
+
+Check the body of an impl for all lengths under its own parameters.
+A static method can take them from the name of its type. A call on
+a value gets them from the receiver. Keep method parameters separate.
+Check scalar obligations of a trait implementation when satisfying
+the trait for a concrete type and when using it under another bound.
+
+An associated U64 or Bool constant of the selected implementation
+can name one of those slots. Check its kind at the declaration.
+Evaluate a required interval from the actual arguments, including
+the bounds of an open caller. A failure reports both ranges. The
+same slot supplies the value and an array length when demanded.
+Only a checked scalar read or literal is folded here.

@@ -1,0 +1,15 @@
+import console
+type Ring<const N: U64>:
+    slots: [U64; N]
+impl<const K: U64> Ring<K>:
+    fn new() -> Ring<K>:
+        return Ring<K>([42; K])
+    fn size(self: &Ring<K>) -> U64:
+        return K
+    fn scale<const J: U64>(self: &Ring<K>) -> U64:
+        return J * K
+fn build<const N: U64>() -> Ring<N>:
+    return Ring<N>.new()
+fn main(out: Console<Write>):
+    let x = build<7>()
+    out.print_int(x.scale<5>() + x.size())

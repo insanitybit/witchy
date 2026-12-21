@@ -253,8 +253,8 @@ arm contributes no local storage to an instance.
 
 ## Remaining expansion
 
-A declaration that depends on a generic impl with const parameters,
-a const trait or a generator can still need separate expansion. Such
+A partial or constrained impl, a const trait or a generator can
+still need separate expansion. Such
 a declaration is a pattern. The compiler writes it out once for each
 list of values the program uses it with before parsing. For these
 patterns it checks size expressions even when unused, but checking
@@ -276,13 +276,25 @@ impl Tiny for Ring<2>:
         return true
 ```
 
-An impl with const parameters is written out beside each use of its type: `Ring<3>` has
-`Sized` because the program names `Ring<3>`. So each of the impl's const parameters is a
-const argument of its type, or of its trait where the trait has const parameters; an impl
-whose parameter is neither says no numbers to be written out for and is refused
-(`impl-unbound.refused.wy`). An impl may fix some of the numbers and leave others
-(`impl<const W: U64> Square for Grid<W, 1>`), and one that fixes them all is an ordinary
-impl of that one type: `Ring<3>` has no `tiny` (`impl-other-number.refused.wy`).
+An impl for every size of a generic type uses the same scalar slots
+as the receiver. Its methods are checked before choosing a concrete
+size, including a method with its own const parameters. In
+[receiver-inherent.wy](../tests/fixtures/const-generics/receiver-inherent.wy)
+`Ring<N>.new()` supplies the inherited parameter and `x.scale<5>()`
+supplies the method's own parameter.
+
+An associated constant can read a scalar parameter of the selected
+impl. [receiver-projection.wy](../tests/fixtures/const-generics/receiver-projection.wy)
+shows why the bounds on the caller must imply the required range.
+[receiver-projection-array.wy](../tests/fixtures/const-generics/receiver-projection-array.wy)
+uses this constant as the length of the array the method returns.
+
+An impl's const parameter belongs in the arguments of its type or
+its trait. An unbound parameter is refused
+(`impl-unbound.refused.wy`). An impl may fix some of the numbers and
+leave others (`impl<const W: U64> Square for Grid<W, 1>`). An impl that
+fixes them all is an ordinary impl of that one type. `Ring<3>` has no
+`tiny` in `impl-other-number.refused.wy`.
 
 Generic code takes the uses as the types they are: `fn measure<S: Sized>(value: &S)` takes
 a `&Ring<3>` and a `&Ring<6>`.

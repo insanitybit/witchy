@@ -1,6 +1,7 @@
 //! Keep associated constants on the selected trait implementation.
 //! A hidden zero-argument signature uses the normal trait resolution
-//! path. Its checked body is one scalar literal, folded at instantiation.
+//! path. Its checked body is a scalar literal or the read of a scalar
+//! slot on the selected implementation, folded at instantiation.
 use super::{
     BTreeMap, BTreeSet, Diagnostic,
     a::{self, Declaration as D, Expression as E, Function, Statement as S, Type},
@@ -15,6 +16,7 @@ fn value(
     key: &str,
     entries: &Table,
     owner: &str,
+    slots: &BTreeMap<&str, &str>,
     active: &mut BTreeSet<String>,
 ) -> Result<Option<E>, Diagnostic> {
     let (f, at) = &entries[key];
@@ -29,6 +31,9 @@ fn value(
     }
     let literal = match &expr.kind {
         E::Integer(_) | E::Bool(_) => Some(expr.kind.clone()),
+        E::Field(root, item) if item == "VALUE"
+            && let E::Name(name) = &root.kind && slots.contains_key(name.as_str()) =>
+            Some(expr.kind.clone()),
         E::Field(root, item) if matches!(&root.kind, E::Name(name) if name == "Self" || name == owner) =>
         {
             let next = format!("#const#{item}");
@@ -38,7 +43,7 @@ fn value(
             if other.result != f.result {
                 return Err(refuse(at, "associated constant kinds differ"));
             }
-            value(&next, entries, owner, active)?
+            value(&next, entries, owner, slots, active)?
         }
         _ => {
             return Err(refuse(
@@ -49,10 +54,11 @@ fn value(
     };
     active.remove(key);
     if let Some(item) = &literal {
-        let kind = if matches!(item, E::Integer(_)) {
-            "U64"
-        } else {
-            "Bool"
+        let kind = match item {
+            E::Integer(_) => "U64",
+            E::Bool(_) => "Bool",
+            E::Field(root, _) if let E::Name(name) = &root.kind => slots[name.as_str()],
+            _ => unreachable!("checked scalar expression"),
         };
         if f.result != Type::Named(kind.into(), vec![]) {
             return Err(refuse(at, "associated constant value has the wrong kind"));
@@ -202,7 +208,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             continue;
         }
         for key in table.keys() {
-            value(key, &table, "Self", &mut BTreeSet::new())?;
+            value(key, &table, "Self", &BTreeMap::new(), &mut BTreeSet::new())?;
         }
         tables.insert(name.clone(), table);
     }
@@ -214,6 +220,8 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             implements: Some(name),
             target: Type::Named(owner, _),
             methods,
+            bounds,
+            generics,
             outputs,
             span,
             ..
@@ -224,6 +232,8 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         let Some(required) = tables.get(name) else {
             continue;
         };
+        let slots = generics.iter().zip(bounds.iter()).filter_map(|(n, b)|
+            crate::parser::const_generics::scalar_bound(b).map(|k| (n.as_str(), k))).collect();
         let mut entries = required.clone();
         let mut supplied = BTreeSet::new();
         for (f, at) in methods
@@ -251,20 +261,23 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             .saturating_sub(1) as u32;
         let mut resolved = BTreeMap::new();
         for (key, (f, at)) in &entries {
-            let Some(kind) = value(key, &entries, owner, &mut BTreeSet::new())? else {
+            let Some(kind) = value(key, &entries, owner, &slots, &mut BTreeSet::new())? else {
                 return Err(refused(
                     span,
                     format!("missing required associated constant `{}`", &key[7..]),
                 ));
             };
-            if let E::Integer(length) = &kind
-                && let Some(elements) = sizes.get(name).and_then(|table| table.get(key))
-            {
+            if let Some(elements) = sizes.get(name).and_then(|table| table.get(key)) {
                 for scalar in elements {
                     let field = format!("#extent#{}#{scalar}", &key[7..]);
-                    let ty = Type::Array {
-                        element: Box::new(Type::Named(scalar.clone(), vec![])),
-                        length: *length,
+                    let element = Type::Named(scalar.clone(), vec![]);
+                    let ty = match &kind {
+                        E::Integer(length) => Type::Array { element: Box::new(element), length: *length },
+                        E::Field(root, _) if let E::Name(n) = &root.kind && slots[n.as_str()] == "U64" => {
+                            let length = crate::parser::const_generics::length_slot(n);
+                            Type::Named("Witchy#Array".into(), vec![element, length])
+                        }
+                        _ => return Err(refuse(at, "an array length is a U64 associated constant")),
                     };
                     resolved.insert(format!("{owner}.{field}"), ty.clone());
                     outputs.push((field, ty, at.clone()));

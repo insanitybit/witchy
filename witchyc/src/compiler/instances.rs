@@ -540,7 +540,12 @@ impl Builder {
                     debug_assert!(call.args.is_empty() && constant.ty == e.ty);
                     self.constant_nodes = self.constant_nodes.checked_sub(super::static_eval::nodes(constant))
                         .ok_or_else(|| error("too many aggregate constant uses, use a frozen slice for large tables"))?;
-                    e.kind = constant.kind.clone();
+                    if matches!(&constant.kind, Value::Call(_)) {
+                        let mut value = constant.clone();
+                        for t in &mut call.substitutions { *t = self.types.substitute(*t, owner, args)?; }
+                        self.expr(&mut value, call.definition, &call.substitutions)?;
+                        e.kind = value.kind;
+                    } else { e.kind = constant.kind.clone(); }
                     return Ok(());
                 }
                 call.result = self.types.substitute(call.result, owner, args)?;
@@ -614,7 +619,11 @@ impl Builder {
                     if method.starts_with("#const#") {
                         let literal=self.constants.get(&implementation.0).ok_or_else(||error("missing selected associated constant"))?;
                         if literal.ty != e.ty || !call.args.is_empty() { return Err(error("associated constant kind mismatch")); }
-                        e.kind=literal.kind.clone();
+                        let mut value = literal.clone();
+                        if matches!(&value.kind, Value::Call(_)) {
+                            self.expr(&mut value, implementation, &call.substitutions)?;
+                        }
+                        e.kind = value.kind;
                         return Ok(());
                     }
                 } else if let Some((declaration, _, _)) =
@@ -798,7 +807,14 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     for f in &p.functions {
         if !f.required && f.name.contains(".#const#") {
             let [Stmt::Return(value,..)] = f.body.as_slice() else { return Err(error("expected one checked associated constant")); };
-            if !matches!(value.kind,Value::Bool(_) | Value::U64(_)) { return Err(error("expected scalar associated constant")); }
+            // The only open expression admitted here is a compiler
+            // scalar read. It closes with the selected impl's inputs.
+            if !matches!(value.kind,Value::Bool(_) | Value::U64(_))
+                && !matches!(&value.kind, Value::Call(c) if c.args.is_empty() && c.substitutions.len() == 1
+                    && matches!(p.functions[c.definition.0 as usize].name.as_str(),
+                        "Witchy#ConstU64.#const#VALUE" | "Witchy#ConstBool.#const#VALUE")) {
+                return Err(error("expected scalar associated constant"));
+            }
             p.constants.insert(f.definition.0,value.clone());
         }
     }

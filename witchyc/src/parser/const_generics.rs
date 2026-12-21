@@ -13,6 +13,11 @@ use std::collections::BTreeMap;
 pub(crate) const MARK: &str = "__witchy_n";
 
 /// Compiler-only witness names. No source type can spell one.
+pub(crate) fn length_slot(name: &str) -> crate::ast::Type {
+    use crate::ast::Type;
+    Type::Named(format!("Witchy#Linear#0#{}#0#1", u64::MAX), vec![Type::Named(name.into(), vec![])])
+}
+
 pub(crate) fn scalar_bound(bounds: &[String]) -> Option<&'static str> {
     bounds.iter().find_map(|b| match b.as_str() {
         "Witchy#ConstU64" => Some("U64"),
@@ -457,6 +462,11 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
     }
     expansion.shared_functions();
     for name in &expansion.scalar { scalar::body(&mut kept, &expansion.named[name], constants); }
+    for p in &expansion.impls {
+        if p.of.as_ref().is_some_and(|(owner, _)| expansion.scalar.contains(owner)) {
+            scalar::body(&mut kept, p, constants);
+        }
+    }
     let mut out = expansion.uses(kept)?;
     expansion.expand(&mut out)?;
     if let Some(at) = expansion.anchor.take() {

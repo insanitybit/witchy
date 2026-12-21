@@ -105,8 +105,8 @@ fn intervals(ts: &mut Vec<Token>, pattern: &Pattern) {
 pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap<String, super::Expression>) {
     let mut ts = pattern.tokens.clone();
     super::sizes::shared(&mut ts, &pattern.sizes, &pattern.consts);
-    let name = pattern.name.unwrap();
-    let data = word(ts.get(name - 1)) == Some("type");
+    let name = pattern.name.unwrap_or_else(|| ts.iter().position(|t| word(Some(t)) == Some("impl")).expect("impl header"));
+    let data = name > 0 && word(ts.get(name - 1)) == Some("type");
     if !data { intervals(&mut ts, pattern); }
     let from = out.len();
     let mut end = ts.iter().position(|t| t.kind == Kind::Newline).unwrap_or(ts.len());
@@ -192,9 +192,22 @@ impl Expansion<'_> {
     pub(super) fn shared_functions(&mut self) {
         let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut pending = Vec::new();
-        let expanded: BTreeSet<_> = self.impls.iter().filter_map(|p| p.of.as_ref().map(|(name,_)|name)).collect();
+        // A uniform impl and its nominal type share a header. If
+        // either needs an expanded dependency, keep them together.
+        for p in &self.impls {
+            let (owner, places) = p.of.as_ref().expect("checked impl header");
+            if places.len() != p.consts.len() || !places.iter().zip(&p.consts)
+                .all(|(v, c)| v.as_ref().ok() == Some(&c.name)) || p.domains.constrained(&p.consts) {
+                pending.push(owner.as_str());
+            }
+            for t in &p.tokens {
+                if let Some(other) = word(Some(t)) && self.named.contains_key(other) && other != owner {
+                    callers.entry(other).or_default().push(owner);
+                }
+            }
+        }
         for (name, p) in &self.named {
-            if !p.scalar() || expanded.contains(name) {
+            if !p.scalar() {
                 pending.push(name.as_str());
                 continue;
             }
@@ -207,6 +220,7 @@ impl Expansion<'_> {
             }
         }
         while let Some(name) = pending.pop() {
+            self.scalar.remove(name);
             if let Some(parents) = callers.remove(name) {
                 for parent in parents {
                     if self.scalar.remove(parent) { pending.push(parent); }

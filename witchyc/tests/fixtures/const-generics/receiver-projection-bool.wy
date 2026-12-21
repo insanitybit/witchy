@@ -1,0 +1,16 @@
+import console
+type Switch<const Flag: Bool>:
+    v: U64
+trait Enabled:
+    const ON: Bool
+impl<const Flag: Bool> Enabled for Switch<Flag>:
+    const ON: Bool = Flag
+fn read<T: Enabled>(x: &T) -> U64:
+    static if T.ON:
+        return 42
+    else:
+        return 0
+fn main(out: Console<Write>):
+    let a = Switch<true>(0)
+    let b = Switch<false>(0)
+    out.print_int(read(&a) + read(&b))

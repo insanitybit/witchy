@@ -92,18 +92,27 @@ impl Checker<'_> {
             && p.interval.as_ref().is_some_and(|given| given.item==required.item && given.lo>=required.lo && given.hi<=required.hi)) {
             return Ok(());
         }
-        if let Some((found,_)) = self.select(&premise.name,ty,arguments)? {
+        if let Some((found,given)) = self.select(&premise.name,ty,arguments)? {
             let key = found.method(&format!("#const#{}",required.item));
             if let Some(sig) = self.signatures.get(&key)
-                && let Some(n) = sig.associated_value {
-                if (required.lo..=required.hi).contains(&n) { return Ok(()); }
-                let show = |v: u64| if sig.result == Ty::Bool { (v != 0).to_string() } else { v.to_string() };
-                let expected = if required.lo == required.hi { show(required.lo) }
-                    else { format!("{}..={}", required.lo, required.hi) };
-                let receiver = self.layouts.type_name(ty)?;
-                return Err(Diagnostic::new("W0402", 0..0, format!(
-                    "associated constant `{}.{}` for `{receiver}` expected {expected}, found {}",
-                    premise.name, required.item, show(n))));
+                && let Some(value) = sig.associated_value {
+                let available = match value {
+                    AssociatedValue::Literal(n) => Some((n,n)),
+                    AssociatedValue::Parameter(index) => {
+                        let Some(&argument) = given.get(index) else { return Err(error("missing scalar input of the selected impl")); };
+                        if self.implies_range(argument, required.lo, required.hi) { return Ok(()); }
+                        self.scalar_range(argument)
+                    }
+                };
+                if let Some((lo, hi)) = available {
+                    if lo >= required.lo && hi <= required.hi { return Ok(()); }
+                    let show = |v: u64| if sig.result == Ty::Bool { (v != 0).to_string() } else { v.to_string() };
+                    let range = |lo, hi| if lo == hi { show(lo) } else { format!("{}..={}", show(lo), show(hi)) };
+                    let receiver = self.show_type(ty);
+                    return Err(Diagnostic::new("W0402", 0..0, format!(
+                        "associated constant `{}.{}` for `{receiver}` expected {}, found {}",
+                        premise.name, required.item, range(required.lo, required.hi), range(lo, hi))));
+                }
             }
         }
         if let Ty::Param { owner, index } = ty && owner == self.definition
@@ -275,7 +284,11 @@ impl Checker<'_> {
         }
         for premise in &found.predicates {
             let (receiver, inputs) = premise.apply(self.layouts, IMPL, &given)?;
-            self.establish(receiver, &premise.name, &inputs, Some(goal), goal.universal || premise.universal)?;
+            if self.layouts.constant(receiver).is_some() || premise.name.starts_with("Witchy#Compare#") {
+                self.require_premise(premise, receiver, &inputs)?;
+            } else {
+                self.establish(receiver, &premise.name, &inputs, Some(goal), goal.universal || premise.universal)?;
+            }
         }
         Ok(())
     }

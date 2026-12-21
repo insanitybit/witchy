@@ -389,9 +389,15 @@ pub(super) fn declarations(
                 Signature {
                     associated_value: if f.name.contains(".#const#") {
                         match f.body.first() {
-                            Some(a::Statement::Return(Some(e),_)) => match e.kind {
-                                a::Expression::Integer(n) => Some(n),
-                                a::Expression::Bool(b) => Some(u64::from(b)),
+                            Some(a::Statement::Return(Some(e),_)) => match &e.kind {
+                                a::Expression::Integer(n) => Some(AssociatedValue::Literal(*n)),
+                                a::Expression::Bool(b) => Some(AssociatedValue::Literal(u64::from(*b))),
+                                a::Expression::Call(c, args) if args.is_empty()
+                                    && let a::Expression::Field(root, key) = &c.kind && key == "#const#VALUE"
+                                    && let a::Expression::Name(n) = &root.kind =>
+                                    f.generics.iter().position(|p| p == n)
+                                        .filter(|&slot| crate::parser::const_generics::scalar_bound(&f.bounds[slot]).is_some())
+                                        .map(AssociatedValue::Parameter),
                                 _ => None,
                             },
                             _ => None,

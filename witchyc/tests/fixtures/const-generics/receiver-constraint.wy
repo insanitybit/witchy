@@ -1,0 +1,10 @@
+import console
+type Short<const N: U64> where N <= 42:
+    v: U64
+impl<const N: U64> Short<N>:
+    fn read(self: &Short<N>) -> U64:
+        ensures result <= 42
+        return N
+fn main(out: Console<Write>):
+    let a = Short<42>(0)
+    out.print_int(a.read())

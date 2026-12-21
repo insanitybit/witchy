@@ -1,0 +1,18 @@
+import console
+trait Encode:
+    const WIDTH: U64
+    fn encode(self: &Self) -> [U8; Self.WIDTH]
+type Code<const N: U64>:
+    v: U8
+impl<const N: U64> Encode for Code<N>:
+    const WIDTH: U64 = N
+    fn encode(self: &Code<N>) -> [U8; Self.WIDTH]:
+        return [self.v; 5]
+fn emit<T: Any + Encode>(x: &T) -> [U8; T.WIDTH]:
+    return x.encode()
+fn main(out: Console<Write>):
+    let a = Code<3>(12)
+    let b = Code<5>(30)
+    let x = emit(&a)
+    let y = emit(&b)
+    out.print_int(U8.to_u64(x[2]) + U8.to_u64(y[4]))

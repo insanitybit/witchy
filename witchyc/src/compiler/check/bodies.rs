@@ -224,7 +224,14 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
             let copied = || placed(error(format!("`{}` is not copied, and `{}` declares `type {name}`, a copied value: declare it `type {name}: Any` in the trait to give an owner", given.render(), shown(&i.trait_name))));
             let may_own = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if i.any.get(index as usize).copied().unwrap_or(true)));
             if may_own && !any { return Err(copied()); }
-            let numbers = vec![Ty::U64; i.parameters.len().max(1)];
+            let mut numbers = vec![Ty::U64; i.parameters.len().max(1)];
+            // A scalar slot is not a type placeholder. Keep it scoped
+            // in a length until instantiation supplies the actual value.
+            for (index, bounds) in i.bounds.iter().enumerate() {
+                if crate::parser::const_generics::scalar_bound(bounds).is_some() {
+                    numbers[index] = Ty::Param { owner: IMPL, index: index as u32 };
+                }
+            }
             let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
             if let Err(refusal) = layouts.associated_argument(read, *any, *borrowed) {
                 return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
