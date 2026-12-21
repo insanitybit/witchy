@@ -358,6 +358,12 @@ it. A narrower caller can pass a stronger interval to a function asking
 for a weaker one. The compiler first resolves the implementation, then
 checks its constant against the required range.
 
+Include the trait inputs when the same trait occurs twice. For
+example, `where (T as Layout<Bool>).WIDTH = 2` lets the caller
+rely on that width for Bool. It says nothing about
+`(T as Layout<U64>).WIDTH`, even when the two implementations
+happen to agree. See [the two-input client](../tests/fixtures/associated-constants/inputs.wy).
+
 A signature can use an associated length for a fixed scalar array.
 `where E.WIDTH = 4` allows a caller to use its result as `[U8; 4]`.
 A default of four on the trait alone gives no such guarantee.

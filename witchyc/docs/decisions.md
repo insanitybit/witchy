@@ -9431,3 +9431,12 @@ by the implementation. Each group has its own representation and
 forwarding methods. Qualify each call with all inputs even when no
 argument can determine one. Omitting an equation from a view would
 let a client forget which result layout the caller expects.
+
+### Associated constant premises with trait inputs
+
+Use the full trait application both for a zero-operand read and
+for a range premise. A forwarded premise must have the same
+receiver and substituted inputs. Compare both endpoints. Keep
+the shorthand when one application supplies the item. With
+several applications, report the qualified choices and avoid
+assigning an unqualified array length from one of them.

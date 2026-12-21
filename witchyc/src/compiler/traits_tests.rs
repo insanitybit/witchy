@@ -763,3 +763,32 @@ fn projection_grid() {
         println!("grid-v1 {seed} {verdict}");
     }
 }
+
+/// Vary the two trait applications and both ends of the interval.
+#[test]
+#[ignore = "offline associated constant comparison"]
+fn constant_grid() {
+    for seed in 0..32 {
+        let keys = ["U64", "Bool"];
+        let given = keys[seed % 2];
+        let wanted = keys[seed / 2 % 2];
+        let lo = 1 + seed / 4 % 2;
+        let hi = 4 + seed / 8 % 2;
+        let heads = if seed < 16 { "Layout<U64> + Layout<Bool>" } else { "Layout<Bool> + Layout<U64>" };
+        let source = format!("trait Layout<K>:
+    const WIDTH: U64
+fn need<T: Any + Layout<{wanted}>>(x: &T) -> U64 where T.WIDTH >= 2, T.WIDTH <= 4:
+    return T.WIDTH
+fn probe<T: Any + {heads}>(x: &T) -> U64 where (T as Layout<{given}>).WIDTH >= {lo}, (T as Layout<{given}>).WIDTH <= {hi}:
+    return need(x)
+fn main():
+    return
+");
+        let verdict = match super::parse(&source).and_then(|p| super::check::program(&p)) {
+            Ok(_) => true,
+            Err(e) if e.message.contains("Layout.WIDTH") && e.message.contains("2..=4") => false,
+            Err(e) => panic!("seed {seed}: {}\n{source}", e.message),
+        };
+        println!("constant-v1 {seed} {verdict}");
+    }
+}

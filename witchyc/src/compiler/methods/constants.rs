@@ -301,7 +301,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             let item_name = item.strip_prefix("#static#").unwrap_or(item);
             let (qualification, key) = item_name
                 .strip_prefix("#from#")
-                .and_then(|s| s.split_once('#'))
+                .and_then(|s| s.rsplit_once('#'))
                 .map_or((None, item_name), |(owner, key)| (Some(owner), key));
             if !items.contains(key)
                 || !matches!(&root.kind,E::Name(owner) if !scope.contains(owner))
@@ -349,7 +349,7 @@ pub(super) fn requirements(
         let Some(spec) = bounds.first().and_then(|s| s.strip_prefix("#test:")) else {
             continue;
         };
-        let mut fields = spec.split(':');
+        let mut fields = spec.splitn(5, ':');
         let item = fields.next().unwrap();
         let kind = fields.next().unwrap();
         let lo: u64 = fields.next().unwrap().parse().unwrap();
@@ -358,25 +358,27 @@ pub(super) fn requirements(
         let Some(index) = f.generics.iter().position(|g| *g == root) else {
             return Err(refuse(&f.span, "unknown receiver in constant predicate"));
         };
-        let mut owners = f.bounds[index].iter().filter_map(|b| {
-            let name = super::bound_name(b);
-            let decl = traits.get(name)?;
-            let method = decl
-                .methods
-                .iter()
-                .find(|m| m.name == format!("#const#{item}"))?;
-            Some((name, decl, method))
-        });
-        let Some((owner, decl, method)) = owners.next() else {
-            return Err(refuse(
-                &f.span,
-                "no bound declares this associated constant",
-            ));
-        };
-        if owners.next().is_some() {
-            return Err(refuse(&f.span, "ambiguous associated constant predicate"));
+        let qualified = fields.next();
+        let mut owners = BTreeMap::new();
+        for bound in &f.bounds[index] {
+            let Some(decl) = traits.get(super::bound_name(bound)) else { continue };
+            let Some(method) = decl.methods.iter().find(|m| m.name == format!("#const#{item}")) else { continue };
+            let (name, inputs, _) = crate::parser::parse_bound(bound)?;
+            let head = Type::Named(name, inputs.clone()).render();
+            owners.insert(head, (decl, method, inputs.len()));
         }
-        if !decl.generics.is_empty() {
+        let unique = owners.len() == 1;
+        if let Some(wanted) = qualified {
+            owners.retain(|head, _| head == wanted);
+        }
+        if owners.len() > 1 {
+            let choices = owners.keys().map(|head| format!("({root} as {head}).{item}")).collect::<Vec<_>>().join(" or ");
+            return Err(refused(&f.span, format!("ambiguous associated constant predicate: write {choices}")));
+        }
+        let Some((owner, (decl, method, arity))) = owners.pop_first() else {
+            return Err(refuse(&f.span, "no bound declares this associated constant"));
+        };
+        if arity != decl.generics.len() {
             return Err(refuse(
                 &f.span,
                 "a constant predicate requires a fully resolved trait input",
@@ -389,7 +391,7 @@ pub(super) fn requirements(
             ));
         }
         let entry = ranges
-            .entry((index, owner.to_owned(), item.to_owned()))
+            .entry((index, owner, item.to_owned(), unique))
             .or_insert((0, u64::MAX));
         entry.0 = entry.0.max(lo);
         entry.1 = entry.1.min(hi);
@@ -399,9 +401,9 @@ pub(super) fn requirements(
         bounds.clear();
     }
     f.predicates.retain(|(_, bounds)| !bounds.is_empty());
-    for ((i, owner, item), (lo, hi)) in ranges {
-        if lo == hi {
-            for output in &traits[&owner].outputs {
+    for ((i, owner, item, unique), (lo, hi)) in ranges {
+        if unique && lo == hi {
+            for output in &traits[super::bound_name(&owner)].outputs {
                 if let Some(scalar) = output.name.strip_prefix(&format!("#extent#{item}#")) {
                     f.bounds[i].push(format!(".{} = [{scalar}; {lo}]", output.name));
                 }

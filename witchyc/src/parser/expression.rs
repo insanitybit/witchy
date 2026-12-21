@@ -186,9 +186,7 @@ impl Parser {
             Kind::Symbol("(") if matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as") => {
                 let root = self.name()?;
                 self.keyword("as");
-                let at = self.token().span.clone();
-                let owner = self.name()?;
-                self.type_use(&owner,at);
+                let owner = self.ty()?.render();
                 self.expect(Kind::Symbol(")"))?;
                 self.expect(Kind::Symbol("."))?;
                 let item = self.name()?;

@@ -106,7 +106,11 @@ evidence. Only a selected implementation may take a fallback.
 `read_iff` specifies successful lookup. `symbolic`, `override` and
 `stable` prove the default remains symbolic, an override determines
 the read and previously established equality survives a successful
-selection. `local_change` proves isolation of distinct keys. Resolving
+selection. `local_change` proves isolation of distinct keys.
+`transfer` proves interval weakening at a fixed key, and
+`foreign_input` excludes transport to another input. The comparison
+runs 32 variants across the two inputs, two endpoints and order of
+bounds. The valuation of size keys is supplied. Resolving
 dependencies between items, translating layouts and proving that
 concrete branches preserve the typed program remain open.
 

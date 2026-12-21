@@ -1156,6 +1156,32 @@ impl Parser {
         }
         Ok(())
     }
+    fn constant_test(&mut self, path: &str) -> Result<Option<String>, Diagnostic> {
+        if let Kind::Symbol(op @ ("=" | "==" | "<" | ">" | "<=" | ">=")) = self.token().kind
+            && match self.peek_token(self.cursor + 1).map(|t| &t.kind) {
+                Some(Kind::Integer(_)) => true,
+                Some(Kind::Name(n)) => n == "true" || n == "false",
+                _ => false,
+            } {
+            self.take();
+            let (kind,n) = match &self.take().kind {
+                Kind::Integer(n) => ("U64",*n),
+                Kind::Name(n) if (n=="true"||n=="false") && matches!(op,"="|"==") => ("Bool",u64::from(n=="true")),
+                _ => return Err(self.error("an associated comparison needs a literal of the same kind")),
+            };
+            let range = match op {
+                "="|"==" => Some((n,n)),
+                "<=" => Some((0,n)),
+                ">=" => Some((n,u64::MAX)),
+                "<" => n.checked_sub(1).map(|end|(0,end)),
+                ">" => n.checked_add(1).map(|start|(start,u64::MAX)),
+                _ => None,
+            };
+            let Some((lo,hi))=range else {return Err(self.error("contradictory associated constant bound"))};
+            return Ok(Some(format!("#test:{path}:{kind}:{lo}:{hi}")));
+        }
+        Ok(None)
+    }
     /// `where T: Eq + Show, I.Item: Show, 'a: 'b`, after a function's result or an impl's
     /// type: more bounds for the type parameters declared there, each added to that
     /// parameter's own, so a clause is the bound written in the list. `I.Item: Show` bounds
@@ -1216,6 +1242,14 @@ impl Parser {
                 && (matches!(self.token().kind, Kind::Symbol("&" | "[" | "("))
                     || matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("<")))) {
                 let receiver = self.ty()?;
+                if let Type::Named(path, parts) = &receiver
+                    && let Some(item) = path.strip_prefix("#as:")
+                    && let [root, head] = parts.as_slice()
+                    && let Some(test) = self.constant_test(item)? {
+                    terms.push((root.clone(), vec![format!("{test}:{}", head.render())]));
+                    if !self.symbol(",") || matches!(self.token().kind, Kind::Symbol(":") | Kind::Newline) { break; }
+                    continue;
+                }
                 self.expect(Kind::Symbol(":"))?;
                 let (mut any, mut required) = (false, Vec::new());
                 let before = lifetimes.types.len();
@@ -1234,30 +1268,10 @@ impl Parser {
                     while self.symbol(".") { path.push('.'); path.push_str(&self.name()?); }
                     Some(path)
                 } else { None };
-                if let Kind::Symbol(op @ ("=" | "==" | "<" | ">" | "<=" | ">=")) = self.token().kind
-                    && let Some(path) = &output
+                if let Some(path) = &output
                     && let Some(terms) = predicates.as_deref_mut()
-                    && match self.peek_token(self.cursor + 1).map(|t| &t.kind) {
-                        Some(Kind::Integer(_)) => true,
-                        Some(Kind::Name(n)) => n == "true" || n == "false",
-                        _ => false,
-                    } {
-                    self.take();
-                    let (kind,n) = match &self.take().kind {
-                        Kind::Integer(n) => ("U64",*n),
-                        Kind::Name(n) if (n=="true"||n=="false") && matches!(op,"="|"==") => ("Bool",u64::from(n=="true")),
-                        _ => return Err(self.error("an associated comparison needs a literal of the same kind")),
-                    };
-                    let range = match op {
-                        "="|"==" => Some((n,n)),
-                        "<=" => Some((0,n)),
-                        ">=" => Some((n,u64::MAX)),
-                        "<" => n.checked_sub(1).map(|end|(0,end)),
-                        ">" => n.checked_add(1).map(|start|(start,u64::MAX)),
-                        _ => None,
-                    };
-                    let Some((lo,hi))=range else {return Err(self.error("contradictory associated constant bound"))};
-                    terms.push((Type::Named(name,vec![]),vec![format!("#test:{path}:{kind}:{lo}:{hi}")]));
+                    && let Some(test) = self.constant_test(path)? {
+                    terms.push((Type::Named(name,vec![]),vec![test]));
                 } else if self.symbol("=") {
                     let Some(path) = output else { return Err(self.error("an equality assumption needs an associated type on the left")); };
                     let value = self.ty()?;

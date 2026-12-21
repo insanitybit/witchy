@@ -12,21 +12,32 @@ impl Checker<'_> {
         // A local of the name, or a file imported under it, comes first.
         if self.scope.contains_key(owner) || self.imports.iter().any(|(from, name, _)| *from == self.module && name == owner) { return Ok(None); }
         let Some(index) = self.generics.iter().position(|g| g == owner) else { return Ok(None) };
-        let mut found: Vec<String> = Vec::new();
-        let (qualified, method) = match method.strip_prefix("#from#").and_then(|s|s.split_once('#')) {
+        let (qualified, method) = match method.strip_prefix("#from#").and_then(|s|s.rsplit_once("#const#")) {
             Some((trait_name, _)) => (Some(trait_name), &method[6+trait_name.len()..]),
             None => (None, method.as_str()),
         };
+        let constant = method.strip_prefix("#const#");
+        let mut found = Vec::new();
         for bound in &self.bounds[index] {
-            if qualified.is_some_and(|wanted| crate::compiler::methods::bound_name(bound) != wanted) { continue; }
-            let function = crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method);
-            if self.signatures.contains_key(&function) && !found.contains(&function) { found.push(function); }
+            let name = crate::compiler::methods::bound_name(bound);
+            let function = crate::compiler::methods::name(name, method);
+            if !self.signatures.contains_key(&function) { continue; }
+            // A zero-operand constant cannot recover the trait inputs from
+            // the call. Retain the chosen head, even for equal result types.
+            let head = if constant.is_some() && bound.contains('<') {
+                let (name, inputs, _) = crate::parser::parse_bound(bound)?;
+                a::Type::Named(name, inputs).render()
+            } else { name.to_string() };
+            if qualified.is_some_and(|wanted| head != wanted) { continue; }
+            let candidate = (function, head);
+            if !found.contains(&candidate) { found.push(candidate); }
         }
-        let function = match found.as_slice() {
+        let (function, head) = match found.as_slice() {
             [] => return Err(Diagnostic::new("W0401", callee.span.clone(), format!("no trait `{owner}` is bound by has a method `{method}`: `{owner}.{method}(...)` calls a method without a receiver of one of the type parameter's bounds"))),
             [only] => only.clone(),
-            _ if method.starts_with("#const#") => {
-                let alternatives = found.iter().filter_map(|key| key.split_once('.')).map(|(of,_)|format!("({owner} as {of}).{}", &method[7..])).collect::<Vec<_>>().join(" or ");
+            _ if constant.is_some() => {
+                let item = constant.unwrap();
+                let alternatives = found.iter().map(|(_,of)|format!("({owner} as {of}).{item}")).collect::<Vec<_>>().join(" or ");
                 return Err(Diagnostic::new("W0401",callee.span.clone(),format!("ambiguous associated constant: write {alternatives}")));
             }
             _ => return Err(Diagnostic::new("W0401", callee.span.clone(), "two traits this type parameter is bound by have a method of this name")),
@@ -35,7 +46,11 @@ impl Checker<'_> {
             return Err(Diagnostic::new("W0401", callee.span.clone(), format!("`{method}` takes a receiver: call it on a value of the type, `value.{method}(...)`; `{owner}.{method}(...)` calls a method that has none")));
         }
         self.static_selves.insert((expr.span.start, expr.span.end), (function.clone(), Ty::Param { owner: self.definition, index: index as u32 }));
-        let callee = a::Expr { kind: a::Expression::Name(function), span: callee.span.clone() };
+        let selected = match head.split_once('<') {
+            Some((_, inputs)) => format!("{function}<{inputs}"),
+            None => function,
+        };
+        let callee = a::Expr { kind: a::Expression::Name(selected), span: callee.span.clone() };
         Ok(Some(a::Expr { kind: a::Expression::Call(Box::new(callee), args.clone()), span: expr.span.clone() }))
     }
     /// `name<Types>(args)`, `value.method<Types>(args)`: the parser keeps a call's written type

@@ -1,0 +1,12 @@
+pub trait Layout<K>:
+    const WIDTH: U64
+    const FAST: Bool = false
+pub type Packet:
+    tag: Bool
+impl Layout<U64> for Packet:
+    const WIDTH: U64 = 40
+    const FAST: Bool = true
+impl Layout<Bool> for Packet:
+    const WIDTH: U64 = 2
+pub fn checked<K, T: Any + Layout<K>>(x: &T, key: K) -> U64 where T.WIDTH <= 40:
+    return T.WIDTH

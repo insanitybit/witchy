@@ -39,20 +39,21 @@ pub(super) struct ConstInterval {
 
 impl Predicate {
     pub fn read(types: &mut Types, owner: FunctionId, names: &[String], receiver: Ty, bound: &str) -> Result<Self> {
-        if let Some(spec) = bound.strip_prefix("#range:") {
-            let mut terms = spec.split(':');
-            let name = terms.next().unwrap().to_owned();
-            let item = terms.next().unwrap().to_owned();
-            let lo = terms.next().unwrap().parse().unwrap();
+        // A range refines one trait application. Preserve its arguments,
+        // including scoped parameters, through the ordinary substitution.
+        let (bound, interval) = if let Some(spec) = bound.strip_prefix("#range:") {
+            let mut terms = spec.rsplitn(4, ':');
             let hi = terms.next().unwrap().parse().unwrap();
-            return Ok(Self { receiver, name, arguments: vec![], universal:false, interval: Some(Box::new(ConstInterval{item,lo,hi})) });
-        }
+            let lo = terms.next().unwrap().parse().unwrap();
+            let item = terms.next().unwrap().to_owned();
+            (terms.next().unwrap(), Some(Box::new(ConstInterval { item, lo, hi })))
+        } else { (bound, None) };
         let name = super::methods::bound_name(bound);
         let arguments = if name == bound { Vec::new() } else {
             let (_, terms, _) = crate::parser::parse_bound(bound)?;
             terms.iter().map(|ty| types.ty_in(ty, owner, names)).collect::<Result<_>>()?
         };
-        Ok(Self { interval: None, universal: false, receiver, name: name.to_owned(), arguments })
+        Ok(Self { interval, universal: false, receiver, name: name.to_owned(), arguments })
     }
 
     pub fn apply(&self, types: &mut Types, owner: FunctionId, given: &[Ty]) -> Result<(Ty, Vec<Ty>)> {

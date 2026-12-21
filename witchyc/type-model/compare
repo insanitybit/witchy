@@ -9,7 +9,6 @@ lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
 "$lean_bin/lean" witchyc/type-model/Inference.lean
 "$lean_bin/lean" witchyc/type-model/Effects.lean
 "$lean_bin/lean" witchyc/type-model/View.lean
-"$lean_bin/lean" witchyc/type-model/Associated.lean
 "$lean_bin/lean" witchyc/type-model/Rows.lean
 "$lean_bin/lean" witchyc/type-model/Refinement.lean
 "$lean_bin/lean" witchyc/type-model/Lending.lean
@@ -27,3 +26,8 @@ grep '^grid-v1 ' "$dir/grid-test" >"$dir/grid-rust"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Grid.lean >"$dir/grid-lean"
 diff -u "$dir/grid-lean" "$dir/grid-rust"
 cat "$dir/grid-rust"
+"$lean_bin/lean" --run witchyc/type-model/Associated.lean >"$dir/constant-lean"
+t/test rust --incremental --lib compiler::traits_tests::constant_grid -- --ignored --exact --nocapture >"$dir/constant-test" || { cat "$dir/constant-test"; exit 1; }
+grep '^constant-v1 ' "$dir/constant-test" >"$dir/constant-rust"
+diff -u "$dir/constant-lean" "$dir/constant-rust"
+cat "$dir/constant-rust"

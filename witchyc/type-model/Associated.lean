@@ -87,4 +87,42 @@ theorem local_change (env : Env) (atKey other : Key) (s : Selection)
       project env other := by
   simp [project, different]
 
+-- Bounds on a size transfer only at the same application. Endpoints
+-- come from checked U64 literals. The valuation gives sizes to keys.
+structure RangeFact where
+  key : Key
+  lo : Nat
+  hi : Nat
+
+def holds (sizes : Key → Nat) (fact : RangeFact) : Prop :=
+  fact.lo ≤ sizes fact.key ∧ sizes fact.key ≤ fact.hi
+
+def covers (known wanted : RangeFact) : Bool :=
+  decide (known.key = wanted.key ∧ wanted.lo ≤ known.lo ∧ known.hi ≤ wanted.hi)
+
+theorem transfer (sizes : Key → Nat) (known wanted : RangeFact)
+    (validGiven : holds sizes known) (ok : covers known wanted = true) :
+    holds sizes wanted := by
+  simp [covers] at ok
+  unfold holds at *
+  rw [← ok.1]
+  exact ⟨Nat.le_trans ok.2.1 validGiven.1, Nat.le_trans validGiven.2 ok.2.2⟩
+
+theorem foreign_input (known wanted : RangeFact)
+    (different : known.key.inputs ≠ wanted.key.inputs) :
+    covers known wanted = false := by
+  have ne : known.key ≠ wanted.key := fun h => different (congrArg Key.inputs h)
+  simp [covers, ne]
+
+def trial (seed : Nat) : Bool :=
+  let head : Key := ⟨0, 0, 0, [seed % 2], 0⟩
+  let need := { head with inputs := [seed / 2 % 2] }
+  let lo := if seed / 4 % 2 == 0 then 1 else 2
+  let hi := if seed / 8 % 2 == 0 then 4 else 5
+  covers ⟨head, lo, hi⟩ ⟨need, 2, 4⟩
+
 end Associated
+
+def main : IO Unit := do
+  for seed in [:32] do
+    IO.println s!"constant-v1 {seed} {Associated.trial seed}"

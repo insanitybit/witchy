@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+
+fn small<T: Any + Layout<Bool> + Layout<U64>>(x: &T) -> U64 where T.WIDTH = 2:
+    return checked(x, true)
+fn total<T: Any + Layout<U64> + Layout<Bool>>(x: &T) -> U64:
+    if (T as Layout<U64>).FAST:
+        return (T as Layout<U64>).WIDTH + (T as Layout<Bool>).WIDTH
+    return 0
+fn main(console: Console<Write>):
+    let a = Packet(true)
+    console.print_int(total(&a))
+    console.print_int(small(&a))
