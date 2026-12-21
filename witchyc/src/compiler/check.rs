@@ -586,6 +586,9 @@ struct Checker<'a> {
     bounds: &'a [Vec<String>],
     /// The associated types of this function's own type parameters' bounds.
     projections: &'a [Associated],
+    // Only successful top-level queries in this function's immutable
+    // evidence context. A resumed check builds its own cache.
+    answers: Vec<traits::Projected>,
     predicates: &'a [Predicate],
     sizes: Option<Box<sizes::Domains>>,
     impls: &'a Impls,

@@ -9887,3 +9887,22 @@ Only expression and signature information participates in this search.
 Use the ordinary ordered check for argument evaluation, brands, loans,
 disposal and proof obligations. It also checks every branch against the
 chosen type, so a conflict cannot be hidden by visitation order.
+
+### Path requirements across declarations
+
+Read a nested record, sum or alias in its own scope before transferring
+its field paths under the actual arguments. Collect function headers
+before visiting calls. Transfer the callee's demanded paths along the
+arguments. Include local annotations, where clauses, field receivers,
+the selected method's immediate outputs and both sides of an equation.
+Check every implementation's declared obligations even when the caller
+uses just one output. If an indirect call, recursive dependency or
+unresolved shape prevents determining the paths, retain the full
+signature. The existing expansion and cycle checks still apply.
+
+Reuse successful top-level projection answers within a single body
+check. The key includes receiver, trait identity, substituted trait
+and family inputs, lengths and item. Rigid slots in a small scope
+already serve as a lookup. Rebuild the cache on a fresh body check,
+including one resumed after an interface edit. Keep recursive queries
+and diagnostics out of the cache.

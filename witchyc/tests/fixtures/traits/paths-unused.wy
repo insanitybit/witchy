@@ -1,0 +1,6 @@
+import "parts/steps.wy"
+fn keep<D: T0>(d: D, v: U64) -> U64:
+    let n = v
+    return n
+fn main():
+    return

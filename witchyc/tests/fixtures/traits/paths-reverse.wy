@@ -1,0 +1,10 @@
+import "parts/steps.wy"
+type Wrapped<D: T0>:
+    data: Record<D>
+type Record<G: T0>:
+    value: G.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value
+    input: G
+fn leaf<D: T0>(r: &Wrapped<D>) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    return r.data.value
+fn main():
+    return

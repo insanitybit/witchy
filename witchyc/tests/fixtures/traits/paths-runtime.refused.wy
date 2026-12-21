@@ -1,0 +1,106 @@
+import console
+import "parts/steps.wy"
+type Level0:
+    n: U64
+impl T0 for Level0:
+    type Left = Level1
+    type Right = Level1
+    fn left(self: Level0) -> Level1:
+        return Level1(self.n)
+type Level1:
+    n: U64
+impl T1 for Level1:
+    type Left = Level2
+    type Right = Level2
+    fn left(self: Level1) -> Level2:
+        return Level2(self.n)
+type Level2:
+    n: U64
+impl T2 for Level2:
+    type Left = Level3
+    type Right = Level3
+    fn left(self: Level2) -> Level3:
+        return Level3(self.n)
+type Level3:
+    n: U64
+impl T3 for Level3:
+    type Left = Level4
+    type Right = Level4
+    fn left(self: Level3) -> Level4:
+        return Level4(self.n)
+type Level4:
+    n: U64
+impl T4 for Level4:
+    type Left = Level5
+    type Right = Level5
+    fn left(self: Level4) -> Level5:
+        return Level5(self.n)
+type Level5:
+    n: U64
+impl T5 for Level5:
+    type Left = Level6
+    type Right = Level6
+    fn left(self: Level5) -> Level6:
+        return Level6(self.n)
+type Level6:
+    n: U64
+impl T6 for Level6:
+    type Left = Level7
+    type Right = Level7
+    fn left(self: Level6) -> Level7:
+        return Level7(self.n)
+type Level7:
+    n: U64
+impl T7 for Level7:
+    type Left = Level8
+    type Right = Level8
+    fn left(self: Level7) -> Level8:
+        return Level8(self.n)
+type Level8:
+    n: U64
+impl T8 for Level8:
+    type Left = Level9
+    type Right = U64
+    fn left(self: Level8) -> Level9:
+        return Level9(self.n)
+type Level9:
+    n: U64
+impl T9 for Level9:
+    type Left = Level10
+    type Right = Level10
+    fn left(self: Level9) -> Level10:
+        return Level10(self.n)
+type Level10:
+    n: U64
+impl T10 for Level10:
+    type Left = Level11
+    type Right = Level11
+    fn left(self: Level10) -> Level11:
+        return Level11(self.n)
+type Level11:
+    n: U64
+impl T11 for Level11:
+    type Left = Level12
+    type Right = Level12
+    fn left(self: Level11) -> Level12:
+        return Level12(self.n)
+type Level12:
+    n: U64
+impl T12 for Level12:
+    type Left = Level13
+    type Right = Level13
+    fn left(self: Level12) -> Level13:
+        return Level13(self.n)
+type Level13:
+    n: U64
+impl T13 for Level13:
+    type Value = U64
+    fn get(self: Level13) -> U64:
+        return self.n
+fn deep<D: T0>(d: D) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    let part = first(d)
+    return part.left().left().left().left().left().left().left().left().left().left().left().left().get()
+fn first<G: T0>(g: G) -> G.Left:
+    return g.left()
+fn main(out: Console<Write>):
+    out.print_int(deep(Level0(42)))

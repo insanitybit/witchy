@@ -1,0 +1,7 @@
+import "parts/steps.wy"
+trait Other:
+    type Left
+fn keep<D: T0 + Other>(d: D, v: (D as T0).Left) -> (D as T0).Left:
+    return v
+fn main():
+    return

@@ -732,6 +732,23 @@ fn carry<P: T0>(r: Record<P>) -> Record<P>:
     return r
 fn deep<D: T0>(d: D) -> {path}:
     return d{chain}.get()
+type Envelope<G: T0>:
+    record: Record<G>
+fn forward<D: T0>(r: &Envelope<D>, flag: Bool) -> {path}:
+    let keep: {path} = r.record.value
+    if flag:
+        return pass(r.record.input, keep)
+    else:
+        return keep
+fn pass<D: T0>(d: D, v: {path}) -> {path}:
+    return v
+fn through<D: T0>(r: &Envelope<D>) -> {path}:
+    let mid = r.record.input
+    let value = mid{chain}.get()
+    return value
+fn unused<D: T0>(d: D, n: U64) -> U64:
+    let k = n
+    return k + 1
 fn main():
     return
 "));
@@ -739,12 +756,15 @@ fn main():
         let declarations = super::check::reflect(&program).unwrap();
         let signature = &declarations.signatures["leaf"];
         assert_eq!(signature.params[1],signature.result);
-        for name in ["leaf", "read", "carry"] {
+        assert!(declarations.signatures["unused"].projections.is_empty());
+        for name in ["leaf", "read", "carry", "forward", "pass"] {
             assert_eq!(declarations.signatures[name].projections.len(), depth + 1);
         }
         // Each trait method has two immediate output slots. The
         // unselected sibling's descendants should never be needed.
-        assert_eq!(declarations.signatures["deep"].projections.len(), depth * 2 + 1);
+        for name in ["deep", "through"] {
+            assert_eq!(declarations.signatures[name].projections.len(), depth * 2 + 1, "{name}");
+        }
         super::check::program(&program).unwrap();
         let other = source.replacen("d.left()", "d.right()", 1);
         let error = super::check::program(&super::parse(&other).unwrap()).err().unwrap();

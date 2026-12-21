@@ -416,8 +416,39 @@ impl<'a> Checker<'a> {
     }
     /// `ty`'s associated type `output` of the trait `name` with these arguments.
     pub(super) fn project(&mut self, ty: Ty, name: &str, arguments: &[Ty], output: &str) -> Result<Ty> {
-        let impls = self.impls;
-        let own = Own { definition: self.definition, projections: &self.projections };
-        impls.project(self.layouts, ty, name, arguments, &[], output, Some(&own), 0)
+        self.project_family(ty, name, arguments, &[], output)
     }
+
+    pub(super) fn project_family(&mut self, ty: Ty, head: &str, arguments: &[Ty],
+        lengths: &[u64], output: &str) -> Result<Ty> {
+        let own = Own { definition: self.definition, projections: self.projections };
+        // A rigid parameter is already a lookup in the declaration's
+        // scoped output slots. Tiny scopes need no second index.
+        let memoize = !matches!(ty, Ty::Param { .. }) || self.projections.len() > 4;
+        if memoize && let Some(hit) = self.answers.iter().rev().find(|q|
+            q.receiver == ty && &*q.output == output && &*q.head == head
+            && &*q.arguments == arguments && &*q.lengths == lengths) {
+            return Ok(hit.value);
+        }
+        let value = self.impls.project(self.layouts, ty, head, arguments, lengths, output, Some(&own), 0)?;
+        // Bound storage and lookup per function. Do not cache failures
+        // or recursive calls whose available depth differs.
+        if memoize {
+            if self.answers.len() == 32 { self.answers.clear(); }
+            self.answers.push(Projected {
+                receiver: ty, head: head.into(), arguments: arguments.into(),
+                output: output.into(), lengths: lengths.into(), value,
+            });
+        }
+        Ok(value)
+    }
+}
+
+pub(super) struct Projected {
+    receiver: Ty,
+    head: Box<str>,
+    arguments: Box<[Ty]>,
+    output: Box<str>,
+    lengths: Box<[u64]>,
+    value: Ty,
 }

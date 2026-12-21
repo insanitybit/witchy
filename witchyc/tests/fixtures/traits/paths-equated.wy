@@ -1,0 +1,5 @@
+import "parts/steps.wy"
+fn keep<D: T0, E: T0>(d: D, e: E, v: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value) -> E.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value where D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value = E.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    return v
+fn main():
+    return

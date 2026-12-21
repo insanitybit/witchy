@@ -860,6 +860,7 @@ fn check_bodies(
                 predicates: &sig.predicates,
                 sizes: None,
                 projections: &sig.projections,
+                answers: Vec::new(),
                 impls: &impls,
                 opening: None,
                 fresh_for: None,

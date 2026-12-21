@@ -1,0 +1,8 @@
+import "parts/steps.wy"
+fn small<D: T0>(x: D, v: U64) -> U64:
+    ensures result == v
+    proof:
+        auto
+    return v
+fn main():
+    return

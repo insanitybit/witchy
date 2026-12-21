@@ -124,7 +124,8 @@ impl Checker<'_> {
                 (given, Ty::Borrow { pointee, .. }) if pointee.ty() == given => "scalar expression type mismatch: a reference is expected and this is the value; lend it with `&` or `&mut`".into(),
                 (Ty::Unsigned(_) | Ty::I64 | Ty::F64, Ty::Bool) => "scalar expression type mismatch: a Bool is expected here and this is a number; compare it (`n != 0`)".into(),
                 // Older controls match this text as the start of the message.
-                (given, wanted) if self.sizes.is_some() || self.layouts.has_constants() => format!(
+                (given, wanted) if self.sizes.is_some() || self.layouts.has_constants()
+                    || matches!((given, wanted), (Ty::Param { .. }, Ty::Param { .. })) => format!(
                     "scalar expression type mismatch: this is a `{}` where a `{}` is expected",
                     self.show_type(given), self.show_type(wanted)).into(),
                 (given, wanted) => match (self.layouts.type_name(given), self.layouts.type_name(wanted)) {
@@ -239,8 +240,7 @@ impl Checker<'_> {
             let mut arguments=Vec::with_capacity(projection.arguments.len());
             for argument in &projection.arguments { if let Some(t)=self.layouts.partial(*argument,sig.definition,solved)? { arguments.push(t); } }
             if arguments.len()!=projection.arguments.len() { continue; }
-            let own = Own { definition:self.definition, projections:&self.projections };
-            let actual=match self.impls.project(self.layouts,of,&projection.trait_name,&arguments,&projection.lengths,&projection.name,Some(&own),0) {
+            let actual=match self.project_family(of,&projection.trait_name,&arguments,&projection.lengths,&projection.name) {
                 Ok(actual)=>actual,
                 // No impl for these arguments: said as a bound not met is, with the impls the type has.
                 Err(refusal)=>{

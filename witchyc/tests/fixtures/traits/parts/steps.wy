@@ -1,0 +1,56 @@
+// Following every possible path would need more than 16000 output slots.
+pub trait T0:
+    type Left: T1
+    type Right: T1
+    fn left(self: Self) -> Self.Left
+pub trait T1:
+    type Left: T2
+    type Right: T2
+    fn left(self: Self) -> Self.Left
+pub trait T2:
+    type Left: T3
+    type Right: T3
+    fn left(self: Self) -> Self.Left
+pub trait T3:
+    type Left: T4
+    type Right: T4
+    fn left(self: Self) -> Self.Left
+pub trait T4:
+    type Left: T5
+    type Right: T5
+    fn left(self: Self) -> Self.Left
+pub trait T5:
+    type Left: T6
+    type Right: T6
+    fn left(self: Self) -> Self.Left
+pub trait T6:
+    type Left: T7
+    type Right: T7
+    fn left(self: Self) -> Self.Left
+pub trait T7:
+    type Left: T8
+    type Right: T8
+    fn left(self: Self) -> Self.Left
+pub trait T8:
+    type Left: T9
+    type Right: T9
+    fn left(self: Self) -> Self.Left
+pub trait T9:
+    type Left: T10
+    type Right: T10
+    fn left(self: Self) -> Self.Left
+pub trait T10:
+    type Left: T11
+    type Right: T11
+    fn left(self: Self) -> Self.Left
+pub trait T11:
+    type Left: T12
+    type Right: T12
+    fn left(self: Self) -> Self.Left
+pub trait T12:
+    type Left: T13
+    type Right: T13
+    fn left(self: Self) -> Self.Left
+pub trait T13:
+    type Value
+    fn get(self: Self) -> Self.Value

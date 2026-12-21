@@ -1,0 +1,9 @@
+import option
+import "parts/steps.wy"
+type Record<D: T0>:
+    value: Option<D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value>
+    input: D
+fn leaf<D: T0>(r: &Record<D>) -> Option<D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value>:
+    return r.value
+fn main():
+    return

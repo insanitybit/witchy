@@ -244,7 +244,7 @@ Refusals:
 - "this is a `I.Item`, an associated type, which has no methods here".
 - "`I.Item` is the associated type of two of `I`'s bounds".
 - "`I.Other` names no associated type".
-- "an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters".
+- A family must be applied with all of its lifetime, type and constant inputs.
 
 A record, sum or alias can require a trait on a type parameter. Write
 `type Peekable<I: Any + Iterator>` to store both an `I` and an
@@ -253,6 +253,16 @@ Forming the type checks the bound, including in unused signatures and
 before discarding an alias argument. A function taking `&Lookup<D>` can
 use the `Database` bound of `Lookup` and refer to `D.Table.Row.Key`.
 See `iterators/peekable.wy`, `traits/database-record.wy` and `where/data.wy`.
+
+Following a path uses each declared output bound in turn. A local
+variable can hold an intermediate result. A helper may supply the
+next receiver, including one defined later in the file. For example,
+[this imported hierarchy](../tests/fixtures/traits/parts/steps.wy)
+has two choices at each of 13 levels. The
+[caller](../tests/fixtures/traits/paths-runtime.wy) follows only the
+left results. Each impl must still supply a valid right result.
+[This impl](../tests/fixtures/traits/paths-runtime.refused.wy)
+violates that bound and is rejected.
 
 A data input also supplies its equations and its requirements on nested
 items. For example, a function taking `&Cache<K>` where `Cache` declares

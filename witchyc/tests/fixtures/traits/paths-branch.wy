@@ -1,0 +1,8 @@
+import "parts/steps.wy"
+fn keep<D: T0>(d: D, v: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value, b: Bool) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    if b:
+        return v
+    else:
+        return v
+fn main():
+    return

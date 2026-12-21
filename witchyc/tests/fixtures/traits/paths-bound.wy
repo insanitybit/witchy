@@ -1,0 +1,7 @@
+import "parts/steps.wy"
+trait Show:
+    fn show(self: Self) -> U64
+fn keep<D: T0>(d: D, v: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value) -> U64 where D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value: Show:
+    return v.show()
+fn main():
+    return

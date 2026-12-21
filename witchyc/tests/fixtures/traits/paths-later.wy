@@ -1,0 +1,7 @@
+import "parts/steps.wy"
+fn use<D: T0>(d: D, v: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value) -> U64:
+    return check(d, v)
+fn check<G: T0>(g: G, v: G.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value) -> U64:
+    return 1
+fn main():
+    return

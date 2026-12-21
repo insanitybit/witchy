@@ -1,0 +1,6 @@
+import "parts/steps.wy"
+fn keep<D: T0>(d: D, v: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    let n: D.Left.Right.Bad = v
+    return n
+fn main():
+    return

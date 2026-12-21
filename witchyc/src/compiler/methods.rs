@@ -485,9 +485,14 @@ fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data:
     constants::requirements(&f.generics, &mut f.bounds, &mut f.predicates, &f.span, traits)?;
     expand_predicates(&mut f.predicates, traits, &f.span)?;
     if !projects(&f.bounds, traits) { return Ok(()); }
+    let demand = projections::leaf_paths(f, data, traits);
+    project_body(f, traits, data, demand)
+}
+
+fn project_body(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a::DataBounds],
+    demand: Option<BTreeSet<String>>) -> Result<(), Diagnostic> {
     let at = f.span.clone();
     let before = f.generics.len();
-    let demand = projections::leaf_paths(f, data, traits);
     let (projections, written) = project(demand.as_ref(), &mut f.generics, &mut f.any, &mut f.bounds, traits, &at)?;
     f.projections = projections;
     written.function(f)?;
@@ -849,7 +854,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
         if !data.predicates.is_empty() || data.bounds.iter().any(|b| !b.is_empty()) {
             inputs.push(data.clone());
         }
-        let demand = projections::data_paths(data, &program.declarations);
+    }
+    let paths = projections::data_paths(&program.data_bounds, &program.declarations);
+    for (data, demand) in program.data_bounds.iter_mut().zip(paths) {
         let (projections, written) = project(demand.as_ref(), &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
         data.projections = projections;
         for (receiver, _) in &mut data.predicates { written.read(receiver, &data.span)?; }
@@ -917,7 +924,19 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
         blocks.iter().any(|(by, names)| by.as_deref() != Some(trait_name) && declared.methods.iter().any(|m| names.contains(&m.name)))));
     // Whether two traits have a method of one name.
     let alike = |first: &str, second: &str| traits.get(first).zip(traits.get(second)).is_some_and(|(first, second)| first.methods.iter().any(|m| second.methods.iter().any(|other| other.name == m.name)));
-    for declaration in program.declarations.drain(..) {
+    // A call can refer to a function later in the file. Collect each
+    // header before following projection demands between declarations.
+    for declaration in &mut program.declarations {
+        if let a::Declaration::Function(f) = declaration {
+            implied(f, &inputs)?;
+            widen_all(&f.generics, &mut f.bounds, &traits, &f.span)?;
+            widen_opaque(&mut f.result, &traits, &f.span)?;
+            constants::requirements(&f.generics, &mut f.bounds, &mut f.predicates, &f.span, &traits)?;
+            expand_predicates(&mut f.predicates, &traits, &f.span)?;
+        }
+    }
+    let paths = projections::functions(&program.declarations, &program.data_bounds, &traits);
+    for (declaration, demand) in program.declarations.drain(..).zip(paths) {
         match declaration {
             a::Declaration::Trait { name: trait_name, generics, supers, mut outputs, methods, span, .. } => {
                 if traits[&trait_name].alias {
@@ -1362,10 +1381,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
             }
             a::Declaration::Function(mut function) => {
-                implied(&mut function, &inputs)?;
-                widen_all(&function.generics, &mut function.bounds, &traits, &function.span)?;
-                widen_opaque(&mut function.result, &traits, &function.span)?;
-                project_function(&mut function, &traits, &program.data_bounds)?;
+                if projects(&function.bounds, &traits) {
+                    project_body(&mut function, &traits, &program.data_bounds, demand)?;
+                }
                 out.push(a::Declaration::Function(function));
             }
             other => out.push(other),

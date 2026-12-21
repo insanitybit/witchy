@@ -1,0 +1,8 @@
+import "parts/steps.wy"
+type Record<D: T0> where D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value = U64:
+    input: D
+    value: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value
+fn leaf<D: T0>(r: &Record<D>) -> U64:
+    return r.value
+fn main():
+    return

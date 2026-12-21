@@ -175,138 +175,388 @@ fn prefixes(paths: &mut BTreeSet<String>, mut path: &str) {
     }
 }
 
-// An applied bounded type needs the paths of its representation,
-// even if the enclosing function never projects a field itself.
-fn demand(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]) -> Option<()> {
+// A bounded application inherits the paths used by its representation.
+// Compute these once, before replacing bounds with private slots. Source
+// order cannot determine whether an enclosing type sees a nested path.
+pub(super) fn data_paths(data: &[a::DataBounds], declarations: &[a::Declaration])
+    -> Vec<Option<BTreeSet<String>>> {
+    struct Fields<'a> {
+        data: &'a [a::DataBounds],
+        declarations: &'a [a::Declaration],
+        state: Vec<bool>,
+        paths: Vec<Option<BTreeSet<String>>>,
+    }
+
+    impl Fields<'_> {
+        fn read(&mut self, i: usize, depth: usize) -> Option<()> {
+            if self.state[i] { return self.paths[i].as_ref().map(|_| ()); }
+            self.state[i] = true;
+            let d = &self.data[i];
+            if depth > 64 || !d.type_defaults.is_empty() || !d.predicates.is_empty() { return None; }
+            let mut paths = BTreeSet::new();
+            let declarations = self.declarations;
+            let data = self.data;
+            let mut read = |ty: &a::Type| demand_with(&mut paths, ty, data,
+                &mut |j, args, paths| {
+                    self.read(j, depth + 1)?;
+                    for used in self.paths[j].as_ref()? { transfer(paths, &data[j], args, used)?; }
+                    Some(())
+                });
+            for item in declarations {
+                match item {
+                    a::Declaration::Record { name, fields, conditions, invariants, .. } if *name == d.name => {
+                        if !conditions.is_empty() || !invariants.is_empty() { return None; }
+                        for (_, ty) in fields { read(ty)?; }
+                    }
+                    a::Declaration::Sum { name, variants, .. } if *name == d.name =>
+                        for (_, ty) in variants { if let Some(ty) = ty { read(ty)?; } },
+                    a::Declaration::Alias { name, ty, .. } if *name == d.name => read(ty)?,
+                    _ => continue,
+                }
+                header(&mut paths, &d.parameters, &d.bounds, data)?;
+                self.paths[i] = Some(paths);
+                return Some(());
+            }
+            None
+        }
+    }
+
+    let mut fields = Fields { data, declarations, state: vec![false; data.len()], paths: vec![None; data.len()] };
+    for i in 0..data.len() { fields.read(i, 0); }
+    fields.paths
+}
+
+fn transfer(paths: &mut BTreeSet<String>, decl: &a::DataBounds, args: &[a::Type], used: &str) -> Option<()> {
+    if used.contains('#') { return None; }
+    let (root, rest) = used.split_once('.')?;
+    let index = decl.parameters[..decl.arity].iter().position(|n| n == root)?;
+    let a::Type::Named(arg, children) = args.get(index)? else { return None };
+    if !children.is_empty() { return None; }
+    prefixes(paths, &format!("{arg}.{rest}"));
+    Some(())
+}
+
+fn demand_with(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds],
+    nested: &mut dyn FnMut(usize, &[a::Type], &mut BTreeSet<String>) -> Option<()>) -> Option<()> {
     match t {
         a::Type::Unit | a::Type::Lifetime(_) => {}
         a::Type::Borrow { inner, .. } | a::Type::Slice(inner)
-            | a::Type::Array { element: inner, .. } => demand(paths, inner, data)?,
+            | a::Type::Array { element: inner, .. } => demand_with(paths, inner, data, nested)?,
+        a::Type::Named(name, args) if name.starts_with("#as:") => {
+            let [receiver, head] = args.as_slice() else { return None };
+            prefixes(paths, &format!("{}.{}", named(receiver)?, &name[4..]));
+            demand_with(paths, head, data, nested)?;
+        }
         a::Type::Named(name, args) if !name.contains('#') => {
             prefixes(paths, name);
             if args.is_empty() { return Some(()); }
             if name.contains('.') { return None; }
-            if let Some(decl) = data.iter().find(|d| d.name == *name) {
-                if args.len() != decl.arity || decl.parameters.len() != decl.arity + decl.projections.len() {
-                    return None;
-                }
-                for slot in &decl.parameters[decl.arity..] {
-                    if slot.contains('#') { return None; }
-                    let (root, rest) = slot.split_once('.')?;
-                    let index = decl.parameters[..decl.arity].iter().position(|n| n == root)?;
-                    let a::Type::Named(arg, children) = &args[index] else { return None };
-                    if !children.is_empty() { return None; }
-                    prefixes(paths, &format!("{arg}.{rest}"));
-                }
+            if let Some(i) = data.iter().position(|d| d.name == *name) {
+                if args.len() != data[i].arity { return None; }
+                nested(i, args, paths)?;
             }
-            for arg in args { demand(paths, arg, data)?; }
+            for arg in args { demand_with(paths, arg, data, nested)?; }
+        }
+        a::Type::Record(fields) => for (_, t) in fields { demand_with(paths, t, data, nested)?; },
+        a::Type::Union(tags) => for (_, t) in tags {
+            if let Some(t) = t { demand_with(paths, t, data, nested)?; }
         }
         _ => return None,
     }
     Some(())
 }
 
-fn simple(bounds: &[Vec<String>]) -> bool {
-    !bounds.iter().flatten().any(|b| b.contains(['.', '<', '=']))
-}
-
-/// The layout of a plain record, sum or alias uses just the paths
-/// in its fields. For nested bounded declarations retain all evidence
-/// until the referenced declaration's own requirements are known.
-pub(super) fn data_paths(d: &a::DataBounds, declarations: &[a::Declaration]) -> Option<BTreeSet<String>> {
-    if !simple(&d.bounds) || !d.type_defaults.is_empty() || !d.predicates.is_empty() { return None; }
-    let mut paths = BTreeSet::new();
-    let mut read = |mut ty: &a::Type| {
-        while let a::Type::Borrow { inner, .. } = ty { ty = inner; }
-        match ty {
-            a::Type::Named(name, args) if args.is_empty() && !name.contains('#') => prefixes(&mut paths, name),
-            a::Type::Unit => {}
-            _ => return None,
+fn demand(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]) -> Option<()> {
+    demand_with(paths, t, data, &mut |i, args, paths| {
+        let decl = &data[i];
+        // An equation is a premise with no new parameter. Count
+        // projections directly instead of assuming one slot per item.
+        for projection in &decl.projections {
+            let root = decl.parameters.get(projection.parameter as usize)?;
+            let path = format!("{root}.{}", projection.name);
+            transfer(paths, decl, args, &path)?;
         }
         Some(())
-    };
-    for item in declarations {
-        match item {
-            a::Declaration::Record { name, fields, conditions, invariants, .. } if *name == d.name => {
-                if !conditions.is_empty() || !invariants.is_empty() { return None; }
-                for (_, ty) in fields { read(ty)?; }
-            }
-            a::Declaration::Sum { name, variants, .. } if *name == d.name =>
-                for (_, ty) in variants { if let Some(ty) = ty { read(ty)?; } },
-            a::Declaration::Alias { name, ty, .. } if *name == d.name => read(ty)?,
-            _ => continue,
-        }
-        return Some(paths);
-    }
-    None
+    })
 }
 
-// For a chain of receiver-only methods, each signature consumes
-// the immediate outputs of its trait. Follow only the output that
-// supplies the next receiver. Leave overloads to normal resolution.
-fn chain(f: &a::Function, mut value: &a::Expr, traits: &BTreeMap<String, super::Trait>,
-         paths: &mut BTreeSet<String>) -> Option<()> {
-    let mut calls = Vec::new();
-    while let a::Expression::Call(callee, args) = &value.kind {
-        let a::Expression::Field(receiver, method) = &callee.kind else { return None };
-        if !args.is_empty() { return None; }
-        calls.push(method);
-        value = receiver;
-    }
-    let a::Expression::Name(var) = &value.kind else { return None };
-    let mut ty = &f.parameters.iter().find(|(name, _)| name == var)?.1;
-    while let a::Type::Borrow { inner, .. } = ty { ty = inner; }
-    let a::Type::Named(root, args) = ty else { return None };
-    if !args.is_empty() { return None; }
-    let mut path = root.clone();
-    let mut bounds = &f.bounds[f.generics.iter().position(|n| n == root)?];
-    for method in calls.into_iter().rev() {
-        let mut choices = bounds.iter().filter_map(|n| {
-            let decl = traits.get(n)?;
-            let signature = decl.methods.iter().find(|m| m.name == *method)?;
-            Some((decl, signature))
-        });
-        let (decl, signature) = choices.next()?;
-        if choices.next().is_some() || !decl.generics.is_empty() || !signature.generics.is_empty()
-            || signature.parameters.len() != 1 || decl.defaults.contains(method) { return None; }
-        let a::Type::Named(result, args) = &signature.result else { return None };
-        if !args.is_empty() { return None; }
-        let next = result.strip_prefix("Self.")?;
-        for item in &decl.outputs {
-            if !item.parameters.is_empty() || !item.lifetimes.is_empty() { return None; }
-            paths.insert(format!("{path}.{}", item.name));
+// Where-clause receivers and either side of an equation are direct
+// demands, including when they appear nowhere in the value signature.
+fn header(paths: &mut Paths, names: &[String], bounds: &[Vec<String>], data: &[a::DataBounds]) -> Option<()> {
+    let mut aliases = Vec::new();
+    for (root, list) in names.iter().zip(bounds) {
+        for bound in list {
+            if let Some(rest) = bound.strip_prefix('.') {
+                if let Some((item, traits)) = rest.split_once(": ") {
+                    if item.contains('<') || traits.contains('<') { return None; }
+                    prefixes(paths, &format!("{root}.{item}"));
+                } else {
+                    let (item, rhs) = rest.split_once(" = ")?;
+                    let path = format!("{root}.{item}");
+                    prefixes(paths, &path);
+                    let ty = crate::parser::parse_type(rhs).ok()?;
+                    demand(paths, &ty, data)?;
+                    if let Some(name) = named(&ty) { aliases.push((path, name.to_owned())); }
+                }
+            } else if bound.contains('<') {
+                let (_, args, equations) = crate::parser::parse_bound(bound).ok()?;
+                for t in args { demand(paths, &t, data)?; }
+                for (item, ty) in equations {
+                    let path = format!("{root}.{item}");
+                    prefixes(paths, &path);
+                    demand(paths, &ty, data)?;
+                    if let Some(name) = named(&ty) { aliases.push((path, name.to_owned())); }
+                }
+            }
         }
-        bounds = &decl.outputs.iter().find(|o| o.name == next)?.bounds;
-        path.push('.');
-        path.push_str(next);
+    }
+    if aliases.is_empty() { return Some(()); }
+    // Under A.Item = B.Item a demand for A.Item.Key needs the slot
+    // on B.Item. Revisit only newly reached names. Cycles
+    // and conflicts are diagnosed by the ordinary equation checker.
+    let mut pending: Vec<_> = paths.iter().cloned().collect();
+    while let Some(path) = pending.pop() {
+        for (from, to) in &aliases {
+            if let Some(tail) = path.strip_prefix(from).filter(|s| s.starts_with('.')) {
+                if to.strip_prefix(from).is_some_and(|s| s.starts_with('.')) || paths.len() >= 4096 { return None; }
+                let mapped = format!("{to}{tail}");
+                if paths.insert(mapped.clone()) { pending.push(mapped); }
+            }
+        }
     }
     Some(())
 }
 
-/// A signature, bounded data and simple receiver chains can state
-/// their demands before inference. Other calls retain full evidence.
-pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Option<BTreeSet<String>> {
-    if f.required || f.inherited != 0 || f.name.contains(['.', '$'])
-        || !f.predicates.is_empty() || !f.requires.is_empty() || !f.ensures.is_empty()
-        || !simple(&f.bounds) { return None; }
-    let mut paths = BTreeSet::new();
-    for statement in &f.body {
-        let mut value = match statement {
-            a::Statement::Return(None, _) => continue,
-            a::Statement::Return(Some(value), _) | a::Statement::Expr(value) => value,
-            _ => return None,
+// Summaries use paths relative to each function's own parameters. A
+// caller transfers them along the argument it actually gives. Missing
+// information (including recursive calls) keeps the full signature.
+type Paths = BTreeSet<String>;
+
+struct Clients<'a> {
+    data: &'a [a::DataBounds],
+    traits: &'a BTreeMap<String, super::Trait>,
+    decls: &'a [a::Declaration],
+    known: Vec<bool>,
+    paths: Vec<Option<Paths>>,
+}
+
+impl<'a> Clients<'a> {
+    fn visit(&mut self, index: usize, depth: usize) -> Option<()> {
+        if self.known[index] { return self.paths[index].as_ref().map(|_| ()); }
+        self.known[index] = true;
+        let a::Declaration::Function(f) = &self.decls[index] else { return None };
+        if depth >= 48 { return None; }
+        self.paths[index] = self.function(f, depth);
+        self.paths[index].as_ref().map(|_| ())
+    }
+
+    fn function(&mut self, f: &'a a::Function, depth: usize) -> Option<Paths> {
+        if f.required || f.inherited != 0 || f.name.contains(['.', '$'])
+            || !f.predicates.is_empty() { return None; }
+        let mut uses = Uses { f, paths: Paths::new(), locals: Vec::new(), depth, clients: self };
+        for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
+            demand(&mut uses.paths, ty, uses.clients.data)?;
+        }
+        for e in &f.requires { uses.value(e)?; }
+        for post in &f.ensures {
+            let a::PostconditionKind::Predicate(e) = &post.kind else { return None };
+            uses.value(e)?;
+        }
+        uses.block(&f.body)?;
+        header(&mut uses.paths, &f.generics, &f.bounds, uses.clients.data)?;
+        Some(uses.paths)
+    }
+}
+
+pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Vec<Option<Paths>> {
+    let mut clients = Clients { data, traits, decls, known: vec![false; decls.len()], paths: vec![None; decls.len()] };
+    for (i, d) in decls.iter().enumerate() {
+        if let a::Declaration::Function(f) = d && super::projects(&f.bounds, traits) {
+            clients.visit(i, 0);
+        }
+    }
+    clients.paths
+}
+
+pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Option<Paths> {
+    Clients { data, traits, decls: &[], known: Vec::new(), paths: Vec::new() }.function(f, 0)
+}
+
+// Each local names its receiver path, if any. In particular, a value
+// returned by d.table() carries D.Table through further calls.
+struct Uses<'a, 'b> {
+    f: &'a a::Function,
+    locals: Vec<(&'a str, Option<String>)>,
+    paths: Paths,
+    depth: usize,
+    clients: &'b mut Clients<'a>,
+}
+
+fn named(mut t: &a::Type) -> Option<&str> {
+    while let a::Type::Borrow { inner, .. } = t { t = inner; }
+    match t { a::Type::Named(n, args) if args.is_empty() => Some(n), _ => None }
+}
+
+impl<'a> Uses<'a, '_> {
+    fn block(&mut self, body: &'a [a::Statement]) -> Option<()> {
+        use a::Statement as S;
+        let start = self.locals.len();
+        for stmt in body {
+            match stmt {
+                S::Proof(steps) if steps.iter().all(|s| matches!(s, a::ProofStep::Auto)) => {}
+                S::Return(None, _) | S::Break(_) | S::Continue(_) | S::Unreachable(_) => {}
+                S::Return(Some(value), _) | S::Expr(value) | S::Assert(value) => { self.value(value)?; }
+                S::Bind { name, ty, value, .. } => {
+                    let mut path = self.value(value)?;
+                    if let Some(ty) = ty {
+                        demand(&mut self.paths, ty, self.clients.data)?;
+                        path = named(ty).map(str::to_owned);
+                    }
+                    self.locals.push((name, path));
+                }
+                S::If { condition, yes, no, .. } => {
+                    self.value(condition)?;
+                    self.block(yes)?;
+                    self.block(no)?;
+                }
+                S::Block(body) => self.block(body)?,
+                S::While { condition, body, invariants, .. } if invariants.is_empty() => {
+                    self.value(condition)?;
+                    self.block(body)?;
+                }
+                S::Assign { target, value, .. } => { self.value(target)?; self.value(value)?; }
+                _ => return None,
+            }
+        }
+        self.locals.truncate(start);
+        Some(())
+    }
+
+    // Outer None means resolution needs more information. Inner None
+    // means the expression makes no further receiver path available.
+    fn value(&mut self, e: &'a a::Expr) -> Option<Option<String>> {
+        use a::Expression as E;
+        match &e.kind {
+            E::Name(n) => {
+                if let Some((_, path)) = self.locals.iter().rev().find(|(l, _)| *l == n) {
+                    return Some(path.clone());
+                }
+                Some(self.f.parameters.iter().find(|(p, _)| p == n).and_then(|(_, t)| named(t)).map(str::to_owned))
+            }
+            E::Field(x, _) => { self.value(x)?; Some(self.field_path(e)) }
+            E::Binary(_, x, y) => {
+                for operand in [x.as_ref(), y.as_ref()] {
+                    if let Some(path) = self.value(operand)? {
+                        let root = path.split('.').next()?;
+                        if self.f.generics.iter().any(|n| n == root) { return None; }
+                    }
+                }
+                Some(None)
+            }
+            E::Labelled(_, x) | E::Unary("move" | "&" | "&mut" | "*", x) => self.value(x),
+            E::Bool(_) | E::Integer(_) | E::Unit | E::Float(_) => Some(None),
+            E::Call(callee, args) => match &callee.kind {
+                E::Field(x, method) => {
+                    let path = self.value(x)??;
+                    for arg in args { self.value(arg)?; }
+                    self.method(path, method, args.len())
+                }
+                E::Name(function) => self.call(function, args),
+                _ => None,
+            },
+            E::Conditional(c, a, b) => {
+                self.value(c)?;
+                let path = self.value(a)?;
+                (path == self.value(b)?).then_some(path)
+            }
+            _ => None,
+        }
+    }
+
+    // Follow stored fields through named applications in the caller's
+    // scope. Use each record's own formals when descending a layer.
+    fn field_path(&self, mut e: &a::Expr) -> Option<String> {
+        let mut fields = Vec::new();
+        while let a::Expression::Field(base, field) = &e.kind {
+            fields.push(field);
+            e = base;
+        }
+        let a::Expression::Name(name) = &e.kind else { return None };
+        if self.locals.iter().any(|(n, _)| *n == name) { return None; }
+        let mut ty = self.f.parameters.iter().find(|(n, _)| n == name)?.1.clone();
+        for field in fields.into_iter().rev() {
+            while let a::Type::Borrow { inner, .. } = ty { ty = *inner; }
+            let a::Type::Named(owner, args) = ty else { return None };
+            let (formal, value) = self.clients.decls.iter().find_map(|d| {
+                let a::Declaration::Record { name, fields, generics, .. } = d else { return None };
+                if name != &owner { return None; }
+                Some((generics, &fields.iter().find(|(n, _)| n == field)?.1))
+            })?;
+            let given = args.into_iter().filter(|t| !matches!(t, a::Type::Lifetime(_)));
+            let names = formal.iter().cloned().zip(given).collect();
+            ty = super::for_type(value, &names);
+        }
+        named(&ty).map(str::to_owned)
+    }
+
+    fn method(&mut self, mut path: String, method: &str, args: usize) -> Option<Option<String>> {
+        let mut parts = path.split('.');
+        let root = parts.next()?;
+        let initial = &self.f.bounds[self.f.generics.iter().position(|n| n == root)?];
+        let mut bounds = initial;
+        let traits = self.clients.traits;
+        for part in parts {
+            let mut items = bounds.iter().filter_map(|b| traits.get(b)?.outputs.iter().find(|o| o.name == part));
+            bounds = &items.next()?.bounds;
+            if items.next().is_some() { return None; }
+        }
+        let extra = initial.iter().filter_map(|clause| clause.split_once(": "))
+            .filter(|(key, _)| path.strip_prefix(root) == Some(*key))
+            .flat_map(|(_, value)| value.split(crate::parser::WHERE_BETWEEN));
+        let mut matches = bounds.iter().map(String::as_str).chain(extra).filter_map(|b| {
+            let decl = traits.get(super::bound_name(b))?;
+            Some((decl, decl.methods.iter().find(|m| m.name == method)?))
+        });
+        let (decl, sig) = matches.next()?;
+        if matches.next().is_some() || !decl.generics.is_empty() || !sig.generics.is_empty()
+            || sig.parameters.len() != args + 1 || decl.defaults.iter().any(|n| n == method) { return None; }
+        // The lifted method takes its trait's immediate output slots.
+        // Only an actual use of an output demands the next level.
+        for item in &decl.outputs {
+            if !item.parameters.is_empty() || !item.lifetimes.is_empty() { return None; }
+            self.paths.insert(format!("{path}.{}", item.name));
+        }
+        let result = named(&sig.result);
+        if result == Some("Self") { return Some(Some(path)); }
+        let Some(next) = result.and_then(|r| r.strip_prefix("Self.")) else { return Some(None) };
+        path.push('.');
+        path.push_str(next);
+        prefixes(&mut self.paths, &path);
+        Some(Some(path))
+    }
+
+    fn call(&mut self, name: &str, args: &'a [a::Expr]) -> Option<Option<String>> {
+        let mut choices = self.clients.decls.iter().enumerate().filter_map(|(i, d)| match d {
+            a::Declaration::Function(f) if f.name == name => Some((i, f)),
+            _ => None,
+        });
+        let (i, f) = choices.next()?;
+        if choices.next().is_some() || args.len() != f.parameters.len() { return None; }
+        let mut given = Vec::new();
+        for (arg, (_, ty)) in args.iter().zip(&f.parameters) {
+            let path = self.value(arg)?;
+            if let Some(formal) = named(ty) && f.generics.iter().any(|n| n == formal)
+                && let Some(path) = path { given.push((formal, path)); }
+        }
+        let apply = |path: &str| -> Option<String> {
+            let (root, tail) = path.split_once('.').unwrap_or((path, ""));
+            let (_, base) = given.iter().find(|(n, _)| *n == root)?;
+            Some(if tail.is_empty() { base.clone() } else { format!("{base}.{tail}") })
         };
-        if matches!(value.kind, a::Expression::Call(..)) {
-            chain(f, value, traits, &mut paths)?;
-            continue;
+        if super::projects(&f.bounds, self.clients.traits) {
+            self.clients.visit(i, self.depth + 1)?;
+            for p in self.clients.paths[i].as_ref()? { prefixes(&mut self.paths, &apply(p)?); }
         }
-        while let a::Expression::Field(base, _) = &value.kind { value = base; }
-        if !matches!(value.kind, a::Expression::Name(_) | a::Expression::Integer(_) | a::Expression::Bool(_)) {
-            return None;
-        }
+        Some(named(&f.result).and_then(apply))
     }
-    for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
-        demand(&mut paths, ty, data)?;
-    }
-    Some(paths)
 }
