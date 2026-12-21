@@ -6,6 +6,14 @@ use crate::compiler::lending::{BEYOND, Beyond};
 use super::loan_flow::{grown_between, merge_grown};
 use super::*;
 
+/// The value checked for a compound write. The source span also identifies
+/// the proof-bearing conversion when exporting a loan comparison.
+pub(super) fn combined_value(target: &a::Expr, operation: &str, value: &a::Expr) -> a::Expr {
+    let binary = match operation { "+=" => "+", "-=" => "-", "*=" => "*", _ => unreachable!() };
+    let span = target.span.start..value.span.end;
+    a::Expr { kind: a::Expression::Binary(binary, Box::new(target.clone()), Box::new(value.clone())), span }
+}
+
 /// The most passes a loop's body is checked in before its loans must be stable (OWNERSHIP-DESIGN §4).
 const LOOP_PASSES: u32 = 8;
 
@@ -522,9 +530,7 @@ impl Checker<'_> {
                 a::Statement::Assign { target, operation: op @ ("+=" | "-=" | "*="), value }
                     if Self::place_syntax(target) && !matches!(target.kind, a::Expression::Index(..))
                     && matches!(self.hint(target), Some(Ty::Aggregate(_) | Ty::Sum(_) | Ty::Param { .. })) => {
-                    let binary = match *op { "+=" => "+", "-=" => "-", _ => "*" };
-                    let span = target.span.start..value.span.end;
-                    combined = a::Statement::Assign { target: target.clone(), operation: "=", value: a::Expr { kind: a::Expression::Binary(binary, Box::new(target.clone()), Box::new(value.clone())), span } };
+                    combined = a::Statement::Assign { target: target.clone(), operation: "=", value: combined_value(target, op, value) };
                     &combined
                 }
                 _ => stmt,
@@ -535,7 +541,8 @@ impl Checker<'_> {
             if let a::Statement::Assign { target, operation: "=", value } = stmt
                 && let a::Expression::Binary(op @ ("+" | "-" | "*" | "/" | "%"), left, _) = &value.kind && **left == *target
                 && let Some(held) = self.hint(target).filter(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_) | Ty::Param { .. }))
-                && let Ok(Some(given)) = self.infer_hint(value, None, 0, &mut 0) && given != held {
+                && let Ok(Some(given)) = self.infer_hint(value, None, 0, &mut 0) && given != held
+                && !self.layouts.refinement(held).is_some_and(|(_, base)| base == given) {
                 let shown = |this: &Self, ty: Ty| match ty { Ty::Param { index, .. } => this.generics.get(index as usize).cloned().unwrap_or_default(), _ => this.layouts.type_name(ty).unwrap_or_else(|_| "another type".into()) };
                 let (held, given) = (shown(self, held), shown(self, given));
                 return Err(Diagnostic::new("W0401", value.span.clone(), format!("`{op}=` assigns the result of `{op}` back to its left operand, a `{held}`, and here `{op}` gives a `{given}` (its impl's `Output`): bind the result instead, `let result = left {op} right`")));

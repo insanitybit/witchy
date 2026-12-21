@@ -1,0 +1,9 @@
+import console
+type Enabled = Bool where self == true
+fn on(flag: Enabled) -> Bool:
+    ensures result
+    return flag
+fn main(out: Console<Write>):
+    let flag: Enabled = true
+    if on(flag):
+        out.print_int(42)

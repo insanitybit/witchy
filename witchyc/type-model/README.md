@@ -159,12 +159,20 @@ succeed and the eventual arm has the original name and payload type.
 This does not establish the Rust encoding of tags or field offsets,
 the movement of values, or the execution of destructors.
 
-`Refinement.lean` gives an executable decision for a fixed predicate
-and proves that acceptance preserves the represented scalar. For a
-valid store, validity after replacing one location is equivalent to
-the predicate on its new value. This assumes the location is already
-known. The result does not prove alias analysis, translation of source
-predicates or the program proof checker.
+`Refinement.lean` distinguishes copying, reading the base scalar,
+proving a new predicate and refusal. A unique reference preserves the
+type, including its name. For a valid store, replacing a location
+through any alias preserves validity exactly when the predicate holds
+on the new value. A fixed bound on an index survives shortening the
+collection, while the current length check can fail.
+
+The 288 `refine-v1` cases vary the scalar base, both names and the
+operation. Rust reads the elaborated return, assignment or mutable
+call. A conversion must use the destination constructor and retain a
+contract site. The comparison stops before the program proof check.
+It assumes that references have been resolved and predicate evidence
+is valid. Source predicates, alias analysis and the proof pipeline
+remain separate obligations.
 
 The first ten rows of the Rust transcript form a complete
 `projection-v1` example. `Evidence.lean` reads this block and checks

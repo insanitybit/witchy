@@ -1,0 +1,8 @@
+import console
+type Slot = U64 where self < 3
+fn read(p: &Slot) -> U64:
+    ensures result == *p
+    return *p
+fn main(out: Console<Write>):
+    let mut i: Slot = 1
+    out.print_int(read(&i) + 41)

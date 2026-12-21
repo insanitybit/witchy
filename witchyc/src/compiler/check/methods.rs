@@ -376,6 +376,7 @@ impl Checker<'_> {
             // Nearly every operand is a number or a Bool, which what is in scope says at once.
             if self.plain_operand(inner) { return Ok(None); }
             let held = self.infer_hint(inner, None, 0, &mut 0)?;
+            if held.is_some_and(|ty| self.layouts.refinement(ty).is_some()) { return Ok(None); }
             let (operator_trait, method) = if *op == "-" { ("Neg", "neg") } else { ("Not", "not") };
             if !held.is_some_and(|ty| matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || matches!(ty, Ty::Param { owner, .. } if owner == definition)) && !self.reference_operator(operator_trait, held) { return Ok(None); }
             let span = expr.span.clone();

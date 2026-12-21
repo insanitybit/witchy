@@ -1301,3 +1301,80 @@ fn main():
         println!("clause-v1 {seed} {kind} {} {} {}", key(written), key(body), written == body);
     }
 }
+
+#[test]
+#[ignore = "offline comparison of scalar conversions and unique references"]
+fn refinement_grid() {
+    use super::logical_body::{Stmt, Value};
+    use super::logical_place::Projection;
+    const KINDS: [&str; 4] = ["U64", "I64", "Bool", "U8"];
+    let mut decls = String::new();
+    for kind in KINDS {
+        let (left, right) = if kind == "Bool" { ("self", "!self") }
+            else { ("self != 0", "self != 1") };
+        decls += &format!("type Left{kind} = {kind} where {left}\ntype Right{kind} = {kind} where {right}\n");
+    }
+    for seed in 0..288 {
+        let prefix = |i: usize| ["", "Left", "Right"][i % 3];
+        let src = format!("{}{}", prefix(seed / 8), KINDS[seed % 4]);
+        let dst = format!("{}{}", prefix(seed / 24), KINDS[(seed % 4 + seed / 4 % 2) % 4]);
+        let mode = seed / 72;
+        let probe = match mode {
+            0 => format!("fn probe(x: {src}) -> {dst}:\n    return x"),
+            1 => format!("fn probe(out: &mut {dst}, x: {src}):\n    *out = x"),
+            2 => format!("fn probe(out: &mut {dst}, x: {src}):\n    let y = x\n    *out = y"),
+            _ => format!("fn consume(slot: &mut {dst}):\n    return\nfn probe(x: &mut {src}):\n    consume(x)"),
+        };
+        let source = format!("{decls}{probe}\nfn main():\n    return\n");
+        let parsed = super::parse(&source).unwrap();
+        let program = match super::check::program(&parsed) {
+            Ok(program) => program,
+            Err(e) => {
+                assert!(e.message.contains("scalar expression type mismatch")
+                    || e.message.contains("borrow pointee mismatch"), "{seed}: {}\n{source}", e.message);
+                println!("refine-v1 {seed} reject");
+                continue;
+            }
+        };
+        let f = program.functions.iter().find(|f| f.name == "probe").unwrap();
+        let label = |t| program.types.display_type(t, f.definition, &[]).unwrap();
+        let decision = if mode == 3 {
+            let [edge] = f.calls.as_slice() else { panic!("one reference call at {seed}") };
+            let callee = &program.functions[edge.definition.0 as usize];
+            assert_eq!(callee.name, "consume");
+            assert_eq!(f.params, callee.params);
+            "same"
+        } else {
+            let e = f.body.iter().find_map(|s| match (s, mode) {
+                (Stmt::Return(e, ..), 0) | (Stmt::StorePlace(_, _, None, e), 1 | 2) => Some(e),
+                _ => None,
+            }).unwrap_or_else(|| panic!("{seed}: {:?}", f.body));
+            assert_eq!(label(e.ty), dst);
+            let (input, checked) = if let Value::Call(call) = &e.kind {
+                let conversion = &program.functions[call.definition.0 as usize];
+                assert_eq!(conversion.name, super::refinement::constructor(&dst));
+                let [input] = call.args.as_slice() else { panic!("one argument at {seed}") };
+                assert_eq!(conversion.params, [input.ty]);
+                assert_eq!(conversion.result, e.ty);
+                assert!(call.contract_site.is_some());
+                let contract = conversion.contract.as_ref().unwrap();
+                assert!(!contract.requires.is_empty() && !contract.ensures.is_empty());
+                (input, true)
+            } else { (e, false) };
+            let Value::ReadPlace(place) = &input.kind else { panic!("expected read at {seed}") };
+            assert_eq!(label(place.root_ty), src);
+            let projected = match place.projections.as_slice() {
+                [] => { assert_eq!(place.root_ty, input.ty); false }
+                [Projection::Field { ordinal: 0 }] => {
+                    let (name, base) = program.types.refinement(place.root_ty).unwrap();
+                    assert_eq!(name, src);
+                    assert_eq!(base, input.ty);
+                    true
+                }
+                _ => panic!("unexpected read at {seed}"),
+            };
+            if checked { "prove" } else if projected { "read" } else { "same" }
+        };
+        println!("refine-v1 {seed} {decision}");
+    }
+}

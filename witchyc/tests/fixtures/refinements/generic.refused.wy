@@ -1,0 +1,9 @@
+import console
+type Slot = U64 where self < 3
+fn replace<T>(p: &mut T, n: T):
+    *p = n
+fn main(out: Console<Write>):
+    let mut i: Slot = 1
+    let next: Slot = 3
+    replace(&mut i, next)
+    out.print_int(i + 40)

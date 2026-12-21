@@ -1,0 +1,12 @@
+import console
+type Slot = U64 where self < 3
+type Boxed:
+    i: Slot
+fn make(i: Slot) -> Boxed:
+    ensures result.i == 1
+    let j: Slot = 2
+    return Boxed(j)
+fn main(out: Console<Write>):
+    let i: Slot = 1
+    let b = make(i)
+    out.print_int(b.i + 40)

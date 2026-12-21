@@ -10062,3 +10062,35 @@ independent slots. The compiler comparison reads the checked contract
 and selected call substitutions. It does not validate every clause
 translation or establish that an external implementation meets a
 contract.
+
+### Scalar predicates on reads and replacements
+
+A refinement may use a fixed unsigned width, target-sized Usize, I64
+or Bool. Its base must have a representation in the scalar proof
+language. A refined flag is a proposition. A refined number has the
+signedness and width of its base. Calling a generic function preserves
+the nominal argument. A unique reference keeps the exact pointee type.
+
+Compound arithmetic reads the previous scalar, computes on the base
+and proves the predicate on the result before storing it. The checked
+conversion has the span of the complete expression. The exporter
+uses the same expression to find both the read and the conversion.
+A reference to a refinement can replace its whole value. Its only
+field is inaccessible to source writes, so the restriction against
+a partially updated record escaping does not apply. Ordinary records
+with writable fields still need that restriction.
+
+A body with no contract must still prove the preconditions of calls.
+For a scalar received as a parameter or in an inline record, use the
+checked constructor's predicate at its entry value. This includes
+closure captures. Keep the field ordinal in the proof path. A sibling
+field, an absent payload, an uninitialized generator slot or the new
+value after a write cannot inherit the old observation. The predicate
+can also be read at the end of a field path in a clause. Existing rules
+for visibility and for observations on entry still apply.
+
+The offline model checks the direction of conversion separately from
+predicate validity. It proves store preservation given a valid input
+and successful conversion, assuming a known location for each alias.
+The normal proof pipeline establishes the predicate obligations. A
+fixed bound on an index cannot certify a read after truncation.

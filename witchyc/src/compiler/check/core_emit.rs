@@ -3199,6 +3199,14 @@ impl<'e, 'p> Body<'e, 'p> {
     }
 
     fn assign(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
+        // The checker records the conversion on the complete arithmetic
+        // expression. Keep its old-value read and its checked constructor.
+        if matches!(operation, "+=" | "-=" | "*=") && !self.e.settled.conversions.is_empty() {
+            let combined = super::statements::combined_value(target, operation, value);
+            if self.conversion(&combined).is_some() {
+                return self.assign(target, "=", &combined);
+            }
+        }
         // Through a `&mut` in a slot: the value first, then the reborrow the write is made through.
         if let a::Expression::Unary("*", inner) = &target.kind && matches!(inner.kind, a::Expression::Unary("*", _) | a::Expression::Index(..)) {
             let whole = a::Expr { kind: a::Expression::Binary(match operation { "+=" => "+", "-=" => "-", _ => "*" }, Box::new(target.clone()), Box::new(value.clone())), span: target.span.clone() };

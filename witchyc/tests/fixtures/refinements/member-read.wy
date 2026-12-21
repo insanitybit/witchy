@@ -1,0 +1,11 @@
+import console
+type Slot = U64 where self < 3
+type Boxed:
+    i: Slot
+fn read(b: Boxed) -> U64:
+    ensures result < 3
+    return b.i
+fn main(out: Console<Write>):
+    let i: Slot = 1
+    let b = Boxed(i)
+    out.print_int(read(b) + 41)

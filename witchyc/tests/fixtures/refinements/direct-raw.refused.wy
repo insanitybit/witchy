@@ -1,0 +1,10 @@
+import console
+type Slot = U64 where self < 3
+fn take(i: Slot) -> U64:
+    ensures result < 3
+    return i
+fn new() -> Slot:
+    ensures true
+    return Slot(3)
+fn main(out: Console<Write>):
+    out.print_int(take(new()))

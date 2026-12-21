@@ -1,0 +1,12 @@
+import console
+import int
+type Delta = I64 where self >= -20 && self <= 20
+fn add(x: Delta) -> I64:
+    ensures result >= 2
+    ensures result <= 42
+    return x + 22
+fn main(out: Console<Write>):
+    let mut d: Delta = -20
+    out.print_i64(add(d))
+    d = 20
+    out.print_i64(add(d))

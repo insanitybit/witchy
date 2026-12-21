@@ -1,0 +1,9 @@
+import console
+type Slot = U64 where self < 3
+type Boxed:
+    i: Slot
+fn main(out: Console<Write>):
+    let i: Slot = 1
+    let mut b = Boxed(i)
+    b.i = 3
+    out.print_int(b.i + 40)

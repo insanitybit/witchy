@@ -19,7 +19,12 @@ test "$(wc -l <"$dir/view-lean")" -eq 128
 diff -u "$dir/view-lean" "$dir/view-rust"
 echo 'view-v1 128 comparisons agree'
 "$lean_bin/lean" witchyc/type-model/Rows.lean
-"$lean_bin/lean" witchyc/type-model/Refinement.lean
+"$lean_bin/lean" --run witchyc/type-model/Refinement.lean >"$dir/refine-lean"
+t/test rust --incremental --lib compiler::traits_tests::refinement_grid -- --ignored --exact --nocapture >"$dir/refine-test" || { cat "$dir/refine-test"; exit 1; }
+grep '^refine-v1 ' "$dir/refine-test" >"$dir/refine-rust"
+test "$(wc -l <"$dir/refine-lean")" -eq 288
+diff -u "$dir/refine-lean" "$dir/refine-rust"
+echo 'refine-v1 288 comparisons agree'
 "$lean_bin/lean" witchyc/type-model/Lending.lean
 "$lean_bin/lean" witchyc/type-model/Opaque.lean
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Projection.olean" witchyc/type-model/Projection.lean

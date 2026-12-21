@@ -1,0 +1,41 @@
+import console
+import vec
+
+sealed type Slot:
+    value: U64
+    invariant value < 3
+
+fn checked(v: &Vec<U64>, i: Slot) -> U64:
+    requires i.value < v.len()
+    ensures result < 3
+    ensures result < v.len()
+    proof:
+        auto
+    return i.value
+
+fn fetch(v: &Vec<U64>, i: Slot) -> U64:
+    ensures result >= 0
+    if i.value < v.len():
+        let k = checked(v, i)
+        match v.get(k):
+            Ok(n):
+                return n
+            Err(e):
+                return 1
+    return 0
+
+fn choose() -> Slot:
+    ensures result.value == 1
+    proof:
+        auto
+    return Slot(1)
+
+fn main(out: Console<Write>, alloc: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&alloc, 9)
+    let _ = v.push_mut(&alloc, 42)
+    let i: Slot = choose()
+    out.print_int(fetch(&v, i))
+    v.truncate_mut(0)
+    out.print_int(fetch(&v, i))
+    v.close()

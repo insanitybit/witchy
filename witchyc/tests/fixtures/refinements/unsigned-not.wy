@@ -1,0 +1,6 @@
+import console
+type Mask = U8 where self != 0
+fn main(out: Console<Write>):
+    let x: Mask = 213
+    let y = ~x
+    out.print_int(U8.to_u64(y))

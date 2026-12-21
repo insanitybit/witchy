@@ -1,0 +1,14 @@
+import console
+type Slot = U64 where self < 3
+fn take(i: Slot) -> U64:
+    ensures result < 3
+    return i
+fn consume(i: &mut Slot) -> U64:
+    ensures *i == 2
+    *i = Slot(3)
+    let given = take(*i)
+    *i = 2
+    return given
+fn main(out: Console<Write>):
+    let mut i: Slot = 1
+    out.print_int(consume(&mut i))

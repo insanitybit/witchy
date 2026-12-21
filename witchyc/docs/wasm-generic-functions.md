@@ -560,18 +560,33 @@ fn divide(n: U64, divisor: NonZero) -> U64:
     return n / divisor
 ```
 
-A refinement is a distinct type. The base may be `U8`, `U16`, `U32`
-or `U64`. Give a value of the base type where `NonZero` is expected
+A refinement is a distinct type. Use a base of `U8`, `U16`, `U32`,
+`U64`, `Usize`, `I64` or `Bool`. A `Usize` literal has to fit the
+current target. The proof language does not cover `F64`.
+
+```wy
+type Enabled = Bool where self
+type Delta = I64 where self >= -20 && self <= 20
+```
+
+Give a value of the base type where `NonZero` is expected
 and the existing proof checker requires evidence for `self != 0`.
 A branch that rules out zero can provide it. A failed proof stops
 compilation. There is no generated predicate test.
 
 Reads and arithmetic use the base value. An assignment, including
 through `&mut NonZero`, needs evidence again when assigning a scalar.
+For `i += step` the checker asks about the sum. A `step` that fits
+the bound by itself need not produce a valid result.
 A reference to a refined value cannot be used as `&mut U64`.
 To pass a `NonZero` to a function taking `Small` with `self < 100`,
 prove the upper bound on that value. Knowing that the value is
 nonzero alone is insufficient. See `tests/fixtures/refinements/step.wy`.
+
+An inline field or a closure capture of type `Slot` carries the same
+bound into the function body. A callback that returns `U64` exposes
+only `U64`, even if its result came from a `Slot`. Return `Slot` to
+preserve the guarantee, or check the bound again before converting.
 
 Trait aliases can require a particular refinement as an associated
 type. Trait selection uses its name and never asks a prover.
@@ -579,7 +594,10 @@ type. Trait selection uses its name and never asks a prover.
 A fixed bound such as `type Slot = U64 where self < 3` continues to
 hold when a vector shrinks. It says nothing about the vector's current
 length. Handle the error from `get` or prove a bound for the current
-collection. See `tests/fixtures/refinements/vec.wy`.
+collection. In `tests/fixtures/refinements/index-refined.wy`, index 1
+selects the second element. After the collection shrinks, the same
+index still has type `Slot`. A new length test selects the empty case.
+The `index-refined-stale` example fails when it skips that test.
 
 ### Calling a generic default from another module
 

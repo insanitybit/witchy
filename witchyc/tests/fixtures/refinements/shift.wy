@@ -1,0 +1,7 @@
+import console
+import int
+type Delta = I64 where self >= -1 && self <= 1
+fn main(out: Console<Write>):
+    let mut i: Delta = -1
+    i += 2
+    out.print_i64(i + 41)

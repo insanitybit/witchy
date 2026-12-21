@@ -1,0 +1,8 @@
+import console
+type Yes = Bool where self
+fn flag() -> Yes:
+    ensures result
+    return true
+fn main(out: Console<Write>):
+    if flag():
+        out.print_int(42)

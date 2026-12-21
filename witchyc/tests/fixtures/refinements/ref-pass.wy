@@ -1,0 +1,9 @@
+import console
+type Slot = U64 where self < 3
+fn send(p: &mut Slot):
+    let q: &mut Slot = &mut *p
+    *q = 2
+fn main(out: Console<Write>):
+    let mut i: Slot = 1
+    send(&mut i)
+    out.print_int(i + 40)

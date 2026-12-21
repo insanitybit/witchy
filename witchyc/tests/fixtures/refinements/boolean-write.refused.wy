@@ -1,0 +1,10 @@
+import console
+type Enabled = Bool where self
+fn on(flag: Enabled) -> Bool:
+    ensures result
+    return flag
+fn main(out: Console<Write>):
+    let mut flag: Enabled = true
+    flag = false
+    if on(flag):
+        out.print_int(42)

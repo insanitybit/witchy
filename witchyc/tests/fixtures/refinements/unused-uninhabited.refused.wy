@@ -1,0 +1,8 @@
+import console
+type Slot = U64 where self < 3
+type Never = U64 where self == 0 && self != 0
+fn coerce(i: U64) -> Slot:
+    return i
+fn main(out: Console<Write>):
+    let i: U64 = 4
+    out.print_int(coerce(i))

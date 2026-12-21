@@ -255,6 +255,10 @@ pub(super) fn invariant_escape(f: &a::Function, params: &[Ty], layouts: &Types, 
         let Ty::Borrow { pointee, mutable } = ty else { continue };
         if !*mutable && !layouts.changes_through_shared(pointee.ty()) { continue; }
         if !covered(pointee.ty()) { continue; }
+        // A refinement has no separately writable field. A whole
+        // replacement already has its type or checks the conversion
+        // before storing. No partial update can escape between writes.
+        if layouts.refinement(pointee.ty()).is_some() { continue; }
         let written_in = |statements: &[a::Statement]| -> bool {
             let mut body = statements.to_vec();
             // Written through: an assignment whose target is a field of the parameter.

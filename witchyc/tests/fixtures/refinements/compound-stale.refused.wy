@@ -1,0 +1,18 @@
+import console
+type Slot = U64 where self < 3
+type Boxed:
+    i: Slot
+type Frame:
+    inside: Boxed
+fn change(b: &mut Frame):
+    ensures b.inside.i == old(b.inside.i)
+    requires b.inside.i < 2
+    (*b).inside.i += 1
+fn read(b: Frame) -> U64:
+    ensures result < 3
+    return b.inside.i
+fn main(out: Console<Write>):
+    let i: Slot = 1
+    let mut b = Frame(Boxed(i))
+    change(&mut b)
+    out.print_int(read(b) + 40)

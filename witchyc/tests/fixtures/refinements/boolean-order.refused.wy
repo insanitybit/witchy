@@ -1,0 +1,9 @@
+import console
+type Yes = Bool where self
+fn test(flag: Yes) -> Bool:
+    requires flag < 1
+    return flag
+fn main(out: Console<Write>):
+    let b: Yes = true
+    if test(b):
+        out.print_int(42)

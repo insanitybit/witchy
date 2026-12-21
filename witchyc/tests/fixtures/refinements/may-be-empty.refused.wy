@@ -1,0 +1,11 @@
+import console
+import option
+type Slot = U64 where self < 3
+type Never = U64 where self == 0 && self != 0
+fn read(opt: Option<Never>, i: Slot) -> U64:
+    ensures result < 0
+    return i
+fn main(out: Console<Write>):
+    let i: Slot = 1
+    let opt: Option<Never> = None
+    out.print_int(read(opt,i) + 41)

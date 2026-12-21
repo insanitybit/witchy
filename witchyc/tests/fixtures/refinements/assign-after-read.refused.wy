@@ -1,0 +1,10 @@
+import console
+type Slot = U64 where self < 3
+fn test(before: Slot, after: Slot) -> U64:
+    requires before == after
+    return after
+fn main(out: Console<Write>):
+    let mut i: Slot = 1
+    let prior = i
+    i = 2
+    out.print_int(test(prior, i))

@@ -1,0 +1,12 @@
+import console
+type Slot = U64 where self < 3
+fn put(i: &mut Slot, n: Slot):
+    *i = n
+fn check(i: Slot) -> U64:
+    requires i == 1
+    return i
+fn main(out: Console<Write>):
+    let mut i: Slot = 1
+    let earlier = i
+    put(&mut i,2)
+    out.print_int(check(earlier) + 41)

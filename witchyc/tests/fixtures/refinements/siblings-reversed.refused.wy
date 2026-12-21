@@ -1,0 +1,12 @@
+import console
+type Slot = U64 where self < 3
+type Both:
+    a: Slot
+    b: U64
+fn read(p: Both) -> U64:
+    ensures result < 3
+    return p.b
+fn main(out: Console<Write>):
+    let a: Slot = 2
+    let b: U64 = 4
+    out.print_int(read(Both(a,b)) + 40)

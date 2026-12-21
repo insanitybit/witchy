@@ -38,6 +38,7 @@ use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod premises;
+mod refinements;
 mod view;
 mod member;
 mod named;
@@ -551,7 +552,7 @@ const SLICE_NODE: usize = 2;
 pub(super) const SLICE_LENGTH: u32 = 1 << 28;
 fn function(
     functions: &[Function], types: &Types, function: &Function, split_diagnostics: bool,
-    memory_sites: Option<&BTreeSet<u32>>,
+    memory_sites: Option<&BTreeSet<u32>>, inputs: &refinements::Inputs<'_>,
 ) -> Result<(Vec<Goal>, bool, bool, bool, bool, BTreeSet<CheckSite>)> {
     let function = &*named::resolved(types, function);
     let contract = scalar_contract(function);
@@ -571,6 +572,7 @@ fn function(
         context.state.insert((local.id, Vec::new()), Math::Binding(local.id));
         if let Some(maximum) = range { context.hypotheses.push(Prop::Compare("≤", Math::Binding(local.id), Math::Literal(maximum))); }
     }
+    inputs.introduce(&mut context)?;
     // Every field a clause reads through a method has a value on entry.
     let mut observed = Vec::new();
     if let Some(contract) = contract {
@@ -774,8 +776,9 @@ fn prepare_goals(program: &Program, split_diagnostics: bool, memory_sites: &supe
             && (contracted[f.definition.0 as usize] || f.calls.iter().any(|edge| contracted[edge.definition.0 as usize]))
             && !f.contract.as_ref().is_some_and(|c| c.record.is_some())
     }).collect::<Vec<_>>();
+    let inputs = refinements::Inputs::new(program)?;
     let check = |f: &&Function| {
-        function(&program.functions, &program.types, f, split_diagnostics, memory_sites.get(&f.definition.0))
+        function(&program.functions, &program.types, f, split_diagnostics, memory_sites.get(&f.definition.0), &inputs)
             .map_err(|refusal| super::proof_advice::at_function(refusal, f))
     };
     let results = if !split_diagnostics {

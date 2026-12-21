@@ -200,8 +200,10 @@ impl Resolve<'_>{
             a::Expression::Integer(_)=>return Err(error("function contracts integer literal exceeds the range of I64")),
             _=>Math::Sub(Box::new(Math::Int(0)),Box::new(self.math(v,depth+1)?))},
         a::Expression::Name(n) if n=="result" && self.ensures && !self.result
-            && let Some((path,ty))=(self.field)(RESULT,&["#refinement"],false) =>
-                Math::Field{root:RESULT,path,ty,before:false},
+            && let Some((path,ty))=(self.field)(RESULT,&["#refinement"],false) => {
+                if ty == super::logical_body::Ty::Bool { return Err(error("a Bool refinement is a proposition")); }
+                Math::Field{root:RESULT,path,ty,before:false}
+            },
         a::Expression::Name(n) if n=="result"=>{if !self.result{return Err(error("function contracts name `result` only in ensures, and only when it is a number or Bool"));}if self.bool_result{return Err(error("function contracts compare numbers; a Bool is a proposition"));}Math::Result},
         a::Expression::Name(n) if self.arm.as_ref().is_some_and(|(name,_)|name==n)=>{let arm=format!("#arm{}",self.arm.as_ref().map(|(_,k)|*k).unwrap_or(0));
             let(path,ty)=(self.field)(RESULT,&[arm.as_str()],false).ok_or_else(||error("function contracts read the value a variant holds when it is a number, or its number fields"))?;
@@ -209,6 +211,7 @@ impl Resolve<'_>{
             Math::Field{root:RESULT,path,ty,before:false}},
         a::Expression::Name(n)=>{let id=*self.scope.get(n).ok_or_else(||error("function contracts clause name is not a parameter"))?;if self.bools.contains(&id){return Err(error("function contracts compare numbers; a Bool is a proposition"));}
             if !self.scalars.contains(&id) && let Some((path,ty))=(self.field)(id,&["#refinement"],false) {
+                if ty == super::logical_body::Ty::Bool { return Err(error("a Bool refinement is a proposition")); }
                 return Ok(Math::Field{root:id,path,ty,before:self.ensures});
             }
             if !self.scalars.contains(&id){return Err(error("function contracts name only numbers and Bools; they read a record through a method that returns one of its fields, as in `items.len()`"));}Math::Binding(id)},
@@ -307,7 +310,22 @@ impl Resolve<'_>{
     fn same(&self,a:&Math,b:&Math)->Result<Option<bool>>{match(self.kind(a)?,self.kind(b)?){
         (Some(a),Some(b)) if a!=b=>Err(error("function contracts compare an I64 with an I64, and an unsigned number with an unsigned number")),
         (a,b)=>Ok(a.or(b))}}
-    fn truth(&self,n:&str)->Option<Math>{if n=="result"{return (self.result&&self.bool_result).then_some(Math::Result);}self.scope.get(n).filter(|id|self.bools.contains(id)).map(|id|Math::Binding(*id))}
+    fn truth(&self, n: &str) -> Option<Math> {
+        let root = if n == "result" {
+            if self.result { return self.bool_result.then_some(Math::Result); }
+            if !self.ensures { return None; }
+            RESULT
+        } else {
+            let id = *self.scope.get(n)?;
+            if self.bools.contains(&id) { return Some(Math::Binding(id)); }
+            if self.scalars.contains(&id) { return None; }
+            id
+        };
+        let (path, ty) = (self.field)(root, &["#refinement"], false)?;
+        (ty == super::logical_body::Ty::Bool).then_some(Math::Field {
+            root, path, ty, before: root != RESULT && self.ensures,
+        })
+    }
     fn prop_form(&self,e:&a::Expr)->bool{match &e.kind{a::Expression::Name(n)=>self.truth(n).is_some(),_ if self.flag(e).is_some()=>true,_=>matches!(&e.kind,a::Expression::Bool(_)|a::Expression::Unary("!",_)|a::Expression::Binary("=="|"!="|"<"|"<="|">"|">="|"&&"|"||",_,_))}}
     fn prop(&mut self,e:&a::Expr,depth:usize)->Result<Prop>{self.prop_at(e,depth).map_err(|refusal|placed(refusal,e))}
     fn prop_at(&mut self,e:&a::Expr,depth:usize)->Result<Prop>{self.count(depth)?;

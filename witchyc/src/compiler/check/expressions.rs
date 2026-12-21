@@ -386,6 +386,7 @@ impl Checker<'_> {
             ),
             a::Expression::Unary("~", value) => {
                 let ty = expected.filter(|t| matches!(t, Ty::Unsigned(_))).or(self.infer_hint(value, None, 0, &mut 0)?).unwrap_or(Ty::U64);
+                let ty = self.layouts.refinement(ty).map_or(ty, |(_,base)| base);
                 let operand = self.expect(value, ty)?;
                 self.bits(crate::compiler::logical_body::Bits::Not, ty, vec![operand])?
             }

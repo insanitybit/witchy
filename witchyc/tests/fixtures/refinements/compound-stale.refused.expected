@@ -1,0 +1,1 @@
+ensures b.inside.i == old(b.inside.i)

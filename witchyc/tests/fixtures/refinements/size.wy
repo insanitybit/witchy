@@ -1,0 +1,10 @@
+import console
+type Slot = Usize where self < 3
+fn index(i: Slot) -> Usize:
+    ensures result < 3
+    return i
+fn main(out: Console<Write>):
+    let mut d: Slot = 2
+    d = 1
+    if index(d) == 1:
+        out.print_int(42)

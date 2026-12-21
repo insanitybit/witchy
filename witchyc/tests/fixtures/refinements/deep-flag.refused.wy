@@ -1,0 +1,13 @@
+import console
+type Yes = Bool where self
+type Boxed:
+    ok: Yes
+fn read(b: Boxed) -> Bool:
+    ensures result
+    ensures result == old(b.ok)
+    return !b.ok
+fn main(out: Console<Write>):
+    let valid: Yes = true
+    let b = Boxed(valid)
+    if read(b):
+        out.print_int(42)

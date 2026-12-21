@@ -1,0 +1,6 @@
+import console
+type NonZero = U64 where self != 0
+fn main(out: Console<Write>):
+    let mut i: NonZero = 3
+    i -= 3
+    out.print_int(42 / i)

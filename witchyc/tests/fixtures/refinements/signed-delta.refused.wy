@@ -1,0 +1,14 @@
+import console
+import int
+type Delta = I64 where self >= -1 && self <= 1
+fn update(i: &mut Delta):
+    ensures *i == 1
+    *i = 1
+fn check(a: Delta, b: Delta) -> I64:
+    requires a > b
+    return b
+fn main(out: Console<Write>):
+    let mut i: Delta = -1
+    let from = i
+    update(&mut i)
+    out.print_i64(check(from,i) + 41)

@@ -195,6 +195,12 @@ impl Checker<'_> {
             path.push(ordinal as u32);
             ty = field.ty;
         }
+        // A named scalar remains a record until the complete path is
+        // resolved. Access to each enclosing field has already been checked.
+        if let Some((_, base)) = self.layouts.refinement(ty) {
+            path.push(0);
+            ty = base;
+        }
         matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::Bool).then_some((path, ty))
     }
 }
