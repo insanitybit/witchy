@@ -886,3 +886,29 @@ fn main():
         println!("implementation-v1 {seed} {verdict}");
     }
 }
+
+#[test]
+#[ignore = "offline relation transfer comparison"]
+fn size_pair_grid() {
+    let ops = ["<", "<=", ">", ">=", "==", "!="];
+    let pairs = ["X, Y", "Y, X", "X, X", "2 * X + 1, 2 * Y + 1", "X + 1, Y"];
+    for (i, assumption) in ops.iter().enumerate() {
+        for (j, goal) in ops.iter().enumerate() {
+            for (k, args) in pairs.iter().enumerate() {
+                let source = format!("fn need<const A: U64, const B: U64>() -> U64 where A {goal} B:
+    return A
+fn probe<const X: U64, const Y: U64>() -> U64 where X <= 5, Y <= 5, X {assumption} Y:
+    return need<{args}>()
+fn main():
+    return
+");
+                let verdict = match super::parse(&source).and_then(|p| super::check::program(&p)) {
+                    Ok(_) => true,
+                    Err(e) if e.message.contains("cannot establish the size relation") => false,
+                    Err(e) => panic!("{}\n{source}", e.message),
+                };
+                println!("pair-v1 {i} {j} {k} {verdict}");
+            }
+        }
+    }
+}

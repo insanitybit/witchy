@@ -1,0 +1,4 @@
+fn impossible<const A: U64, const B: U64>() -> U64 where A != B, A == B:
+    return A
+fn main():
+    let n = 0

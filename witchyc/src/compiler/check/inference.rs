@@ -259,7 +259,7 @@ impl Checker<'_> {
     /// type with several is never asked which would fit: the arguments come from the call.
     fn fixed_by_bounds(&mut self,sig:&Signature,mut solved:Vec<Option<Ty>>)->Result<Vec<Option<Ty>>> {
         for premise in &sig.predicates {
-            if premise.arguments.is_empty() { continue; }
+            if premise.arguments.is_empty() || premise.name.starts_with("Witchy#Compare#") { continue; }
             let Ty::Param { owner, index } = premise.receiver else { continue };
             if owner != sig.definition { continue; }
             let Some(Some(given)) = solved.get(index as usize).copied() else { continue };

@@ -1,0 +1,6 @@
+import "parts/difference.wy"
+
+fn call<T: Difference, const A: U64, const B: U64>(x: &T) -> U64:
+    return x.gap<A, B>()
+fn main():
+    let n = 0

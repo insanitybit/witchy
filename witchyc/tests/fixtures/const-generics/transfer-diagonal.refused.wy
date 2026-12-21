@@ -1,0 +1,8 @@
+fn gap<const L: U64, const H: U64>() -> U64 where L == H:
+    return H
+
+fn unused<const N: U64, const M: U64>() -> U64 where N <= M:
+    return gap<M, N>()
+
+fn main():
+    let x = 1

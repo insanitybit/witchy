@@ -66,6 +66,9 @@ impl Checker<'_> {
         self.establish(ty, name, arguments, None, false)
     }
     pub(super) fn require_premise(&mut self, premise: &super::Predicate, ty: Ty, arguments: &[Ty]) -> Result<()> {
+        if premise.name.starts_with("Witchy#Compare#") {
+            return self.check_relation(&premise.name, ty, arguments);
+        }
         if let Some(c) = self.layouts.constant(ty) {
             if !arguments.is_empty() || premise.name.strip_prefix("Witchy#Const") != Some(c.kind()) {
                 return Err(error("a scalar argument cannot satisfy a value trait"));
@@ -73,6 +76,9 @@ impl Checker<'_> {
             if let Some(required) = &premise.interval {
                 let (lo, hi) = c.range();
                 if required.item != "VALUE" || lo < required.lo || hi > required.hi {
+                    if required.item == "VALUE" && self.implies_range(ty, required.lo, required.hi) {
+                        return Ok(());
+                    }
                     let found = if lo == hi { lo.to_string() } else { format!("{lo}..={hi}") };
                     return Err(Diagnostic::new("W0402", 0..0, format!(
                         "const argument of kind `{}` expected {}..={}, found {found}", c.kind(), required.lo, required.hi)));
@@ -102,6 +108,7 @@ impl Checker<'_> {
         }
         if let Ty::Param { owner, index } = ty && owner == self.definition
             && let Some(kind) = crate::parser::const_generics::scalar_bound(&self.bounds[index as usize]) {
+            if required.item == "VALUE" && self.implies_range(ty, required.lo, required.hi) { return Ok(()); }
             let (mut lo, mut hi) = (0, if kind == "Bool" { 1 } else { u64::MAX });
             for p in self.predicates {
                 if p.receiver == ty && p.name == premise.name && p.arguments == arguments

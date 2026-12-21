@@ -127,6 +127,86 @@ def grid : IO Unit := do
     for y in values do
       IO.println s!"scalar-v1 {x} {y} {trial x y}"
 
+-- Check a whole tuple in one environment. Operands in the callee
+-- share a substitution. Slots owned by outer declarations stay rigid.
+inductive Comparison where
+  | lt | le | gt | ge | eq | ne
+
+def compareSize (a b : Int) : Comparison → Bool
+  | .lt => decide (a < b)
+  | .le => decide (a ≤ b)
+  | .gt => decide (a > b)
+  | .ge => decide (a ≥ b)
+  | .eq => decide (a = b)
+  | .ne => decide (a ≠ b)
+
+structure Obligation where
+  left : Affine
+  test : Comparison
+  right : Affine
+
+def holds (v : Assignment) (p : Obligation) :=
+  compareSize (eval v p.left) (eval v p.right) p.test
+
+def transfer (sub : Slot → Affine) (p : Obligation) : Obligation :=
+  ⟨substitute sub p.left, p.test, substitute sub p.right⟩
+
+theorem transfer_holds (v : Assignment) (sub : Slot → Affine) (p : Obligation) :
+    holds v (transfer sub p) = holds (fun s => eval v (sub s)) p := by
+  simp only [holds, transfer, substitute_eval]
+
+def allows (v : Assignment) (ps : List Obligation) := ps.all (holds v)
+
+theorem transfer_all (v : Assignment) (sub : Slot → Affine) (ps : List Obligation) :
+    allows v (ps.map (transfer sub)) = allows (fun s => eval v (sub s)) ps := by
+  induction ps with
+  | nil => rfl
+  | cons p rest ih =>
+    change (holds v (transfer sub p) && allows v (rest.map (transfer sub))) =
+      (holds (fun s => eval v (sub s)) p && allows (fun s => eval v (sub s)) rest)
+    rw [transfer_holds, ih]
+
+-- This decision procedure enumerates two finite inputs. The theorem
+-- ranges over arbitrary lengths and assignments of all other slots.
+def checkPair (n m : Nat) (scope : Nat → Nat → Assignment)
+    (premises wanted : List Obligation) (sub : Slot → Affine) :=
+  (List.range n).all fun x =>
+    (List.range m).all fun y =>
+      !allows (scope x y) premises || allows (scope x y) (wanted.map (transfer sub))
+
+theorem checkPair_iff (n m : Nat) (scope : Nat → Nat → Assignment)
+    (premises wanted : List Obligation) (sub : Slot → Affine) :
+    checkPair n m scope premises wanted sub = true ↔
+      ∀ x, x < n → ∀ y, y < m → allows (scope x y) premises = true →
+        allows (fun s => eval (scope x y) (sub s)) wanted = true := by
+  simp only [checkPair, List.all_eq_true, List.mem_range, transfer_all]
+  constructor
+  · intro h x hx y hy ok
+    have valid := h x hx y hy
+    simpa [ok] using valid
+  · intro h x hx y hy
+    cases ok : allows (scope x y) premises with
+    | false => rfl
+    | true => simpa using h x hx y hy ok
+
+def pairGrid : IO Unit := do
+  let tests : List Comparison := [.lt, .le, .gt, .ge, .eq, .ne]
+  let x := variableAt ⟨1,0⟩
+  let y := variableAt ⟨1,1⟩
+  let inc := fun (z : Affine) => add z ⟨1, []⟩
+  let shift := fun (z : Affine) => inc (scale 2 z)
+  let actual := [(x,y), (y,x), (x,x), (shift x, shift y), (inc x, y)]
+  let scope := fun (a b : Nat) (s : Slot) =>
+    if s = ⟨1,0⟩ then Int.ofNat a else if s = ⟨1,1⟩ then Int.ofNat b else 0
+  for (i, premise) in tests.zipIdx.map Prod.swap do
+    for (j, goal) in tests.zipIdx.map Prod.swap do
+      for (k, args) in actual.zipIdx.map Prod.swap do
+        let sub := replace 2 fun t => if t = 0 then args.1 else args.2
+        let good := checkPair 6 6 scope [⟨x, premise, y⟩]
+          [⟨variableAt ⟨2,0⟩, goal, variableAt ⟨2,1⟩⟩] sub
+        IO.println s!"pair-v1 {i} {j} {k} {good}"
+
 end Scalar
 
-def main := Scalar.grid
+def main (args : List String) : IO Unit := do
+  if args == ["pair"] then Scalar.pairGrid else Scalar.grid

@@ -844,6 +844,7 @@ fn check_bodies(
                 bound: None,
                 bounds: &sig.bounds,
                 predicates: &sig.predicates,
+                sizes: None,
                 projections: &sig.projections,
                 impls: &impls,
                 opening: None,
@@ -866,6 +867,7 @@ fn check_bodies(
                 }
                 checker.predicates = &sig.predicates;
             }
+            if !sig.bounds.is_empty() { checker.sizes = checker.declared_sizes()?; }
             if let Some(derived) = checker.derived.clone().filter(|d| d.module != f.module) {
                 if let Some(given) = &derived.for_type {
                     let ty = checker.layouts.ty_in(given, sig.definition, &sig.generics)

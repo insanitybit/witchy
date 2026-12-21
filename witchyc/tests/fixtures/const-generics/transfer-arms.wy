@@ -1,0 +1,30 @@
+import console
+
+fn gap<const L: U64, const H: U64>() -> U64 where L <= H:
+    return H - L
+
+fn distance<const N: U64, const M: U64>() -> U64:
+    static if N <= M:
+        return gap<N, M>()
+    else:
+        return gap<M, N>()
+
+fn twice<const N: U64, const M: U64>() -> U64 where N <= 100, M <= 100, N <= M:
+    return gap<2 * N + 1, 2 * M + 1>()
+
+type Offset:
+    value: U64
+impl Offset:
+    fn from<const X: U64, const Y: U64>(self: &Offset) -> U64:
+        static if X < Y:
+            return self.value + gap<X, Y>()
+        else:
+            return self.value + gap<Y, X>()
+
+fn main(out: Console<Write>):
+    out.print_int(distance<41, 83>())
+    out.print_int(distance<77, 35>())
+    out.print_int(distance<0, 0>())
+    out.print_int(twice<1, 22>())
+    out.print_int(Offset(1).from<1, 42>())
+    out.print_int(Offset(1).from<44, 3>())

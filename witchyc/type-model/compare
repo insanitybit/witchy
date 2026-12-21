@@ -55,3 +55,9 @@ if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Guards.lean "$dir/
     exit 1
 fi
 grep -q 'invalid guard transcript' "$dir/guard-refusal"
+"$lean_bin/lean" --run witchyc/type-model/Scalar.lean pair >"$dir/pair-lean"
+t/test rust --incremental --lib compiler::traits_tests::size_pair_grid -- --ignored --exact --nocapture >"$dir/pair-test" || { cat "$dir/pair-test"; exit 1; }
+grep '^pair-v1 ' "$dir/pair-test" >"$dir/pair-rust"
+diff -u "$dir/pair-lean" "$dir/pair-rust"
+test "$(wc -l <"$dir/pair-rust")" -eq 180
+echo "pair-v1 180 comparisons agree"

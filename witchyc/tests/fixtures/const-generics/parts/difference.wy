@@ -1,0 +1,10 @@
+pub trait Difference:
+    fn gap<const L: U64, const R: U64>(self: &Self) -> U64 where L <= R
+    fn distance<const X: U64, const Y: U64>(self: &Self) -> U64:
+        static if X <= Y:
+            return self.gap<X, Y>()
+        else:
+            return self.gap<Y, X>()
+
+pub fn between<T: Difference, const A: U64, const B: U64>(d: &T) -> U64 where A <= B:
+    return d.gap<A, B>()

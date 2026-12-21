@@ -83,10 +83,13 @@ fn intervals(ts: &mut Vec<Token>, pattern: &Pattern) {
     ts.splice(end..end, clauses);
 }
 
-pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool, constants: &BTreeMap<String, super::Expression>) {
+pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap<String, super::Expression>) {
     let mut ts = pattern.tokens.clone();
     super::sizes::shared(&mut ts, &pattern.sizes, &pattern.consts);
-    if !method { intervals(&mut ts, pattern); }
+    intervals(&mut ts, pattern);
+    let from = out.len();
+    let mut end = ts.iter().position(|t| t.kind == Kind::Newline).unwrap_or(ts.len());
+    if end > 0 && symbol(ts.get(end-1), ":") { end -= 1; }
     let name = pattern.name.unwrap();
     let at = &ts[name];
     out.extend_from_slice(&ts[..=name]);
@@ -123,6 +126,7 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool, consta
     // checker. The instance pass evaluates the closed comparison.
     let mut guard = false;
     for (i, t) in ts.iter().enumerate().skip(start) {
+        if i == end { pattern.domains.clauses(&pattern.consts, at, from, out); }
         if word(Some(t)) == Some("static") {
             if word(ts.get(i+1)) == Some("else") { continue; }
             if word(ts.get(i+1)) == Some("if") { guard = true; continue; }
@@ -174,9 +178,6 @@ impl Expansion<'_> {
                     callers.entry(other).or_default().push(name);
                 }
             }
-            // A call with a relation between several inputs still needs
-            // the whole concrete tuple before it can be admitted.
-            if p.domains.has_relations() { pending.push(name.as_str()); }
         }
         while let Some(name) = pending.pop() {
             if let Some(parents) = callers.remove(name) {
@@ -195,7 +196,6 @@ impl Expansion<'_> {
     // Open arguments are checked against the signature of the selected
     // callee, including its intervals. Defaults may repeat an open slot.
     pub(super) fn forwarded(&self, p: &Pattern, at: &Token, args: &[&[Token]]) -> Result<Vec<Token>, Diagnostic> {
-        if p.domains.has_relations() { return Err(refuse(at, "a relational size bound needs a concrete argument tuple")); }
         if args.len() > p.consts.len() { return Err(refuse(at, "too many const arguments")); }
         let mut out = Vec::new();
         let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
@@ -232,13 +232,13 @@ impl Expansion<'_> {
             let Some((end, _)) = list(ts, i+2) else { continue };
             if !(i+3..end).any(|j| declares(ts, j)) { continue; }
             pos = super::declaration_end(ts, i);
-            let (tokens, consts) = self.parameters(&ts[i..pos], 2, true)?;
+            let (mut tokens, consts) = self.parameters(&ts[i..pos], 2, true)?;
             for j in (0..i).take_while(|&j| ts[j].kind != Kind::Newline) {
                 if declares(ts, j) && consts.iter().any(|p| word(ts.get(j+1)) == Some(&p.name)) {
                     return Err(refuse(&ts[i+1], "a method cannot repeat a const parameter of its impl or trait"));
                 }
             }
-            let domains = sizes::domains(&mut tokens.clone(), &consts, self.constants)?;
+            let domains = sizes::domains(&mut tokens, &consts, self.constants)?;
             let sizes = sizes::check(&tokens, &consts, &domains, self.constants, &BTreeSet::new())?;
             let method = Pattern { tokens, consts, domains, sizes, name: Some(1), of: None };
             if !method.scalar() {
@@ -248,7 +248,7 @@ impl Expansion<'_> {
             for p in &method.consts { self.kinds[usize::from(p.kind == "Bool")] = true; }
             self.methods.insert(name.to_string());
             out.extend_from_slice(&ts[copied..i]);
-            body(&mut out, &method, true, self.constants);
+            body(&mut out, &method, self.constants);
             copied = pos;
         }
         if copied == 0 { return Ok(None); }

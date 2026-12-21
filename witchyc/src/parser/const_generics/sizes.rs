@@ -2,28 +2,28 @@
 //! order before retaining a normalized form for substitution.
 pub(super) mod infer;
 mod linear;
-pub(super) use linear::Domains;
+pub(crate) use linear::Domains;
 
 use super::{Diagnostic, Expression, Kind, Parameter, Token, Value, refuse, symbol, word};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
-pub(super) struct Domain { lo: u64, hi: u64 }
+pub(crate) struct Domain { pub(crate) lo: u64, pub(crate) hi: u64 }
 
 impl Domain {
     pub(super) fn contains(self, n: u64) -> bool { self.lo <= n && n <= self.hi }
     pub(super) fn endpoints(self) -> (u64, u64) { (self.lo, self.hi) }
 }
 
-#[derive(Clone, Default)]
-struct Form {
-    base: i128,
-    factors: BTreeMap<usize, i128>,
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Form {
+    pub(crate) base: i128,
+    pub(crate) factors: BTreeMap<usize, i128>,
 }
 
 impl Form {
-    fn literal(n: u64) -> Self { Self { base: n.into(), ..Self::default() } }
+    pub(crate) fn literal(n: u64) -> Self { Self { base: n.into(), ..Self::default() } }
 
     fn at(&self, mut get: impl FnMut(usize, bool) -> u64) -> Option<u64> {
         let mut sum = self.base;
@@ -40,17 +40,17 @@ impl Form {
         })
     }
 
-    fn operator(mut self, op: &Token, rhs: Self, domains: &Domains) -> Result<Self, Diagnostic> {
-        let large = || refuse(op, "size expression exceeds the arithmetic budget");
-        if symbol(Some(op), "*") {
+    pub(crate) fn operator(mut self, op: &str, rhs: Self, domains: &Domains) -> Result<Self, &'static str> {
+        let large = || "size expression exceeds the arithmetic budget";
+        if op == "*" {
             if !rhs.factors.is_empty() {
-                if !self.factors.is_empty() { return Err(refuse(op, "a symbolic size product needs a known integer factor")); }
+                if !self.factors.is_empty() { return Err("a symbolic size product needs a known integer factor"); }
                 return rhs.operator(op, self, domains);
             }
             self.base = self.base.checked_mul(rhs.base).ok_or_else(large)?;
             for f in self.factors.values_mut() { *f = f.checked_mul(rhs.base).ok_or_else(large)?; }
         } else {
-            let sign = if symbol(Some(op), "-") { -1 } else { 1 };
+            let sign = if op == "-" { -1 } else { 1 };
             let add = |x: i128, y: i128| x.checked_add(y.checked_mul(sign)?);
             self.base = add(self.base, rhs.base).ok_or_else(large)?;
             for (slot, factor) in rhs.factors {
@@ -61,7 +61,7 @@ impl Form {
         self.factors.retain(|_, f| *f != 0);
         for max in [false, true] {
             if self.extreme(domains, max).is_none() && !domains.excludes_overflow(&self, max).ok_or_else(large)? {
-                return Err(refuse(op, "size expression may overflow or underflow U64 at this operation"));
+                return Err("size expression may overflow or underflow U64 at this operation");
             }
         }
         Ok(self)
@@ -106,7 +106,8 @@ impl Reader<'_> {
             if next <= precedence { break; }
             self.cursor += 1;
             let rhs = self.expr(next, depth + 1)?;
-            lhs = lhs.operator(op, rhs, self.domains)?;
+            let Kind::Symbol(test) = op.kind else { unreachable!() };
+            lhs = lhs.operator(test, rhs, self.domains).map_err(|reason| refuse(op, reason))?;
         }
         Ok(lhs)
     }
@@ -116,6 +117,38 @@ pub(super) struct Size {
     pub range: Range<usize>,
     form: Form,
     domain: Domain,
+}
+
+// Linear facts are normalized in the order of declaration. Carry
+// both sides through ordinary name resolution so a method's own slots
+// survive lifting into its impl and renaming at a trait boundary.
+impl Domains {
+    pub(super) fn clauses(&self, params: &[Parameter], at: &Token, from: usize, header: &mut Vec<Token>) {
+        if self.facts.is_empty() { return; }
+        let tok = |kind| Token { kind, span: at.span.clone() };
+        let term = |form: &Form| {
+            if form.factors.is_empty() {
+                return vec![tok(Kind::Name(format!("Witchy#U64#{}", form.base)))];
+            }
+            Size { range: 0..0, form: form.clone(), domain: Domain { lo: 0, hi: u64::MAX } }
+                .symbolic(at, params)
+        };
+        let mut where_seen = header[from..].iter().any(|t| word(Some(t)) == Some("where"));
+        for (x, op, y) in &self.facts {
+            let op = match *op { "<" => "lt", "<=" => "le", ">" => "gt", ">=" => "ge",
+                "==" => "eq", "!=" => "ne", _ => unreachable!("size predicate") };
+            header.push(tok(if where_seen { Kind::Symbol(",") } else { Kind::Name("where".into()) }));
+            where_seen = true;
+            header.push(tok(Kind::Name("Witchy#Operands".into())));
+            header.push(tok(Kind::Symbol("<")));
+            header.extend(term(x));
+            header.push(tok(Kind::Symbol(",")));
+            header.extend(term(y));
+            header.push(tok(Kind::Symbol(">")));
+            header.push(tok(Kind::Symbol(":")));
+            header.push(tok(Kind::Name(format!("Witchy#Compare#{op}"))));
+        }
+    }
 }
 
 impl Size {

@@ -1,0 +1,21 @@
+import console
+import "parts/difference.wy"
+
+type Ascending:
+    n: U64
+type Descending:
+    n: U64
+
+impl Difference for Ascending:
+    fn gap<const A: U64, const B: U64>(self: &Ascending) -> U64 where A <= B:
+        return B - A + self.n
+
+impl Descending:
+    fn gap<const A: U64, const B: U64>(self: &Descending) -> U64 where A >= B:
+        return A - B + self.n
+
+fn main(out: Console<Write>):
+    let up = Ascending(1)
+    out.print_int(up.distance<47, 6>())
+    out.print_int(between<Ascending, 0, 41>(&up))
+    out.print_int(Descending(2).gap<2, 42>())

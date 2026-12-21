@@ -1,0 +1,28 @@
+import console
+
+fn equal<const X: U64, const Y: U64 = X>() -> U64 where X == Y:
+    return X
+
+fn distinct<const A: U64, const FLAG: Bool, const B: U64>() -> U64 where A != B:
+    static if FLAG:
+        return A
+    else:
+        return B
+
+fn route<const U: U64, const V: U64, const ON: Bool>() -> U64 where V != U:
+    return distinct<U, ON, V>()
+
+fn defaulted<const N: U64>() -> U64:
+    return equal<N>()
+
+fn sum<const A: U64, const B: U64>() -> U64 where A <= 18446744073709551615 - B:
+    return A + B
+
+fn compose<const X: U64, const Y: U64>() -> U64 where Y <= 18446744073709551615 - X:
+    return sum<X, Y>()
+
+fn main(out: Console<Write>):
+    out.print_int(route<42, 0, true>())
+    out.print_int(route<0, 42, false>())
+    out.print_int(defaulted<42>())
+    out.print_int(compose<40, 2>())

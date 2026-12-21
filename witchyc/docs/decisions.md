@@ -9709,3 +9709,21 @@ evaluate the closed comparison with the checked constant evaluator
 before scheduling callee instances. A failing arithmetic operation
 in an ordinary runtime condition must remain a runtime trap. Verify
 the selected call graph as well as behavior on the two targets.
+
+## Size requirements at a selected call (2026-12-21)
+
+Keep comparisons between parameters as premises in the signature.
+Read the two normalized terms in one scope and substitute the same
+argument tuple into both. This applies after method selection, even
+when another receiver has a method of the same name with different
+requirements. Compare the premises of an override after renaming
+its generic slots.
+
+Use the current declaration's size bounds when checking an open
+call. Refine each arm of a recognized constant comparison separately
+and restore the outer assumptions on exit. Use only the resolved
+constant reads and checked linear operations as terms. Do not learn
+a type fact from a mutable local. Check equality in both directions.
+If an equality is forced for a pair required to differ, the domain
+is empty. A bound on the proof work can cause a refusal and never
+justifies accepting a call.

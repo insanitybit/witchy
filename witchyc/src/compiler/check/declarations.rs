@@ -169,7 +169,7 @@ pub(super) fn declarations(
         }
         layouts.remember_bounds(definition, &f.generics, &f.bounds, &projections);
         let mut predicates = Vec::new();
-        let mut require = |layouts: &mut Types, receiver: Ty, bounds: &[String], universal: bool| -> Result<()> {
+        let require = |predicates: &mut Vec<Predicate>, layouts: &mut Types, receiver: Ty, bounds: &[String], universal: bool| -> Result<()> {
             for bound in bounds {
                 if bound == "?Move" { continue; }
                 let mut premise = Predicate::read(layouts, definition, &f.generics, receiver, bound)?;
@@ -179,11 +179,20 @@ pub(super) fn declarations(
             Ok(())
         };
         for (index, bounds) in f.bounds.iter().enumerate() {
-            require(&mut layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
+            require(&mut predicates, &mut layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
         }
         for (receiver, bounds) in &f.predicates {
+            if let [name] = bounds.as_slice() && name.starts_with("Witchy#Compare#")
+                && let a::Type::Named(head, terms) = receiver && head == "Witchy#Operands"
+                && let [x, y] = terms.as_slice() {
+                let receiver = layouts.ty_in(x, definition, &f.generics)?;
+                let right = layouts.ty_in(y, definition, &f.generics)?;
+                predicates.push(Predicate { receiver, arguments: vec![right], name: name.clone(),
+                    interval: None, universal: false });
+                continue;
+            }
             let ty = layouts.ty_in(receiver, definition, &f.generics)?;
-            require(&mut layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
+            require(&mut predicates, &mut layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
         }
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {

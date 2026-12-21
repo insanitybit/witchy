@@ -1,0 +1,12 @@
+fn gap<const A: U64, const B: U64>() -> U64 where A <= B:
+    return B - A
+
+fn unused<const N: U64, const M: U64>() -> U64:
+    static if N <= M:
+        let difference = gap<N, M>()
+    else:
+        let difference = gap<M, N>()
+    return gap<N, M>()
+
+fn main():
+    return

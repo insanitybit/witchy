@@ -256,3 +256,21 @@ the product and a failing addition. A changed selected callee,
 missing row, extra row or other version fails the offline comparison.
 This grid addresses call scheduling. The scope proof remains separate
 from the Rust translation of loans and cleanup.
+
+## Relations on argument tuples
+
+`Scalar.transfer_all` gives the meaning of checking an entire list
+of obligations after one substitution. Each side keeps its own
+weighted occurrences of scoped slots. `Scalar.checkPair_iff`
+characterizes the executable checker for two finite input ranges
+with arbitrary values for the remaining slots. This procedure
+enumerates assignments independently of compiler elimination.
+
+The `pair-v1` comparison uses generic definitions with no callers.
+Both inputs range from 0 through 5. A premise and a requirement
+each use one of six comparisons. The five argument patterns pass
+the pair, swap it, repeat the first input, apply the same increasing
+affine function to both, or increment just the first. The Rust test
+counts only a failed relation as an expected negative result. The
+proof does not justify extracting constraints from a source program
+or identifying which method supplied an obligation.

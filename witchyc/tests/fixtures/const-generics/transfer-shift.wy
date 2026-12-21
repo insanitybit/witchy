@@ -1,0 +1,7 @@
+import console
+fn lower<const X: U64>() -> U64 where X <= 42:
+    return X
+fn narrow<const A: U64, const B: U64>() -> U64 where A <= B, A <= 100, B <= A + 42:
+    return lower<B - A>()
+fn main(out: Console<Write>):
+    out.print_int(narrow<15, 57>())

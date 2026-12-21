@@ -8,6 +8,7 @@ mod declarations;
 mod diagnostics;
 use declarations::declarations;
 mod resolution;
+mod sizes;
 mod locals;
 mod destructuring;
 mod arguments;
@@ -583,6 +584,7 @@ struct Checker<'a> {
     /// The associated types of this function's own type parameters' bounds.
     projections: &'a [Associated],
     predicates: &'a [Predicate],
+    sizes: Option<Box<sizes::Domains>>,
     impls: &'a Impls,
     /// The opening being checked (`brand value as name:`): the value's own call, and the brand new
     /// there. `fresh_for` offers the brand to that call alone; `opened` says it took it.

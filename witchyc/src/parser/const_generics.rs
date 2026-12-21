@@ -2,7 +2,7 @@
 //! Use typed witnesses for value-only functions. Where layouts still
 //! depend on expansion, write one declaration per list of arguments.
 //! Both paths validate the same scalar kinds and size constraints.
-pub(super) mod sizes;
+pub(crate) mod sizes;
 mod scalar;
 
 use super::{Diagnostic, Kind, Token};
@@ -437,7 +437,7 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         expansion.impls[index].of = Some(of);
     }
     expansion.shared_functions();
-    for name in &expansion.scalar { scalar::body(&mut kept, &expansion.named[name], false, constants); }
+    for name in &expansion.scalar { scalar::body(&mut kept, &expansion.named[name], constants); }
     let mut out = expansion.uses(kept)?;
     expansion.expand(&mut out)?;
     if let Some(at) = expansion.anchor.take() {

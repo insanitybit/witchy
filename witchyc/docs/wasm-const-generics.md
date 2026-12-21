@@ -131,6 +131,27 @@ must type check and respect the declared effects, even if all current
 calls select just one. Emission keeps only the selected statements and
 any reachable continuation, including disposal on that path.
 
+A bound can relate two inputs. For example, `gap` requires its first
+argument to be no larger than its second.
+
+```witchy
+fn gap<const L: U64, const H: U64>() -> U64 where L <= H:
+    return H - L
+
+fn distance<const N: U64, const M: U64>() -> U64:
+    static if N <= M:
+        return gap<N, M>()
+    else:
+        return gap<M, N>()
+```
+
+The first arm establishes `N <= M`. In the second arm, `M < N`
+justifies passing the arguments in reverse order. Each arm starts
+with the enclosing bounds. Neither assumption survives the branch.
+A relation can also establish an interval for a difference. In
+[transfer-shift.wy](../tests/fixtures/const-generics/transfer-shift.wy)
+the premises imply `0 <= B - A <= 42` even though B may exceed 42.
+
 ## Method parameters
 
 ```
@@ -163,6 +184,11 @@ when the caller guarantees `W <= 20`. At 21, the largest result is
 `static if` can use its own bounds. See
 [method-arithmetic.wy](../tests/fixtures/const-generics/method-arithmetic.wy).
 The method and its enclosing impl must use different parameter names.
+The selected method determines the relation on its arguments. See
+[transfer-method.wy](../tests/fixtures/const-generics/transfer-method.wy),
+where the two methods named `gap` require opposite orders. The
+implementation of a trait method must match the declared requirements
+even if it renames the parameters.
 
 ## Layout-dependent declarations
 

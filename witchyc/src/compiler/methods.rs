@@ -287,7 +287,7 @@ fn predicate_keys(predicates: &mut [(a::Type, Vec<String>)], traits: &BTreeMap<S
     let mut keys = BTreeSet::new();
     for (receiver, bounds) in predicates {
         let root = receiver.render();
-        if !bounds.first().is_some_and(|s| s.starts_with("#test:")) { widen(&root, bounds, traits, at)?; }
+        if !bounds.first().is_some_and(|s| s.starts_with("#test:") || s.starts_with("Witchy#Compare#")) { widen(&root, bounds, traits, at)?; }
         for bound in bounds { keys.insert((root.clone(), bound.clone())); }
     }
     Ok(keys)
@@ -446,7 +446,7 @@ fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data:
         constants::requirements(f,traits)?;
     }
     for (receiver, bounds) in &mut f.predicates {
-        if bounds.first().is_some_and(|s|s.starts_with("#range:")) { continue; }
+        if bounds.first().is_some_and(|s|s.starts_with("#range:") || s.starts_with("Witchy#Compare#")) { continue; }
         widen(&receiver.render(), bounds, traits, &f.span)?;
         for bound in bounds {
             let (name, args, bindings) = crate::parser::parse_bound(bound)?;

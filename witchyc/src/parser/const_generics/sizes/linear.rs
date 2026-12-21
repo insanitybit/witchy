@@ -5,9 +5,9 @@
 use super::{Domain, Form, Value, compare, number, refine};
 
 #[derive(Clone, Default)]
-pub(in crate::parser::const_generics) struct Domains {
-    pub(in crate::parser::const_generics) ranges: Vec<Domain>,
-    facts: Vec<(Form, &'static str, Form)>,
+pub(crate) struct Domains {
+    pub(crate) ranges: Vec<Domain>,
+    pub(super) facts: Vec<(Form, &'static str, Form)>,
 }
 
 fn opposite(op: &str) -> &'static str {
@@ -18,9 +18,16 @@ fn opposite(op: &str) -> &'static str {
 }
 
 impl Domains {
-    pub(super) fn new(ranges: Vec<Domain>) -> Self { Self { ranges, facts: vec![] } }
+    pub(crate) fn new(ranges: Vec<Domain>) -> Self { Self { ranges, facts: vec![] } }
 
-    pub(in crate::parser::const_generics) fn has_relations(&self) -> bool { !self.facts.is_empty() }
+    pub(crate) fn entails(&self, x: &Form, op: &'static str, y: &Form) -> Option<bool> {
+        // Exclude each strict counterexample independently. A disequality
+        // premise may be used directly even if its interval hull has a hole.
+        if op == "==" { return Some(self.entails(x, "<=", y)? && self.entails(y, "<=", x)?); }
+        if op == "!=" && self.facts.iter().any(|(a,test,b)| *test == "!=" &&
+            ((a == x && b == y) || (a == y && b == x))) { return Some(true); }
+        self.clone().assume(x, op, y, false).map(|possible| !possible)
+    }
 
     pub(in crate::parser::const_generics) fn admits(&self, args: &[Value]) -> bool {
         let eval = |t: &Form| t.at(|slot, _| number(args[slot]));
@@ -29,7 +36,7 @@ impl Domains {
         })
     }
 
-    pub(super) fn assume(&mut self, x: &Form, op: &'static str, y: &Form, yes: bool) -> Option<bool> {
+    pub(crate) fn assume(&mut self, x: &Form, op: &'static str, y: &Form, yes: bool) -> Option<bool> {
         let op = if yes { op } else { opposite(op) };
         // Relational premises may already exclude an endpoint where a
         // term is undefined. Only run the interval search on a full box.
@@ -42,7 +49,16 @@ impl Domains {
             self.facts.push((x.clone(), op, y.clone()));
         }
         if self.facts.is_empty() { return Some(true); }
-        Some(!self.inconsistent(None)?)
+        if self.inconsistent(None)? { return Some(false); }
+        // A new equality can close the last hole left by a disequality,
+        // including at an interior point of its interval. To refute the
+        // domain it suffices to rule out both strict orderings of one
+        // disequal pair. Other holes may conservatively remain unknown.
+        for (left, test, right) in &self.facts {
+            if *test == "!=" && self.inconsistent(Some((left, right)))?
+                && self.inconsistent(Some((right, left)))? { return Some(false); }
+        }
+        Some(true)
     }
 
     pub(super) fn excludes_overflow(&self, term: &Form, upper: bool) -> Option<bool> {
