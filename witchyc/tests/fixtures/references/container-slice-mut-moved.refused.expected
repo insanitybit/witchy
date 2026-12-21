@@ -1,1 +1,1 @@
-unsupported expression
+lifetime may not live long enough: this returns a value that may point into what `all` refers to, where the signature promises `'a`

@@ -654,7 +654,11 @@ impl Checker<'_> {
     pub(super) fn lent_to_disposal(&self, root: u32) -> String {
         let _loan_time = crate::compiler::loan_time::span();
         let holder = self.holds.iter().find(|(local, held)| self.disposal_reads(**local) && held.loans.iter().any(|loan| self.overlaps(*loan & !UNIQUE, root)));
-        let Some(name) = holder.and_then(|(local, _)| self.scope.iter().find(|(name, held)| held.id == *local && !name.contains(['?', '#']) && !name.starts_with("_unnamed"))).map(|(name, _)| name) else { return String::new() };
+        let Some((local, _)) = holder else { return String::new() };
+        let Some((name, _)) = self.scope.iter().find(|(name, held)|
+            held.id == *local && !name.contains(['?', '#']) && !name.starts_with("_unnamed")) else {
+            return ": a temporary owner holds a reference into it, and its scope's end discards it, which reads what it borrows".into();
+        };
         format!(": `{name}` holds a reference into it, and its scope's end discards it, which reads what it borrows; end `{name}` before this (`{name}.discard()`), or hand it on")
     }
     /// Whether the end of this local's scope runs a disposal that may read what the value

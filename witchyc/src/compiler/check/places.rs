@@ -452,6 +452,9 @@ impl Checker<'_> {
         // (A value held by name needs no `mut`, as a name that is a `&mut` needs none: what is
         // written is what it points at.)
         if mutable && place.pointer && !place.mutable {
+            if place.projections.is_empty() {
+                return Err(error("cannot reborrow this `&mut` as mutable: it is reached through `&`, which permits only shared access"));
+            }
             return Err(error("cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through a shared reference (`&`), and nothing is written through one"));
         }
         self.available(&place)?;

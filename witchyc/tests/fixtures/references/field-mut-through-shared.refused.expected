@@ -1,1 +1,1 @@
-cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through `&`, or bound without `mut`; a `&mut` held in a record is used mutably only through a place that may be written (`let mut`, `&mut`)
+cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through a shared reference (`&`), and nothing is written through one
