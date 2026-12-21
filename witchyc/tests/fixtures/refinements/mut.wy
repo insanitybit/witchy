@@ -1,0 +1,9 @@
+import console
+type NonZero = U64 where self != 0
+fn replace(out: &mut NonZero, n: U64):
+    if n != 0:
+        *out = n
+fn main(console: Console<Write>):
+    let mut d: NonZero = 2
+    replace(&mut d, 3)
+    console.print_int(126 / d)

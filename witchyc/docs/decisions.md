@@ -9360,3 +9360,20 @@ a match on the result would select the wrong loan or index past the
 table. Matching requires a closed sum in this implementation.
 The offline model proves uniqueness and preservation at a single
 label. Layout, disposal and borrowing remain separate obligations.
+
+### Named unsigned refinements, 20 December 2026
+
+Reuse the sealed single-field representation and scalar contracts.
+Only the compiler can name the field. At a fixed destination type,
+a scalar conversion records an ordinary contracted call with a
+precondition from the declaration. Its body must prove the invariant
+and equality to its input. Each conversion has a source site. The
+compiler projects the scalar when reading an operand and retains the
+nominal type for trait and reference matching.
+
+A public refinement exposes the predicate across module boundaries.
+Receiving a valid value makes that predicate available to a scalar
+contract. Proof of conversion is separate from type equality. The
+first implementation covers the four unsigned integer widths. The
+offline store model assumes a location retains its declared type and
+aliases identify the same location.

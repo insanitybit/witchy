@@ -295,7 +295,7 @@ impl Checker<'_> {
             let left_ty = self.infer_hint(left, None, 0, &mut visits)?;
             let right_ty = self.infer_hint(right, None, 0, &mut visits)?;
             let plain = |ty: Option<Ty>| match ty { Some(Ty::Borrow { pointee, .. }) => Some(pointee.ty()), other => other }
-                .is_none_or(|ty| matches!(ty, Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64 | Ty::Unit));
+                .is_none_or(|ty| matches!(ty, Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64 | Ty::Unit) || self.layouts.refinement(ty).is_some());
             if plain(left_ty) && plain(right_ty) { return Ok(None); }
             // A String beside a Text literal, either way round: `text.equivalent(&string)`, the
             // library's `Equivalent<String> for Text` (a String has no `eq` taking a Text).
@@ -394,6 +394,9 @@ impl Checker<'_> {
             let mut visits = 0;
             let left_ty = self.infer_hint(left, None, 0, &mut visits)?;
             let right_ty = self.infer_hint(right, None, 0, &mut visits)?;
+            let scalar = |ty| self.layouts.refinement(ty).map_or(ty, |(_,base)| base);
+            let left_ty = left_ty.map(scalar);
+            let right_ty = right_ty.map(scalar);
             let arithmetic = !matches!(*op, "<" | "<=" | ">" | ">=");
             // A comparison of a type with a three-way order (`Ord`, library/wasm-order.wy) is
             // that order's: a type parameter bound by it, or a type that implements it.

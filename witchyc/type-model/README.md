@@ -113,3 +113,10 @@ theorem characterizes success and proves that the remainder is unique.
 Extending at a fresh label preserves all prior lookups. The examples
 exercise a list of demands and repeated-label rejection. No theorem
 relates the model to the compiler's physical field offsets or tags.
+
+`Refinement.lean` gives an executable decision for a fixed predicate
+and proves that acceptance preserves the represented scalar. For a
+valid store, validity after replacing one location is equivalent to
+the predicate on its new value. This assumes the location is already
+known. The result does not prove alias analysis, translation of source
+predicates or the program proof checker.

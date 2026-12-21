@@ -1,0 +1,8 @@
+import console
+type Positive = U64 where self > 0
+fn divide(n: U64, divisor: Positive) -> U64:
+    return n / divisor
+fn main(console: Console<Write>):
+    let mut d: Positive = 2
+    d = d - 2
+    console.print_int(divide(126, d))

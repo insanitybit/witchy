@@ -1,0 +1,17 @@
+import console
+import vec
+type Slot = U64 where self < 3
+fn show(v: &Vec<U64>, i: Slot, out: &Console<Write>):
+    match v.get(i):
+        Ok(x):
+            out.print_int(x)
+        Err(e):
+            out.print_int(7)
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 42)
+    let slot: Slot = 0
+    show(&v, slot, &console)
+    v.truncate_mut(0)
+    show(&v, slot, &console)
+    v.close()

@@ -1,0 +1,11 @@
+import console
+import "parts/nonzero.wy"
+fn divide(n: U64, divisor: NonZero) -> U64:
+    ensures true
+    proof:
+        auto
+    return n / divisor
+fn main(console: Console<Write>):
+    let mut d: NonZero = 2
+    d = 3
+    console.print_int(divide(126, d))

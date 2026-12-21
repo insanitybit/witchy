@@ -1,0 +1,18 @@
+import console
+type NonZero = U64 where self != 0
+trait NumberFeed:
+    type Item
+    fn read(self: &Self) -> Self.Item
+trait LegalDenominator = NumberFeed<Item = NonZero>
+type FixedNumber:
+    n: NonZero
+impl NumberFeed for FixedNumber:
+    type Item = NonZero
+    fn read(self: &FixedNumber) -> NonZero:
+        return self.n
+fn divide<T: LegalDenominator>(s: &T) -> U64:
+    return 126 / s.read()
+fn main(console: Console<Write>):
+    let n: NonZero = 3
+    let d = FixedNumber(n)
+    console.print_int(divide(&d))

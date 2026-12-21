@@ -1,0 +1,11 @@
+import console
+type NonZero = U64 where self != 0
+fn choose(n: U64) -> NonZero:
+    ensures result != 0
+    proof:
+        auto
+    if n == 0:
+        return 1
+    return n
+fn main(console: Console<Write>):
+    console.print_int(choose(42))

@@ -1,0 +1,6 @@
+import console
+type NonZero = U64 where self != 0
+fn divide(n: U64, divisor: NonZero) -> U64:
+    return n / divisor
+fn main(console: Console<Write>):
+    console.print_int(divide(126, 0))

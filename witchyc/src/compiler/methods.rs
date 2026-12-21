@@ -625,6 +625,7 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
 
 /// Replaces every `impl` block and trait by functions, in place.
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
+    super::refinement::prepare(&mut program);
     constants::prepare(&mut program)?;
     dynamic::prepare(&mut program)?;
     let named_opaque = opaque::lower(&mut program)?;

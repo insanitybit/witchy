@@ -30,7 +30,39 @@ impl Checker<'_> {
         }
     }
     pub(super) fn expect(&mut self, expr: &a::Expr, expected: Ty) -> Result<Expr> {
-        let value = self.expr_expected(expr, Some(expected))?;
+        let context = if matches!(expected, Ty::Aggregate(_)) && matches!(expr.kind, a::Expression::Integer(_) | a::Expression::Binary(..)) {
+            self.layouts.refinement(expected).map_or(expected, |(_,base)|base)
+        } else { expected };
+        let mut value = self.expr_expected(expr, Some(context))?;
+        if value.ty != expected && matches!(value.ty, Ty::Aggregate(_)) && let Some((_,base)) = self.layouts.refinement(value.ty) {
+            let kind = match value.kind {
+                Value::ReadPlace(mut p) => {
+                    p.projections.push(Projection::Field { ordinal: 0 });
+                    p.ty = base;
+                    Value::ReadPlace(p)
+                }
+                _ => Value::Project(Box::new(value), 0),
+            };
+            value = Expr { ty: base, kind };
+        }
+        if matches!(expected, Ty::Aggregate(_)) && let Some((name,base)) = self.layouts.refinement(expected) && value.ty == base {
+            let key = crate::compiler::refinement::constructor(name);
+            let sig = self.signatures.get(&key).ok_or_else(||error("missing refinement conversion"))?;
+            if !sig.contracted || sig.result != expected || sig.params != [base] {
+                return Err(error("a refinement conversion requires a checked scalar contract"));
+            }
+            let definition = sig.definition;
+            let edge = CallEdge { definition, substitutions: vec![] };
+            self.sites.push((edge.clone(), (expr.span.start, expr.span.end)));
+            if !self.calls.contains(&edge) { self.calls.push(edge); }
+            let contract_site = Some(self.contract_sites);
+            self.contract_sites += 1;
+            self.call_spans.push((expr.span.start, expr.span.end));
+            return Ok(Expr { ty: expected, kind: Value::Call(InstanceCall {
+                definition, instance: None, contract_site, substitutions: vec![], args: vec![value],
+                result: expected, at: (expr.span.start as u32, expr.span.end as u32)
+            }) });
+        }
         if expected == Ty::U64 && matches!(value.ty, Ty::Unsigned(s) if s.is_size()) {
             return Ok(Expr { ty: expected, kind: Value::Widen(Box::new(value)) });
         }
@@ -270,7 +302,12 @@ impl Checker<'_> {
         let mut solved=vec![None;sig.generics.len()];
         solved[0]=this;
         if let Some(given)=given{for (slot,ty) in written.into_iter().zip(given){solved[slot]=Some(ty);}}
-        if let Some(t)=expected{self.layouts.unify_input(sig.result,t,sig.definition,&sig.generics,&mut solved).map_err(|e| {
+        // A scalar context may read the base of a refined associated
+        // output. Select that output first, then convert the value in expect.
+        let projected_scalar = matches!(sig.result, Ty::Param{..})
+            && expected.is_some_and(|t| matches!(t, Ty::Unsigned(_)) || self.layouts.refinement(t).is_some())
+            && sig.projections.iter().any(|p|p.ty==sig.result);
+        if let Some(t)=expected && !projected_scalar {self.layouts.unify_input(sig.result,t,sig.definition,&sig.generics,&mut solved).map_err(|e| {
             // `if !v.push_mut(...)`: the call gives a sum (a `Result`), and a plain value is wanted.
             let gives=self.layouts.nominal(sig.result).map(|n| n.split('@').next().unwrap_or(n).to_string());
             match (gives, matches!(t, Ty::Bool|Ty::Unsigned(_)|Ty::I64|Ty::F64)) {

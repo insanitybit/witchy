@@ -2203,6 +2203,22 @@ impl Parser {
             }
             if !sealed && self.symbol("=") {
                 let ty = if self.keyword("impl") { self.opaque_result()? } else { self.ty()? };
+                if self.keyword("where") {
+                    if !generics.is_empty() || !lifetimes.is_empty()
+                        || !matches!(&ty, Type::Named(n,args) if matches!(n.as_str(),"U8"|"U16"|"U32"|"U64") && args.is_empty()) {
+                        return Err(self.error("a scalar refinement needs an unsigned scalar base"));
+                    }
+                    let mut condition = self.spec_clause()?;
+                    condition.visit_mut(&mut |e| {
+                        if matches!(&e.kind, Expression::Name(n) if n=="self") {
+                            e.kind = Expression::Name("#scalar".into());
+                        }
+                        false
+                    });
+                    return Ok(Declaration::Record { name, lifetimes, generics, module, span,
+                        sealed:true, fields:vec![("#scalar".into(),ty)], conditions:vec![condition],
+                        invariants:vec![] });
+                }
                 self.expect(Kind::Newline)?;
                 return Ok(Declaration::Alias { name, lifetimes, generics, ty });
             }

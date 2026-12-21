@@ -1,0 +1,1 @@
+pub type NonZero = U64 where self != 0

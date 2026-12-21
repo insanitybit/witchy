@@ -124,7 +124,7 @@ pub(super) fn invariant_clauses(scope: &crate::compiler::extent::Scope<'_>, para
     let (mut assumed, mut shown) = (Vec::new(), Vec::new());
     let of = |ty: Ty| -> Option<(Vec<String>, Vec<a::Expr>)> {
         let (module, invariants) = layouts.invariants(ty)?;
-        if module != f.module { return None; }
+        if module != f.module && layouts.refinement(ty).is_none() { return None; }
         let memory = heap_invariant(invariants);
         if memory { return None; }
         let fields = layouts.get(ty)?.fields.iter().map(|field| field.name.clone()).collect();

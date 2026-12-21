@@ -129,12 +129,18 @@ impl Resolve<'_>{
             a::Expression::Integer(n) if *n<=9223372036854775808=>Math::Int((*n as i128).wrapping_neg() as i64),
             a::Expression::Integer(_)=>return Err(error("function contracts integer literal exceeds the range of I64")),
             _=>Math::Sub(Box::new(Math::Int(0)),Box::new(self.math(v,depth+1)?))},
+        a::Expression::Name(n) if n=="result" && self.ensures && !self.result
+            && let Some((path,ty))=(self.field)(RESULT,&["#refinement"],false) =>
+                Math::Field{root:RESULT,path,ty,before:false},
         a::Expression::Name(n) if n=="result"=>{if !self.result{return Err(error("function contracts name `result` only in ensures, and only when it is a number or Bool"));}if self.bool_result{return Err(error("function contracts compare numbers; a Bool is a proposition"));}Math::Result},
         a::Expression::Name(n) if self.arm.as_ref().is_some_and(|(name,_)|name==n)=>{let arm=format!("#arm{}",self.arm.as_ref().map(|(_,k)|*k).unwrap_or(0));
             let(path,ty)=(self.field)(RESULT,&[arm.as_str()],false).ok_or_else(||error("function contracts read the value a variant holds when it is a number, or its number fields"))?;
             if matches!(ty,super::logical_body::Ty::Bool){return Err(error("function contracts compare numbers; a Bool is a proposition"));}
             Math::Field{root:RESULT,path,ty,before:false}},
         a::Expression::Name(n)=>{let id=*self.scope.get(n).ok_or_else(||error("function contracts clause name is not a parameter"))?;if self.bools.contains(&id){return Err(error("function contracts compare numbers; a Bool is a proposition"));}
+            if !self.scalars.contains(&id) && let Some((path,ty))=(self.field)(id,&["#refinement"],false) {
+                return Ok(Math::Field{root:id,path,ty,before:self.ensures});
+            }
             if !self.scalars.contains(&id){return Err(error("function contracts name only numbers and Bools; they read a record through a method that returns one of its fields, as in `items.len()`"));}Math::Binding(id)},
         a::Expression::Call(c,args) if matches!(&c.kind, a::Expression::Name(n) if n == "variant_index") => {
             let [target] = args.as_slice() else { return Err(error("variant_index takes one named sum or field")); };

@@ -340,3 +340,32 @@ pass the result to another such function before matching the closed
 sum. Each variable stands for fields or for tags. Unknown variants
 cannot be matched inside the generic body. The compiler determines
 the layout of each instance statically.
+
+### Named ranges and nonzero values
+
+```wy
+type NonZero = U64 where self != 0
+
+fn divide(n: U64, divisor: NonZero) -> U64:
+    ensures divisor != 0
+    proof:
+        auto
+    return n / divisor
+```
+
+A refinement is a distinct type. The base may be `U8`, `U16`, `U32`
+or `U64`. Give a value of the base type where `NonZero` is expected
+and the existing proof checker requires evidence for `self != 0`.
+A branch that rules out zero can provide it. A failed proof stops
+compilation. There is no generated predicate test.
+
+Reads and arithmetic use the base value. An assignment, including
+through `&mut NonZero`, needs evidence again when assigning a scalar.
+A reference to a refined value cannot be used as `&mut U64`.
+Trait aliases can require a particular refinement as an associated
+type. Trait selection uses its name and never asks a prover.
+
+A fixed bound such as `type Slot = U64 where self < 3` continues to
+hold when a vector shrinks. It says nothing about the vector's current
+length. Handle the error from `get` or prove a bound for the current
+collection. See `tests/fixtures/refinements/vec.wy`.

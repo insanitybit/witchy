@@ -101,6 +101,7 @@ mod properties;
 mod flow;
 mod rearrangement;
 mod methods;
+mod refinement;
 mod impls;
 // The key law from the shape of Eq, HashKey and Equivalent bodies (docs/plan-derive-laws.md).
 mod key_law;

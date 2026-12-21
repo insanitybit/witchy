@@ -225,6 +225,9 @@ fn failure(goal: &Goal, message: String) -> Failure {
     }
 }
 fn call_refusal(function: &str, callee: &str) -> String {
+    if let Some(name) = callee.strip_prefix("#refine#") {
+        return format!("proof failed: conversion to `{name}` in `{function}`");
+    }
     if let Some(name) = super::static_eval::constant(function) {
         return format!("proof failed: in constant `{name}`, a call to `{callee}` does not establish the callee's `requires`");
     }
@@ -339,6 +342,7 @@ pub(super) fn explain(program: &a::Program, source: &str, refusal: Refusal) -> O
                 for clause in &clauses { super::compiler_diagnostic!("  not proved: requires {clause}"); }
                 let at = call_place(program, &failure.function, callee, failure.site).or_else(|| function_place(&failure.function));
                 let shown = match clauses.as_slice() {
+                    [one] if callee.starts_with("#refine#") => format!("conversion to `{}` requires {one}", &callee[8..]),
                     [] => format!("this call to `{callee}` does not establish the callee's `requires`"),
                     [one] => format!("this call to `{callee}` does not establish the callee's `requires {one}`"),
                     many => format!("this call to `{callee}` does not establish the callee's {}", many.iter().map(|c| format!("`requires {c}`")).collect::<Vec<_>>().join(" and ")),

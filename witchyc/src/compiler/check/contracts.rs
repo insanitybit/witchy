@@ -40,6 +40,9 @@ impl Checker<'_> {
     /// fields are named only in its own file, as its methods are the way to read it elsewhere.
     pub(super) fn clause_field(&self, local: u32, names: &[&str], starred: bool) -> Option<(Vec<u32>, Ty)> {
         let mut ty = if local == crate::compiler::contract::RESULT { self.result } else { self.locals.get(local as usize)?.ty };
+        if names == ["#refinement"] && !starred {
+            return self.layouts.refinement(ty).map(|(_,base)| (vec![0], base));
+        }
         let mut shared = matches!(ty, Ty::Borrow { mutable: false, .. });
         match ty { Ty::Borrow { pointee, .. } if local != crate::compiler::contract::RESULT => ty = pointee.ty(), _ if starred || names.is_empty() => return None, _ => {} }
         let mut path = Vec::new();
@@ -171,6 +174,11 @@ impl Checker<'_> {
                 continue;
             }
             let (home,name)=crate::compiler::spec_expand::member_scope(name);
+            if name == "#scalar" && let Some((_,base)) = self.layouts.refinement(ty) {
+                path.push(0);
+                ty = base;
+                continue;
+            }
             if !self.sealed_reach(ty) && (home.is_none() || self.layouts.sealed_in(ty)!=home) { return None; }
             // `xs[k]`, a literal index into a fixed array, is a step of its own (scalar_vc's
             // `ELEMENT`), below the array's length.

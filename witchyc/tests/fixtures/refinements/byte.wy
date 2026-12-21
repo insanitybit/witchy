@@ -1,0 +1,8 @@
+import console
+type Slot = U8 where self < 3
+fn lookup(i: Slot) -> U8:
+    let values: U8 = i + 41
+    return values
+fn main(console: Console<Write>):
+    if lookup(1) == 42:
+        console.print_int(42)

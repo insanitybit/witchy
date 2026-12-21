@@ -401,6 +401,7 @@ impl Checker<'_> {
                 let scalar = if matches!((left_hint, right_hint), (Some(Ty::Unsigned(s)), Some(Ty::U64)) | (Some(Ty::U64), Some(Ty::Unsigned(s))) if s.is_size()) {
                     Ty::U64
                 } else { scalar };
+                let scalar = self.layouts.refinement(scalar).map_or(scalar, |(_,base)| base);
                 // I64 has its own operations: both sides are I64, and no proof reads the result.
                 let signed = match *op { "+" => Some(Signed::Add), "-" => Some(Signed::Sub), "*" => Some(Signed::Mul), "/" => Some(Signed::Div), "%" => Some(Signed::Rem),
                     "==" => Some(Signed::Eq), "!=" => Some(Signed::Ne), "<" => Some(Signed::Lt), "<=" => Some(Signed::Le), ">" => Some(Signed::Gt), ">=" => Some(Signed::Ge), _ => None };
