@@ -9668,3 +9668,18 @@ against its interval. Only the kind and value determine a closed key.
 The loan exporter transfers an open term only within its owning scope.
 The library image includes the table and uses the compiler stamp for
 invalidation. The independent scalar model runs offline.
+
+## Method premises and conditional helpers (2026-12-21)
+
+Classify a default by the scope of the parameter its clause constrains.
+Direct constraints on inherited slots keep the receiver helper semantics.
+A method's own const predicate or a constructed premise can be part of
+an overridable signature. Substitute the trait inputs, receiver, outputs
+and renamed method slots into the required premises. Check equality of
+the conjunctions, including argument kinds and any qualifier. An impl
+cannot strengthen a premise. Apply the same substitution to a default
+forwarder. Keep its method slots separate from the inherited slots.
+
+An explicit argument at a conditional helper call belongs to the
+selected helper. Match the full generated function name against the
+registered owner and the original method at that call site.

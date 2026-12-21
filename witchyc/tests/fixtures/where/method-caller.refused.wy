@@ -1,0 +1,26 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        self.payload
+trait Sink<V>:
+    fn put<T>(self: &Self, e: &Event<T>) -> U64 where Event<T>: Encode, Event<V>: Encode
+    fn accept<T>(self: &Self, e: &Event<T>) -> U64 where Event<T>: Encode, Event<V>: Encode:
+        self.put(e)
+type Log:
+    offset: U64
+impl Sink<U64> for Log:
+    fn put<U>(self: &Log, e: &Event<U>) -> U64 where Event<U>: Encode, Event<U64>: Encode:
+        self.offset + e.encode()
+
+fn forward<T, S: Sink<U64>>(s: &S, e: &Event<T>) -> U64 where Event<T>: Encode, Event<U64>: Encode:
+    s.accept(e)
+
+fn main(console: Console<Write>):
+    let e: Event<Bool> = Event(false)
+    let log = Log(2)
+    console.print_int(forward(&log, &e))
+    console.print_int(log.accept(&e))

@@ -669,10 +669,21 @@ a `nosuspend` bound.
 A shared helper can place additional requirements on the receiver.
 Its `where` clauses may bound `Self` and its associated types further (`where Self:
 Discard, Self.Item: Show`), so one method asks more of the type than the trait does, and
-a type that lacks it is refused at that call alone. A method with a body and a `where`
-clause is of this kind whether or not it has type parameters of its own, since what it
-asks is not what every impl has: `fn count(self: Self) -> U64 where Self: Discard`. This is how `import iter` gives every
-`Iterator` its chained methods ([wasm-iteration.md](wasm-iteration.md#chained-methods)).
+a type that lacks it is refused at that call alone. This is how `import iter`
+gives every `Iterator` its [chained methods](wasm-iteration.md#chained-methods).
+A direct requirement on `Self`, one of its associated types or a trait
+input makes the method a shared helper. The caller may still supply
+the method's own arguments, as in `it.scale<6>()`.
+
+A requirement on the method's own parameters remains part of an
+overridable signature. For example, the caller of
+`fn scale<const N: U64>(self: &Self) -> U64 where N >= 4` must prove the
+lower bound. An impl can rename `N` to `M` and must keep that bound.
+Constructed requirements such as `where Event<T>: Encode` work on
+required and default methods. The impl can reorder the requirements.
+Trait inputs in them use the types selected by the impl.
+See [trait-contract.wy](../tests/fixtures/const-generics/trait-contract.wy)
+and [method-input.wy](../tests/fixtures/where/method-input.wy).
 
 ## Impls for every type that meets a bound
 

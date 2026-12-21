@@ -1,0 +1,20 @@
+import console
+trait Extra:
+    fn value(self: &Self) -> U64
+trait Tool:
+    fn scale<const N: U64>(self: &Self) -> U64 where Self: Extra, N >= 4:
+        return self.value() * N
+
+type A:
+    x: U64
+impl Extra for A:
+    fn value(self: &A) -> U64:
+        self.x
+impl Tool for A
+
+fn delegate<T: Tool, const M: U64>(it: &T) -> U64 where M >= 6:
+    return it.scale<M>()
+fn main(console: Console<Write>):
+    let a = A(7)
+    console.print_int(a.scale<5>())
+    console.print_int(delegate<6>(&a))

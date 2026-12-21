@@ -217,7 +217,7 @@ fn written(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<a
 /// impl's types put in, and a body that calls the function holding the default's body
 /// (`parser::default_function`) with `Self` and the trait's parameters given. So the type has
 /// the method as it has its others, and whatever finds a type's methods finds it.
-fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target: &a::Type, trait_arguments: &[a::Type], module: u32, span: &std::ops::Range<usize>) -> a::Function {
+fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target: &a::Type, trait_arguments: &[a::Type], module: u32, span: &std::ops::Range<usize>) -> Result<a::Function, Diagnostic> {
     let mut method = signature.clone();
     method.required = false;
     method.module = module;
@@ -225,12 +225,14 @@ fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target:
     method.span = span.clone();
     for (_, ty) in &mut method.parameters { *ty = for_type(ty, &header.names); }
     method.result = for_type(&method.result, &header.names);
+    for bs in &mut method.bounds { instantiate_bounds(bs, &header.names)?; }
+    instantiate_predicates(&mut method.predicates, &header.names)?;
     let given = std::iter::once(target).chain(trait_arguments).map(a::Type::render).chain(signature.generics.iter().filter(|g| !g.contains('#')).cloned()).collect::<Vec<_>>().join(", ");
     let at = |kind: a::Expression| a::Expr { kind, span: span.clone() };
     let callee = at(a::Expression::Name(format!("{}<{given}>", crate::parser::default_function(trait_name, &signature.name))));
     let call = at(a::Expression::Call(Box::new(callee), method.parameters.iter().map(|(name, _)| at(a::Expression::Name(name.clone()))).collect()));
     method.body = vec![if method.result == a::Type::Unit { a::Statement::Expr(call) } else { a::Statement::Return(Some(call), span.clone()) }];
-    method
+    Ok(method)
 }
 
 mod defaults;
@@ -260,6 +262,35 @@ fn instantiate_bounds(bounds: &mut [String], names: &BTreeMap<String, a::Type>) 
         *bound = a::Type::Named(head, terms).render();
     }
     Ok(())
+}
+
+fn instantiate_predicates(predicates: &mut [(a::Type, Vec<String>)], names: &BTreeMap<String, a::Type>) -> Result<(), Diagnostic> {
+    for (receiver, bounds) in predicates {
+        *receiver = for_type(receiver, names);
+        if let [test] = bounds.as_mut_slice() && test.starts_with("#test:") {
+            // Only the optional qualifying trait head can mention types.
+            if let Some(head) = test.splitn(6, ':').nth(5) && head.contains('<') {
+                let mut head = head.to_owned();
+                test.truncate(test.len() - head.len());
+                instantiate_bounds(std::slice::from_mut(&mut head), names)?;
+                test.push_str(&head);
+            }
+        } else {
+            instantiate_bounds(bounds, names)?;
+        }
+    }
+    Ok(())
+}
+
+fn predicate_keys(predicates: &mut [(a::Type, Vec<String>)], traits: &BTreeMap<String, Trait>, at: &std::ops::Range<usize>)
+    -> Result<BTreeSet<(String, String)>, Diagnostic> {
+    let mut keys = BTreeSet::new();
+    for (receiver, bounds) in predicates {
+        let root = receiver.render();
+        if !bounds.first().is_some_and(|s| s.starts_with("#test:")) { widen(&root, bounds, traits, at)?; }
+        for bound in bounds { keys.insert((root.clone(), bound.clone())); }
+    }
+    Ok(keys)
 }
 
 /// Whether any bound here may give or bind an associated type.
@@ -483,9 +514,6 @@ struct Header<'t> {
 fn matches_trait(header: &Header, traits: &BTreeMap<String, Trait>, methods: &mut [(a::Function, std::ops::Range<usize>)], span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
     for (method, at) in methods.iter_mut() {
         let Some(signature) = header.declared.methods.iter().find(|m| m.name == method.name) else { return Err(refuse(at, "this method is not one of the trait's")); };
-        if !method.predicates.is_empty() || !signature.predicates.is_empty() {
-            return Err(refuse(at, "a constructed method predicate needs a matching trait contract"));
-        }
         if method.generics.len() != signature.generics.len() || signature.any != method.any || signature.nosuspend != method.nosuspend || signature.callback_effects != method.callback_effects {
             return Err(refuse(at, "the method's generic parameters must match the trait's"));
         }
@@ -494,19 +522,23 @@ fn matches_trait(header: &Header, traits: &BTreeMap<String, Trait>, methods: &mu
             names.to_mut().insert(wanted.clone(), a::Type::Named(actual.clone(), Vec::new()));
         }
         for ((wanted, actual), param) in signature.bounds.iter().zip(&mut method.bounds).zip(&method.generics) {
-            let mut expected = Vec::new();
-            for bound in wanted {
-                if !bound.contains('<') { expected.push(bound.clone()); continue; }
-                let (name, args, bindings) = crate::parser::parse_bound(bound)?;
-                let inputs = args.iter().map(|arg| for_type(arg, &names)).chain(bindings.iter().map(|(key, ty)| a::Type::Named(format!("={key}"), vec![for_type(ty, &names)])));
-                expected.push(a::Type::Named(name, inputs.collect()).render());
-            }
+            let mut expected = wanted.clone();
+            instantiate_bounds(&mut expected, &names)?;
             widen(param, &mut expected, traits, at)?;
             if expected.len() != actual.len() || expected.iter().any(|b| !actual.contains(b)) {
                 return Err(refuse(at, "the method's generic bounds must match the trait's"));
             }
             // Slot order follows the signature even when bounds were reordered.
             *actual = expected;
+        }
+        if !method.predicates.is_empty() || !signature.predicates.is_empty() {
+            let mut required = signature.predicates.clone();
+            instantiate_predicates(&mut required, &names)?;
+            // A caller only has the signature premises. Match the entire
+            // conjunction, preserving qualified heads and lifetime binders.
+            if predicate_keys(&mut required, traits, at)? != predicate_keys(&mut method.predicates, traits, at)? {
+                return Err(refuse(at, "a constructed method predicate needs a matching trait contract"));
+            }
         }
         // Callers see only the trait's signature, so they could not be asked to establish more.
         if !method.requires.is_empty() { return Err(refuse(at, "an implementation of a trait method cannot add `requires`")); }
@@ -897,7 +929,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 for (mut method, _) in methods {
                     method.name = name(&trait_name, &method.name);
                     let prefix = 1 + generics.len() + outputs.len();
-                    if !method.generics.is_empty() {
+                    if !method.generics.is_empty() || !method.predicates.is_empty() {
                         widen_all(&method.generics, &mut method.bounds, &traits, &method.span)?;
                         project_function(&mut method, &traits, &program.data_bounds)?;
                         for p in &mut method.projections { p.parameter += prefix as u32; }
@@ -1076,7 +1108,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         let module = file(&methods, &span);
                         for signature in declared.methods.iter().filter(|m| declared.defaults.contains(&m.name)) {
                             if methods.iter().any(|(given, _)| given.name == signature.name) { continue; }
-                            methods.push((defaulted(trait_name, signature, &header, &target, &trait_arguments, module, &span), span.clone()));
+                            methods.push((defaulted(trait_name, signature, &header, &target, &trait_arguments, module, &span)?, span.clone()));
                         }
                     }
                     // A trait with type parameters, or one of two that give the type a method
@@ -1179,7 +1211,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                             },
                         }
                     }
-                    if implements.is_some() && !method.generics.is_empty() {
+                    if implements.is_some() && (!method.generics.is_empty() || !method.predicates.is_empty()) {
                         let inherited = std::mem::take(&mut method.projections);
                         project_function(&mut method, &traits, &program.data_bounds)?;
                         for item in &mut method.projections { item.parameter += generics.len() as u32; }

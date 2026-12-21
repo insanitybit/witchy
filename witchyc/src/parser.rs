@@ -1188,7 +1188,10 @@ impl Parser {
     /// an associated type the parameter's bounds give, which the list cannot say: it is kept
     /// among the parameter's bounds as `.Item: Show` until its type parameter is made
     /// (methods.rs `project`).
-    fn where_clauses(&mut self, generics: &[String], any: &mut [bool], bounds: &mut [Vec<String>], lifetimes: &mut Lifetimes, mut predicates: Option<&mut Vec<(Type, Vec<String>)>>) -> Result<(), Diagnostic> {
+    fn where_clauses(&mut self, generics: &[String], any: &mut [bool], bounds: &mut [Vec<String>], lifetimes: &mut Lifetimes, mut predicates: Option<&mut Vec<(Type, Vec<String>)>>) -> Result<usize, Diagnostic> {
+        // Return the first parameter slot with a direct requirement.
+        // Only the leading trait slots can narrow a provided receiver.
+        let mut first = generics.len();
         loop {
             let at = self.token().span.clone();
             if matches!(&self.token().kind, Kind::Name(name) if name == "for") && matches!(self.peek_token(self.cursor+1).map(|t| &t.kind), Some(Kind::Symbol("<"))) {
@@ -1215,6 +1218,7 @@ impl Parser {
                     Type::Named(name, args) if name.contains('.') && args.iter().all(|t| matches!(t, Type::Lifetime(_))) => {
                         let (root, path) = name.split_once('.').unwrap();
                         let Some(i) = generics.iter().position(|g| g == root) else { return Err(self.error("a higher-ranked output needs a type parameter receiver")); };
+                        first = first.min(i);
                         bounds[i].push(format!(".{path}<{}>: {}", used.join(","), more.join(WHERE_BETWEEN)));
                     }
                     Type::Borrow { mutable, inner, lifetime: Some(_) } if used.len() == 1 && predicates.is_some() => {
@@ -1246,6 +1250,8 @@ impl Parser {
                     && let Some(item) = path.strip_prefix("#as:")
                     && let [root, head] = parts.as_slice()
                     && let Some(test) = self.constant_test(item)? {
+                    if let Type::Named(name, args) = root && args.is_empty()
+                        && let Some(i) = generics.iter().position(|n| n == name) { first = first.min(i); }
                     terms.push((root.clone(), vec![format!("{test}:{}", head.render())]));
                     if !self.symbol(",") || matches!(self.token().kind, Kind::Symbol(":") | Kind::Newline) { break; }
                     continue;
@@ -1263,6 +1269,7 @@ impl Parser {
                 let Some(index) = generics.iter().position(|g| *g == name) else {
                     return Err(Diagnostic::new("W0100", at, format!("a `where` clause bounds a type parameter declared here, or an associated type of one (`T: Eq`, `I.Item: Show`): `{name}` is not one")));
                 };
+                first = first.min(index);
                 let output = if self.symbol(".") {
                     let mut path = self.name()?;
                     while self.symbol(".") { path.push('.'); path.push_str(&self.name()?); }
@@ -1304,7 +1311,7 @@ impl Parser {
             // `where T: Eq,` then the `:` of the block.
             if matches!(self.token().kind, Kind::Symbol(":") | Kind::Newline) { break; }
         }
-        Ok(())
+        Ok(first)
     }
     /// One argument of a bound's trait: a type, or `Name = Type`, an associated type bound to
     /// one (kept as the argument `=Name<Type>`, which no source spells; methods.rs takes it out).
@@ -1894,26 +1901,14 @@ impl Parser {
                 if !self.keyword("fn") { return Err(self.error("a trait lists method signatures: `fn name(self: &Self) -> Type`")); }
                 // A method with a body is a default: an impl that leaves it out has it.
                 let provided = self.default_method_ahead();
-                // One with a `where` clause is not every implementation's: it is the trait's
-                // alone because its receiver may need additional bounds.
-                let narrowed = provided && {
-                    let mut at = self.cursor;
-                    loop {
-                        match &self.read_token(at).kind {
-                            Kind::Newline | Kind::End => break false,
-                            Kind::Name(word) if word == "where" => break true,
-                            _ => at += 1,
-                        }
-                    }
-                };
                 if provided { self.default_method_tokens(&name, &generics); }
-                let mut method = self.function()?;
+                let mut method = self.function_with_trait(if provided { 1 + generics.len() } else { 0 })?;
                 method.pure = pure;
                 // A signature, or one with a contract its implementations prove and its callers
                 // rely on: clauses and no body.
                 if !method.required && method.body.is_empty() && !(method.requires.is_empty() && method.ensures.is_empty()) { method.required = true; }
                 if provided {
-                    if let Some(signature) = self.default_method(&name, &generics, method, &method_span, narrowed)? {
+                    if let Some(signature) = self.default_method(&name, &generics, method, &method_span)? {
                         defaults.push(signature.name.clone());
                         methods.push((signature, method_span));
                     }
@@ -2600,12 +2595,12 @@ impl Parser {
     /// What a default method parsed so (`default_method_tokens`) is: the function that holds
     /// its body ([`default_function`]), among the program's functions, and the signature the
     /// trait lists, with `Self` as its implementations write it.
-    fn default_method(&mut self, trait_name: &str, generics: &[String], mut function: Function, at: &std::ops::Range<usize>, narrowed: bool) -> Result<Option<Function>, Diagnostic> {
+    fn default_method(&mut self, trait_name: &str, generics: &[String], mut function: Function, at: &std::ops::Range<usize>) -> Result<Option<Function>, Diagnostic> {
         if function.required || function.body.is_empty() { return Err(Diagnostic::new("W0100", at.clone(), "a trait's default method has a body: statements after its clauses")); }
         let inherited = 1 + generics.len();
         // A narrowed helper is available only where its extra premises hold.
         // A call reaches the helper directly (check/methods.rs `provided`).
-        if narrowed {
+        if function.inherited > 0 {
             function.name = default_function(trait_name, &function.name);
             function.public = true;
             self.extra.push(Declaration::Function(function));
@@ -2636,6 +2631,10 @@ impl Parser {
         signature.nosuspend.drain(..inherited.min(signature.nosuspend.len()));
         for (_, ty) in &mut signature.parameters { *ty = written(ty); }
         signature.result = written(&signature.result);
+        for (ty, _) in &mut signature.predicates { *ty = written(ty); }
+        for b in signature.bounds.iter_mut().chain(signature.predicates.iter_mut().map(|(_, bs)| bs)).flatten() {
+            if b.contains(DEFAULT_SELF) { *b = b.replace(DEFAULT_SELF, "Self"); }
+        }
         function.name = default_function(trait_name, &function.name);
         function.public = true;
         self.extra.push(Declaration::Function(function));
@@ -2691,11 +2690,12 @@ impl Parser {
         Ok(Some(["$case$", &types.join(",")].concat()))
     }
 
-    fn function(&mut self) -> Result<Function, Diagnostic> {
+    fn function(&mut self) -> Result<Function, Diagnostic> { self.function_with_trait(0) }
+    fn function_with_trait(&mut self, trait_slots: usize) -> Result<Function, Diagnostic> {
         // A method's own type and lifetime parameters are not in scope in the next method.
         let outer = self.generic_scope.len();
         let outer_lifetimes = self.lifetime_scope.len();
-        let function = self.function_inner();
+        let function = self.function_inner(trait_slots);
         self.generic_scope.truncate(outer);
         self.lifetime_scope.truncate(outer_lifetimes);
         function
@@ -2729,7 +2729,7 @@ impl Parser {
         Ok(Type::Named("#OpaqueResult".into(), bounds))
     }
 
-    fn function_inner(&mut self) -> Result<Function, Diagnostic> {
+    fn function_inner(&mut self, trait_slots: usize) -> Result<Function, Diagnostic> {
         let start = self.token().span.clone();
         let module = self.module();
         let name = self.name()?;
@@ -2806,10 +2806,14 @@ impl Parser {
         // A parameter made generic by the signature has `nosuspend` where its function type says so.
         nosuspend.resize(generics.len(), false);
         let mut predicates = Vec::new();
-        if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes, Some(&mut predicates))?; }
+        // A requirement on Self or a trait input yields a conditional
+        // helper. Method parameters belong to the overridable signature.
+        let inherited = if self.keyword("where") && self.where_clauses(
+            &generics, &mut any, &mut bounds, &mut lifetimes, Some(&mut predicates),
+        )? < trait_slots { trait_slots } else { 0 };
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
+            return Ok(Function { predicates, const_fn: false, name, generics, inherited, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
         let (requires, ensures, keeps, body) = self.nested(|parser| {
             parser.open_block()?;
@@ -2846,7 +2850,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { predicates, const_fn: false, name, generics, inherited: 0, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
+        Ok(Function { predicates, const_fn: false, name, generics, inherited, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;

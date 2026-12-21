@@ -71,8 +71,12 @@ impl Checker<'_> {
     pub(super) fn written_types(&mut self, name: &str, at: &std::ops::Range<usize>) -> Option<Vec<Ty>> {
         let (called, types, taken) = self.type_arguments.get_mut(&(at.start, at.end))?;
         let last = name.rsplit('.').next().unwrap_or(name);
-        // A default method's function is called by its whole name (`Trait#method`, methods.rs).
-        if name != called && last.split(['#', '@']).next() != Some(called.as_str()) { return None; }
+        // A generated wrapper calls the default by its entire name.
+        // A conditional helper is selected by its public method name.
+        if name != called && last.split(['#', '@']).next() != Some(called.as_str()) {
+            let (owner, method) = name.rsplit_once('#')?;
+            if method != called || !self.defaults.get(method)?.iter().any(|t| t == owner) { return None; }
+        }
         *taken = true;
         Some(types.clone())
     }

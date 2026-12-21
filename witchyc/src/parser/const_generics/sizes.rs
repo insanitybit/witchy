@@ -224,6 +224,9 @@ fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
                 read(i + 1, i + 1 + len)?;
             }
         } else if word(Some(token)).is_some_and(|name| patterns.contains(name) || (i > 0 && symbol(tokens.get(i-1), ".")))
+            // A declaration introduces binders. In particular, a plus
+            // between their trait bounds is not an arithmetic operator.
+            && (i == 0 || !matches!(word(tokens.get(i-1)), Some("fn" | "type" | "trait" | "gen")))
             && symbol(tokens.get(i+1), "<")
             && let Some((close, commas)) = super::list(tokens, i + 1) {
             let mut start = i + 2;

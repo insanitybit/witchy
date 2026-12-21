@@ -1,0 +1,24 @@
+import console
+
+trait Meter:
+    fn scale<const N: U64>(self: &Self) -> U64 where N >= 4
+    fn count<const W: U64>(self: &Self) -> U64 where W >= 4:
+        return self.scale<W>()
+
+type A:
+    x: U64
+
+impl Meter for A:
+    fn scale<const M: U64>(self: &A) -> U64 where M >= 4:
+        return self.x * M
+    fn count<const R: U64>(self: &A) -> U64 where R >= 4:
+        self.x + R
+
+fn delegate<T: Meter, const P: U64>(it: &T) -> U64 where P >= 6:
+    return it.count<P>()
+
+fn main(console: Console<Write>):
+    let a = A(7)
+    console.print_int(a.scale<4>())
+    console.print_int(a.count<5>())
+    console.print_int(delegate<6>(&a))
