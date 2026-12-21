@@ -583,7 +583,7 @@ pub fn build_measured(
 pub fn caps_by_file(input: &std::path::Path) -> Result<String, String> {
     let (source, parts) = files::read_bundle(input)?;
     let (logical, main_parameters) = checked_bundle(&source, &parts)?;
-    Ok(caps::by_file(&logical, main_parameters, &files::names(&parts, &here())))
+    Ok(caps::by_file(&files::uses(&logical, main_parameters, &parts, &here())))
 }
 /// `wasm-caps --policy POLICY PROGRAM`: the violations of a per-file authority policy (caps.rs
 /// `check_policy`); an empty list means the program fits it.
@@ -597,7 +597,7 @@ fn caps_policy_of(policy: &std::path::Path, source: &str, parts: &[files::Part])
     let (logical, main_parameters) = checked_bundle(source, parts)?;
     // A policy names files from where it is kept, wherever the check runs from.
     let base = beside(policy);
-    let mut violations = caps::check_policy(&caps::file_uses(&logical, main_parameters, &files::names(&parts, &base)), &text)?;
+    let mut violations = caps::check_policy(&files::uses(&logical, main_parameters, &parts, &base), &text)?;
     violations.extend(caps::check_digests(&files::digests(parts, &base)?, &text)?);
     Ok(violations)
 }
@@ -619,14 +619,13 @@ pub fn review(input: &std::path::Path, mode: Review, frozen: bool) -> Result<(St
         .map_err(|e| files::render(source, parts, &e))?;
     let (logical, main_parameters) = for_caps(checked, source, parts);
     let base = beside(input);
-    let names = files::names(parts, &base);
-    let uses = caps::file_uses(&logical, main_parameters, &names);
+    let uses = files::uses(&logical, main_parameters, parts, &base);
     let releases = if frozen { Some(files::frozen_release_digests(input)?) } else { None };
     let digests = files::merge_release_digests(files::digests(parts, &base)?, releases.as_deref())?;
     if mode == Review::Draft { return Ok((caps::draft_for_author(&uses, &digests)?, Vec::new())); }
     let path = input.with_extension("policy");
     let Some(policy) = &snapshot.policy else {
-        return Ok((caps::by_file(&logical, main_parameters, &names), vec![format!("{} is missing", path.display())]));
+        return Ok((caps::by_file(&uses), vec![format!("{} is missing", path.display())]));
     };
     if mode == Review::Accept { return caps::accept(&uses, &digests, policy); }
     let mut violations = caps::check_policy(&uses, policy)?;
@@ -634,7 +633,7 @@ pub fn review(input: &std::path::Path, mode: Review, frozen: bool) -> Result<(St
     if let Some(releases) = &releases {
         for found in caps::check_release_digests(releases, policy)? { if !violations.contains(&found) { violations.push(found); } }
     }
-    Ok((caps::by_file(&logical, main_parameters, &names), violations))
+    Ok((caps::by_file(&uses), violations))
 }
 /// The directory a file is in (`.` for a bare name).
 fn beside(path: &std::path::Path) -> std::path::PathBuf {
@@ -656,7 +655,7 @@ pub fn caps_draft_policy(input: &std::path::Path) -> Result<String, String> {
     let (logical, main_parameters) = checked_bundle(&source, &parts)?;
     // Drafted to be kept beside the program, as `PROGRAM.policy`, which every build then applies.
     let base = beside(input);
-    caps::draft_policy(&caps::file_uses(&logical, main_parameters, &files::names(&parts, &base)), &files::digests(&parts, &base)?)
+    caps::draft_policy(&files::uses(&logical, main_parameters, &parts, &base), &files::digests(&parts, &base)?)
 }
 pub fn caps_file(input: &std::path::Path) -> Result<String, String> {
     let (logical, main_parameters) = checked_for_caps(input)?;

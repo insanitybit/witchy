@@ -130,7 +130,9 @@ pub(super) fn report(program: &Program, main_parameters: usize) -> String {
 /// the bundle has one, with `functions: 0` where `main` reaches none.
 pub(super) struct FileUse { pub file: String, pub functions: usize, pub authority: BTreeSet<String>, pub unchecked: Vec<String>, pub contracts: usize,
     /// Those of `unchecked` whose function has no contract, so no proof of its own.
-    pub unproved: Vec<String> }
+    pub unproved: Vec<String>,
+    /// Whether this is the entry of a package whose C code the build takes (files.rs `uses`).
+    pub c: bool }
 
 pub(super) fn file_uses(program: &Program, main_parameters: usize, files: &[String]) -> Vec<FileUse> {
     let footprint = footprint(program, main_parameters);
@@ -147,15 +149,16 @@ pub(super) fn file_uses(program: &Program, main_parameters: usize, files: &[Stri
         let unchecked = here.iter().filter(|f| super::record_state::has_unchecked_operations(&f.body)).map(|f| f.name.clone()).collect::<Vec<_>>();
         let contracts = here.iter().filter(|f| f.contract.is_some()).count();
         let unproved = here.iter().filter(|f| f.contract.is_none() && super::record_state::has_unchecked_operations(&f.body)).map(|f| f.name.clone()).collect::<Vec<_>>();
-        out.push(FileUse { file: file.clone(), functions: here.len(), authority, unchecked, contracts, unproved });
+        out.push(FileUse { file: file.clone(), functions: here.len(), authority, unchecked, contracts, unproved, c: false });
     }
     out
 }
 
-pub(super) fn by_file(program: &Program, main_parameters: usize, files: &[String]) -> String {
+pub(super) fn by_file(uses: &[FileUse]) -> String {
     let mut out = String::new();
-    for used in file_uses(program, main_parameters, files) {
+    for used in uses {
         out.push_str(&format!("{}: {} reachable functions; can use {}\n", used.file, used.functions, if used.authority.is_empty() { "nothing".to_string() } else { used.authority.iter().cloned().collect::<Vec<_>>().join(", ") }));
+        if used.c { out.push_str(&format!("  {}\n", c_warning(&used.file))); }
         if used.contracts > 0 { out.push_str(&format!("  {} with a contract proved by Lean\n", used.contracts)); }
         if used.unchecked.is_empty() { out.push_str("  no unchecked memory operations\n"); }
         else {
@@ -168,6 +171,9 @@ pub(super) fn by_file(program: &Program, main_parameters: usize, files: &[String
     out
 }
 
+/// What a capability list cannot say of a package.
+fn c_warning(package: &str) -> String { format!("{package} includes C code that Witchy can't check") }
+
 /// `wasm-caps --draft-policy`: a policy the program fits as it is, one line per file with exactly
 /// what it uses, for its author to review, narrow and keep beside the program.
 pub(super) fn draft_policy(uses: &[FileUse], digests: &[(String, String)]) -> Result<String, String> {
@@ -178,7 +184,8 @@ pub(super) fn draft_policy(uses: &[FileUse], digests: &[(String, String)]) -> Re
         }
         let authority = if used.authority.is_empty() { "nothing".to_string() } else { used.authority.iter().cloned().collect::<Vec<_>>().join(", ") };
         let digest = digests.iter().find(|(name, _)| *name == used.file).map(|(_, digest)| format!(" ; digest {digest}")).unwrap_or_default();
-        out.push_str(&format!("{}: {authority}{}{digest}\n", used.file, if used.unchecked.is_empty() { " ; no unchecked" } else { "" }));
+        if used.c { out.push_str(&format!("# {}: review its c/ directory.\n", c_warning(&used.file))); }
+        out.push_str(&format!("{}: {authority}{}{}{digest}\n", used.file, if used.unchecked.is_empty() { " ; no unchecked" } else { "" }, if used.c { " ; c" } else { "" }));
     }
     Ok(out)
 }
@@ -236,8 +243,9 @@ pub(super) fn accept(uses: &[FileUse], files: &[(String, String)], policy: &str)
 /// `; no unchecked` forbids unchecked memory operations there. A file no line covers is a
 /// violation itself. Returns the violations, one line each; none means the program fits.
 /// One line of a policy: the files it covers, what they may use (`None`: anything), whether
-/// unchecked operations are forbidden there, and the digest of the code it was reviewed for.
-struct Rule { prefix: String, allowed: Option<BTreeSet<String>>, no_unchecked: bool, digest: Option<String> }
+/// unchecked operations are forbidden there, whether its package may bring C code, and the
+/// digest of the code it was reviewed for.
+struct Rule { prefix: String, allowed: Option<BTreeSet<String>>, no_unchecked: bool, c: bool, digest: Option<String> }
 /// A policy's lines. A digest is a `sha384:` pin (the `witchy-2` profile). A bare 64-digit one,
 /// the SHA-256 pins written before it, is refused, never compared, unless `repinning`: a repin
 /// replaces it with the pin of the code as it is now, after its review.
@@ -250,7 +258,7 @@ fn rules_of(policy: &str, repinning: bool) -> Result<Vec<Rule>, String> {
         let Some((prefix, rest)) = line.rsplit_once(": ").or_else(|| line.strip_suffix(':').map(|p| (p, ""))) else { return Err(format!("policy line {}: `prefix: capabilities`", number + 1)); };
         let mut sections = rest.split(';');
         let allowed = sections.next().unwrap_or("").trim();
-        let (mut no_unchecked, mut digest) = (false, None);
+        let (mut no_unchecked, mut c, mut digest) = (false, false, None);
         for flag in sections.map(str::trim) {
             match flag.strip_prefix("digest ") {
                 Some(pin) if super::proof_digest::is_pin(pin) && digest.is_none() => digest = Some(pin.to_string()),
@@ -259,11 +267,12 @@ fn rules_of(policy: &str, repinning: bool) -> Result<Vec<Rule>, String> {
                     digest = Some(hex.to_string());
                 }
                 _ if flag == "no unchecked" && !no_unchecked => no_unchecked = true,
-                _ => return Err(format!("policy line {}: the flags are `; no unchecked` and `; digest sha384:<96 lowercase hex digits>`", number + 1)),
+                _ if flag == "c" && !c => c = true,
+                _ => return Err(format!("policy line {}: the flags are `; no unchecked`, `; c` and `; digest sha384:<96 lowercase hex digits>`", number + 1)),
             }
         }
         let set: Option<BTreeSet<String>> = match allowed { "*" => None, "nothing" | "" => Some(BTreeSet::new()), list => Some(list.split(", ").map(|c| c.trim().to_string()).collect()) };
-        rules.push(Rule { prefix: prefix.trim().to_string(), allowed: set, no_unchecked, digest });
+        rules.push(Rule { prefix: prefix.trim().to_string(), allowed: set, no_unchecked, c, digest });
     }
     Ok(rules)
 }
@@ -306,6 +315,12 @@ pub(super) fn check_policy(uses: &[FileUse], policy: &str) -> Result<Vec<String>
             if !extra.is_empty() { violations.push(format!("{} can use {}, which the policy does not allow", used.file, extra.join(", "))); }
         }
         if rule.no_unchecked && !used.unchecked.is_empty() { violations.push(format!("{} performs unchecked memory operations (in {}), which the policy forbids there", used.file, crate::diagnostic::source_spelling(&used.unchecked.join(", ")))); }
+        if used.c && !rule.c { violations.push(format!("{}: review its c/ directory, then add `; c` to its line", c_warning(&used.file))); }
+    }
+    // Approval of C code that is gone would cover C code added later.
+    for rule in rules.iter().filter(|rule| rule.c) {
+        let mut covered = uses.iter().filter(|used| rule_for(&rules, &used.file).is_some_and(|best| std::ptr::eq(best, rule))).peekable();
+        if covered.peek().is_some() && !covered.any(|used| used.c) { violations.push(format!("{} allows C code (`; c`) and has none: remove the flag", rule.prefix)); }
     }
     Ok(violations)
 }
@@ -762,7 +777,7 @@ fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
     #[test]
     fn accepting_pins_packages_and_never_grants() {
         let pin = |digit: &str| format!("sha384:{}", digit.repeat(96));
-        let used = |file: &str, functions: usize, authority: &[&str]| super::FileUse { file: file.into(), functions, authority: authority.iter().map(|s| s.to_string()).collect(), unchecked: Vec::new(), contracts: 0, unproved: Vec::new() };
+        let used = |file: &str, functions: usize, authority: &[&str]| super::FileUse { file: file.into(), functions, authority: authority.iter().map(|s| s.to_string()).collect(), unchecked: Vec::new(), contracts: 0, unproved: Vec::new(), c: false };
         let files = ["main.wy", "limits.wy", "@net", "@net/unused.wy"].iter().enumerate().map(|(i, name)| (name.to_string(), pin(&(i + 1).to_string()))).collect::<Vec<_>>();
         let uses = vec![used("main.wy", 2, &["Console<Write>"]), used("limits.wy", 0, &[]), used("@net", 1, &["Net"])];
         let (text, violations) = super::accept(&uses, &files, "main.wy: Console<Write>\n@net: Net  # reviewed").unwrap();
@@ -799,7 +814,7 @@ fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
     /// A policy holds each file to its longest matching line; a file no line covers may use nothing.
     #[test]
     fn a_policy_names_each_file_that_reaches_too_far() {
-        let used = |file: &str, authority: &[&str], unchecked: &[&str]| super::FileUse { file: file.into(), functions: 1, authority: authority.iter().map(|s| s.to_string()).collect(), unchecked: unchecked.iter().map(|s| s.to_string()).collect(), contracts: 0 , unproved: Vec::new()};
+        let used = |file: &str, authority: &[&str], unchecked: &[&str]| super::FileUse { file: file.into(), functions: 1, authority: authority.iter().map(|s| s.to_string()).collect(), unchecked: unchecked.iter().map(|s| s.to_string()).collect(), contracts: 0, unproved: Vec::new(), c: false };
         let uses = vec![used("<standard>/wasm-vec.wy", &["Allocator"], &["Vec.get"]), used("app/main.wy", &["Console<Write>", "Dir<Read>"], &[]), used("deps/config.wy", &["Allocator"], &[]), used("deps/net.wy", &["Net"], &[])];
         let policy = "<standard>/: *\napp/: *\ndeps/: Allocator ; no unchecked\n";
         assert_eq!(super::check_policy(&uses, policy).unwrap(), vec!["deps/net.wy can use Net, which the policy does not allow".to_string()]);
@@ -821,7 +836,7 @@ fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
     /// no other package whose name starts the same way.
     #[test]
     fn a_package_line_covers_the_package_and_nothing_else() {
-        let used = |file: &str| super::FileUse { file: file.into(), functions: 1, authority: ["Net".to_string()].into(), unchecked: Default::default(), contracts: 0 , unproved: Vec::new()};
+        let used = |file: &str| super::FileUse { file: file.into(), functions: 1, authority: ["Net".to_string()].into(), unchecked: Default::default(), contracts: 0, unproved: Vec::new(), c: false };
         let uses = vec![used("@cfg"), used("@cfg/util.wy"), used("@cfg-evil"), used("@cfgx/a.wy"), used("cfg")];
         let found = super::check_policy(&uses, "@cfg/: Net\ncfg/: Net\n").unwrap();
         assert_eq!(found, ["@cfg-evil", "@cfgx/a.wy", "cfg"].map(|f| format!("{f} is in no line of the policy")).to_vec());

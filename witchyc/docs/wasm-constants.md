@@ -94,6 +94,38 @@ Use the host built with this compiler for Wasm modules with frozen data.
 It validates the segments and rejects host writes to the reserved region.
 Witchy exposes only shared access.
 
+## Embedded files
+
+`embed NAME = "path"` makes a file's text a private `&'static str` constant.
+A `const fn` can then parse it during compilation.
+
+```witchy
+import vec
+embed SCHEMA = "schema/user.fields"
+
+const fn count_lines(text: &str) -> U64:
+    let bytes = text.as_bytes()
+    let mut count: U64 = 0
+    for i in 0..bytes.len():
+        if bytes[i] == 10:
+            count += 1
+    return count
+
+const FIELDS: U64 = count_lines(SCHEMA)
+```
+
+Put embeds after the file's imports and before its declarations. The path is
+relative to the file that has the line. The file is a regular UTF-8 file, not
+a symbolic link, and a package can embed only files in its own directory.
+Embedded text counts towards the 1 MiB limit on a program's source.
+
+The file is part of the build's input. Editing it rebuilds the program, and
+a package's policy digest covers what its files embed. To offer the text to
+other modules, write `pub const TEXT: &'static str = NAME`.
+
+A constant is data. To generate types or functions from a file, use a
+[build script](../../grimoire/docs/build-scripts.md).
+
 ## What can run
 
 Only `const fn` calls and supported primitive operations may participate,
@@ -108,7 +140,7 @@ issue a static error. Host operations, tasks, foreign calls, floating-point
 and packed operations are unavailable during evaluation. Early `static if`
 selection still controls which source is checked.
 
-The compiler limits each checked initializer to 2,000,000 steps, 64 calls on the
+The compiler limits each checked initializer to 50,000,000 steps, 64 calls on the
 stack, 8 MiB of live allocation storage, 262,144 live cells, 65,536 allocation
 identities, 16 MiB allocated cumulatively and 4 MiB of frozen output.
 Together the retained constant values have a 32 MiB limit per program.

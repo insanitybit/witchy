@@ -55,6 +55,10 @@ pub(super) fn request(
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        // The worker is told names, not which packages have C code: judge those here.
+        if snapshot.parts.iter().any(files::Part::has_c) {
+            return None;
+        }
         let pins = files::digests(&snapshot.parts, parent).ok()?;
         if !caps::check_digests(&pins, policy).ok()?.is_empty() {
             return None;

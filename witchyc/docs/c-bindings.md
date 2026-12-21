@@ -59,6 +59,22 @@ When a native program calls a C function, the compiler does this for each packag
 3. Links them after selecting the runtime object, then gives their runtime imports a second
    archive pass. On Linux it adds `-lm -lpthread -ldl`.
 
+The C compiler runs confined. It reads the system toolchain and the package's own
+staged `c/` tree, writes a private directory, and has no network. An `#include`, `#embed`
+or `.incbin` of any other file fails. The caller's environment, `CPATH` for instance, does
+not reach it. macOS uses `sandbox-exec`. Linux needs Landlock from Linux 6.2 or later, and
+the system's `/usr/bin/cc`. Where neither works, a program with package C code is refused.
+
+Nothing in a policy's capability list describes C, so the line of a package that has a
+`c/` tree in the build says so with `; c`:
+
+```text
+@sqlite3: Dir<Write> ; c ; digest sha384:...
+```
+
+A build without the flag is refused, and so is one where the flag's package has no C code.
+`witchyc review --draft` writes the flag. `--accept` never adds it.
+
 Compiled objects stay in the build's private staging directory and are not reused from a shared
 cache. The linker is made to select the Witchy runtime entrypoint, and package objects may not
 define `main`. Object validation refuses executable initializer section types regardless of their

@@ -122,7 +122,7 @@ fn reviewed_package_digest_includes_its_c_tree() {
     let fixture = Fixture::new();
     adder(&fixture, "");
     fs::write(fixture.0.join("main.wy"), "import \"@adder\"\n\nfn main():\n    adder.adder_low(1)\n").unwrap();
-    fs::write(fixture.0.join("main.policy"), "@adder: nothing\nmain.wy: nothing ; no unchecked\n").unwrap();
+    fs::write(fixture.0.join("main.policy"), "@adder: nothing ; c\nmain.wy: nothing ; no unchecked\n").unwrap();
     let accepted = Command::new(super::compiler_path()).current_dir(&fixture.0).env_clear()
         .args(["review", "--accept", "main.wy"]).output().unwrap();
     assert!(accepted.status.success(), "{accepted:?}");
@@ -148,7 +148,7 @@ import "@dormant"
 fn main():
     adder.adder_low(1)
 "#).unwrap();
-    fs::write(fixture.0.join("main.policy"), "@adder: nothing\n@dormant: nothing ; no unchecked\nmain.wy: nothing ; no unchecked\n").unwrap();
+    fs::write(fixture.0.join("main.policy"), "@adder: nothing ; c\n@dormant: nothing ; no unchecked ; c\nmain.wy: nothing ; no unchecked\n").unwrap();
     let built = build(&fixture, "only-reached", &["--target=native"]);
     assert!(built.status.success(), "{built:?}");
 }
@@ -374,4 +374,59 @@ fn c_code_reads_only_beneath_what_main_holds_once_it_confines() {
     assert!(run.status.success(), "{run:?}");
     let narrowed = if cfg!(target_os = "linux") { "0" } else { "1" };
     assert_eq!(String::from_utf8_lossy(&run.stdout), format!("1\n1\n0\n0\n{narrowed}\n1\n"), "{run:?}");
+}
+
+/// A package's C code reads its own files and the system's, by whichever way it names a path.
+#[test]
+fn c_code_cannot_take_in_a_file_from_outside_its_package() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    let secret = fixture.0.canonicalize().unwrap().join("secret.txt");
+    fs::write(&secret, "1\n").unwrap();
+    let path = secret.display();
+    for (way, code) in [
+        ("include", format!("int leak[] = {{\n#include \"{path}\"\n}};\n")),
+        ("parent", "int leak[] = {\n#include \"../../secret.txt\"\n};\n".to_string()),
+        ("embed", format!("const char leak[] = {{\n#embed \"{path}\"\n}};\n")),
+        ("incbin", format!("__asm__(\".incbin \\\"{path}\\\"\");\n")),
+    ] {
+        fs::write(fixture.0.join("adder/c/leak.c"), code).unwrap();
+        let built = build(&fixture, "adder-run", &["--target=native"]);
+        assert!(!built.status.success(), "{way}: {built:?}");
+        assert!(String::from_utf8_lossy(&built.stderr).contains("the C compiler refused it"), "{way}: {built:?}");
+        assert!(!fixture.0.join("adder-run").exists());
+    }
+    // Its own header, and the system's.
+    fs::write(fixture.0.join("adder/c/own.h"), "#define OWN 1\n").unwrap();
+    fs::write(fixture.0.join("adder/c/leak.c"), "#include <string.h>\n#include \"own.h\"\nint own = OWN;\n").unwrap();
+    let built = build(&fixture, "adder-run", &["--target=native"]);
+    assert!(built.status.success(), "{built:?}");
+}
+
+#[test]
+fn a_policy_says_that_a_package_has_c_code() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::write(fixture.0.join("main.wy"), "import \"@adder\"\n\nfn main():\n    adder.adder_low(1)\n").unwrap();
+    let policy = |text: &str| {
+        fs::write(fixture.0.join("main.policy"), text).unwrap();
+        let built = build(&fixture, "app", &["--target=native"]);
+        (built.status.success(), String::from_utf8_lossy(&built.stderr).into_owned())
+    };
+    let (built, said) = policy("@adder: nothing\nmain.wy: nothing\n");
+    assert!(!built && said.contains("@adder includes C code that Witchy can't check"), "{said}");
+    let (built, said) = policy("@adder: nothing ; c\nmain.wy: nothing\n");
+    assert!(built, "{said}");
+    let (built, said) = policy("@adder: nothing ; c\nmain.wy: nothing ; c\n");
+    assert!(!built && said.contains("main.wy allows C code (`; c`) and has none"), "{said}");
+    let review = |mode: &str| {
+        let made = Command::new(super::compiler_path()).current_dir(&fixture.0).env_clear().args(["review", mode, "main.wy"]).output().unwrap();
+        (made.status.success(), String::from_utf8(made.stdout).unwrap())
+    };
+    // A draft says so. Accepting new digests does not approve C code.
+    let (_, draft) = review("--draft");
+    assert!(draft.contains("# @adder includes C code") && draft.contains(" ; c ; digest sha384:"), "{draft}");
+    assert!(policy(&draft).0);
+    fs::write(fixture.0.join("main.policy"), "@adder: nothing\nmain.wy: nothing\n").unwrap();
+    assert!(!review("--accept").0);
 }

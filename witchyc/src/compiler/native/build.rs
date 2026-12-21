@@ -84,7 +84,7 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     // Refuse replacement of any input file, including an imported source.
     let existing = output.canonicalize();
     if let Ok(target) = &existing
-        && (snapshot.parts.iter().any(|part| &part.identity == target)
+        && (snapshot.parts.iter().any(|part| part.reads(target))
             || input.with_extension("policy").canonicalize().ok().as_ref() == Some(target)
             || manifest.and_then(|m| m.canonicalize().ok()).as_ref() == Some(target))
     {

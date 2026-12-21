@@ -9122,3 +9122,24 @@ there for another form:
 - **Given up:** until it confines, the program can read anything its user can; a program that never
   calls `confine` keeps that for its whole run.
 
+## Build inputs (2026-12-21)
+
+What a build takes in besides Witchy source. The whole design, with build scripts and releases, is
+`witchy-generic/BUILD-INPUTS-DESIGN.md`.
+
+- **`embed NAME = "path"` is a header line that becomes a text constant.** The bundler writes the constant on the
+  same line, so nothing after it moves, and `embed ` and `const ` have one width, so the name does not either. The
+  text is thus in the snapshot, the proofs' source and every cache key with no second path for it. Text only:
+  read-only bytes would need a data path of their own.
+- **A package file's pin covers what it embeds** (`embedding_pin`), as a package's covers its `c/` tree. A file that
+  embeds nothing keeps the pin it had. A staged release may hold a file that is neither Witchy nor C only if
+  one of its sources embeds it.
+- **One initializer may take 50,000,000 steps, from 2,000,000.** The old limit was for patterns: it stopped a
+  scan of a 300 KB file. The evaluator runs about 115 million steps a second, so the most one can take is half a second.
+- **Constant results are not kept on disk.** At that speed a store saves less than it risks: it could hand a build a wrong value.
+- **The C compiler is confined, and there is no fallback.** `.incbin` of any readable file put it in the program. A
+  package's C now reads the toolchain and its own staged tree (`native/link/confine.rs`). A dependency list
+  (`-MD`) was not enough: it leaves out `.incbin`.
+- **`; c` on a policy line approves a package's C code.** The pin covered the tree but nothing said it was
+  there. `review --accept` changes pins, never this flag. A flag on a package with no C code is refused, so that
+  approval does not wait for code added later. The native worker is told names only, so a program with package C code is judged and built in process.

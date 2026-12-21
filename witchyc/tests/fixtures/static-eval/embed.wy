@@ -1,0 +1,32 @@
+// A file as a constant, and a table computed from it.
+import console
+import vec
+embed FIELDS = "parts/user.fields"
+
+const fn count_lines(text: &str) -> U64:
+    let bytes = text.as_bytes()
+    let mut count: U64 = 0
+    for i in 0..bytes.len():
+        if bytes[i] == 10:
+            count += 1
+    return count
+
+const COUNT: U64 = count_lines(FIELDS)
+
+// Where each line starts.
+const STARTS: &'static [U64] = static(allocator):
+    let bytes = FIELDS.as_bytes()
+    let mut starts: Vec<U64> = Vec.new()
+    let mut fresh = true
+    for i in 0..bytes.len():
+        if fresh:
+            if let Err(_) = starts.push_mut(&allocator, i):
+                static error "cannot allocate the line table"
+        fresh = bytes[i] == 10
+    return starts.freeze()
+
+fn main(out: Console<Write>):
+    out.print_int(COUNT)
+    for start in STARTS:
+        out.print_int(*start)
+    out.write(FIELDS)
