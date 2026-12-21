@@ -84,7 +84,7 @@ pub(super) fn declarations(
     let mut secret_slots = Vec::new();
     // Each file's function names and sum variants, read once for the type parameter names
     // below (a scan of every declaration for each type parameter was the dearest part).
-    let mut named_in_file: Option<(BTreeSet<(u32, &str)>, BTreeSet<(u32, &str)>)> = None;
+    let mut named_in_file: Option<(Vec<(u32, &str)>, Vec<(u32, &str)>)> = None;
     // Scan every selected declaration before lowering any function. No proof,
     // contract, predicate or type declaration is silently eliminated.
     for declaration in &program.declarations {
@@ -114,29 +114,37 @@ pub(super) fn declarations(
             return Err(error("function conflicts with a type alias"));
         }
         if f.name=="main" && !f.generics.is_empty(){return Err(error("main cannot be generic"));}
-        let mut type_names=BTreeSet::new();
+        // Most signatures have zero to three binders. Keep a tree only
+        // for long lists, where a repeated prefix scan would be quadratic.
+        let mut type_names = (f.generics.len() > 16).then(BTreeSet::new);
         // A variant of another file's sum does not take a type parameter's name (review of a
         // program: `type Op: E` broke the library's `Result<T, E>`); one of this file's does.
         if !f.generics.is_empty() && named_in_file.is_none() {
-            let (mut functions, mut variants) = (BTreeSet::new(), BTreeSet::new());
+            let (mut functions, mut variants) = (Vec::with_capacity(program.declarations.len()), Vec::new());
             for d in &program.declarations {
                 match d {
-                    a::Declaration::Function(other) => { functions.insert((other.module, other.name.as_str())); }
+                    a::Declaration::Function(other) => { functions.push((other.module, other.name.as_str())); }
                     a::Declaration::Sum { variants: each, module, .. } => variants.extend(each.iter().map(|(v, _)| (*module, v.as_str()))),
                     _ => {}
                 }
             }
+            functions.sort_unstable();
+            variants.sort_unstable();
             named_in_file = Some((functions, variants));
         }
-        let own_variant=|name:&str| named_in_file.as_ref().is_some_and(|(_, variants)| variants.contains(&(f.module, name)));
-        for name in &f.generics {
-            let available=layouts.parameter_name_free_of_types(name)&&(layouts.parameter_name_available(name)||!own_variant(name));
+        let own_variant=|name:&str| named_in_file.as_ref().is_some_and(|(_, variants)| variants.binary_search(&(f.module, name)).is_ok());
+        for (position, name) in f.generics.iter().enumerate() {
+            let available=layouts.parameter_name_free_of_types(name)&&(!layouts.has_variant(name)||!own_variant(name));
+            let duplicate = match &mut type_names {
+                Some(seen) => !seen.insert(name),
+                None => f.generics[..position].contains(name),
+            };
             // A derive's method takes its type parameters from the deriving file (they are the
             // derive's words), so a private type of the recipe's file does not take the name.
             let home=program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module==f.module && f.name.split('.').next()==Some(d.target.as_str())).map_or(f.module,|d|d.module);
-            if (!available&&!program.private.get(name).is_some_and(|file|*file!=home))||name==&f.name||!type_names.insert(name)||f.parameters.iter().any(|(n,_)|n==name)
+            if (!available&&!program.private.get(name).is_some_and(|file|*file!=home))||name==&f.name||duplicate||f.parameters.iter().any(|(n,_)|n==name)
                 // A function of the parameter's own file: another file's `fn T()` does not take the name.
-                ||named_in_file.as_ref().is_some_and(|(functions, _)| functions.contains(&(f.module, name.as_str()))) {
+                ||named_in_file.as_ref().is_some_and(|(functions, _)| functions.binary_search(&(f.module, name.as_str())).is_ok()) {
                 return Err(error("duplicate or conflicting function type parameter"));
             }
         }
@@ -361,7 +369,8 @@ pub(super) fn declarations(
         // Any other contract, generic or not, is a claim about numbers (`scalar_vc`).
         // A method call is resolved by the receiver's type, after labels and defaults are put in
         // place, so a method's default could never be used.
-        if f.name.contains('.') && f.defaults.iter().any(Option::is_some) {
+        let has_defaults = f.defaults.iter().any(Option::is_some);
+        if has_defaults && f.name.contains('.') {
             return Err(error("a method's parameters have no defaults yet: only a function called by its name fills them"));
         }
         if signatures
@@ -395,7 +404,7 @@ pub(super) fn declarations(
                     home: program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module == f.module && f.name.split('.').next() == Some(d.target.as_str())).map_or(f.module, |d| d.module),
                     at: f.span.start,
                     names: f.parameters.iter().map(|(n, _)| n.clone()).collect(),
-                    defaults: f.defaults.clone(),
+                    defaults: if has_defaults { f.defaults.clone() } else { Vec::new() },
                     view: f.parameters.iter().map_while(|(n, t)| n.strip_prefix("self#").map(|field| (field.to_string(), matches!(t, a::Type::Borrow { mutable: true, .. })))).collect(),
                     reading,
                     keeps,

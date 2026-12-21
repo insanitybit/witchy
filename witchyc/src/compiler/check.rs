@@ -105,6 +105,7 @@ pub(super) struct Signature {
     /// The parameters' names, in order: what labels in a call name.
     pub(super) names: Vec<String>,
     /// Per parameter, the literal a call that leaves it out gives it.
+    // Empty for a signature with no defaults. Look up by parameter index.
     defaults: Vec<Option<a::Expr>>,
     /// A view receiver's fields, in order, with whether each is lent mutably
     /// (`self: Self { &mut count }`, docs/wasm-references.md).
@@ -164,7 +165,7 @@ pub(super) struct Shape {
 }
 impl Shape {
     pub(super) fn of(f: &a::Function) -> Self {
-        let parameter = |k: usize| f.parameters.get(k).map(|(n, _)| n.clone());
+        let parameter = |k: usize| f.parameters.get(k).map(|(n, _)| n.as_str());
         // `p.f.g` or `(*p).f.g`, as the field names; a method called with no argument on the way
         // (`p.items.len()`) is a step `len()`, read as what it returns.
         let path = |e: &a::Expr, of: &str| -> Option<Vec<String>> {
@@ -183,13 +184,13 @@ impl Shape {
             Some(steps)
         };
         // A `proof:` block runs nothing: a body is its other statements.
-        let runs: Vec<&a::Statement> = f.body.iter().filter(|statement| !matches!(statement, a::Statement::Proof(_))).collect();
-        let returned = match runs.as_slice() { [a::Statement::Return(Some(e), _)] => Some(e), _ => None };
+        let mut runs = f.body.iter().filter(|statement| !matches!(statement, a::Statement::Proof(_)));
+        let returned = match (runs.next(), runs.next()) { (Some(a::Statement::Return(Some(e), _)), None) => Some(e), _ => None };
         let first = parameter(0);
-        let projection = match (returned, &first) { (Some(e), Some(p)) if f.parameters.len() == 1 => path(e, p), _ => None };
-        let slice_index = match (returned, &first, parameter(1)) {
+        let projection = match (returned, first) { (Some(e), Some(p)) if f.parameters.len() == 1 => path(e, p), _ => None };
+        let slice_index = match (returned, first, parameter(1)) {
             (Some(e), Some(p), Some(q)) if f.parameters.len() == 2 => match &e.kind {
-                a::Expression::Index(sliced, at) if matches!(&at.kind, a::Expression::Name(n) if *n == q) => match &sliced.kind {
+                a::Expression::Index(sliced, at) if matches!(&at.kind, a::Expression::Name(n) if n == q) => match &sliced.kind {
                     a::Expression::Call(callee, arguments) if arguments.is_empty() => match &callee.kind {
                         a::Expression::Field(receiver, method) if matches!(&receiver.kind, a::Expression::Name(n) if n == p)
                             || matches!(&receiver.kind, a::Expression::Unary("*", inner) if matches!(&inner.kind, a::Expression::Name(n) if n == p)) => Some(method.clone()),
@@ -225,13 +226,12 @@ impl Shape {
             }
         }
         let straight = returned.is_some_and(plain);
-        let forwards = match (returned, &first) {
-            (Some(e), Some(p)) if f.parameters.len() == 1 => path(e, p).and_then(|mut steps| {
-                let method = steps.pop()?.strip_suffix("()")?.to_string();
-                (!steps.is_empty() && steps.iter().all(|step| !step.ends_with("()"))).then_some((steps, method))
-            }),
-            _ => None,
-        };
+        let forwards = projection.as_ref().and_then(|steps| {
+            let (last, fields) = steps.split_last()?;
+            let method = last.strip_suffix("()")?;
+            (!fields.is_empty() && fields.iter().all(|step| !step.ends_with("()")))
+                .then(|| (fields.to_vec(), method.to_string()))
+        });
         Shape { projection, slice_index, result_length, straight, forwards }
     }
 }

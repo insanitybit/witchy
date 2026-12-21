@@ -304,7 +304,7 @@ impl Checker<'_> {
         if let Some(given)=given{for (slot,ty) in written.into_iter().zip(given){solved[slot]=Some(ty);}}
         // A scalar context may read the base of a refined associated
         // output. Select that output first, then convert the value in expect.
-        let projected_scalar = matches!(sig.result, Ty::Param{..})
+        let projected_scalar = !sig.projections.is_empty() && matches!(sig.result, Ty::Param{..})
             && expected.is_some_and(|t| matches!(t, Ty::Unsigned(_)) || self.layouts.refinement(t).is_some())
             && sig.projections.iter().any(|p|p.ty==sig.result);
         if let Some(t)=expected && !projected_scalar {self.layouts.unify_input(sig.result,t,sig.definition,&sig.generics,&mut solved).map_err(|e| {
