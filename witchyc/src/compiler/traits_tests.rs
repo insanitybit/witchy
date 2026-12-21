@@ -786,7 +786,7 @@ fn main():
 ");
         let verdict = match super::parse(&source).and_then(|p| super::check::program(&p)) {
             Ok(_) => true,
-            Err(e) if e.message.contains("Layout.WIDTH") && e.message.contains("2..=4") => false,
+            Err(e) if e.message.contains(&format!("Layout<{wanted}>.WIDTH")) && e.message.contains("2..=4") => false,
             Err(e) => panic!("seed {seed}: {}\n{source}", e.message),
         };
         println!("constant-v1 {seed} {verdict}");

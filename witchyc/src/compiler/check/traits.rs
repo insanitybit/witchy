@@ -86,7 +86,14 @@ impl Checker<'_> {
                     premise.name, required.item, show(n))));
             }
         }
-        Err(error(format!("associated constant `{}.{}` must be in {}..={}",premise.name,required.item,required.lo,required.hi)))
+        let inputs = arguments.iter().map(|ty| match *ty {
+            Ty::Param { owner, index } if owner == self.definition => self.generics[index as usize].clone(),
+            _ => self.layouts.type_name(*ty).unwrap_or_else(|_| "_".into()),
+        }).collect::<Vec<_>>();
+        let head = if inputs.is_empty() { premise.name.clone() } else { format!("{}<{}>", premise.name, inputs.join(", ")) };
+        Err(Diagnostic::new("W0402", 0..0, format!(
+            "associated constant `{head}.{}` expected evidence for {}..={}, found no sufficient bound",
+            required.item, required.lo, required.hi)))
     }
     fn establish(&mut self, ty: Ty, name: &str, arguments: &[Ty], parent: Option<&Obligation<'_>>, universal: bool) -> Result<()> {
         let mut ancestor = parent;
