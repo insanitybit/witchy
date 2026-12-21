@@ -1,0 +1,14 @@
+pub trait Encode:
+    fn encode(self: &Self) -> U64
+pub type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+pub type Envelope<T>:
+    event: Event<T>
+pub trait Forward:
+    fn forward(self: &Self) -> U64
+impl<T> Forward for Envelope<T> where Event<T>: Encode:
+    fn forward(self: &Envelope<T>) -> U64:
+        return self.event.encode()

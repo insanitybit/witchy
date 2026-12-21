@@ -1,0 +1,15 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+type Checked<T> where Event<T>: Encode = U64
+fn render<T>(n: Checked<T>, e: &Event<T>) -> U64:
+    return n + e.encode()
+fn main(out: Console<Write>):
+    let seed: Checked<U64> = 2
+    let event = Event(true)
+    out.print_int(render(seed, &event))

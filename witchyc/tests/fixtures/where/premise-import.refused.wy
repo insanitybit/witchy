@@ -1,0 +1,11 @@
+import console
+import "parts/routing.wy"
+type Wrapper<T: Forward>:
+    x: T
+type Route<T>:
+    payload: Wrapper<Envelope<T>>
+fn run<T>(route: &Route<T>) -> U64:
+    return route.payload.x.forward()
+fn main(out: Console<Write>):
+    let r: Route<U64> = Route(Wrapper(Envelope(Event(42))))
+    out.print_int(run(&r))

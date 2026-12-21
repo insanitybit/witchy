@@ -1,0 +1,25 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+trait Store:
+    type Item
+    fn get(self: &Self) -> Self.Item
+type CellValue:
+    payload: U64
+impl Store for CellValue:
+    type Item = U64
+    fn get(self: &CellValue) -> U64:
+        return self.payload
+type Container<S: Store> where Event<S.Item>: Encode:
+    source: S
+fn emit<T: Store>(c: &Container<T>) -> U64:
+    let item: Event<T.Item> = Event(c.source.get())
+    return item.encode()
+fn main(out: Console<Write>):
+    let c: Container<CellValue> = Container(CellValue(42))
+    out.print_int(emit(&c))

@@ -2,7 +2,7 @@ use super::*;
 
 // Read an impl or function's requirements before forming the receiver
 // and result. Scalar equations use the same scoped terms in both.
-pub(super) fn requirements(
+pub(in crate::compiler) fn requirements(
     layouts: &mut Types,
     definition: FunctionId,
     names: &[String],
@@ -22,6 +22,7 @@ pub(super) fn requirements(
     for (index, bounds) in bounds.iter().enumerate() {
         require(&mut predicates, layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
     }
+    let direct = predicates.len();
     for (receiver, bounds) in clauses {
         if let [name] = bounds.as_slice() && name.starts_with("Witchy#Compare#")
             && let a::Type::Named(head, terms) = receiver && head == "Witchy#Operands"
@@ -35,7 +36,7 @@ pub(super) fn requirements(
         let ty = layouts.ty_in(receiver, definition, names)?;
         require(&mut predicates, layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
     }
-    if !predicates.is_empty() { layouts.remember_sizes(definition, &predicates); }
+    if !predicates.is_empty() { layouts.remember_predicates(definition, &predicates, direct); }
     Ok(predicates)
 }
 

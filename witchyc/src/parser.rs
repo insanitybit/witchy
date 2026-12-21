@@ -1989,9 +1989,6 @@ impl Parser {
             let mut predicates = Vec::new();
             if self.keyword("where") {
                 self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes, Some(&mut predicates))?;
-                if predicates.iter().any(|(_, bs)| !matches!(bs.as_slice(), [b] if b.starts_with("Witchy#Compare#"))) {
-                    return Err(self.error("a constructed impl premise needs a checked trait requirement"));
-                }
             }
             // `impl StableDeref for String`: a marker trait's impl, with nothing in it.
             if implements.is_some() && matches!(self.token().kind, Kind::Newline) {
@@ -2129,9 +2126,6 @@ impl Parser {
             let mut predicates = Vec::new();
             if self.keyword("where") {
                 self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetime_params, Some(&mut predicates))?;
-                if predicates.iter().any(|(_, bs)| !matches!(bs.as_slice(), [b] if b.starts_with("Witchy#Compare#"))) {
-                    return Err(self.error("a data declaration takes trait bounds on its parameters or comparisons on its sizes"));
-                }
             }
             if !lifetime_params.outlives.is_empty() || !lifetime_params.types.is_empty() || quiet.contains(&true) {
                 return Err(Diagnostic::new("W0100", span, "a data declaration takes trait bounds on its type parameters"));

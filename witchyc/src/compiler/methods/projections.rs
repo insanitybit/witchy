@@ -214,7 +214,7 @@ fn simple(bounds: &[Vec<String>]) -> bool {
 /// in its fields. For nested bounded declarations retain all evidence
 /// until the referenced declaration's own requirements are known.
 pub(super) fn data_paths(d: &a::DataBounds, declarations: &[a::Declaration]) -> Option<BTreeSet<String>> {
-    if !simple(&d.bounds) || !d.type_defaults.is_empty() { return None; }
+    if !simple(&d.bounds) || !d.type_defaults.is_empty() || !d.predicates.is_empty() { return None; }
     let mut paths = BTreeSet::new();
     let mut read = |mut ty: &a::Type| {
         while let a::Type::Borrow { inner, .. } = ty { ty = inner; }

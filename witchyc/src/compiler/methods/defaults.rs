@@ -52,16 +52,20 @@ pub(super) fn data(program: &mut a::Program) -> Result<(), Diagnostic> {
     }
     for data in &mut program.data_bounds {
         for ty in &mut data.type_defaults { written.read(ty, &data.span)?; }
+        for (ty, _) in &mut data.predicates { written.read(ty, &data.span)?; }
     }
-    program.data_bounds.retain(|d| d.bounds.iter().any(|bs| !bs.is_empty()));
+    // Erase a defaults-only entry after application. A where clause
+    // on Event<T> still constrains formation even if T has no bounds.
+    program.data_bounds.retain(|d| !d.predicates.is_empty() || d.bounds.iter().any(|bs| !bs.is_empty()));
     for decl in &mut program.declarations {
         match decl {
             a::Declaration::Record { fields, span, .. } => for (_, ty) in fields { written.read(ty, span)?; },
             a::Declaration::Sum { variants, span, .. } => for ty in variants.iter_mut().filter_map(|(_, ty)| ty.as_mut()) { written.read(ty, span)?; },
             a::Declaration::Alias { ty, .. } => written.read(ty, &(0..0))?,
             a::Declaration::Function(f) => written.function(f)?,
-            a::Declaration::Impl { target, trait_arguments, methods, outputs, span, .. } => {
+            a::Declaration::Impl { target, trait_arguments, methods, outputs, predicates, span, .. } => {
                 written.read(target, span)?;
+                for (ty, _) in predicates { written.read(ty, span)?; }
                 for argument in trait_arguments { written.read(argument, span)?; }
                 for (_, ty, at) in outputs { written.read(ty, at)?; }
                 for (method, _) in methods { written.function(method)?; }

@@ -450,22 +450,33 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
     Ok((projections, written))
 }
 
+// A premise on a constructed type stays on that complete receiver.
+// Alias expansion and missing input defaults apply in all scopes.
+fn expand_predicates(
+    predicates: &mut [(a::Type, Vec<String>)],
+    traits: &BTreeMap<String, Trait>,
+    at: &std::ops::Range<usize>,
+) -> Result<(), Diagnostic> {
+    for (receiver, bounds) in predicates {
+        if bounds.first().is_some_and(|s|s.starts_with("#range:") || s.starts_with("Witchy#Compare#")) { continue; }
+        widen(&receiver.render(), bounds, traits, at)?;
+        for bound in bounds {
+            let (name, args, bindings) = crate::parser::parse_bound(bound)?;
+            let Some(decl) = traits.get(&name) else { return Err(refused(at, format!("unknown trait `{name}` in where clause"))); };
+            if args.len() != decl.generics.len() || !bindings.is_empty() {
+                return Err(refused(at, format!("expected {} trait inputs and no output bindings for `{name}`", decl.generics.len())));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A function's own associated types, written out (`project`).
 fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a::DataBounds]) -> Result<(), Diagnostic> {
     if !f.predicates.is_empty() || f.bounds.iter().flatten().any(|b| b.starts_with("#test:")) {
         constants::requirements(f,traits)?;
     }
-    for (receiver, bounds) in &mut f.predicates {
-        if bounds.first().is_some_and(|s|s.starts_with("#range:") || s.starts_with("Witchy#Compare#")) { continue; }
-        widen(&receiver.render(), bounds, traits, &f.span)?;
-        for bound in bounds {
-            let (name, args, bindings) = crate::parser::parse_bound(bound)?;
-            let Some(decl) = traits.get(&name) else { return Err(refused(&f.span, format!("unknown trait `{name}` in where clause"))); };
-            if args.len() != decl.generics.len() || !bindings.is_empty() {
-                return Err(refused(&f.span, format!("expected {} trait inputs and no output bindings for `{name}`", decl.generics.len())));
-            }
-        }
-    }
+    expand_predicates(&mut f.predicates, traits, &f.span)?;
     if !projects(&f.bounds, traits) { return Ok(()); }
     let at = f.span.clone();
     let before = f.generics.len();
@@ -807,9 +818,11 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     }
     for data in &mut program.data_bounds {
         widen_all(&data.parameters, &mut data.bounds, &traits, &data.span)?;
+        expand_predicates(&mut data.predicates, &traits, &data.span)?;
         let demand = projections::data_paths(data, &program.declarations);
         let (projections, written) = project(demand.as_ref(), &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
         data.projections = projections;
+        for (receiver, _) in &mut data.predicates { written.read(receiver, &data.span)?; }
         for bound in data.bounds.iter().flatten() {
             let Some(declared) = traits.get(bound_name(bound)) else {
                 return Err(refused(&data.span, format!("unknown data bound `{bound}`")));
@@ -1016,7 +1029,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     out.push(a::Declaration::Function(method));
                 }
             }
-            a::Declaration::Impl { predicates, mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
+            a::Declaration::Impl { mut predicates, mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
                 // The selection key erases lifetimes. Reject a receiver
                 // restricted to a particular lifetime even if no method
                 // happens to mention the restriction.
@@ -1030,6 +1043,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
                 widen_all(&generics, &mut bounds, &traits, &span)?;
+                expand_predicates(&mut predicates, &traits, &span)?;
                 for (method, at) in &mut methods {
                     widen_all(&method.generics, &mut method.bounds, &traits, at)?;
                     widen_opaque(&mut method.result, &traits, at)?;
@@ -1160,6 +1174,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // written out in its header, its trait arguments and what it gives.
                     let (projections, written) = project(None, &mut generics, &mut any, &mut bounds, &traits, &span)?;
                     for argument in &mut trait_arguments { written.read(argument, &span)?; }
+                    for (receiver, _) in &mut predicates { written.read(receiver, &span)?; }
                     for (_, given, at) in &mut outputs { written.read(given, at)?; }
                     // `Self.Item` in the block reads `Type.Item` (the parser's `Self`), and is what
                     // the impl gives.

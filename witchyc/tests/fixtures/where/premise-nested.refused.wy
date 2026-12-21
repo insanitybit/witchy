@@ -1,0 +1,17 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+type Envelope<T> where Event<T>: Encode:
+    event: Event<T>
+type Log<T>:
+    content: Envelope<T>
+fn emit<T>(x: &Log<T>) -> U64:
+    return x.content.event.encode()
+fn main(out: Console<Write>):
+    let e: Log<U64> = Log(Envelope(Event(42)))
+    out.print_int(emit(&e))

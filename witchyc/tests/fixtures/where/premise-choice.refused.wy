@@ -1,0 +1,20 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+type Wire<T> where Event<T>: Encode:
+    Stored(Event<T>)
+    Offline
+fn emit<T>(wire: Wire<T>) -> U64:
+    match wire:
+        Stored(v):
+            return v.encode()
+        Offline:
+            return 0
+fn main(out: Console<Write>):
+    let wire: Wire<Bool> = Offline
+    out.print_int(emit(wire))

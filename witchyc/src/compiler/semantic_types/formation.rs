@@ -9,7 +9,7 @@ struct Scope {
     names: Vec<String>,
     bounds: Vec<Vec<String>>,
     projections: Vec<Associated>,
-    sizes: Vec<Predicate>,
+    conditions: Vec<Predicate>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, witchy_library_image::Image)]
@@ -20,6 +20,7 @@ pub(super) struct Formation {
     reach: Arc<crate::compiler::check::Reach>,
     module: Option<u32>,
     depth: usize,
+    active: Vec<(String, Vec<Ty>)>,
 }
 
 impl Types {
@@ -29,28 +30,28 @@ impl Types {
 
     pub(in crate::compiler) fn remember_bounds(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>], projections: &[Associated]) {
         if let Some(env) = &mut self.formation && (!bounds.is_empty() || owner == IMPL) {
-            env.scopes.insert(owner.0, Arc::new(Scope { sizes: Vec::new(), names: names.to_vec(), bounds: bounds.to_vec(), projections: projections.to_vec() }));
+            env.scopes.insert(owner.0, Arc::new(Scope { conditions: Vec::new(), names: names.to_vec(), bounds: bounds.to_vec(), projections: projections.to_vec() }));
         }
     }
 
-    pub(in crate::compiler) fn remember_sizes(&mut self, owner: FunctionId, predicates: &[Predicate]) {
+    pub(in crate::compiler) fn remember_predicates(&mut self, owner: FunctionId, predicates: &[Predicate], direct: usize) {
         let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) else { return };
-        for p in predicates {
-            if sizes::operation(&p.name).is_some() || (p.name == "Witchy#ConstU64" && p.interval.is_some()) {
-                Arc::make_mut(scope).sizes.push(p.clone());
+        for (i,p) in predicates.iter().enumerate() {
+            if i >= direct || (p.name == "Witchy#ConstU64" && p.interval.is_some()) {
+                Arc::make_mut(scope).conditions.push(p.clone());
             }
         }
     }
 
     pub(in crate::compiler) fn enter_size_arm(&mut self, owner: FunctionId, fact: Predicate) -> bool {
         let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) else { return false };
-        Arc::make_mut(scope).sizes.push(fact);
+        Arc::make_mut(scope).conditions.push(fact);
         true
     }
 
     pub(in crate::compiler) fn leave_size_arm(&mut self, owner: FunctionId) {
         let scope = self.formation.as_mut().unwrap().scopes.get_mut(&owner.0).unwrap();
-        Arc::make_mut(scope).sizes.pop().expect("entered size arm");
+        Arc::make_mut(scope).conditions.pop().expect("entered size arm");
     }
 
     pub(in crate::compiler) fn forget_impl_bounds(&mut self) {
@@ -108,51 +109,56 @@ impl Types {
                 }
                 _ => continue,
             };
-            let mut initialized = false;
+            let mut applications = Vec::new();
             while let Some(ty) = pending.pop() {
                 match ty {
-                    a::Type::Named(head, args) if self.bounded(head) => {
-                        *at = span.clone();
-                        let types = scratch.get_or_insert_with(|| self.clone());
-                        types.formation_module(program.type_homes.get(name).map(|&(file, _)| file));
-                        let owner = FunctionId(index as u32);
-                        let data = self.formation.as_ref().unwrap().declarations.get(name);
-                        let names = data.map_or(generics, |data| &data.parameters);
-                        if !initialized {
-                            if let Some(data) = data {
-                                for (i, any) in data.any.iter().enumerate() {
-                                    if *any { types.declare_any(owner, i as u32); }
-                                }
-                                let mut projections = Vec::new();
-                                for item in &data.projections {
-                                    projections.push(Associated {
-                                        lengths: item.lengths.clone(), parameter: item.parameter, trait_name: item.trait_name.clone(),
-                                        name: item.name.clone(), arguments: item.arguments.iter().map(|t| types.ty_in(t, owner, names)).collect::<Result<_>>()?,
-                                        ty: types.ty_in(&item.ty, owner, names)?,
-                                    });
-                                }
-                                types.remember_bounds(owner, names, &data.bounds, &projections);
-                                for (operands, bounds) in &data.predicates {
-                                    let (x, y, op) = size_test(operands, bounds)?;
-                                    let receiver = types.ty_in(x, owner, names)?;
-                                    let right = types.ty_in(y, owner, names)?;
-                                    types.remember_sizes(owner, &[Predicate {
-                                        receiver, name: op.to_owned(), arguments: vec![right],
-                                        interval: None, universal: false,
-                                    }]);
-                                }
-                            }
-                            initialized = true;
-                        }
-                        let given = args.iter().map(|arg| types.ty_in(arg, owner, names)).collect::<Result<Vec<_>>>()?;
-                        types.data_arguments(head, &given)?;
-                    }
+                    a::Type::Named(head, args) if self.bounded(head) => applications.push((head, args)),
                     a::Type::Named(_, args) => pending.extend(args),
                     a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } => pending.push(inner),
                     a::Type::Record(fields) => pending.extend(fields.iter().map(|(_, ty)| ty)),
                     a::Type::Union(variants) => pending.extend(variants.iter().filter_map(|(_, ty)| ty.as_ref())),
                     a::Type::Unit | a::Type::Lifetime(_) => {}
                 }
+            }
+            let env = self.formation.as_ref().unwrap();
+            let data = env.declarations.get(name);
+            if applications.is_empty() && !data.is_some_and(|d| d.predicates.iter().any(|(t,_)|
+                !matches!(t, a::Type::Named(n,_) if n == "Witchy#Operands"))) { continue; }
+            *at = span;
+            let types = scratch.get_or_insert_with(|| self.clone());
+            types.formation_module(program.type_homes.get(name).map(|&(file, _)| file));
+            let owner = FunctionId(index as u32);
+            let names = data.map_or(generics, |data| &data.parameters);
+            if let Some(data) = data {
+                for (i, any) in data.any.iter().enumerate() {
+                    if *any { types.declare_any(owner, i as u32); }
+                }
+                let mut projections = Vec::new();
+                for item in &data.projections {
+                    projections.push(Associated {
+                        lengths: item.lengths.clone(), parameter: item.parameter, trait_name: item.trait_name.clone(),
+                        name: item.name.clone(), arguments: item.arguments.iter().map(|t| types.ty_in(t, owner, names)).collect::<Result<_>>()?,
+                        ty: types.ty_in(&item.ty, owner, names)?,
+                    });
+                }
+                types.remember_bounds(owner, names, &data.bounds, &projections);
+                if !data.predicates.is_empty() {
+                    let terms = crate::compiler::check::requirements(types, owner, names, &[], &data.predicates)?;
+                    for p in terms {
+                        if sizes::operation(&p.name).is_none() && types.concrete(p.receiver)
+                            && p.arguments.iter().all(|&t| types.concrete(t)) {
+                            types.require_trait(env.implementations.as_ref().unwrap(), p.receiver,
+                                &p.name, &p.arguments, &p.name, p.universal, 0)?;
+                        }
+                    }
+                }
+            } else if !generics.is_empty() {
+                types.remember_bounds(owner, names, &vec![Vec::new(); names.len()], &[]);
+            }
+            for (head, args) in applications {
+                let given = args.iter().filter(|arg| !matches!(arg, a::Type::Lifetime(_)))
+                    .map(|arg| types.ty_in(arg, owner, names)).collect::<Result<Vec<_>>>()?;
+                types.data_arguments(head, &given)?;
             }
         }
         Ok(())
@@ -173,9 +179,19 @@ impl Types {
             return Err(error(format!("cannot form `{name}` while resolving its implementation environment")));
         };
         if env.depth >= 32 { return Err(error("data bound expansion exceeds 32 applications")); }
+        let track = data.predicates.iter().any(|(ty,_)|
+            !matches!(ty, a::Type::Named(n,_) if n == "Witchy#Operands"));
+        if track {
+            if env.active.iter().any(|(n, slots)| n == name && slots == args) {
+                return Err(error(format!("circular requirement while forming `{name}`")));
+            }
+            env.active.push((name.to_owned(), args.to_vec()));
+        }
         env.depth += 1;
         let result = self.form(&impls, &data, args);
-        self.formation.as_mut().unwrap().depth -= 1;
+        let env = self.formation.as_mut().unwrap();
+        env.depth -= 1;
+        if track { env.active.pop(); }
         result.map(Some)
     }
 
@@ -208,10 +224,11 @@ impl Types {
                 self.function_argument(ty, data.any[index], true)?;
             }
             for bound in &data.bounds[index] {
-                self.require_data(impls, ty, bound, &data.parameters, &given)?;
+                self.require_data(impls, ty, bound, &data.parameters, &given, false)?;
             }
         }
         for (operands, bounds) in &data.predicates {
+            if !matches!(operands,a::Type::Named(n,_) if n == "Witchy#Operands") { continue; }
             let (x, y, name) = size_test(operands, bounds)?;
             let actual = self.apply_data(&[x.clone(), y.clone()], &data.parameters, args)?;
             let op = sizes::operation(name).ok_or_else(|| error("unrecognized data size comparison"))?;
@@ -243,10 +260,21 @@ impl Types {
             }
         }
         if given.len() != data.parameters.len() { return Err(error("unresolved data projection")); }
+        // Resolve projections before instantiating a constructed receiver.
+        // An alias has the same obligations as the record or sum it names,
+        // even when the expansion does not mention all its arguments.
+        for (receiver, bounds) in &data.predicates {
+            if matches!(receiver,a::Type::Named(n,_) if n == "Witchy#Operands") { continue; }
+            let ty = self.apply_data(std::slice::from_ref(receiver), &data.parameters, &given)?[0];
+            let universal = matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound");
+            for bound in bounds {
+                self.require_data(impls, ty, bound, &data.parameters, &given, universal)?;
+            }
+        }
         for (index, &ty) in given.iter().enumerate().skip(data.arity) {
             for bound in &data.bounds[index] {
                 if bound == crate::compiler::check::LENT { continue; }
-                self.require_data(impls, ty, bound, &data.parameters, &given)?;
+                self.require_data(impls, ty, bound, &data.parameters, &given, false)?;
             }
         }
         Ok(given)
@@ -262,7 +290,7 @@ impl Types {
         };
         let definition = owner(x).or_else(|| owner(y)).unwrap_or(IMPL);
         let scope = self.formation.as_ref().and_then(|env| env.scopes.get(&definition.0));
-        let (bounds, facts) = scope.map_or((&[][..], &[][..]), |s| (s.bounds.as_slice(), s.sizes.as_slice()));
+        let (bounds, facts) = scope.map_or((&[][..], &[][..]), |s| (s.bounds.as_slice(), s.conditions.as_slice()));
         let Some(left) = self.scoped_size(x, definition, bounds) else { return Ok(false) };
         let Some(right) = self.scoped_size(y, definition, bounds) else { return Ok(false) };
         let domain = self.size_context(definition, bounds, facts)?.unwrap_or_default();
@@ -283,17 +311,27 @@ impl Types {
         }).collect()
     }
 
-    fn require_data(&mut self, impls: &Impls, ty: Ty, bound: &str, names: &[String], args: &[Ty]) -> Result<()> {
+    fn require_data(&mut self, impls: &Impls, ty: Ty, bound: &str, names: &[String], args: &[Ty], universal: bool) -> Result<()> {
         let name = crate::compiler::methods::bound_name(bound);
         let inputs = if bound.contains('<') {
             self.apply_data(&crate::parser::parse_bound(bound)?.1, names, args)?
         } else { Vec::new() };
-        self.require_trait(impls, ty, name, &inputs, bound, 0)
+        self.require_trait(impls, ty, name, &inputs, bound, universal, 0)
     }
 
-    fn require_trait(&mut self, impls: &Impls, ty: Ty, name: &str, inputs: &[Ty], bound: &str, depth: usize) -> Result<()> {
+    fn require_trait(&mut self, impls: &Impls, ty: Ty, name: &str, inputs: &[Ty], bound: &str, universal: bool, depth: usize) -> Result<()> {
         if depth > 32 { return Err(error("data bounds are nested too deeply")); }
-        let scope = self.formation_scope(ty);
+        let scope = self.formation_scope(ty).or_else(|| {
+            // Only inspect the environment belonging to a slot of this
+            // application. Names shared with an earlier function prove
+            // nothing about the current obligation.
+            std::iter::once(ty).chain(inputs.iter().copied()).filter(|&t| !self.concrete(t))
+                .find_map(|t| self.parameters_of(t).into_iter().find_map(|p| self.formation_scope(p)))
+        });
+        if let Some((_, env)) = &scope && env.conditions.iter().any(|p|
+            p.receiver == ty && p.name == name && p.arguments == inputs && (!universal || p.universal)) {
+            return Ok(());
+        }
         if let (Ty::Param { owner, index }, Some((_, env))) = (ty, &scope) {
             for premise in env.bounds.get(index as usize).into_iter().flatten() {
                 if crate::compiler::methods::bound_name(premise) != name { continue; }
@@ -305,10 +343,20 @@ impl Types {
         }
         let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
         let Some((found, given)) = impls.select(self, name, ty, inputs, own.as_ref(), 0)? else {
+            let show = |t| match &scope {
+                Some((owner, scope)) => self.display_type(t, *owner, &scope.names),
+                None => self.type_name(t),
+            };
+            let applied;
+            let bound = if inputs.is_empty() { bound } else {
+                let terms = inputs.iter().copied().map(show).collect::<Result<Vec<_>>>()?;
+                applied = format!("{}<{}>", name, terms.join(", "));
+                &applied
+            };
             if let Ty::Param { index, .. } = ty {
                 return Err(error(format!("type parameter {} needs a `{bound}` bound to form this type", index + 1)));
             }
-            return Err(error(format!("`{}` does not implement `{bound}`", self.type_name(ty)?)));
+            return Err(error(format!("`{}` does not implement `{bound}`", show(ty)?)));
         };
         if let Some(env) = &self.formation && let Some(module) = env.module
             && !env.reach.finds(module, None, found.home, name)
@@ -339,7 +387,7 @@ impl Types {
                     return Err(error("cannot establish scalar prerequisite of the impl"));
                 }
             } else {
-                self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name, depth + 1)?;
+                self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name, universal || premise.universal, depth + 1)?;
             }
         }
         Ok(())

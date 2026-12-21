@@ -9825,3 +9825,18 @@ An unproved relation between scalar type arguments is a type error.
 Show the required comparison and, when an assignment has been checked
 against the size assumptions, the concrete operands it allows. Failure
 to find an assignment does not prove any obligation.
+
+## Constructed requirements in declarations
+
+An application carries requirements on whole types in addition to
+the ordinary bounds of its parameters. Check them with associated
+outputs in scope. Keep the declaring binder, the receiver, the
+trait's input tuple and any universal reference intact. Match a
+premise in that scope or require the selected implementation's
+prerequisites. This applies to alias formation even for an erased
+argument. An unrelated type default must preserve these obligations.
+
+Check a closed receiver and closed inputs when reading a data
+declaration. Use a stack keyed by the declaration and arguments
+to report a cycle separately from the bound on expanding terms.
+Discard the temporary layouts after checking the declarations.

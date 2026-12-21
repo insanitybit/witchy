@@ -1,0 +1,22 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+type Envelope<T>:
+    event: Event<T>
+trait Forward:
+    fn forward(self: &Self) -> U64
+impl<T> Forward for Envelope<T> where Event<T>: Encode:
+    fn forward(self: &Envelope<T>) -> U64:
+        return self.event.encode()
+fn send<T: Forward>(x: &T) -> U64:
+    return x.forward()
+fn apply<T>(v: &Envelope<T>) -> U64:
+    return send(v)
+fn main(out: Console<Write>):
+    let e: Envelope<U64> = Envelope(Event(42))
+    out.print_int(apply(&e))

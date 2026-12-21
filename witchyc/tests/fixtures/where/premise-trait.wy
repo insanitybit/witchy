@@ -1,0 +1,19 @@
+import console
+trait WriteValue<X>:
+    fn render(self: &Self, x: X) -> U64
+trait Encode<K> = WriteValue<K>
+type Event<T>:
+    payload: T
+impl WriteValue<Bool> for Event<U64>:
+    fn render(self: &Event<U64>, x: Bool) -> U64:
+        if x:
+            return self.payload
+        return 0
+type Envelope<T, K> where Event<T>: Encode<K>:
+    data: Event<T>
+    flag: K
+fn emit<T, X>(e: &Envelope<T, X>) -> U64:
+    return e.data.render(e.flag)
+fn main(out: Console<Write>):
+    let e: Envelope<U64, Bool> = Envelope(Event(42), true)
+    out.print_int(emit(&e))

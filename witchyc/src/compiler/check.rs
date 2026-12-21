@@ -7,6 +7,7 @@ pub(super) use bodies::reached::unchecked_body;
 mod declarations;
 mod diagnostics;
 use declarations::declarations;
+pub(super) use declarations::requirements;
 mod resolution;
 mod sizes;
 mod locals;

@@ -966,6 +966,37 @@ leave the call unsatisfied. A reference can have its own requirement,
 as in `where &T: Tag`. See `where/constructed.wy` and `where/ref-dot.wy`.
 This form currently accepts trait inputs and excludes output bindings.
 
+### Constructed receivers in data and impl declarations
+
+A requirement on a record, sum or alias is checked wherever the
+type is formed. An input of that type gives the same guarantee to
+the receiving function.
+
+```wy
+type Envelope<T> where Event<T>: Encode:
+    event: Event<T>
+
+fn emit<T>(e: &Envelope<T>) -> U64:
+    return e.event.encode()
+```
+
+Here `T` can lack an `encode` method. The guarantee belongs to
+the event. The type checker substitutes the arguments of the
+application into both the receiver and the trait. It does this
+before expanding an alias, even if the expansion erases a parameter.
+A reference may also name a fresh lifetime. A guarantee for
+`&'static T` alone cannot provide `for<'a> &'a T: View`.
+
+A field declaration must justify its requirements from the outer
+type's own premises. A concrete requirement must hold even in an
+unused declaration. A circular requirement on the type being
+formed is rejected. An impl can impose a requirement on a
+constructed receiver. Its methods can rely on it, and a caller
+must supply it after selecting the impl. See
+[one such impl](../tests/fixtures/where/premise-impl.wy),
+[an erased alias](../tests/fixtures/where/premise-erased.wy)
+and [a missing premise](../tests/fixtures/where/premise-nested.refused.wy).
+
 ### A bound that refers to a trait input
 
 In `trait Source<K>`, the declaration `type Item: Convert<K>` promises

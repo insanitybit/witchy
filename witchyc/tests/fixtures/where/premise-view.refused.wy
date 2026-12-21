@@ -1,0 +1,15 @@
+import console
+trait View:
+    fn read(self: Self) -> U64
+impl View for &U64:
+    fn read(self: &U64) -> U64:
+        return *self
+type Packet<T> where &'static T: View:
+    payload: T
+fn read<T>(data: &T) -> U64 where for<'b> &'b T: View:
+    return data.read()
+fn emit<T>(packet: &Packet<T>) -> U64:
+    return read(&packet.payload)
+fn main(out: Console<Write>):
+    let p: Packet<U64> = Packet(42)
+    out.print_int(emit(&p))

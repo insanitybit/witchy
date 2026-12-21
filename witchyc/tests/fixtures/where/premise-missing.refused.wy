@@ -1,0 +1,12 @@
+import console
+trait Encode:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+type Envelope<T> where Missing<T>: Encode:
+    event: Event<T>
+fn main():
+    return
