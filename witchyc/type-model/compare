@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 dir=$(mktemp -d)
 trap 'rm -f "$dir/lean" "$dir/rust" "$dir/test"; rmdir "$dir"' EXIT
 lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
+"$lean_bin/lean" witchyc/type-model/Size.lean
 "$lean_bin/lean" --run witchyc/type-model/Projection.lean >"$dir/lean"
 t/test rust --incremental --lib compiler::traits_tests::projection_evidence -- --exact --nocapture >"$dir/test" || { cat "$dir/test"; exit 1; }
 grep '^projection-v1 ' "$dir/test" >"$dir/rust"

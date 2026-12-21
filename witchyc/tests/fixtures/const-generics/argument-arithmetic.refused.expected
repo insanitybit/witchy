@@ -1,1 +1,1 @@
-`Ring` has const parameters, and a use gives each a whole number
+size expression may overflow or underflow U64 at this operation

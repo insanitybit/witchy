@@ -40,8 +40,21 @@ A const argument is a whole number, a Boolean, a module constant (`let WIDE = 6`
 parameter of the declaration the use is in. It is not found from an argument's type:
 `total(&three)` is refused, with what to write (`const-generics/unwritten.refused.wy`), as
 is a type named without its numbers or with something else for one
-(`missing-arguments.refused.wy`, `not-number.refused.wy`). Arithmetic on a const parameter
-is a value (`N * 8`), not a const argument: `Ring<N + 1>` is refused.
+(`missing-arguments.refused.wy`, `not-number.refused.wy`). For a use like `Ring<N + 1>`, the declaration
+must rule out overflow of `N + 1`.
+
+## Linear sizes
+
+For example, `fn fill<const N: U64>() -> [U64; 2 * (N + 1)] where N <= 31:`
+can return `[7; (N + 1) * 2]`. The caller may choose any `N` up to 31.
+The compiler checks every operation over the allowed range, including
+intermediate results in array lengths, repetitions and const arguments.
+An unused declaration with length `N + 1 - 1` and unconstrained `N`
+fails at the addition. `N - N + 1` is safe and gives length one.
+
+The supported bounds compare a size parameter with a U64 literal.
+Multiplication requires a fixed factor. Final array layout must still
+fit the target. See `affine.wy`, `wider.wy` and `intermediate.refused.wy`.
 
 With type parameters the type arguments come first, `Grid<U64, 3, 2>`. A function's type
 arguments are inferred as they are elsewhere, so a call may write the numbers alone, and

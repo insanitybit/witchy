@@ -1,0 +1,9 @@
+import console
+fn fill<const N: U64>() -> [U64; 2 * (N + 1)] where N <= 31:
+    return [7; (N + 1) * 2]
+fn zero<const N: U64>() -> [U64; N - N + 1]:
+    return [8; 1]
+fn main(console: Console<Write>):
+    let a: [U64; 6] = fill<32>()
+    let b = zero<18446744073709551615>()
+    console.print_int(a[5] + b[0])

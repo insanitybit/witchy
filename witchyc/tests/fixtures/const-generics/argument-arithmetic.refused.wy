@@ -1,4 +1,3 @@
-// Arithmetic on a const parameter is a value, not a const argument.
 import console
 
 type Ring<const N: U64>:

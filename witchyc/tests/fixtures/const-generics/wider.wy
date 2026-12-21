@@ -1,0 +1,11 @@
+import console
+
+type Ring<const N: U64>:
+    slots: [U64; N]
+
+fn wider<const N: U64>() -> U64 where N < 18446744073709551615:
+    let ring = Ring<N + 1>(slots: [0; N + 1])
+    return ring.slots[0]
+
+fn main(console: Console<Write>):
+    console.print_int(wider<2>())

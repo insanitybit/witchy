@@ -1378,8 +1378,15 @@ impl Parser {
         Ok(Type::Named(name, args))
     }
     // Both fixed array types and repetition counts are laid out before
-    // body checking. Only a literal or an already folded scalar can be used.
+    // body checking. At this point all remaining size arithmetic is closed.
     fn integer(&mut self) -> Result<u64, Diagnostic> {
+        if matches!(self.token().kind, Kind::Symbol("("))
+            || matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("+" | "-" | "*"))) {
+            let start = self.cursor;
+            while !matches!(self.token().kind, Kind::Symbol("]") | Kind::Newline | Kind::End) { self.take(); }
+            if start == self.cursor { return Err(self.error("expected an integer")); }
+            return const_generics::sizes::closed(&self.tokens[start..self.cursor], &self.constants);
+        }
         let n = match &self.token().kind {
             Kind::Integer(n) => *n,
             Kind::Name(name) if self.constants.contains_key(name) => {

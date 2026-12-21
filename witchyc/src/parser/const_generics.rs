@@ -3,6 +3,8 @@
 //! each list of scalar values it is used with, before anything is parsed. So `Grid<3, 2>` is a type
 //! of its own, with arrays of lengths the checker knows and proofs over those numbers, and
 //! nothing after this file knows of const parameters.
+pub(super) mod sizes;
+
 use super::{Diagnostic, Kind, Token};
 use crate::ast::Expression;
 use std::collections::BTreeMap;
@@ -68,6 +70,8 @@ struct Pattern {
     /// Its tokens, without its const parameters.
     tokens: Vec<Token>,
     consts: Vec<Parameter>,
+    domains: Vec<sizes::Domain>,
+    sizes: Vec<sizes::Size>,
     /// Where its name is among `tokens`; an impl has none.
     name: Option<usize>,
     /// An impl's: the declaration whose uses it is written out with, and for each of that
@@ -130,12 +134,20 @@ impl Expansion<'_> {
                 at
             };
             let args: Vec<_> = edges.windows(2).map(|pair| &tokens[pair[0] + 1..pair[1]]).collect();
-            let first = args.iter().position(|arg| self.value(arg).is_some()).unwrap_or(args.len());
+            let scalar = |arg: &[Token]| -> Result<Option<Value>, Diagnostic> {
+                if arg.len() > 1 && arg.iter().all(|t| matches!(t.kind, Kind::Name(_) | Kind::Integer(_) | Kind::Symbol("(" | ")" | "+" | "-" | "*")))
+                    && arg.iter().any(|t| matches!(t.kind, Kind::Symbol("+" | "-" | "*"))) {
+                    return sizes::closed(arg, self.constants).map(|n| Some(Value::U64(n)));
+                }
+                Ok(self.value(arg))
+            };
+            let mut first = 0;
+            while first < args.len() && scalar(args[first])?.is_none() { first += 1; }
             let mut values = Vec::with_capacity(count);
             if args.len() - first > count { return Err(refuse(token, wanted())); }
             for (index, param) in pattern.consts.iter().enumerate() {
                 let value = if let Some(arg) = args.get(first + index) {
-                    self.value(arg).ok_or_else(|| refuse(token, wanted()))?
+                    scalar(arg)?.ok_or_else(|| refuse(token, wanted()))?
                 } else {
                     match param.default {
                         Some(DefaultArg::Earlier(slot)) => values[slot],
@@ -145,6 +157,9 @@ impl Expansion<'_> {
                 };
                 if value.kind() != param.kind {
                     return Err(refuse(token, format!("const parameter `{}` expects `{}`, got `{}`", param.name, param.kind, value.kind())));
+                }
+                if let Value::U64(n) = value && !pattern.domains[index].contains(n) {
+                    return Err(refuse(token, format!("const argument `{n}` does not meet the size bounds on `{}`", param.name)));
                 }
                 values.push(value);
             }
@@ -163,7 +178,7 @@ impl Expansion<'_> {
         Ok(out)
     }
     /// What a pattern is with these numbers for its const parameters.
-    fn written(&self, pattern: &Pattern, values: &BTreeMap<&str, Value>, name: Option<String>) -> Vec<Token> {
+    fn written(&self, pattern: &Pattern, values: &BTreeMap<&str, Value>, name: Option<String>) -> Result<Vec<Token>, Diagnostic> {
         let mut tokens = pattern.tokens.clone();
         for at in 0..tokens.len() {
             let Kind::Name(word) = &tokens[at].kind else { continue };
@@ -172,7 +187,20 @@ impl Expansion<'_> {
             tokens[at].kind = value.token();
         }
         if let (Some(at), Some(name)) = (pattern.name, name) { tokens[at].kind = Kind::Name(name); }
-        tokens
+        if !pattern.sizes.is_empty() || pattern.name.is_none() {
+            let given = pattern.consts.iter().map(|p| values[p.name.as_str()]).collect::<Vec<_>>();
+            for (&d, value) in pattern.domains.iter().zip(&given) {
+                if let Value::U64(n) = value && !d.contains(*n) { return Err(refuse(&tokens[0], "impl size bound is not met")); }
+            }
+            for size in pattern.sizes.iter().rev() {
+                let mut t = tokens[size.range.start].clone();
+                let n = size.value(&given).ok_or_else(|| refuse(&t, "size expression cannot be represented"))?;
+                t.kind = Kind::Integer(n);
+                t.span.end = tokens[size.range.end - 1].span.end;
+                tokens.splice(size.range.clone(), [t]);
+            }
+        }
+        Ok(tokens)
     }
     fn expand(&mut self, out: &mut Vec<Token>) -> Result<(), Diagnostic> {
         let mut rounds = 0usize;
@@ -181,7 +209,7 @@ impl Expansion<'_> {
             if rounds > 4096 { return Err(Diagnostic::new("W0100", 0..0, "a program writes a declaration with const parameters out at most 4096 times")); }
             let pattern = &self.named[&name];
             let bound: BTreeMap<&str, Value> = pattern.consts.iter().map(|c| c.name.as_str()).zip(values.iter().copied()).collect();
-            let mut written = vec![self.written(pattern, &bound, Some(named(&name, &values)))];
+            let mut written = vec![self.written(pattern, &bound, Some(named(&name, &values)))?];
             for pattern in &self.impls {
                 let Some((of, places)) = &pattern.of else { continue };
                 if *of != name { continue; }
@@ -190,7 +218,7 @@ impl Expansion<'_> {
                     Ok(parameter) => *bound.entry(parameter.as_str()).or_insert(*value) == *value,
                     Err(number) => number == value,
                 });
-                if fits { written.push(self.written(pattern, &bound, None)); }
+                if fits { written.push(self.written(pattern, &bound, None)?); }
             }
             for tokens in written { let tokens = self.uses(tokens)?; out.extend(tokens); }
         }
@@ -291,13 +319,18 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         let mut body: Vec<Token> = declaration[..cut.start].to_vec();
         body.extend_from_slice(&declaration[cut.end..]);
         if keyword == Some("impl") {
-            expansion.impls.push(Pattern { tokens: body, consts, name: None, of: None });
+            expansion.impls.push(Pattern { tokens: body, consts, domains: vec![], sizes: vec![], name: None, of: None });
             continue;
         }
         let Some(name) = word(declaration.get(head + 1)) else { return Err(refuse(&declaration[head], "a declaration with const parameters has a name")); };
-        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, name: Some(head + 1), of: None }).is_some() {
+        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, domains: vec![], sizes: vec![], name: Some(head + 1), of: None }).is_some() {
             return Err(refuse(&declaration[head + 1], format!("two declarations with const parameters are named `{}`: a use names one by its name alone", name.split('@').next().unwrap_or(name))));
         }
+    }
+    let patterns = expansion.named.keys().cloned().collect();
+    for pattern in expansion.named.values_mut().chain(&mut expansion.impls) {
+        pattern.domains = sizes::domains(&mut pattern.tokens, &pattern.consts)?;
+        pattern.sizes = sizes::check(&pattern.tokens, &pattern.consts, &pattern.domains, constants, &patterns)?;
     }
     // An impl is written out with the type or the trait whose const arguments are its parameters.
     for index in 0..expansion.impls.len() {

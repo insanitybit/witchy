@@ -1,0 +1,7 @@
+import console
+type Slots<const N: U64>:
+    slots: [U64; N]
+fn main(console: Console<Write>):
+    let x: [U64; 1 + 2 * 2] = [7; (6 - 1)]
+    let a: Slots<5> = Slots<2 + 3>(x)
+    console.print_int(a.slots[4])

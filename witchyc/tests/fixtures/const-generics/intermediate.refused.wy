@@ -1,0 +1,4 @@
+fn danger<const N: U64>() -> [U64; N + 1 - 1]:
+    return [1; N]
+fn main():
+    return

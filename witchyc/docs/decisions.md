@@ -9196,3 +9196,13 @@ default as a scalar or an index into the earlier arguments. Apply defaults
 before looking up an instance and check kinds on impl parameters as well
 as uses. The current expansion still precedes parsing. Symbolic terms in
 checked signatures and generic body checking remain open.
+
+## Checked linear sizes (2026-12-20)
+
+Use declaration-local parameter slots and ranges from literal comparisons.
+At each operation compute both extrema of the resulting affine form on
+the parameter box. Correlated uses of one parameter share a coefficient.
+Only proceed after checking both limits against U64. Refuse a checked
+coefficient calculation that exceeds the signed 128-bit working range.
+Apply the checked form when expanding a concrete argument list. Cross-slot
+assumptions and normalized associated constants remain open.
