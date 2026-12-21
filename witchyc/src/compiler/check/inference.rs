@@ -550,6 +550,29 @@ impl Checker<'_> {
         // Name the type parameters nothing fixed, and how to fix them.
         if solved.iter().any(Option::is_none) {
             let open = solved.iter().zip(&sig.generics).filter(|(t, _)| t.is_none()).map(|(_, g)| format!("`{g}`")).collect::<Vec<_>>();
+            if sig.required && solved.iter().zip(&sig.bounds).any(|(v, b)|
+                    v.is_none() && crate::parser::const_generics::scalar_bound(b).is_some())
+                && let Some(Some(ty)) = solved.first().copied()
+                && let Some((name, _)) = self.signatures.iter().find(|(_,candidate)|candidate.definition == sig.definition)
+                && let Some((head, method)) = name.split_once('.') {
+                let mut heads = self.impl_trait_arguments(head, ty)?;
+                for implementation in self.impls.blankets(head) {
+                    let actual = implementation.arguments.iter()
+                        .map(|&arg| self.layouts.partial(arg, IMPL, &[Some(ty)]))
+                        .collect::<Result<Option<Vec<_>>>>()?;
+                    if let Some(inputs) = actual { heads.push(inputs); }
+                }
+                let mut alternatives = Vec::new();
+                for inputs in heads {
+                    let args = inputs.iter().map(|&t| self.show_type(t)).collect::<Vec<_>>();
+                    let option = format!("`{head}<{}>`", args.join(", "));
+                    if !alternatives.contains(&option) { alternatives.push(option); }
+                }
+                if alternatives.len() > 1 {
+                    return Err(error(format!("ambiguous method `{method}`: the receiver has {}. Supply a trait bound with its const arguments",
+                        alternatives.join(" and "))));
+                }
+            }
             // What a call trait's `call` gives, of a type whose impls leave it open.
             if open.len()==1 && open[0]=="`WitchyResult`" {
                 return Err(error("this call's result has no one type: two of the type's call impls take these arguments and give different types; name the type where the result is bound (`let x: U64 = ...`)"));

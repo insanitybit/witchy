@@ -1804,7 +1804,9 @@ impl Parser {
             let (generics, any, bounds, quiet) = self.generic_list(&mut lifetimes, Some(&mut type_defaults))?;
             if !lifetimes.names.is_empty() { return Err(Diagnostic::new("W0100", at, "a trait takes no lifetime parameters: its methods declare their own (`fn find<'m>(self: &'m Self) -> &'m Self.Item`)")); }
             let alias = self.symbol("=");
-            if bounds.iter().any(|list| !list.is_empty()) || quiet.contains(&true) || !lifetimes.types.is_empty() || (!alias && any.contains(&true)) {
+            if bounds.iter().zip(&any).any(|(list, any)|
+                (!list.is_empty() || (!alias && *any)) && !(list.len() == 1 && const_generics::scalar_bound(list).is_some()))
+                || quiet.contains(&true) || !lifetimes.types.is_empty() {
                 return Err(Diagnostic::new("W0100", at, "this declaration takes parameter names without bounds"));
             }
             // `trait Ordered: Eq + Before:`: its supertraits, before the `:` that opens its block
@@ -1843,7 +1845,7 @@ impl Parser {
             // `trait StableDeref`: a marker, with no methods (Rust's `trait StableDeref {}`).
             if matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Trait { dynamic, constraints, alias, name, type_defaults, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
+                return Ok(Declaration::Trait { dynamic, constraints, alias, name, input_bounds: bounds, type_defaults, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
             }
             if alias { return Err(self.error("a trait alias lists bounds and has no body")); }
             self.open_block()?;
@@ -1908,7 +1910,7 @@ impl Parser {
                 if !self.keyword("fn") { return Err(self.error("a trait lists method signatures: `fn name(self: &Self) -> Type`")); }
                 // A method with a body is a default: an impl that leaves it out has it.
                 let provided = self.default_method_ahead();
-                if provided { self.default_method_tokens(&name, &generics); }
+                if provided { self.default_method_tokens(&name, &generics, &bounds); }
                 let mut method = self.function_with_trait(if provided { 1 + generics.len() } else { 0 })?;
                 method.pure = pure;
                 // A signature, or one with a contract its implementations prove and its callers
@@ -1925,7 +1927,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Trait { dynamic, constraints, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span });
+            return Ok(Declaration::Trait { dynamic, constraints, alias, name, input_bounds: bounds, type_defaults, generics, supers, outputs, methods, defaults, span });
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();
@@ -2569,7 +2571,7 @@ impl Parser {
     /// ([`DEFAULT_SELF`]), bounded by the trait, and the trait's own type parameters follow it:
     /// `fn name<Self: Any + Trait<K>, K: Any>(...)`. So its body is checked once, against the
     /// trait alone, as any generic function's is (docs/wasm-traits.md, "Default methods").
-    fn default_method_tokens(&mut self, trait_name: &str, generics: &[String]) {
+    fn default_method_tokens(&mut self, trait_name: &str, generics: &[String], bounds: &[Vec<String>]) {
         self.invalidate_checkpoint();
         let span = self.tokens[self.cursor].span.clone();
         let mut end = self.cursor;
@@ -2595,8 +2597,9 @@ impl Parser {
             }
             written.push(token(Kind::Symbol(">")));
         }
-        for generic in generics {
+        for (generic, slot) in generics.iter().zip(bounds) {
             written.extend([token(Kind::Symbol(",")), word(generic), token(Kind::Symbol(":")), word("Any")]);
+            for bound in slot { written.extend([token(Kind::Symbol("+")), word(bound)]); }
         }
         // The method's own type parameters, where it has them, come after these.
         let own = matches!(self.tokens[self.cursor + 1].kind, Kind::Symbol("<"));

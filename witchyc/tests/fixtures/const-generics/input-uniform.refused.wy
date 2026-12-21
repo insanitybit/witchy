@@ -1,0 +1,16 @@
+import console
+trait Capacity<const N: U64>:
+    fn space(self: &Self) -> U64
+type Bucket<const K: U64>:
+    a: U64
+impl<const K: U64> Capacity<K> for Bucket<K>:
+    fn space(self: &Bucket<K>) -> U64:
+        let t: Bucket<K> = Bucket<42>(0)
+        return t.a
+fn count<T: Capacity<N>, const N: U64>(x: &T) -> U64:
+    return x.space()
+fn use_it<const M: U64>(x: &Bucket<M>) -> U64:
+    return count<Bucket<M>, M>(x)
+fn main(out: Console<Write>):
+    let b = Bucket<42>(0)
+    out.print_int(use_it(&b))

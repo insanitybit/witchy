@@ -9783,3 +9783,18 @@ Evaluate a required interval from the actual arguments, including
 the bounds of an open caller. A failure reports both ranges. The
 same slot supplies the value and an array length when demanded.
 Only a checked scalar read or literal is folded here.
+
+## Scalar arguments of traits and partial receivers
+
+Keep trait inputs and receiver arguments in a single application
+of an impl header. Read each direct occurrence into the slot of
+its binder, rejecting disagreement. Use the same ordering for
+checking a method, propagating effects and preparing its instance.
+Comparing two impls gives each its own slots. An unresolved arithmetic
+equality cannot justify treating declarations as disjoint.
+
+A method rewrite may precede an ambiguous scalar input. In the
+loan exporter that rewrite alone cannot identify a call target.
+Keep the call outside until the checker has determined its inputs.
+The independent header model compares overlaps and selected slots
+offline. It covers a binary receiver with natural dimensions.

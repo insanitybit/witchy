@@ -1,0 +1,18 @@
+import console
+trait Enabler<const FLAG: Bool>:
+    fn get(self: &Self) -> U64:
+        static if FLAG:
+            return 42
+        else:
+            return 0
+type S:
+    x: U64
+impl Enabler<true> for S
+impl Enabler<false> for S
+fn active<T: Enabler<true>>(x: &T) -> U64:
+    return x.get()
+fn idle<T: Enabler<false>>(x: &T) -> U64:
+    return x.get()
+fn main(out: Console<Write>):
+    let s = S(0)
+    out.print_int(active(&s) + idle(&s))

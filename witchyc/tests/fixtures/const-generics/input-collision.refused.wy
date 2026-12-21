@@ -1,0 +1,14 @@
+import console
+trait Cap<const N: U64>:
+    fn read(self: &Self) -> U64
+type Disk:
+    n: U64
+impl Cap<2> for Disk:
+    fn read(self: &Disk) -> U64:
+        return 2
+impl Cap<3> for Disk:
+    fn read(self: &Disk) -> U64:
+        return 3
+fn main(out: Console<Write>):
+    let s = Disk(0)
+    out.print_int(s.read())

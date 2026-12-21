@@ -291,3 +291,19 @@ the element, permission and origin fixed. It covers only changes
 of length. Multiple unknowns, signed coefficients, arbitrary layout
 limits, extraction and the Rust elimination algorithm remain outside
 these statements.
+
+## Partial receiver headers
+
+[Headers.lean](Headers.lean) gives an independent membership judgment
+for a two-dimensional nominal receiver. Slots are local to each header.
+It proves that binding and filling are inverse on well-formed applications,
+that the substitution is unique, and that an analytic overlap check is
+equivalent to a common application over arbitrary natural dimensions.
+It includes repeated and reordered slots, one fixed dimension and a
+fully fixed receiver.
+
+The driver checks 64 pairs of declarations and 72 calls through a
+generic bound. The Rust transcript uses the selected method instance's
+arguments in declaration order. Reversing the arguments or changing an
+overlap verdict must fail validation. The model omits other receiver
+shapes, trait arguments, arithmetic constraints and the Rust lowering.

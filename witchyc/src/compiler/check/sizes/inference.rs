@@ -100,6 +100,11 @@ impl Checker<'_> {
                 rows.push(r);
             }
         }
+        // A trait input can instead be fixed by the single bound or
+        // implementation of the receiver once that receiver is known.
+        if rows.is_empty() && sig.predicates.iter().any(|p| !p.arguments.is_empty()) {
+            return Ok(());
+        }
         if rows.len() > 128 { return Err(failed()); }
         let result = solve_system(rows, n, false).ok_or_else(failed)?;
         let empty = Domains::default();
@@ -109,6 +114,12 @@ impl Checker<'_> {
             let factors = answer[1..].iter().copied().enumerate().filter(|(_,v)|*v != 0).collect();
             let form = Form { base, factors };
             let (lo, hi) = form.range(env).ok_or_else(failed)?;
+            // Preserve the defining slot on an identity solution.
+            // Trait obligations use that same parameter as their key.
+            if base == 0 && form.factors.len() == 1 && let Some((&i, &1)) = form.factors.first_key_value() {
+                solved[slot] = Some(Ty::Param { owner: self.definition, index: i as u32 });
+                continue;
+            }
             let c = if form.factors.is_empty() {
                 Constant::Number(lo)
             } else {

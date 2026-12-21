@@ -2375,6 +2375,15 @@ impl<'e, 'p> Body<'e, 'p> {
                     // A method of a type parameter's trait, of an array, or found another way.
                     // And `f(x)` of a local, which the checker read as its function type's `call`.
                     Err(o) if matches!(o.reason, "method" | "callee without a signature" | "call of a function value") && let Some(a::Expr { kind: a::Expression::Call(callee, args), .. }) = &read => {
+                        // A rewrite to a trait method precedes inference.
+                        // A failed call can have that rewrite but no unique
+                        // scalar inputs. Never infer them from a numbered impl.
+                        if let a::Expression::Name(name) = &callee.kind
+                            && self.e.signatures.get(name).is_some_and(|sig| sig.required &&
+                                sig.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some()))
+                            && self.settled_arguments(name).is_none() {
+                            return Err(o);
+                        }
                         self.pending.truncate(began);
                         self.locals.truncate(made);
                         self.stored.truncate(stored);
@@ -2772,7 +2781,7 @@ impl<'e, 'p> Body<'e, 'p> {
                             _ => None,
                         });
                     if let Some(name) = selected {
-                        if first != name && !choices.any(|(k, _)| k == name) { return out("method", key); }
+                        if first != name && !choices.any(|(k, _)| k == name) { return out("method", format!("no resolved callee for {key}")); }
                         name.clone()
                     } else if owner.starts_with("Closure#") && choices.next().is_none()
                         && self.e.functions.get(first.as_str()).is_some_and(|f| matches!(f.made, Some(a::Made::Call))) {

@@ -3009,6 +3009,9 @@ impl Types {
             steps+=1;if steps>4096{return true;}
             let (a,b)=(walk(a,&bound),walk(b,&bound));
             if a==b||matches!(a,Ty::Param{owner:o,..} if o==any)||matches!(b,Ty::Param{owner:o,..} if o==any){continue;}
+            // Different open arithmetic terms may denote the same number.
+            // Neither a syntactic mismatch nor an occurrence proves disjointness.
+            if self.constant(a).is_some_and(|c| !c.closed()) || self.constant(b).is_some_and(|c| !c.closed()) { continue; }
             let free=|t:Ty| match t { Ty::Param{owner:o,index} if o==owner&&(index as usize)<count=>Some(index as usize), _=>None };
             if let Some((index,other))=free(a).map(|i|(i,b)).or_else(||free(b).map(|i|(i,a))) {
                 // A type is never a part of itself: `T` and `Vec<T>` are no one type.
@@ -3032,7 +3035,7 @@ impl Types {
                 },
                 (Ty::Aggregate(a),Ty::Aggregate(b))=>{let a=&self.aggregates[a as usize];let b=&self.aggregates[b as usize];match(&a.origin,&b.origin){
                     (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
-                    (None,None)=>if let(Kind::Array(a,n),Kind::Array(b,m))=(&a.kind,&b.kind){if n==m{pending.push((*a,*b));}else{return false;}}
+                    (None,None)=>if let(Kind::Array(a,n),Kind::Array(b,m))=(&a.kind,&b.kind){if n==m || !matches!((n,m), (Extent::Fixed(_), Extent::Fixed(_))) {pending.push((*a,*b));}else{return false;}}
                         else if matches!((&a.kind,&b.kind),(Kind::Record(_),Kind::Record(_)))&&a.fields.len()==b.fields.len()&&a.fields.iter().zip(&b.fields).all(|(x,y)|x.name==y.name){pending.extend(a.fields.iter().zip(&b.fields).map(|(x,y)|(x.ty,y.ty)));}
                         else{return false;},
                     _=>return false,}},

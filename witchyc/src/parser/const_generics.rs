@@ -197,6 +197,11 @@ impl Expansion<'_> {
                 out.push(token.clone()); at += 1; continue;
             }
             let typed = name.starts_with(|c: char| c.is_ascii_uppercase());
+            // Built-in permission names occur in a separate namespace.
+            if matches!(name.as_str(), "Read" | "Write") && at >= 2 && symbol(tokens.get(at - 1), "<")
+                && matches!(word(tokens.get(at - 2)), Some("Console" | "File" | "Dir" | "Secret")) {
+                out.push(token.clone()); at += 1; continue;
+            }
             // An anonymous variant can share a spelling with a type.
             // Its name never takes the type's arguments.
             if typed && at > 0 && (symbol(tokens.get(at-1), "|") ||
@@ -454,7 +459,10 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         }
         // The type an impl is for comes last in its header; the trait before it.
         let binds = |places: &[Result<String, Value>]| pattern.consts.iter().all(|c| places.iter().any(|p| p.as_ref().ok() == Some(&c.name)));
-        let Some(of) = references.iter().rev().find(|(_, places)| binds(places)).cloned() else {
+        let jointly = pattern.consts.iter().all(|c| references.iter().any(|(_, places)|
+            places.iter().any(|p| p.as_ref().ok() == Some(&c.name))));
+        let Some(of) = references.iter().rev().find(|(_, places)| binds(places))
+            .or_else(|| if jointly { references.last() } else { None }).cloned() else {
             let at = pattern.tokens.first().expect("an impl has tokens");
             return Err(refuse(at, format!("an impl's const parameter is a const argument of its type or of its trait, which says the numbers the impl is for: `impl<const N: U64> Trait for Type<N>`; `{}` is not one", pattern.consts.iter().find(|c| !references.iter().any(|(_, places)| places.iter().any(|p| p.as_ref().ok() == Some(&c.name)))).unwrap_or(&pattern.consts[0]).name)));
         };
@@ -463,8 +471,11 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
     expansion.shared_functions();
     for name in &expansion.scalar { scalar::body(&mut kept, &expansion.named[name], constants); }
     for p in &expansion.impls {
-        if p.of.as_ref().is_some_and(|(owner, _)| expansion.scalar.contains(owner)) {
+        let (owner, slots) = p.of.as_ref().expect("checked impl header");
+        if expansion.scalar.contains(owner) {
             scalar::body(&mut kept, p, constants);
+        } else if p.consts.iter().any(|c| !slots.iter().any(|s| s.as_ref().ok() == Some(&c.name))) {
+            return Err(refuse(&p.tokens[0], "this layout-dependent impl cannot bind its sizes from separate receiver and trait arguments"));
         }
     }
     let mut out = expansion.uses(kept)?;

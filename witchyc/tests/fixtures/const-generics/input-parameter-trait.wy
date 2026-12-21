@@ -1,0 +1,13 @@
+import console
+trait Capacity<const N: U64>:
+    fn read(self: &Self) -> U64
+type Jar:
+    n: U64
+impl<const N: U64> Capacity<N> for Jar:
+    fn read(self: &Jar) -> U64:
+        return self.n + N
+fn count<T: Capacity<K>, const K: U64>(x: &T) -> U64:
+    return x.read()
+fn main(out: Console<Write>):
+    let j = Jar(4)
+    out.print_int(count<Jar, 4>(&j) + count<Jar, 30>(&j))

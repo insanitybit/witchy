@@ -32,7 +32,8 @@ pub(super) fn unmark(ts: &mut [Token], scalar: &BTreeSet<String>) -> Result<(), 
     }
     for t in ts {
         if let Kind::Name(name) = &mut t.kind && name.starts_with(FORWARD) {
-            name.drain(..FORWARD.len());
+            let Some((_, slot)) = name[FORWARD.len()..].split_once('#') else { return Err(refuse(t, "invalid scalar argument")); };
+            *name = slot.to_owned();
         }
     }
     Ok(())
@@ -42,7 +43,7 @@ impl Pattern {
     fn scalar(&self) -> bool {
         let Some(at) = self.name else { return false };
         let tokens = &self.tokens;
-        if at > 0 && word(tokens.get(at-1)) == Some("type") {
+        if at > 0 && matches!(word(tokens.get(at-1)), Some("type" | "trait")) {
             return true;
         }
         if at == 0 || word(tokens.get(at-1)) != Some("fn")
@@ -119,7 +120,15 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     let mut start = name + 1;
     if symbol(ts.get(start), "<") {
         let (close, _) = list(&ts, start).expect("retained type argument list");
-        out.extend_from_slice(&ts[start..close]);
+        // A scalar can also occur in an earlier type parameter's
+        // bounds, e.g. T: Capacity<N>. Keep that use as an input.
+        for i in start..close {
+            if let Some(n) = word(ts.get(i)) && let Some(p) = pattern.consts.iter().find(|p| p.name == n)
+                && matches!(ts[i-1].kind, Kind::Symbol("<" | ","))
+                && matches!(ts[i+1].kind, Kind::Symbol(">" | ",")) {
+                put(out, &ts[i], [Kind::Name(format!("{FORWARD}{}#{n}", p.kind))]);
+            } else { out.push(ts[i].clone()); }
+        }
         put(out, at, [Kind::Symbol(",")]);
         start = close + 1;
     } else {
@@ -159,9 +168,9 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
         }
         if symbol(Some(t), ":") { guard = false; }
         if !symbol(ts.get(i-1), ".") && let Some(n) = word(Some(t))
-            && pattern.consts.iter().any(|p| n == p.name) {
+            && let Some(p) = pattern.consts.iter().find(|p| n == p.name) {
             if arguments.contains(&i) {
-                put(out, t, [Kind::Name(format!("{FORWARD}{n}"))]);
+                put(out, t, [Kind::Name(format!("{FORWARD}{}#{n}", p.kind))]);
             } else {
                 out.push(t.clone());
                 put(out, t, [Kind::Symbol("."), named("VALUE")]);
@@ -195,9 +204,8 @@ impl Expansion<'_> {
         // A uniform impl and its nominal type share a header. If
         // either needs an expanded dependency, keep them together.
         for p in &self.impls {
-            let (owner, places) = p.of.as_ref().expect("checked impl header");
-            if places.len() != p.consts.len() || !places.iter().zip(&p.consts)
-                .all(|(v, c)| v.as_ref().ok() == Some(&c.name)) || p.domains.constrained(&p.consts) {
+            let (owner, _) = p.of.as_ref().expect("checked impl header");
+            if p.domains.constrained(&p.consts) {
                 pending.push(owner.as_str());
             }
             for t in &p.tokens {
@@ -244,8 +252,20 @@ impl Expansion<'_> {
             if i > 0 { put(&mut out, at, [Kind::Symbol(",")]); }
             let start = out.len();
             if let Some(arg) = args.get(i) {
-                if open(arg) { out.extend_from_slice(arg); }
-                else if let Some(v) = self.value(arg) { put(&mut out, at, [marker(v)]); }
+                if open(arg) {
+                    let kind = word(arg.first()).and_then(|name| name.strip_prefix(FORWARD))
+                        .and_then(|text| text.split_once('#')).map_or("U64", |(kind, _)| kind);
+                    if kind != param.kind {
+                        return Err(refuse(&arg[0], format!("const parameter `{}` expects `{}`, got `{kind}`", param.name, param.kind)));
+                    }
+                    out.extend_from_slice(arg);
+                }
+                else if let Some(v) = self.value(arg) {
+                    if v.kind() != param.kind {
+                        return Err(refuse(at, format!("const parameter `{}` expects `{}`, got `{}`", param.name, param.kind, v.kind())));
+                    }
+                    put(&mut out, at, [marker(v)]);
+                }
                 else { return Err(refuse(at, "expected a scalar argument")); }
             } else {
                 match param.default {

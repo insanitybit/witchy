@@ -1,0 +1,12 @@
+import console
+trait Scale<const N: U64>:
+    fn run<const K: U64>(self: &Self) -> U64:
+        return N * K
+type Step:
+    v: U64
+impl Scale<7> for Step
+fn run<T: Scale<7>>(x: &T) -> U64:
+    return x.run<6>()
+fn main(out: Console<Write>):
+    let s = Step(0)
+    out.print_int(run(&s))

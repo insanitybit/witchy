@@ -1,0 +1,13 @@
+import console
+trait Shift<const K: U64>:
+    fn carry(self: &Self) -> U64
+type Frame<const N: U64>:
+    tag: U64
+impl<const K: U64, const M: U64> Shift<K> for Frame<M>:
+    fn carry(self: &Frame<M>) -> U64:
+        return M + K
+fn apply<T: Shift<22>>(f: &T) -> U64:
+    return f.carry()
+fn main(out: Console<Write>):
+    let f = Frame<20>(0)
+    out.print_int(apply(&f))

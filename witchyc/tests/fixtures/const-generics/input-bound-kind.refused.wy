@@ -1,0 +1,6 @@
+trait Capacity<const N: U64>:
+    fn count(self: &Self) -> U64
+fn unused<X: Capacity<FLAG>, const FLAG: Bool>(x: &X) -> U64:
+    return 42
+fn main():
+    return

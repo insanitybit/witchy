@@ -317,7 +317,7 @@ impl Checker<'_> {
             // A method written for one size is unavailable on a
             // different size of the same nominal type.
             found.extend(self.impls.own(trait_name, owner).iter()
-                .filter(|i| sized.is_none_or(|ty| i.given(self.layouts, ty).is_some()))
+                .filter(|i| i.mapped != 0 || sized.is_none_or(|ty| i.given(self.layouts, ty).is_some()))
                 .map(|i| (trait_name.as_str(), i.method(method))));
         }
         for trait_name in self.impls.found_by_trait("#").iter().filter(|_| every) {
@@ -328,7 +328,7 @@ impl Checker<'_> {
             [] => Ok(None),
             // An impl for one instance is found by the type the call is on, as one of several is.
             [(first, only)] => {
-                let one = self.impls.own(first, owner).iter().any(|i| i.method(method) == *only && i.instance(self.layouts));
+                let one = self.impls.own(first, owner).iter().any(|i| i.method(method) == *only && (i.mapped != 0 || i.instance(self.layouts)));
                 Ok(Some(if one { crate::compiler::methods::name(first, method) } else { only.clone() }))
             }
             [(first, lifted), rest @ ..] if rest.iter().all(|(other, _)| other == first) => {

@@ -251,11 +251,29 @@ In [data-arm-nested.wy](../tests/fixtures/const-generics/data-arm-nested.wy)
 the outer test excludes zero before computing `K - 1`. A discarded
 arm contributes no local storage to an instance.
 
+## Scalar trait inputs
+
+A trait parameter can bind a size, including one inferred from another
+type parameter's bound. For example, `T: Capacity<N>` with
+`const N: U64` lets a caller infer N when exactly one applicable
+implementation determines it. A second possible input needs a bound
+that selects one. See [input-deduce.wy](../tests/fixtures/const-generics/input-deduce.wy)
+and [input-collision.refused.wy](../tests/fixtures/const-generics/input-collision.refused.wy).
+
+An implementation can take some arguments from each side.
+`impl<const M: U64, const K: U64> Shift<K> for Frame<M>`
+binds M from the receiver and K from the requested trait. Reversing
+the binders preserves their roles. Repeated names require equal
+values. Put each binder directly in at least one argument position.
+The checker compares whole headers with independent scopes.
+`Grid<W, 1>` and `Grid<2, W>` overlap at `Grid<2, 1>`.
+It checks this even if the program constructs no grid.
+
 ## Remaining expansion
 
-A partial or constrained impl, a const trait or a generator can
-still need separate expansion. Such
-a declaration is a pattern. The compiler writes it out once for each
+A constrained impl or a generator can still need separate expansion.
+So can a declaration that depends on one. Such a declaration is a
+pattern. The compiler writes it out once for each
 list of values the program uses it with before parsing. For these
 patterns it checks size expressions even when unused, but checking
 the remaining body still requires an instantiation.

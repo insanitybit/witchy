@@ -89,6 +89,9 @@ pub(super) struct Impl {
     pub number: Option<u32>,
     /// Its own type parameters, then the associated types its bounds leave unbound.
     pub parameters: Vec<String>,
+    /// Number of explicit variables in a non-positional scalar header.
+    /// Zero is the common positional or fully concrete case.
+    pub mapped: usize,
     pub any: Vec<bool>,
     pub bounds: Vec<Vec<String>>,
     pub predicates: Vec<Predicate>,
@@ -126,8 +129,32 @@ impl Impl {
     /// What the impl's parameters are for `ty`, a type filed under its owner, before the
     /// associated types of its bounds. None: it is for another instance of that type.
     pub fn given(&self, types: &Types, ty: Ty) -> Option<Vec<Ty>> {
-        if !self.instance(types) { return Some(types.impl_arguments(ty)); }
-        (self.this == ty).then(Vec::new)
+        self.inputs_for(types, ty, &[])
+    }
+
+    pub fn inputs_for(&self, types: &Types, ty: Ty, arguments: &[Ty]) -> Option<Vec<Ty>> {
+        if self.mapped == 0 {
+            if !self.instance(types) { return Some(types.impl_arguments(ty)); }
+            return (self.this == ty).then(Vec::new);
+        }
+        let mut slots = vec![None; self.mapped];
+        let pattern = types.impl_arguments(self.this);
+        let actual = types.impl_arguments(ty);
+        if pattern.len() != actual.len() { return None; }
+        for (p, a) in pattern.into_iter().zip(actual) {
+            if let Ty::Param { owner: IMPL, index } = p {
+                let entry = slots.get_mut(index as usize)?;
+                if entry.replace(a).is_some_and(|prior| prior != a) { return None; }
+            } else if p != a { return None; }
+        }
+        // Fill only missing slots. fits checks every occurrence of
+        // the trait arguments after completing associated outputs.
+        for (&p, &a) in self.arguments.iter().zip(arguments) {
+            if let Ty::Param { owner: IMPL, index } = p && let Some(slot) = slots.get_mut(index as usize) {
+                slot.get_or_insert(a);
+            }
+        }
+        slots.into_iter().collect()
     }
 }
 
@@ -188,7 +215,7 @@ impl Impls {
         let Some(of_trait) = self.by_trait.get(trait_name) else { return Ok(None) };
         if let Some(owner) = types.impl_owner(ty).map(std::borrow::Cow::into_owned) && let Some(candidates) = of_trait.get(owner.as_str()) {
             for candidate in candidates {
-                let Some(given) = candidate.given(types, ty) else { continue };
+                let Some(given) = candidate.inputs_for(types, ty, arguments) else { continue };
                 if let Some(given) = self.fits(types, candidate, given, arguments, own, depth)? { return Ok(Some((candidate, given))); }
             }
         }

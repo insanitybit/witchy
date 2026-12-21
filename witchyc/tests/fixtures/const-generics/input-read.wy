@@ -1,0 +1,14 @@
+import console
+trait Read<const N: U64>:
+    fn get(self: &Self, xs: &[U64; N]) -> U64
+type Boxed:
+    i: U64
+impl Read<2> for Boxed:
+    fn get(self: &Boxed, xs: &[U64; 2]) -> U64:
+        return xs[self.i]
+fn lookup<T: Read<M>, const M: U64>(x: &T, src: &[U64; M]) -> U64:
+    return x.get(src)
+fn main(out: Console<Write>):
+    let b = Boxed(1)
+    let x = [0, 42]
+    out.print_int(lookup(&b, &x))

@@ -1,0 +1,15 @@
+import console
+type Grid<const W: U64, const H: U64>:
+    v: U64
+trait Reader:
+    fn read(self: &Self) -> U64
+impl<const N: U64> Reader for Grid<N, 1>:
+    fn read(self: &Grid<N, 1>) -> U64:
+        return N
+impl<const N: U64> Reader for Grid<N, 2>:
+    fn read(self: &Grid<N, 2>) -> U64:
+        return N
+fn main(out: Console<Write>):
+    let a = Grid<2, 1>(0)
+    let b = Grid<40, 2>(0)
+    out.print_int(a.read() + b.read())

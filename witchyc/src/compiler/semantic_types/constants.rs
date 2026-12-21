@@ -85,6 +85,18 @@ impl Constant {
         }
     }
 
+    // Lower only a closed scalar term. Trait signature matching has
+    // no access to caller bounds or to the program's nominal layouts.
+    pub(in crate::compiler) fn length(term: &crate::ast::Type) -> Option<u64> {
+        let crate::ast::Type::Named(head, args) = term else { return None };
+        if !head.starts_with("Witchy#") || args.iter().any(|t|
+            !matches!(t, crate::ast::Type::Named(name, _) if name.starts_with("Witchy#"))) { return None; }
+        let mut types = Types::default();
+        let id = types.ty(term).ok()?;
+        let Self::Number(n) = types.constant(id)? else { return None };
+        Some(*n)
+    }
+
     // The parser has checked all intermediates. Read the normalized
     // form once into scoped slots. Internal names cannot occur in source.
     pub(super) fn read(head: &str, inputs: usize, owner: FunctionId) -> Result<Self> {

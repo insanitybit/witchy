@@ -1,0 +1,12 @@
+type Grid<const W: U64, const H: U64>:
+    v: U64
+trait Reader:
+    fn read(self: &Self) -> U64
+impl<const N: U64> Reader for Grid<N, 1>:
+    fn read(self: &Grid<N, 1>) -> U64:
+        return N
+impl<const N: U64> Reader for Grid<2, N>:
+    fn read(self: &Grid<2, N>) -> U64:
+        return N
+fn main():
+    return

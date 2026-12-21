@@ -1,0 +1,9 @@
+trait Capacity<const N: U64>:
+    fn count(self: &Self) -> U64
+type Jar<const Flag: Bool>:
+    n: U64
+impl<const Flag: Bool> Capacity<Flag> for Jar<Flag>:
+    fn count(self: &Jar<Flag>) -> U64:
+        return self.n
+fn main():
+    return

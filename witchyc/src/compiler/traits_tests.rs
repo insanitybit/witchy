@@ -934,11 +934,16 @@ fn main():
                             let f = program.functions.iter().find(|f| f.name == "caller").unwrap();
                             let edge = f.calls.iter().find(|e| program.functions[e.definition.0 as usize].name == "width").unwrap();
                             let [answer] = edge.substitutions.as_slice() else { panic!("missing argument: {source}") };
-                            let Some(Constant::Linear { base, weights, .. }) = program.types.constant(*answer)
-                                else { panic!("inferred a closed value: {source}") };
-                            assert_eq!(weights.len(), 1);
-                            let k = weights[&(f.definition, 0)];
-                            format!("{k} {base}")
+                            if let super::logical_body::Ty::Param { owner, index } = *answer {
+                                assert_eq!((owner, index), (f.definition, 0));
+                                "1 0".to_owned()
+                            } else {
+                                let Some(Constant::Linear { base, weights, .. }) = program.types.constant(*answer)
+                                    else { panic!("inferred a closed value: {source}") };
+                                assert_eq!(weights.len(), 1);
+                                let k = weights[&(f.definition, 0)];
+                                format!("{k} {base}")
+                            }
                         }
                         Err(e) if e.message.contains("array lengths do not determine one whole-number solution")
                             || e.message.contains("const argument of kind `U64` expected 0..=24") => "reject".into(),
@@ -946,6 +951,68 @@ fn main():
                     };
                     println!("extent-v1 {a} {b} {c} {d} {evidence}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "offline scalar header comparison"]
+fn header_grid() {
+    use super::semantic_types::Constant;
+    let patterns = [
+        ("<const X: U64>", "X, 1"), ("<const X: U64>", "X, 2"),
+        ("<const X: U64>", "1, X"), ("<const X: U64>", "2, X"),
+        ("<const X: U64>", "X, X"), ("<const X: U64, const Y: U64>", "X, Y"),
+        ("<const X: U64, const Y: U64>", "Y, X"), ("", "2, 1"),
+    ];
+    let base = "type Grid<const W: U64, const H: U64>:
+    value: U64
+trait Reader:
+    fn ordinal(self: &Self) -> U64
+";
+    let header = |(binders, arguments): (&str, &str)| format!("impl{binders} Reader for Grid<{arguments}>:
+    fn ordinal(self: &Grid<{arguments}>) -> U64:
+        return self.value
+");
+    for (i, &p) in patterns.iter().enumerate() {
+        let first = header(p);
+        for (j, &q) in patterns.iter().enumerate() {
+            let second = header(q);
+            let source = format!("{base}{first}{second}fn main():\n    return\n");
+            let overlap = match super::parse(&source).and_then(|p| super::check::program(&p)) {
+                Ok(_) => false,
+                Err(e) if e.message.contains("overlaps another") => true,
+                Err(e) => panic!("{}\n{source}", e.message),
+            };
+            println!("header-v1 overlap {i} {j} {overlap}");
+        }
+        for x in 1..=3 {
+            for y in 1..=3 {
+                let source = format!("{base}{first}fn read<R: Reader>(x: &R) -> U64:
+    return x.ordinal()
+fn main():
+    let g = Grid<{x}, {y}>(3)
+    let _ = read(&g)
+");
+                let result = super::parse(&source).and_then(|p| super::check::program(&p))
+                    .and_then(super::instances::prepare);
+                let evidence = match result {
+                    Ok(plan) => {
+                        let mut selected = plan.instances.iter().filter(|i| i.function.name.contains(".ordinal"));
+                        let instance = selected.next().expect("selected method");
+                        assert!(selected.next().is_none());
+                        let mut out = "yes".to_owned();
+                        for &t in &instance.arguments {
+                            let Some(Constant::Number(n)) = plan.types.constant(t) else { panic!("unexpected argument: {source}") };
+                            out.push_str(&format!(" {n}"));
+                        }
+                        out
+                    }
+                    Err(e) if e.message.contains("does not implement `Reader`") => "no".to_owned(),
+                    Err(e) => panic!("{}\n{source}", e.message),
+                };
+                println!("header-v1 bind {i} {x} {y} {evidence}");
             }
         }
     }
