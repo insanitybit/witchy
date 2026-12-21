@@ -1,6 +1,6 @@
 //! One declaration's equations. Missing equations leave rigid parameters
 //! intact. Only a written equality can replace a projection by another type.
-use super::{a, refuse, refused, BTreeMap, Diagnostic};
+use super::{a, refuse, refused, BTreeMap, BTreeSet, Diagnostic};
 use std::ops::Range;
 
 #[derive(Clone)]
@@ -160,4 +160,34 @@ impl Written {
         }
         Ok(())
     }
+}
+
+/// A leaf with no implicit operations needs only the paths in its
+/// signature. Calls (including implicit operator and iteration calls),
+/// bound equations and bounded data can also consume projections, so
+/// keep their full evidence until their demands are available here.
+pub(super) fn leaf_paths(f: &a::Function) -> Option<BTreeSet<String>> {
+    if f.required || f.inherited != 0 || f.name.contains(['.', '$'])
+        || !f.predicates.is_empty()
+        || !f.requires.is_empty() || !f.ensures.is_empty()
+        || f.bounds.iter().flatten().any(|b| b.contains(['.', '<', '=']))
+        || !f.body.iter().all(|s| matches!(s,
+            a::Statement::Return(None, _) |
+            a::Statement::Return(Some(a::Expr { kind: a::Expression::Name(_) |
+                a::Expression::Integer(_) | a::Expression::Bool(_), .. }), _)))
+    { return None; }
+    let mut paths = BTreeSet::new();
+    for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
+        let mut t = ty;
+        while let a::Type::Borrow { inner, .. } = t { t = inner; }
+        if matches!(t, a::Type::Unit) { continue; }
+        let a::Type::Named(name, args) = t else { return None };
+        if !args.is_empty() { return None; }
+        let mut path = name.as_str();
+        while let Some((parent, _)) = path.rsplit_once('.') {
+            paths.insert(path.to_owned());
+            path = parent;
+        }
+    }
+    Some(paths)
 }

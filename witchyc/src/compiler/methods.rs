@@ -258,7 +258,7 @@ fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
 /// The associated types of these type parameters' bounds, written out: each bound loses what it
 /// binds (`Seq<Item = U64>` is `Seq`), and each associated type left unbound becomes one more
 /// type parameter, after the others, named `Parameter.Name`.
-fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, traits: &BTreeMap<String, Trait>, at: &std::ops::Range<usize>) -> Result<(Vec<a::Projection>, Written), Diagnostic> {
+fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec<String>>, traits: &BTreeMap<String, Trait>, at: &std::ops::Range<usize>) -> Result<(Vec<a::Projection>, Written), Diagnostic> {
     let mut written = Written::default();
     if !projects(bounds, traits) { return Ok((Vec::new(), written)); }
     // `where` clauses on associated types (`.Item: Show`, parser.rs `where_clauses`), taken
@@ -302,6 +302,10 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                         return Err(refused(at, format!("missing generics for associated type `{shown}.{}`: it is a generic associated type (`type {}<{}>`), whose type depends on the step that gives it, so a bound cannot bind it to one type: name it where it is used, `{}.{}<'a>`, with the lifetime of the `&'a mut` it is given by", output.name, output.name, output.lifetimes.join(", "), generics[parameter], output.name)));
                     }
                     if bindings.iter().any(|(name, _)| *name == output.name) { return Err(refused(at, format!("a bound binds each associated type once: `{}` is bound twice in `{bound}`", output.name))); }
+                    if bound_to.is_none() && demand.is_some_and(|paths|
+                        !paths.contains(&format!("{}.{}", generics[parameter], output.name))) {
+                        continue;
+                    }
                     found.push((parameter, trait_name.clone(), arguments.clone(), output, bound_to));
                 }
                 if let Some((name, _)) = bindings.first() {
@@ -412,7 +416,8 @@ fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data:
     if !projects(&f.bounds, traits) { return Ok(()); }
     let at = f.span.clone();
     let before = f.generics.len();
-    let (projections, written) = project(&mut f.generics, &mut f.any, &mut f.bounds, traits, &at)?;
+    let demand = if data.is_empty() { projections::leaf_paths(f) } else { None };
+    let (projections, written) = project(demand.as_ref(), &mut f.generics, &mut f.any, &mut f.bounds, traits, &at)?;
     f.projections = projections;
     written.function(f)?;
     if f.bounds.iter().flatten().any(|b| traits.get(bound_name(b)).is_some_and(|t| t.outputs.iter().any(|o| !o.parameters.is_empty()))) {
@@ -698,7 +703,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     }
     for data in &mut program.data_bounds {
         widen_all(&data.parameters, &mut data.bounds, &traits, &data.span)?;
-        let (projections, written) = project(&mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
+        let (projections, written) = project(None, &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
         data.projections = projections;
         for bound in data.bounds.iter().flatten() {
             let Some(declared) = traits.get(bound_name(bound)) else {
@@ -780,7 +785,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                             return Err(refused(&span, format!("wrong number of arguments for `{bound}` in trait alias `{trait_name}`")));
                         }
                     }
-                    project(&mut parameters, &mut any, &mut requirements, &traits, &span)?;
+                    project(None, &mut parameters, &mut any, &mut requirements, &traits, &span)?;
                     continue;
                 }
                 // A trait may have neither methods nor implementations.
@@ -1012,7 +1017,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     outputs.retain(|(name,..)| !families.iter().any(|(n,..)| n == name));
                     // The impl's own associated types (`impl<I: Seq> Seq for Skip<I>` has `I.Item`),
                     // written out in its header, its trait arguments and what it gives.
-                    let (projections, written) = project(&mut generics, &mut any, &mut bounds, &traits, &span)?;
+                    let (projections, written) = project(None, &mut generics, &mut any, &mut bounds, &traits, &span)?;
                     for argument in &mut trait_arguments { written.read(argument, &span)?; }
                     for (_, given, at) in &mut outputs { written.read(given, at)?; }
                     // `Self.Item` in the block reads `Type.Item` (the parser's `Self`), and is what

@@ -698,3 +698,20 @@ fn main():
     assert!(names.contains(&"Used.accepts"), "{names:?}");
     assert!(!names.contains(&"Unused.accepts"), "{names:?}");
 }
+
+#[test]
+fn one_path_in_a_branching_schema() {
+    let mut source = String::new();
+    for n in 0..13 {
+        let next = n+1;
+        source.push_str(&format!("trait T{n}:\n    type Left: T{next}\n    type Right: T{next}\n"));
+    }
+    let path = format!("D{}.Value", ".Left".repeat(13));
+    source.push_str(&format!("trait T13:\n    type Value\nfn leaf<D: T0>(d: &D, x: {path}) -> {path}:\n    return x\nfn main():\n    return\n"));
+    let program = super::parse(&source).unwrap();
+    let declarations = super::check::reflect(&program).unwrap();
+    let signature = &declarations.signatures["leaf"];
+    assert_eq!(signature.projections.len(),14);
+    assert_eq!(signature.params[1],signature.result);
+    super::check::program(&program).unwrap();
+}
