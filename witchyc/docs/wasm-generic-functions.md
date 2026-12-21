@@ -339,7 +339,7 @@ view. Even a method such as `size()` with no index argument uses
 the implementation for the chosen input. Give inputs in order,
 then each associated type by name in any order. Write the output
 even when it agrees with a default. These arguments currently
-support fixed scalar types.
+support scalar inputs and scalar or fixed scalar array outputs.
 
 The lowering covers concrete implementations of interfaces
 with borrowed receivers and fixed signatures. A view cannot expose
@@ -498,3 +498,24 @@ In [the subtraction example](../tests/fixtures/traits/operator-default.wy)
 the trait defaults both the right operand and the output to Self.
 Duration uses both defaults. Subtracting two instants explicitly
 selects the Instant operand and overrides the result to Duration.
+
+### Read access and fixed outputs
+
+A [meter](../tests/fixtures/dynamic/mixed-read.wy) has a shared
+`read` and a mutable `bump`. A caller holding `&dyn Meter` can read
+it. Use `&mut dyn Meter` to update it or to pass the full interface
+to a generic function requiring mutable access. The shared view
+provides no implementation of the full mixed trait.
+
+An output may also be a fixed array of scalars. In the
+[frame reader](../tests/fixtures/dynamic/frame.wy), a source
+of three words cannot enter a view promising two.
+
+### Widening through a checked call
+
+The [downstream error handler](../tests/fixtures/rows/errors.wy)
+adds `Malformed(U64)` and then `Timeout` to a sum with a pending
+operation. The caller proves the offset is below 256 before the
+first call. Each helper preserves the unknown payload. The final
+match can see the complete set of variants and must dispose of
+the pending operation if it receives one.

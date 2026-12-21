@@ -9493,3 +9493,23 @@ select a unique implementation. The subtraction example keeps the
 right operand fixed and changes the result. The Compact iterator
 example requires an exact refined output and a range on the
 encoder width. Neither obligation discharges the other.
+
+### Restoring a live signature table
+
+A saved header environment shares the signature table with the body
+pass. Resolving an inferred initializer, replacing an opaque result
+or normalizing library positions must detach before writing. Keep
+the existing environment, layout, body and source comparisons on
+reuse. Sharing alone gives no evidence of an unchanged interface.
+
+### Partial access and error widening
+
+A shared loan of a mixed dynamic interface exposes just the methods
+with shared receivers. Its generated forwarders cannot supply the
+full trait to a caller that expects all the methods. The fixed
+output identity includes every array dimension.
+
+Widening an anonymous error sum preserves the complete type and
+ownership of each payload. The imported parse and read functions
+in rows/errors.wy compose under a checked offset precondition.
+The final match consumes the outstanding token exactly once.

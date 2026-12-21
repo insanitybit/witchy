@@ -68,4 +68,14 @@ theorem mismatch (h : Heap) (v : Handle) (i : Interface) (k : Nat) (q : Bool)
     have eq := (authorized h v i k q l ok).2.2.2.1
     simp [eq] at different
 
+-- On a shared view, unrelated mutable or suspending methods have
+-- no bearing on this slot. In particular the caller cannot use a
+-- quiet shared slot as evidence that every slot is available.
+theorem shared_iff (h : Heap) (v : Handle) (k : Nat) (q : Bool) (m : Method)
+    (live : valid h v = true) (safe : v.witness.authority = false)
+    (shared : v.loan.unique = false) (entry : v.witness.entries[k]? = some m) :
+    call h v v.witness.interface k q = some v.loan ↔
+      m.unique = false ∧ (q = true → m.suspends = false) := by
+  cases q <;> simp [call, live, safe, entry, shared]
+
 end View

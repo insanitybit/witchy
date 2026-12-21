@@ -1,0 +1,29 @@
+import console
+dyn trait Source:
+    type Frame
+    fn read(self: &Self) -> Self.Frame
+
+type Small:
+    n: U64
+type Big:
+    n: U64
+
+impl Source for Small:
+    type Frame = [U64; 2]
+    fn read(self: &Small) -> [U64; 2]:
+        return [self.n; 2]
+
+impl Source for Big:
+    type Frame = [U64; 3]
+    fn read(self: &Big) -> [U64; 3]:
+        return [self.n; 3]
+
+fn consume<R: Any + Source<Frame = [U64; 2]>>(source: &R) -> U64:
+    let values = source.read()
+    return values[1]
+fn view(source: &dyn Source<Frame = [U64; 2]>) -> U64:
+    return consume(source)
+
+fn main(console: Console<Write>):
+    let source = Small(42)
+    console.print_int(view(&source))

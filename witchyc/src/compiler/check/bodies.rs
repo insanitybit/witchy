@@ -3,6 +3,7 @@ pub(super) mod reached;
 use super::invariants::{element_clauses, guarded_names, invariant_clauses, invariant_escape};
 use super::diagnostics::missing_main;
 use super::*;
+use std::rc::Rc;
 use crate::compiler::logical_body::EntryGrant;
 
 /// Resolved inputs to checking imported bodies. AST metadata and the
@@ -13,7 +14,10 @@ struct CheckpointEnvironment {
     main: FunctionId,
     secret_slots: Vec<(String, crate::compiler::host::SlotKind)>,
     layouts: Types,
-    signatures: BTreeMap<String, Signature>,
+    // A live edit keeps exactly the header table that the body pass
+    // read. Inferred results and normalized library positions detach
+    // before writing so they cannot change an earlier checkpoint.
+    signatures: Rc<BTreeMap<String, Signature>>,
     reach: Reach,
     impls: Impls,
 }
@@ -410,7 +414,7 @@ fn headers(
             }
         }
     }
-    Ok(CheckpointEnvironment { target, main, secret_slots, layouts, signatures, reach, impls })
+    Ok(CheckpointEnvironment { target, main, secret_slots, layouts, signatures: Rc::new(signatures), reach, impls })
 }
 
 impl BodyCheckpoint {
@@ -461,28 +465,29 @@ fn check_bodies(
     let mut defaults: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // Only these callees need resolution before checking an unlabelled call.
     let mut optional = BTreeSet::new();
-    for (key, sig) in &signatures {
+    let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut has_opaque_returns = false;
+    let mut has_inferred_constants = false;
+    for (key, sig) in signatures.iter() {
+        has_opaque_returns |= !sig.opaque_bounds.is_empty();
+        has_inferred_constants |= key.starts_with("#constantI");
         if sig.defaults.iter().any(Option::is_some) {
             optional.insert(key.split('@').next().unwrap().to_owned());
         }
         if let Some((of, method)) = key.rsplit_once('#') && !of.contains(['.', '#']) { defaults.entry(method.to_string()).or_default().push(of.to_string()); }
-    }
-    let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for key in signatures.keys() {
         if let Some((name, file)) = key.rsplit_once('@') && file.parse::<u32>().is_ok() { others.entry(name.to_string()).or_default().push(key.clone()); }
     }
     let required_result = program.test_reporter.as_ref().map(|key| {
         signatures.get(key).and_then(|s| s.params.first()).copied().ok_or_else(|| error("missing checked test reporter"))
     }).transpose()?;
     LATER.with(|later| later.borrow_mut().clear());
-    let has_opaque_returns = signatures.values().any(|signature| !signature.opaque_bounds.is_empty());
     // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
     // checkpoint of a check that is not whole.
     let reusable = !restored && (cache.is_some() || crate::compiler::compiler_session::active());
     // An inferred initializer writes its signature during body checking.
     // A helper interval can only start after every inferred initializer.
     // That puts all signature writes in the prefix, never in a run or tail.
-    let infer_constants = reusable && signatures.keys().any(|name| name.starts_with("#constantI"));
+    let infer_constants = reusable && has_inferred_constants;
     let main_slot = (reusable && !has_opaque_returns && (!infer_constants || cache.is_some())
         && !collecting && !super::core_emit::recording())
         .then(|| program.declarations.iter().position(|d| {
@@ -507,7 +512,7 @@ fn check_bodies(
         // declarations. Build sessions can restore the declarations directly
         // on an exact match, so retain every diagnostic position there.
         if cache.is_none() {
-            for (name, signature) in &mut signatures {
+            for (name, signature) in Rc::make_mut(&mut signatures) {
                 if name.starts_with("Format#") { signature.at = 0; }
             }
             for (name, (_, at)) in &mut reach.homes {
@@ -542,7 +547,7 @@ fn check_bodies(
             let Some(entry) = saved.prefix(program, env, index) else { return };
             layouts = entry.layouts.clone();
             functions = saved.functions[..entry.functions].to_vec();
-            if infer_constants { restore_constants(&mut signatures, &functions); }
+            if infer_constants { restore_constants(Rc::make_mut(&mut signatures), &functions); }
             effects = saved.effects[..entry.functions].to_vec();
             assertion_sites = entry.sites.clone();
             start = entry.index;
@@ -663,7 +668,7 @@ fn check_bodies(
         }
         if !restored && first.is_none() && required.is_empty() && checkpoint == Some(slot) {
             if infer_constants && interval.is_none() && let Some(env) = &mut environment {
-                restore_constants(&mut env.signatures, &functions);
+                restore_constants(Rc::make_mut(&mut env.signatures), &functions);
             }
             pending = Some(BodyCheckpoint {
                 literal_prefix: literal_prefix.get(),
@@ -1197,7 +1202,7 @@ fn check_bodies(
         }
         deferred = 0;
         if outcome.is_ok() && let Some(opaque) = resolved_opaque {
-            signatures.get_mut(&f.name).expect("checked signature").result = opaque;
+            Rc::make_mut(&mut signatures).get_mut(&f.name).expect("checked signature").result = opaque;
         }
         if let Some((started, (loans, spans))) = timing {
             let (now, counted) = crate::compiler::loan_time::spent();

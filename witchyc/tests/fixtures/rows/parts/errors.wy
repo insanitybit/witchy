@@ -1,0 +1,6 @@
+pub fn parse_error<row E>(e: .[Empty | ..E], offset: U64) -> .[Empty | Malformed(U64) | ..E]:
+    requires offset < 256
+    return e
+
+pub fn read_error<row E>(e: .[Malformed(U64) | ..E]) -> .[Timeout | Malformed(U64) | ..E]:
+    return e

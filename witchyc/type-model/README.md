@@ -117,8 +117,12 @@ concrete branches preserve the typed program remain open.
 `Rows.lean` models shapes as label lookups. The single-label split
 theorem characterizes success and proves that the remainder is unique.
 Extending at a fresh label preserves all prior lookups. The examples
-exercise a list of demands and repeated-label rejection. No theorem
-relates the model to the compiler's physical field offsets or tags.
+exercise a list of demands and repeated-label rejection. The layout
+model computes a tag table by matching names and payload identities.
+For two successful widenings, `compose` proves that both tag lookups
+succeed and the eventual arm has the original name and payload type.
+This does not establish the Rust encoding of tags or field offsets,
+the movement of values, or the execution of destructors.
 
 `Refinement.lean` gives an executable decision for a fixed predicate
 and proves that acceptance preserves the represented scalar. For a

@@ -1,0 +1,28 @@
+import console
+import "parts/errors.wy"
+
+type Pending<'a>:
+    released: &'a mut U64
+impl<'a> Discard for Pending<'a>:
+    fn discard(self: Pending<'a>):
+        let Pending(count) = self
+        *count += 1
+
+fn run(count: &mut U64, offset: U64):
+    requires offset < 256
+    let source: .[Empty | Pending(Pending)] = .Pending(Pending(count))
+    match read_error(parse_error(source, offset)):
+        .Empty:
+            return
+        .Malformed(n):
+            return
+        .Timeout:
+            return
+        .Pending(token):
+            token.discard()
+            token.discard()
+
+fn main(console: Console<Write>):
+    let mut count: U64 = 0
+    run(&mut count, 42)
+    console.print_int(count)

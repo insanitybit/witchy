@@ -1,0 +1,30 @@
+import console
+
+dyn trait Meter:
+    fn read(self: &Self) -> U64
+    fn bump(self: &mut Self)
+
+type Counter:
+    n: U64
+
+impl Meter for Counter:
+    fn read(self: &Counter) -> U64:
+        return self.n
+    fn bump(self: &mut Counter):
+        self.n += 1
+
+fn inspect(m: &dyn Meter) -> U64:
+    m.bump()
+    nosuspend:
+        return m.read()
+
+fn change<M: Any + Meter>(m: &mut M):
+    m.bump()
+fn update(m: &mut dyn Meter):
+    change(m)
+
+fn main(console: Console<Write>):
+    let mut counter = Counter(41)
+    console.print_int(inspect(&counter))
+    update(&mut counter)
+    console.print_int(inspect(&counter))

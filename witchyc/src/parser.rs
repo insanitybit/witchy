@@ -1392,7 +1392,7 @@ impl Parser {
                 self.type_use(&name, at);
                 let suffix = if self.symbol("<") {
                     let args = self.parameters(">", Self::bound_argument)?;
-                    view_suffix(&args).ok_or_else(|| self.error("a dynamic view needs fixed scalar inputs followed by distinct scalar output bindings"))?
+                    view_suffix(&args).ok_or_else(|| self.error("a dynamic view needs fixed scalar inputs followed by distinct scalar or fixed array output bindings"))?
                 } else { String::new() };
                 Type::Named(format!("Dyn#{mutable}#{name}{suffix}"), Vec::new())
             } else { self.ty()? };

@@ -151,9 +151,11 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 .iter()
                 .any(|(f, _)| matches!(f.parameters[0].1, Type::Borrow { mutable: true, .. }));
             for mutable in [false, true] {
-                if unique && !mutable {
-                    continue;
-                }
+                // A shared loan can expose the read-only portion of a
+                // mixed interface. Give that view inherent forwarders.
+                // Claiming the full trait would promise mutable access
+                // to generic callers.
+                let partial = unique && !mutable;
                 let owner = format!("Dyn#{mutable}#{name}{suffix}");
                 let loan = "'#view".to_string();
                 let variants: Vec<_> = targets
@@ -171,6 +173,14 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 let target = Type::Named(owner.clone(), vec![Type::Lifetime(loan.clone())]);
                 let mut forward = Vec::new();
                 for (signature, at) in methods {
+                    if partial
+                        && matches!(
+                            signature.parameters[0].1,
+                            Type::Borrow { mutable: true, .. }
+                        )
+                    {
+                        continue;
+                    }
                     let mut f = signature.clone();
                     for (_, argument) in f.parameters.iter_mut().skip(1) {
                         *argument = super::for_type(argument, &subst);
@@ -246,6 +256,9 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                     }];
                     forward.push((f, at.clone()));
                 }
+                if forward.is_empty() {
+                    continue;
+                }
                 generated.push(Declaration::Sum {
                     name: owner,
                     lifetimes: vec![loan.clone()],
@@ -263,10 +276,14 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                     any: vec![],
                     bounds: vec![],
                     nosuspend: vec![],
-                    implements: Some(name.clone()),
-                    trait_arguments: trait_arguments.clone(),
+                    implements: (!partial).then(|| name.clone()),
+                    trait_arguments: if partial {
+                        vec![]
+                    } else {
+                        trait_arguments.clone()
+                    },
                     target,
-                    outputs: bindings.clone(),
+                    outputs: if partial { vec![] } else { bindings.clone() },
                     methods: forward,
                     span: span.clone(),
                 });
