@@ -9626,3 +9626,12 @@ Retain a parameter index only under that definition. A qualified
 constant keeps its chosen trait. Each invocation known only by its
 signature remains an external assumption, including calls through
 the internal scalar witnesses.
+
+## Read checked-library collections directly (2026-12-21)
+
+Decode maps and sets from the existing length and entries into their
+final tables. The previous temporary vector and bulk sort generated
+sorting code for many different entry types. Check the count before
+allocation, require every key and value and preserve symbol indices and
+the byte order of the writer. The wire format and invalidation key are
+unchanged. Continue measuring both release rebuilds and image reuse.

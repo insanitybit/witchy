@@ -108,6 +108,12 @@ impl<'a> Reader<'a> {
             shift: Shift::default(),
         }
     }
+    // Collections use the same prefix as Vec. Check it against the
+    // unread bytes before reserving or reading entries.
+    fn count(&mut self) -> Option<usize> {
+        let count = usize::decode(self)?;
+        (count <= self.data.len()).then_some(count)
+    }
     pub(crate) fn text(&mut self) -> Option<&'a str> {
         let size = usize::decode(self)?;
         let (data, rest) = self.data.split_at_checked(size)?;
@@ -264,10 +270,7 @@ impl<T: Image> Image for Vec<T> {
         }
     }
     fn decode(input: &mut Reader<'_>) -> Option<Self> {
-        let count = usize::decode(input)?;
-        if count > input.data.len() {
-            return None;
-        }
+        let count = input.count()?;
         let mut values = Vec::with_capacity(count);
         for _ in 0..count {
             values.push(T::decode(input)?);
@@ -285,7 +288,11 @@ impl<K: Image + Ord, V: Image> Image for BTreeMap<K, V> {
         }
     }
     fn decode(input: &mut Reader<'_>) -> Option<Self> {
-        Some(Vec::<(K, V)>::decode(input)?.into_iter().collect())
+        let mut entries = Self::new();
+        for _ in 0..input.count()? {
+            entries.insert(K::decode(input)?, V::decode(input)?);
+        }
+        Some(entries)
     }
 }
 
@@ -297,7 +304,11 @@ impl<T: Image + Ord> Image for BTreeSet<T> {
         }
     }
     fn decode(input: &mut Reader<'_>) -> Option<Self> {
-        Some(Vec::<T>::decode(input)?.into_iter().collect())
+        let mut entries = Self::new();
+        for _ in 0..input.count()? {
+            entries.insert(T::decode(input)?);
+        }
+        Some(entries)
     }
 }
 
@@ -372,7 +383,13 @@ impl<K: Image + Eq + std::hash::Hash, V: Image> Image for std::collections::Hash
         }
     }
     fn decode(input: &mut Reader<'_>) -> Option<Self> {
-        Some(Vec::<(K, V)>::decode(input)?.into_iter().collect())
+        let count = input.count()?;
+        // Do not eagerly allocate a large table for a truncated payload.
+        let mut entries = Self::with_capacity(count.min(4096));
+        for _ in 0..count {
+            entries.insert(K::decode(input)?, V::decode(input)?);
+        }
+        Some(entries)
     }
 }
 
@@ -380,6 +397,33 @@ impl<K: Image + Eq + std::hash::Hash, V: Image> Image for std::collections::Hash
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn collections_read_the_existing_wire_format_and_reject_truncation() {
+        fn check<C: Image + PartialEq + std::fmt::Debug>(table: C) {
+            let mut out = Writer::default();
+            table.encode(&mut out);
+            for end in 0..out.len() {
+                assert!(C::decode(&mut Reader::new(&out[..end])).is_none());
+            }
+            let mut input = Reader::new(&out);
+            assert_eq!(C::decode(&mut input), Some(table));
+            assert!(input.is_empty());
+            let mut oversized = Writer::default();
+            usize::MAX.encode(&mut oversized);
+            assert!(C::decode(&mut Reader::new(&oversized)).is_none());
+        }
+        let pairs = [(1u32, 10u64), (2, 20), (3, 30)];
+        let mut old = Writer::default();
+        pairs.to_vec().encode(&mut old);
+        let map = BTreeMap::from(pairs);
+        assert_eq!(BTreeMap::decode(&mut Reader::new(&old)), Some(map.clone()));
+        check(map);
+        check(HashMap::from(pairs));
+        check(BTreeSet::from([1u32, 3, 5]));
+        check(BTreeMap::<u32, u64>::new());
+        check(Vec::<u32>::new());
+    }
 
     #[test]
     fn map_order_and_symbols_are_stable() {
