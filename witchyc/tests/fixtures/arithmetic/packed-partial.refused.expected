@@ -1,0 +1,1 @@
+fixed array length must be 1..256 or, for U8, a multiple of eight through 1024

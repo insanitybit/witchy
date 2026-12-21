@@ -1,0 +1,12 @@
+import console
+const BYTES: [U8; 1024] = static(allocator):
+    let mut data: [U8; 1024] = [171; 1024]
+    data[0] = 40
+    data[7] = 255
+    data[8] = 2
+    data[1023] = 0
+    return data
+fn main(console: Console<Write>):
+    console.print_int(U8.to_u64(BYTES[0]) + U8.to_u64(BYTES[8]))
+    console.print_int(U8.to_u64(BYTES[7]))
+    console.print_int(U8.to_u64(BYTES[1023]))

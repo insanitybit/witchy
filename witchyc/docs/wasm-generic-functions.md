@@ -242,6 +242,14 @@ type Buffers<S: Storage>:
 Here `Inline` and `Heap` are record types. The trait's `Any` lets
 the heap policy return an owner. Open the record and consume both
 boxes, as shown in the [storage example](../tests/fixtures/typed-family/storage.wy).
+The [large buffer example](../tests/fixtures/typed-family/large.wy)
+holds 16 and 1024 bytes together. For a U8 array longer than 256
+elements, use a multiple of eight through 1024 and initialize it
+with a repeat such as `[0; 1024]`. The size limit for a list of
+individual elements is still 256. Indexing and slicing count bytes.
+Each group of eight bytes of a large array takes one parameter
+or result slot. The 256-slot limit still applies to the whole value.
+
 The element parameter is copied. Write `T: Any` on both declarations
 for a family that accepts owners as inputs.
 

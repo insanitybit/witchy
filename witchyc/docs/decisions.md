@@ -9449,3 +9449,15 @@ has the corresponding projection witness. Check the body with
 all those parameters in scope. Apply the alias only to its declared
 inputs and still compare the computed hidden type with its seed.
 The database adapter exercises this distinction at three levels.
+
+### Large inline byte buffers
+
+An array of U8 with 264 through 1024 elements in complete groups of
+eight uses one 64-bit carrier per group. Keep semantic indexing and
+loans in bytes. Keep both 256-slot call limits and the representation
+of previously supported arrays. Align the packed storage to eight
+bytes. On Wasm a temporary index picks the word then extracts the
+byte. Native uses byte addressing in scratch storage. Evaluate a
+repeat operand once. Pack a static initializer from its evaluated
+byte list, preserving byte order. This enables the 16 and 1024 byte
+storage family with an inline or boxed implementation.

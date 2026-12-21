@@ -8,8 +8,32 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 /// The most numbers (slots) a record, a sum or an array holds in all, and the most a function's
 /// parameters or its result hold.
 pub(super) const MOST_SLOTS: usize = 256;
+/// Above the scalar array limit, admit complete words of bytes. Both
+/// targets pass these as words but address elements at byte offsets.
+pub(super) fn byte_words(element: Ty, count: u64) -> Option<u32> {
+    (element == Ty::Unsigned(Scalar::U8) && count > MOST_SLOTS as u64
+        && count <= 1024 && count.is_multiple_of(8)).then_some((count / 8) as u32)
+}
+/// Static evaluation publishes a logical list of byte literals. Preserve
+/// that list for proofs and assemble the ABI lanes at the target boundary.
+pub(super) fn byte_literals(fields: &[super::logical_body::Expr]) -> Result<Vec<u64>> {
+    let invalid = || error("expected complete words of evaluated byte literals");
+    let words = byte_words(Ty::Unsigned(Scalar::U8), fields.len() as u64).ok_or_else(invalid)?;
+    let mut output = Vec::with_capacity(words as usize);
+    for chunk in fields.chunks_exact(8) {
+        let mut bytes = [0; 8];
+        for (byte, field) in bytes.iter_mut().zip(chunk) {
+            let super::logical_body::Value::U64(n) = field.kind else { return Err(invalid()) };
+            if field.ty != Ty::Unsigned(Scalar::U8) { return Err(invalid()); }
+            *byte = u8::try_from(n).map_err(|_| invalid())?;
+        }
+        output.push(u64::from_le_bytes(bytes));
+    }
+    Ok(output)
+}
+const ARRAY_LENGTH: &str = "fixed array length must be 1..256 or, for U8, a multiple of eight through 1024";
 /// What a record over the size limit is told: what a slot is and what to do instead.
-pub(super) const SLOTS: &str = "this type would hold more than 256 numbers, the most a type may hold (aggregate exceeds 256 scalar slots: a slot is one number, so an array field counts once per element and a record field once per number inside it); keep a long array, or a part with many fields, in a `Vec` or a `Box`, which takes a few slots however much it holds";
+pub(super) const SLOTS: &str = "this type would hold more than 256 numbers, the most a type may hold (aggregate exceeds 256 scalar slots: a slot is one number or eight bytes of a packed byte array); keep a long array, or a part with many fields, in a `Vec` or a `Box`, which takes a few slots however much it holds";
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Diagnostic::new("W0403", 0..0, message) }
 pub(super) const REFERENCE_TO_REFERENCE: &str = "this reference path exceeds 32 layers or would address an erased permission or host handle";
 pub(super) const NOT_BORROWED: &str = "this type argument does not live long enough: it is a reference, or a value that holds one (a view such as `Span`, a generator over a borrowed container, a closure that captured a reference), and the type parameter is bounded `'static`, so the generic code may keep its value for as long as the program runs: give a value that borrows nothing";
@@ -795,6 +819,10 @@ impl Types {
             T::Token(_, element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 0, owners: 1 }) },
             T::Record(id,args) => { let args = args.iter().map(|t| self.role(t,params,stack,depth+1,visits)).collect::<Result<Vec<_>>>()?;
                 self.roles(*id,&args,stack,depth+1,visits) },
+            T::Array(element,n) if *n > 256 && matches!(**element, T::Base(Ty::Unsigned(Scalar::U8))) => {
+                let words = byte_words(Ty::Unsigned(Scalar::U8), *n).ok_or_else(|| error(ARRAY_LENGTH))?;
+                Ok(Role { leaves: words as usize, owners: 0 })
+            },
             T::Array(element,n) if (1..=256).contains(n) => { let element=self.role(element,params,stack,depth+1,visits)?;
                 if element.owners!=0 { return Err(error("arrays require Copy elements without ownership")); }
                 let leaves=element.leaves * *n as usize;
@@ -2202,7 +2230,7 @@ impl Types {
         }
     }
     pub fn array(&mut self,element:Ty,n:u64)->Result<Ty> {
-        if n==0 || n>256 { return Err(error("fixed array length must be 1..256")); }
+        if n==0 || (n>256 && byte_words(element,n).is_none()) { return Err(error(ARRAY_LENGTH)); }
         if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: an array's elements move with it and are copied in and out of it; hold each in a `let`, a field of a `!Move` record or a `Box`", self.type_name(element).unwrap_or_default()))); }
         // An array literal writes every element by itself, so a `&mut`, or a record that holds one,
         // has one holder in each: nothing is copied. A sum that holds a reference has no stored form.

@@ -206,6 +206,10 @@ impl Body<'_, '_> {
                 return self.sum_value(expr.ty, *arm, payload);
             }
             Logical::Retag(inner, map) => return self.retag(expr.ty, inner, map),
+            Logical::Aggregate(fields) if fields.len() > 256 => {
+                let words = crate::compiler::semantic_types::byte_literals(fields)?;
+                return Ok(words.into_iter().map(|word| self.constant(u64::from_le(word))).collect());
+            }
             Logical::Aggregate(fields) => {
                 let mut values = Vec::with_capacity(lanes as usize);
                 for field in fields {
@@ -215,6 +219,10 @@ impl Body<'_, '_> {
             }
             Logical::Repeat(inner, count) => {
                 let values = self.abi_lanes(inner)?;
+                if let Some(words) = crate::compiler::semantic_types::byte_words(inner.ty, (*count).into()) {
+                    let word = self.fb.ins().imul_imm_u(values[0], 0x0101010101010101);
+                    return Ok(vec![word; words as usize]);
+                }
                 return Ok(values.repeat(*count as usize));
             }
             Logical::Project(inner, ordinal) => {

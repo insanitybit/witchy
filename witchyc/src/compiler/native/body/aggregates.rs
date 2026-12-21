@@ -328,6 +328,8 @@ pub(in crate::compiler::native) fn analyze(
         }
         match layout.aggregate(l.ty)?.kind {
             Kind::Record(_) if lanes > 2 && layout.scalar_record(l.ty)? => {}
+            // Packed bytes require byte-addressed indexing, even for a constant subscript.
+            Kind::Array(_, n) if n > 256 => continue,
             Kind::Array(Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64, _) if lanes > 0 => {}
             Kind::Record(_) | Kind::Array(..)
                 if nested && !r.indexed && lanes > 0 && lanes <= remaining.min(8) => {

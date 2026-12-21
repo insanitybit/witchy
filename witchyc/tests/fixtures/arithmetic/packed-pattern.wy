@@ -1,0 +1,17 @@
+import console
+fn keep(data: [U8; 264]) -> [U8; 264]:
+    return data
+fn main(console: Console<Write>):
+    let mut data: [U8; 264] = [0; 264]
+    for i in 0..264:
+        if i % 3 == 0:
+            data[i] = 255
+        else:
+            data[i] = 129
+    let mut sum: U64 = 0
+    for i in 0..264:
+        let temp = keep(data)[i]
+        if temp != data[i]:
+            console.print_int(i)
+        sum = sum + U8.to_u64(temp)
+    console.print_int(sum)

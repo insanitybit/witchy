@@ -1,7 +1,7 @@
 use super::{Result, error};
 use crate::compiler::{
     logical_body::{Pointee, Ty},
-    semantic_types::{Aggregate, Kind, Sum, Types},
+    semantic_types::{Aggregate, Kind, Sum, Types, byte_words},
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -106,18 +106,25 @@ impl<'a> Layout<'a> {
             Shape::Aggregate(_) => {
                 self.lanes(ty)?; // enforce the existing per-value limit before expanding fields
                 let aggregate = self.aggregate(ty)?;
-                // The semantic field list also includes every fixed-array element.
-                for field in &aggregate.fields {
-                    let child = self.storage(field.ty)?;
-                    let lane_offset = layout.cells.len() as u32;
-                    let byte_offset = layout.append(&child);
-                    layout.fields.push(Field {
-                        ty: field.ty,
-                        byte_offset,
-                        lane_offset,
-                    });
+                if let Kind::Array(element, n) = aggregate.kind
+                    && let Some(words) = byte_words(element, n.into())
+                {
+                    layout.size = n;
+                    layout.align = 8;
+                    layout.cells.extend((0..words).map(|i| Cell { offset: 8 * i, bytes: 8 }));
+                } else {
+                    for field in &aggregate.fields {
+                        let child = self.storage(field.ty)?;
+                        let lane_offset = layout.cells.len() as u32;
+                        let byte_offset = layout.append(&child);
+                        layout.fields.push(Field {
+                            ty: field.ty,
+                            byte_offset,
+                            lane_offset,
+                        });
+                    }
+                    layout.size = layout.size.next_multiple_of(layout.align);
                 }
-                layout.size = layout.size.next_multiple_of(layout.align);
             }
         }
         let layout = Rc::new(layout);
@@ -205,7 +212,8 @@ impl Layout<'_> {
                 1
             }
             Ty::Aggregate(_) => match self.aggregate(ty)?.kind {
-                Kind::Array(element, length) => self.lanes(element)? * length,
+                Kind::Array(element, length) => byte_words(element, length.into())
+                    .unwrap_or(self.lanes(element)? * length),
                 Kind::Record(_) => self
                     .aggregate(ty)?
                     .fields

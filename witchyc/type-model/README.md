@@ -159,3 +159,9 @@ and the family derivation. `Family.no_exchange` rules out a different
 origin for the same representation. These statements assume a
 correctly scoped input. The lifetime reader, aliasing, subtyping,
 outlives checking and field lowering need separate justification.
+
+`Bytes.lean` models one word as eight base-256 digits. It checks
+the bound for a packed list, the value of any indexed digit, the
+repeated-byte multiplier and the relation between word and byte
+indices. The layout of records, frames, Wasm instructions and native
+code remains outside this argument.

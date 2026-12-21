@@ -1,0 +1,2 @@
+fn main():
+    let values: [U16; 1024] = [0; 1024]

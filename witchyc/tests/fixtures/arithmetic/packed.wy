@@ -1,0 +1,23 @@
+import console
+fn filled(value: U8) -> [U8; 1024]:
+    return [value; 1024]
+fn set(data: &mut [U8; 1024], i: U64, byte: U8):
+    (*data)[i] = byte
+fn at(data: &[U8; 1024], i: U64) -> U8:
+    return (*data)[i]
+fn main(console: Console<Write>):
+    let mut data = filled(171)
+    set(&mut data, 7, 63)
+    set(&mut data, 8, 64)
+    data[1023] = 42
+    let snapshot = data
+    data[7] = 0
+    console.print_int(U8.to_u64(at(&data, 0)))
+    console.print_int(U8.to_u64(at(&data, 7)))
+    console.print_int(U8.to_u64(snapshot[7]))
+    console.print_int(U8.to_u64(data[8]))
+    console.print_int(U8.to_u64(data[1023]))
+    console.print_int(U8.to_u64(filled(255)[513]))
+    let slice = snapshot.slice()
+    console.print_int(slice.len())
+    console.print_int(U8.to_u64(slice[8]))

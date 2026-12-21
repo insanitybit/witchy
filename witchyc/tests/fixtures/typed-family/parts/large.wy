@@ -1,0 +1,7 @@
+import "storage.wy"
+
+pub type Large<S: Storage>:
+    short: S.Buffer<U8, 16>
+    long: S.Buffer<U8, 1024>
+pub fn forward<S: Storage>(b: Large<S>) -> Large<S>:
+    return b

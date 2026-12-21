@@ -1,0 +1,2 @@
+fn main():
+    let values: [U8; 1032] = [0; 1032]

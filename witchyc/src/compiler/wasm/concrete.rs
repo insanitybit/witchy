@@ -1,5 +1,5 @@
 //! Sole logical-body -> concrete layout/register/frame boundary. No AST or ownership recheck.
-use crate::compiler::{logical_body as s, logical_place, semantic_types::{Types, LayoutEntry, MOST_SLOTS, Kind as SemanticKind}};
+use crate::compiler::{logical_body as s, logical_place, semantic_types::{Types, LayoutEntry, MOST_SLOTS, byte_words, Kind as SemanticKind}};
 use super::{ir::{self as c, StorageOp}, layout::{Layouts, Kind}, place::{Place,Projection}, frame::Frame, match_arm::Arm, borrow::Pointee};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, HashMap};
@@ -57,16 +57,23 @@ impl Lower<'_> {
             s::Ty::OwnedBox(_)=>c::Ty::OwnedBox,
             s::Ty::Allocation(id) => c::Ty::Allocation(self.element_layout(id)?),
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
-                let kind=a.kind.clone(); let fields=a.fields.clone();
-                let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
-                // A unit field is refused; an erased token's field is unit too, and is kept
-                // (layout.rs `aggregate`).
-                if fields.iter().any(|f| f.ty==s::Ty::Unit) { return Err(error("unit or duplicate aggregate field")); }
-                self.building.push(ty);
-                let fields=fields.into_iter().map(|f| Ok((f.name,self.ty(f.ty)?))).collect::<Result<Vec<_>>>();
-                self.building.pop();
-                let into=self.forward.remove(&ty).map(|t| match t { c::Ty::Aggregate(i)=>i, _=>unreachable!() });
-                self.layouts.aggregate_into(kind,fields?,into)? },
+                if let SemanticKind::Array(element, n) = a.kind
+                    && let Some(words) = byte_words(element, n.into()) {
+                    let fields = (0..words).map(|i| (i.to_string(), c::Ty::U64)).collect();
+                    self.layouts.aggregate_into(Kind::Array(c::Ty::U64, words), fields, None)?
+                } else {
+                    let kind=a.kind.clone(); let fields=a.fields.clone();
+                    let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
+                    // A unit field is refused; an erased token's field is unit too, and is kept
+                    // (layout.rs `aggregate`).
+                    if fields.iter().any(|f| f.ty==s::Ty::Unit) { return Err(error("unit or duplicate aggregate field")); }
+                    self.building.push(ty);
+                    let fields=fields.into_iter().map(|f| Ok((f.name,self.ty(f.ty)?))).collect::<Result<Vec<_>>>();
+                    self.building.pop();
+                    let into=self.forward.remove(&ty).map(|t| match t { c::Ty::Aggregate(i)=>i, _=>unreachable!() });
+                    self.layouts.aggregate_into(kind,fields?,into)?
+                }
+            },
             s::Ty::Sum(_)=>{ let sum=self.types.sum(ty).expect("semantic sum"); let arms=sum.arms.clone(); let names=sum.names.clone(); let name=self.types.type_name(ty)?;
                 self.building.push(ty);
                 let arms=arms.into_iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>();
@@ -207,9 +214,22 @@ impl Lower<'_> {
             s::Value::Move{slot,place}=>c::Value::Move{slot,place:self.place(place,locals)?},
             s::Value::Extract{wrapper,place}=>c::Value::Extract{wrapper,place:self.place(place,locals)?},
             s::Value::Discard(v)=>c::Value::Discard(Box::new(self.expr(*v,locals)?)),
+            s::Value::Aggregate(fields) if fields.len() > MOST_SLOTS => {
+                let words = crate::compiler::semantic_types::byte_literals(&fields)?;
+                c::Value::Aggregate(words.into_iter().map(|n| c::Expr { ty: c::Ty::U64, kind: c::Value::U64(n) }).collect())
+            }
             s::Value::Aggregate(values)=>c::Value::Aggregate(values.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Sum{arm,payload}=>c::Value::Sum{arm,payload:Box::new(self.expr(*payload,locals)?)},
-            s::Value::Repeat(v,n)=>c::Value::Repeat(Box::new(self.expr(*v,locals)?),n),
+            s::Value::Repeat(v,n)=>{
+                let packed = byte_words(v.ty, n.into());
+                let scalar = self.expr(*v,locals)?;
+                if let Some(words) = packed {
+                    let wide = c::Expr { ty: c::Ty::U64, kind: c::Value::Widen(Box::new(scalar)) };
+                    let factor = c::Expr { ty: c::Ty::U64, kind: c::Value::U64(0x0101010101010101) };
+                    let word = c::Expr { ty: c::Ty::U64, kind: c::Value::Bits(c::Bits::WrapMul, vec![wide, factor]) };
+                    c::Value::Repeat(Box::new(word),words)
+                } else { c::Value::Repeat(Box::new(scalar),n) }
+            },
             s::Value::Retag(v,map)=>c::Value::Retag(Box::new(self.expr(*v,locals)?),map),
             s::Value::Project(v,ordinal)=>{let t=self.ty(v.ty)?;let slot=self.layouts.get(t).expect("projected record").fields[ordinal as usize].slot;
                 c::Value::Project(Box::new(self.expr(*v,locals)?),slot)},

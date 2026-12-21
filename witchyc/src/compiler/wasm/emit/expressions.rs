@@ -135,6 +135,18 @@ impl Emitter<'_> {
             Value::Index(value, index, length, site) => {
                 let start = self.capture(out, value);
                 let index_local = self.checked_index(out, index, *length, *site);
+                if *length > 256 {
+                    // A temporary has no address. Select its word, then
+                    // extract the byte at the original checked index.
+                    get(out, index_local);
+                    out.extend([0x42, 3, 0x88]); // i64.shr_u
+                    let word = self.save_stack(out, Ty::U64);
+                    self.select(out, start, word, *length / 8, 1);
+                    get(out, index_local);
+                    out.extend([0x42, 7, 0x83, 0x42, 3, 0x86, 0x88]); // >> ((i & 7) << 3)
+                    out.push(0x42); signed(out, 255); out.push(0x83);
+                    return;
+                }
                 self.select(
                     out,
                     start,
