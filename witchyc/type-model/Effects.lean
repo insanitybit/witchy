@@ -53,4 +53,9 @@ theorem filter_sound (quiet env : Dependency → Bool) (s : Summary)
     · have hq : quiet d ≠ true := fun h => by simp [checked d hd h] at he
       exact Or.inr ⟨d, ⟨hd, by simp [hq]⟩, he⟩
 
+theorem filter_empty (s : Summary) :
+    filter (fun _ => false) s = s := by
+  cases s
+  simp [filter]
+
 end Effects

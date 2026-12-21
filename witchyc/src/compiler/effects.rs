@@ -191,8 +191,14 @@ impl Analysis<'_> {
             for f in 0..n {
                 if self.program.functions[f].required { continue; }
                 let mut summary = Summary { always: if self.bit == 0 { self.program.effects[f].suspends } else { self.direct[f] & self.bit != 0 }, via: Vec::new() };
-                let sites = self.program.effects[f].sites.clone();
-                for (edge, _) in &sites { summary.join(self.call(f as u32, edge)?); }
+                // Substitution needs mutable type interning, but never
+                // consults the edge list. Restore it even on a diagnostic.
+                let sites = std::mem::take(&mut self.program.effects[f].sites);
+                let result = sites.iter().try_for_each(|(edge, _)| {
+                    self.call(f as u32, edge).map(|effect| summary.join(effect))
+                });
+                self.program.effects[f].sites = sites;
+                result?;
                 // A generic caller cannot rely on the fallback alone. A
                 // structural case may bind different parameters from the
                 // fallback, so conservatively include any unresolved effect.
@@ -279,12 +285,15 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
     let by_name = program.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i as u32)).collect();
     let mut analysis = Analysis { program, by_name, summaries: Vec::new(), filter: true, bit: 0, direct: Vec::new(), cases: BTreeMap::new() };
     analysis.solve()?;
-    let filtered = analysis.summaries.clone();
-    // What passes through each `nosuspend` parameter, kept: what a caller must not give it.
-    analysis.filter = false;
-    analysis.solve()?;
-    let raw = std::mem::replace(&mut analysis.summaries, filtered);
-    analysis.filter = true;
+    // Without a nosuspend parameter the filtered and raw transfer
+    // functions coincide, and there are no instance obligations to retain.
+    let raw = if analysis.program.effects.iter().any(|f| f.nosuspend.contains(&true)) {
+        let filtered = std::mem::take(&mut analysis.summaries);
+        analysis.filter = false;
+        analysis.solve()?;
+        analysis.filter = true;
+        std::mem::replace(&mut analysis.summaries, filtered)
+    } else { Vec::new() };
     let n = analysis.program.functions.len();
     // Each trait's required methods, in function order: looked up per implementation below,
     // rather than every function scanned for each implementation (a profile's hot spot).
@@ -297,18 +306,22 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
     }
     let methods_of = |trait_name: &str| required.get(trait_name).map(Vec::as_slice).unwrap_or(&[]);
     // The implementations of trait methods: their trait's permission governs them, below.
-    let mut implementing = BTreeSet::new();
-    // Each impl's trait, the name its methods are filed under, and which impl it is.
-    let implements: Vec<super::impls::Impl> = analysis.program.impls.all().cloned().collect();
-    for found in &implements {
-        for (_, method) in methods_of(&found.trait_name) {
-            if let Some(&h) = analysis.by_name.get(&found.method(method)) { implementing.insert(h as usize); }
+    let mut implementing = vec![false; n];
+    // Link the same method pairs once for all effects. Keep the impl's
+    // ordinal for diagnostics without copying its predicates and types.
+    let mut pairs = Vec::new();
+    for (index, found) in analysis.program.impls.all().enumerate() {
+        for (m, method) in methods_of(&found.trait_name) {
+            if let Some(&h) = analysis.by_name.get(&found.method(method)) {
+                implementing[h as usize] = true;
+                pairs.push((index, *m, h as usize));
+            }
         }
     }
     // The disposers of scopes: `Drain.drain` (library/wasm-tasks.wy) and each implementation.
     let draining: BTreeSet<usize> = (0..n).filter(|&m| {
         let name = &analysis.program.functions[m].name;
-        name.split('@').next().is_some_and(|bare| bare.ends_with(".drain")) && (name.starts_with("Drain.") || implements.iter().any(|i| i.trait_name.split('@').next() == Some("Drain") && name.starts_with(&format!("{}.", i.owner.split('<').next().unwrap_or(&i.owner)))))
+        name.split('@').next().is_some_and(|bare| bare.ends_with(".drain")) && (name.starts_with("Drain.") || analysis.program.impls.all().any(|i| i.trait_name.split('@').next() == Some("Drain") && name.starts_with(&format!("{}.", i.owner.split('<').next().unwrap_or(&i.owner)))))
     }).collect();
     for f in 0..n {
         if analysis.program.functions[f].required { continue; }
@@ -334,12 +347,12 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
                 return Err(refuse(*at, format!("a function with a contract cannot hold a scope: leaving its block drains it (`{}`), which may pause while other tasks run", callee(analysis.program))));
             }
             // A `pub` function says it may pause.
-            if effect.always && facts.public && !facts.suspends && !implementing.contains(&f) {
+            if effect.always && facts.public && !facts.suspends && !implementing[f] {
                 return Err(refuse(*at, format!("`{}` is public and may pause here (`{}` may): its signature says so, `-> T suspends`", shown(&analysis.program.functions[f].name), callee(analysis.program))));
             }
             // A `nosuspend` parameter of the callee gets a type whose methods never pause.
             let g = edge.definition.0 as usize;
-            if analysis.program.functions[g].required { continue; }
+            if raw.is_empty() || analysis.program.functions[g].required { continue; }
             let quiet = analysis.program.effects[g].nosuspend.clone();
             for (index, is_quiet) in quiet.iter().enumerate() {
                 if !is_quiet { continue; }
@@ -355,17 +368,13 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
         }
     }
     // An implementation pauses only where its trait allows.
-    for found in &implements {
-        let (trait_name, target) = (&found.trait_name, &found.owner);
-        for (m, method) in methods_of(trait_name) {
-            let (m, method) = (*m, method.as_str());
-            let method_name = format!("{trait_name}.{method}");
-            if analysis.program.effects[m].suspends { continue; }
-            let Some(&h) = analysis.by_name.get(&found.method(method)) else { continue };
-            if analysis.summaries[h as usize].possible() {
-                let at = analysis.program.effects[h as usize].sites.iter().map(|(_, at)| *at).next().unwrap_or((0, 0));
-                return Err(refuse(at, format!("`{}` may pause, but `{}` does not allow its implementations to: declare it `suspends` in the trait", shown(&format!("{target}.{method}")), shown(&method_name))));
-            }
+    for &(index, m, h) in &pairs {
+        if !analysis.program.effects[m].suspends && analysis.summaries[h].possible() {
+            let target = &analysis.program.impls.all().nth(index).expect("linked impl").owner;
+            let method_name = &analysis.program.functions[m].name;
+            let method = method_name.split_once('.').expect("trait method").1;
+            let at = analysis.program.effects[h].sites.first().map(|(_, at)| *at).unwrap_or((0, 0));
+            return Err(refuse(at, format!("`{}` may pause, but `{}` does not allow its implementations to: declare it `suspends` in the trait", shown(&format!("{target}.{method}")), shown(method_name))));
         }
     }
     // Last, so a more specific refusal comes first. `main` runs on no task, so nothing could resume it: pausing code runs in a task
@@ -378,22 +387,18 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
         }
     }
     let mut asks: BTreeMap<u32, Vec<(u32, u32, Vec<Ty>)>> = BTreeMap::new();
-    for g in 0..n {
+    for (g, summary) in raw.iter().enumerate() {
         let quiet = &analysis.program.effects[g].nosuspend;
-        let through: Vec<(u32, u32, Vec<Ty>)> = raw[g].via.iter().filter(|(p, _, _)| quiet.get(*p as usize).copied().unwrap_or(false)).cloned().collect();
+        let through: Vec<(u32, u32, Vec<Ty>)> = summary.via.iter().filter(|(p, _, _)| quiet.get(*p as usize).copied().unwrap_or(false)).cloned().collect();
         if !through.is_empty() { asks.insert(g as u32, through); }
     }
     let quiet = if asks.is_empty() { Quiet::default() } else { Quiet { asks, summaries: std::mem::take(&mut analysis.summaries) } };
     let used = analysis.program.effects.iter().fold(0, |bits, f|
         f.callbacks.iter().fold(bits | f.excludes, |mask, (_, b, ..)| mask | b));
     if used != 0 {
-        for found in &implements {
-            for (m, method) in methods_of(&found.trait_name) {
-                if let Some(&h) = analysis.by_name.get(&found.method(method)) {
-                    let inherited = analysis.program.effects[*m].excludes;
-                    analysis.program.effects[h as usize].excludes |= inherited;
-                }
-            }
+        for &(_, m, h) in &pairs {
+            let inherited = analysis.program.effects[m].excludes;
+            analysis.program.effects[h].excludes |= inherited;
         }
         analysis.direct = analysis.program.functions.iter().map(|f|
             super::execution::direct_flags(&analysis.program.types, &f.body)).collect();
