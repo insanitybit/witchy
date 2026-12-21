@@ -463,3 +463,23 @@ name. For example, `D.Left.Value` and `D.Right.Value` can differ
 even when both implement the same traits. A function promised to
 return the first cannot return the second without an equation.
 A bounded record may store the first without naming the second.
+
+### Inferring two dimensions across a module
+
+The [append implementation](../tests/fixtures/const-generics/parts/windows.wy)
+takes references to two arrays of lengths `M` and `N` and returns
+an array of length `M + N`. A caller with arrays of lengths two and
+three can write either `append(&a, &b)` or `append<2, 3>(&a, &b)`.
+The result has five elements. A method called `append` on another
+type does not compete for this free call. The inferred sizes must
+meet both of the library's bounds.
+
+### Storing an opaque iterator
+
+In [the collection module](../tests/fixtures/opaque-alias/parts/collection.wy),
+`Sequence` promises `Iterator<Item = U64> + Remaining`. Both
+constructors produce the same cursor type. The
+[adapter](../tests/fixtures/opaque-alias/collection.wy) stores a
+`Sequence` in a field and passes a unique loan of that field to a
+generic consumer. It can request the remaining count. The cursor's
+internal position method is outside the public bounds.

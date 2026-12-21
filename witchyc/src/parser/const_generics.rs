@@ -261,6 +261,11 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         // A method's list is not one: a method has the const parameters of its impl.
         let elsewhere = |from: usize| (from..declaration.len()).find(|i| declares(declaration, *i));
         if !listed {
+            // Only a free function competes for an unqualified call.
+            // A method with the same name is selected through its receiver.
+            if keyword == Some("fn") && let Some(name) = word(declaration.get(head + 1)) {
+                expansion.plain.insert(name.to_owned());
+            }
             // An associated equation is scoped to its trait. Its length
             // binder survives parsing and never enters the top-level map.
             if let Some(stray) = elsewhere(0) && !(matches!(keyword, Some("trait" | "impl"))
@@ -373,7 +378,6 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         };
         expansion.impls[index].of = Some(of);
     }
-    expansion.plain = kept.windows(2).filter(|pair| word(pair.first()) == Some("fn")).filter_map(|pair| word(pair.get(1)).map(str::to_string)).collect();
     let mut out = expansion.uses(kept)?;
     expansion.expand(&mut out)?;
     out.extend(end_token);

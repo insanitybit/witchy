@@ -1,0 +1,28 @@
+pub trait Remaining:
+    fn remaining(self: &Self) -> U64
+pub trait Internal:
+    fn position(self: &Self) -> U64
+
+type Cursor:
+    items: [U64; 3]
+    at: U64
+impl Iterator for Cursor:
+    type Item = U64
+    fn next(self: &mut Cursor) -> Option<U64>:
+        if self.at < 3:
+            let answer = self.items[self.at]
+            self.at += 1
+            return Some(answer)
+        return None
+impl Remaining for Cursor:
+    fn remaining(self: &Cursor) -> U64:
+        return 3 - self.at
+impl Internal for Cursor:
+    fn position(self: &Cursor) -> U64:
+        return self.at
+
+pub type Sequence = impl Iterator<Item = U64> + Remaining
+pub fn all(items: [U64; 3]) -> Sequence:
+    return Cursor(items, 0)
+pub fn suffix(items: [U64; 3]) -> Sequence:
+    return Cursor(items, 1)

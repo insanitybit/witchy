@@ -1,0 +1,18 @@
+pub fn append<const M: U64, const N: U64>(a: &[U64; M], b: &[U64; N]) -> [U64; M + N] where M <= 64, N <= 64:
+    let mut out: [U64; M + N] = [0; M + N]
+    for i in 0..M:
+        out[i] = a[i]
+    for j in 0..N:
+        out[M + j] = b[j]
+    return out
+
+type Ledger:
+    n: U64
+impl Ledger:
+    fn append(self: &mut Ledger, n: U64):
+        self.n += n
+
+pub fn unrelated() -> U64:
+    let mut value = Ledger(1)
+    value.append(2)
+    return value.n

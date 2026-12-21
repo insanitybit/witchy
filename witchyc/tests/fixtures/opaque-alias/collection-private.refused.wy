@@ -1,0 +1,18 @@
+import console
+import "parts/collection.wy"
+type Window:
+    source: Sequence
+
+fn first<I: Any + Iterator<Item = U64> + Remaining>(source: &mut I) -> U64:
+    if source.remaining() > 0:
+        match source.next():
+            Some(n):
+                return n
+            None:
+                return 0
+    return 0
+fn main(console: Console<Write>):
+    let mut a = Window(all([40, 2, 3]))
+    let mut b = Window(suffix([40, 2, 3]))
+    console.print_int(first(&mut a.source) + first(&mut b.source))
+    console.print_int(a.source.position())

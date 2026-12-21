@@ -1,0 +1,8 @@
+import console
+import "parts/windows.wy"
+fn main(console: Console<Write>):
+    let a = [11; 2]
+    let b: [U64; 3] = [13, 15, 31]
+    let joined = append(&a, &b)
+    let explicit: [U64; 4] = append<2, 3>(&a, &b)
+    console.print_int(joined[1] + explicit[3])

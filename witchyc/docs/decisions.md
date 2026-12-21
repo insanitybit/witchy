@@ -9472,3 +9472,16 @@ each required signature and follow the output used by the next
 receiver. Other calls and unresolved layouts retain the full
 expansion. The branching test counts witnesses at three depths and
 requires a sibling substitution to fail with both paths named.
+
+### Free calls with inferred lengths
+
+Look for competing ordinary functions while reading the top-level
+declarations. A method declared in a nested block cannot shadow
+a free function for array-length inference. The two-module append
+example checks the free call with explicit and inferred lengths
+as well as the distinct receiver call.
+
+An opaque iterator stored in an adapter exposes only its public
+equations and bounds. The collection example checks both producers,
+the item equation and the distinction between a declared capability
+to report remaining items and a private position method.
