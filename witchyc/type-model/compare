@@ -5,7 +5,7 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
 "$lean_bin/lean" witchyc/type-model/Scope.lean
-"$lean_bin/lean" witchyc/type-model/Size.lean
+"$lean_bin/lean" -R witchyc/type-model -o "$dir/Size.olean" witchyc/type-model/Size.lean
 "$lean_bin/lean" witchyc/type-model/Bytes.lean
 "$lean_bin/lean" witchyc/type-model/Dispatch.lean
 "$lean_bin/lean" witchyc/type-model/Inference.lean
@@ -46,3 +46,12 @@ t/test rust --incremental --lib compiler::semantic_types::constants::tests::scal
 grep '^scalar-v1 ' "$dir/scalar-test" >"$dir/scalar-rust"
 diff -u "$dir/scalar-lean" "$dir/scalar-rust"
 cat "$dir/scalar-rust"
+t/test rust --incremental --lib compiler::instances::planning_tests::guard_grid -- --ignored --exact --nocapture >"$dir/guard-test" || { cat "$dir/guard-test"; exit 1; }
+grep '^guard-v1 ' "$dir/guard-test" >"$dir/guard-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Guards.lean "$dir/guard-rust"
+sed '1s/second/first/' "$dir/guard-rust" >"$dir/guard-wrong"
+if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Guards.lean "$dir/guard-wrong" >"$dir/guard-refusal" 2>&1; then
+    echo "incorrect static selection accepted" >&2
+    exit 1
+fi
+grep -q 'invalid guard transcript' "$dir/guard-refusal"

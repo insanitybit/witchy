@@ -236,3 +236,23 @@ zero of different definitions in 2x + 3 − y. The grid includes boundary
 values, successful results and refusals. It tests the final substitution
 of supplied forms. The source checker remains responsible for the range
 of every intermediate operation and the validity of each supplied bound.
+
+## Selecting a guarded block
+
+`Guards.lean` uses the checked arithmetic in `Size.lean`. It relates
+a recursive instance schedule to a separate inductive execution
+relation. The two agree on sequences, guarded blocks, returns and
+explicitly supplied release sites. A return omits the suffix. A
+fresh release label appears once on exit from its scope, even on
+return. No theorem determines which resources the source owns or
+which operation implements their release.
+
+For `guard-v1`, the compiler parses a generic function that compares
+2 × (N + 1) with M. The true arm returns a call to `first`. The
+continuation calls `second`. The test reads the concrete instance
+list. Six comparison operators, seven N values and six M values
+give 252 rows. The values include both sides of the U64 limit for
+the product and a failing addition. A changed selected callee,
+missing row, extra row or other version fails the offline comparison.
+This grid addresses call scheduling. The scope proof remains separate
+from the Rust translation of loans and cleanup.

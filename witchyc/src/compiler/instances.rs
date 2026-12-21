@@ -847,6 +847,42 @@ fn main():
     }
 
     #[test]
+    #[ignore = "offline size guard comparison"]
+    fn guard_grid() {
+        for op in ["==", "!=", "<", "<=", ">", ">="] {
+            for n in [0, 1, 2, 20, u64::MAX / 2 - 1, u64::MAX / 2, u64::MAX] {
+                for m in [0, 2, 4, 41, 42, u64::MAX] {
+                    let source = format!("fn first() -> U64:
+    return 1
+fn second() -> U64:
+    return 0
+fn choose<const N: U64, const M: U64>() -> U64 where N <= 9223372036854775806:
+    static if 2 * (N + 1) {op} M:
+        return first()
+    return second()
+fn main():
+    let result = choose<{n}, {m}>()
+");
+                    let outcome = match parse(&source) {
+                        Err(e) if e.message.contains("does not meet the size bounds") => "reject",
+                        Err(e) => panic!("unexpected refusal for {n} {op} {m}: {e:?}"),
+                        Ok(syntax) => {
+                            let plan = prepare(check::program(&syntax).unwrap()).unwrap();
+                            let called = |name: &str| plan.instances.iter().any(|i| i.function.name == name);
+                            match (called("first"), called("second")) {
+                                (true, false) => "first",
+                                (false, true) => "second",
+                                _ => panic!("expected exactly one selected callee for {n} {op} {m}"),
+                            }
+                        }
+                    };
+                    println!("guard-v1 {op} {n} {m} {outcome}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_single_instance_owns_the_checked_body_and_contract() {
         let mut p = program();
         let f = &mut p.functions[0];
