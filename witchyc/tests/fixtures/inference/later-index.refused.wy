@@ -1,0 +1,17 @@
+import console
+import vec
+fn show(x: U8) -> U64:
+    if x == 42:
+        return 42
+    return 0
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = Vec.new()
+    let n = numbers.len()
+    let _ = numbers.push_mut(&allocator, 42)
+    let value = numbers.index(n)
+    let copy = value
+    let next = copy
+    let end = numbers.len()
+    console.print_int(show(next) + end - 1)
+    let conflict: Bool = value
+    numbers.close()

@@ -12,7 +12,7 @@ impl Uses {
     fn index(body: &[a::Statement]) -> Self {
         let mut uses = Self::default();
         let mut declarations = BTreeMap::new();
-        let mut aliases = Vec::new();
+        let mut forwarded = Vec::new();
         for (index, statement) in body.iter().enumerate() {
             let mut deps = Vec::new();
             let record = std::cell::RefCell::new((&mut uses.reads, &mut deps));
@@ -28,8 +28,9 @@ impl Uses {
                 false
             });
             uses.dependencies.push(deps);
-            if let a::Statement::Bind { name, value, .. } = statement && alias(value).is_some() {
-                aliases.push((name, index));
+            if let a::Statement::Bind { name, ty: None, value, .. } = statement
+                && (alias(value).is_some() || matches!(value.kind, a::Expression::Call(..))) {
+                forwarded.push((name, index));
             }
             match statement {
                 a::Statement::Bind { name, .. } | a::Statement::Guard { binding: name, .. } => {
@@ -44,9 +45,9 @@ impl Uses {
                 _ => {}
             }
         }
-        // A constraint on an alias can also determine the original type.
+        // A consumer of an alias or call result can determine its input.
         // Preserve the definition edge so the reverse walk is scoped.
-        for (name, index) in aliases {
+        for (name, index) in forwarded {
             if let Some(reads) = uses.reads.get(name) {
                 uses.dependencies[index].extend(reads.iter().copied().filter(|&i| i > index));
             }
@@ -252,12 +253,42 @@ impl<'a> Constraints<'a> {
         false
     }
 
+    // A consumer can determine the result of a method through a local,
+    // e.g. let v = xs.index(i) followed by show_u8(v). Follow aliases
+    // only toward earlier bindings. An annotation already supplied its
+    // own constraint when the declaration was visited.
+    fn result_use(&mut self, checker: &mut Checker<'_>, mut name: &'a str, expected: Ty) -> Result<Option<Ty>> {
+        use a::Expression as E;
+        for i in (0..self.locals.len()).rev() {
+            let (local, ty, init) = self.locals[i];
+            if name != local { continue; }
+            let (None, Some(value)) = (ty, init) else { break };
+            match &value.kind {
+                E::Name(n) => name = n,
+                E::Unary("move", x) if matches!(x.kind, E::Name(_)) => name = alias(value).unwrap(),
+                E::Call(callee, args) => {
+                    let E::Field(receiver, method) = &callee.kind else { break };
+                    let E::Name(receiver) = &receiver.kind else { break };
+                    let later = self.locals.split_off(i);
+                    let answer = if self.refers_to_binding(receiver) {
+                        self.method(checker, method, args, Some(expected))
+                    } else { Ok(None) };
+                    self.locals.extend(later);
+                    return answer;
+                }
+                _ => break,
+            }
+        }
+        Ok(None)
+    }
+
     fn expr(&mut self, checker: &mut Checker<'_>, e: &'a a::Expr, expected: Option<Ty>) -> Result<Option<Ty>> {
         use a::Expression as E;
         match &e.kind {
             E::Name(n) if self.refers_to_binding(n) => {
                 return Ok(expected.filter(|t| checker.layouts.declared_name(*t).as_deref() == Some(self.owner)));
             }
+            E::Name(n) if let Some(ty) = expected => return self.result_use(checker, n, ty),
             E::Unary("move", inner) => return self.expr(checker, inner, expected),
             E::Call(callee, args) => {
                 if let E::Field(receiver, method) = &callee.kind
@@ -293,7 +324,7 @@ impl<'a> Constraints<'a> {
                         solved.fill(None);
                     }
                     for (arg, param) in args.iter().zip(&sig.params) {
-                        if matches!(arg.kind, E::Name(_)) { continue; }
+                        if matches!(&arg.kind, E::Name(n) if self.refers_to_binding(n)) { continue; }
                         let inner = checker.layouts.partial(*param, sig.definition, &solved)?;
                         if let Some(ty) = self.expr(checker, arg, inner)? { return Ok(Some(ty)); }
                     }

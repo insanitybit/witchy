@@ -9539,3 +9539,17 @@ head, preserving the declaring module. Refuse an unqualified call
 with multiple applicable heads. Keep the existing check for an
 inherent method hiding a blanket method. Compare the selected
 instances in both declaration orders with the offline head model.
+
+## Inference through a named method result (2026-12-20)
+
+An unannotated local can connect a method result to a later argument
+position. The consumer's parameter type constrains the result, and
+the method signature can then determine its receiver. A read of the
+length and a push of an integer literal can both precede the deciding
+use. This is the same constraint as an annotation on the method result.
+
+Index uses of the result along with direct aliases. Follow names back
+to earlier bindings and consult the scope at the initializer. The
+ordinary statement check still performs the call, enforces ownership
+and refuses conflicting consumers. The inference/later-index pair
+exercises a byte read through two aliases and a Boolean conflict.

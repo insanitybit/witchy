@@ -107,6 +107,12 @@ through its second argument. A local alias of `&numbers` carries that
 constraint back to the binding. An explicit result type can also fix a
 method's receiver argument. See [several vectors in one block](../tests/fixtures/inference/many-later.wy).
 
+The result can pass through a local. In [this example](../tests/fixtures/inference/later-index.wy),
+`let value = numbers.index(n)` and a later call to
+`show(value)` with parameter type `U8` determine `Vec<U8>`.
+The earlier literal `42` fits that element type. A second use that
+requires the same value to be a Boolean is an error.
+
 Reading only the length still leaves the element ambiguous. Annotate the
 binding in that case. A [generic function](../tests/fixtures/inference/later-free.wy)
 can leave the same question open as a constructor. Returning the vector
