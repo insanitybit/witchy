@@ -268,6 +268,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                     module,
                 });
                 generated.push(Declaration::Impl {
+                    predicates: vec![],
                     generics: vec![],
                     lifetimes: Lifetimes {
                         names: vec![loan],

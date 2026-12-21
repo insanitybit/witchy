@@ -29,6 +29,32 @@ impl Domains {
         self.clone().assume(x, op, y, false).map(|possible| !possible)
     }
 
+    // Diagnostic only. Failure to prove a relation does not guarantee a
+    // counterexample. Check every recorded fact before showing values.
+    pub(crate) fn counterexample(&self, x: &Form, op: &'static str, y: &Form) -> Option<(u64, u64)> {
+        let mut allowed = self.clone();
+        if !allowed.assume(x, op, y, false)? { return None; }
+        let mut point: Vec<u64> = allowed.ranges.iter().map(|d| d.lo).collect();
+        let check = |point: &[u64]| {
+            let eval = |t: &Form| t.at(|i, _| point[i]);
+            for (a, test, b) in &allowed.facts {
+                if !compare(eval(a)?, test, eval(b)?) { return None; }
+            }
+            let (a,b) = (eval(x)?,eval(y)?);
+            (!compare(a,op,b)).then_some((a,b))
+        };
+        if let Some(pair) = check(&point) { return Some(pair); }
+        for (i,d) in allowed.ranges.iter().enumerate() {
+            if d.lo == d.hi { continue; }
+            for value in [d.lo + 1, d.hi] {
+                point[i] = value;
+                if let Some(pair) = check(&point) { return Some(pair); }
+            }
+            point[i] = d.lo;
+        }
+        None
+    }
+
     pub(in crate::parser::const_generics) fn admits(&self, args: &[Value]) -> bool {
         let eval = |t: &Form| t.at(|slot, _| number(args[slot]));
         self.facts.iter().all(|(x, op, y)| {
@@ -190,6 +216,24 @@ mod tests {
                     assert!(!feasible, "{one:?} and {two:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reported_size_operands_obey_the_premises_and_violate_the_obligation() {
+        let slot = |i| Form { base: 0, factors: std::collections::BTreeMap::from([(i,1)]) };
+        let (a,b) = (slot(0),slot(1));
+        let ops = ["<", "<=", "==", "!=", ">=", ">"];
+        for premise in ops {
+            let mut env = Domains::new(vec![super::super::Domain { lo: 1, hi: 4 }; 2]);
+            assert_eq!(env.assume(&a, premise, &b, true), Some(true));
+            for required in ops {
+                if let Some((x,y)) = env.counterexample(&a,required,&b) {
+                    assert!((1..=4).contains(&x) && (1..=4).contains(&y));
+                    assert!(compare(x,premise,y) && !compare(x,required,y));
+                }
+            }
+            assert!(env.counterexample(&a, premise, &b).is_none());
         }
     }
 

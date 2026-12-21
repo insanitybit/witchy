@@ -1955,7 +1955,7 @@ impl Parser {
                         "Send" => LOCAL,
                         _ => EXCLUSIVE,
                     };
-                    return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements: Some(marker.into()), trait_arguments: Vec::new(), target, outputs: Vec::new(), methods: Vec::new(), span: at });
+                    return Ok(Declaration::Impl { predicates: Vec::new(), generics, lifetimes, any, bounds, nosuspend, implements: Some(marker.into()), trait_arguments: Vec::new(), target, outputs: Vec::new(), methods: Vec::new(), span: at });
                 }
                 if property != "Move" { return Err(Diagnostic::new("W0100", at, "expected `impl !Copy`, `impl !Move`, `impl !Send` or `impl !Sync`")); }
                 if !self.keyword("for") { return Err(self.error("`impl !Move` names its type: `impl !Move for Waiter`")); }
@@ -1970,7 +1970,7 @@ impl Parser {
                 }
                 self.expect(Kind::Newline)?;
                 self.immovable.push((target.clone(), at.clone(), arguments.len()));
-                return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements: Some(IMMOVABLE.into()), trait_arguments: Vec::new(), target: Type::Named(target, arguments), outputs: Vec::new(), methods: Vec::new(), span: at });
+                return Ok(Declaration::Impl { predicates: Vec::new(), generics, lifetimes, any, bounds, nosuspend, implements: Some(IMMOVABLE.into()), trait_arguments: Vec::new(), target: Type::Named(target, arguments), outputs: Vec::new(), methods: Vec::new(), span: at });
             }
             let mut head_at = self.cursor;
             // `impl fn(U64) -> U64 for Type:`, `impl once fn() -> U64 for Type:` a call trait.
@@ -1986,11 +1986,17 @@ impl Parser {
                 head_end = self.cursor;
                 (Some(name), arguments, target)
             } else { (None, Vec::new(), first) };
-            if self.keyword("where") { self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes, None)?; }
+            let mut predicates = Vec::new();
+            if self.keyword("where") {
+                self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetimes, Some(&mut predicates))?;
+                if predicates.iter().any(|(_, bs)| !matches!(bs.as_slice(), [b] if b.starts_with("Witchy#Compare#"))) {
+                    return Err(self.error("a constructed impl premise needs a checked trait requirement"));
+                }
+            }
             // `impl StableDeref for String`: a marker trait's impl, with nothing in it.
             if implements.is_some() && matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs: Vec::new(), methods: Vec::new(), span });
+                return Ok(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs: Vec::new(), methods: Vec::new(), span });
             }
             self.open_block()?;
             self.self_is(head_at..head_end);
@@ -2103,7 +2109,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
+            return Ok(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
         }
         let module = self.module();
         // `capability Table:` and its fields: a sealed type that holds authority and the

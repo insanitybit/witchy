@@ -85,16 +85,6 @@ impl Constant {
         }
     }
 
-    // A linear spelling of an input denotes the original binder.
-    // Only peel it after the arithmetic pass has checked every step.
-    pub(in crate::compiler) fn identity(term: &crate::ast::Type) -> Option<&crate::ast::Type> {
-        let crate::ast::Type::Named(head, args) = term else { return None };
-        let [slot] = args.as_slice() else { return None };
-        let Self::Linear { base: 0, weights, .. } =
-            Self::read(head.strip_prefix("Witchy#")?, 1, FunctionId(0)).ok()? else { return None };
-        (weights.values().next() == Some(&1)).then_some(slot)
-    }
-
     // Lower only a closed scalar term. Trait signature matching has
     // no access to caller bounds or to the program's nominal layouts.
     pub(in crate::compiler) fn length(term: &crate::ast::Type) -> Option<u64> {

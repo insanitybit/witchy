@@ -418,7 +418,7 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
                     f.body = lowered.constructor.body.clone();
                     out.push(Declaration::Function(f));
                 }
-                Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, mut methods, span } if d.method.is_some() => {
+                Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, mut methods, span } if d.method.is_some() => {
                     for (f, _) in &mut methods {
                         if f.name != d.function.name || f.span != d.function.span || f.module != d.function.module { continue; }
                         // The method's own receiver is held under a name no source writes (parser.rs).
@@ -427,7 +427,7 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
                             statement.visit_exprs_mut(&mut |e| { e.visit_mut(&mut |e| { if let Expression::Name(n) = &mut e.kind && n == "self#held" { *n = "self".into(); } false }); true });
                         }
                     }
-                    out.push(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
+                    out.push(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
                 }
                 other => out.push(other),
             }

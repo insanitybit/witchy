@@ -197,6 +197,7 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
             });
         }
         layouts.remember_bounds(IMPL, &i.parameters, &i.bounds, &projections);
+        let predicates = super::declarations::requirements(layouts, IMPL, &i.parameters, &i.bounds, &i.predicates).map_err(placed)?;
         let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
         // `impl Hash for str`: a type with no size of its own is read behind a reference.
         let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
@@ -241,15 +242,6 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
         }
         let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
         layouts.made_at(&(i.at..i.at + 4))?;
-        let mut predicates = Vec::new();
-        for (index, bounds) in i.bounds.iter().enumerate() {
-            let receiver = Ty::Param { owner: IMPL, index: index as u32 };
-            for bound in bounds {
-                if bound != "?Move" {
-                    predicates.push(Predicate::read(layouts, IMPL, &i.parameters, receiver, bound).map_err(placed)?);
-                }
-            }
-        }
         let mapped = if !blanket && !i.parameters.is_empty()
             && (i.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
                 || matches!(&i.self_type, a::Type::Named(_, args) if args.iter().any(|a|

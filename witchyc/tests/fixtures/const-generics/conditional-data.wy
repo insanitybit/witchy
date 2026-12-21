@@ -1,0 +1,14 @@
+import console
+trait Tiny:
+    const CAP: U64
+type Ring<const N: U64>:
+    value: U64
+impl<const N: U64> Tiny for Ring<N> where N <= 42:
+    const CAP: U64 = N
+type Envelope<T: Tiny>:
+    inner: T
+fn use_it<T: Tiny>(x: &Envelope<T>) -> U64:
+    return T.CAP
+fn main(out: Console<Write>):
+    let b: Envelope<Ring<42>> = Envelope(Ring<42>(1))
+    out.print_int(use_it(&b))

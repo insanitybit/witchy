@@ -108,7 +108,10 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     super::sizes::shared(&mut ts, &pattern.sizes, &pattern.consts);
     let name = pattern.name.unwrap_or_else(|| ts.iter().position(|t| word(Some(t)) == Some("impl")).expect("impl header"));
     let data = name > 0 && word(ts.get(name - 1)) == Some("type");
-    if !data { intervals(&mut ts, pattern); }
+    // Impl premises constrain applicability after header selection.
+    // Keep them in the same form used by data formation.
+    let relations = data || pattern.name.is_none();
+    if !relations { intervals(&mut ts, pattern); }
     let from = out.len();
     let mut end = ts.iter().position(|t| t.kind == Kind::Newline).unwrap_or(ts.len());
     if end > 0 && symbol(ts.get(end-1), ":") { end -= 1; }
@@ -159,7 +162,7 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     let mut guard = false;
     for (i, t) in ts.iter().enumerate().skip(start) {
         if i == end {
-            if data { pattern.domains.data_relations(&pattern.consts).clauses(&pattern.consts, at, from, out); }
+            if relations { pattern.domains.data_relations(&pattern.consts).clauses(&pattern.consts, at, from, out); }
             else { pattern.domains.clauses(&pattern.consts, at, from, out); }
         }
         if word(Some(t)) == Some("static") {
@@ -205,9 +208,6 @@ impl Expansion<'_> {
         // either needs an expanded dependency, keep them together.
         for p in &self.impls {
             let (owner, _) = p.of.as_ref().expect("checked impl header");
-            if p.domains.constrained(&p.consts) {
-                pending.push(owner.as_str());
-            }
             for t in &p.tokens {
                 if let Some(other) = word(Some(t)) && self.named.contains_key(other) && other != owner {
                     callers.entry(other).or_default().push(owner);

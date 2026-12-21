@@ -316,6 +316,12 @@ impl Types {
             return Err(error(format!("`{}` is in a file this one does not import", found.header)));
         }
         for (idx, &argument) in given.iter().enumerate() {
+            if let Some(kind) = crate::parser::const_generics::scalar_bound(&found.bounds[idx]) {
+                if self.scalar_kind(argument) != Some(kind) {
+                    return Err(error("impl expects a scalar of the declared kind"));
+                }
+                continue;
+            }
             if self.lends(argument) || matches!(argument, Ty::Borrow { .. }) {
                 return Err(error("a data prerequisite on a borrowed argument needs a lifetime origin"));
             }
@@ -323,7 +329,18 @@ impl Types {
         }
         for premise in &found.predicates {
             let (receiver, inputs) = premise.apply(self, IMPL, &given)?;
-            self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name, depth + 1)?;
+            if let Some(op) = sizes::operation(&premise.name) {
+                let [rhs] = inputs.as_slice() else { return Err(error("invalid size comparison in impl")); };
+                if !self.entails_size(receiver, op, *rhs)? {
+                    return Err(error(format!("cannot establish the size relation `{op}` for `{}`", found.header)));
+                }
+            } else if let Some(kind) = premise.name.strip_prefix("Witchy#Const") {
+                if self.scalar_kind(receiver) != Some(kind) || !inputs.is_empty() || premise.interval.is_some() {
+                    return Err(error("cannot establish scalar prerequisite of the impl"));
+                }
+            } else {
+                self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name, depth + 1)?;
+            }
         }
         Ok(())
     }

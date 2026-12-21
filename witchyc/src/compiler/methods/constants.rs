@@ -197,6 +197,17 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
     let mut items = BTreeSet::new();
     let sizes = demands(program);
     for d in &mut program.declarations {
+        // Resolve an impl by fixed arguments and parameters before
+        // applying any associated defaults. Its prerequisites are
+        // checked separately and never used to choose between impls.
+        if let D::Impl { target, trait_arguments, span, .. } = d {
+            let args = match target { Type::Named(_, args) => args.as_slice(), _ => &[] };
+            if args.iter().chain(trait_arguments.iter()).any(|t| matches!(t,
+                Type::Named(n, _) if n.starts_with("Witchy#Linear#"))) {
+                return Err(refuse(span, "an impl head takes scalar literals or parameters"));
+            }
+            continue;
+        }
         let D::Trait {
             name,
             generics,
@@ -264,11 +275,6 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         else {
             continue;
         };
-        for t in trait_arguments.iter_mut() {
-            if let Some(slot) = crate::compiler::semantic_types::Constant::identity(t) {
-                *t = slot.clone();
-            }
-        }
         let Some((required, parameters)) = tables.get(name) else {
             continue;
         };

@@ -132,11 +132,6 @@ pub(super) struct Size {
 // both sides through ordinary name resolution so a method's own slots
 // survive lifting into its impl and renaming at a trait boundary.
 impl Domains {
-    pub(super) fn constrained(&self, params: &[Parameter]) -> bool {
-        !self.facts.is_empty() || self.ranges.iter().zip(params).any(|(d,c)|
-            c.kind == "U64" && (d.lo != 0 || d.hi != u64::MAX))
-    }
-
     pub(super) fn data_relations(&self, params: &[Parameter]) -> Self {
         let mut clauses = self.clone();
         for (i, (d,p)) in self.ranges.iter().zip(params).enumerate() {
@@ -334,8 +329,24 @@ pub(super) fn shared(ts: &mut Vec<Token>, edits: &[Edit], params: &[Parameter]) 
         let arms = match &edit.action {
             Action::Select { arms, .. } => arms,
             Action::Fold(size) => {
-                let replacement = size.symbolic(&ts[edit.range.start], params);
-                ts.splice(edit.range.clone(), replacement);
+                let at = &ts[edit.range.start];
+                // A normalized argument with one unit coefficient is
+                // the original scalar parameter. Its interval is a
+                // premise, never part of its identity. An array extent
+                // still needs its representation as a size expression.
+                let argument = edit.range.start > 0 && !symbol(ts.get(edit.range.start - 1), ";");
+                if argument && edit.range.len() == 1 && word(Some(at)).is_some_and(|name|
+                    params.iter().any(|p| p.name == name)) {
+                    continue;
+                }
+                if argument && size.form.base == 0 && size.form.factors.len() == 1
+                    && let Some((&slot, &1)) = size.form.factors.first_key_value() {
+                    let token = Token { kind: Kind::Name(params[slot].name.clone()), span: at.span.clone() };
+                    ts.splice(edit.range.clone(), [token]);
+                } else {
+                    let replacement = size.symbolic(at, params);
+                    ts.splice(edit.range.clone(), replacement);
+                }
                 continue;
             }
         };

@@ -1016,7 +1016,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     out.push(a::Declaration::Function(method));
                 }
             }
-            a::Declaration::Impl { mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
+            a::Declaration::Impl { predicates, mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
                 // The selection key erases lifetimes. Reject a receiver
                 // restricted to a particular lifetime even if no method
                 // happens to mention the restriction.
@@ -1127,6 +1127,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         witness.generics = generics.clone();
                         witness.any = any.clone();
                         witness.bounds = bounds.clone();
+                        witness.predicates = predicates.clone();
                         witness.nosuspend = vec![false; generics.len()];
                         witness.lifetimes = lifetimes.clone();
                         project_function(&mut witness, &traits, &program.data_bounds)?;
@@ -1142,6 +1143,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         witness.generics = generics.clone();
                         witness.any = any.clone();
                         witness.bounds = bounds.clone();
+                        witness.predicates = predicates.clone();
                         witness.nosuspend = vec![false; generics.len()];
                         witness.lifetimes = lifetimes.clone();
                         for (param, kind) in params {
@@ -1212,6 +1214,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     outputs.retain(|(name,..)| !families.iter().any(|(n,..)| n == name));
                     program.implements.push(a::Implements {
+                        predicates: predicates.clone(),
                         families,
                         header, trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: if blanket { format!("#{}", generics[0]) } else { owner.clone() }, self_type: target.clone(),
                         number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), true)).collect(), projections: projections.clone(),
@@ -1303,6 +1306,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     method.generics = generics.iter().cloned().chain(method.generics).collect();
                     method.any = any.iter().copied().chain(method.any).collect();
                     method.bounds = bounds.iter().cloned().chain(method.bounds).collect();
+                    method.predicates.extend(predicates.iter().cloned());
                     // And the block's lifetimes, before the method's own.
                     method.lifetimes = a::Lifetimes {
                         names: lifetimes.names.iter().cloned().chain(method.lifetimes.names).collect(),

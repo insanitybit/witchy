@@ -1,0 +1,11 @@
+import console
+type Loud<const N: U64>:
+    out: Console<Write>
+impl<const K: U64> Discard for Loud<K> where K <= 42:
+    fn discard(self: Loud<K>):
+        let Loud(out) = self
+        out.print_int(K)
+fn finish<const M: U64>(value: Loud<M>) where M <= 42:
+    return
+fn main(out: Console<Write>):
+    finish(Loud<42>(out))

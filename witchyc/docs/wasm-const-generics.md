@@ -269,11 +269,30 @@ The checker compares whole headers with independent scopes.
 `Grid<W, 1>` and `Grid<2, W>` overlap at `Grid<2, 1>`.
 It checks this even if the program constructs no grid.
 
+## Preconditions of an impl
+
+`impl<const N: U64> Tiny for Bucket<N> where N <= 42` provides
+Tiny at most through size 42. A bigger Bucket remains usable without
+Tiny. A caller must meet the limit before invoking its methods,
+relying on the bound, or forming a type whose declaration requires
+it. The same rule applies to an inherent method or implicit disposal.
+The bound is available to proofs inside the implementation.
+
+[An example with two sizes](../tests/fixtures/const-generics/conditional-relation.wy)
+uses `M >= N` to justify subtraction. A caller that only establishes
+the reverse inequality fails. A diagnostic can give a pair of operands
+permitted by the caller that fails the required comparison.
+
+Headers can contain scalar literals and parameters after arithmetic
+checks and normalization. An open equation such as `Capacity<N + 1>`
+cannot select an implementation. Nor may two declarations use
+disjoint conditions to claim the same header. See
+[conditional-overlap.refused.wy](../tests/fixtures/const-generics/conditional-overlap.refused.wy).
+
 ## Remaining expansion
 
-A constrained impl or a generator can still need separate expansion.
-So can a declaration that depends on one. Such a declaration is a
-pattern. The compiler writes it out once for each
+A generator can still need separate expansion. So can a declaration
+that depends on one. Such a declaration is a pattern. The compiler writes it out once for each
 list of values the program uses it with before parsing. For these
 patterns it checks size expressions even when unused, but checking
 the remaining body still requires an instantiation.

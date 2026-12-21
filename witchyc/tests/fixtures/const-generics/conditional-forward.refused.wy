@@ -1,0 +1,17 @@
+import console
+trait Tiny:
+    fn size(self: &Self) -> U64
+type Bucket<const N: U64>:
+    value: U64
+impl<const N: U64> Tiny for Bucket<N> where N <= 42:
+    fn size(self: &Bucket<N>) -> U64:
+        ensures result <= 42
+        return N
+fn size<T: Tiny>(x: &T) -> U64:
+    return x.size()
+fn forward<const K: U64>(x: &Bucket<K>) -> U64 where K <= 43:
+    return size(x)
+fn main(out: Console<Write>):
+    let a = Bucket<42>(0)
+    let b = Bucket<99>(0)
+    out.print_int(forward(&a) + b.value)

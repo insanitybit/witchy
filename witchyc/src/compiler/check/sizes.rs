@@ -38,13 +38,22 @@ impl Checker<'_> {
 
     pub(super) fn check_relation(&self, name: &str, x: Ty, arguments: &[Ty]) -> Result<()> {
         let (Some(op), [y]) = (operation(name), arguments) else { return Err(error("invalid size premise")); };
-        let (Some(x), Some(y)) = (self.size_form(x), self.size_form(*y)) else {
+        let (Some(left), Some(right)) = (self.size_form(x), self.size_form(*y)) else {
             return Err(error("a size relation needs two U64 arguments in scope"));
         };
         let empty = Domains::default();
-        match self.sizes.as_deref().unwrap_or(&empty).entails(&x, op, &y) {
+        let env = self.sizes.as_deref().unwrap_or(&empty);
+        match env.entails(&left, op, &right) {
             Some(true) => Ok(()),
-            Some(false) => Err(error(format!("cannot establish the size relation `{op}` for every allowed argument"))),
+            Some(false) => {
+                let found = match env.counterexample(&left, op, &right) {
+                    Some((a, b)) => format!("allowed operands `{a}` and `{b}`"),
+                    None => "no sufficient bound in this scope".to_owned(),
+                };
+                Err(Diagnostic::new("W0402", 0..0, format!(
+                    "cannot establish the size relation for every allowed argument (expected `{} {op} {}`, found {found})",
+                    self.show_type(x), self.show_type(*y))))
+            }
             None => Err(error("size argument substitution exceeds the arithmetic budget")),
         }
     }

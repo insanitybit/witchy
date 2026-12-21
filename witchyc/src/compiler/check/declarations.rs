@@ -1,5 +1,44 @@
 use super::*;
 
+// Read an impl or function's requirements before forming the receiver
+// and result. Scalar equations use the same scoped terms in both.
+pub(super) fn requirements(
+    layouts: &mut Types,
+    definition: FunctionId,
+    names: &[String],
+    bounds: &[Vec<String>],
+    clauses: &[(a::Type, Vec<String>)],
+) -> Result<Vec<Predicate>> {
+    let mut predicates = Vec::new();
+    let require = |predicates: &mut Vec<Predicate>, layouts: &mut Types, receiver: Ty, bounds: &[String], universal: bool| -> Result<()> {
+        for bound in bounds {
+            if bound == "?Move" { continue; }
+            let mut premise = Predicate::read(layouts, definition, names, receiver, bound)?;
+            premise.universal = universal;
+            predicates.push(premise);
+        }
+        Ok(())
+    };
+    for (index, bounds) in bounds.iter().enumerate() {
+        require(&mut predicates, layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
+    }
+    for (receiver, bounds) in clauses {
+        if let [name] = bounds.as_slice() && name.starts_with("Witchy#Compare#")
+            && let a::Type::Named(head, terms) = receiver && head == "Witchy#Operands"
+            && let [x, y] = terms.as_slice() {
+            let receiver = layouts.ty_in(x, definition, names)?;
+            let right = layouts.ty_in(y, definition, names)?;
+            predicates.push(Predicate { receiver, arguments: vec![right], name: name.clone(),
+                interval: None, universal: false });
+            continue;
+        }
+        let ty = layouts.ty_in(receiver, definition, names)?;
+        require(&mut predicates, layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
+    }
+    if !predicates.is_empty() { layouts.remember_sizes(definition, &predicates); }
+    Ok(predicates)
+}
+
 pub(super) fn declarations(
     program: &a::Program,
     at: &mut Option<std::ops::Range<usize>>,
@@ -168,33 +207,7 @@ pub(super) fn declarations(
             });
         }
         layouts.remember_bounds(definition, &f.generics, &f.bounds, &projections);
-        let mut predicates = Vec::new();
-        let require = |predicates: &mut Vec<Predicate>, layouts: &mut Types, receiver: Ty, bounds: &[String], universal: bool| -> Result<()> {
-            for bound in bounds {
-                if bound == "?Move" { continue; }
-                let mut premise = Predicate::read(layouts, definition, &f.generics, receiver, bound)?;
-                premise.universal = universal;
-                predicates.push(premise);
-            }
-            Ok(())
-        };
-        for (index, bounds) in f.bounds.iter().enumerate() {
-            require(&mut predicates, &mut layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
-        }
-        for (receiver, bounds) in &f.predicates {
-            if let [name] = bounds.as_slice() && name.starts_with("Witchy#Compare#")
-                && let a::Type::Named(head, terms) = receiver && head == "Witchy#Operands"
-                && let [x, y] = terms.as_slice() {
-                let receiver = layouts.ty_in(x, definition, &f.generics)?;
-                let right = layouts.ty_in(y, definition, &f.generics)?;
-                predicates.push(Predicate { receiver, arguments: vec![right], name: name.clone(),
-                    interval: None, universal: false });
-                continue;
-            }
-            let ty = layouts.ty_in(receiver, definition, &f.generics)?;
-            require(&mut predicates, &mut layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
-        }
-        if !predicates.is_empty() { layouts.remember_sizes(definition, &predicates); }
+        let predicates = requirements(&mut layouts, definition, &f.generics, &f.bounds, &f.predicates)?;
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {
                 program.declarations.iter().filter_map(|declaration| match declaration {

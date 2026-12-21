@@ -9812,3 +9812,16 @@ After checking the addition, recover R for the first trait input.
 A method promising that input cannot return L. Keep the positive
 and negative forms in associated-constants/parameter-identity.
 Refuse a substitution that would retain an unbound trait read.
+
+## Impl size conditions
+
+Store the conditions in the impl as well as its methods and associated
+witnesses. Read them before forming the receiver. At a use, discharge
+them after selecting the header. Preserve declared slots even if the
+conditions force a single value. A direct type argument and an array
+extent have distinct roles in parsing.
+
+An unproved relation between scalar type arguments is a type error.
+Show the required comparison and, when an assignment has been checked
+against the size assumptions, the concrete operands it allows. Failure
+to find an assignment does not prove any obligation.

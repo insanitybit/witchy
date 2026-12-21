@@ -492,6 +492,7 @@ pub enum Declaration {
     Predicate { module: u32, public: bool, name: String, generics: Vec<String>, parameters: Vec<(String, Type)>, body: Expr },
     Function(Function),
     Impl {
+        predicates: Vec<(Type, Vec<String>)>,
         generics: Vec<String>,
         /// `impl<'a> Span<'a>`: its lifetime parameters, with those an elided target's
         /// lifetimes became, and their bounds.
@@ -799,6 +800,7 @@ pub fn shape_name<'a>(labels: impl Iterator<Item = &'a str>) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct Implements {
+    pub predicates: Vec<(Type, Vec<String>)>,
     /// The equation body is scoped under the impl binders followed by
     /// the family's own binders. It is never a single output of the impl.
     pub families: Vec<(String, Vec<(String, FamilyKind)>, Type, bool)>,

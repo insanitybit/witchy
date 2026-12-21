@@ -197,6 +197,12 @@ impl Expansion<'_> {
                 out.push(token.clone()); at += 1; continue;
             }
             let typed = name.starts_with(|c: char| c.is_ascii_uppercase());
+            // A pattern opens the value at its checked type. Spelling
+            // the record name here does not form a new application.
+            if typed && at > 0 && self.scalar.contains(name) && symbol(tokens.get(at + 1), "(")
+                && matches!(word(tokens.get(at - 1)), Some("let" | "var")) {
+                out.push(token.clone()); at += 1; continue;
+            }
             // Built-in permission names occur in a separate namespace.
             if matches!(name.as_str(), "Read" | "Write") && at >= 2 && symbol(tokens.get(at - 1), "<")
                 && matches!(word(tokens.get(at - 2)), Some("Console" | "File" | "Dir" | "Secret")) {

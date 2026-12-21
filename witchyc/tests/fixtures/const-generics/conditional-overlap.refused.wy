@@ -1,0 +1,14 @@
+import console
+trait Tiny:
+    fn size(self: &Self) -> U64
+type Bucket<const N: U64>:
+    value: U64
+impl<const N: U64> Tiny for Bucket<N> where N <= 42:
+    fn size(self: &Bucket<N>) -> U64:
+        ensures result <= 42
+        return N
+impl<const M: U64> Tiny for Bucket<M> where M > 42:
+    fn size(self: &Bucket<M>) -> U64:
+        return M
+fn main():
+    return

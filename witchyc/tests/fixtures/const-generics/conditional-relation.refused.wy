@@ -1,0 +1,16 @@
+import console
+trait Ordered:
+    fn width(self: &Self) -> U64
+type Pair<const A: U64, const B: U64>:
+    code: U64
+impl<const N: U64, const M: U64> Ordered for Pair<N, M> where M >= N:
+    fn width(self: &Pair<N, M>) -> U64:
+        ensures result <= M
+        return M - N
+fn width<P: Ordered>(p: &P) -> U64:
+    return p.width()
+fn pass<const K: U64, const L: U64>(x: &Pair<K, L>) -> U64 where L <= K:
+    return width(x)
+fn main(out: Console<Write>):
+    let b = Pair<63, 21>(0)
+    out.print_int(pass(&b))
