@@ -9683,3 +9683,13 @@ forwarder. Keep its method slots separate from the inherited slots.
 An explicit argument at a conditional helper call belongs to the
 selected helper. Match the full generated function name against the
 registered owner and the original method at that call site.
+
+## Declaration indexing on the method path (2026-12-21)
+
+Build the field table only for records whose inherent methods request
+a field receiver. Keep the invariant and condition flags for each such
+record. Check duplicate key-law trait names in every program. If no
+impl can contribute a key obligation or trusted root, omit the key
+law's field and alias maps. Preserve the complete check whenever any
+Eq, HashKey, Equivalent or KeyFor implementation occurs. Retain the
+module's private trait test directly at each impl.

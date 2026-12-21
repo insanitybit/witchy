@@ -775,20 +775,29 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             }
         }
     }
-    // Each record's type parameters and fields, for view receivers (`self: Self { &mut count }`).
-    let records: BTreeMap<String, (Vec<String>, Vec<(String, a::Type)>, bool)> = program.declarations.iter().filter_map(|d| match d {
-        a::Declaration::Record { name, generics, fields, invariants, conditions, .. } => Some((name.clone(), (generics.clone(), fields.clone(), !invariants.is_empty() || !conditions.is_empty()))),
-        _ => None,
-    }).collect();
-    let private_traits: std::collections::BTreeSet<String> = program.declarations.iter().filter_map(|d| match d {
-        a::Declaration::Trait { name, .. } if program.private.contains_key(name) => Some(name.clone()),
-        _ => None,
-    }).collect();
+    // Copy a record's field descriptions only for a receiver that
+    // explicitly borrows fields. The declaration list is drained below.
+    let mut views = BTreeSet::new();
+    for d in &program.declarations {
+        if let a::Declaration::Impl { target: a::Type::Named(owner, _), implements: None, methods, .. } = d
+            && methods.iter().any(|(m, _)| m.parameters.iter().any(|(p, _)| p.starts_with("self#"))) {
+            views.insert(owner.as_str());
+        }
+    }
+    let mut records = BTreeMap::new();
+    if !views.is_empty() {
+        for d in &program.declarations {
+            if let a::Declaration::Record { name, generics, fields, invariants, conditions, .. } = d
+                && views.contains(name.as_str()) {
+                records.insert(name.clone(), (generics.clone(), fields.clone(), !invariants.is_empty() || !conditions.is_empty()));
+            }
+        }
+    }
     // The file an impl is written in: its methods', or for one with none, by where it starts.
-    let starts = program.starts.clone();
+    let starts = &program.starts;
     let file = |methods: &[(a::Function, std::ops::Range<usize>)], span: &std::ops::Range<usize>| methods.first().map_or_else(
         || starts.partition_point(|first| *first <= span.start).saturating_sub(1) as u32, |(method, _)| method.module);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(program.declarations.len());
     // The plain name `Type.method` is one function's: the type's own method, or that of the
     // one trait that gives the type a method of that name. Where another gives one too, a
     // trait's methods are each impl's own functions (`Type.method#n`), found by the trait.
@@ -966,8 +975,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
                 widen_all(&generics, &mut bounds, &traits, &span)?;
                 for (method, at) in &mut methods {
-                    let (own, bounds) = (method.generics.clone(), &mut method.bounds);
-                    widen_all(&own, bounds, &traits, at)?;
+                    widen_all(&method.generics, &mut method.bounds, &traits, at)?;
                     widen_opaque(&mut method.result, &traits, at)?;
                 }
                 // `impl<K: Eq> Equivalent<K> for K`: a trait for every type that meets the bounds.
@@ -1142,14 +1150,14 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     });
                     for (method, _) in &mut methods { method.projections = projections.clone(); }
                 }
-                let record_name = match &target { a::Type::Named(n, _) => n.clone(), _ => String::new() };
+                let record_name = match &target { a::Type::Named(n, _) => n.as_str(), _ => "" };
                 for (mut method, at) in methods {
                     if let Some(trait_name) = &implements && let Some(declared) = traits.get(trait_name) { inherit(&mut method, &declared.methods, &at)?; }
                     if method.generics.iter().any(|g| generics.contains(g)) { return Err(refuse(&at, "a method type parameter repeats one of its impl block")); }
                     // A view receiver's fields take their types from the record, as this impl applies it.
                     if method.parameters.iter().any(|(n, _)| n.starts_with("self#")) {
                         if implements.is_some() { return Err(refuse(&at, "a trait method's receiver is the whole value: a view receiver is for a type's own methods")); }
-                        let Some((parameters, fields, kept)) = records.get(&record_name) else { return Err(refuse(&at, "a view receiver is for the methods of a record type")) };
+                        let Some((parameters, fields, kept)) = records.get(record_name) else { return Err(refuse(&at, "a view receiver is for the methods of a record type")) };
                         // A field written alone could break what the type keeps true of all its
                         // fields; such a type is changed only where a proof covers the whole
                         // (found by adversarial review round 13).
@@ -1190,7 +1198,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // 6 of recipes: another file called `pt.Token.make()` of a private `Mk` and minted
                     // the sealed `Token`; round 7: `n.z()` of a private blanket `Z` from another file
                     // minted a sealed type).
-                    if let Some(trait_name) = &implements && private_traits.contains(trait_name.as_str()) { method.public = false; }
+                    if let Some(trait_name) = &implements && program.private.contains_key(trait_name) { method.public = false; }
                     // One name for each method of a type, whichever block gives it; a trait with
                     // type parameters gives it once for each of the type's impls of that trait.
                     // An impl whose methods are its own functions takes no plain name.
@@ -1240,9 +1248,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             }
             a::Declaration::Function(mut function) => {
                 implied(&mut function, &program.data_bounds)?;
-                let (own, at) = (function.generics.clone(), function.span.clone());
-                widen_all(&own, &mut function.bounds, &traits, &at)?;
-                widen_opaque(&mut function.result, &traits, &at)?;
+                widen_all(&function.generics, &mut function.bounds, &traits, &function.span)?;
+                widen_opaque(&mut function.result, &traits, &function.span)?;
                 project_function(&mut function, &traits, &program.data_bounds)?;
                 out.push(a::Declaration::Function(function));
             }

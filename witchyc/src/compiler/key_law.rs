@@ -282,6 +282,25 @@ fn instances(program: &a::Program) -> Option<a::Program> {
 }
 
 fn law(program: &a::Program) -> Result<Vec<(String, u32)>, Diagnostic> {
+    // The traits the law reads are the library's: a program trait of one of their names would
+    // rename the library's (`HashKey@file`) and hide its impls (review round 4).
+    let mut trait_names: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut needed = false;
+    for declaration in &program.declarations {
+        if let a::Declaration::Impl { implements: Some(name), .. } = declaration && read(name) {
+            needed = true;
+        }
+        if let a::Declaration::Trait { name, span, .. } = declaration && matches!(base(name), "Eq" | "HashKey" | "Equivalent") {
+            *trait_names.entry(base(name)).or_default() += 1;
+            if trait_names[base(name)] > 1 {
+                return Err(refuse(span, format!("`{}` is a trait of the library's hash module, which the key law reads: give this trait another name", base(name))));
+            }
+        }
+    }
+    // Duplicated library names have already been rejected. Only
+    // implementations of the four traits above can consume a record
+    // description, impose a key obligation or contribute a trusted root.
+    if !needed { return Ok(Vec::new()); }
     let records: BTreeMap<&str, Record> = program.declarations.iter().filter_map(|d| match d {
         a::Declaration::Record { name, generics, fields, module, .. } => Some((name.as_str(), Record { generics, fields: fields.iter().map(|(f, t)| (f.as_str(), t)).collect(), module: *module })),
         _ => None,
@@ -293,17 +312,6 @@ fn law(program: &a::Program) -> Result<Vec<(String, u32)>, Diagnostic> {
         _ => None,
     }).collect();
     let resolve = |ty: &a::Type, module: u32, parameters: &[String]| -> a::Type { unalias(&aliases, &program.private, module, parameters, ty) };
-    // The traits the law reads are the library's: a program trait of one of their names would
-    // rename the library's (`HashKey@file`) and hide its impls (review round 4).
-    let mut trait_names: BTreeMap<&str, usize> = BTreeMap::new();
-    for declaration in &program.declarations {
-        if let a::Declaration::Trait { name, span, .. } = declaration && matches!(base(name), "Eq" | "HashKey" | "Equivalent") {
-            *trait_names.entry(base(name)).or_default() += 1;
-            if trait_names[base(name)] > 1 {
-                return Err(refuse(span, format!("`{}` is a trait of the library's hash module, which the key law reads: give this trait another name", base(name))));
-            }
-        }
-    }
     let roots: std::cell::RefCell<Vec<(String, u32)>> = Default::default();
     // Whether `name` is a trusted root, noting the file of a library one.
     let is_root = |name: &str| -> bool {
