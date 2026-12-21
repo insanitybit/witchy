@@ -674,7 +674,8 @@ impl Checker<'_> {
                     let value = if let Some(annotation) = annotation {
                         {
                             let expected = self.layouts.ty_in(annotation,self.definition,&self.generics)?;
-                            self.expect(value, expected)?
+                            if let Some(view) = self.view_binding(value, expected, &mut out)? { view }
+                            else { self.expect(value, expected)? }
                         }
                     } else if let Some((_, expected)) = self.bind_as.take_if(|(bound, _)| bound == name) {
                         self.expect(value, expected)?

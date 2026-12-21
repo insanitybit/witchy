@@ -1,0 +1,27 @@
+import console
+dyn trait Rule:
+    fn accepts(self: &Self, value: U64) -> Bool
+trait RuleExt: Rule:
+    fn accepts_both(self: &Self, a: U64, b: U64) -> Bool:
+        return self.accepts(a) && self.accepts(b)
+impl<T: Any + Rule> RuleExt for T
+type Minimum:
+    n: U64
+type Maximum:
+    n: U64
+impl Rule for Minimum:
+    fn accepts(self: &Minimum, value: U64) -> Bool:
+        return value >= self.n
+impl Rule for Maximum:
+    fn accepts(self: &Maximum, value: U64) -> Bool:
+        return value <= self.n
+fn generic<T: Any + Rule>(rule: &T) -> Bool:
+    return rule.accepts(42)
+fn check(rule: &dyn Rule) -> Bool:
+    return rule.accepts_both(40,42) && generic(rule)
+type Unrelated:
+    n: U64
+fn main(console: Console<Write>):
+    let a = Unrelated(39)
+    if check(&a):
+        console.print_int(42)

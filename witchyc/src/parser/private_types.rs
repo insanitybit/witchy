@@ -96,7 +96,7 @@ fn tables(tokens: Vec<Token>, modules: &[usize]) -> Result<(Renamer, Vec<Token>,
             Kind::Name(word) if depth == 0 && matches!(word.as_str(), "type" | "trait" | "capability") => {
                 // At the start of a line, after `pub`, `sealed` and `grantable` if they are there.
                 let mut before = at;
-                while before > 0 && matches!(&tokens[before - 1].kind, Kind::Name(w) if matches!(w.as_str(), "sealed" | "grantable" | "pub")) { before -= 1; }
+                while before > 0 && matches!(&tokens[before - 1].kind, Kind::Name(w) if matches!(w.as_str(), "sealed" | "grantable" | "pub" | "dyn")) { before -= 1; }
                 let Some(Kind::Name(name)) = tokens.get(at + 1).map(|t| &t.kind) else { continue };
                 if !line_start(&tokens, before) { continue; }
                 if matches!(tokens.get(at + 3).map(|t| &t.kind), Some(Kind::Lifetime(_))) { lent.push((name.clone(), file(tokens[at].span.start))); }

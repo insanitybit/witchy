@@ -1,0 +1,4 @@
+dyn trait Rule:
+    fn take(self: Self)
+fn main():
+    return

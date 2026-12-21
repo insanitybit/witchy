@@ -14,14 +14,23 @@ impl Checker<'_> {
     /// arguments are not written at a method call.
     fn provided(&mut self, owner: Ty, method: &str, at: &std::ops::Range<usize>) -> Result<Option<String>> {
         let Some(writing) = self.defaults.get(method) else { return Ok(None) };
-        let traits: Vec<String> = writing.iter().filter(|of| !self.signatures.contains_key(&crate::compiler::methods::name(of, method))).cloned().collect();
+        // A blanket implementation can supply an extension to a
+        // generic receiver. Check its premises before admitting it.
+        let traits: Vec<String> = writing.iter().filter(|of|
+            !self.signatures.contains_key(&crate::compiler::methods::name(of, method))
+            || (matches!(owner, Ty::Param { .. }) && !self.impls.blankets(of).is_empty())
+        ).cloned().collect();
         let mut found = Vec::new();
         for of in traits {
             if self.impls.inputs(&of).unwrap_or(0) == 0 && self.satisfies(owner, &of, &[]).is_ok() { found.push(of); }
         }
         match found.as_slice() {
             [] => Ok(None),
-            [only] => Ok(Some(crate::parser::default_function(only, method))),
+            [only] => {
+                let key = crate::compiler::methods::name(only, method);
+                Ok(Some(if self.signatures.contains_key(&key) { key }
+                    else { crate::parser::default_function(only, method) }))
+            }
             [first, second, ..] => {
                 let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
                 Err(Diagnostic::new("W0401", at.clone(), format!("two traits give this type a method `{method}`, `{}` and `{}`: call the one meant as `Trait.{method}(value, ...)`", shown(first), shown(second))))

@@ -1,0 +1,4 @@
+dyn trait Rule:
+    fn give(self: &Self) -> Option<Self>
+fn main():
+    return

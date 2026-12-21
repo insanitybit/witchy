@@ -1,0 +1,13 @@
+import console
+dyn trait Source:
+    fn read(self: &Self) -> U64
+type Wrapper:
+    out: Console<Write>
+impl Source for Wrapper:
+    fn read(self: &Wrapper) -> U64:
+        return 0
+fn via(w: &dyn Source) -> U64:
+    return w.read()
+fn main(console: Console<Write>):
+    let wrapper = Wrapper(console)
+    let value = via(&wrapper)

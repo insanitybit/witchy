@@ -298,7 +298,7 @@ impl Shapes {
             };
             // An opaque associated family keeps explicit lifetime arguments.
             // A generated closure instead obtains fresh capture regions.
-            let made = span == (0..0) || (name.contains('#') && !name.starts_with("#Opaque"));
+            let made = span == (0..0) || (name.contains('#') && !name.starts_with("#Opaque") && !name.starts_with("Dyn#"));
             spans.insert(name.clone(), span);
             types.insert(name.clone(), Shape { lifetimes: lifetimes.clone(), generics: generics.clone(), body, made });
         }
@@ -1927,7 +1927,7 @@ pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signa
 fn conforms_once(program: &a::Program, signatures: &BTreeMap<String, Signature>, shapes: &Shapes, layouts: &Types) -> Result<()> {
     for implements in &program.implements {
         // A closure's call methods are the compiler's, read from the closure as written.
-        if implements.target.contains('#') || implements.trait_name.contains('#') { continue; }
+        if (implements.target.contains('#') && !implements.target.starts_with("Dyn#")) || implements.trait_name.contains('#') { continue; }
         let call_trait = crate::compiler::methods::call_bound(&implements.trait_name) || crate::compiler::methods::once_bound(&implements.trait_name)
             || implements.trait_name.starts_with("WitchyFn") || implements.trait_name.starts_with("WitchyOnce");
         let prefix = format!("{}.", implements.trait_name);

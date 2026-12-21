@@ -223,6 +223,7 @@ fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target:
 mod defaults;
 mod families;
 mod opaque;
+mod dynamic;
 mod projections;
 use projections::Written;
 
@@ -618,6 +619,7 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
 
 /// Replaces every `impl` block and trait by functions, in place.
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
+    dynamic::prepare(&mut program)?;
     let named_opaque = opaque::lower(&mut program)?;
     defaults::data(&mut program)?;
     program.key_roots = super::key_law::check(&program)?;
@@ -630,7 +632,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     let declared_at: std::collections::BTreeSet<usize> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } | a::Declaration::Sum { span, .. } => Some(span.start), _ => None }).collect();
     let mut traits: BTreeMap<String, Trait> = BTreeMap::new();
     for declaration in &program.declarations {
-        let a::Declaration::Trait { alias, name, type_defaults, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
+        let a::Declaration::Trait { dynamic: _, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
         defaults::validate(generics, type_defaults, span)?;
         if generics.iter().any(|g| g == "Self") { return Err(refuse(span, "`Self` is the implementing type, not a parameter of the trait")); }
         let mut listed = Vec::new();

@@ -1,0 +1,4 @@
+dyn trait Rule:
+    fn apply<T>(self: &Self, x: T)
+fn main():
+    return

@@ -1,0 +1,26 @@
+import console
+import "parts/rules.wy"
+
+type AtLeast:
+    low: U64
+type AtMost:
+    high: U64
+type Unused:
+    marker: U64
+impl Rule for AtLeast:
+    fn accepts(self: &AtLeast, n: U64) -> Bool:
+        return n >= self.low
+impl Rule for AtMost:
+    fn accepts(self: &AtMost, n: U64) -> Bool:
+        return n <= self.high
+impl Rule for Unused:
+    fn accepts(self: &Unused, n: U64) -> Bool:
+        return n != self.marker
+
+fn main(console: Console<Write>):
+    let a = AtLeast(38)
+    let b = AtMost(41)
+    if valid(&a):
+        console.print_int(40)
+    if !valid(&b):
+        console.print_int(42)

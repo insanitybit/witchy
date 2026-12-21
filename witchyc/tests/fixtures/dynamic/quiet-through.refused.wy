@@ -1,0 +1,26 @@
+import console
+import tasks
+
+dyn trait Handler:
+    fn ready(self: &Self) -> Bool
+    fn handle(self: &mut Self, request: &U64) -> U64 suspends
+
+type Counter:
+    count: U64
+
+impl Handler for Counter:
+    fn ready(self: &Counter) -> Bool:
+        return self.count == 1
+    fn handle(self: &mut Counter, request: &U64) -> U64:
+        return *request
+fn forward<T: Any + Handler>(h: &mut T, x: &U64) -> U64:
+    return h.handle(x)
+
+fn run(h: &mut dyn Handler, x: &U64) -> U64:
+    nosuspend:
+        return forward(h, x)
+
+fn main(console: Console<Write>):
+    let mut counter = Counter(1)
+    let request: U64 = 4
+    console.print_int(run(&mut counter, &request))

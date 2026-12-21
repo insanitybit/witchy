@@ -1,0 +1,17 @@
+pub dyn trait Rule:
+    fn accepts(self: &Self, n: U64) -> Bool
+
+pub trait Pair: Rule:
+    fn both(self: &Self, x: U64, y: U64) -> Bool:
+        return self.accepts(x) && self.accepts(y)
+
+impl<R: Any + Rule> Pair for R
+
+fn inner<T: Any + Rule>(value: &T) -> Bool:
+    return value.both(40, 42)
+
+fn outer<T: Any + Rule>(value: &T) -> Bool:
+    return inner(value)
+
+pub fn valid(value: &dyn Rule) -> Bool:
+    return outer(value)

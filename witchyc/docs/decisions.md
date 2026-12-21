@@ -9310,3 +9310,20 @@ family contributes no single output argument to every trait call.
 The offline model covers array and boxed array equations with a given
 selection function. Layout, borrowing and implementation selection
 remain separate obligations.
+
+## Borrowed dynamic interfaces (2026-12-20)
+
+A trait opts in with `dyn trait`. The receiver is borrowed and its
+method signatures determine the effects of calls through a view.
+A static helper can take the hidden type under its declared bounds.
+A program cannot use ownership, copying, authority or a stronger
+effect guarantee merely because a concrete implementation has it.
+
+Use checked sum dispatch as the first lowering. A conversion supplies
+a tag and a borrow. Each forwarding arm calls the matching concrete
+implementation. Ordinary type, loan and effect checks apply to the
+forwarders. A named view stores the tag beside the binding. Its lifetime
+cannot exceed the binding's storage or the original loan. Keep method
+tables as a measurement control. The direct-call strategy had lower
+median times in eight Wasm and six native cases in a C kernel comparison.
+This establishes neither a language ABI nor an end-to-end speedup.

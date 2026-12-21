@@ -1317,7 +1317,13 @@ impl Parser {
                 _ => None,
             };
             let mutable = self.keyword("mut");
-            let loan = Type::Borrow { mutable, inner: Box::new(self.ty()?), lifetime };
+            let inner = if self.keyword("dyn") {
+                let at = self.token().span.clone();
+                let name = self.name()?;
+                self.type_use(&name, at);
+                Type::Named(format!("Dyn#{mutable}#{name}"), Vec::new())
+            } else { self.ty()? };
+            let loan = Type::Borrow { mutable, inner: Box::new(inner), lifetime };
             return Ok(if pair {
                 Type::Borrow { mutable: false, inner: Box::new(loan), lifetime: None }
             } else { loan });
@@ -1507,7 +1513,7 @@ impl Parser {
         Ok(declaration)
     }
     fn declaration_after(&mut self, public: bool) -> Result<Declaration, Diagnostic> {
-        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "const" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
+        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "const" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "dyn" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
             return Err(self.error("`pub` goes before `fn`, `type`, `trait` or `capability`"));
         }
         // `grantable capability UiRoot:`: policy data `main` may take, granted by the run.
@@ -1646,6 +1652,10 @@ impl Parser {
             if function.required { return Err(Diagnostic::new("W0100", at, "a function needs a body")); }
             return Ok(Declaration::Function(function));
         }
+        let dynamic = self.keyword("dyn");
+        if dynamic && !matches!(&self.token().kind, Kind::Name(n) if n == "trait") {
+            return Err(self.error("declare a borrowed interface with `dyn trait Name`"));
+        }
         if matches!(&self.token().kind, Kind::Name(n) if n == "trait") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
             let span = self.token().span.clone();
             self.take();
@@ -1682,7 +1692,7 @@ impl Parser {
             // `trait StableDeref`: a marker, with no methods (Rust's `trait StableDeref {}`).
             if matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Trait { alias, name, type_defaults, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
+                return Ok(Declaration::Trait { dynamic, alias, name, type_defaults, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
             }
             if alias { return Err(self.error("a trait alias lists bounds and has no body")); }
             self.open_block()?;
@@ -1775,7 +1785,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Trait { alias, name, type_defaults, generics, supers, outputs, methods, defaults, span });
+            return Ok(Declaration::Trait { dynamic, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span });
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();

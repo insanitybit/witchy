@@ -670,3 +670,31 @@ fn main():
         }
     }
 }
+
+#[test]
+fn dynamic_dispatch_only_emits_converted_targets() {
+    let source = "dyn trait Rule:
+    fn accepts(self: &Self) -> Bool
+type Used:
+    n: U64
+type Unused:
+    n: U64
+impl Rule for Used:
+    fn accepts(self: &Used) -> Bool:
+        return self.n == 4
+impl Rule for Unused:
+    fn accepts(self: &Unused) -> Bool:
+        return false
+fn check(rule: &dyn Rule) -> Bool:
+    return rule.accepts()
+fn main():
+    let item = Used(4)
+    if !check(&item):
+        unreachable
+";
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    let plan = super::instances::prepare(logical).unwrap();
+    let names: Vec<_> = plan.instances.iter().map(|i| i.function.name.as_str()).collect();
+    assert!(names.contains(&"Used.accepts"), "{names:?}");
+    assert!(!names.contains(&"Unused.accepts"), "{names:?}");
+}

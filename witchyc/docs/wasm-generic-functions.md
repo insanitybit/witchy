@@ -238,3 +238,42 @@ arrays and boxed arrays using a length parameter directly. The fixed
 array and total layout limits still apply. A family combining type
 parameters with lifetimes or length-dependent trait guarantees needs
 further checking and is currently refused.
+
+### Borrowing a dynamic interface
+
+Declare a trait with `dyn trait` when clients need to choose an
+implementation at runtime. The trait remains usable as a static bound.
+
+~~~witchy
+dyn trait Rule:
+    fn accepts(self: &Self, value: U64) -> Bool
+
+trait Pair: Rule:
+    fn both(self: &Self, x: U64, y: U64) -> Bool:
+        return self.accepts(x) && self.accepts(y)
+
+impl<T: Any + Rule> Pair for T
+
+fn test<T: Any + Rule>(rule: &T) -> Bool:
+    return rule.both(40, 42)
+
+fn valid(rule: &dyn Rule) -> Bool:
+    return test(rule)
+~~~
+
+Call `valid(&minimum)` for a local value of a type implementing
+`Rule`. A binding such as `let view: &dyn Rule = &minimum` holds
+the loan until the last use of the view. The shared helper is written
+once. Its calls to `accepts` still go through the view.
+
+Use `&mut dyn Handler` for a unique view. A method declared
+`suspends` may pause even if today's implementation always completes
+immediately. This matters in a `nosuspend` block and through generic
+forwarding. A different method on the same interface can still be
+called in that block if it has no permission to pause.
+
+The initial lowering covers concrete implementations of interfaces
+with borrowed receivers and fixed signatures. A view cannot expose
+`Self` as a result, require a generic method or associated family,
+or hide capabilities. Keep interfaces with type arguments, unbound
+associated outputs or blanket implementations as static bounds.

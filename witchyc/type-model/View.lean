@@ -1,0 +1,55 @@
+-- A view packages a loan and the selected implementation. The heap
+-- identifies a loan by its slot and generation. A caller may retire a
+-- slot while the method is suspended, so resumption needs a fresh check.
+namespace View
+
+structure Method where
+  unique : Bool
+  suspends : Bool
+  deriving DecidableEq
+
+structure Loan where
+  slot : Nat
+  generation : Nat
+  unique : Bool
+  deriving DecidableEq
+
+structure Witness where
+  owner : Nat
+  interface : Nat
+  entries : List Method
+  authority : Bool
+
+structure Handle where
+  loan : Loan
+  witness : Witness
+
+abbrev Heap := Nat → Option (Nat × Nat × Bool)
+
+def valid (h : Heap) (v : Handle) : Bool :=
+  h v.loan.slot == some (v.loan.generation, v.witness.owner, v.loan.unique)
+
+def call (h : Heap) (v : Handle) (interface index : Nat) (quiet : Bool) : Option Loan :=
+  if valid h v && !v.witness.authority && v.witness.interface == interface then
+    match v.witness.entries[index]? with
+    | some m => if (!m.unique || v.loan.unique) && (!quiet || !m.suspends) then some v.loan else none
+    | none => none
+  else none
+
+theorem authorized (h : Heap) (v : Handle) (i k : Nat) (q : Bool) (l : Loan)
+    (ok : call h v i k q = some l) :
+    l = v.loan ∧ h l.slot = some (l.generation, v.witness.owner, l.unique) ∧
+    v.witness.authority = false ∧ v.witness.interface = i ∧
+    ∃ m, v.witness.entries[k]? = some m ∧ (m.unique = true → l.unique = true) ∧
+      (q = true → m.suspends = false) := by
+  cases entry : v.witness.entries[k]? with
+  | none => simp [call, entry] at ok
+  | some m =>
+    simp [call, entry, valid] at ok
+    grind
+
+theorem stale (h : Heap) (v : Handle) (i k : Nat) (q : Bool)
+    (gone : h v.loan.slot = none) : call h v i k q = none := by
+  simp [call, valid, gone]
+
+end View

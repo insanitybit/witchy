@@ -148,6 +148,7 @@ fn take_instance(source: &mut Function) -> Function {
     }
 }
 mod cases;
+mod views;
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
     cases: cases::Cases,
     constants: std::collections::BTreeMap<u32, Expr>,
@@ -643,6 +644,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name: std::collections::BTreeMap<_,_>=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
     let cases = cases::Cases::collect(&mut p, &by_name)?;
+    views::restrict(&mut p);
     let mut b=Builder{cases,constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,test_directories:false,test_streams:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     // Initializers were checked on their original bodies, including all
     // proof sites. A published value has no runtime function or ABI limits.

@@ -558,6 +558,9 @@ impl Types {
     }
     /// A type name nothing declares: the nearest declared record or sum names.
     fn unknown_type(&self, name: &str) -> Diagnostic {
+        if let Some(trait_name) = name.strip_prefix("Dyn#false#").or_else(|| name.strip_prefix("Dyn#true#")) {
+            return Diagnostic::new("W0403", 0..0, format!("a borrowed interface needs a `dyn trait {trait_name}` with a matching implementation and receiver"));
+        }
         let shown = name.split('@').next().unwrap_or(name);
         // `I.Other`: an associated type no bound of `I` declares.
         if let Some((of, output)) = shown.split_once('.') {
@@ -1087,7 +1090,7 @@ impl Types {
         if self.brands.is_empty() { return Ok(t); }
         self.erase_inner(t, 0)
     }
-    fn mentions_brand(&self, t: Ty, depth: usize) -> bool {
+    pub(super) fn mentions_brand(&self, t: Ty, depth: usize) -> bool {
         // Past the limit, say it may: `erase_inner` then refuses rather than keeping a brand.
         if depth > 16 { return true; }
         if self.brand_origin(t).is_some() { return true; }
@@ -2275,7 +2278,8 @@ impl Types {
         // Naming itself is fine behind an allocation, whose handle has a fixed size; held directly, the value would have none.
         if recursive && arms.iter().any(|t| self.holds_inline(*t,ty,0)) { return Err(error(ITSELF)); }
         if recursive && arms.iter().any(|t| self.lends(*t)) { return Err(error("a sum that is stored in an allocation cannot hold a reference")); }
-        let properties=if recursive { Properties{copy:false,implicit_discard:false} } else { self.combine(arms.iter().copied()) };
+        let mut properties=if recursive { Properties{copy:false,implicit_discard:false} } else { self.combine(arms.iter().copied()) };
+        if self.sum_definitions[id].name.starts_with("Dyn#") { properties.copy = false; }
         let concrete=concrete&&arms.iter().all(|t|self.concrete(*t));
         let sum=&mut self.sums[found]; sum.arms=arms; sum.properties=properties; sum.concrete=concrete; sum.building=false;
         if recursive { self.settle_properties(); }
@@ -2305,7 +2309,8 @@ impl Types {
             for i in 0..self.sums.len() {
                 let s=&self.sums[i];
                 if s.recursive || s.arms.is_empty() { continue; }
-                let properties=self.combine(s.arms.iter().copied());
+                let mut properties=self.combine(s.arms.iter().copied());
+                if s.origin.as_ref().is_some_and(|(id, _)| self.sum_definitions[*id].name.starts_with("Dyn#")) { properties.copy = false; }
                 if properties!=self.sums[i].properties { self.sums[i].properties=properties; changed=true; }
             }
             if !changed { break; }

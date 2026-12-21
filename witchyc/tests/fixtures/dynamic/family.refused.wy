@@ -1,0 +1,4 @@
+dyn trait Rule:
+    type Item<'a> where Self: 'a
+fn main():
+    return

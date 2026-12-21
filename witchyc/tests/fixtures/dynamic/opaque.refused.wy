@@ -1,0 +1,4 @@
+dyn trait Rule:
+    fn make(self: &Self) -> impl Rule
+fn main():
+    return

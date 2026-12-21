@@ -110,7 +110,59 @@ impl Checker<'_> {
         };
         if let Some(Ty::Allocation(id)) = ty { Ok(id) } else { Err(error("typed storage requires an Allocation reference")) }
     }
+    /// Only a fixed interface can introduce erasure. Keep the source
+    /// expression intact as the payload, so its loans and effects are
+    /// checked exactly once in operand order.
+    fn dynamic_argument(&mut self, expr: &a::Expr, expected: Ty) -> Result<Option<a::Expr>> {
+        let Ty::Borrow { mutable, pointee } = expected else { return Ok(None); };
+        let ty = pointee.ty();
+        if !matches!(ty, Ty::Sum(_)) || !self.layouts.nominal(ty).is_some_and(|n| n.starts_with("Dyn#")) { return Ok(None); }
+        let owner = match &expr.kind {
+            a::Expression::Unary("&" | "&mut", place) => self.hint(place).or_else(|| self.call_hint(place)),
+            _ => match self.hint(expr) {
+                Some(Ty::Borrow { pointee, .. }) => Some(pointee.ty()),
+                _ => None,
+            },
+        };
+        let Some(owner) = owner else { return Ok(None); };
+        if owner == ty { return Ok(None); }
+        if self.layouts.authority_in(owner, 0) || self.layouts.mentions_brand(owner, 0) || self.layouts.immovable_type(owner) {
+            return Err(error("a dynamic view cannot hide authority, a scoped brand or a self loan"));
+        }
+        let sum = self.layouts.sum(ty).unwrap();
+        let Some(i) = sum.arms.iter().position(|t| matches!(t, Ty::Borrow { pointee, .. } if pointee.ty() == owner)) else {
+            return Err(error("the borrowed type has no matching implementation of this dynamic interface"));
+        };
+        let at = |kind| a::Expr { kind, span: expr.span.clone() };
+        let tag = at(a::Expression::Name(sum.names[i].clone()));
+        let payload = at(a::Expression::Call(Box::new(tag), vec![expr.clone()]));
+        Ok(Some(at(a::Expression::Unary(if mutable { "&mut" } else { "&" }, Box::new(payload)))))
+    }
+
+    /// A named view needs storage for its tag throughout the binding's
+    /// lifetime. Keep the payload loans on the binding itself, together
+    /// with the loan of the tag. A return cannot carry the local slot.
+    pub(super) fn view_binding(&mut self, expr: &a::Expr, expected: Ty, out: &mut Vec<Stmt>) -> Result<Option<Expr>> {
+        let Ty::Borrow { mutable, pointee } = expected else { return Ok(None); };
+        let Some(view) = self.dynamic_argument(expr, expected)? else { return Ok(None); };
+        let a::Expression::Unary(_, payload) = view.kind else { unreachable!() };
+        let ty = pointee.ty();
+        let init = self.expect(&payload, ty)?;
+        if !self.layouts.properties(ty).implicit_discard {
+            return Err(error("a dynamic view holds only a borrow"));
+        }
+        let local = self.new_local(ty, mutable, None)?;
+        out.push(Stmt::Set(local.id, init));
+        self.addressed.insert(local.id);
+        self.loan(local.id, mutable)?;
+        self.carried.push(if mutable { local.id | UNIQUE } else { local.id });
+        let place = Place { root: local.id, identity: local.id, root_ty: ty, ty, pointer: false, mutable, projections: Vec::new() };
+        Ok(Some(Expr { ty: expected, kind: Value::Address(place) }))
+    }
+
     pub(super) fn argument(&mut self, expr: &a::Expr, expected: Ty) -> Result<Expr> {
+        let view = self.dynamic_argument(expr, expected)?;
+        let expr = view.as_ref().unwrap_or(expr);
         if let Some(inner) = self.collapsed(expr, Some(expected)) { return self.argument(inner, expected); }
         if Self::past_index(expr) && let Some(lent) = self.lent_through_element(expr)? { return self.argument(&lent, expected); }
         // `see(all[i])` of an element that is a `&mut`: lent on, as a field that is one is.
@@ -236,7 +288,8 @@ impl Checker<'_> {
                 if self.modelled() { return Err(error("a function with a contract borrows named values only: bind the value with `let` first")); }
                 let mark = self.carried.len();
                 let value = self.expect(target, pointee.ty())?;
-                let owner = !self.layouts.properties(value.ty).copy;
+                let properties = self.layouts.properties(value.ty);
+                let owner = !properties.copy && !(view.is_some() && properties.implicit_discard);
                 if owner && !self.droppable(value.ty) {
                     return Err(error("a borrowed temporary that must be ended by a call is bound with `let` first, so that it can be"));
                 }
