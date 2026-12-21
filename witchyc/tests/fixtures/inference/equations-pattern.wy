@@ -1,0 +1,11 @@
+import console
+type Cell<T>:
+    value: T
+fn wrap<T>(v: T) -> Cell<T>:
+    return Cell(v)
+fn answer() -> U8:
+    let n = 42
+    let item = wrap(n)
+    return item.value
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

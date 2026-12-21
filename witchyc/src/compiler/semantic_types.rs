@@ -2560,6 +2560,27 @@ impl Types {
         let definition=&self.sum_definitions[*id];
         definition.parameters.is_empty().then(|| definition.name.clone())
     }
+    /// Infer only within one identified sum. Which variant was written
+    /// must not depend on a later payload happening to fit.
+    pub fn variant_from(&mut self, owner: Option<&str>, tag: &str, payload: Ty) -> Option<Ty> {
+        let candidates = self.variants.get(tag)?;
+        let (id, index) = match owner {
+            Some(sum) => {
+                let id = *self.sum_names.get(sum)?;
+                *candidates.iter().find(|(candidate, _)| *candidate == id)?
+            }
+            None => {
+                let [only] = candidates.as_slice() else { return None };
+                *only
+            }
+        };
+        let definition = &self.sum_definitions[id];
+        if definition.parameters.is_empty() { return None; }
+        let mut solved = vec![None; definition.parameters.len()];
+        self.settle(&definition.variants[index].1, payload, &mut solved, 0);
+        let args = solved.into_iter().collect::<Option<Vec<_>>>()?;
+        self.declared_sum(id, &args).ok()
+    }
     pub fn variant(&self,name:&str,expected:Option<Ty>)->Result<(Ty,u8)> {
         let candidates=self.variants.get(name).ok_or_else(|| error("unknown variant"))?;
         for &(id,tag) in candidates {

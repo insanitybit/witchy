@@ -49,6 +49,24 @@ checks follow slot selection. The lemmas `read_neutral`, `solved_iff` and
 determining hints and permutation invariance for a solution. Constraint
 collection from Witchy control flow remains outside these proofs.
 
+`Slot.Network` evaluates each connected component of a supplied list
+of slot equalities. It visits at most one round per edge and considers
+all connected demands before defaulting. `connected` proves the search
+stays within the component. `origin` gives either a path to a declared
+demand or the U64 fallback. `sound` and `along` check every accepted
+edge, determining use and literal range and propagate agreement along
+paths. The proof makes no completeness claim for generating the edges.
+
+`infer-v1` compares 1,024 programs. Bits 0–1 and 2–3 select each
+branch's demand from none, U8, U16 and U64. Bits 4 and 5 choose 42 or
+256 as the input. Bit 6 connects the inputs by passing them to the same
+type parameter. Bits 7–8 choose a pair of fields, generic return fields,
+arrays or two identity calls. Bit 9 swaps the branches. Rust reports
+the checked types of both initial bindings or a refusal. Lean computes
+from the supplied structure and the two literals. The tool checks
+widths of accepted programs and agrees on refusal, without equating
+proof of that relation with proof of the compiler's collection pass.
+
 `Effects.lean` models one effect at a time over a list of dependencies.
 `join_possible` and `substitution` relate summary operations to Boolean
 evaluation. `filter_sound` requires the caller to establish the absence

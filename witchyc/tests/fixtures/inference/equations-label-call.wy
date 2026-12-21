@@ -1,0 +1,8 @@
+import console
+fn use_right(left: Bool, right: U8) -> U8:
+    return right
+fn answer() -> U8:
+    let n = 42
+    return use_right(right: n, left: true)
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

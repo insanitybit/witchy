@@ -1,0 +1,9 @@
+import console
+type Byte:
+    value: U8
+fn answer() -> U8:
+    let n = 42
+    let item = Byte(n)
+    return item.value
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

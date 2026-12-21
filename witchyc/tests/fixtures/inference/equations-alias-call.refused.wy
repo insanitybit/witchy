@@ -1,0 +1,12 @@
+import console
+fn keep<T>(v: T) -> T:
+    return v
+fn pick<T>(x: T, y: T) -> T:
+    return x
+fn answer() -> U8:
+    let n = 256
+    let other: U8 = 1
+    let x = pick(keep(n), other)
+    return x
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

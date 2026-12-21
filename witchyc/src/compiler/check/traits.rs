@@ -216,9 +216,13 @@ impl Checker<'_> {
             // A built-in type is not derived for: the library's module, when one gives the trait.
             let hint = match module { Some(module) => format!("; the library gives it in `import {module}`"), None => hint };
             // Its own impls of this trait have other arguments: each is named.
-            let own = (!arguments.is_empty() && !own.is_empty()).then(|| format!("; it implements {}", own.iter().map(|own|
-                format!("`{name}<{}>`", own.iter().map(|t| shown(*t)).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(" and ")));
-            let hint = own.unwrap_or(hint);
+            let own = (!arguments.is_empty() && !own.is_empty()).then(|| own.iter().map(|own|
+                format!("`{name}<{}>`", own.iter().map(|t| shown(*t)).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(" and "));
+            if name.starts_with("WitchyFn") && this.layouts.nominal(ty).is_some_and(|n| n.starts_with("Closure#"))
+                && let Some(actual) = &own {
+                return error(format!("the function given here is {actual}, which does not implement `{wanted}`{whose}"));
+            }
+            let hint = own.map_or(hint, |actual| format!("; it implements {actual}"));
             // A closure that moves a value it captured (an owner, a view, a value of a type
             // parameter) is work to run once.
             let once = name.starts_with("WitchyFn") && this.layouts.nominal(ty).is_some_and(|n| n.starts_with("Closure#") && this.method_named(n, "call_once").is_some());

@@ -1,0 +1,10 @@
+import console
+type Header<T>:
+    code: U8
+    payload: T
+fn answer() -> U8:
+    let n = 256
+    let item = Header(n, true)
+    return item.code
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

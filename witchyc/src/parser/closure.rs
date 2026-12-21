@@ -793,9 +793,9 @@ impl Parser {
             Expression::Float(_) => Some(Type::Named("F64".into(), Vec::new())),
             Expression::Unary("-", inner) if matches!(inner.kind, Expression::Float(_)) => Some(Type::Named("F64".into(), Vec::new())),
             Expression::Unary("move", inner) => match &inner.kind { Expression::Name(name) => known(name), _ => None },
-            // As the checker types an unwritten `let`: a whole number is a U64, a comparison a
-            // Bool, arithmetic the type of an operand that shows one (a literal beside a name
-            // takes the name's).
+            // The enclosing function or closure may still determine the
+            // width of an unannotated integer. Ask where it is bound.
+            Expression::Integer(_) if ASKING.with(|a| a.borrow().is_some()) => None,
             Expression::Integer(_) => Some(Type::Named("U64".into(), Vec::new())),
             Expression::Bool(_) | Expression::Unary("!", _) | Expression::Binary("==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||", _, _) => Some(Type::Named("Bool".into(), Vec::new())),
             Expression::Binary("<<" | ">>", left, _) => self.evident(left),

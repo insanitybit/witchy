@@ -1,0 +1,10 @@
+import console
+fn consume(n: &U8) -> U8:
+    return *n
+fn answer() -> U8:
+    let n = 256
+    let held = &n
+    let read = fn() -> U8: consume(held)
+    return read()
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

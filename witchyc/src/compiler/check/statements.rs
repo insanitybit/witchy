@@ -686,19 +686,10 @@ impl Checker<'_> {
                         }
                     } else if let Some((_, expected)) = self.bind_as.take_if(|(bound, _)| bound == name) {
                         self.expect(value, expected)?
-                    } else if let Some(expected) = self.number_binding(name, value, body, index + 1, &mut uses)? {
+                    } else if let Some(expected) = self.initializer(value, body, index, &mut uses) {
                         self.expect(value, expected)?
                     } else {
-                        match self.expr(value) {
-                            Ok(value) => value,
-                            // `let mut names = Vec.with_capacity(&allocator, 4)` with `names.push_mut(&allocator, 7)`
-                            // later: use the constraints on the result to settle the type arguments.
-                            Err(e) if super::inference::needs_context(&e) => match self.later_binding(name, value, body, index + 1, &mut uses, None)? {
-                                Some(expected) => self.expect(value, expected)?,
-                                None => return Err(e),
-                            },
-                            Err(e) => return Err(e),
-                        }
+                        self.expr(value)?
                     };
                     if value.ty == Ty::Unit {
                         return Err(error(if ignored { "this value is `()`: there is nothing to ignore, so write the call as a statement, without `let _ =`" } else { "unit locals are unsupported" }));
@@ -1207,7 +1198,10 @@ impl Checker<'_> {
                     let ignored = name == "_";
                     if ignored && *mutable { return Err(error("`let _ = ...` drops a value; `let mut _` would name a variable nothing can read")); }
                     if !ignored && self.scope.contains_key(name) { return Err(error(shadowed(name, self.bound_at.get(name.as_str()).copied()))); }
-                    let ty = match ty { Some(ty) => Some(self.layouts.ty_in(ty, self.definition, &self.generics)?), None => None };
+                    let ty = match ty {
+                        Some(ty) => Some(self.layouts.ty_in(ty, self.definition, &self.generics)?),
+                        None => self.planned(body, index, &mut uses),
+                    };
                     self.yields.push((name.clone(), *mutable, ty, None));
                     self.chosen.push(Vec::new());
                     let outside = self.locals.len() as u32;

@@ -1,0 +1,10 @@
+import console
+type Pair<A, B>:
+    first: A
+    second: B
+fn answer() -> U8:
+    let n = 42
+    let item = Pair(second: n, first: true)
+    return item.second
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

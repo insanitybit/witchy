@@ -132,10 +132,15 @@ that writes one is refused and told the spelling, as it is for any name that beg
   (`closures/inferred-*.wy`).
 - What a closure captures needs no type written. The closure's record has a field of each
   captured variable's type. The parser writes it where the variable's type is written or its
-  value plainly says it (a number, a comparison, arithmetic of a typed name, a call of a plain
-  function: `closures/captures-inferred.wy`, `captures-calls.wy`). Otherwise the closure asks:
-  the function it is made in is checked as far as that, and the program is parsed again, told
-  the type (`src/compiler/mod.rs`, `parsed`; `untyped-capture*.wy`). The first check is
+  value determines it, as with a comparison or arithmetic on a typed operand.
+  See `closures/captures-inferred.wy` and `captures-calls.wy`.
+  An integer such as `let n = 42` leaves its width open. A [closure
+  returning `n`](../tests/fixtures/inference/equations-capture.wy)
+  as a `U8` can determine it, as can a closure taking it as an
+  [argument](../tests/fixtures/inference/equations-input.wy).
+  For unresolved captures the compiler checks the enclosing function
+  up to the closure and parses again with the inferred types
+  (`src/compiler/mod.rs`, `parsed` and `untyped-capture*.wy`). The first check is
   thrown away and the program is checked whole, so nothing rests on it. Only a program with
   such a closure is read again, once for each closure inside another and for each whose
   captures need an earlier one's result.

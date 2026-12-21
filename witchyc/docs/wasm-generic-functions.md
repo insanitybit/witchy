@@ -144,6 +144,27 @@ result of the enclosing function, even through `let n = keep(42)`
 where `keep<T>(x: T)` returns `T`. Writing `keep<U64>(42)` fixes it to
 `U64`. Choosing a width inserts no narrowing conversion.
 
+For example, an array's length and its element type can come from
+different places. In [this function](../tests/fixtures/inference/equations-array-call.wy)
+`[n, 21]` gives the length two. The later call takes `&[U8; N]`,
+which gives the element type and hence the width of `n`. A [literal
+outside that width](../tests/fixtures/inference/equations-array-call.refused.wy)
+fails where it was written.
+
+A constraint can also pass through a [nested record](../tests/fixtures/inference/equations-nested.wy),
+a [generic return type](../tests/fixtures/inference/equations-pattern.wy),
+a [matched payload](../tests/fixtures/inference/equations-sum.wy)
+or the [arms of a choice](../tests/fixtures/inference/equations-yield.wy).
+Qualify the variant when several sums define it and the enclosing
+type is still open. The compiler never selects a sum by trying its
+payload against several declarations.
+
+Only type information travels back from those uses. Loans and moves
+occur in source order. A reference [held by a closure](../tests/fixtures/inference/equations-read-capture.wy)
+still [prevents a write](../tests/fixtures/inference/equations-read-mutate.refused.wy)
+until its last use. A call to another named function uses that
+function's declared signature. Its body contributes no local equations.
+
 ## Type arguments written at a call
 
 `zero<U64>()`, `Box.of<U64>(4)` and `box.or<Bool>(true)` give a call its type arguments.

@@ -1464,3 +1464,71 @@ fn main():
         println!("opaque-v1 {seed} {origin} {repr} {data}");
     }
 }
+
+// Each consumer occurs in a different branch. Only pick relates the
+// sources. Read the checked bindings back, including in defaulted cases.
+#[test]
+#[ignore = "offline comparison of connected type slots and literal checking"]
+fn inference_grid() {
+    use super::logical_body::Stmt;
+    const PREFIX: &str = "type Pair<A, B>:
+    left: A
+    right: B
+type Cell<T>:
+    value: T
+fn keep<T>(x: T) -> T:
+    return x
+fn wrap<T>(x: T) -> Cell<T>:
+    return Cell(x)
+fn pick<T>(x: T, y: T) -> T:
+    return x
+fn check(flag: Bool):
+";
+    for seed in 0..1024 {
+        let literal = |bit: usize| if (seed >> bit) & 1 == 0 { 42 } else { 256 };
+        let (a, b) = (literal(4), literal(5));
+        let join = if seed & 64 == 0 { "" } else { "    let _ = pick(a, b)\n" };
+        let (setup, x, y) = match seed / 128 % 4 {
+            0 => ("    let p = Pair(a, b)\n", "p.left", "p.right"),
+            1 => ("    let x = wrap(a)\n    let y = wrap(b)\n", "x.value", "y.value"),
+            2 => ("    let x = [a; 2]\n    let y = [b; 3]\n", "x[0]", "y[0]"),
+            _ => ("    let x = keep(keep(a))\n    let y = keep(keep(b))\n", "x", "y"),
+        };
+        let demand = |value: &str, ty: usize| {
+            let annotation = ["", ": U8", ": U16", ": U64"][ty];
+            format!("        let used{annotation} = {value}")
+        };
+        let (mut yes, mut no) = (demand(x, seed % 4), demand(y, seed / 4 % 4));
+        if seed >= 512 { std::mem::swap(&mut yes, &mut no); }
+        let source = format!("{PREFIX}    let a = {a}
+    let b = {b}
+{join}{setup}    if flag:
+{yes}
+    else:
+{no}
+fn main():
+    check(true)
+");
+        let parsed = super::parse(&source).unwrap();
+        match super::check::program(&parsed) {
+            Err(e) => {
+                assert!(e.message.contains("integer literal exceeds scalar range")
+                    || e.message.contains("generic type argument conflict")
+                    || e.message.contains("unsigned numbers of different widths"),
+                    "{seed}: {}\n{source}", e.message);
+                println!("infer-v1 {seed} reject");
+            }
+            Ok(program) => {
+                let f = program.functions.iter().find(|f| f.name == "check").unwrap();
+                let width = |name: &str| {
+                    let ty = f.body.iter().find_map(|s| match s {
+                        Stmt::Set(i, e) if f.local_names.get(i).is_some_and(|n| n == name) => Some(e.ty),
+                        _ => None,
+                    }).unwrap();
+                    program.types.display_type(ty, f.definition, &[]).unwrap()
+                };
+                println!("infer-v1 {seed} {} {}", width("a"), width("b"));
+            }
+        }
+    }
+}

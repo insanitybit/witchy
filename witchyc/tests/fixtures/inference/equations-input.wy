@@ -1,0 +1,7 @@
+import console
+fn answer() -> U8:
+    let n = 42
+    let convert = fn(x: U8) -> U8: x
+    return convert(n)
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

@@ -1,0 +1,11 @@
+import console
+fn handle<const N: U64>(xs: &[U8; N]) -> U8:
+    if N == 0:
+        return 0
+    return xs[0]
+fn answer() -> U8:
+    let n = 256
+    let xs = [n, 21]
+    return handle(&xs)
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

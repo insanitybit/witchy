@@ -1,0 +1,10 @@
+import console
+type Cell<T>:
+    value: T
+fn choose(flag: Bool) -> U8:
+    let l = if flag: Cell(256) else: Cell(21)
+    return l.value
+fn answer() -> U8:
+    return choose(true)
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

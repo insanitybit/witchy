@@ -1,0 +1,13 @@
+import console
+type Boxed<T>:
+    value: T
+fn choose(flag: Bool) -> U8:
+    let n = 42
+    let item = Boxed(n)
+    if flag:
+        return item.value
+    else:
+        let other: U16 = item.value
+        return 0
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(choose(true)))

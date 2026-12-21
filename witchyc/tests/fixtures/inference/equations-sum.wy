@@ -1,0 +1,14 @@
+import console
+type Item<T>:
+    Full(T)
+    Empty
+fn answer() -> U8:
+    let n = 42
+    let item = Full(n)
+    match item:
+        Full(value):
+            return value
+        Empty:
+            return 0
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

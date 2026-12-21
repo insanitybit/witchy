@@ -53,16 +53,20 @@ impl Checker<'_> {
         let callee = a::Expr { kind: a::Expression::Name(selected), span: callee.span.clone() };
         Ok(Some(a::Expr { kind: a::Expression::Call(Box::new(callee), args.clone()), span: expr.span.clone() }))
     }
-    /// `name<Types>(args)`, `value.method<Types>(args)`: the parser keeps a call's written type
-    /// arguments in the name called (`zero<U64>`). The call without them, the name alone, and
-    /// the types, read as this function reads its own (its type parameters by name). None: a
-    /// call with none written.
-    pub(super) fn typed_call(&mut self, expr: &a::Expr) -> Result<Option<(a::Expr, String, Vec<Ty>)>> {
-        let a::Expression::Call(callee, args) = &expr.kind else { return Ok(None) };
-        let (a::Expression::Name(written) | a::Expression::Field(_, written)) = &callee.kind else { return Ok(None) };
+    /// Both lookahead and the ordered check read the same type and
+    /// constant arguments, including an inferred array length.
+    pub(super) fn applied_name<'a>(&mut self, written: &'a str) -> Result<Option<(&'a str, Vec<Ty>)>> {
         if !written.ends_with('>') { return Ok(None); }
         let Some((base, list)) = written.split_once('<') else { return Ok(None) };
         let types = self.bound_arguments(&format!("X<{list}"), self.definition, self.generics, None)?;
+        Ok(Some((base, types)))
+    }
+    /// Return the call with the type arguments removed from the
+    /// spelling of the callee, alongside its base name and arguments.
+    pub(super) fn typed_call(&mut self, expr: &a::Expr) -> Result<Option<(a::Expr, String, Vec<Ty>)>> {
+        let a::Expression::Call(callee, args) = &expr.kind else { return Ok(None) };
+        let (a::Expression::Name(written) | a::Expression::Field(_, written)) = &callee.kind else { return Ok(None) };
+        let Some((base, types)) = self.applied_name(written)? else { return Ok(None) };
         let kind = match &callee.kind { a::Expression::Field(receiver, _) => a::Expression::Field(receiver.clone(), base.to_string()), _ => a::Expression::Name(base.to_string()) };
         let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind, span: callee.span.clone() }), args.clone()), span: expr.span.clone() };
         Ok(Some((call, base.to_string(), types)))

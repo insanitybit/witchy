@@ -1,0 +1,17 @@
+import console
+type Cell<T>:
+    value: T
+fn choose(flag: Bool) -> U8:
+    let n = 256
+    if flag:
+        let item = Cell(n)
+        return item.value
+    else:
+        let item = Cell(true)
+        if item.value:
+            return n
+    return 0
+fn answer() -> U8:
+    return choose(true)
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

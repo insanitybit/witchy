@@ -1,0 +1,12 @@
+import console
+type Cell<T>:
+    value: T
+fn keep<T>(v: T) -> T:
+    return v
+fn answer() -> U8:
+    let n = 42
+    let first = Cell(n)
+    let other = Cell(keep(first))
+    return other.value.value
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

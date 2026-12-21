@@ -10122,3 +10122,27 @@ establishes a bound, a lifetime or a right to construct the alias.
 The offline comparison checks selection, publication, supplied
 captures and writes while the result lives. Proving that the compiler
 found all the producers, bounds and actual loans remains separate.
+
+### Local equations before integer fallback
+
+A function may use a local before the constraint that fixes its type.
+Keep typed initializers on the direct path. When a binding is open, give
+its uses and the other open expressions in the block scoped slots.
+A constructor relates its inputs to the corresponding field, element
+or payload. A call relates parameter and result positions through
+its declared signature and written arguments. Only a closure defined
+here may contribute its body to unresolved lexical captures.
+
+Propagate a supplied type to the rules that read that slot. Carry
+separate demands through a branch and keep bindings local to each arm.
+Apply an available integer fallback after propagation. The ordered
+check must validate each use, including conflicting demands. Do not
+retry an initializer after checking has begun. A provisional type
+creates no loan and moves no value. Proof search, brand openings,
+trait selection and cleanup remain in the ordinary pipeline.
+
+The [inference fixtures](../tests/fixtures/inference) exercise the
+resulting widths and refusals. The independent [slot model](../type-model/Inference.lean)
+checks connected equalities and literal ranges. Its inputs already
+identify corresponding positions. The source translation and the
+completeness of constraint collection still require justification.

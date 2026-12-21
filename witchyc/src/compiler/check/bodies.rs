@@ -480,6 +480,18 @@ fn check_bodies(
     source: Option<&str>,
 ) -> Result<Program> {
     let collecting = super::generators::collecting();
+    let mut capture_bodies = Vec::new();
+    if collecting {
+        for decl in &program.declarations {
+            if let a::Declaration::Function(f) = decl
+                && f.name.starts_with("Closure#")
+                && let Some((owner, method)) = f.name.split_once('.')
+                && matches!(method.split('#').next(), Some("call" | "call_once"))
+                && super::generators::requested(owner) {
+                capture_bodies.push((owner, f));
+            }
+        }
+    }
     let exact = cache.as_ref().and_then(|c| c.saved.as_deref())
         .filter(|_| !collecting && !super::core_emit::recording())
         .and_then(|saved| Some((saved, saved.entry_edit(program, target)?)));
@@ -741,6 +753,7 @@ fn check_bodies(
                     reads: cache.as_ref().and_then(|c| c.library_reads.as_ref()).filter(|_| checkpoint.is_some_and(|index| slot < index)) },
                 others: &others,
                 defaults: &defaults,
+                capture_bodies: &capture_bodies,
                 inline_generators: &program.inline_generators,
                 inlining: Vec::new(),
                 adapting: false,

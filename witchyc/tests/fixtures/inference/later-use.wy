@@ -1,6 +1,5 @@
-// A generic value's type from its first later use: `Vec.with_capacity(...)?` names no element type,
-// and the first `numbers.push_mut(allocator, 0)` says it is U64 (its arguments are typed
-// where the binding is made: a literal, or a variable already in scope).
+// No type argument is written on the constructor. Both pushes constrain
+// the element type. A length read contributes no constraint on the element.
 import console
 import vec
 

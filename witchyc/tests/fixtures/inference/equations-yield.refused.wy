@@ -1,0 +1,13 @@
+import console
+fn choose(flag: Bool) -> U8:
+    let item = if flag:
+        let n = 256
+        n
+    else:
+        let n = 1
+        n
+    return item
+fn answer() -> U8:
+    return choose(true)
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

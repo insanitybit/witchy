@@ -1,9 +1,10 @@
 use super::*;
 
+pub(super) const MAX_CHECK_DEPTH: usize = 60;
+
 impl Checker<'_> {
     // Bound the checker's own recursion through blocks, expressions and places.
     pub(super) fn nested<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        const MAX_CHECK_DEPTH: usize = 60;
         if self.nesting >= MAX_CHECK_DEPTH {
             return Err(error("source checking nesting limit exceeded"));
         }

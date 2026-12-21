@@ -57,12 +57,12 @@ impl Checker<'_> {
                     let choice = self.yields.iter().rfind(|choice| choice.0 == *name)?;
                     Some((arm.variant.clone(), choice.3.map(|local| local.ty).or(choice.2)?))
                 }) } else { None };
-                // Or the first later method call on an arm's binder (`?` is such a
-                // match: `let v = Vec.with_capacity(...)?` then `v.push_mut(...)`).
+                // Or an equation from a consumer of the arm's binder.
+                // A `?` can put the entire continuation in this arm.
                 if self.held.is_none() && matches!(&value.kind, a::Expression::Call(..)) {
                     for arm in arms {
                         let (Some(binder), None) = (arm.binding.as_deref(), arm.nested.as_ref()) else { continue };
-                        if let Some(t) = self.later_use(binder, value, arm)? { self.held = Some((arm.variant.clone(), t)); break; }
+                        if let Some(t) = self.later_use(binder, value, arm) { self.held = Some((arm.variant.clone(), t)); break; }
                     }
                 }
                 let value = self.expr(value);

@@ -1,7 +1,8 @@
+mod constraints;
 mod later_use;
 
 // An inference failure may include the open slots and a suggested
-// annotation. Keep the context test consistent for bindings and hints.
+// annotation. An optional hint can leave these positions open.
 pub(super) fn needs_context(e: &Diagnostic) -> bool {
     e.message.starts_with("generic call has ambiguous type arguments")
         || e.message.starts_with("generic record constructor requires a matching concrete expected type")
@@ -316,18 +317,13 @@ impl Checker<'_> {
         matches.next().is_none().then_some(&first.arguments)
     }
 
-    /// `this`: `Self` of a trait method called on a type parameter (`T.method(args)`), given.
-    pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,given:Option<Vec<Ty>>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
-        // An opening's brand is offered to its own call only: taken before the arguments are
-        // read, so a call among them is not offered it.
-        let fresh=self.fresh_for.take();
-        if args.len()!=sig.params.len(){return Err(error("call argument count mismatch"));}
+    fn written_slots(&self, sig: &Signature, given: Option<&[Ty]>) -> Result<Vec<usize>> {
         // Type arguments written at the call (`zero<U64>()`): all of the function's written
         // type parameters, or all of a method's own (its impl's are the receiver's). Each is then
         // what an argument or the result's use would have had to give, and is held to the same
         // rules below.
         let mut written=Vec::new();
-        if let Some(given)=&given {
+        if let Some(given)=given {
             let all:Vec<usize>=(0..sig.generics.len()).filter(|at|{let g=&sig.generics[*at];g!="Self"&&!g.contains('#')&&!g.contains('.')}).collect();
             let own:Vec<usize>=all.iter().copied().filter(|at|*at>=sig.inherited).collect();
             let listed=|slots:&[usize]|slots.iter().map(|at|format!("`{}`",sig.generics[*at])).collect::<Vec<_>>().join(", ");
@@ -355,6 +351,16 @@ impl Checker<'_> {
                 }
             }
         }
+        Ok(written)
+    }
+
+    /// `this`: `Self` of a trait method called on a type parameter (`T.method(args)`), given.
+    pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,given:Option<Vec<Ty>>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
+        // An opening's brand is offered to its own call only: taken before the arguments are
+        // read, so a call among them is not offered it.
+        let fresh=self.fresh_for.take();
+        if args.len()!=sig.params.len(){return Err(error("call argument count mismatch"));}
+        let written = self.written_slots(sig, given.as_deref())?;
         if sig.generics.is_empty(){return Ok(vec![]);}
         let mut solved=vec![None;sig.generics.len()];
         solved[0]=this;

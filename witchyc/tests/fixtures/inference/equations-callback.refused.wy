@@ -1,0 +1,9 @@
+import console
+fn apply<T, F: fn(U64) -> U64>(x: T, f: F) -> T:
+    let _ = f(1)
+    return x
+fn answer() -> U8:
+    let item = apply(256, fn(x: U64) -> U64: x)
+    return item
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

@@ -1,0 +1,12 @@
+import console
+fn keep<T>(x: T) -> T:
+    return x
+fn answer() -> U8:
+    let n = keep(256) + 22
+    let m = 41
+    let next: U8 = 41
+    if m == next:
+        return n
+    return 0
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

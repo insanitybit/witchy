@@ -54,6 +54,11 @@ pub(in crate::compiler) fn captures(program: &a::Program, asked: Vec<crate::pars
 }
 /// The closure a record is of, by where it starts.
 fn closure_at(name: &str) -> Option<usize> { name.strip_prefix("Closure#")?.parse().ok() }
+/// The provisional body of a closure with unresolved captures.
+pub(super) fn requested(owner: &str) -> bool {
+    let Some(at) = closure_at(owner) else { return false };
+    COLLECTING.with(|state| state.borrow().as_ref().is_some_and(|s| s.asked.iter().any(|a| a.closure == at)))
+}
 /// Whether this function's body is one being collected from. `opaque`: its result is an `impl
 /// Trait`, whose type a caller of it needs, and only its body gives.
 pub(super) fn wanted(f: &a::Function, opaque: bool) -> bool {

@@ -1,0 +1,13 @@
+import console
+type Cell<T>:
+    value: T
+impl<T> Cell<T>:
+    fn change<U>(self: &Cell<T>, value: U) -> U:
+        return value
+fn answer() -> U8:
+    let cell: Cell<U64> = Cell(1)
+    let n = 256
+    let item = cell.change(n)
+    return item
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

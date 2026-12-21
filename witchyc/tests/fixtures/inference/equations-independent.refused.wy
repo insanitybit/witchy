@@ -1,0 +1,12 @@
+import console
+type Cell<T>:
+    value: T
+fn take<T>(c: Cell<T>) -> T:
+    return c.value
+fn answer() -> U8:
+    let n = 256
+    let item = Cell(n)
+    let _ = take(item)
+    return take(item)
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))
