@@ -1,0 +1,19 @@
+import console
+import "parts/encoder.wy"
+type A:
+    n: U64
+type B:
+    n: U64
+impl Encode for A:
+    fn encode(self: &A) -> [U8; 2]:
+        return [40; 2]
+impl Encode for B:
+    const WIDTH: U64 = 4
+    fn encode(self: &B) -> [U8; Self.WIDTH]:
+        return [2; 4]
+fn main(console: Console<Write>):
+    let a = A(0)
+    let b = B(0)
+    let small = narrow(&a)
+    let large = emit(&b)
+    console.print_int(U8.to_u64(small[1]) + U8.to_u64(large[3]))

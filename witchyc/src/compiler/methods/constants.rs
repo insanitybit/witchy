@@ -1,0 +1,416 @@
+//! Keep associated constants on the selected trait implementation.
+//! A hidden zero-argument signature uses the normal trait resolution
+//! path. Its checked body is one scalar literal, folded at instantiation.
+use super::{
+    BTreeMap, BTreeSet, Diagnostic,
+    a::{self, Declaration as D, Expression as E, Function, Statement as S, Type},
+    refuse, refused,
+};
+use std::ops::Range;
+
+type Entry = (Function, Range<usize>);
+type Table = BTreeMap<String, Entry>;
+
+fn value(
+    key: &str,
+    entries: &Table,
+    owner: &str,
+    active: &mut BTreeSet<String>,
+) -> Result<Option<E>, Diagnostic> {
+    let (f, at) = &entries[key];
+    let [S::Return(Some(expr), _)] = f.body.as_slice() else {
+        return Ok(None);
+    };
+    if !active.insert(key.to_owned()) || active.len() > 64 {
+        return Err(refuse(
+            at,
+            "cyclic or too deeply nested associated constant",
+        ));
+    }
+    let literal = match &expr.kind {
+        E::Integer(_) | E::Bool(_) => Some(expr.kind.clone()),
+        E::Field(root, item) if matches!(&root.kind, E::Name(name) if name == "Self" || name == owner) =>
+        {
+            let next = format!("#const#{item}");
+            let Some((other, _)) = entries.get(&next) else {
+                return Err(refuse(at, "unknown associated constant"));
+            };
+            if other.result != f.result {
+                return Err(refuse(at, "associated constant kinds differ"));
+            }
+            value(&next, entries, owner, active)?
+        }
+        _ => {
+            return Err(refuse(
+                at,
+                "an associated constant needs a scalar constant of its declared kind",
+            ));
+        }
+    };
+    active.remove(key);
+    if let Some(item) = &literal {
+        let kind = if matches!(item, E::Integer(_)) {
+            "U64"
+        } else {
+            "Bool"
+        };
+        if f.result != Type::Named(kind.into(), vec![]) {
+            return Err(refuse(at, "associated constant value has the wrong kind"));
+        }
+    }
+    Ok(literal)
+}
+
+// A layout demand is scoped to the selecting trait. A second trait
+// with the same item name may use the entire U64 range as a scalar.
+type Sizes = BTreeMap<String, BTreeMap<String, BTreeSet<String>>>;
+fn demands(program: &a::Program) -> Sizes {
+    let mut sizes = Sizes::new();
+    if !program
+        .type_uses
+        .iter()
+        .any(|(name, _)| name.starts_with("#extent#"))
+    {
+        return sizes;
+    }
+    let parents: BTreeMap<_, _> = program
+        .declarations
+        .iter()
+        .filter_map(|d| match d {
+            D::Trait { name, supers, .. } => Some((name.as_str(), supers)),
+            _ => None,
+        })
+        .collect();
+    let mut read = |f: &Function, this: Option<(&str, &str)>| {
+        let mut todo: Vec<_> = f
+            .parameters
+            .iter()
+            .map(|(_, t)| t)
+            .chain([&f.result])
+            .collect();
+        while let Some(t) = todo.pop() {
+            match t {
+                Type::Named(path, args) => {
+                    todo.extend(args);
+                    let Some((receiver, key)) = path.split_once(".#extent#") else {
+                        continue;
+                    };
+                    let Some((item, scalar)) = key.split_once('#') else {
+                        continue;
+                    };
+                    let mut owners = Vec::new();
+                    if let Some((root, name)) = this
+                        && receiver == root
+                    {
+                        owners.push(name.to_string())
+                    }
+                    if let Some(i) = f.generics.iter().position(|g| g == receiver) {
+                        owners.extend(f.bounds[i].iter().map(|b| super::bound_name(b).to_string()))
+                    }
+                    let mut seen = BTreeSet::new();
+                    while let Some(name) = owners.pop() {
+                        if !seen.insert(name.clone()) {
+                            continue;
+                        }
+                        if let Some(supers) = parents.get(name.as_str()) {
+                            owners.extend(supers.iter().map(|b| super::bound_name(b).to_string()))
+                        }
+                        sizes
+                            .entry(name)
+                            .or_default()
+                            .entry(format!("#const#{item}"))
+                            .or_default()
+                            .insert(scalar.to_string());
+                    }
+                }
+                Type::Borrow { inner, .. }
+                | Type::Slice(inner)
+                | Type::Array { element: inner, .. } => todo.push(inner),
+                Type::Record(fields) => todo.extend(fields.iter().map(|(_, t)| t)),
+                Type::Union(tags) => todo.extend(tags.iter().filter_map(|(_, t)| t.as_ref())),
+                _ => {}
+            }
+        }
+    };
+    for d in &program.declarations {
+        match d {
+            D::Function(f) => read(f, None),
+            D::Trait { name, methods, .. } => {
+                for (f, _) in methods {
+                    read(f, Some(("Self", name)))
+                }
+            }
+            D::Impl {
+                target: Type::Named(owner, _),
+                implements,
+                methods,
+                ..
+            } => {
+                for (f, _) in methods {
+                    read(f, implements.as_ref().map(|t| (owner.as_str(), t.as_str())))
+                }
+            }
+            _ => {}
+        }
+    }
+    sizes
+}
+
+pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
+    let mut tables = BTreeMap::new();
+    let mut items = BTreeSet::new();
+    let sizes = demands(program);
+    for d in &mut program.declarations {
+        let D::Trait {
+            name,
+            methods,
+            outputs,
+            ..
+        } = d
+        else {
+            continue;
+        };
+        let mut table = Table::new();
+        for (f, at) in methods {
+            if let Some(item) = f.name.strip_prefix("#const#") {
+                items.insert(item.to_string());
+                if matches!(&f.result,Type::Named(k,_) if k=="U64")
+                    && let Some(elements) = sizes.get(name).and_then(|table| table.get(&f.name))
+                {
+                    for scalar in elements {
+                        outputs.push(a::AssociatedType {
+                            name: format!("#extent#{item}#{scalar}"),
+                            parameters: vec![],
+                            default: None,
+                            any: false,
+                            bounds: vec![],
+                            lifetimes: vec![],
+                            span: at.clone(),
+                        });
+                    }
+                }
+                if table
+                    .insert(f.name.clone(), (f.clone(), at.clone()))
+                    .is_some()
+                {
+                    return Err(refuse(at, "duplicate associated constant"));
+                }
+                f.body.clear();
+            }
+        }
+        if table.is_empty() {
+            continue;
+        }
+        for key in table.keys() {
+            value(key, &table, "Self", &mut BTreeSet::new())?;
+        }
+        tables.insert(name.clone(), table);
+    }
+    if tables.is_empty() {
+        return Ok(());
+    }
+    for d in &mut program.declarations {
+        let D::Impl {
+            implements: Some(name),
+            target: Type::Named(owner, _),
+            methods,
+            outputs,
+            span,
+            ..
+        } = d
+        else {
+            continue;
+        };
+        let Some(required) = tables.get(name) else {
+            continue;
+        };
+        let mut entries = required.clone();
+        let mut supplied = BTreeSet::new();
+        for (f, at) in methods
+            .iter()
+            .filter(|(f, _)| f.name.starts_with("#const#"))
+        {
+            let Some((wanted, _)) = required.get(&f.name) else {
+                return Err(refuse(at, "unknown associated constant in impl"));
+            };
+            if wanted.result != f.result {
+                return Err(refuse(
+                    at,
+                    "associated constant kind differs from its trait",
+                ));
+            }
+            if !supplied.insert(f.name.clone()) {
+                return Err(refuse(at, "duplicate associated constant in impl"));
+            }
+            entries.insert(f.name.clone(), (f.clone(), at.clone()));
+        }
+        methods.retain(|(f, _)| !f.name.starts_with("#const#"));
+        let module = program
+            .starts
+            .partition_point(|n| *n <= span.start)
+            .saturating_sub(1) as u32;
+        let mut resolved = BTreeMap::new();
+        for (key, (f, at)) in &entries {
+            let Some(kind) = value(key, &entries, owner, &mut BTreeSet::new())? else {
+                return Err(refused(
+                    span,
+                    format!("missing required associated constant `{}`", &key[7..]),
+                ));
+            };
+            if let E::Integer(length) = &kind
+                && let Some(elements) = sizes.get(name).and_then(|table| table.get(key))
+            {
+                for scalar in elements {
+                    let field = format!("#extent#{}#{scalar}", &key[7..]);
+                    let ty = Type::Array {
+                        element: Box::new(Type::Named(scalar.clone(), vec![])),
+                        length: *length,
+                    };
+                    resolved.insert(format!("{owner}.{field}"), ty.clone());
+                    outputs.push((field, ty, at.clone()));
+                }
+            }
+            let mut f = f.clone();
+            f.required = false;
+            f.module = module;
+            f.span = span.clone();
+            f.body = vec![S::Return(
+                Some(a::Expr {
+                    kind,
+                    span: at.clone(),
+                }),
+                at.clone(),
+            )];
+            methods.push((f, span.clone()));
+        }
+        if !resolved.is_empty() {
+            for (f, _) in methods {
+                f.result = super::for_type(&f.result, &resolved);
+                for (_, ty) in &mut f.parameters {
+                    *ty = super::for_type(ty, &resolved);
+                }
+            }
+        }
+    }
+    let rewrite = |f: &mut Function| {
+        let mut locals = f.parameters.iter().map(|(n, _)| n.clone()).collect();
+        a::visit_scoped(&mut f.body, &mut locals, &mut |e, scope| {
+            let E::Field(root, item) = &mut e.kind else {
+                return false;
+            };
+            let item_name = item.strip_prefix("#static#").unwrap_or(item);
+            let (qualification, key) = item_name
+                .strip_prefix("#from#")
+                .and_then(|s| s.split_once('#'))
+                .map_or((None, item_name), |(owner, key)| (Some(owner), key));
+            if !items.contains(key)
+                || !matches!(&root.kind,E::Name(owner) if !scope.contains(owner))
+            {
+                return false;
+            }
+            *item = match qualification {
+                Some(owner) => format!("#from#{owner}#const#{key}"),
+                None => format!("#const#{key}"),
+            };
+            e.kind = E::Call(Box::new(e.clone()), vec![]);
+            true
+        });
+    };
+    for d in &mut program.declarations {
+        match d {
+            D::Function(f) => rewrite(f),
+            D::Impl { methods, .. } => {
+                for (f, _) in methods {
+                    rewrite(f)
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn requirements(
+    f: &mut Function,
+    traits: &BTreeMap<String, super::Trait>,
+) -> Result<(), Diagnostic> {
+    for (name, bounds) in f.generics.iter().zip(&mut f.bounds) {
+        bounds.retain(|bound| {
+            if !bound.starts_with("#test:") {
+                return true;
+            }
+            f.predicates
+                .push((Type::Named(name.clone(), vec![]), vec![bound.clone()]));
+            false
+        });
+    }
+    let mut ranges = BTreeMap::new();
+    for (receiver, bounds) in &mut f.predicates {
+        let Some(spec) = bounds.first().and_then(|s| s.strip_prefix("#test:")) else {
+            continue;
+        };
+        let mut fields = spec.split(':');
+        let item = fields.next().unwrap();
+        let kind = fields.next().unwrap();
+        let lo: u64 = fields.next().unwrap().parse().unwrap();
+        let hi: u64 = fields.next().unwrap().parse().unwrap();
+        let root = receiver.render();
+        let Some(index) = f.generics.iter().position(|g| *g == root) else {
+            return Err(refuse(&f.span, "unknown receiver in constant predicate"));
+        };
+        let mut owners = f.bounds[index].iter().filter_map(|b| {
+            let name = super::bound_name(b);
+            let decl = traits.get(name)?;
+            let method = decl
+                .methods
+                .iter()
+                .find(|m| m.name == format!("#const#{item}"))?;
+            Some((name, decl, method))
+        });
+        let Some((owner, decl, method)) = owners.next() else {
+            return Err(refuse(
+                &f.span,
+                "no bound declares this associated constant",
+            ));
+        };
+        if owners.next().is_some() {
+            return Err(refuse(&f.span, "ambiguous associated constant predicate"));
+        }
+        if !decl.generics.is_empty() {
+            return Err(refuse(
+                &f.span,
+                "a constant predicate requires a fully resolved trait input",
+            ));
+        }
+        if method.result != Type::Named(kind.into(), vec![]) {
+            return Err(refuse(
+                &f.span,
+                "wrong kind in associated constant predicate",
+            ));
+        }
+        let entry = ranges
+            .entry((index, owner.to_owned(), item.to_owned()))
+            .or_insert((0, u64::MAX));
+        entry.0 = entry.0.max(lo);
+        entry.1 = entry.1.min(hi);
+        if entry.0 > entry.1 {
+            return Err(refuse(&f.span, "contradictory associated constant bounds"));
+        }
+        bounds.clear();
+    }
+    f.predicates.retain(|(_, bounds)| !bounds.is_empty());
+    for ((i, owner, item), (lo, hi)) in ranges {
+        if lo == hi {
+            for output in &traits[&owner].outputs {
+                if let Some(scalar) = output.name.strip_prefix(&format!("#extent#{item}#")) {
+                    f.bounds[i].push(format!(".{} = [{scalar}; {lo}]", output.name));
+                }
+            }
+        }
+        f.predicates.push((
+            Type::Named(f.generics[i].clone(), vec![]),
+            vec![format!("#range:{owner}:{item}:{lo}:{hi}")],
+        ));
+    }
+    Ok(())
+}

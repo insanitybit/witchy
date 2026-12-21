@@ -1,0 +1,7 @@
+pub trait Encode:
+    const WIDTH: U64 = 2
+    fn encode(self: &Self) -> [U8; Self.WIDTH]
+pub fn emit<T: Any + Encode>(x: &T) -> [U8; T.WIDTH]:
+    return x.encode()
+pub fn narrow<T: Any + Encode>(x: &T) -> [U8; 2] where T.WIDTH = 2:
+    return x.encode()

@@ -9327,3 +9327,19 @@ cannot exceed the binding's storage or the original loan. Keep method
 tables as a measurement control. The direct-call strategy had lower
 median times in eight Wasm and six native cases in a C kernel comparison.
 This establishes neither a language ABI nor an end-to-end speedup.
+
+## Associated scalar constants (2026-12-20)
+
+A trait can declare required and overridable U64 and Bool constants.
+Resolve references between items after combining explicit definitions
+with omitted defaults. Check defaults and reject cycles even in unused
+declarations. A generic read goes through the trait's checked signature.
+The instance builder replaces the selected read by its scalar literal.
+A comparison against a U64 literal uses the existing constant evaluator.
+
+Carry literal intervals in the checked predicates. Distinct constraints
+on the same item intersect and generic forwarding requires containment.
+The first implementation covers direct constant tests on function bounds
+and aliases, and projections for scalar array lengths used in signatures.
+It leaves arithmetic over associated lengths and predicates on traits
+with additional inputs open. Do not select an impl using a value proof.

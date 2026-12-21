@@ -95,3 +95,15 @@ identity of its returned loan. The theorem `stale` excludes a retired
 slot. The heap and selected witness are inputs. Construction of a
 witness, method contracts, changes to the heap, transfer of a result
 loan, cancellation, cleanup and correctness of dispatch remain open.
+
+## Associated constants
+
+`Associated.lean` models a U64 or Bool item indexed by scope,
+receiver, trait, inputs and item. A pending selection may read equality
+evidence. Only a selected implementation may take a fallback.
+`read_iff` specifies successful lookup. `symbolic`, `override` and
+`stable` prove the default remains symbolic, an override determines
+the read and previously established equality survives a successful
+selection. `local_change` proves isolation of distinct keys. Resolving
+dependencies between items, translating layouts and proving that
+concrete branches preserve the typed program remain open.

@@ -1,0 +1,16 @@
+import console
+trait First:
+    const WIDTH: U64
+trait Second:
+    const WIDTH: U64
+type A:
+    n: U64
+impl First for A:
+    const WIDTH: U64 = 40
+impl Second for A:
+    const WIDTH: U64 = 2
+fn total<T: Any + First + Second>(x: &T) -> U64:
+    return T.WIDTH + (T as Second).WIDTH
+fn main(console: Console<Write>):
+    let a = A(0)
+    console.print_int(total(&a))

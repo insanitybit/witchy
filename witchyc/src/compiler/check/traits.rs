@@ -66,7 +66,18 @@ impl Checker<'_> {
         self.establish(ty, name, arguments, None, false)
     }
     pub(super) fn require_premise(&mut self, premise: &super::Predicate, ty: Ty, arguments: &[Ty]) -> Result<()> {
-        self.establish(ty, &premise.name, arguments, None, premise.universal)
+        self.establish(ty, &premise.name, arguments, None, premise.universal)?;
+        let Some(required) = &premise.interval else { return Ok(()) };
+        if self.predicates.iter().any(|p|p.receiver==ty && p.name==premise.name && p.arguments==arguments
+            && p.interval.as_ref().is_some_and(|given| given.item==required.item && given.lo>=required.lo && given.hi<=required.hi)) {
+            return Ok(());
+        }
+        if let Some((found,_)) = self.select(&premise.name,ty,arguments)? {
+            let key = found.method(&format!("#const#{}",required.item));
+            if let Some(n)=self.signatures.get(&key).and_then(|s|s.associated_value)
+                && (required.lo..=required.hi).contains(&n) { return Ok(()); }
+        }
+        Err(error(format!("associated constant `{}.{}` must be in {}..={}",premise.name,required.item,required.lo,required.hi)))
     }
     fn establish(&mut self, ty: Ty, name: &str, arguments: &[Ty], parent: Option<&Obligation<'_>>, universal: bool) -> Result<()> {
         let mut ancestor = parent;

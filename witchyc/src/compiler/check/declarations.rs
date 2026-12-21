@@ -368,6 +368,16 @@ pub(super) fn declarations(
             .insert(
                 f.name.clone(),
                 Signature {
+                    associated_value: if f.name.contains(".#const#") {
+                        match f.body.first() {
+                            Some(a::Statement::Return(Some(e),_)) => match e.kind {
+                                a::Expression::Integer(n) => Some(n),
+                                a::Expression::Bool(b) => Some(u64::from(b)),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    } else { None },
                     predicates,
                     definition,
                     generics: f.generics.clone(),

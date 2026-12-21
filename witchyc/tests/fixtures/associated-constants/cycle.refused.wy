@@ -1,0 +1,22 @@
+import console
+trait Encode:
+    const WIDTH: U64
+    const FLAG: Bool = true
+    const SIZE: U64 = Self.SIZE
+type A:
+    n: U64
+type B:
+    n: U64
+impl Encode for A:
+    const WIDTH: U64 = 2
+impl Encode for B:
+    const WIDTH: U64 = 40
+    const FLAG: Bool = false
+fn read<T: Any + Encode>(x: &T) -> U64:
+    if T.FLAG:
+        return T.SIZE
+    return T.WIDTH
+fn main(console: Console<Write>):
+    let a = A(0)
+    let b = B(0)
+    console.print_int(read(&a) + read(&b))

@@ -1215,7 +1215,31 @@ impl Parser {
                     while self.symbol(".") { path.push('.'); path.push_str(&self.name()?); }
                     Some(path)
                 } else { None };
-                if self.symbol("=") {
+                if let Kind::Symbol(op @ ("=" | "==" | "<" | ">" | "<=" | ">=")) = self.token().kind
+                    && let Some(path) = &output
+                    && let Some(terms) = predicates.as_deref_mut()
+                    && match self.peek_token(self.cursor + 1).map(|t| &t.kind) {
+                        Some(Kind::Integer(_)) => true,
+                        Some(Kind::Name(n)) => n == "true" || n == "false",
+                        _ => false,
+                    } {
+                    self.take();
+                    let (kind,n) = match &self.take().kind {
+                        Kind::Integer(n) => ("U64",*n),
+                        Kind::Name(n) if (n=="true"||n=="false") && matches!(op,"="|"==") => ("Bool",u64::from(n=="true")),
+                        _ => return Err(self.error("an associated comparison needs a literal of the same kind")),
+                    };
+                    let range = match op {
+                        "="|"==" => Some((n,n)),
+                        "<=" => Some((0,n)),
+                        ">=" => Some((n,u64::MAX)),
+                        "<" => n.checked_sub(1).map(|end|(0,end)),
+                        ">" => n.checked_add(1).map(|start|(start,u64::MAX)),
+                        _ => None,
+                    };
+                    let Some((lo,hi))=range else {return Err(self.error("contradictory associated constant bound"))};
+                    terms.push((Type::Named(name,vec![]),vec![format!("#test:{path}:{kind}:{lo}:{hi}")]));
+                } else if self.symbol("=") {
                     let Some(path) = output else { return Err(self.error("an equality assumption needs an associated type on the left")); };
                     let value = self.ty()?;
                     bounds[index].push(format!(".{path} = {}", value.render()));
@@ -1369,6 +1393,20 @@ impl Parser {
                     self.expect(Kind::Symbol("]"))?;
                     return Ok(array);
                 }
+                if matches!(&self.token().kind,Kind::Name(_)) && matches!(self.peek_token(self.cursor+1).map(|t|&t.kind),Some(Kind::Symbol("."))) {
+                    let at=self.token().span.clone();
+                    let root=self.name()?;
+                    self.take();
+                    let item=self.name()?;
+                    self.expect(Kind::Symbol("]"))?;
+                    let Type::Named(scalar, args) = *element else { return Err(self.error("an associated length needs a fixed scalar element")); };
+                    if !args.is_empty() || !matches!(scalar.as_str(),"U8"|"U16"|"U32"|"U64"|"I64"|"Bool") {
+                        return Err(self.error("an associated length needs a fixed scalar element"));
+                    }
+                    let key=format!("#extent#{item}#{scalar}");
+                    self.uses.push((key.clone(),at));
+                    return Ok(Type::Named(format!("{root}.{key}"),vec![]));
+                }
                 let length = self.integer()?;
                 self.expect(Kind::Symbol("]"))?;
                 return Ok(Type::Array { element, length });
@@ -1512,6 +1550,27 @@ impl Parser {
         }
         Ok(declaration)
     }
+    fn associated_constant(&mut self, implementation: bool) -> Result<Function, Diagnostic> {
+        let at = self.take().span.clone();
+        let name = self.name()?;
+        self.expect(Kind::Symbol(":"))?;
+        let kind = self.name()?;
+        if !matches!(kind.as_str(), "U64" | "Bool") {
+            return Err(Diagnostic::new("W0100", at, "an associated constant has kind U64 or Bool"));
+        }
+        let body = if self.symbol("=") {
+            vec![Statement::Return(Some(self.expression(0)?), at.clone())]
+        } else if implementation {
+            return Err(self.error("an implementation gives its associated constant a value"));
+        } else { Vec::new() };
+        self.expect(Kind::Newline)?;
+        let mut f = Function::generated(format!("#const#{name}"), self.module(), &at, body);
+        f.result = Type::Named(kind, vec![]);
+        f.pure = true;
+        f.required = !implementation;
+        Ok(f)
+    }
+
     fn declaration_after(&mut self, public: bool) -> Result<Declaration, Diagnostic> {
         if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "const" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "dyn" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
             return Err(self.error("`pub` goes before `fn`, `type`, `trait` or `capability`"));
@@ -1689,10 +1748,26 @@ impl Parser {
                     if !self.symbol("+") { break; }
                 }
             }
+            let mut constraints = Vec::new();
+            if alias && self.keyword("where") {
+                let mut terms = Vec::new();
+                let mut supplied = [Vec::new()];
+                self.where_clauses(&["Self".to_owned()], &mut [false], &mut supplied,
+                    &mut lifetimes, Some(&mut terms))?;
+                for (receiver, predicates) in terms {
+                    if receiver != Type::Named("Self".into(), vec![]) || !predicates.iter().all(|p|p.starts_with("#test:")) {
+                        return Err(self.error("an alias condition compares an associated constant of Self"));
+                    }
+                    constraints.extend(predicates);
+                }
+                if constraints.is_empty() || !supplied[0].is_empty() {
+                    return Err(self.error("an alias condition compares an associated constant of Self"));
+                }
+            }
             // `trait StableDeref`: a marker, with no methods (Rust's `trait StableDeref {}`).
             if matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Trait { dynamic, alias, name, type_defaults, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
+                return Ok(Declaration::Trait { dynamic, constraints, alias, name, type_defaults, generics, supers, outputs: Vec::new(), methods: Vec::new(), defaults: Vec::new(), span });
             }
             if alias { return Err(self.error("a trait alias lists bounds and has no body")); }
             self.open_block()?;
@@ -1748,7 +1823,8 @@ impl Parser {
                     continue;
                 }
                 if matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const") {
-                    return Err(Diagnostic::new("W0100", method_span, "a trait has no associated constants: write a method without a receiver, `fn name() -> Type`"));
+                    methods.push((self.associated_constant(false)?, method_span));
+                    continue;
                 }
                 // `pure fn len(self: &Self) -> U64`: every implementation is pure, so a contract
                 // may read it (`requires index < self.len()`).
@@ -1785,7 +1861,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Trait { dynamic, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span });
+            return Ok(Declaration::Trait { dynamic, constraints, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span });
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();
@@ -1856,6 +1932,11 @@ impl Parser {
             let mut outputs = Vec::new();
             while !self.at(&Kind::Dedent) {
                 let method_span = self.token().span.clone();
+                if implements.is_some() && matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const")
+                    && !matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
+                    methods.push((self.associated_constant(true)?, method_span));
+                    continue;
+                }
                 // `type Item = U64`: what the trait's associated type is for this type.
                 if matches!(&self.token().kind, Kind::Name(n) if n == "type") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
                     self.take();
@@ -3171,6 +3252,22 @@ impl Parser {
                 }
                 return Ok(statement(value));
             }
+        }
+        if matches!(&self.token().kind,Kind::Name(n) if n=="static") &&
+            matches!(self.peek_token(self.cursor+1).map(|t|&t.kind),Some(Kind::Name(n)) if n=="if") {
+            self.take();
+            self.take();
+            let mut condition = self.expression(0)?;
+            let test = match &mut condition.kind {
+                Expression::Binary("==" | "!=" | "<" | "<=" | ">" | ">=", left, right)
+                    if matches!(right.kind, Expression::Integer(_)) => &mut left.kind,
+                other => other,
+            };
+            let Expression::Field(_,name) = test else {return Err(self.error("static if needs a generic constant condition"))};
+            *name=format!("#static#{name}");
+            let yes=self.block()?;
+            let no=if self.keyword("else") { self.block()? } else { vec![] };
+            return Ok(Statement::If {condition,yes,no});
         }
         if self.keyword("if") {
             // `if let Variant(x) = value: ... else: ...` is a `match` of that one arm and a `_` arm

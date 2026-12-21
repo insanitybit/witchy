@@ -1,0 +1,16 @@
+import console
+trait Spec:
+    const WIDTH: U64
+    const FAST: Bool = true
+trait Fast = Spec where Self.WIDTH <= 64, Self.FAST = true
+type Small:
+    mark: U64
+impl Spec for Small:
+    const WIDTH: U64 = 80
+fn valid<T: Any + Fast>(x: &T) -> U64:
+    return T.WIDTH
+fn narrower<T: Any + Spec>(x: &T) -> U64 where T.WIDTH >= 16, T.WIDTH <= 48, T.FAST = true:
+    return valid(x)
+fn main(console: Console<Write>):
+    let small = Small(0)
+    console.print_int(valid(&small))

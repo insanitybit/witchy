@@ -231,7 +231,7 @@ fn an_impl_gives_each_associated_type_of_its_trait_once(){
     assert!(refused("trait Family:\n    type Item<T>\nimpl Family for Square:\n    type Item = U64\n").contains("missing family parameters"));
     with("trait Defaulted:\n    type Item = U64\nimpl Defaulted for Square\n").unwrap();
     assert!(refused("trait Bad:\n    type Item = Self.Item\n").contains("cyclic associated type binding"));
-    assert!(refused("trait Bad:\n    const SIZE: U64\n").contains("a trait has no associated constants"));
+    assert!(refused("trait Bad:\n    const SIZE: U8\n").contains("an associated constant has kind U64 or Bool"));
 }
 #[test]
 fn generic_code_names_an_associated_type_and_a_bound_binds_it(){

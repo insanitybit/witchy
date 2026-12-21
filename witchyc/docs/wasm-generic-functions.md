@@ -277,3 +277,34 @@ with borrowed receivers and fixed signatures. A view cannot expose
 `Self` as a result, require a generic method or associated family,
 or hide capabilities. Keep interfaces with type arguments, unbound
 associated outputs or blanket implementations as static bounds.
+
+### Associated constants
+
+~~~witchy
+trait Encode:
+    const WIDTH: U64
+    const FAST: Bool = false
+    fn encode(self: &Self) -> [U8; Self.WIDTH]
+
+trait SmallEncode = Encode where Self.WIDTH <= 16
+
+fn bytes<E: Any + Encode>(e: &E) -> [U8; E.WIDTH]:
+    return e.encode()
+
+fn size<E: Any + SmallEncode>(e: &E) -> U64:
+    static if E.FAST:
+        return E.WIDTH
+    return (E as Encode).WIDTH
+~~~
+
+Give each required constant in the impl, for example `const WIDTH: U64 = 4`.
+An implementation can replace `FAST`. Both branches of the example
+must type check. The concrete call uses the selected Boolean to keep
+only the chosen arm. Qualify an item when more than one bound declares
+it. A narrower caller can pass a stronger interval to a function asking
+for a weaker one. The compiler first resolves the implementation, then
+checks its constant against the required range.
+
+A signature can use an associated length for a fixed scalar array.
+`where E.WIDTH = 4` allows a caller to use its result as `[U8; 4]`.
+A default of four on the trait alone gives no such guarantee.

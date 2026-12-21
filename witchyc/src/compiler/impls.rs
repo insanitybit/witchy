@@ -24,19 +24,35 @@ pub(super) const IMPL: FunctionId = FunctionId(u32::MAX);
 pub(super) struct Predicate {
     /// Requires an implementation valid for an arbitrary step or reborrow.
     pub universal: bool,
+    pub interval: Option<Box<ConstInterval>>,
     pub receiver: Ty,
     pub name: String,
     pub arguments: Vec<Ty>,
 }
 
+#[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
+pub(super) struct ConstInterval {
+    pub item: String,
+    pub lo: u64,
+    pub hi: u64,
+}
+
 impl Predicate {
     pub fn read(types: &mut Types, owner: FunctionId, names: &[String], receiver: Ty, bound: &str) -> Result<Self> {
+        if let Some(spec) = bound.strip_prefix("#range:") {
+            let mut terms = spec.split(':');
+            let name = terms.next().unwrap().to_owned();
+            let item = terms.next().unwrap().to_owned();
+            let lo = terms.next().unwrap().parse().unwrap();
+            let hi = terms.next().unwrap().parse().unwrap();
+            return Ok(Self { receiver, name, arguments: vec![], universal:false, interval: Some(Box::new(ConstInterval{item,lo,hi})) });
+        }
         let name = super::methods::bound_name(bound);
         let arguments = if name == bound { Vec::new() } else {
             let (_, terms, _) = crate::parser::parse_bound(bound)?;
             terms.iter().map(|ty| types.ty_in(ty, owner, names)).collect::<Result<_>>()?
         };
-        Ok(Self { universal: false, receiver, name: name.to_owned(), arguments })
+        Ok(Self { interval: None, universal: false, receiver, name: name.to_owned(), arguments })
     }
 
     pub fn apply(&self, types: &mut Types, owner: FunctionId, given: &[Ty]) -> Result<(Ty, Vec<Ty>)> {
@@ -246,5 +262,8 @@ impl Impls {
 /// Why a type does not meet a bound that binds an associated type.
 pub(super) fn bound_mismatch(types: &Types, of: Ty, name: &str, actual: Ty, bound: Ty) -> String {
     let shown = |t: Ty| types.type_name(t).unwrap_or_else(|_| "a type parameter".into());
+    if let Some((item,_)) = name.strip_prefix("#extent#").and_then(|s|s.split_once('#')) {
+        return format!("the associated constant `{item}` gives {} where {} is required",shown(actual),shown(bound));
+    }
     format!("`{}` gives `{}` as its `{name}`, and a `{}` is asked for here", shown(of), shown(actual), shown(bound))
 }

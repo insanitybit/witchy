@@ -13,13 +13,22 @@ impl Checker<'_> {
         if self.scope.contains_key(owner) || self.imports.iter().any(|(from, name, _)| *from == self.module && name == owner) { return Ok(None); }
         let Some(index) = self.generics.iter().position(|g| g == owner) else { return Ok(None) };
         let mut found: Vec<String> = Vec::new();
+        let (qualified, method) = match method.strip_prefix("#from#").and_then(|s|s.split_once('#')) {
+            Some((trait_name, _)) => (Some(trait_name), &method[6+trait_name.len()..]),
+            None => (None, method.as_str()),
+        };
         for bound in &self.bounds[index] {
+            if qualified.is_some_and(|wanted| crate::compiler::methods::bound_name(bound) != wanted) { continue; }
             let function = crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method);
             if self.signatures.contains_key(&function) && !found.contains(&function) { found.push(function); }
         }
         let function = match found.as_slice() {
             [] => return Err(Diagnostic::new("W0401", callee.span.clone(), format!("no trait `{owner}` is bound by has a method `{method}`: `{owner}.{method}(...)` calls a method without a receiver of one of the type parameter's bounds"))),
             [only] => only.clone(),
+            _ if method.starts_with("#const#") => {
+                let alternatives = found.iter().filter_map(|key| key.split_once('.')).map(|(of,_)|format!("({owner} as {of}).{}", &method[7..])).collect::<Vec<_>>().join(" or ");
+                return Err(Diagnostic::new("W0401",callee.span.clone(),format!("ambiguous associated constant: write {alternatives}")));
+            }
             _ => return Err(Diagnostic::new("W0401", callee.span.clone(), "two traits this type parameter is bound by have a method of this name")),
         };
         if self.signatures[&function].names.first().is_some_and(|first| first == "self") {

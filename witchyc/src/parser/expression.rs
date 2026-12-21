@@ -183,6 +183,18 @@ impl Parser {
             // `once fn(...)`: work run once, though it takes nothing over (closure.rs).
             Kind::Name(s) if s == "once" && self.at(&Kind::Name("fn".into())) => { self.keyword("fn"); self.closure(token.span.clone(), true)? }
             Kind::Name(s) => match self.constants.get(&s) { Some(value) => value.clone(), None => Expression::Name(s) },
+            Kind::Symbol("(") if matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as") => {
+                let root = self.name()?;
+                self.keyword("as");
+                let at = self.token().span.clone();
+                let owner = self.name()?;
+                self.type_use(&owner,at);
+                self.expect(Kind::Symbol(")"))?;
+                self.expect(Kind::Symbol("."))?;
+                let item = self.name()?;
+                let base = Expr { kind: Expression::Name(root), span: token.span.clone() };
+                Expression::Field(Box::new(base), format!("#from#{owner}#{item}"))
+            }
             Kind::Symbol("(") => {
                 if self.symbol(")") {
                     Expression::Unit

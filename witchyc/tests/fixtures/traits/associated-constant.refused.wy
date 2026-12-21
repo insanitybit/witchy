@@ -1,6 +1,9 @@
-// Refused: a trait has no associated constants.
+// A required constant must be supplied even in an unused implementation.
 import console
 trait Seq:
     const SIZE: U64
+type Missing:
+    value: U64
+impl Seq for Missing
 fn main(console: Console<Write>):
     console.print_int(1)

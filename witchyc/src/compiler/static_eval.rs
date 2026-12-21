@@ -35,6 +35,12 @@ fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
     Diagnostic::new("W0401", 0..0, message)
 }
 
+/// A selected associated size in a comparison with a literal.
+pub(super) fn comparison(op: Binary, a: u64, b: u64) -> Result<bool> {
+    let Data::Number(value) = numbers::binary(op, a, b, Ty::Bool)? else { unreachable!() };
+    Ok(value != 0)
+}
+
 pub(super) fn constant(name: &str) -> Option<&str> {
     name.strip_prefix("#constant")?
         .split_once('_')

@@ -78,6 +78,7 @@ fn leading(stmt: &a::Statement) -> Option<std::ops::Range<usize>> {
 #[derive(Clone, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Signature {
+    associated_value: Option<u64>,
     predicates: Vec<Predicate>,
     definition: FunctionId,
     pub(super) generics: Vec<String>,

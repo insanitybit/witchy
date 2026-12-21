@@ -396,6 +396,15 @@ pub struct Lifetimes {
     pub types: Vec<(String, String)>,
 }
 
+impl Function {
+/// A function the compiler writes, with no parameters and no result.
+pub(crate) fn generated(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<Statement>) -> Function {
+    Function { predicates: Vec::new(), const_fn: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),
+        parameters: Vec::new(), defaults: Vec::new(), result: Type::Unit, body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes: Lifetimes::default(), made: None }
+}
+
+}
+
 /// What a function the compiler writes reads its result as, where its types do not say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
@@ -503,7 +512,7 @@ pub enum Declaration {
     /// `defaults` names the methods written with a body: an impl that leaves one out has it.
     /// `supers` are the traits written after its name (`trait Ordered: Eq + Before:`), each as
     /// a bound's text: a type that implements this one implements those.
-    Trait { dynamic: bool, alias: bool, name: String, type_defaults: Vec<Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, defaults: Vec<String>, span: Range<usize> },
+    Trait { dynamic: bool, constraints: Vec<String>, alias: bool, name: String, type_defaults: Vec<Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, defaults: Vec<String>, span: Range<usize> },
     /// `type Name<T> = Type`: another spelling of a type, not a new one.
     Alias { name: String, lifetimes: Vec<String>, generics: Vec<String>, ty: Type },
     /// `type Name<T>:` followed by variants: a value is exactly one of them.

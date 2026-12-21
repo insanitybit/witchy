@@ -509,6 +509,12 @@ impl Builder {
                         }
                     }
                     call.substitutions=given;call.definition=implementation;call.contract_site=None;
+                    if method.starts_with("#const#") {
+                        let literal=self.constants.get(&implementation.0).ok_or_else(||error("missing selected associated constant"))?;
+                        if literal.ty != e.ty || !call.args.is_empty() { return Err(error("associated constant kind mismatch")); }
+                        e.kind=literal.kind.clone();
+                        return Ok(());
+                    }
                 } else if let Some((declaration, _, _)) =
                     self.types.opaque_return_parts(self.functions[call.definition.0 as usize].result)
                     && declaration == owner
@@ -611,7 +617,23 @@ impl Builder {
                     self.expr(e, owner, args)?;
                 }
                 Stmt::If(condition, yes, no) => {
+                    let constant = |e: &Expr| matches!(&e.kind, Value::Call(c)
+                        if self.functions[c.definition.0 as usize].name.contains(".#const#"));
+                    let associated = constant(condition) || matches!(&condition.kind,
+                        Value::Binary(_, Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge, left, right)
+                            if constant(left) && matches!(right.kind, Value::U64(_)));
                     self.expr(condition, owner, args)?;
+                    if associated {
+                        if let Value::Binary(_, op, left, right) = &condition.kind
+                            && let (Value::U64(a), Value::U64(b)) = (&left.kind, &right.kind) {
+                            condition.kind = Value::Bool(super::static_eval::comparison(*op, *a, *b)?);
+                        }
+                        match condition.kind {
+                            Value::Bool(true) => no.clear(),
+                            Value::Bool(false) => yes.clear(),
+                            _ => return Err(error("associated condition must be a closed Bool after substitution")),
+                        }
+                    }
                     self.block(yes, owner, args)?;
                     self.block(no, owner, args)?;
                 }
@@ -644,6 +666,13 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name: std::collections::BTreeMap<_,_>=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
     let cases = cases::Cases::collect(&mut p, &by_name)?;
+    for f in &p.functions {
+        if !f.required && f.name.contains(".#const#") {
+            let [Stmt::Return(value,..)] = f.body.as_slice() else { return Err(error("expected one checked associated constant")); };
+            if !matches!(value.kind,Value::Bool(_) | Value::U64(_)) { return Err(error("expected scalar associated constant")); }
+            p.constants.insert(f.definition.0,value.clone());
+        }
+    }
     views::restrict(&mut p);
     let mut b=Builder{cases,constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,test_directories:false,test_streams:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     // Initializers were checked on their original bodies, including all

@@ -78,7 +78,7 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     }
 }
 
-struct Trait { alias: bool, type_defaults: Vec<a::Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
+struct Trait { constraints: Vec<String>, alias: bool, type_defaults: Vec<a::Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
 
 /// The supertraits of each trait among one type parameter's bounds, added to them, and theirs
 /// in turn: `T: Ordered` with `trait Ordered: Eq + Before` is `T: Ordered + Eq + Before`. A
@@ -131,6 +131,9 @@ fn widen(parameter: &str, bounds: &mut Vec<String>, traits: &BTreeMap<String, Tr
             let (_, arguments, _) = crate::parser::parse_bound(&bound).map_err(|e| Diagnostic::new("W0401", at.clone(), e.message))?;
             if arguments.len() != declared.generics.len() { continue; }
             names.extend(declared.generics.iter().cloned().zip(arguments));
+        }
+        for constraint in &declared.constraints {
+            if !bounds.contains(constraint) { bounds.push(constraint.clone()); }
         }
         for written in &declared.supers {
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut handed).into_iter().partition(|(output, _)| gives(traits, bound_name(written), output, 0));
@@ -194,10 +197,8 @@ fn widen_opaque(result: &mut a::Type, traits: &BTreeMap<String, Trait>, at: &std
 }
 /// The function that is given a type to say it implements a trait's supertraits.
 fn supertraits(trait_name: &str) -> String { format!("{trait_name}#supertraits") }
-/// A function the compiler writes, with no parameters and no result.
 fn written(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<a::Statement>) -> a::Function {
-    a::Function { predicates: Vec::new(), const_fn: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),
-        parameters: Vec::new(), defaults: Vec::new(), result: a::Type::Unit, body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes: a::Lifetimes::default(), made: None }
+    a::Function::generated(name, module, span, body)
 }
 
 /// The method an impl has by leaving a default method out: the trait's signature with the
@@ -224,6 +225,7 @@ mod defaults;
 mod families;
 mod opaque;
 mod dynamic;
+mod constants;
 mod projections;
 use projections::Written;
 
@@ -393,7 +395,11 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
 
 /// A function's own associated types, written out (`project`).
 fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a::DataBounds]) -> Result<(), Diagnostic> {
+    if !f.predicates.is_empty() || f.bounds.iter().flatten().any(|b| b.starts_with("#test:")) {
+        constants::requirements(f,traits)?;
+    }
     for (receiver, bounds) in &mut f.predicates {
+        if bounds.first().is_some_and(|s|s.starts_with("#range:")) { continue; }
         widen(&receiver.render(), bounds, traits, &f.span)?;
         for bound in bounds {
             let (name, args, bindings) = crate::parser::parse_bound(bound)?;
@@ -619,6 +625,7 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
 
 /// Replaces every `impl` block and trait by functions, in place.
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
+    constants::prepare(&mut program)?;
     dynamic::prepare(&mut program)?;
     let named_opaque = opaque::lower(&mut program)?;
     defaults::data(&mut program)?;
@@ -632,7 +639,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     let declared_at: std::collections::BTreeSet<usize> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } | a::Declaration::Sum { span, .. } => Some(span.start), _ => None }).collect();
     let mut traits: BTreeMap<String, Trait> = BTreeMap::new();
     for declaration in &program.declarations {
-        let a::Declaration::Trait { dynamic: _, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
+        let a::Declaration::Trait { dynamic: _, constraints, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
         defaults::validate(generics, type_defaults, span)?;
         if generics.iter().any(|g| g == "Self") { return Err(refuse(span, "`Self` is the implementing type, not a parameter of the trait")); }
         let mut listed = Vec::new();
@@ -650,7 +657,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             }
             if outputs[..index].iter().any(|other| other.name == output.name) || generics.contains(&output.name) { return Err(refuse(&output.span, "a trait declares each associated type once, under a name none of its type parameters has")); }
         }
-        if traits.insert(name.clone(), Trait { alias: *alias, type_defaults: type_defaults.clone(), generics: generics.clone(), supers: supers.clone(), outputs: outputs.clone(), methods: listed, defaults: defaults.clone() }).is_some() { return Err(refuse(span, "a trait is declared once")); }
+        if traits.insert(name.clone(), Trait { constraints: constraints.clone(), alias: *alias, type_defaults: type_defaults.clone(), generics: generics.clone(), supers: supers.clone(), outputs: outputs.clone(), methods: listed, defaults: defaults.clone() }).is_some() { return Err(refuse(span, "a trait is declared once")); }
     }
     // A supertrait is a declared trait, and no trait is its own, however far up.
     for declaration in &program.declarations {
@@ -758,6 +765,14 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     let mut requirements = vec![Vec::new(); parameters.len()];
                     requirements[0] = supers;
                     widen("Self", &mut requirements[0], &traits, &span)?;
+                    requirements[0].extend(traits[&trait_name].constraints.iter().cloned());
+                    if requirements[0].iter().any(|b|b.starts_with("#test:")) {
+                        let mut test = written(trait_name.clone(), 0, &span, vec![]);
+                        test.generics = parameters.clone();
+                        test.bounds = std::mem::take(&mut requirements);
+                        constants::requirements(&mut test,&traits)?;
+                        requirements = test.bounds;
+                    }
                     for bound in &requirements[0] {
                         let (head, args, _) = crate::parser::parse_bound(bound)?;
                         if traits[&head].generics.len() != args.len() {
