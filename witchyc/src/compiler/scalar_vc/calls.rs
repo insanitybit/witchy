@@ -19,7 +19,8 @@ impl Context<'_> {
         if call.args.is_empty() && callee.required
             && let Some((_, item)) = callee.name.split_once(".#const#")
             && let Some(i) = callee.type_parameters.iter().position(|p|
-                matches!(p.family, ParameterFamily::ConstU64) && p.name.strip_prefix("Self.#extent#") == Some(item))
+                (matches!(p.family, ParameterFamily::ConstU64) && p.name.strip_prefix("Self.#extent#") == Some(item)) ||
+                (matches!(p.family, ParameterFamily::ConstBool) && p.name.strip_prefix("Self.#flag#") == Some(item)))
         {
             return Ok((Some(self.actual(call, i as u32)?), Outcome::default()));
         }

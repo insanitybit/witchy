@@ -23,7 +23,7 @@ pub(super) fn premises(sig: &Signature) -> Option<std::sync::Arc<Vec<ScalarPremi
             && let Some(d) = &p.interval && d.item == "VALUE" {
             out.push(ScalarPremise::Between(p.receiver, d.lo, d.hi));
         } else if let Some(d) = &p.interval {
-            for ty in p.dimensions(sig.definition, &sig.projections, d) {
+            for ty in p.selected_scalars(sig.definition, &sig.projections, d) {
                 out.push(ScalarPremise::Between(ty, d.lo, d.hi));
             }
         }

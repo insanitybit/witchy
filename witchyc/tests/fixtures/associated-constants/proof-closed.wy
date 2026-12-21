@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+
+fn count<T: Any + Layout<Bool>>(x: &T, data: &[U64; T.WIDTH]) -> U64 where T.WIDTH = 2:
+    ensures result == T.WIDTH
+    let _ = x
+    let _ = data
+    return T.WIDTH
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    let nums: [U64; 2] = [40, 42]
+    out.print_int(40 + count(&p, &nums))

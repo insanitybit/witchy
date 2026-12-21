@@ -15,6 +15,16 @@ pub(super) fn needs_context(e: &Diagnostic) -> bool {
 use super::*;
 
 impl Checker<'_> {
+    // An open scalar argument has its kind from the binder, even
+    // when inferred from the output of a selected implementation.
+    fn argument_kind(&self, ty: Ty) -> Option<&'static str> {
+        match ty {
+            Ty::Param { owner, index } if owner == self.definition =>
+                self.bounds.get(index as usize).and_then(|bs| crate::parser::const_generics::scalar_bound(bs)),
+            _ => self.layouts.constant(ty).map(|v| v.kind()),
+        }
+    }
+
     pub(super) fn word_method_types(&mut self, op: Bits) -> Result<(Ty, Ty)> {
         if let Bits::Packed(packed) = op && packed.both {
             let word = if packed.floating() { Ty::F64 } else { Ty::U64 };
@@ -323,13 +333,8 @@ impl Checker<'_> {
             let listed=|slots:&[usize]|slots.iter().map(|at|format!("`{}`",sig.generics[*at])).collect::<Vec<_>>().join(", ");
             use crate::parser::const_generics::scalar_bound;
             let scalar = |slot: usize| sig.bounds.get(slot).and_then(|bs| scalar_bound(bs));
-            let kind = |ty: Ty| match ty {
-                Ty::Param { owner, index } if owner == self.definition =>
-                    self.bounds.get(index as usize).and_then(|bs| scalar_bound(bs)),
-                _ => self.layouts.constant(ty).map(|v| v.kind()),
-            };
             written=if !own.is_empty()&&given.len()==own.len(){own}else if !all.is_empty()&&given.len()==all.len(){all}
-                else if !given.is_empty() && given.iter().all(|t| kind(*t).is_some())
+                else if !given.is_empty() && given.iter().all(|t| self.argument_kind(*t).is_some())
                     && own.iter().filter(|i| scalar(**i).is_some()).count() == given.len() {
                     // The receiver and value operands may still determine
                     // the preceding ordinary type arguments.
@@ -340,7 +345,7 @@ impl Checker<'_> {
                     if !own.is_empty()&&own.len()<all.len(){format!(" (its own: {}; the others are its type's)",listed(&own))}else{String::new()},given.len(),if given.len()==1{"is"}else{"are"})));};
             for (&slot, &actual) in written.iter().zip(given) {
                 let expected = scalar(slot);
-                let found = kind(actual);
+                let found = self.argument_kind(actual);
                 if expected != found {
                     let describe = |k: Option<&str>| match k {
                         Some(k) => format!("a const `{k}` argument"),
@@ -614,8 +619,8 @@ impl Checker<'_> {
         // method's other type parameters (closure.rs writes these traits).
         let call_trait=sig.generics.len()>=2&&sig.generics.first().is_some_and(|g|g=="Self")&&sig.bounds.first().is_some_and(|b|matches!(b.as_slice(),[only] if *only==format!("WitchyFn{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", "))||(sig.generics.len()>2&&*only==format!("WitchyOnce{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", ")))));
         for (i,(t,any)) in solved.iter().zip(&sig.any).enumerate(){
-            if let Some(value) = self.layouts.constant(*t) {
-                if crate::parser::const_generics::scalar_bound(&sig.bounds[i]) != Some(value.kind()) {
+            if let Some(kind) = self.argument_kind(*t) {
+                if crate::parser::const_generics::scalar_bound(&sig.bounds[i]) != Some(kind) {
                     return Err(error("a scalar argument is not a type argument"));
                 }
                 continue;

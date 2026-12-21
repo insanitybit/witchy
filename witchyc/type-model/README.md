@@ -136,6 +136,19 @@ range. The valuation of size keys is supplied. Resolving
 dependencies between items, translating layouts and proving that
 concrete branches preserve the typed program remain open.
 
+The `clause-v1` comparison reads the projection of the result promised
+in the checked contract and the substitution of the selected method
+in the body. It prints both keys and their equality. Seeds 0 through
+1023 enumerate two receivers, two traits, a scoped parameter or a
+fixed Bool input and two items independently on each side. There are
+two scalar kinds and two orders of the bounds. Theorem `clause_exact`
+characterizes equality for every valuation of independent keys with the
+given kind. Theorem `clause_selected` transfers a resolved read to the
+matching clause, with its kind and agreement premise. Distinct keys
+may have equal values in a particular instantiation. These tests
+compare slot resolution before the proof walk. No new contract proof
+or translation theorem follows from the comparison.
+
 `Rows.lean` models shapes as label lookups. The single-label split
 theorem characterizes success and proves that the remainder is unique.
 Extending at a fresh label preserves all prior lookups. The examples

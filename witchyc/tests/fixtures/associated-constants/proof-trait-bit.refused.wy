@@ -1,0 +1,24 @@
+import console
+
+trait Source:
+    const N: Bool
+    fn size(self: &Self) -> Bool:
+        ensures result == Self.N
+
+type Key:
+    id: U64
+impl Source for Key:
+    const N: Bool = true
+    fn size(self: &Self) -> Bool:
+        return false
+
+fn number<T: Any + Source>(x: &T) -> Bool:
+    ensures result == T.N
+    return x.size()
+
+fn main(out: Console<Write>):
+    let k = Key(1)
+    if number(&k):
+        out.print_int(42)
+    else:
+        out.print_int(0)

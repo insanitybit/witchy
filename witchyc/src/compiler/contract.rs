@@ -70,6 +70,7 @@ pub(super) struct ElementInvariant {
 pub(super) const RESULT:u32=u32::MAX;
 struct Resolve<'a>{
     generics: &'a [String], bounds: &'a [Vec<String>],
+    projections: &'a [a::Projection],
     scope:&'a BTreeMap<String,u32>,result:bool,
     /// The clause is an `ensures`: it may read a field of the result.
     ensures:bool,nodes:usize,
@@ -126,6 +127,48 @@ impl Resolve<'_>{
     /// type's invariant is resolved inside each function that receives the type, and the
     /// refusal points at the invariant's line.
     fn math(&mut self,e:&a::Expr,depth:usize)->Result<Math>{self.math_at(e,depth).map_err(|refusal|placed(refusal,e))}
+    // Keep the receiver and the applied head together. For an exact
+    // equation the projected argument is already a scalar literal.
+    fn projected(&self, e: &a::Expr) -> Result<Option<(Math, bool)>> {
+        use a::Expression::{Field, Name};
+        let Field(base, key) = &e.kind else { return Ok(None) };
+        let Name(root) = &base.kind else { return Ok(None) };
+        if self.projections.is_empty() || self.scope.contains_key(root)
+            || self.arm.as_ref().is_some_and(|(binder, _)| binder == root)
+            || (root == "result" && self.ensures) { return Ok(None); }
+        let (wanted, key) = key.strip_prefix("#from#").and_then(|s| s.rsplit_once('#'))
+            .map_or((None, key.as_str()), |(owner, key)| (Some(owner), key));
+        let mut choices = Vec::new();
+        for p in self.projections {
+            if self.generics.get(p.parameter as usize) != Some(root) { continue; }
+            let Some((item, kind)) = super::methods::scalar(&p.name) else { continue };
+            if item != key { continue; }
+            let head = a::Type::Named(p.trait_name.clone(), p.arguments.clone()).render();
+            if wanted.is_none_or(|h| h == head) { choices.push((head, &p.ty, kind)); }
+        }
+        let (ty, kind) = match choices.as_slice() {
+            [] if wanted.is_none() => return Ok(None),
+            [] => return Err(error("this bound does not declare the qualified associated constant")),
+            [(_, ty, kind)] => (*ty, *kind),
+            _ => {
+                let options = choices.iter().map(|(head, ..)| format!("({root} as {head}).{key}")).collect::<Vec<_>>();
+                return Err(error(format!("ambiguous associated constant: write {}", options.join(" or "))));
+            }
+        };
+        if let a::Type::Named(n, args) = ty && args.is_empty() {
+            let value = if let Some(i) = self.generics.iter().position(|g| g == n)
+                && crate::parser::const_generics::scalar_bound(&self.bounds[i]) == Some(kind) {
+                Math::Const(i as u32)
+            } else if kind == "U64" && let Some(x) = n.strip_prefix("Witchy#U64#").and_then(|s| s.parse().ok()) {
+                Math::Literal(x)
+            } else if kind == "Bool" && matches!(n.as_str(), "Witchy#Bool#T" | "Witchy#Bool#F") {
+                Math::Literal(u64::from(n == "Witchy#Bool#T"))
+            } else { return Err(error("unresolved associated constant in this contract")); };
+            return Ok(Some((value, kind == "Bool")));
+        }
+        Err(error("expected a scalar associated constant in this contract"))
+    }
+
     fn constant(&self, e: &a::Expr) -> Option<(u32, &'static str)> {
         use a::Expression::{Call, Field, Name};
         let head = match &e.kind {
@@ -140,7 +183,12 @@ impl Resolve<'_>{
         Some((i as u32, crate::parser::const_generics::scalar_bound(self.bounds.get(i)?)?))
     }
 
-    fn math_at(&mut self,e:&a::Expr,depth:usize)->Result<Math>{self.count(depth)?;Ok(match &e.kind{
+    fn math_at(&mut self,e:&a::Expr,depth:usize)->Result<Math>{self.count(depth)?;
+        if let Some((value, bit)) = self.projected(e)? {
+            if bit { return Err(error("function contracts compare numbers; a Bool is a proposition")); }
+            return Ok(value);
+        }
+        Ok(match &e.kind{
         a::Expression::Integer(n)=>Math::Literal(*n),
         _ if self.constant(e).is_some() => match self.constant(e) {
             Some((i, "U64")) => Math::Const(i),
@@ -239,6 +287,7 @@ impl Resolve<'_>{
         Ok(Math::Field{root,path,ty,before:false})}
     /// A Bool field, now or (`old(...)`) on entry, read as a proposition.
     fn flag(&self,e:&a::Expr)->Option<Math>{
+        if let Some((value, true)) = self.projected(e).ok()? { return Some(value); }
         if let Some((i,"Bool")) = self.constant(e) { return Some(Math::Const(i)); }
         match &e.kind{
         _ if scalar_place(e)=>self.part(e).ok().filter(|m|matches!(m,Math::Field{ty:super::logical_body::Ty::Bool,..})),
@@ -261,7 +310,9 @@ impl Resolve<'_>{
     fn truth(&self,n:&str)->Option<Math>{if n=="result"{return (self.result&&self.bool_result).then_some(Math::Result);}self.scope.get(n).filter(|id|self.bools.contains(id)).map(|id|Math::Binding(*id))}
     fn prop_form(&self,e:&a::Expr)->bool{match &e.kind{a::Expression::Name(n)=>self.truth(n).is_some(),_ if self.flag(e).is_some()=>true,_=>matches!(&e.kind,a::Expression::Bool(_)|a::Expression::Unary("!",_)|a::Expression::Binary("=="|"!="|"<"|"<="|">"|">="|"&&"|"||",_,_))}}
     fn prop(&mut self,e:&a::Expr,depth:usize)->Result<Prop>{self.prop_at(e,depth).map_err(|refusal|placed(refusal,e))}
-    fn prop_at(&mut self,e:&a::Expr,depth:usize)->Result<Prop>{self.count(depth)?;Ok(match &e.kind{
+    fn prop_at(&mut self,e:&a::Expr,depth:usize)->Result<Prop>{self.count(depth)?;
+        if let Some((value, true)) = self.projected(e)? { return Ok(Prop::Truth(value)); }
+        Ok(match &e.kind{
         a::Expression::Call(c,args) if matches!(&c.kind, a::Expression::Field(base,op)
             if op=="member" && matches!(&base.kind, a::Expression::Name(n) if n=="memory")) => {
             let [loan, selector]=args.as_slice() else { return Err(error("memory.member takes a shared loan and a recursive shared projection")); };
@@ -313,7 +364,7 @@ impl Resolve<'_>{
 /// Loop invariants of a scalar function: clauses over the locals in scope at the loop.
 pub(super) fn resolve_loop(expressions:&[a::Expr],generics:&[String],bounds:&[Vec<String>],scope:&BTreeMap<String,u32>,bools:&BTreeSet<u32>,scalars:&BTreeSet<u32>,integers:&BTreeSet<u32>,observe:Observe,field:Fields)->Result<Vec<Prop>>{
     if expressions.len()>32{return Err(error("function contracts allow at most 32 invariants on a loop"));}
-    let mut r=Resolve{generics,bounds,scope,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:false,scalars,integers,integer_result:false,observe,field,old:true,arm:None};
+    let mut r=Resolve{generics,bounds,projections:&[],scope,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:false,scalars,integers,integer_result:false,observe,field,old:true,arm:None};
     expressions.iter().map(|e|r.prop(e,0)).collect()
 }
 /// `result`: whether the function returns a number or Bool (`Some(true)` for Bool); any other result cannot be named.
@@ -322,7 +373,7 @@ pub(super) fn resolve(f:&a::Function,parameters:&BTreeMap<String,u32>,bools:&BTr
     // Which of the two: no `ensures`, or past the limit (the message starts as it always did).
     if f.ensures.is_empty(){return Err(error("function contracts require ensures and at most 32 combined clauses/parameters: this contract has no `ensures`; a function that promises nothing about its result says `ensures true`"));}
     if f.requires.len()+f.ensures.len()>32||parameters.len()>32{return Err(error(format!("function contracts require ensures and at most 32 combined clauses/parameters: this one has {} clauses and {} parameters",f.requires.len()+f.ensures.len(),parameters.len())));}
-    let mut r=Resolve{generics:&f.generics,bounds:&f.bounds,scope:parameters,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:result==Some(true),scalars,integers,integer_result,observe,field,old:false,arm:None};
+    let mut r=Resolve{generics:&f.generics,bounds:&f.bounds,projections:&f.projections,scope:parameters,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:result==Some(true),scalars,integers,integer_result,observe,field,old:false,arm:None};
     let requires=f.requires.iter().map(|e|Ok(Clause{value:r.prop(e,0)?,span:e.span.clone(),arm:None})).collect::<Result<_>>()?;
     r.result=result.is_some();r.old=true;r.ensures=true;
     let mut ensures=Vec::new();let mut effects=Vec::new();

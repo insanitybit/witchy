@@ -82,14 +82,14 @@ impl AssociatedValue {
 impl Predicate {
     /// Transfer a range only to projections of this trait application.
     /// The same receiver may implement another head with the same item.
-    pub fn dimensions<'a>(
+    pub fn selected_scalars<'a>(
         &'a self,
         definition: FunctionId,
         projections: &'a [Associated],
         range: &'a ConstInterval,
     ) -> impl Iterator<Item = Ty> + 'a {
         projections.iter().filter_map(move |p| {
-            let item = p.name.strip_prefix("#extent#")?;
+            let (item, _) = super::methods::scalar(&p.name)?;
             (item == range.item
                 && self.receiver == (Ty::Param { owner: definition, index: p.parameter })
                 && self.name == p.trait_name

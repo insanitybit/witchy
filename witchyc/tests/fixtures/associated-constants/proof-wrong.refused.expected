@@ -1,0 +1,1 @@
+ensures result == (T as Layout<U64>).WIDTH

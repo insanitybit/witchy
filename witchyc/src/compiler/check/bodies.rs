@@ -220,7 +220,7 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
         let mut outputs = Vec::with_capacity(i.outputs.len());
         for (name, given, any, borrowed) in &i.outputs {
             let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
-            if name.starts_with("#extent#") {
+            if let Some((_, expected)) = crate::compiler::methods::scalar(name) {
                 // An impl fixes the scalar, independently of which
                 // element types use it. Check each layout at formation.
                 let kind = match ty {
@@ -228,8 +228,8 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
                         crate::parser::const_generics::scalar_bound(&i.bounds[index as usize]),
                     _ => layouts.constant(ty).map(|c| c.kind()),
                 };
-                if kind != Some("U64") {
-                    return Err(placed(error("an associated length must have kind U64")));
+                if kind != Some(expected) {
+                    return Err(placed(error("an associated constant must have its declared kind")));
                 }
                 outputs.push((name.clone(), ty));
                 continue;

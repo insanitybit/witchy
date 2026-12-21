@@ -1,0 +1,18 @@
+import console
+import "parts/widths.wy"
+import "parts/proof-layout.wy"
+
+fn wide<S: Any + Layout<U64> + Layout<Bool>>(p: &S) -> U64:
+    ensures result == (S as Layout<U64>).WIDTH
+    return read_width(p, true)
+
+fn quick<S: Any + Layout<U64> + Layout<Bool>>(p: &S) -> Bool:
+    ensures result == (S as Layout<U64>).FAST
+    return read_flag(p, 4)
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    if quick(&p):
+        out.print_int(wide(&p) + read_width(&p, true))
+    else:
+        out.print_int(0)

@@ -444,6 +444,25 @@ rely on that width for Bool. It says nothing about
 `(T as Layout<U64>).WIDTH`, even when the two implementations
 happen to agree. See [the two-input client](../tests/fixtures/associated-constants/inputs.wy).
 
+Associated constants can occur in `requires` and `ensures`. A trait
+method can promise `ensures result == Self.N`. A [provided method](../tests/fixtures/associated-constants/proof-trait-provided.wy)
+has to meet that promise for every allowed implementation. A caller
+using the concrete type can rely on the selected override or the
+inherited value. The [downstream example](../tests/fixtures/associated-constants/proof-client.wy)
+uses two inputs to the same trait. It checks both a numeric result
+and a Boolean result through generic functions.
+
+~~~witchy
+fn wide<S: Any + Layout<U64> + Layout<Bool>>(p: &S) -> U64:
+    ensures result == (S as Layout<U64>).WIDTH
+    return read_width(p, 4)
+~~~
+
+Changing the key argument to `true` selects the other input and
+[loses the proof](../tests/fixtures/associated-constants/proof-client.refused.wy).
+A contract can use facts supplied by the type bounds. A proof cannot
+supply a missing type bound.
+
 An array length can refer to an associated U64 in a signature, field
 or local type annotation. In `[E; T.WIDTH]` the element has the usual
 array storage rules. The selected implementation fixes the length.

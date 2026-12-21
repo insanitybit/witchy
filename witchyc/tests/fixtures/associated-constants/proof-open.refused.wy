@@ -1,0 +1,17 @@
+import console
+type Code<const N: U64>:
+    v: U64
+trait Width:
+    const LEN: U64
+impl<const N: U64> Width for Code<N>:
+    const LEN: U64 = N
+fn read<T: Width>(x: &T) -> U64 where T.LEN <= 30:
+    let data = [42; T.LEN + 1]
+    let _ = data
+    return T.LEN
+fn code<const K: U64>(x: &Code<K>) -> U64 where K <= 31:
+    return read(x)
+fn main(out: Console<Write>):
+    let a = Code<12>(1)
+    let b = Code<30>(2)
+    out.print_int(code(&a) + read(&b))

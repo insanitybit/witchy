@@ -1,0 +1,14 @@
+import console
+import "parts/widths.wy"
+
+fn fast<T: Any + Layout<Bool>>(x: &T) -> Bool:
+    ensures result == T.FAST
+    let _ = x
+    return false
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    if fast(&p):
+        out.print_int(0)
+    else:
+        out.print_int(42)

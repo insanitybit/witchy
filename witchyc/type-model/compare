@@ -42,6 +42,9 @@ t/test rust --incremental --lib compiler::traits_tests::dimension_grid -- --igno
 grep '^dimension-v1 ' "$dir/dimension-test" >>"$dir/constant-rust"
 test "$(grep -c '^constant-v1 ' "$dir/constant-lean")" -eq 32
 test "$(grep -c '^dimension-v1 ' "$dir/constant-lean")" -eq 128
+t/test rust --incremental --lib compiler::traits_tests::scalar_clauses -- --ignored --exact --nocapture >"$dir/clause-test" || { cat "$dir/clause-test"; exit 1; }
+grep '^clause-v1 ' "$dir/clause-test" >>"$dir/constant-rust"
+test "$(grep -c '^clause-v1 ' "$dir/constant-lean")" -eq 1024
 diff -u "$dir/constant-lean" "$dir/constant-rust"
 cat "$dir/constant-rust"
 "$lean_bin/lean" --run witchyc/type-model/Coherence.lean >"$dir/impl-lean"

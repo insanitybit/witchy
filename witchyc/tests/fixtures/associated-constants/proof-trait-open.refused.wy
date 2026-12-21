@@ -1,0 +1,21 @@
+import console
+
+trait Source:
+    const N: U64
+    fn size(self: &Self) -> U64:
+        ensures result == Self.N
+
+type Key<const K: U64>:
+    id: U64
+impl<const K: U64> Source for Key<K>:
+    const N: U64 = K
+    fn size(self: &Self) -> U64:
+        return 42
+
+fn number<T: Any + Source>(x: &T) -> U64:
+    ensures result == T.N
+    return x.size()
+
+fn main(out: Console<Write>):
+    let k = Key<42>(1)
+    out.print_int(number(&k))

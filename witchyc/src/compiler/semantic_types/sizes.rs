@@ -38,8 +38,9 @@ impl Types {
         for p in predicates {
             let Some(d) = &p.interval else { continue };
             let direct = (p.name == "Witchy#ConstU64" && d.item == "VALUE").then_some(p.receiver);
-            for ty in direct.into_iter().chain(p.dimensions(definition, projections, d)) {
-                if let Ty::Param { owner, index } = ty && owner == definition {
+            for ty in direct.into_iter().chain(p.selected_scalars(definition, projections, d)) {
+                if let Ty::Param { owner, index } = ty && owner == definition
+                    && scalar_bound(&bounds[index as usize]) == Some("U64") {
                     let range = &mut env.ranges[index as usize];
                     range.lo = range.lo.max(d.lo);
                     range.hi = range.hi.min(d.hi);

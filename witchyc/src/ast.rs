@@ -409,6 +409,23 @@ pub struct Lifetimes {
 }
 
 impl Function {
+    /// Walk the clauses with the binder of the result arm in scope.
+    pub(crate) fn clauses(&mut self, visit: &mut dyn FnMut(&mut Expr, Option<&str>)) {
+        fn posts(list: &mut [Postcondition], binder: Option<&str>, visit: &mut dyn FnMut(&mut Expr, Option<&str>)) {
+            for clause in list {
+                match &mut clause.kind {
+                    PostconditionKind::Predicate(p) => visit(p, binder),
+                    PostconditionKind::Match { value, arms } => {
+                        visit(value, binder);
+                        for arm in arms { posts(&mut arm.clauses, arm.binding.as_deref(), visit); }
+                    }
+                }
+            }
+        }
+        for clause in &mut self.requires { visit(clause, None); }
+        posts(&mut self.ensures, None, visit);
+    }
+
 /// A function the compiler writes, with no parameters and no result.
 pub(crate) fn generated(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<Statement>) -> Function {
     Function { predicates: Vec::new(), const_fn: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),

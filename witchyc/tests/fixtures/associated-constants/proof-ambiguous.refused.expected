@@ -1,0 +1,1 @@
+ambiguous associated constant: write (T as Layout<Bool>).WIDTH or (T as Layout<U64>).WIDTH

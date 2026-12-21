@@ -1231,3 +1231,73 @@ fn main():
         println!("dimension-v1 {seed} {verdict}");
     }
 }
+
+/// Compare the resolved clause and the selected read in a checked
+/// body, before proving the clause. A nonidentical pair can still have
+/// equal values at one implementation.
+#[test]
+#[ignore = "offline comparison of scalar clauses"]
+fn scalar_clauses() {
+    use super::contract::{Math, Prop};
+    use super::logical_body::Ty;
+    for seed in 0..1024 {
+        let kind = if seed / 256 % 2 == 0 { "U64" } else { "Bool" };
+        let bounds = if seed < 512 { "Left<K> + Left<Bool> + Right<K> + Right<Bool>" }
+            else { "Right<Bool> + Right<K> + Left<Bool> + Left<K>" };
+        let read = |n: usize| {
+            let r = ["T", "U"][n % 2];
+            let head = ["Left", "Right"][n / 2 % 2];
+            let arg = ["K", "Bool"][n / 4 % 2];
+            let item = ["X", "Y"][n / 8 % 2];
+            format!("({r} as {head}<{arg}>).{item}")
+        };
+        let source = format!("trait Left<A>:
+    const X: {kind}
+    const Y: {kind}
+trait Right<A>:
+    const X: {kind}
+    const Y: {kind}
+fn probe<K, T: Any + {bounds}, U: Any + {bounds}>(k: K, t: &T, u: &U) -> {kind}:
+    ensures result == {}
+    return {}
+fn main():
+    return
+", read(seed % 16), read(seed / 16 % 16));
+        let parsed = super::parse(&source).unwrap();
+        let declarations = super::check::reflect(&parsed).unwrap_or_else(|e| panic!("{seed}: {}\n{source}", e.message));
+        let sig = &declarations.signatures["probe"];
+        let program = super::check::program(&parsed).unwrap_or_else(|e| panic!("{seed}: {}\n{source}", e.message));
+        let f = program.functions.iter().find(|f| f.name == "probe").unwrap();
+        let slot = |index| Ty::Param { owner: f.definition, index };
+        let key = |ty: Ty| {
+            let p = sig.projections.iter().find(|p| p.ty == ty).expect("scalar projection");
+            let [arg] = p.arguments.as_slice() else { panic!("one input") };
+            let arg = if *arg == slot(0) { "p0.0" } else { assert_eq!(*arg, Ty::Bool); "Bool" };
+            let (item, family) = super::methods::scalar(&p.name).unwrap();
+            assert_eq!(family, kind);
+            format!("p0.{} {} {arg} {item}", p.parameter, p.trait_name)
+        };
+        let clause = &f.contract.as_ref().unwrap().ensures[0].value;
+        let written = match clause {
+            Prop::Compare("=", Math::Result, Math::Const(i)) => slot(*i),
+            Prop::Binary("↔", lhs, rhs) if **lhs == Prop::Truth(Math::Result) => {
+                let Prop::Truth(Math::Const(i)) = **rhs else { panic!("flag in a clause") };
+                slot(i)
+            }
+            _ => panic!("unexpected clause {clause:?}"),
+        };
+        let [call] = f.calls.as_slice() else { panic!("one call at seed {seed}") };
+        let method = &program.functions[call.definition.0 as usize];
+        assert!(method.required);
+        let (head, item) = method.name.split_once(".#const#").unwrap();
+        let (i, _) = method.type_parameters.iter().enumerate().find(|(_, p)|
+            p.name.strip_prefix("Self.").and_then(super::methods::scalar) == Some((item, kind))).unwrap();
+        let body = call.substitutions[i];
+        let p = sig.projections.iter().find(|p| p.ty == body).unwrap();
+        assert_eq!(p.trait_name, head);
+        assert_eq!(call.substitutions[0], slot(p.parameter));
+        assert_eq!(call.substitutions[1..2], p.arguments);
+        assert_eq!(super::methods::scalar(&p.name), Some((item, kind)));
+        println!("clause-v1 {seed} {kind} {} {} {}", key(written), key(body), written == body);
+    }
+}

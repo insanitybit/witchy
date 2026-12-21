@@ -20,8 +20,19 @@ pub(super) fn input(expr: &mut a::Expr, inputs: &BTreeMap<String, usize>, given:
     if !matches!(field.as_str(), "VALUE" | "#const#VALUE") { return Ok(false); }
     let E::Name(name) = &mut base.kind else { return Ok(false) };
     let Some(&i) = inputs.get(name) else { return Ok(false) };
-    let Some(t @ Type::Named(n, args)) = given.get(i) else {
+    let Some(t) = given.get(i) else {
         return Err(refuse(&expr.span, "missing scalar argument of the selected trait"));
+    };
+    substitute(expr, t)
+}
+
+// Never replay the selected expression as source in another binder
+// scope. It is a scalar literal or a slot of this implementation.
+fn substitute(expr: &mut a::Expr, t: &Type) -> Result<bool, Diagnostic> {
+    let E::Field(base, _) = &mut expr.kind else { return Ok(false) };
+    let E::Name(name) = &mut base.kind else { return Ok(false) };
+    let Type::Named(n, args) = t else {
+        return Err(refuse(&expr.span, "expected a scalar trait argument"));
     };
     if args.is_empty() && !n.starts_with("Witchy#") {
         name.clone_from(n);
@@ -35,6 +46,25 @@ pub(super) fn input(expr: &mut a::Expr, inputs: &BTreeMap<String, usize>, given:
         return Err(refuse(&expr.span, "a trait constant or contract needs a literal or direct scalar input here"));
     }
     Ok(true)
+}
+
+pub(super) fn inherited(
+    expr: &mut a::Expr,
+    outputs: &[(String, Type, Range<usize>)],
+    trait_name: &str,
+    generics: &[String],
+) -> Result<bool, Diagnostic> {
+    let E::Field(base, item) = &mut expr.kind else { return Ok(false) };
+    if !matches!(&base.kind, E::Name(name) if name == "Self") { return Ok(false); }
+    let label = if let Some((head, label)) = item.strip_prefix("#from#").and_then(|s| s.rsplit_once('#')) {
+        let args = generics.iter().map(|g| Type::Named(g.clone(), vec![])).collect();
+        if head != Type::Named(trait_name.to_owned(), args).render() { return Ok(false); }
+        label
+    } else { item.as_str() };
+    let Some((_, selected, _)) = outputs.iter().find(|(key, ..)|
+        scalar(key).is_some_and(|(n, _)| n == label)) else { return Ok(false) };
+    *item = "VALUE".to_owned();
+    substitute(expr, selected)
 }
 
 pub(super) fn inputs(names: &[String], bounds: &[Vec<String>]) -> BTreeMap<String, usize> {
@@ -102,13 +132,11 @@ fn value(
 type Sizes = BTreeMap<String, BTreeSet<String>>;
 fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
     let mut sizes = Sizes::new();
-    if !program
-        .type_uses
-        .iter()
-        .any(|(name, _)| name.starts_with("#extent#"))
-    {
-        return Ok(sizes);
-    }
+    let layouts = program.type_uses.iter().any(|(name, _)| name.starts_with("#extent#"));
+    let user_items = program.declarations.iter().any(|d| matches!(d,
+        D::Trait { name, methods, .. } if !matches!(name.as_str(), "Witchy#ConstU64" | "Witchy#ConstBool")
+            && methods.iter().any(|(m, _)| m.name.starts_with("#const#"))));
+    if !layouts && !user_items { return Ok(sizes); }
     let parents: BTreeMap<_, _> = program
         .declarations
         .iter()
@@ -165,12 +193,34 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
     for d in &mut program.declarations {
         let mut function = |f: &mut Function, outer: Option<(&[String], &[Vec<String>])>, this: Option<(&str, &str)>| {
             if f.generics.is_empty() && outer.is_none() && this.is_none() { return Ok(()); }
+            // A contract may link a read in the body to a parameter
+            // or the result without mentioning an array. Collect the
+            // same receiver/item path under the same binders. Projection
+            // lookup later chooses the exact applied trait.
+            if user_items && (!f.ensures.is_empty() || !f.requires.is_empty()) {
+                let mut fields = BTreeSet::new();
+                let mut field = |e: &mut a::Expr| {
+                    if let E::Field(base, label) = &e.kind && let E::Name(root) = &base.kind {
+                        let key = label.rsplit('#').next().unwrap_or(label);
+                        fields.insert(format!("{root}.#extent#{key}"));
+                    }
+                    false
+                };
+                f.clauses(&mut |expr, _| expr.visit_mut(&mut field));
+                for stmt in &mut f.body { stmt.visit_exprs_mut(&mut field); }
+                for path in fields {
+                    let ty = Type::Named(path, vec![]);
+                    if let Some((names, bs)) = outer { read(vec![&ty], names, bs, None); }
+                    read(vec![&ty], &f.generics, &f.bounds, this);
+                }
+            }
             let mut inspect = |ty: &Type| {
                 if let Some((generics, bounds)) = outer {
                     read(vec![ty], generics, bounds, None);
                 }
                 read(vec![ty], &f.generics, &f.bounds, this);
             };
+            if !layouts { return Ok(()); }
             for (_, ty) in &f.parameters { inspect(ty); }
             inspect(&f.result);
             let mut visit = |ty: &mut Type| { inspect(ty); Ok(()) };
@@ -214,30 +264,23 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
     Ok(sizes)
 }
 
+fn requested(sizes: &Sizes, name: &str, item: &str) -> bool {
+    !matches!(name, "Witchy#ConstU64" | "Witchy#ConstBool")
+        && sizes.get(name).is_some_and(|items| items.contains(item))
+}
+
+// The selected implementation fixes the output even when no array
+// happens to mention it. Keep Boolean outputs distinct from lengths.
+pub(in crate::compiler) fn scalar(name: &str) -> Option<(&str, &'static str)> {
+    if let Some(item) = name.strip_prefix("#extent#") { return Some((item, "U64")); }
+    name.strip_prefix("#flag#").map(|item| (item, "Bool"))
+}
+
 pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
     let mut tables = BTreeMap::new();
     let mut items = BTreeSet::new();
     let sizes = demands(program)?;
-    // When a program has only associated lengths, parsing has not
-    // introduced the scalar interface used by explicit const formals.
-    if !sizes.is_empty() && !program.declarations.iter().any(|d| {
-        matches!(d, D::Trait { name, .. } if name == "Witchy#ConstU64")
-    }) {
-        program.declarations.push(D::Trait {
-            name: "Witchy#ConstU64".into(),
-            dynamic: false,
-            alias: false,
-            generics: vec![],
-            input_bounds: vec![],
-            type_defaults: vec![],
-            supers: vec![],
-            constraints: vec![],
-            outputs: vec![],
-            methods: vec![],
-            defaults: vec![],
-            span: 0..0,
-        });
-    }
+    let mut need = [false; 2];
     for d in &mut program.declarations {
         // Resolve an impl by fixed arguments and parameters before
         // applying any associated defaults. Its prerequisites are
@@ -265,11 +308,12 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         for (f, at) in methods {
             if let Some(item) = f.name.strip_prefix("#const#") {
                 items.insert(item.to_string());
-                if matches!(&f.result,Type::Named(k,_) if k=="U64")
-                    && sizes.get(name).is_some_and(|items| items.contains(&f.name))
-                {
+                let bit = matches!(&f.result,Type::Named(k,_) if k == "Bool");
+                if requested(&sizes, name, &f.name) {
+                    need[usize::from(bit)] = true;
+                    let key = if bit { "#flag#" } else { "#extent#" };
                     outputs.push(a::AssociatedType {
-                        name: format!("#extent#{item}"),
+                        name: format!("{key}{item}"),
                         parameters: vec![],
                         default: None,
                         any: false,
@@ -353,6 +397,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             .partition_point(|n| *n <= span.start)
             .saturating_sub(1) as u32;
         let mut resolved = BTreeMap::new();
+        let mut selected = BTreeMap::new();
         for (key, (f, at)) in &entries {
             let Some(kind) = value(key, &entries, owner, &slots, &mut BTreeSet::new())? else {
                 return Err(refused(
@@ -360,11 +405,14 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
                     format!("missing required associated constant `{}`", &key[7..]),
                 ));
             };
-            if sizes.get(name).is_some_and(|items| items.contains(key)) {
-                let field = format!("#extent#{}", &key[7..]);
+            let bit = matches!(&f.result,Type::Named(k,_) if k == "Bool");
+            if requested(&sizes, name, key) {
+                let prefix = if bit { "#flag#" } else { "#extent#" };
+                let field = format!("{prefix}{}", &key[7..]);
                 let ty = match &kind {
                     E::Integer(length) => Type::Named(format!("Witchy#U64#{length}"), vec![]),
-                    E::Field(root, _) if let E::Name(n) = &root.kind && slots[n.as_str()] == "U64" => {
+                    E::Bool(b) => Type::Named(format!("Witchy#Bool#{}", if *b { "T" } else { "F" }), vec![]),
+                    E::Field(root, _) if let E::Name(n) = &root.kind => {
                         Type::Named(n.clone(), vec![])
                     }
                     _ => return Err(refuse(at, "an array length is a U64 associated constant")),
@@ -372,6 +420,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
                 resolved.insert(format!("{owner}.{field}"), ty.clone());
                 outputs.push((field, ty, at.clone()));
             }
+            selected.insert(&key[7..], kind.clone());
             let mut f = f.clone();
             f.required = false;
             f.module = module;
@@ -385,8 +434,36 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             )];
             methods.push((f, span.clone()));
         }
-        if !resolved.is_empty() {
-            for (f, _) in methods {
+        for (f, _) in methods {
+            if !f.name.starts_with("#const#") {
+                // In this impl, Self is already applied. A call to a
+                // bare static accessor cannot infer the receiver's
+                // scalar slots from its zero value arguments.
+                let mut locals: Vec<_> = f.parameters.iter().map(|(n, _)| n.clone()).collect();
+                let mut bad = None;
+                let mut bind = |e: &mut a::Expr, scope: &[String], binder: Option<&str>| {
+                    let E::Field(base, field) = &e.kind else { return false };
+                    let local = |n: &String| scope.contains(n) || binder == Some(n.as_str());
+                    if !matches!(&base.kind, E::Name(n) if n == owner && !local(n)) {
+                        return false;
+                    }
+                    let key = field.strip_prefix("#static#").unwrap_or(field);
+                    let key = if let Some((head, key)) = key.strip_prefix("#from#").and_then(|s| s.rsplit_once('#')) {
+                        if head != Type::Named(name.clone(), trait_arguments.clone()).render() { return false; }
+                        key
+                    } else { key };
+                    let Some(value) = selected.get(key) else { return false };
+                    if let E::Field(slot, _) = value && let E::Name(n) = &slot.kind && local(n) {
+                        bad = Some(refuse(&e.span, "a local hides the selected scalar parameter"));
+                    }
+                    e.kind = value.clone();
+                    true
+                };
+                f.clauses(&mut |expr, binder| expr.visit_mut(&mut |e| bind(e, &locals, binder)));
+                a::visit_scoped(&mut f.body, &mut locals, &mut |e, scope| bind(e, scope, None));
+                if let Some(err) = bad { return Err(err); }
+            }
+            if !resolved.is_empty() {
                 f.result = super::for_type(&f.result, &resolved);
                 super::projections::repetitions(&mut f.body, &mut |ty| {
                     *ty = super::for_type(ty, &resolved);
@@ -396,6 +473,17 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
                     *ty = super::for_type(ty, &resolved);
                 }
             }
+        }
+    }
+    // A module that only mentions associated constants still needs
+    // the same kind markers as one with explicit scalar parameters.
+    for (needed, name) in need.into_iter().zip(["Witchy#ConstU64", "Witchy#ConstBool"]) {
+        if needed && !program.declarations.iter().any(|d| matches!(d, D::Trait { name: n, .. } if n == name)) {
+            program.declarations.push(D::Trait {
+                name: name.into(), dynamic: false, alias: false, generics: vec![], input_bounds: vec![],
+                type_defaults: vec![], supers: vec![], constraints: vec![], outputs: vec![],
+                methods: vec![], defaults: vec![], span: 0..0,
+            });
         }
     }
     let rewrite = |f: &mut Function| {

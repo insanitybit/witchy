@@ -1,0 +1,13 @@
+import "widths.wy"
+
+pub fn read_width<K, T: Any + Layout<K>>(x: &T, key: K) -> U64:
+    ensures result == T.WIDTH
+    let _ = key
+    let _ = x
+    return T.WIDTH
+
+pub fn read_flag<K, T: Any + Layout<K>>(x: &T, key: K) -> Bool:
+    ensures result == T.FAST
+    let _ = key
+    let _ = x
+    return T.FAST

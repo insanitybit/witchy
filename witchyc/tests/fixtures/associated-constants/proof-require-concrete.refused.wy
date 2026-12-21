@@ -1,0 +1,18 @@
+import console
+
+trait Source:
+    const N: U64
+    fn size(self: &Self, cap: U64) -> U64:
+        requires cap >= Self.N
+        ensures result <= cap
+        let _ = cap
+        return Self.N
+
+type Key:
+    id: U64
+impl Source for Key:
+    const N: U64 = 42
+
+fn main(out: Console<Write>):
+    let k = Key(1)
+    out.print_int(k.size(41))

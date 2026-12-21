@@ -10039,3 +10039,26 @@ arm unreachable. Retain a terminating statement for control flow and
 the proof walk. At each closed instance check that the instantiated
 test in fact discards that arm. Exhausting the arithmetic budget gives
 a diagnostic and cannot establish a contradiction.
+
+### Associated values in function contracts
+
+Resolve an associated read in a clause with the same receiver,
+selected trait, input arguments, item and scalar kind as in an
+expression. A parameterized application needs its own slot even
+when two of its implementations have the same value. A clause can be
+the only use of the slot. An implementation can instead fix a literal
+or select one of its own scalar parameters.
+
+Prove a provided method against the generic contract. Its generated
+forwarder inherits each clause once, with the selected substitutions.
+Apply the same substitution to a written implementation. Keep the
+ordinary proof obligations at calls and returns. Do not feed a
+successful proof back into trait selection. An open scalar projected
+through a record is checked for its declared kind just like an
+explicit scalar argument.
+
+The offline model checks identity across typed assignments to
+independent slots. The compiler comparison reads the checked contract
+and selected call substitutions. It does not validate every clause
+translation or establish that an external implementation meets a
+contract.

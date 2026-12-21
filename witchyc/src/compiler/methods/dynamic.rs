@@ -152,7 +152,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 };
                 // A generated extent is determined by its constant.
                 // It does not add a separate item to the source view.
-                if !output.name.starts_with("#extent#") {
+                if super::constants::scalar(&output.name).is_none() {
                     fixed.push(Type::Named(format!("={}", output.name), vec![ty.clone()]));
                 }
                 subst.insert(format!("Self.{}", output.name), ty.clone());

@@ -525,7 +525,20 @@ impl<'a> Uses<'a, '_> {
                 }
                 Some(self.f.parameters.iter().find(|(p, _)| p == n).and_then(|(_, t)| named(t)).map(str::to_owned))
             }
-            E::Field(x, _) => { self.value(x)?; Some(self.field_path(e)) }
+            E::Field(x, item) => {
+                if let E::Name(root) = &x.kind
+                    && self.f.generics.contains(root)
+                    && !self.f.parameters.iter().any(|(n, _)| n == root)
+                {
+                    // A contract can be the only use of a scalar.
+                    // Select its kind and bound when resolving the clause.
+                    let key = item.rsplit('#').next()?;
+                    self.paths.insert(format!("{root}.#extent#{key}"));
+                    self.paths.insert(format!("{root}.#flag#{key}"));
+                }
+                self.value(x)?;
+                Some(self.field_path(e))
+            }
             E::Binary(_, x, y) => {
                 for operand in [x.as_ref(), y.as_ref()] {
                     if let Some(path) = self.value(operand)? {

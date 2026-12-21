@@ -2682,6 +2682,13 @@ impl Parser {
         signature.nosuspend.drain(..inherited.min(signature.nosuspend.len()));
         for (_, ty) in &mut signature.parameters { *ty = written(ty); }
         signature.result = written(&signature.result);
+        signature.clauses(&mut |expr, binder| {
+            if binder == Some(DEFAULT_SELF) { return; }
+            expr.visit_mut(&mut |e| {
+                if let Expression::Name(n) = &mut e.kind && n == DEFAULT_SELF { *n = "Self".into(); }
+                false
+            });
+        });
         for (ty, _) in &mut signature.predicates { *ty = written(ty); }
         for b in signature.bounds.iter_mut().chain(signature.predicates.iter_mut().map(|(_, bs)| bs)).flatten() {
             if b.contains(DEFAULT_SELF) { *b = b.replace(DEFAULT_SELF, "Self"); }

@@ -221,6 +221,10 @@ fn written(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<a
 /// the method as it has its others, and whatever finds a type's methods finds it.
 fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target: &a::Type, trait_arguments: &[a::Type], module: u32, span: &std::ops::Range<usize>) -> Result<a::Function, Diagnostic> {
     let mut method = signature.clone();
+    // Like a written implementation, the forwarding method receives
+    // the trait clauses once from inherit, in its own scalar scope.
+    method.requires.clear();
+    method.ensures.clear();
     method.required = false;
     method.module = module;
     method.public = true;
@@ -242,6 +246,7 @@ mod families;
 mod opaque;
 mod dynamic;
 mod constants;
+pub(super) use constants::scalar;
 mod projections;
 use projections::Written;
 
@@ -249,8 +254,8 @@ use projections::Written;
 /// (`type Item<'a>`) is held as a view, its value borrowing what gave it. (`Any` is kept beside
 /// the bounds.)
 fn kinds(output: &a::AssociatedType) -> Vec<String> {
-    if output.name.starts_with("#extent#") {
-        return vec!["Witchy#ConstU64".to_owned()];
+    if let Some((_, kind)) = constants::scalar(&output.name) {
+        return vec![format!("Witchy#Const{kind}")];
     }
     let mut bounds = output.bounds.clone();
     if !output.lifetimes.is_empty() { bounds.push(crate::compiler::check::LENT.to_string()); }
@@ -519,7 +524,8 @@ fn requirement(item: &a::AssociatedType, trait_name: &str, output: &a::Type, rec
 
 /// A trait method's contract is every implementation's: `method` proves the trait's clauses (and
 /// any `ensures` of its own), which generic callers rely on.
-fn inherit(method: &mut a::Function, declared: &Trait, given: &[a::Type], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
+fn inherit(method: &mut a::Function, trait_name: &str, declared: &Trait, given: &[a::Type],
+    outputs: &[(String, a::Type, std::ops::Range<usize>)], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
     let Some(signature) = declared.methods.iter().find(|m| m.name == method.name) else { return Ok(()) };
     // A pure trait method is read by contracts as a value of its receiver: each implementation
     // must be pure too, so two calls on an unchanged receiver agree.
@@ -533,7 +539,7 @@ fn inherit(method: &mut a::Function, declared: &Trait, given: &[a::Type], at: &s
     // A method may rename the trait's scalar slots. Apply that
     // substitution simultaneously, only to the inherited clauses.
     let inputs = constants::inputs(&declared.generics, &declared.input_bounds);
-    if method.generics != signature.generics || !inputs.is_empty() {
+    if method.generics != signature.generics || !inputs.is_empty() || !outputs.is_empty() {
         let rename = |expr: &mut a::Expr| -> Result<(), Diagnostic> {
             let mut failure = None;
             expr.visit_mut(&mut |e| {
@@ -545,7 +551,8 @@ fn inherit(method: &mut a::Function, declared: &Trait, given: &[a::Type], at: &s
                     name.clone_from(&method.generics[i]);
                     return true;
                 }
-                match constants::input(e, &inputs, given) {
+                match constants::inherited(e, outputs, trait_name, &declared.generics).and_then(|done|
+                    if done { Ok(true) } else { constants::input(e, &inputs, given) }) {
                     Ok(done) => done,
                     Err(why) => { failure = Some(why); true }
                 }
@@ -1288,7 +1295,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 let record_name = match &target { a::Type::Named(n, _) => n.as_str(), _ => "" };
                 for (mut method, at) in methods {
-                    if let Some(trait_name) = &implements && let Some(declared) = traits.get(trait_name) { inherit(&mut method, declared, &trait_arguments, &at)?; }
+                    if let Some(trait_name) = &implements && let Some(declared) = traits.get(trait_name) { inherit(&mut method, trait_name, declared, &trait_arguments, &outputs, &at)?; }
                     if method.generics.iter().any(|g| generics.contains(g)) { return Err(refuse(&at, "a method type parameter repeats one of its impl block")); }
                     // A view receiver's fields take their types from the record, as this impl applies it.
                     if method.parameters.iter().any(|(n, _)| n.starts_with("self#")) {
