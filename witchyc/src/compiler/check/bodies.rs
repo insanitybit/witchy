@@ -1228,9 +1228,28 @@ fn check_bodies(
         for (function, facts) in waiting.left(program, &signatures) { functions.push(function); effects.push(facts); }
     }
     if has_opaque_returns || waiting.is_some() {
-        let mut checked = functions.into_iter().zip(effects).collect::<Vec<_>>();
-        checked.sort_by_key(|(function, _)| function.definition.0);
-        (functions, effects) = checked.into_iter().unzip();
+        // Library bodies are visited in demand order. A complete
+        // declaration table assigns dense ids, so each swap places
+        // one body and its facts permanently at their destination.
+        if effects.len() != functions.len() { return Err(error("missing effect facts for a checked function")); }
+        if functions.len() == signatures.len() {
+            for slot in 0..functions.len() {
+                loop {
+                    let dest = functions[slot].definition.0 as usize;
+                    if dest == slot { break; }
+                    if dest >= functions.len() || functions[dest].definition.0 as usize == dest {
+                        return Err(error("inconsistent definition ids in checked functions"));
+                    }
+                    functions.swap(slot, dest);
+                    effects.swap(slot, dest);
+                }
+            }
+        } else {
+            // A partial check can leave holes in the declaration order.
+            let mut checked = functions.into_iter().zip(effects).collect::<Vec<_>>();
+            checked.sort_by_key(|(function, _)| function.definition.0);
+            (functions, effects) = checked.into_iter().unzip();
+        }
     }
     // Capture before projecting, then rerun cross-function validation even
     // on a hit. Never install a partial, refused or deferred checkpoint.

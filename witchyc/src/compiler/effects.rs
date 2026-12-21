@@ -52,7 +52,10 @@ impl Facts {
         }).collect();
         Self {
             excludes: f.excludes, callbacks, suspends: f.suspends, public: f.public,
-            nosuspend: f.nosuspend.clone(), quiet: f.quiet.clone(),
+            // Absent positions are unrestricted. Keep explicit positions
+            // when any callback carries a suspension restriction.
+            nosuspend: if f.nosuspend.contains(&true) { f.nosuspend.clone() } else { Vec::new() },
+            quiet: f.quiet.clone(),
             contracted: !f.requires.is_empty() || !f.ensures.is_empty(), sites: Vec::new(),
         }
     }

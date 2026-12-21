@@ -188,6 +188,19 @@ fn main(console: Console<Write>):
     }
 
     #[test]
+    fn demand_order_keeps_effects_with_the_declaring_function() {
+        let client = CLIENT.replace("fn unused", "fn quiet_value() -> U64 noalloc noblock noreentry:\n    return 42\n\nfn unused");
+        let (source, starts) = bundle("ordering", &client);
+        let (checked, _) = compiler_session::analyze_reached(&source, &starts, Target::Wasm).unwrap();
+        let program = &checked.logical;
+        assert_eq!(program.functions.len(), program.effects.len());
+        for name in ["quiet_value", "unused", "main"] {
+            let f = program.functions.iter().find(|f| f.name == name).unwrap();
+            assert_eq!(program.effects[f.definition.0 as usize].excludes != 0, name == "quiet_value");
+        }
+    }
+
+    #[test]
     fn a_refusal_in_the_programs_own_code_does_not_wait_for_a_call() {
         let (source, starts) = bundle("own", &CLIENT.replace("    made.close()\n", "    made.close()\n    made.close()\n"));
         let reached = compiler_session::analyze_reached(&source, &starts, Target::Wasm).err().expect("a vector closed twice");
