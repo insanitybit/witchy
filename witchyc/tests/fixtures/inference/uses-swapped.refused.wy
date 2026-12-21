@@ -1,0 +1,15 @@
+import console
+type Event<T>:
+    value: T
+fn show(x: &Event<U16>) -> U64:
+    return U16.to_u64(x.value)
+fn other(x: &Event<U8>) -> U64:
+    return 2
+fn choose(flag: Bool) -> U64:
+    let event = Event(42)
+    if flag:
+        return other(&event)
+    else:
+        return show(&event)
+fn main(out: Console<Write>):
+    out.print_int(choose(false))

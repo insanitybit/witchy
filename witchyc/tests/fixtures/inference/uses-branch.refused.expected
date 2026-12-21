@@ -1,0 +1,1 @@
+this lends a `Event<U16>` where a reference to a `Event<U8>` is expected

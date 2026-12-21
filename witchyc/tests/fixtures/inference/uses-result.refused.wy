@@ -1,0 +1,10 @@
+import console
+fn show(x: Result<U8, Bool>) -> U64:
+    match x:
+        Ok(n):
+            return U8.to_u64(n)
+        Err(_):
+            return 42
+fn main(out: Console<Write>):
+    let item = Ok(true)
+    out.print_int(show(item))

@@ -1,0 +1,6 @@
+import console
+fn calc() -> U8:
+    let numbers = [42; 2]
+    return numbers[0]
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(calc()))

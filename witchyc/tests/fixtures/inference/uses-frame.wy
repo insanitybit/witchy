@@ -1,0 +1,13 @@
+import console
+type Event<T>:
+    value: T
+fn show(x: &Event<U8>) -> U64:
+    return U8.to_u64(x.value)
+type Packet<T>:
+    payload: T
+fn emit(packet: &Packet<Event<U8>>) -> U64:
+    return show(&packet.payload)
+fn main(out: Console<Write>):
+    let event = Event(42)
+    let wrapped = Packet(event)
+    out.print_int(emit(&wrapped))

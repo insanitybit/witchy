@@ -679,12 +679,14 @@ impl Checker<'_> {
                         }
                     } else if let Some((_, expected)) = self.bind_as.take_if(|(bound, _)| bound == name) {
                         self.expect(value, expected)?
+                    } else if let Some(expected) = self.number_binding(name, value, body, index + 1, &mut uses)? {
+                        self.expect(value, expected)?
                     } else {
                         match self.expr(value) {
                             Ok(value) => value,
                             // `let mut names = Vec.with_capacity(&allocator, 4)` with `names.push_mut(&allocator, 7)`
                             // later: use the constraints on the result to settle the type arguments.
-                            Err(e) if super::inference::needs_context(&e) => match self.later_binding(name, value, body, index + 1, &mut uses)? {
+                            Err(e) if super::inference::needs_context(&e) => match self.later_binding(name, value, body, index + 1, &mut uses, None)? {
                                 Some(expected) => self.expect(value, expected)?,
                                 None => return Err(e),
                             },

@@ -1,0 +1,17 @@
+import console
+type Event<T>:
+    value: T
+fn show(x: &Event<U8>) -> U64:
+    return U8.to_u64(x.value)
+fn keep<T: Any>(v: T) -> T:
+    return v
+fn main(out: Console<Write>):
+    let event = Event(42)
+    let first = keep(event)
+    let second = keep(first)
+    let third = keep(second)
+    let fourth = keep(third)
+    let fifth = keep(fourth)
+    let sixth = keep(fifth)
+    let last = keep(sixth)
+    out.print_int(show(&last))

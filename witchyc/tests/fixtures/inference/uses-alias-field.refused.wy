@@ -1,0 +1,9 @@
+import console
+type Event<T>:
+    value: T
+fn show_number(n: U8) -> U64:
+    return U8.to_u64(n)
+fn main(out: Console<Write>):
+    let event = Event(256)
+    let other = event
+    out.print_int(show_number(other.value))

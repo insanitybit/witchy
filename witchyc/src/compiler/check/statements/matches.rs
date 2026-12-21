@@ -62,7 +62,7 @@ impl Checker<'_> {
                 if self.held.is_none() && matches!(&value.kind, a::Expression::Call(..)) {
                     for arm in arms {
                         let (Some(binder), None) = (arm.binding.as_deref(), arm.nested.as_ref()) else { continue };
-                        if let Some(t) = self.later_use(binder, value, &arm.body)? { self.held = Some((arm.variant.clone(), t)); break; }
+                        if let Some(t) = self.later_use(binder, value, arm)? { self.held = Some((arm.variant.clone(), t)); break; }
                     }
                 }
                 let value = self.expr(value);

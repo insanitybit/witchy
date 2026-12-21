@@ -2269,8 +2269,12 @@ impl Types {
         if name.starts_with("Format#") && matching.is_none() {
             return Err(error("scalar expression type mismatch: a text with `${...}` is a format, not a `&str`; print it with `console.print(...)`, write it without an end of line with `console.write_format(...)`, or add it to a String with `push_format`"));
         }
-        matching
-            .ok_or_else(|| error("generic record constructor requires a matching concrete expected type: write the type on the `let`, or give field values whose types settle every type parameter"))
+        matching.ok_or_else(|| {
+            let names = self.record_parameters(name).unwrap_or_default();
+            let written = names.iter().position(|n| n.contains(['.', '#'])).unwrap_or(names.len());
+            let params = names[..written].join(", ");
+            error(format!("generic record constructor requires a matching concrete expected type: the fields and uses do not determine `{name}<{params}>`. Write its type on the `let` or supply typed fields"))
+        })
     }
     /// A generic record's type from the types of the values given for its fields, when they
     /// settle every type parameter: `Pack(data, 0)` with `data` a `allocation<U64>` is a

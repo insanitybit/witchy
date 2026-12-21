@@ -1,0 +1,6 @@
+import console
+fn make() -> U8:
+    let n = 256
+    return n
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(make()))

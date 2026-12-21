@@ -1,0 +1,11 @@
+import console
+type Pair<A, B>:
+    left: A
+    right: B
+fn calc() -> U64:
+    let pair = Pair(256, 23)
+    let left: U8 = pair.left
+    let right: U16 = pair.right
+    return U8.to_u64(left) + U16.to_u64(right)
+fn main(out: Console<Write>):
+    out.print_int(calc())

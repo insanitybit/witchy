@@ -1,0 +1,13 @@
+import console
+type Item<T>:
+    Full(T)
+    Empty
+fn show(x: Item<U8>) -> U64:
+    match x:
+        Full(n):
+            return U8.to_u64(n)
+        Empty:
+            return 42
+fn main(out: Console<Write>):
+    let item = Empty
+    out.print_int(0)

@@ -4,6 +4,11 @@ mod later_use;
 // annotation. Keep the context test consistent for bindings and hints.
 pub(super) fn needs_context(e: &Diagnostic) -> bool {
     e.message.starts_with("generic call has ambiguous type arguments")
+        || e.message.starts_with("generic record constructor requires a matching concrete expected type")
+        || e.message.starts_with("a variant of a generic type needs its type from the context")
+        || e.message.starts_with("a `.Tag` value takes its type")
+        || e.message.contains("is a variant of more than one type")
+        || e.message.starts_with("Result constructors require a concrete expected Result type")
         || e.message.contains("is already a reference: pass")
 }
 

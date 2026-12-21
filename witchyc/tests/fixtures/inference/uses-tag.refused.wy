@@ -1,0 +1,10 @@
+import console
+fn extract(x: .[Full(U8) | Empty]) -> U8:
+    match x:
+        .Full(n):
+            return n
+        .Empty:
+            return 0
+fn main(out: Console<Write>):
+    let item = .Full(256)
+    out.print_int(U8.to_u64(extract(item)))

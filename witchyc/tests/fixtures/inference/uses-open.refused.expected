@@ -1,0 +1,2 @@
+generic record constructor requires a matching concrete expected type
+the fields and uses do not determine `Event<T>`

@@ -1,0 +1,6 @@
+import console
+fn show_number(n: &[U8; 2]) -> U64:
+    return U8.to_u64(n[0])
+fn main(out: Console<Write>):
+    let array = [42, 256]
+    out.print_int(show_number(&array))

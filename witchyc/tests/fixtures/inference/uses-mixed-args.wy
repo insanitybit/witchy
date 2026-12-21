@@ -1,0 +1,10 @@
+import console
+fn pick<T>(x: T, y: T) -> T:
+    return x
+fn demand() -> U8:
+    let n = 42
+    let m = 21
+    let rest = pick(n, m)
+    return rest
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(demand()))

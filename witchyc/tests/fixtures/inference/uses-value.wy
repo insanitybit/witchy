@@ -1,0 +1,8 @@
+import console
+fn keep<T: Any>(v: T) -> T:
+    return v
+fn make() -> U8:
+    let n = keep(42)
+    return n
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(make()))

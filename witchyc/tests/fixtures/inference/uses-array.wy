@@ -1,0 +1,11 @@
+import console
+type Event<T>:
+    value: T
+fn show(x: &Event<U8>) -> U64:
+    return U8.to_u64(x.value)
+fn emit(x: &[Event<U8>; 2]) -> U64:
+    return show(&x[1])
+fn main(out: Console<Write>):
+    let event = Event(42)
+    let xs = [event, event]
+    out.print_int(emit(&xs))

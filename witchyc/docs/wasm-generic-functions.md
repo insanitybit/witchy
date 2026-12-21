@@ -128,6 +128,22 @@ parameter `&mut Vec<T>` fixes the element type to U64. Inference stays
 within the current function.
 See [the branch and helper examples](../tests/fixtures/inference/receiver.wy).
 
+A later use can also fix a record or a variant. For example, if
+`show` expects `&Event<U8>`, then `let event = Event(42)` followed by
+`show(&event)` makes an `Event<U8>`. Using `256` in its place fails at
+the literal. Using the value as both `Event<U16>` and `Event<U8>`
+fails in [either](../tests/fixtures/inference/uses-branch.refused.wy)
+[order](../tests/fixtures/inference/uses-swapped.refused.wy). With no
+use that determines `T`, annotate the record binding.
+
+The context can pass through a [chain of calls](../tests/fixtures/inference/uses-chain.wy),
+through [separate field reads](../tests/fixtures/inference/uses-pair.wy)
+or back from an [indexed element](../tests/fixtures/inference/uses-indexed.wy).
+An unannotated number can therefore take its width from the declared
+result of the enclosing function, even through `let n = keep(42)`
+where `keep<T>(x: T)` returns `T`. Writing `keep<U64>(42)` fixes it to
+`U64`. Choosing a width inserts no narrowing conversion.
+
 ## Type arguments written at a call
 
 `zero<U64>()`, `Box.of<U64>(4)` and `box.or<Bool>(true)` give a call its type arguments.

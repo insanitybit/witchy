@@ -1,0 +1,12 @@
+import console
+type Event<T>:
+    value: T
+impl<T> Event<T>:
+    fn keep<U: Any>(self: &Event<T>, x: U) -> U:
+        return x
+fn run(e: &Event<U64>) -> U8:
+    let item = e.keep<U64>(42)
+    return item
+fn main(out: Console<Write>):
+    let e: Event<U64> = Event(11)
+    out.print_int(U8.to_u64(run(&e)))

@@ -1,0 +1,6 @@
+import console
+type Event<T>:
+    value: T
+fn main(out: Console<Write>):
+    let event = Event(42)
+    out.print_int(0)

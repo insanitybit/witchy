@@ -9873,3 +9873,17 @@ The latter reads the bound that introduced the parameter. This
 distinction applies to an override, a default that mentions an override,
 and a method signature or local annotation. Static calls still dispatch
 through the implementing type.
+
+## Later uses and integer defaults
+
+Collect expected types along local dependencies before defaulting an
+unconstrained integer to U64. Each use of a local can send its expected
+type back through the initializer in the scope where it was written.
+A match binding denotes the selected payload, including the success
+arm of `?`. An unresolved record or variant still needs determining
+fields, a later use or an annotation. Keep explicit arguments fixed.
+
+Only expression and signature information participates in this search.
+Use the ordinary ordered check for argument evaluation, brands, loans,
+disposal and proof obligations. It also checks every branch against the
+chosen type, so a conflict cannot be hidden by visitation order.
