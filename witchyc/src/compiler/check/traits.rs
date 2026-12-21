@@ -74,8 +74,17 @@ impl Checker<'_> {
         }
         if let Some((found,_)) = self.select(&premise.name,ty,arguments)? {
             let key = found.method(&format!("#const#{}",required.item));
-            if let Some(n)=self.signatures.get(&key).and_then(|s|s.associated_value)
-                && (required.lo..=required.hi).contains(&n) { return Ok(()); }
+            if let Some(sig) = self.signatures.get(&key)
+                && let Some(n) = sig.associated_value {
+                if (required.lo..=required.hi).contains(&n) { return Ok(()); }
+                let show = |v: u64| if sig.result == Ty::Bool { (v != 0).to_string() } else { v.to_string() };
+                let expected = if required.lo == required.hi { show(required.lo) }
+                    else { format!("{}..={}", required.lo, required.hi) };
+                let receiver = self.layouts.type_name(ty)?;
+                return Err(Diagnostic::new("W0402", 0..0, format!(
+                    "associated constant `{}.{}` for `{receiver}` expected {expected}, found {}",
+                    premise.name, required.item, show(n))));
+            }
         }
         Err(error(format!("associated constant `{}.{}` must be in {}..={}",premise.name,required.item,required.lo,required.hi)))
     }

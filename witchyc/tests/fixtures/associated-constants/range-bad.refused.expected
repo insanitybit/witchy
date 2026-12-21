@@ -1,1 +1,1 @@
-associated constant `Spec.WIDTH` must be in 16..=48
+associated constant `Spec.WIDTH` for `Small` expected 16..=48, found 64
