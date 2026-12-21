@@ -1,0 +1,15 @@
+import console
+import vec
+type Sink<T>:
+    first: T
+impl<T> Sink<T>:
+    fn fill(self: &Sink<T>, a: &Allocator, dst: &mut Vec<T>):
+        let _ = dst.push_mut(a, self.first)
+fn main(console: Console<Write>, allocator: Allocator):
+    let sink: Sink<U64> = Sink(42)
+    let mut entries = Vec.new()
+    let count = entries.len()
+    sink.fill(&allocator, &mut entries)
+    let other: Sink<Bool> = Sink(true)
+    other.fill(&allocator, &mut entries)
+    entries.close()

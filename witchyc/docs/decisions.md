@@ -9396,3 +9396,9 @@ The element must be a copied family parameter. Resolve a length
 against the family's own length binders. Apply the default only
 after selecting an implementation that omits its equation. Each
 application still passes the ordinary layout and disposal checks.
+
+When a later method takes the open binding as an argument, the
+receiver can determine that parameter's type. Use a unique method
+of a known receiver and substitute only what the receiver settles.
+The ordered check still resolves visibility, argument order, loans
+and effects. A second receiver imposing a different type fails.

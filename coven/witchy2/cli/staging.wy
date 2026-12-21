@@ -184,7 +184,7 @@ fn hash(shell: &Shell, path: &str, reason: &str) -> Result<String, U64>:
 // The first lines of a worker's reply, which has exactly this many.
 fn lines(shell: &Shell, bytes: Vec<U8>, count: U64) -> Result<Vec<String>, U64>:
     let text = shell.without_newline(bytes)?
-    let mut lines: Vec<String> = Vec.new()
+    let mut lines = Vec.new()
     let mut from: U64 = 0
     for at in 0..text.byte_len() + 1:
         if at == text.byte_len() || text.byte_or_end(at) == 10:

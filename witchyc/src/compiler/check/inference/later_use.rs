@@ -263,6 +263,17 @@ impl<'a> Constraints<'a> {
                 if let E::Field(receiver, method) = &callee.kind
                     && matches!(&receiver.kind, E::Name(n) if self.refers_to_binding(n))
                     && let Some(ty) = self.method(checker, method, args, expected)? { return Ok(Some(ty)); }
+                // The open value can be a method argument. Use the
+                // already checked receiver to instantiate the parameter
+                // types without taking a second loan of the receiver.
+                if let E::Field(receiver, method) = &callee.kind
+                    && let E::Name(name) = &receiver.kind
+                    && !self.locals.iter().any(|(n, ..)| *n == name)
+                    && args.iter().any(|arg| alias(arg).is_some_and(|n| self.refers_to_binding(n)))
+                    && let Some(known) = checker.hint(receiver)
+                    && let Some(ty) = self.method_argument(checker, known, method, args)? {
+                    return Ok(Some(ty));
+                }
                 if let E::Name(function) = &callee.kind
                     && !checker.scope.contains_key(function)
                     && !self.locals.iter().any(|(n, ..)| *n == function)
@@ -312,6 +323,28 @@ impl<'a> Constraints<'a> {
             },
             E::Repeat(x, _) | E::Inject(_, Some(x)) => return self.expr(checker, x, None),
             _ => {}
+        }
+        Ok(None)
+    }
+
+    fn method_argument(&self, checker: &mut Checker<'_>, known: Ty, method: &str, args: &'a [a::Expr]) -> Result<Option<Ty>> {
+        let referent = |ty: Ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other };
+        let actual = referent(known);
+        let Some(owner) = checker.layouts.nominal(actual) else { return Ok(None) };
+        let mut candidates = checker.signatures.implementations(owner, method);
+        let Some((_, sig)) = candidates.next() else { return Ok(None) };
+        if candidates.next().is_some() || sig.params.len() != args.len() + 1 { return Ok(None); }
+        drop(candidates);
+        let mut solved = vec![None; sig.generics.len()];
+        if checker.layouts.unify(referent(sig.params[0]), actual, sig.definition, &mut solved).is_err() {
+            return Ok(None);
+        }
+        for (arg, &param) in args.iter().zip(&sig.params[1..]) {
+            if alias(arg).is_some_and(|n| self.refers_to_binding(n))
+                && let Some(ty) = checker.layouts.partial(param, sig.definition, &solved)?
+                && checker.layouts.declared_name(referent(ty)).as_deref() == Some(self.owner) {
+                return Ok(Some(referent(ty)));
+            }
         }
         Ok(None)
     }

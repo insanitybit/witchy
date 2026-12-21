@@ -115,7 +115,11 @@ it through [an identity function](../tests/fixtures/inference/later-nested.wy)
 to a consumer of `Vec<Bool>`. When pushing the result of a
 [local closure](../tests/fixtures/inference/later-chain.wy), a declared
 result independent of the captures can settle the element type as well.
-Inference stays within the current function.
+A [method on a known receiver](../tests/fixtures/inference/method-argument.wy)
+can also determine a vector passed as an argument. For example, calling
+`sink.fill(&allocator, &mut entries)` on a `Sink<U64>` with a final
+parameter `&mut Vec<T>` fixes the element type to U64. Inference stays
+within the current function.
 See [the branch and helper examples](../tests/fixtures/inference/receiver.wy).
 
 ## Type arguments written at a call

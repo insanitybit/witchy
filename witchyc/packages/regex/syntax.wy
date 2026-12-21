@@ -316,7 +316,7 @@ impl<'a> Parser<'a>:
         let mut negative = self.peek() == 'P'
         if !self.bump_skip():
             return Err(fail((*self).at, ESCAPE_ENDED))
-        let mut name: Vec<U8> = Vec.new()
+        let mut name = Vec.new()
         if self.peek() == '{':
             while self.bump_skip() && self.peek() != '}':
                 // A character that is not ASCII is in no name, and is dropped as the spaces are.

@@ -144,7 +144,7 @@ pub fn test(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
             index += 1
     let chosen = named != given.len()
     let project = enter(shell, if chosen: given.cell(named).as_str() else: ".")?
-    let mut words: Vec<String> = Vec.new()
+    let mut words = Vec.new()
     if selector != given.len():
         copy(shell, &mut words, given.cell(selector).as_str())?
         copy(shell, &mut words, given.cell(selector + 1).as_str())?
@@ -326,7 +326,7 @@ fn run_case(shell: &Shell, suite: &Project, case: &str, work: &str) -> Result<()
     let target = plan_value(shell, case, "project")?
     let planned_key = plan_value(shell, case, "key")?
     let key = first_line(shell, &planned_key)?
-    let mut words: Vec<String> = Vec.new()
+    let mut words = Vec.new()
     while true:
         let number = shell.number(words.len())?
         let path = shell.text("${case}/arg-${number.as_str()}")?
