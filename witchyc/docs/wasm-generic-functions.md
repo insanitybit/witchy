@@ -260,9 +260,27 @@ borrow that the caller could no longer see.
 
 Lengths here are U64 arguments. The supported length equations are
 arrays and boxed arrays using a length parameter directly. The fixed
-array and total layout limits still apply. A family combining type
-parameters with lifetimes or length-dependent trait guarantees needs
-further checking and is currently refused.
+array and total layout limits still apply. A length-dependent trait
+guarantee still needs a symbolic witness and is currently refused.
+
+### Borrowing from a typed family
+
+A [lending window](../tests/fixtures/typed-family/window.wy) can
+declare `type Item<'a, T, const N: U64> where Self: 'a`. The
+implementation can name its parameters differently and give
+`type Item<'step, E, const M: U64> = &'step [E; M]`. An application
+must give the lifetime first. A shared borrow of the element itself
+also works. The element must be a copied parameter.
+
+Two applications with the same element and length can use different
+[origins](../tests/fixtures/typed-family/origin-first.wy). Returning
+the first keeps the first input lent while the caller uses the
+result. Returning the second in its place requires an outlives
+relationship. A [record field](../tests/fixtures/typed-family/read.wy)
+must carry the origin through the enclosing record's lifetime.
+The supported mixed families use one lifetime and an explicit
+equation. Mutable outputs, nested loans, defaults and additional
+output bounds on these mixed families remain unsupported.
 
 ### Borrowing a dynamic interface
 

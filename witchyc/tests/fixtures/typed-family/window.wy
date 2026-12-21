@@ -1,0 +1,18 @@
+import console
+trait Source:
+    type Item<'a, T, const N: U64> where Self: 'a
+    fn lend<'s, T: 'static>(self: &Self, x: &'s [T; 2]) -> Self.Item<'s, T, 2>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'step, E, const M: U64> = &'step [E; M]
+    fn lend<'s, E: 'static>(self: &Echo, x: &'s [E; 2]) -> &'s [E; 2]:
+        return x
+fn keep<'a, S: Source, T: 'static>(s: &S, x: &'a [T; 2]) -> S.Item<'a, T, 2>:
+    return s.lend(x)
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut n: [U64; 2] = [1, 42]
+    let v = keep(&s, &n)
+    console.print_int((*v)[1])
+    n[1] = 0

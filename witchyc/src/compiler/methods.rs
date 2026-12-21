@@ -674,8 +674,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             listed.push(method.clone());
         }
         for (index, output) in outputs.iter().enumerate() {
-            if !output.parameters.is_empty() && !output.lifetimes.is_empty() {
-                return Err(refuse(&output.span,"a typed family currently needs separate lifetime binders"));
+            if !output.parameters.is_empty() && !output.lifetimes.is_empty()
+                && (output.lifetimes.len() != 1 || output.default.is_some() || !output.bounds.is_empty()) {
+                return Err(refuse(&output.span, "a lending typed family needs one lifetime and an explicit equation without additional bounds"));
             }
             if outputs[..index].iter().any(|other| other.name == output.name) || generics.contains(&output.name) { return Err(refuse(&output.span, "a trait declares each associated type once, under a name none of its type parameters has")); }
         }

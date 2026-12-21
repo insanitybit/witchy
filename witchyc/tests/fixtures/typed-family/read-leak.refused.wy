@@ -1,0 +1,20 @@
+import console
+trait Source:
+    type Item<'a, T> where Self: 'a
+    fn lend<'s, T: 'static>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E: 'static>(self: &Echo, x: &'s E) -> &'s E:
+        return x
+type Held<'a, S: Source>:
+    source: S
+    value: S.Item<'a, U64>
+fn read<'a, S: Source>(h: Held<'a, S>) -> S.Item<'static, U64>:
+    return h.value
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut n: U64 = 42
+    let v: Held<Echo> = Held(s, &n)
+    console.print_int(*read(v))

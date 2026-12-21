@@ -109,6 +109,38 @@ theorem default_origin {fallback : Term} {choice : Selection} {args : Args} {ty 
 
 example : resolve (.param 0) .unknown = none := rfl
 
+-- The selected equation gives a representation. Its occurrence
+-- supplies the lifetime. Two occurrences may share the first and
+-- must still retain their own input origins.
+structure Loan where
+  scope : Nat
+  input : Nat
+  deriving DecidableEq
+
+def lend (args : Args) (expr : Term) (origin : Loan) : Option (Loan × Ty) :=
+  (eval args expr).map (fun t => (origin, t))
+
+theorem origin_iff {args : Args} {expr : Term} {input output : Loan} {ty : Ty} :
+    lend args expr input = some (output, ty) ↔ input = output ∧ Gives args expr ty := by
+  constructor
+  · unfold lend
+    cases h : eval args expr with
+    | none => simp
+    | some t =>
+      intro eq
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj eq)
+      exact ⟨rfl, sound h⟩
+  · rintro ⟨rfl, derivation⟩
+    simp [lend, complete derivation]
+
+theorem no_exchange {args : Args} {expr : Term} {x y : Loan} {ty : Ty}
+    (different : x ≠ y) : lend args expr x ≠ some (y, ty) := by
+  intro success
+  exact different (origin_iff.mp success).1
+
+example : lend ⟨[.scalar 64], [2]⟩ (.array (.param 0) 0) ⟨1,0⟩ =
+    some (⟨1,0⟩, .array (.scalar 64) 2) := by decide
+
 end Family
 
 open Family

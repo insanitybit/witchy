@@ -9411,3 +9411,14 @@ An implementation checks against its selected equation with the
 method arguments substituted. The effect analysis and concrete call
 both pass only the implementation and method parameters to its body.
 The trait signature still controls which borrows can escape.
+
+### Separate the representation of a typed family from its loan
+
+An explicit shared equation can bind a lifetime before the type
+and length parameters. Restrict the result to a reference to the
+copied input or an array of that input. The reference must name
+the family's own binder. The representation slot depends on the
+type and length arguments. Each written occurrence carries its own
+lifetime through the signature or a field. Adding the receiver's
+generic lifetime to every occurrence would incorrectly permit a
+function promising the first input's lifetime to return the second.

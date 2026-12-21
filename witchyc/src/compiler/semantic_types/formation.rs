@@ -166,12 +166,15 @@ impl Types {
             let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
             let inputs = self.apply_data(&projection.arguments, &data.parameters, &given)?;
             let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.lengths, &projection.name, own.as_ref(), 0)?;
-            if self.lends(actual) || matches!(actual, Ty::Borrow { .. }) {
+            let lending = matches!(&projection.ty, a::Type::Named(slot, inner)
+                if inner.is_empty() && slot.contains("#familyL") && data.parameters.get(given.len()) == Some(slot)
+                    && data.bounds[given.len()].iter().any(|b| b == crate::compiler::check::LENT));
+            if !lending && (self.lends(actual) || matches!(actual, Ty::Borrow { .. })) {
                 return Err(error("a projected field that borrows needs an explicit lifetime origin"));
             }
             if let a::Type::Named(slot, inner) = &projection.ty
                 && inner.is_empty() && data.parameters.get(given.len()) == Some(slot) {
-                self.associated_argument(actual, data.any[given.len()], false)?;
+                self.associated_argument(actual, data.any[given.len()], lending)?;
                 given.push(actual);
             } else {
                 let expected = self.ty_in(&projection.ty, IMPL, &data.parameters)?;
@@ -182,7 +185,10 @@ impl Types {
         }
         if given.len() != data.parameters.len() { return Err(error("unresolved data projection")); }
         for (index, &ty) in given.iter().enumerate().skip(data.arity) {
-            for bound in &data.bounds[index] { self.require_data(impls, ty, bound, &data.parameters, &given)?; }
+            for bound in &data.bounds[index] {
+                if bound == crate::compiler::check::LENT { continue; }
+                self.require_data(impls, ty, bound, &data.parameters, &given)?;
+            }
         }
         Ok(given)
     }

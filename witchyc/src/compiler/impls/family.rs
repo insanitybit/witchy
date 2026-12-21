@@ -15,6 +15,7 @@ pub(in crate::compiler) struct Family {
     pub name: String,
     pub kinds: Vec<bool>,
     pub lengths: usize,
+    shared: bool,
     body: FamilyBody,
     pub any: bool,
 }
@@ -36,6 +37,12 @@ impl Family {
         let typed = params.iter().filter(|(_, k)| *k != FamilyKind::Length);
         let names = i.parameters.iter().cloned().chain(typed.clone().map(|(n, _)| n.clone())).collect::<Vec<_>>();
         let kinds = typed.map(|(_, k)| *k == FamilyKind::Any).collect::<Vec<_>>();
+        // The equation reader has already matched the outer shared
+        // borrow to the family binder. No nested origins are admitted.
+        let (shared, body) = match body {
+            a::Type::Borrow { mutable: false, inner, .. } => (true, inner.as_ref()),
+            _ => (false, body),
+        };
         let boxed = matches!(body,a::Type::Named(n,args) if n == "Box" && args.len() == 1);
         let inner = match body {
             a::Type::Named(_, args) if boxed => &args[0],
@@ -46,6 +53,10 @@ impl Family {
             _ => None,
         };
         let written = array.map_or(body, |(_, elem)| elem);
+        if shared && (boxed || !matches!(written, a::Type::Named(n, args) if args.is_empty() &&
+            params.iter().any(|(p,k)| p == n && *k == FamilyKind::Copy))) {
+            return Err(fail("a lending typed family borrows a copied parameter or an array of it"));
+        }
         let ty = layouts.ty_in(written, IMPL, &names)?;
         let owns = |index: usize| {
             if index < i.any.len() { i.any[index] } else { kinds.get(index - i.any.len()).copied().unwrap_or(true) }
@@ -73,7 +84,7 @@ impl Family {
             layouts.associated_argument(ty, *any, false)?;
             FamilyBody::Value(ty)
         };
-        Ok(Family { name: name.to_string(), kinds, lengths: lengths.len(), body, any: *any })
+        Ok(Family { name: name.to_string(), kinds, lengths: lengths.len(), shared, body, any: *any })
     }
 
     pub(super) fn instantiate(
@@ -101,7 +112,12 @@ impl Family {
                 if boxed { types.boxed_value(array)? } else { array }
             }
         };
-        types.associated_argument(actual, self.any, false)?;
+        let actual = if self.shared {
+            let pointee = crate::compiler::logical_body::Pointee::from_ty(actual)
+                .ok_or_else(|| error("a lending family needs a referenceable element".into()))?;
+            Ty::Borrow { mutable: false, pointee }
+        } else { actual };
+        types.associated_argument(actual, self.any, self.shared)?;
         Ok(actual)
     }
 }

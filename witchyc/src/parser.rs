@@ -1006,9 +1006,6 @@ impl Parser {
             params.push((name,kind));
             Ok(())
         })?;
-        if !regions.is_empty() && !params.is_empty() {
-            return Err(Diagnostic::new("W0100", at.clone(), "a typed family needs a separate lifetime origin"));
-        }
         Ok((regions,params))
     }
     /// A lifetime parameter declared here: not `'_` or `'static`, and not twice in one list or
@@ -1993,11 +1990,14 @@ impl Parser {
                     self.generic_scope.extend(parameters.iter().map(|(n, kind)| if *kind == FamilyKind::Length { format!("#length#{n}") } else { n.clone() }));
                     if !self.symbol("=") { return Err(Diagnostic::new("W0100", method_span, "an impl gives each associated type of its trait: `type Name = Type`")); }
                     let scope = self.lifetime_scope.len();
-                    self.lifetime_scope.extend(lifetimes);
+                    self.lifetime_scope.extend(lifetimes.iter().cloned());
                     let given = if self.keyword("impl") { self.opaque_result() } else { self.ty() };
                     self.lifetime_scope.truncate(scope);
                     self.generic_scope.truncate(outer);
-                    let given = family_equation(given?, parameters);
+                    let mut given = family_equation(given?, parameters);
+                    if let Type::Named(marker, parts) = &mut given && marker == "#Family" {
+                        parts.splice(1..1, lifetimes.into_iter().map(Type::Lifetime));
+                    }
                     self.expect(Kind::Newline)?;
                     outputs.push((name, given, method_span));
                     continue;

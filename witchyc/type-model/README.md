@@ -81,7 +81,7 @@ relate evaluation to inductive rules for parameter, array and box
 terms. `separate_lengths` distinguishes applications at two lengths.
 The offline comparison reads the actual compiler layout for the
 inline and boxed policies at 16 and 64. The model assumes the supplied
-lookup and excludes machine layout, element validity, borrowing,
+lookup and excludes machine layout, element validity, loan checking,
 destruction and trait implementation correctness.
 
 ## Calls through borrowed interfaces
@@ -147,3 +147,9 @@ The family comparison includes explicit, overridden and omitted
 equations. `Family.default_origin` distinguishes applying a selected
 override from applying a default. An unknown selection has no result.
 The premise that an implementation was selected still needs evidence.
+
+`Family.origin_iff` relates a shared result to its supplied origin
+and the family derivation. `Family.no_exchange` rules out a different
+origin for the same representation. These statements assume a
+correctly scoped input. The lifetime reader, aliasing, subtyping,
+outlives checking and field lowering need separate justification.

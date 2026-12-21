@@ -18,6 +18,20 @@ pub(super) fn equation<'a>(
     let Some((value, params)) = parts.split_first() else {
         return Err(refuse(at, "missing family equation"));
     };
+    let params = match (item.lifetimes.as_slice(), params) {
+        ([_], [a::Type::Lifetime(step), rest @ ..]) => {
+            if !matches!(value, a::Type::Borrow { lifetime: Some(origin), mutable:false, inner }
+                if origin == step && !inner.names_lifetime()) {
+                return Err(refuse(at, "a lending family must return a shared reference tied to its own lifetime"));
+            }
+            rest
+        }
+        ([], _) if matches!(value, a::Type::Borrow { .. }) => {
+            return Err(refuse(at, "a borrowing family output needs a lifetime origin"));
+        }
+        ([], _) => params,
+        _ => return Err(refuse(at, "missing family lifetime in impl")),
+    };
     if params.len() != item.parameters.len() {
         return Err(refuse(at, "impl family arity must match its trait"));
     }
@@ -103,10 +117,12 @@ impl Applications<'_> {
                                 }
                             });
                         }
-                        self.application(&mut a::Type::Named(format!("{root}.{}", projection.name), inputs))?;
+                        // The declaration retains each field's lifetime.
+                        // Here we only need its type and length substitution.
+                        self.application(&mut a::Type::Named(format!("{root}.{}", projection.name), inputs), true)?;
                     }
                 }
-                self.application(ty)?;
+                self.application(ty, false)?;
             }
             a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } => {
                 self.read(inner)?
@@ -126,7 +142,7 @@ impl Applications<'_> {
         Ok(())
     }
 
-    fn application(&mut self, ty: &mut a::Type) -> Result<(), Diagnostic> {
+    fn application(&mut self, ty: &mut a::Type, layout_only: bool) -> Result<(), Diagnostic> {
         let a::Type::Named(path, args) = ty else { return Ok(()) };
         let Some((root, name)) = path.rsplit_once('.') else { return Ok(()) };
         let Some(i) = self.generics.iter().position(|n| n == root) else { return Ok(()) };
@@ -139,11 +155,16 @@ impl Applications<'_> {
             }
         }
         let Some((bound, decl, item)) = found else { return Ok(()) };
+        let region_count = if layout_only { 0 } else { item.lifetimes.len() };
+        let (regions, args) = args.split_at_checked(region_count)
+            .filter(|(ls,_)| ls.iter().all(|l| matches!(l, a::Type::Lifetime(_))))
+            .ok_or_else(|| refuse(self.at, "missing lifetime argument for lending family"))?;
         if args.len() != item.parameters.len() || args.iter().any(|t| matches!(t, a::Type::Lifetime(_))) {
             return Err(refused(self.at, format!("`{path}` needs {} arguments", item.parameters.len())));
         }
         let (head, mut inputs, _) = crate::parser::parse_bound(bound)?;
         let mut required = item.bounds.clone();
+        if !item.lifetimes.is_empty() { required.push(crate::compiler::check::LENT.to_string()); }
         if required.iter().any(|b| b.contains('<')) {
             let mut map = BTreeMap::from([("Self".to_string(), a::Type::Named(root.to_string(), vec![]))]);
             map.extend(decl.generics.iter().cloned().zip(inputs.iter().cloned()));
@@ -181,10 +202,13 @@ impl Applications<'_> {
                 && p.arguments == inputs
                 && p.lengths == lengths
         }) {
-            *ty = prior.ty.clone();
+            let mut result = prior.ty.clone();
+            if let a::Type::Named(_, args) = &mut result { args.extend_from_slice(regions); }
+            *ty = result;
             return Ok(());
         }
-        let slot = format!("{path}#family{}", self.projections.len());
+        let kind = if item.lifetimes.is_empty() { "#family" } else { "#familyL" };
+        let slot = format!("{path}{kind}{}", self.projections.len());
         widen(&slot, &mut required, self.traits, self.at)?;
         self.generics.push(slot.clone());
         self.any.push(item.any);
@@ -198,7 +222,9 @@ impl Applications<'_> {
             name: name.to_string(),
             ty: result.clone(),
         });
-        *ty = result;
+        let mut applied = result;
+        if let a::Type::Named(_, args) = &mut applied { args.extend_from_slice(regions); }
+        *ty = applied;
         Ok(())
     }
 }
@@ -238,7 +264,12 @@ pub(super) fn instantiate(parts: &[a::Type], args: &[a::Type]) -> Option<a::Type
     let (body, binders) = parts.split_first()?;
     if args.len() != binders.len() { return None; }
     let mut slots = BTreeMap::new();
+    let mut origin = None;
     for (binder, arg) in binders.iter().zip(args) {
+        if let (a::Type::Lifetime(_), a::Type::Lifetime(region)) = (binder, arg) {
+            origin = Some(region.clone());
+            continue;
+        }
         let a::Type::Named(name, flags) = binder else { return None };
         if matches!(flags.as_slice(), [a::Type::Named(kind, _)] if kind == "U64") {
             let a::Type::Named(n, _) = arg else { return None };
@@ -248,5 +279,10 @@ pub(super) fn instantiate(parts: &[a::Type], args: &[a::Type]) -> Option<a::Type
             slots.insert(name.clone(), arg.clone());
         }
     }
-    Some(for_type(body, &slots))
+    let mut result = for_type(body, &slots);
+    if let Some(region) = origin {
+        let a::Type::Borrow { lifetime, .. } = &mut result else { return None };
+        *lifetime = Some(region);
+    }
+    Some(result)
 }

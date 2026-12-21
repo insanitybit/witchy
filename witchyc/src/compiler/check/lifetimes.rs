@@ -806,9 +806,15 @@ impl Walk<'_> {
                 let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
                 // A type parameter, or one's associated type; `Self.Item<'a>` names `'a` too.
                 if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && (self.generics.iter().any(|g| g == name) || self.generics.iter().any(|g| g == root)) {
-                    out.parameters.push(root.to_string());
-                    out.parameter_vars.push(self.v);
-                    out.spelled.push(name.clone());
+                    // A lending typed family is restricted to a shared
+                    // reference with a single explicit origin. Reusing
+                    // its representation slot at two different lifetimes
+                    // must not identify those origins.
+                    if arguments.is_empty() || !name.contains("#familyL") {
+                        out.parameters.push(root.to_string());
+                        out.parameter_vars.push(self.v);
+                        out.spelled.push(name.clone());
+                    }
                     for argument in arguments {
                         if let a::Type::Lifetime(l) = argument { let l = if l == "'_" { self.fresh() } else { l.clone() }; out.push(l, false, None, self.v); }
                     }
