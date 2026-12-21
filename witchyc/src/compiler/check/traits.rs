@@ -141,6 +141,9 @@ impl Checker<'_> {
             let hint = if once { ": it takes over a value it names, so it is run once; pass it where `once fn` is asked for (`F: Any + once fn(...) -> R`)".to_string() } else { hint };
             error(format!("`{written}` does not implement `{wanted}`{whose}{hint}"))
         };
+        // A lending output carries its source loan even when opaque.
+        // This internal kind never grants a callable trait method.
+        if name == super::LENT { return Ok(()); }
         if self.layouts.opaque_return_parts(ty).is_some() {
             return if self.layouts.opaque_bound(ty, name, arguments)?.is_some() {
                 Ok(())
@@ -174,7 +177,6 @@ impl Checker<'_> {
             }
             return Ok(());
         }
-        if name == super::LENT { return Ok(()); }
         if self.predicates.iter().any(|p| p.receiver == ty && p.name == name && p.arguments == arguments
             && (!goal.universal || p.universal || !matches!(ty, Ty::Borrow { .. }))) {
             return Ok(());

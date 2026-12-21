@@ -221,6 +221,7 @@ fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target:
 }
 
 mod defaults;
+mod opaque;
 mod projections;
 use projections::Written;
 
@@ -601,9 +602,11 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
 
 /// Replaces every `impl` block and trait by functions, in place.
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
+    let named_opaque = opaque::lower(&mut program)?;
     defaults::data(&mut program)?;
     program.key_roots = super::key_law::check(&program)?;
     if program.data_bounds.is_empty() && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
+        if named_opaque { opaque::prepare(&mut program, &BTreeMap::new())?; }
         check_cases(&mut program.declarations)?;
         return Ok(program);
     }
@@ -1113,6 +1116,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     }
     check_cases(&mut out)?;
     program.declarations = out;
+    if named_opaque { opaque::prepare(&mut program, &traits)?; }
     Ok(program)
 }
 

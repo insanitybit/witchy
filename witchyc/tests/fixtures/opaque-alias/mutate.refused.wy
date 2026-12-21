@@ -1,0 +1,24 @@
+import console
+trait Readout:
+    fn number(self: Self) -> U64
+type Hidden<'a>:
+    n: &'a U64
+impl<'a> Readout for Hidden<'a>:
+    fn number(self: Hidden<'a>) -> U64:
+        return *self.n
+trait Factory:
+    fn make<'s>(self: &'s Self) -> impl Readout + 's
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn make<'s>(self: &'s Maker) -> impl Readout + 's:
+        return Hidden(&self.n)
+fn read<F: Factory>(f: &F) -> U64:
+    let item = f.make()
+    return item.number()
+fn main(console: Console<Write>):
+    let mut maker = Maker(42)
+    let lent = maker.make()
+    maker.n = 10
+    console.print_int(lent.number())
+    console.print_int(maker.make().number())

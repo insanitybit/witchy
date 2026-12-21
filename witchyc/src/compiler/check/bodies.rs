@@ -1100,9 +1100,28 @@ fn check_bodies(
                 let arguments = sig.generics.iter().enumerate().map(|(index, _)| Ty::Param {
                     owner: sig.definition, index: index as u32,
                 }).collect();
-                checker.layouts.declare_opaque_traits(sig.definition, &f.name, public_bounds);
-                let opaque = checker.layouts.opaque_return(sig.definition, arguments, hidden);
-                wrap_opaque_returns(&mut body, opaque);
+                let opaque = if let Some((name, owner, published, expected)) = checker.layouts.named_opaque(sig.definition, &sig.generics)? {
+                    if hidden != expected && hidden != published {
+                        return Err(error(format!("producers of `{name}` disagree on its hidden type")));
+                    }
+                    if checker.layouts.lends(expected) && !f.result.names_lifetime() && f.generics.is_empty() {
+                        return Err(error("a closed opaque alias cannot hide a borrow"));
+                    }
+                    if owner != sig.definition && !sig.generics.is_empty() {
+                        let slots = (0..sig.generics.len()).map(|index| Ty::Param { owner, index: index as u32 }).collect::<Vec<_>>();
+                        for bound in &mut public_bounds {
+                            for t in bound.inputs.iter_mut().chain(bound.outputs.iter_mut().map(|(_, t)| t)) {
+                                *t = checker.layouts.substitute(*t, sig.definition, &slots)?;
+                            }
+                        }
+                    }
+                    checker.layouts.declare_opaque_traits(owner, &name, public_bounds);
+                    published
+                } else {
+                    checker.layouts.declare_opaque_traits(sig.definition, &f.name, public_bounds);
+                    checker.layouts.opaque_return(sig.definition, arguments, hidden)
+                };
+                if opaque != hidden { wrap_opaque_returns(&mut body, opaque); }
                 resolved_opaque = Some(opaque);
             }
             let expired = checker.expire_visible()?;

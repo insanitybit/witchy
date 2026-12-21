@@ -153,3 +153,50 @@ A premise for a single long borrow cannot establish this bound. Use
 each fresh lifetime once in binder order in the receiver. The names
 leave scope before the trait inputs and the next clause. These binders
 range over lifetimes only.
+
+### Giving an opaque result a name
+
+Use a named opaque type when two producers return the same private
+representation or when a record needs to hold the result.
+
+```wy
+type Numbers = impl Iterator<Item = U64>
+
+type Stream:
+    items: Numbers
+
+fn numbers(n: U64) -> Numbers:
+    return Counter(n)
+
+fn more() -> Numbers:
+    return numbers(40)
+```
+
+Here `Counter` implements `Iterator` with `Item = U64`. Users of
+`Numbers` can call `next`. A method declared only on `Counter` is
+private to the representation. Two aliases with the same bounds and
+representation still name different types.
+
+Define the representation in the alias's module. At least one producer
+must return a record constructor directly or call a function with a
+concrete result. Give each producer the alias parameters in order.
+Another function can accept a `Numbers` and return it unchanged.
+Name a borrowed capture explicitly, as in
+`type Reading<'a> = impl Read + 'a`. A caller keeps that input lent
+through the last use of the result, including after forwarding it.
+
+For a required, statically dispatched method, write the bounds in the
+trait and repeat them in each impl.
+
+```wy
+trait Factory:
+    fn make<'s>(self: &'s Self) -> impl Readout + 's
+```
+
+Each impl chooses its own representation. A generic caller may use
+`Readout` and must respect the borrow of the receiver. When callers
+need to name the family, declare `type Made<'s>: Any + Readout` and
+return `Self.Made<'s>` instead. An impl can then give
+`type Made<'s> = impl Readout + 's`. The examples in
+[the opaque fixtures](../tests/fixtures/opaque-alias/) exercise both
+forms with two different borrowing records.

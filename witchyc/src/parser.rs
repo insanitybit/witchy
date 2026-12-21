@@ -1829,7 +1829,7 @@ impl Parser {
                     if !self.symbol("=") { return Err(Diagnostic::new("W0100", method_span, "an impl gives each associated type of its trait: `type Name = Type`")); }
                     let scope = self.lifetime_scope.len();
                     self.lifetime_scope.extend(lifetimes);
-                    let given = self.ty();
+                    let given = if self.keyword("impl") { self.opaque_result() } else { self.ty() };
                     self.lifetime_scope.truncate(scope);
                     let given = given?;
                     self.expect(Kind::Newline)?;
@@ -2036,7 +2036,7 @@ impl Parser {
                 }
             }
             if !sealed && self.symbol("=") {
-                let ty = self.ty()?;
+                let ty = if self.keyword("impl") { self.opaque_result()? } else { self.ty()? };
                 self.expect(Kind::Newline)?;
                 return Ok(Declaration::Alias { name, lifetimes, generics, ty });
             }

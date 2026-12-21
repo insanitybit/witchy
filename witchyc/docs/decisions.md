@@ -9277,3 +9277,19 @@ outlives restriction on the receiver cannot select a trait impl.
 This also rules out an impl restricted by `where 'x: 'static` even
 when no method signature reveals that restriction. Type and constant
 quantification remain outside this rule.
+
+## Named opaque results and static trait returns (2026-12-20)
+
+Use one nominal identity per declaration and type substitution. Resolve
+that identity through a canonical producer. Require the same hidden
+layout from every producer, even an unused one. Forwarding an already
+opaque value preserves the wrapper. Inspect each producing body with
+the existing checks for declared bounds, cleanup, movement, authority
+and returned loans. Read the alias's explicit captures at each use.
+
+Lower an opaque result on a required static method to a private
+associated output. Each impl supplies an opaque alias. The output
+witness still has to establish every declared bound. Generated names
+here keep their written lifetime parameters. The first implementation
+requires an explicit constructor or concrete call to determine layout,
+matching capture order, and a method without its own type parameters.

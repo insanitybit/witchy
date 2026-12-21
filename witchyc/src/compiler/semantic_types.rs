@@ -218,6 +218,8 @@ pub(super) struct Types {
     /// Each brand an opening made (`brand roads.nodes() as nodes:`), with the name of what was
     /// opened, for messages (docs/design-brands.md).
     brands: Vec<(Ty, String)>,
+    opaque_aliases: BTreeMap<String, FunctionId>,
+    opaque_producers: BTreeMap<u32, String>,
     opaque_returns: BTreeMap<u32, (FunctionId, Vec<Ty>)>,
     opaque_traits: BTreeMap<u32, Vec<OpaqueBound>>,
     /// The name of each function whose result is opaque, for reports (`type_name`).
@@ -453,6 +455,19 @@ impl Types {
         *at = None;
         for d in &program.declarations {
             if let a::Declaration::Alias { name, generics, ty, .. } = d {
+                let ty = if let a::Type::Named(marker, parts) = ty && marker == "#OpaqueAlias" {
+                    let [hidden, _, producers @ ..] = parts.as_slice() else { return Err(error("missing opaque alias representation")); };
+                    for producer in producers {
+                        let a::Type::Named(key, _) = producer else { return Err(error("invalid opaque producer")); };
+                        let index = program.declarations.iter().filter_map(|d| match d {
+                            a::Declaration::Function(f) => Some(&f.name),
+                            _ => None,
+                        }).position(|n| n == key).ok_or_else(|| error("missing opaque alias producer"))?;
+                        types.opaque_aliases.entry(name.clone()).or_insert(FunctionId(index as u32));
+                        types.opaque_producers.insert(index as u32, name.clone());
+                    }
+                    hidden
+                } else { ty };
                 if reserved(name) || types.names.contains_key(name) || types.sum_names.contains_key(name) || types.variants.contains_key(name) || generics.len()>8 || types.aliases.insert(name.clone(),(generics.clone(),ty.clone())).is_some() {
                     return Err(error("duplicate or reserved type alias name"));
                 }
@@ -626,7 +641,7 @@ impl Types {
                         let mut own=generics.iter().cloned().enumerate().map(|(i,n)|(n,i)).collect();
                         self.output_slots(name, &mut own);
                         let body=self.resolve_inner(body,&own,depth+1,visits)?;
-                        if self.formation.is_some() { T::Alias(Box::new((name.clone(), args, body))) }
+                        if self.formation.is_some() || self.opaque_aliases.contains_key(name) { T::Alias(Box::new((name.clone(), args, body))) }
                         else { Self::instantiate(body,&args) } },
                     _ if self.sum_names.contains_key(name) => { let id = self.sum_names[name];
                         if args.len() != self.sum_definitions[id].parameters.len() { return Err(error("sum type argument count mismatch")); }
@@ -820,7 +835,11 @@ impl Types {
             T::Alias(alias) => {
                 let args = alias.1.iter().map(|arg| self.materialize(arg, params)).collect::<Result<Vec<_>>>()?;
                 let expanded = self.data_arguments(&alias.0, &args)?.unwrap_or(args);
-                self.materialize(&alias.2, &expanded)
+                let hidden = self.materialize(&alias.2, &expanded)?;
+                if let Some(&owner) = self.opaque_aliases.get(&alias.0) {
+                    return Ok(self.opaque_return(owner, expanded, hidden));
+                }
+                Ok(hidden)
             }
             T::Base(t) => Ok(*t),
             T::Param(id) => params.get(*id).copied().ok_or_else(|| error("unbound semantic type parameter has no concrete type")),
@@ -909,6 +928,18 @@ impl Types {
         let ty = Ty::Aggregate(id);
         self.order.push(LayoutEntry::Value(ty));
         ty
+    }
+
+    pub fn named_opaque(&mut self, definition: FunctionId, names: &[String]) -> Result<Option<(String, FunctionId, Ty, Ty)>> {
+        let Some(name) = self.opaque_producers.get(&definition.0).cloned() else { return Ok(None); };
+        let owner = self.opaque_aliases[&name];
+        if names.len() != self.aliases[&name].0.len() {
+            return Err(error("opaque producer has unresolved associated parameters"));
+        }
+        let inputs = names.iter().map(|n| a::Type::Named(n.clone(), Vec::new())).collect();
+        let published = self.ty_in(&a::Type::Named(name.clone(), inputs), definition, names)?;
+        let (_, _, hidden) = self.opaque_return_parts(published).ok_or_else(|| error("missing opaque alias layout"))?;
+        Ok(Some((name, owner, published, hidden)))
     }
 
     pub fn declare_opaque_traits(&mut self, declaration: FunctionId, function: &str, bounds: Vec<OpaqueBound>) {

@@ -288,10 +288,17 @@ impl Shapes {
             let (name, lifetimes, generics, body, span) = match declaration {
                 a::Declaration::Record { name, lifetimes, generics, fields, span, .. } => (name, lifetimes, generics, Body::Fields(fields.clone()), span.clone()),
                 a::Declaration::Sum { name, lifetimes, generics, variants, span, .. } => (name, lifetimes, generics, Body::Variants(variants.clone()), span.clone()),
-                a::Declaration::Alias { name, lifetimes, generics, ty } => (name, lifetimes, generics, Body::Alias(ty.clone()), 0..1),
+                a::Declaration::Alias { name, lifetimes, generics, ty } => {
+                    let seen = if let a::Type::Named(marker, parts) = ty && marker == "#OpaqueAlias" {
+                        parts.get(1).and_then(|bounds| opaque_captures(bounds, generics)).ok_or_else(|| refuse(&(0..1), "missing opaque captures".to_string()))?
+                    } else { ty.clone() };
+                    (name, lifetimes, generics, Body::Alias(seen), 0..1)
+                },
                 _ => continue,
             };
-            let made = span == (0..0) || name.contains('#');
+            // An opaque associated family keeps explicit lifetime arguments.
+            // A generated closure instead obtains fresh capture regions.
+            let made = span == (0..0) || (name.contains('#') && !name.starts_with("#Opaque"));
             spans.insert(name.clone(), span);
             types.insert(name.clone(), Shape { lifetimes: lifetimes.clone(), generics: generics.clone(), body, made });
         }
@@ -889,7 +896,7 @@ pub(super) fn read(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, 
     let _loan_time = crate::compiler::loan_time::span();
     let known = MEMO.with(|m| m.borrow().as_ref().and_then(|m| m.readings.get(&f.name).filter(|(at, _)| *at == f.span).map(|(_, r)| r.clone())));
     if let Some(reading) = known { return Ok(reading); }
-    let reading = match opaque_captures(f) {
+    let reading = match opaque_captures(&f.result, &f.generics) {
         Some(captures) => { let mut seen = f.clone(); seen.result = captures; std::rc::Rc::new(read_once(&seen, params, result, shapes, layouts, true)?) }
         None => std::rc::Rc::new(read_once(f, params, result, shapes, layouts, false)?),
     };
@@ -915,8 +922,8 @@ fn names_generic(t: &a::Type, generics: &[String]) -> bool {
 /// that borrows at each lifetime its bounds name (`'a`, `'b`; `'_` elided as any result is), and a
 /// value of each of the function's type parameters, which the hidden type may hold whether or not
 /// a bound names them (Rust's rule: type parameters are captured, lifetimes only where named).
-fn opaque_captures(f: &a::Function) -> Option<a::Type> {
-    let a::Type::Named(marker, bounds) = &f.result else { return None };
+fn opaque_captures(result: &a::Type, generics: &[String]) -> Option<a::Type> {
+    let a::Type::Named(marker, bounds) = result else { return None };
     if marker != "#OpaqueResult" { return None; }
     let mut fields: Vec<(String, a::Type)> = Vec::new();
     for bound in bounds {
@@ -931,7 +938,7 @@ fn opaque_captures(f: &a::Function) -> Option<a::Type> {
         };
         fields.push((format!("#{}", fields.len()), held));
     }
-    for g in &f.generics { fields.push((format!("#{}", fields.len()), a::Type::Named(g.clone(), Vec::new()))); }
+    for g in generics { fields.push((format!("#{}", fields.len()), a::Type::Named(g.clone(), Vec::new()))); }
     Some(a::Type::Record(fields))
 }
 fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types, opaque: bool) -> Result<Reading> {

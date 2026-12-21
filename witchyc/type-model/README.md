@@ -66,3 +66,10 @@ implementation domains. `check_iff` and `use_at` characterize universal
 coverage for legal steps. `no_escape` excludes a later name from a
 checked outer assignment. The model does not derive these domains
 from impl headers or cover reference validity after lowering.
+
+`Opaque.lean` checks that at a given declaration and argument list,
+each producer gives the same representation and all required witnesses.
+`sound`, `agree` and `distinct` prove those properties of publication.
+Resolved types and witnesses are inputs. The fragment does not verify
+trait implementations, the layout choice, lifetime capture or the
+translation of a method result into an associated output.

@@ -1,0 +1,26 @@
+import console
+import option
+type Numbers = impl Iterator<Item = U64>
+type Counter:
+    n: U64
+impl Iterator for Counter:
+    type Item = U64
+    fn next(self: &mut Counter) -> Option<U64>:
+        self.n += 1
+        return Some(self.n)
+type Stream:
+    items: Numbers
+fn numbers(n: U64) -> Numbers:
+    return Counter(n)
+fn more() -> Numbers:
+    return numbers(40)
+fn first(xs: &mut Numbers) -> U64:
+    match xs.next():
+        Some(x):
+            return x
+        None:
+            return 0
+fn main(console: Console<Write>):
+    let mut stream = Stream(more())
+    console.print_int(first(&mut stream.items))
+    console.print_int(first(&mut stream.items))

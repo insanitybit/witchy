@@ -72,6 +72,18 @@ impl Written {
                 let Some(choice) = found else { return Err(refused(at, format!("no bound gives `{}` here", ty.render()))); };
                 *ty = if choice.bound { self.expand(&choice.value, at, state)? } else { choice.value.clone() };
             }
+            a::Type::Named(name, args) if !args.is_empty() && name.contains('.') && self.local.contains_key(name) => {
+                if let a::Type::Named(alias, slots) = &self.local[name] && alias.starts_with("#Opaque") {
+                    let n = slots.iter().take_while(|a| matches!(a, a::Type::Lifetime(_))).count();
+                    if args.len() != n || !args.iter().all(|a| matches!(a, a::Type::Lifetime(_))) {
+                        return Err(refuse(at, "wrong lifetime arguments for opaque associated type"));
+                    }
+                    args.extend_from_slice(&slots[n..]);
+                    name.clone_from(alias);
+                } else {
+                    for arg in args { self.normalize(arg, at, state)?; }
+                }
+            }
             a::Type::Named(name, args) if args.is_empty() && name.contains('.') => {
                 let mut path = String::new();
                 let mut parts = name.split('.').peekable();

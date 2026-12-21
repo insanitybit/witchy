@@ -1,0 +1,22 @@
+import console
+trait Readout:
+    fn number(self: &Self) -> U64
+type Hidden:
+    n: U64
+impl Readout for Hidden:
+    fn number(self: &Hidden) -> U64:
+        return self.n
+impl Hidden:
+    fn secret(self: &Hidden) -> U64:
+        return 99
+type Reading = impl Readout
+fn left(n: U64) -> Reading:
+    return Hidden(n)
+fn right() -> Reading:
+    return Hidden(2)
+fn keep(r: Reading) -> Reading:
+    return r
+fn main(console: Console<Write>):
+    let reading: Reading = left(40)
+    let x = keep(reading)
+    console.print_int(x.secret() + right().number())
