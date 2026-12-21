@@ -82,9 +82,25 @@ impl Checker<'_> {
         // `Vec.with_capacity(...)?` is the value the later call is made on.
         let call = match &value.kind { a::Expression::Try(inner) => inner.as_ref(), _ => value };
         let a::Expression::Call(callee, _) = &call.kind else { return Ok(None) };
-        let a::Expression::Field(owner, _) = &callee.kind else { return Ok(None) };
-        let a::Expression::Name(type_name) = &owner.kind else { return Ok(None) };
-        if self.scope.contains_key(type_name) { return Ok(None); }
+        let result_name;
+        let type_name = match &callee.kind {
+            a::Expression::Field(owner, _) => {
+                let a::Expression::Name(type_name) = &owner.kind else { return Ok(None) };
+                if self.scope.contains_key(type_name) { return Ok(None); }
+                type_name
+            }
+            a::Expression::Name(function) if !self.scope.contains_key(function) => {
+                let Some(sig) = self.signatures.get(&self.function_named(function)) else { return Ok(None) };
+                if sig.generics.is_empty() { return Ok(None); }
+                let result = if matches!(value.kind, a::Expression::Try(_)) && let Some(sum) = self.layouts.result_sum(sig.result) {
+                    sum.arms[0]
+                } else { sig.result };
+                let Some(owner) = self.layouts.declared_name(result) else { return Ok(None) };
+                result_name = owner;
+                &result_name
+            }
+            _ => return Ok(None),
+        };
         // `let mut numbers = hidden` (how `let mut x = call()?` is written out): follow the name.
         let (mut name, mut rest) = (name.to_string(), rest);
         let named = |e: &a::Expr, name: &str| match &e.kind {
@@ -144,9 +160,10 @@ impl<'a> Constraints<'a> {
             };
             if let Some(e) = value {
                 let expected = match stmt {
-                    S::Bind { ty: Some(ty), .. } if matches!(e.kind, a::Expression::Call(..)) =>
+                    S::Bind { ty: Some(ty), .. } =>
                         checker.layouts.ty_in(ty, checker.definition, &checker.generics).ok(),
                     S::Return(..) => Some(checker.result),
+                    S::Assign { target, .. } => checker.hint(target),
                     _ => None,
                 };
                 if let Some(ty) = self.expr(checker, e, expected)? { return Ok(Some(ty)); }
@@ -238,6 +255,10 @@ impl<'a> Constraints<'a> {
     fn expr(&mut self, checker: &mut Checker<'_>, e: &'a a::Expr, expected: Option<Ty>) -> Result<Option<Ty>> {
         use a::Expression as E;
         match &e.kind {
+            E::Name(n) if self.refers_to_binding(n) => {
+                return Ok(expected.filter(|t| checker.layouts.declared_name(*t).as_deref() == Some(self.owner)));
+            }
+            E::Unary("move", inner) => return self.expr(checker, inner, expected),
             E::Call(callee, args) => {
                 if let E::Field(receiver, method) = &callee.kind
                     && matches!(&receiver.kind, E::Name(n) if self.refers_to_binding(n))
@@ -253,6 +274,19 @@ impl<'a> Constraints<'a> {
                         let Some(ty) = self.solve(checker, sig, args, 0, index, expected)? else { continue };
                         return Ok(Some(ty));
                     }
+                    // Pass known positions inward once. A result constraint
+                    // can determine the input of an intervening generic call.
+                    let mut solved = vec![None; sig.generics.len()];
+                    if let Some(t) = expected
+                        && checker.layouts.unify(sig.result, t, sig.definition, &mut solved).is_err() {
+                        solved.fill(None);
+                    }
+                    for (arg, param) in args.iter().zip(&sig.params) {
+                        if matches!(arg.kind, E::Name(_)) { continue; }
+                        let inner = checker.layouts.partial(*param, sig.definition, &solved)?;
+                        if let Some(ty) = self.expr(checker, arg, inner)? { return Ok(Some(ty)); }
+                    }
+                    return Ok(None);
                 }
                 if let Some(ty) = self.expr(checker, callee, None)? { return Ok(Some(ty)); }
                 for arg in args {
@@ -289,6 +323,32 @@ impl<'a> Constraints<'a> {
         self.solve(checker, sig, args, 1, 0, expected)
     }
 
+    // Closure declarations are lifted before type checking. Read the
+    // declared result without running the body or evaluating captures.
+    fn closure_result(&self, checker: &mut Checker<'_>, arg: &a::Expr) -> Option<Ty> {
+        use a::Expression as E;
+        let E::Call(callee, args) = &arg.kind else { return None };
+        let receiver = match &callee.kind {
+            E::Field(receiver, method) if matches!(method.as_str(), "call" | "call_once") => receiver,
+            E::Name(_) => callee,
+            _ => return None,
+        };
+        let E::Name(name) = &receiver.kind else { return None };
+        let initial = self.locals.iter().rev().find(|(n,..)| *n == name)?.2?;
+        let E::Call(record, _) = &initial.kind else { return None };
+        let E::Name(record) = &record.kind else { return None };
+        if !record.starts_with("Closure#") { return None; }
+        for kind in ["WitchyFn", "WitchyOnce"] {
+            let head = format!("{kind}{}", args.len());
+            if let [implementation] = checker.impls.own(&head, record) {
+                let unknown = vec![None; implementation.parameters.len()];
+                return checker.layouts.partial(*implementation.arguments.last()?,
+                    crate::compiler::impls::IMPL, &unknown).ok().flatten();
+            }
+        }
+        None
+    }
+
     // Infer just the slot used by this binding. Other arguments of the
     // helper can remain unresolved until the ordered check of the call.
     fn solve(&mut self, checker: &mut Checker<'_>, sig: &Signature, args: &[a::Expr],
@@ -307,6 +367,7 @@ impl<'a> Constraints<'a> {
                 _ => None,
             };
             let mut visits = 0;
+            if context.is_none() && matches!(arg.kind, a::Expression::Integer(_)) { defaulted = true; }
             let hint = match local {
                 Some((_, Some(annotation), _)) => checker.layouts.ty_in(annotation, checker.definition, &checker.generics).ok(),
                 Some((_, None, Some(initial))) => match initial.kind {
@@ -317,7 +378,7 @@ impl<'a> Constraints<'a> {
                 },
                 Some(_) => None,
                 None if checker.opening.is_none() && checker.fresh_for.is_none() =>
-                    checker.infer_hint(arg, context, 0, &mut visits).ok().flatten(),
+                    self.closure_result(checker, arg).or_else(|| checker.infer_hint(arg, context, 0, &mut visits).ok().flatten()),
                 None => None,
             };
             let hint = hint.or_else(|| {

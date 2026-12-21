@@ -1,0 +1,10 @@
+import console
+import vec
+fn build() -> Vec<Bool>:
+    let items = Vec.new()
+    let count = items.len()
+    return items
+fn main(console: Console<Write>, allocator: Allocator):
+    let items = build()
+    console.print_int(items.len())
+    items.close()

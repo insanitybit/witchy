@@ -1,0 +1,10 @@
+import console
+import vec
+fn empty_items<T>() -> Vec<T>:
+    return Vec.new()
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = empty_items()
+    let count = numbers.len()
+    let _ = numbers.push_mut(&allocator, 42)
+    console.print_int(count + numbers.index(0))
+    numbers.close()

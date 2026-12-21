@@ -1,0 +1,12 @@
+import console
+import vec
+fn identity<T: Any>(x: T) -> T:
+    return x
+fn consume(items: Vec<Bool>) -> U64:
+    let n = items.len()
+    items.close()
+    return n
+fn main(console: Console<Write>, allocator: Allocator):
+    let items = Vec.new()
+    let count = items.len()
+    console.print_int(consume(identity(items)) + count)

@@ -108,8 +108,14 @@ constraint back to the binding. An explicit result type can also fix a
 method's receiver argument. See [several vectors in one block](../tests/fixtures/inference/many-later.wy).
 
 Reading only the length still leaves the element ambiguous. Annotate the
-binding in that case. This recovery covers results of `Type.constructor(...)`
-and `Type.constructor(...)?`. It does not infer a signature from its callers.
+binding in that case. A [generic function](../tests/fixtures/inference/later-free.wy)
+can leave the same question open as a constructor. Returning the vector
+from a function declared to return `Vec<Bool>` settles it. So does passing
+it through [an identity function](../tests/fixtures/inference/later-nested.wy)
+to a consumer of `Vec<Bool>`. When pushing the result of a
+[local closure](../tests/fixtures/inference/later-chain.wy), a declared
+result independent of the captures can settle the element type as well.
+Inference stays within the current function.
 See [the branch and helper examples](../tests/fixtures/inference/receiver.wy).
 
 ## Type arguments written at a call

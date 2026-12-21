@@ -9377,3 +9377,13 @@ contract. Proof of conversion is separate from type equality. The
 first implementation covers the four unsigned integer widths. The
 offline store model assumes a location retains its declared type and
 aliases identify the same location.
+
+### Later uses and closure results
+
+A known argument type can flow through an intervening generic call by
+matching the declared result and substituting into the parameters.
+For a lifted local closure, use the declared output only when it is
+independent of unresolved captures. The ordinary check still handles
+moves, loans and effects in source order. Delay the U64 fallback for
+a literal until typed uses in other branches have had a chance to
+determine its width.

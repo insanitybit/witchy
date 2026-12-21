@@ -1,0 +1,10 @@
+import console
+import vec
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut items = Vec.new()
+    let count = items.len()
+    let first = fn(n: U64) -> U64: n + count
+    let next = fn(n: U64) -> U64: first(n)
+    let _ = items.push_mut(&allocator, next(42))
+    console.print_int(items.index(0))
+    items.close()

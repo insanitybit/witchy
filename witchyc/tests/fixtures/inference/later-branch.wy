@@ -1,0 +1,15 @@
+import console
+import vec
+fn fill(flag: Bool, allocator: &Allocator) -> U64:
+    let mut items = Vec.new()
+    let count = items.len()
+    if flag:
+        let _ = items.push_mut(allocator, 42)
+    else:
+        let n: U8 = 43
+        let _ = items.push_mut(allocator, n)
+    let answer = items.len()
+    items.close()
+    return answer
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(fill(false, &allocator))
