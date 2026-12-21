@@ -126,7 +126,7 @@ impl Size {
         use std::fmt::Write;
         let token = |kind| Token { kind, span: at.span.clone() };
         if self.form.factors.is_empty() {
-            return vec![token(Kind::Integer(self.form.base as u64))];
+            return vec![token(Kind::Integer(u64::try_from(self.form.base).expect("checked closed scalar")))];
         }
         let mut head = format!("Witchy#Linear#{}#{}#{:x}", self.domain.lo, self.domain.hi, self.form.base);
         for factor in self.form.factors.values() { let _ = write!(head, "#{factor:x}"); }
@@ -223,12 +223,13 @@ fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
             if let Some(len) = tokens[i+1..].iter().position(|t| matches!(t.kind, Kind::Symbol("]") | Kind::Newline)) {
                 read(i + 1, i + 1 + len)?;
             }
-        } else if word(Some(token)).is_some_and(|name| patterns.contains(name) || (i > 0 && symbol(tokens.get(i-1), ".")))
+        } else if let Some(name) = word(Some(token))
             // A declaration introduces binders. In particular, a plus
             // between their trait bounds is not an arithmetic operator.
             && (i == 0 || !matches!(word(tokens.get(i-1)), Some("fn" | "type" | "trait" | "gen")))
             && symbol(tokens.get(i+1), "<")
-            && let Some((close, commas)) = super::list(tokens, i + 1) {
+            && let Some((close, commas)) = super::list(tokens, i + 1)
+            && (patterns.contains(name) || symbol(tokens.get(close+1), "(")) {
             let mut start = i + 2;
             for end in commas.into_iter().chain([close]) { read(start, end)?; start = end + 1; }
         }

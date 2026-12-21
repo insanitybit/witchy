@@ -1,0 +1,11 @@
+import console
+fn step<const M: U64>() -> U64 where M >= 4:
+    return M
+fn guard<const N: U64>() -> U64:
+    static if N >= 4:
+        return step<N>()
+    else:
+        return 4
+fn main(out: Console<Write>):
+    out.print_int(guard<42>())
+    out.print_int(guard<0>())

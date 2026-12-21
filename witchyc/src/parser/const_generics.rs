@@ -187,7 +187,8 @@ impl Expansion<'_> {
             let Some(pattern) = word(Some(token)).and_then(|name| self.named.get(name)) else { out.push(token.clone()); at += 1; continue };
             let Kind::Name(name) = &token.kind else { unreachable!() };
             let count = pattern.consts.len();
-            if at > 0 && symbol(tokens.get(at - 1), ".") && self.methods.contains(name) {
+            if at > 0 && (word(tokens.get(at - 1)) == Some("fn") ||
+                (symbol(tokens.get(at - 1), ".") && self.methods.contains(name))) {
                 out.push(token.clone()); at += 1; continue;
             }
             let typed = name.starts_with(|c: char| c.is_ascii_uppercase());
@@ -216,7 +217,20 @@ impl Expansion<'_> {
                 Ok(self.value(arg))
             };
             let mut first = 0;
-            while first < args.len() && scalar(args[first])?.is_none() { first += 1; }
+            while first < args.len() && !scalar::open(args[first]) && scalar(args[first])?.is_none() { first += 1; }
+            if args[first..].iter().any(|a| scalar::open(a)) {
+                if !self.scalar.contains(name) { return Err(refuse(token, "a size-dependent layout needs closed const arguments")); }
+                let tail = self.forwarded(pattern, token, &args[first..])?;
+                out.extend_from_slice(&tokens[at..at+2]);
+                if first > 0 {
+                    out.extend(self.uses(tokens[at+2..edges[first]].to_vec())?);
+                    out.push(tokens[edges[first]].clone());
+                }
+                out.extend(tail);
+                out.push(tokens[close].clone());
+                at = close + 1;
+                continue;
+            }
             let inferred = if edges.is_empty() && !typed && pattern.consts.iter().any(|p| p.default.is_none()) {
                 sizes::infer::arguments(&results, pattern, &tokens, at, self.constants)?
             } else { None };
@@ -422,18 +436,13 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         };
         expansion.impls[index].of = Some(of);
     }
-    for (name, pattern) in &expansion.named {
-        if pattern.scalar(&patterns) {
-            expansion.scalar.insert(name.clone());
-            expansion.anchor.get_or_insert_with(|| pattern.tokens[pattern.name.unwrap()].clone());
-            for p in &pattern.consts { expansion.kinds[usize::from(p.kind == "Bool")] = true; }
-        }
-    }
+    expansion.shared_functions();
+    for name in &expansion.scalar { scalar::body(&mut kept, &expansion.named[name], false, constants); }
     let mut out = expansion.uses(kept)?;
     expansion.expand(&mut out)?;
     if let Some(at) = expansion.anchor.take() {
-        for name in &expansion.scalar { scalar::body(&mut out, &expansion.named[name], false); }
         if !expansion.methods.is_empty() { expansion.method_arguments(&mut out)?; }
+        scalar::unmark(&mut out);
         scalar::declarations(&mut out, &at, expansion.kinds);
     }
     out.extend(end_token);

@@ -1,11 +1,28 @@
 //! The parser marks scalar arguments for interning as kinded constants.
 //! A compiler-owned bound grants one operation, reading the value. The normal function checker
 //! sees a single generic body even when there are no calls.
-use super::{Diagnostic, Expansion, Kind, Pattern, Token, Value, declares, list, refuse, sizes, symbol, word};
-use std::collections::BTreeSet;
+use super::{DefaultArg, Diagnostic, Expansion, Kind, Pattern, Token, Value, declares, list, refuse, sizes, symbol, word};
+use std::collections::{BTreeMap, BTreeSet};
+
+// Carry the distinction between a value expression and an explicit
+// parameter until the enclosing call has been found. Resolve names to
+// slots in the same scope as ordinary type arguments.
+const FORWARD: &str = "Witchy#Forward#";
+
+pub(super) fn open(ts: &[Token]) -> bool {
+    word(ts.first()).is_some_and(|s| s.starts_with(FORWARD) || s.starts_with("Witchy#Linear#"))
+}
+
+pub(super) fn unmark(ts: &mut [Token]) {
+    for t in ts {
+        if let Kind::Name(name) = &mut t.kind && name.starts_with(FORWARD) {
+            name.drain(..FORWARD.len());
+        }
+    }
+}
 
 impl Pattern {
-    pub(super) fn scalar(&self, names: &BTreeSet<String>) -> bool {
+    fn scalar(&self) -> bool {
         let Some(at) = self.name else { return false };
         let tokens = &self.tokens;
         if at == 0 || word(tokens.get(at-1)) != Some("fn")
@@ -13,22 +30,8 @@ impl Pattern {
             || tokens[..at].iter().any(|t| word(Some(t)) == Some("gen")) {
             return false;
         }
-        // A parameter in a type, nested const application or array
-        // repetition needs a size-dependent signature or operation.
-        for (i, t) in tokens.iter().enumerate().skip(at+1) {
-            if symbol(Some(t), ";") || word(Some(t)).is_some_and(|n| names.contains(n)) {
-                return false;
-            }
-            if word(Some(t)) == Some("static") && word(tokens.get(i+1)) == Some("if") {
-                let tail = &tokens[i+2..];
-                let Some(p) = self.consts.iter().find(|p| word(tail.first()) == Some(&p.name)) else { return false };
-                let direct = p.kind == "Bool" && symbol(tail.get(1), ":");
-                let comparison = matches!(tail.get(2).map(|t| &t.kind), Some(Kind::Integer(_)))
-                    && symbol(tail.get(3), ":");
-                if !direct && !comparison { return false; }
-            }
-        }
-        true
+        // Array lengths and repetitions still need layout expansion.
+        !tokens[at+1..].iter().any(|t| symbol(Some(t), ";"))
     }
 }
 
@@ -80,7 +83,7 @@ fn intervals(ts: &mut Vec<Token>, pattern: &Pattern) {
     ts.splice(end..end, clauses);
 }
 
-pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool) {
+pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool, constants: &BTreeMap<String, super::Expression>) {
     let mut ts = pattern.tokens.clone();
     super::sizes::shared(&mut ts, &pattern.sizes, &pattern.consts);
     if !method { intervals(&mut ts, pattern); }
@@ -115,11 +118,29 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool) {
             }
         }
     }
+    // The size pass has checked the grammar, reachability and every
+    // intermediate of these guards. Keep both possible arms for the
+    // checker. The instance pass evaluates the closed comparison.
+    let mut guard = false;
     for (i, t) in ts.iter().enumerate().skip(start) {
-        if word(Some(t)) == Some("static") && word(ts.get(i+1)) == Some("else") { continue; }
-        out.push(t.clone());
-        if !arguments.contains(&i) && !symbol(ts.get(i-1), ".") && pattern.consts.iter().any(|p| word(Some(t)) == Some(&p.name)) {
-            put(out, t, [Kind::Symbol("."), named("VALUE")]);
+        if word(Some(t)) == Some("static") {
+            if word(ts.get(i+1)) == Some("else") { continue; }
+            if word(ts.get(i+1)) == Some("if") { guard = true; continue; }
+        }
+        if symbol(Some(t), ":") { guard = false; }
+        if !symbol(ts.get(i-1), ".") && let Some(n) = word(Some(t))
+            && pattern.consts.iter().any(|p| n == p.name) {
+            if arguments.contains(&i) {
+                put(out, t, [Kind::Name(format!("{FORWARD}{n}"))]);
+            } else {
+                out.push(t.clone());
+                put(out, t, [Kind::Symbol("."), named("VALUE")]);
+            }
+        } else if guard && let Some(n) = word(Some(t)) && n != "if"
+            && let Some(super::Expression::Integer(value)) = constants.get(n) {
+            put(out, t, [Kind::Integer(*value)]);
+        } else {
+            out.push(t.clone());
         }
     }
 }
@@ -135,6 +156,68 @@ pub(super) fn declarations(out: &mut Vec<Token>, at: &Token, kinds: [bool;2]) {
 }
 
 impl Expansion<'_> {
+    // A layout-dependent declaration makes its callers dependent too.
+    // Propagate along reverse edges once. A recursive group of scalar
+    // functions may retain its generic signatures together.
+    pub(super) fn shared_functions(&mut self) {
+        let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut pending = Vec::new();
+        for (name, p) in &self.named {
+            if !p.scalar() {
+                pending.push(name.as_str());
+                continue;
+            }
+            self.scalar.insert(name.clone());
+            for (i, t) in p.tokens.iter().enumerate().skip(p.name.unwrap() + 1) {
+                if let Some(other) = word(Some(t)) && self.named.contains_key(other)
+                    && !(symbol(p.tokens.get(i-1), ".") && self.methods.contains(other)) {
+                    callers.entry(other).or_default().push(name);
+                }
+            }
+            // A call with a relation between several inputs still needs
+            // the whole concrete tuple before it can be admitted.
+            if p.domains.has_relations() { pending.push(name.as_str()); }
+        }
+        while let Some(name) = pending.pop() {
+            if let Some(parents) = callers.remove(name) {
+                for parent in parents {
+                    if self.scalar.remove(parent) { pending.push(parent); }
+                }
+            }
+        }
+        for name in &self.scalar {
+            let p = &self.named[name];
+            self.anchor.get_or_insert_with(|| p.tokens[p.name.unwrap()].clone());
+            for param in &p.consts { self.kinds[usize::from(param.kind == "Bool")] = true; }
+        }
+    }
+
+    // Open arguments are checked against the signature of the selected
+    // callee, including its intervals. Defaults may repeat an open slot.
+    pub(super) fn forwarded(&self, p: &Pattern, at: &Token, args: &[&[Token]]) -> Result<Vec<Token>, Diagnostic> {
+        if p.domains.has_relations() { return Err(refuse(at, "a relational size bound needs a concrete argument tuple")); }
+        if args.len() > p.consts.len() { return Err(refuse(at, "too many const arguments")); }
+        let mut out = Vec::new();
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        for (i, param) in p.consts.iter().enumerate() {
+            if i > 0 { put(&mut out, at, [Kind::Symbol(",")]); }
+            let start = out.len();
+            if let Some(arg) = args.get(i) {
+                if open(arg) { out.extend_from_slice(arg); }
+                else if let Some(v) = self.value(arg) { put(&mut out, at, [marker(v)]); }
+                else { return Err(refuse(at, "expected a scalar argument")); }
+            } else {
+                match param.default {
+                    Some(DefaultArg::Literal(v)) => put(&mut out, at, [marker(v)]),
+                    Some(DefaultArg::Earlier(slot)) => out.extend_from_within(ranges[slot].clone()),
+                    None => return Err(refuse(at, format!("missing const argument `{}`", param.name))),
+                }
+            }
+            ranges.push(start..out.len());
+        }
+        Ok(out)
+    }
+
     // A method owns its binders even if the surrounding impl has
     // parameters of its own. Never key a choice of method by spelling.
     pub(super) fn methods(&mut self, ts: &[Token]) -> Result<Option<Vec<Token>>, Diagnostic> {
@@ -158,14 +241,14 @@ impl Expansion<'_> {
             let domains = sizes::domains(&mut tokens.clone(), &consts, self.constants)?;
             let sizes = sizes::check(&tokens, &consts, &domains, self.constants, &BTreeSet::new())?;
             let method = Pattern { tokens, consts, domains, sizes, name: Some(1), of: None };
-            if !method.scalar(&BTreeSet::new()) {
-                return Err(refuse(&ts[i+1], "a method const parameter currently needs scalar uses and simple static conditions"));
+            if !method.scalar() {
+                return Err(refuse(&ts[i+1], "a method const parameter currently needs scalar uses"));
             }
             self.anchor.get_or_insert_with(|| ts[i+1].clone());
             for p in &method.consts { self.kinds[usize::from(p.kind == "Bool")] = true; }
             self.methods.insert(name.to_string());
             out.extend_from_slice(&ts[copied..i]);
-            body(&mut out, &method, true);
+            body(&mut out, &method, true, self.constants);
             copied = pos;
         }
         if copied == 0 { return Ok(None); }

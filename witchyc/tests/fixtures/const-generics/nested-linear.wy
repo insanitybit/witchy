@@ -1,0 +1,23 @@
+import console
+
+let LIMIT = 30
+fn select<const A: U64, const B: U64 = A>() -> U64:
+    static if A > B:
+        return A - B
+    else:
+        return B - A
+
+fn repeat<const X: U64>() -> U64:
+    return select<X>()
+
+fn compute<const N: U64, const M: U64>() -> U64 where N <= 100, M <= 100:
+    static if 2 * (N + 1) <= M + LIMIT:
+        return select<2 * (N + 1), M + LIMIT>()
+    else:
+        return select<M + LIMIT, 2 * (N + 1)>()
+
+fn main(out: Console<Write>):
+    out.print_int(repeat<42>())
+    out.print_int(compute<0, 14>())
+    out.print_int(compute<35, 0>())
+    out.print_int(compute<14, 0>())

@@ -150,6 +150,18 @@ fn take_instance(source: &mut Function) -> Function {
 mod cases;
 mod views;
 mod rows;
+// None for an ordinary operand. Otherwise indicate whether the term
+// contains a substituted constant, so literal-only tests stay unchanged.
+fn constant_operand(e: &Expr, functions: &[Function]) -> Option<bool> {
+    match &e.kind {
+        Value::U64(_) => Some(false),
+        Value::Call(c) if functions[c.definition.0 as usize].name.contains(".#const#") => Some(true),
+        Value::Binary(_, Binary::Add | Binary::Sub | Binary::Mul, a, b) =>
+            Some(constant_operand(a, functions)? | constant_operand(b, functions)?),
+        _ => None,
+    }
+}
+
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
     cases: cases::Cases,
     constants: std::collections::BTreeMap<u32, Expr>,
@@ -659,22 +671,18 @@ impl Builder {
                     self.expr(e, owner, args)?;
                 }
                 Stmt::If(condition, yes, no) => {
-                    let constant = |e: &Expr| matches!(&e.kind, Value::Call(c)
-                        if self.functions[c.definition.0 as usize].name.contains(".#const#"));
-                    let associated = constant(condition) || matches!(&condition.kind,
-                        Value::Binary(_, Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge, left, right)
-                            if constant(left) && matches!(right.kind, Value::U64(_)));
+                    // Recognize a guard before substituting its constant
+                    // reads. Avoid evaluating ordinary run-time branches.
+                    let associated = match &condition.kind {
+                        Value::Call(c) => self.functions[c.definition.0 as usize].name.contains(".#const#"),
+                        Value::Binary(_, Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge, a, b) =>
+                            matches!((constant_operand(a, &self.functions), constant_operand(b, &self.functions)),
+                                (Some(true), Some(_)) | (Some(_), Some(true))),
+                        _ => false,
+                    };
                     self.expr(condition, owner, args)?;
-                    if associated {
-                        if let Value::Binary(_, op, left, right) = &condition.kind
-                            && let (Value::U64(a), Value::U64(b)) = (&left.kind, &right.kind) {
-                            condition.kind = Value::Bool(super::static_eval::comparison(*op, *a, *b)?);
-                        }
-                        let chosen = match condition.kind {
-                            Value::Bool(true) => yes,
-                            Value::Bool(false) => no,
-                            _ => return Err(error("associated condition must be a closed Bool after substitution")),
-                        };
+                    if associated && let Some(test) = super::static_eval::closed_guard(condition) {
+                        let chosen = if test { yes } else { no };
                         leaves = self.block(chosen, owner, args)?;
                         selected.push((i, std::mem::take(chosen)));
                     } else {
@@ -810,6 +818,32 @@ fn main():
     let answer = loop_back(second)
 ").unwrap();
         check::program(&syntax).unwrap()
+    }
+
+    #[test]
+    fn scalar_comparison_closes_before_scheduling_the_arms() {
+        let syntax = parse("fn larger() -> U64:
+    return 1
+fn smaller() -> U64:
+    return 0
+fn choose<const N: U64, const M: U64>() -> U64 where N <= 20:
+    static if 2 * (N + 1) > M:
+        return larger()
+    else:
+        return smaller()
+fn forward<const W: U64>() -> U64 where W <= 19:
+    return choose<W + 1, 41>()
+fn main():
+    let a = forward<19>()
+    let b = choose<20, 41>()
+").unwrap();
+        let p = check::program(&syntax).unwrap();
+        assert_eq!(p.functions.iter().filter(|f| f.name == "choose").count(), 1);
+        let plan = prepare(p).unwrap();
+        let count = |name: &str| plan.instances.iter().filter(|i| i.function.name == name).count();
+        assert_eq!(count("choose"), 1);
+        assert_eq!(count("larger"), 1);
+        assert_eq!(count("smaller"), 0);
     }
 
     #[test]

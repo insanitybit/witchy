@@ -1,0 +1,31 @@
+import console
+fn scale<const N: U64, const ENABLED: Bool = true>() -> U64 where N <= 42:
+    static if ENABLED:
+        return N
+    else:
+        return 0
+
+fn step<const M: U64, const ON: Bool>() -> U64 where M <= 20:
+    return scale<2 * (M + 1), ON>()
+
+fn draw<const K: U64>() -> U64 where K <= 19:
+    return step<K + 1, true>()
+
+fn distance<const A: U64>() -> U64 where A <= 46:
+    static if A >= 4:
+        return scale<A - 4>()
+    else:
+        return scale<4 - A>()
+
+type Reading:
+    x: U64
+impl Reading:
+    fn times<const W: U64>(self: &Reading) -> U64 where W <= 41:
+        self.x * scale<W + 1>()
+
+fn main(out: Console<Write>):
+    out.print_int(draw<19>())
+    out.print_int(step<5, false>())
+    out.print_int(distance<1>())
+    out.print_int(distance<46>())
+    out.print_int(Reading(6).times<6>())

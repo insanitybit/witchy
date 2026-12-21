@@ -35,10 +35,23 @@ fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
     Diagnostic::new("W0401", 0..0, message)
 }
 
-/// A selected associated size in a comparison with a literal.
-pub(super) fn comparison(op: Binary, a: u64, b: u64) -> Result<bool> {
-    let Data::Number(value) = numbers::binary(op, a, b, Ty::Bool)? else { unreachable!() };
-    Ok(value != 0)
+/// A closed size guard. Use the ordinary checked scalar evaluator at
+/// each operation. A runtime condition that could trap stays in place.
+pub(super) fn closed_guard(e: &Expr) -> Option<bool> {
+    fn number(e: &Expr) -> Option<u64> {
+        match &e.kind {
+            Value::U64(n) => Some(*n),
+            Value::Bool(b) => Some(u64::from(*b)),
+            Value::Binary(_, op @ (Binary::Add | Binary::Sub | Binary::Mul |
+                Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge), a, b) => {
+                let Data::Number(n) = numbers::binary(*op, number(a)?, number(b)?, e.ty).ok()? else { return None };
+                Some(n)
+            }
+            _ => None,
+        }
+    }
+    if e.ty != Ty::Bool { return None; }
+    number(e).map(|n| n != 0)
 }
 
 pub(super) fn constant(name: &str) -> Option<&str> {

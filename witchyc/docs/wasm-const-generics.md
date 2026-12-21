@@ -117,7 +117,15 @@ in [scalar.wy](../tests/fixtures/const-generics/scalar.wy) share a
 definition. Each argument has its own kind and value in the instance
 key. A caller in another module can omit a trailing default.
 
-The checker checks these bodies even without callers. A static arm
+Forward a parameter, a linear expression or a Boolean to another
+scalar function. The callee's bounds must hold for every possible
+argument in the current branch. A default can repeat an argument
+that is still symbolic. In [nested-linear.wy](../tests/fixtures/const-generics/nested-linear.wy),
+`select<X>()` supplies the same argument twice. Comparisons such as
+`static if 2 * (N + 1) <= M + LIMIT` use the checked size arithmetic.
+An ordinary `if` still traps on an overflowing operation at runtime.
+
+The compiler checks these bodies even without callers. A static arm
 excluded by the declared premises can be omitted. Both possible arms
 must type check and respect the declared effects, even if all current
 calls select just one. Emission keeps only the selected statements and
@@ -158,7 +166,9 @@ The method and its enclosing impl must use different parameter names.
 
 ## Layout-dependent declarations
 
-A declaration that still needs separate expansion is a pattern. The compiler writes it out once for
+A declaration that needs a dependent layout, or that must supply
+a whole tuple for another declaration's relational bound, can still
+need separate expansion. Such a declaration is a pattern. The compiler writes it out once for
 each list of values the program uses it with, before it parses anything
 (`src/parser/const_generics.rs`), and what it writes is an ordinary declaration:
 `Ring<3>` is a record with an array of 3, and `Ring<6>` another. So:
@@ -208,7 +218,7 @@ a `&Ring<3>` and a `&Ring<6>`.
 - Const parameters require matching kinds (`not-u64.refused.wy`) and follow the type
   parameters (`before-type.refused.wy`).
 - Method-local const parameters currently support scalar values, linear arguments
-  and simple static conditions. A method-local parameter cannot yet
+  and linear static conditions. A method-local parameter cannot yet
   determine an array layout or have a default. Generic methods require
   static dispatch.
 - An impl cannot be for every length of an array, `impl<const N: U64> Show for [U64; N]`:

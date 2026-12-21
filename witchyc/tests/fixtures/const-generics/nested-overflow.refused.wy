@@ -1,0 +1,10 @@
+fn step<const M: U64>() -> U64:
+    M
+
+fn no_calls<const N: U64>() -> U64:
+    static if N + 1 - 1 == N:
+        return step<N>()
+    else:
+        return 0
+fn main():
+    ()

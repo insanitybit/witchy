@@ -9693,3 +9693,19 @@ impl can contribute a key obligation or trusted root, omit the key
 law's field and alias maps. Preserve the complete check whenever any
 Eq, HashKey, Equivalent or KeyFor implementation occurs. Retain the
 module's private trait test directly at each impl.
+
+## Scalar callers and static comparisons (2026-12-21)
+
+Propagate layout dependence backwards across direct uses. Keep a
+group of scalar functions generic whenever its callees can accept
+symbolic arguments. Resolve a forwarded argument under the calling
+definition and copy an earlier argument for a repeated default.
+The callee's signature still checks kind and interval. Keep the
+concrete tuple check for relations between inputs.
+
+Check size expressions before normalizing them. Discard only static
+arms proven impossible. Check remaining arms in the shared body and
+evaluate the closed comparison with the checked constant evaluator
+before scheduling callee instances. A failing arithmetic operation
+in an ordinary runtime condition must remain a runtime trap. Verify
+the selected call graph as well as behavior on the two targets.

@@ -1,0 +1,6 @@
+fn step<const M: U64>() -> U64 where M >= 4:
+    return M
+fn no_calls<const N: U64>() -> U64:
+    return step<N>()
+fn main():
+    ()

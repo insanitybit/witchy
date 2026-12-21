@@ -20,6 +20,8 @@ fn opposite(op: &str) -> &'static str {
 impl Domains {
     pub(super) fn new(ranges: Vec<Domain>) -> Self { Self { ranges, facts: vec![] } }
 
+    pub(in crate::parser::const_generics) fn has_relations(&self) -> bool { !self.facts.is_empty() }
+
     pub(in crate::parser::const_generics) fn admits(&self, args: &[Value]) -> bool {
         let eval = |t: &Form| t.at(|slot, _| number(args[slot]));
         self.facts.iter().all(|(x, op, y)| {
