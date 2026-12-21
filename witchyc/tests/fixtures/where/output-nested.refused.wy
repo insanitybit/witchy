@@ -1,0 +1,25 @@
+import console
+trait Source:
+    type Item
+    fn get(self: &Self) -> Self.Item
+trait ShowValue:
+    fn show_value(self: &Self) -> U64
+type Value:
+    value: U64
+impl ShowValue for Entry:
+    fn show_value(self: &Entry) -> U64:
+        return self.n
+type Entry:
+    n: U64
+impl Source for Entry:
+    type Item = Value
+    fn get(self: &Entry) -> Value:
+        return Value(self.n)
+type Cache<T: Source> where T.Item: ShowValue:
+    source: T
+fn read<K>(x: &Cache<K>) -> U64:
+    let item = x.source.get()
+    return item.show_value()
+fn main(out: Console<Write>):
+    let cache: Cache<Entry> = Cache(Entry(42))
+    out.print_int(read(&cache))

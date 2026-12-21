@@ -57,6 +57,9 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
 /// What `Self` is in a trait's default method: a type parameter of the function that holds its
 /// body, under a name the compiler keeps for itself.
 pub(crate) const DEFAULT_SELF: &str = "__witchy_Self";
+// In a blanket impl, a projection on Self belongs to the implemented
+// trait. A projection on the parameter belongs to its declared bounds.
+const IMPL_SELF: &str = "#implSelf#";
 /// The start of the name given to a value with no name that a `let` lends (`Parser::outlives`).
 /// Its scope disposes of it as of a binding the program wrote.
 pub(crate) const OUTLIVES: &str = "?outlives";
@@ -1457,6 +1460,7 @@ impl Parser {
                 if matches!(&self.token().kind,Kind::Name(_)) && matches!(self.peek_token(self.cursor+1).map(|t|&t.kind),Some(Kind::Symbol("."))) {
                     let at=self.token().span.clone();
                     let root=self.name()?;
+                    let root=if root.starts_with(IMPL_SELF) { "Self".into() } else { root };
                     self.take();
                     let item=self.name()?;
                     self.expect(Kind::Symbol("]"))?;
@@ -1507,6 +1511,7 @@ impl Parser {
         }
         let mut at = self.token().span.clone();
         let mut name = self.name()?;
+        if name.starts_with(IMPL_SELF) { name = "Self".into(); }
         // `shapes.Box`: a type the imported module `shapes` offers.
         if let Some(file) = self.qualifier(&name) && matches!(self.token().kind, Kind::Symbol(".")) {
             self.take();
@@ -1996,7 +2001,9 @@ impl Parser {
                 return Ok(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs: Vec::new(), methods: Vec::new(), span });
             }
             self.open_block()?;
-            self.self_is(head_at..head_end);
+            let blanket = implements.is_some() && matches!(&target, Type::Named(n, a)
+                if a.is_empty() && generics.contains(n));
+            self.self_is(head_at..head_end, blanket);
             let mut methods = Vec::new();
             let mut outputs = Vec::new();
             while !self.at(&Kind::Dedent) {
@@ -2659,7 +2666,7 @@ impl Parser {
     /// name alone, as a constructor or call names a generic type (2026-11-19, the user's call).
     /// The block's tokens from the cursor are rewritten; a view receiver's `self: Self { ... }`
     /// keeps its word.
-    fn self_is(&mut self, head: std::ops::Range<usize>) {
+    fn self_is(&mut self, head: std::ops::Range<usize>, blanket: bool) {
         self.note_token_read(head.end);
         let written: Vec<Token> = self.tokens[head].to_vec();
         let bare = written.iter().position(|t| matches!(t.kind, Kind::Symbol("<"))).map_or(written.len(), |i| i);
@@ -2673,7 +2680,11 @@ impl Parser {
                 Kind::Name(word) if word == "Self" => {
                     let view = at >= 2 && matches!(&self.read_token(at - 2).kind, Kind::Name(w) if w == "self") && matches!(self.read_token(at - 1).kind, Kind::Symbol(":"))
                         && matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol("{")));
-                    if !view {
+                    if blanket && matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol(".")))
+                        && let [Token { kind: Kind::Name(root), .. }] = written.as_slice() {
+                        self.invalidate_checkpoint();
+                        self.tokens[at].kind = Kind::Name(format!("{IMPL_SELF}{root}"));
+                    } else if !view {
                         let used = if matches!(self.peek_token(at + 1).map(|t| &t.kind), Some(Kind::Symbol("(" | "."))) { &written[..bare] } else { &written[..] };
                         let span = self.read_token(at).span.clone();
                         let replacement: Vec<Token> = used.iter().map(|t| Token { span: span.clone(), ..t.clone() }).collect();

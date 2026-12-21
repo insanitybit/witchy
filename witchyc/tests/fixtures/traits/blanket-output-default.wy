@@ -1,0 +1,24 @@
+import console
+trait Get:
+    type Item
+    fn item(self: &Self) -> Self.Item
+type Width:
+    amount: U64
+impl Get for Width:
+    type Item = U64
+    fn item(self: &Width) -> U64:
+        return self.amount
+trait Read:
+    type Item
+    type ResultType = Self.Item
+    fn read(self: &Self) -> Self.ResultType
+impl<X: Get> Read for X:
+    type Item = X.Item
+    fn read(self: &X) -> Self.Item:
+        let copy: X.Item = self.item()
+        return copy
+fn read<W: Read>(w: &W) -> W.ResultType:
+    return w.read()
+fn main(out: Console<Write>):
+    let width = Width(42)
+    out.print_int(read(&width))

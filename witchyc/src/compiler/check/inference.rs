@@ -251,7 +251,8 @@ impl Checker<'_> {
                     && let (Some(found), Some(wanted)) = (self.generics.get(i as usize), self.generics.get(j as usize))
                     && !found.contains('#') && !wanted.contains('#')
                 {
-                    return Err(error(format!("associated type mismatch for `{}`: expected `{wanted}`, found `{found}`", projection.name)));
+                    let receiver = self.show_type(of);
+                    return Err(error(format!("associated type mismatch for the type `{receiver}` supplies as its `{}`: expected `{wanted}`, found `{found}`", projection.name)));
                 }
                 return Err(error(crate::compiler::impls::bound_mismatch(self.layouts,of,&projection.name,actual,asked)));
             }

@@ -1,0 +1,17 @@
+import console
+trait Source:
+    type Item
+    fn get(self: &Self) -> Self.Item
+type Byte:
+    value: U8
+impl Source for Byte:
+    type Item = U8
+    fn get(self: &Byte) -> U8:
+        self.value
+type Cache<V, T: Source> where T.Item = V:
+    input: T
+fn read<X, K>(cache: &Cache<X, K>) -> X:
+    return cache.input.get()
+fn main(out: Console<Write>):
+    let cache: Cache<U64, Byte> = Cache(Byte(42))
+    out.print_int(U8.to_u64(read(&cache)))

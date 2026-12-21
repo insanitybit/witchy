@@ -186,6 +186,7 @@ impl Parser {
             Kind::Name(s) if s == "fn" && self.at(&Kind::Symbol("(")) => self.closure(token.span.clone(), false)?,
             // `once fn(...)`: work run once, though it takes nothing over (closure.rs).
             Kind::Name(s) if s == "once" && self.at(&Kind::Name("fn".into())) => { self.keyword("fn"); self.closure(token.span.clone(), true)? }
+            Kind::Name(ref s) if let Some(root) = s.strip_prefix(IMPL_SELF) => Expression::Name(root.into()),
             Kind::Name(s) => match self.constants.get(&s) { Some(value) => value.clone(), None => Expression::Name(s) },
             Kind::Symbol("(") if matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as") => {
                 let root = self.name()?;

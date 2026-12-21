@@ -254,9 +254,25 @@ before discarding an alias argument. A function taking `&Lookup<D>` can
 use the `Database` bound of `Lookup` and refer to `D.Table.Row.Key`.
 See `iterators/peekable.wy`, `traits/database-record.wy` and `where/data.wy`.
 
-Traits with arguments retain those arguments at formation (see `where/bounded-head.wy`). A projected field
-that borrows needs a lifetime origin and is refused. Associated constants and
-type arguments to associated types remain open.
+A data input also supplies its equations and its requirements on nested
+items. For example, a function taking `&Cache<K>` where `Cache` declares
+`T: Source<Item = U8>` can call `get` on the source and use the result
+as a byte. Changing `Item` in a second bound on `K` to `U64` is a
+conflict. See [the record](../tests/fixtures/where/output-ordinary.wy),
+[the alias](../tests/fixtures/where/output-alias.wy) and
+[the nested bound](../tests/fixtures/where/output-nested.wy).
+
+In `impl<X: Get> Read for X`, `X.Item` is supplied by the bound on
+`X`. Within the impl, `Self.Item` names the output of `Read` being
+defined. These can be [different types](../tests/fixtures/traits/blanket-output-different.wy).
+Writing `type Item = X.Item` forwards the bound's output. Writing
+`type Item = Self.Item` instead would define an item in terms of itself.
+
+Trait arguments retain their identity when a type is formed. A
+projected field that borrows needs a lifetime origin. See
+[the family examples](../tests/fixtures/typed-family/storage.wy)
+for type and length inputs, and [associated constants](wasm-generic-functions.md#associated-constants)
+for fixed scalar arrays.
 
 A trait can provide an overridable default such as `type Output: Any = Self`.
 The compiler checks it under the trait's own requirements. An impl can

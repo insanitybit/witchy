@@ -619,14 +619,20 @@ fn matches_trait(header: &Header, traits: &BTreeMap<String, Trait>, methods: &mu
 
 /// Read defaults in the trait scope. An explicit equation wins even when
 /// another default refers to it. Never add a default to a caller's bounds.
-fn fill_defaults(declared: &Trait, target: &a::Type, arguments: &[a::Type], outputs: &mut Vec<(String, a::Type, std::ops::Range<usize>)>) -> Result<(), Diagnostic> {
+fn fill_defaults(declared: &Trait, target: &a::Type, blanket: bool, arguments: &[a::Type], outputs: &mut Vec<(String, a::Type, std::ops::Range<usize>)>) -> Result<(), Diagnostic> {
     if declared.outputs.iter().all(|item| item.default.is_none()) { return Ok(()); }
     let mut rename: BTreeMap<_, _> = declared.generics.iter().cloned().zip(arguments.iter().cloned()).collect();
     rename.insert("Self".into(), target.clone());
     // Substitute trait parameters only in default terms. An override is
     // already in the impl scope and may shadow a trait parameter's name.
     let mut equations = Written::default();
-    let bare = match target { a::Type::Named(name, _) => name.as_str(), _ => "Self" };
+    let bare = match target { a::Type::Named(name, _) if !blanket => name.as_str(), _ => "Self" };
+    if blanket {
+        for item in &declared.outputs {
+            let path = format!("Self.{}", item.name);
+            rename.insert(path.clone(), a::Type::Named(path, vec![]));
+        }
+    }
     for item in &declared.outputs {
         let value = outputs.iter().find(|(name, ..)| *name == item.name)
             .map(|(_, ty, _)| ty.clone())
@@ -732,9 +738,18 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
                         if !inner.is_empty() { continue; }
                         let Some(i) = function.generics.iter().position(|p| p == parameter) else { continue };
                         for bound in required {
-                            let applied = if bound.contains('<') {
-                                for_type(&crate::parser::parse_type(bound)?, &names).render()
-                            } else { bound.clone() };
+                            let mut applied = bound.clone();
+                            if let Some((path, rhs)) = bound.split_once(" = ")
+                                && path.starts_with('.') && !path.contains(": ") {
+                                let rhs = for_type(&crate::parser::parse_type(rhs)?, &names);
+                                applied = format!("{path} = {}", rhs.render());
+                            } else if let Some((path, list)) = bound.split_once(": ") && path.starts_with('.') {
+                                let mut list: Vec<_> = list.split(crate::parser::WHERE_BETWEEN).map(str::to_owned).collect();
+                                instantiate_bounds(&mut list, &names)?;
+                                applied = format!("{path}: {}", list.join(crate::parser::WHERE_BETWEEN));
+                            } else if bound.contains('<') {
+                                instantiate_bounds(std::slice::from_mut(&mut applied), &names)?;
+                            }
                             if !function.bounds[i].contains(&applied) { function.bounds[i].push(applied); }
                         }
                     }
@@ -823,10 +838,17 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             }
         }
     }
+    // Keep the obligations in the declaration's own parameter scope.
+    // Projecting fields below replaces equations by private output
+    // slots which are not visible at a caller of a generic reader.
+    let mut inputs = Vec::with_capacity(program.data_bounds.len());
     for data in &mut program.data_bounds {
         widen_all(&data.parameters, &mut data.bounds, &traits, &data.span)?;
         constants::requirements(&data.parameters, &mut data.bounds, &mut data.predicates, &data.span, &traits)?;
         expand_predicates(&mut data.predicates, &traits, &data.span)?;
+        if !data.predicates.is_empty() || data.bounds.iter().any(|b| !b.is_empty()) {
+            inputs.push(data.clone());
+        }
         let demand = projections::data_paths(data, &program.declarations);
         let (projections, written) = project(demand.as_ref(), &mut data.parameters, &mut data.any, &mut data.bounds, &traits, &data.span)?;
         data.projections = projections;
@@ -946,7 +968,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 // Detect cycles without relying on which defaults an impl overrides.
                 if outputs.iter().any(|item| item.default.is_some()) {
-                    fill_defaults(&traits[&trait_name], &a::Type::Named("Self".into(), vec![]), &arguments, &mut Vec::new())?;
+                    fill_defaults(&traits[&trait_name], &a::Type::Named("Self".into(), vec![]), false, &arguments, &mut Vec::new())?;
                 }
                 // A call of this witness checks the actual output using the
                 // ordinary trait solver, including the selected impl's premises.
@@ -1042,7 +1064,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     target.lifetimes_written(&mut named);
                     if named.iter().any(|l| l == "'static")
                         || lifetimes.outlives.iter().any(|(a, b)| a != b && named.contains(a)) {
-                        return Err(refuse(&span, "a trait impl must cover every receiver lifetime. A fixed or restricted lifetime cannot select an impl"));
+                        return Err(refuse(&span, "impl has stricter requirements than trait: a trait impl must cover every receiver lifetime. A fixed or restricted lifetime cannot select an impl"));
                     }
                 }
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
@@ -1126,7 +1148,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // `?` hands an error of the function's own type back without a call, so this
                     // impl would say what is never asked.
                     if blanket && trait_name == FROM && trait_arguments.first() == Some(&target) { return Err(refuse(&span, "every type is made of itself already: `?` hands an error of the function's own type back as it is")); }
-                    fill_defaults(declared, &target, &trait_arguments, &mut outputs)?;
+                    fill_defaults(declared, &target, blanket, &trait_arguments, &mut outputs)?;
                     given_outputs(trait_name, declared, &outputs, &span)?;
                     let mut families = Vec::new();
                     for (name, value, at) in &outputs {
@@ -1183,7 +1205,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     for (_, given, at) in &mut outputs { written.read(given, at)?; }
                     // `Self.Item` in the block reads `Type.Item` (the parser's `Self`), and is what
                     // the impl gives.
-                    let bare = match &target { a::Type::Named(name, _) => name.as_str(), _ => "Self" };
+                    let bare = match &target { a::Type::Named(name, _) if !blanket => name.as_str(), _ => "Self" };
                     let mut inside = written.clone();
                     for (output, given, _) in &outputs { inside.bind(format!("{bare}.{output}"), given.clone()); }
                     for (method, _) in &mut methods { inside.function(method)?; }
@@ -1335,12 +1357,12 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         types: lifetimes.types.iter().cloned().chain(method.lifetimes.types).collect(),
                     };
                     // A type's own method may have associated types of its own bounds, and of its block's.
-                    if implements.is_none() { implied(&mut method, &program.data_bounds)?; project_function(&mut method, &traits, &program.data_bounds)?; }
+                    if implements.is_none() { implied(&mut method, &inputs)?; project_function(&mut method, &traits, &program.data_bounds)?; }
                     out.push(a::Declaration::Function(method));
                 }
             }
             a::Declaration::Function(mut function) => {
-                implied(&mut function, &program.data_bounds)?;
+                implied(&mut function, &inputs)?;
                 widen_all(&function.generics, &mut function.bounds, &traits, &function.span)?;
                 widen_opaque(&mut function.result, &traits, &function.span)?;
                 project_function(&mut function, &traits, &program.data_bounds)?;

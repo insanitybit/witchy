@@ -1,0 +1,18 @@
+import console
+trait Source:
+    type Item
+    fn get(self: &Self) -> Self.Item
+type Hold<T>:
+    n: T
+impl<T> Source for Hold<T>:
+    type Item = T
+    fn get(self: &Hold<T>) -> T:
+        return self.n
+type Pair<A: Source, B: Source> where B.Item = A.Item:
+    left: A
+    right: B
+fn read<X, Y>(pair: &Pair<Y, X>) -> X.Item:
+    return pair.left.get()
+fn main(out: Console<Write>):
+    let pair: Pair<Hold<U8>, Hold<U64>> = Pair(Hold(42), Hold(2))
+    out.print_int(read(&pair))

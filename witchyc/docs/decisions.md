@@ -9857,3 +9857,19 @@ and then check its associated value. A width constraint cannot decide
 between competing implementations. On a generic receiver only the
 available bounds can establish the fact. Preserve the obligation
 chain through impl checks so circular requirements still fail.
+
+## Equations implied by a data input
+
+Retain the premises of each data declaration before projection creates
+private output slots. Apply the caller's arguments to both sides of
+each equation and every input of a nested bound. An input supplies
+the resulting facts even when it names an alias or a sum. A fresh
+construction still has to establish them. Inconsistent bindings fail
+before a method body can use them.
+
+Keep a projection on Self distinct from a projection on the parameter
+of a blanket implementation. The former reads the impl's equation.
+The latter reads the bound that introduced the parameter. This
+distinction applies to an override, a default that mentions an override,
+and a method signature or local annotation. Static calls still dispatch
+through the implementing type.
