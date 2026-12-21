@@ -1,0 +1,19 @@
+import console
+trait Size<const N: U64>:
+    fn size(self: &Self) -> U64
+type Cell<T, const N: U64>:
+    value: T
+impl<T, const N: U64> Size<N> for Cell<T, N>:
+    fn size(self: &Cell<T, N>) -> U64:
+        return N
+trait Store:
+    type Entry<T, const N: U64>: Size<N> = Cell<T, 1>
+type Basic:
+    dummy: U64
+impl Store for Basic:
+    type Entry<E, const M: U64> = Cell<E, M>
+fn amount<S: Store, const M: U64>(s: S, x: S.Entry<U64, M>) -> U64:
+    return x.size()
+fn main(console: Console<Write>):
+    let cell: Cell<U64, 42> = Cell<U64, 42>(12)
+    console.print_int(amount<Basic, 42>(Basic(0), cell))

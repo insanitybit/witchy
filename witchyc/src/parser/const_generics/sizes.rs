@@ -283,7 +283,8 @@ fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
             && (i == 0 || !matches!(word(tokens.get(i-1)), Some("fn" | "type" | "trait" | "gen")))
             && symbol(tokens.get(i+1), "<")
             && let Some((close, commas)) = super::list(tokens, i + 1)
-            && (patterns.contains(name) || symbol(tokens.get(close+1), "(")) {
+            && (patterns.contains(name) || symbol(tokens.get(close+1), "(")
+                || (i > 0 && symbol(tokens.get(i-1), ".") && name.starts_with(|c: char| c.is_ascii_uppercase()))) {
             let mut start = i + 2;
             for end in commas.into_iter().chain([close]) { read(start, end)?; start = end + 1; }
         }

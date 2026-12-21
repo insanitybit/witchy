@@ -2946,7 +2946,15 @@ impl Types {
         }
         Diagnostic::new("W0402",0..0,"generic type argument conflict")
     }
-    pub fn unify(&self,pattern:Ty,actual:Ty,owner:FunctionId,args:&mut[Option<Ty>])->Result<()> {
+    pub fn unify(&self, pattern: Ty, actual: Ty, owner: FunctionId, args: &mut [Option<Ty>]) -> Result<()> {
+        self.unify_terms(pattern, actual, owner, args, false)
+    }
+
+    // Only a checked call has already established the scalar arguments.
+    // Matching impl heads and reconstructing an exported call use exact
+    // symbolic identities. Neither may assume a prior size judgment.
+    fn unify_terms(&self, pattern: Ty, actual: Ty, owner: FunctionId, args: &mut [Option<Ty>],
+        apply_sizes: bool) -> Result<()> {
         let mut pending=vec![(pattern,actual)];let mut seen=vec![];
         while let Some((p,a))=pending.pop(){
             if seen.contains(&(p,a)){continue;}seen.push((p,a));
@@ -2964,7 +2972,11 @@ impl Types {
                         return Err(Diagnostic::new("W0402",0..0,text));
                     }
                     return Err(self.conflict(t,a));}}else{*slot=Some(a);}continue;}}
-            if p==a&&(self.concrete(p)||matches!(p,Ty::Param{..}|Ty::Const(_))){continue;}
+            if p==a&&(self.concrete(p)||matches!(p,Ty::Param{..})||(!apply_sizes && matches!(p,Ty::Const(_)))){continue;}
+            if apply_sizes && let Ty::Const(_) = p {
+                if self.matches_term(p, owner, args, a)? { continue; }
+                return Err(self.conflict(p, a));
+            }
             match(p,a){
                 (Ty::Allocation(a),Ty::Allocation(b)) if self.element_layouts[a as usize].direct!=self.element_layouts[b as usize].direct=>return Err(Diagnostic::new("W0402",0..0,"generic nominal shape conflict")),
                 (Ty::Pointer(left, a),Ty::Pointer(right, b)) if left == right => pending.push((self.element_layouts[a as usize].element, self.element_layouts[b as usize].element)),
@@ -2981,7 +2993,11 @@ impl Types {
                 },
                 (Ty::Aggregate(a),Ty::Aggregate(b))=>{let a=&self.aggregates[a as usize];let b=&self.aggregates[b as usize];match(&a.origin,&b.origin){
                     (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
-                    (None,None)=>if let(Kind::Array(a,n),Kind::Array(b,m))=(&a.kind,&b.kind){if n==m{pending.push((*a,*b));}else{return Err(Diagnostic::new("W0402",0..0,"generic array shape conflict"));}}
+                    (None, None) => if let (Kind::Array(a, n), Kind::Array(b, m)) = (&a.kind, &b.kind) {
+                            let equal = if apply_sizes { self.matches_extent(*n, *m, owner, args)? } else { n == m };
+                            if !equal { return Err(Diagnostic::new("W0402", 0..0, "generic array shape conflict")); }
+                            pending.push((*a,*b));
+                        }
                         else if matches!((&a.kind,&b.kind),(Kind::Record(_),Kind::Record(_)))&&a.fields.len()==b.fields.len()&&a.fields.iter().zip(&b.fields).all(|(x,y)|x.name==y.name){pending.extend(a.fields.iter().zip(&b.fields).map(|(x,y)|(x.ty,y.ty)));}
                         else{return Err(error("generic nominal shape conflict"));},
                     _=>return Err(Diagnostic::new("W0402",0..0,"generic nominal shape conflict")),}},

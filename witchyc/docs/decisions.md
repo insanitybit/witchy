@@ -9906,3 +9906,40 @@ and family inputs, lengths and item. Rigid slots in a small scope
 already serve as a lookup. Rebuild the cache on a fresh body check,
 including one resumed after an interface edit. Keep recursive queries
 and diagnostics out of the cache.
+
+### Type and scalar arguments of an associated family
+
+Keep the receiver, trait identity, trait inputs and item. Append the
+family's type and scalar arguments in the order declared. Only the
+trait inputs participate in impl selection. After selection substitute
+the family's arguments into the selected equation in one operation.
+This replaces the separate list of closed lengths. Array equations
+use the same scoped affine terms and concrete layout checks as functions.
+A Boolean and a U64 remain distinct, including when the values could
+have the same machine representation.
+
+Check a non-lending equation under fresh binders for every type and
+scalar argument, including the default and unused overrides. In
+particular, satisfying a bound at a particular length cannot justify
+a guarantee for every length. Each lending occurrence still retains
+its own origin even when the layout application is shared.
+
+Match the arguments of a parameterized record or sum directly. A
+partially rebuilt record with the callee's receiver and the caller's
+length could demand a projection in neither scope. Compare dependent
+terms inside the structural walk after simultaneous substitution.
+Continue to check the full instantiated arguments at formation.
+
+Transfer applications used by methods and helper bodies when their
+inputs are known, including across local bindings. A field formed
+with one trait keeps that trait and its inputs even if the caller
+has another trait with the same item name. Resolve a qualified family
+against the named head. A short form with competing heads reports
+the alternatives. The representations of two applications alone
+cannot justify identifying their types in a generic body.
+
+Substitution of established sizes belongs to the argument comparison
+at a checked call. Exact matching of trait heads and offline loan
+translation do not have the same evidence. In particular, the open
+array in const-generics/array-guard.wy and the calls that need its
+symbolic parameter must remain outside the current loan model.

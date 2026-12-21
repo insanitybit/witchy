@@ -34,6 +34,26 @@ impl Types {
         }
     }
 
+    /// Add the family's own scalar and type binders only while reading
+    /// this equation. The adjacent equations share the impl's premises
+    /// and can use the same parameter positions with different kinds.
+    pub(in crate::compiler) fn family_body(&mut self, outer: &[String], params: &[(String, a::FamilyKind)],
+        body: &a::Type) -> Result<Ty> {
+        let names = outer.iter().cloned().chain(params.iter().map(|(n, _)| n.clone())).collect::<Vec<_>>();
+        let saved = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&IMPL.0)).map(|scope| {
+            let saved = scope.clone();
+            let scope = Arc::make_mut(scope);
+            scope.names.clone_from(&names);
+            scope.bounds.extend(params.iter().map(|(_, k)| k.bounds()));
+            saved
+        });
+        let result = self.ty_in(body, IMPL, &names);
+        if let Some(saved) = saved {
+            self.formation.as_mut().unwrap().scopes.insert(IMPL.0, saved);
+        }
+        result
+    }
+
     pub(in crate::compiler) fn remember_predicates(&mut self, owner: FunctionId, predicates: &[Predicate], direct: usize) {
         let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) else { return };
         for (i,p) in predicates.iter().enumerate() {
@@ -136,7 +156,7 @@ impl Types {
                 let mut projections = Vec::new();
                 for item in &data.projections {
                     projections.push(Associated {
-                        lengths: item.lengths.clone(), parameter: item.parameter, trait_name: item.trait_name.clone(),
+                        parameter: item.parameter, trait_name: item.trait_name.clone(),
                         name: item.name.clone(), arguments: item.arguments.iter().map(|t| types.ty_in(t, owner, names)).collect::<Result<_>>()?,
                         ty: types.ty_in(&item.ty, owner, names)?,
                     });
@@ -241,7 +261,7 @@ impl Types {
             let scope = self.formation_scope(ty);
             let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
             let inputs = self.apply_data(&projection.arguments, &data.parameters, &given)?;
-            let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.lengths, &projection.name, own.as_ref(), 0)?;
+            let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.name, own.as_ref(), 0)?;
             let lending = matches!(&projection.ty, a::Type::Named(slot, inner)
                 if inner.is_empty() && slot.contains("#familyL") && data.parameters.get(given.len()) == Some(slot)
                     && data.bounds[given.len()].iter().any(|b| b == crate::compiler::check::LENT));

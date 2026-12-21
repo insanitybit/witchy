@@ -1,0 +1,15 @@
+import console
+trait Storage:
+    type Buffer<T, const N: U64>: Any
+type Inline:
+    tag: U64
+impl Storage for Inline:
+    type Buffer<E, const M: U64> = [E; M]
+type Packet<S: Storage, const N: U64>:
+    data: S.Buffer<U64, N>
+fn take<S: Storage, const M: U64>(p: Packet<S, M>) -> S.Buffer<U64, M>:
+    let Packet(data) = p
+    return data
+fn main(console: Console<Write>):
+    let p: Packet<Inline, 2> = Packet<Inline, 2>([12, 42])
+    console.print_int(take(p)[1])

@@ -1,0 +1,14 @@
+import console
+trait Storage:
+    type Buffer<T, const N: U64> = N
+type Inline:
+    marker: U64
+impl Storage for Inline
+fn keep<S: Storage, T, const N: U64>(s: S, value: S.Buffer<T, N>) -> S.Buffer<T, N>:
+    return value
+fn pass<S: Storage, T, const M: U64>(s: S, value: S.Buffer<T, M>) -> S.Buffer<T, M>:
+    let result = keep<S, T, M>(s, value)
+    return result
+fn main(console: Console<Write>):
+    let result = pass<Inline, U64, 2>(Inline(0), [1, 42])
+    console.print_int(result[1])

@@ -158,7 +158,22 @@ impl Checker<'_> {
 
 impl Checker<'_> {
     pub(super) fn show_type(&self, ty: Ty) -> String {
-        self.layouts.display_type(ty, self.definition, self.generics).unwrap_or_else(|_| "?".into())
+        let display = |t| self.layouts.display_type(t, self.definition, self.generics).unwrap_or_else(|_| "?".into());
+        if let Ty::Param { owner, index } = ty && owner == self.definition
+            && let Some(slot) = self.generics.get(index as usize).filter(|s| s.contains("#family"))
+            && let Some(p) = self.projections.iter().find(|p| p.ty == ty) {
+            let root = p.parameter as usize;
+            let arity = self.impls.inputs(&p.trait_name).or_else(|| self.bounds[root].iter()
+                .find(|b| crate::compiler::methods::bound_name(b) == p.trait_name)
+                .and_then(|b| crate::parser::parse_bound(b).ok()).map(|(_, args, _)| args.len())).unwrap_or(0);
+            let (inputs, family) = p.arguments.split_at(arity.min(p.arguments.len()));
+            let list = |ts: &[Ty]| ts.iter().copied().map(display).collect::<Vec<_>>().join(", ");
+            let mut head = p.trait_name.clone();
+            if !inputs.is_empty() { head.push_str(&format!("<{}>", list(inputs))); }
+            let region = if slot.contains("#familyL") { "'_, " } else { "" };
+            return format!("({} as {head}).{}<{region}{}>", self.generics[root], p.name, list(family));
+        }
+        display(ty)
     }
 
     fn extent_form(&self, length: Extent) -> Option<Form> {
@@ -219,19 +234,9 @@ impl Checker<'_> {
             }
             return self.unify_call_input(sig, result, element, given, solved);
         }
-        // Substitute scalar slots inside nominal arguments as well.
-        // Keep type slots open for ordinary unification, including
-        // those that the current operand still needs to determine.
-        let pattern = if sig.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
-            && self.layouts.names_parameter(p, sig.definition, solved.len()) {
-            let given: Vec<_> = solved.iter().enumerate().map(|(i,t)| {
-                let slot = Ty::Param { owner: sig.definition, index: i as u32 };
-                if crate::parser::const_generics::scalar_bound(&sig.bounds[i]).is_some() {
-                    t.unwrap_or(slot)
-                } else { slot }
-            }).collect();
-            self.layouts.substitute(pattern, sig.definition, &given)?
-        } else { pattern };
+        // Unify nominal arguments in place. Rebuilding a partially
+        // applied layout would request its field projections with the
+        // caller's lengths but the callee's still rigid receiver.
         self.layouts.unify_input(pattern, actual, sig.definition, &sig.generics, solved)
     }
 }

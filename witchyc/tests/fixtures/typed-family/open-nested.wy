@@ -1,0 +1,17 @@
+import console
+trait Storage:
+    type Buffer<T, const N: U64> = [T; N]
+type Inline:
+    marker: U64
+impl Storage for Inline
+type Outer<T>:
+    part: T
+fn roundtrip<S: Storage, T, const M: U64>(s: S, item: Outer<S.Buffer<T, M>>) -> Outer<S.Buffer<T, M>>:
+    if true:
+        let inner: S.Buffer<T, M> = item.part
+        return Outer(inner)
+    return item
+fn main(console: Console<Write>):
+    let two: Outer<[U64; 2]> = Outer([3, 42])
+    let item = roundtrip<Inline, U64, 2>(Inline(0), two)
+    console.print_int(item.part[1])

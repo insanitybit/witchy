@@ -55,6 +55,11 @@ impl Written {
         state.visits += 1;
         if state.visits > 4096 { return Err(refuse(at, "associated type expansion exceeds 4096 type terms")); }
         match ty {
+            a::Type::Named(name, args) if name.starts_with("#as:") && args.len() > 2 => {
+                // An applied family chooses its head after normalizing
+                // all the type arguments in the surrounding scope.
+                for arg in args { self.normalize(arg, at, state)?; }
+            }
             a::Type::Named(name, args) if name.starts_with("#as:") => {
                 let [a::Type::Named(receiver, inputs), head] = args.as_mut_slice() else {
                     return Err(refuse(at, "a qualified associated type needs a type parameter"));
@@ -149,23 +154,27 @@ impl Written {
         for (ty, _) in &mut f.predicates { self.read(ty, &at)?; }
         for (_, ty) in &mut f.parameters { self.read(ty, &at)?; }
         self.read(&mut f.result, &at)?;
-        self.block(&mut f.body, &at)
+        annotations(&mut f.body, &mut |ty| self.read(ty, &at))
     }
-    fn block(&self, body: &mut [a::Statement], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
-        for statement in body {
-            match statement {
-                a::Statement::Bind { ty, .. } | a::Statement::OpenFields { ty, .. } => if let Some(ty) = ty { self.read(ty, at)?; },
-                a::Statement::Guard { ty, failure, .. } => { if let Some(ty) = ty { self.read(ty, at)?; } self.block(&mut failure.body, at)?; }
-                a::Statement::Using { ty, body, .. } => { if let Some(ty) = ty { self.read(ty, at)?; } self.block(body, at)?; }
-                a::Statement::Choose { ty, inner, .. } => { if let Some(ty) = ty { self.read(ty, at)?; } self.block(std::slice::from_mut(&mut **inner), at)?; }
-                a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Block(body) => self.block(body, at)?,
-                a::Statement::If { yes, no, .. } => { self.block(yes, at)?; self.block(no, at)?; }
-                a::Statement::Match { arms, .. } => for arm in arms { self.block(&mut arm.body, at)?; },
-                _ => {}
-            }
+}
+
+pub(super) fn annotations(
+    body: &mut [a::Statement],
+    read: &mut dyn FnMut(&mut a::Type) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    for statement in body {
+        match statement {
+            a::Statement::Bind { ty, .. } | a::Statement::OpenFields { ty, .. } => if let Some(ty) = ty { read(ty)?; },
+            a::Statement::Guard { ty, failure, .. } => { if let Some(ty) = ty { read(ty)?; } annotations(&mut failure.body, read)?; }
+            a::Statement::Using { ty, body, .. } => { if let Some(ty) = ty { read(ty)?; } annotations(body, read)?; }
+            a::Statement::Choose { ty, inner, .. } => { if let Some(ty) = ty { read(ty)?; } annotations(std::slice::from_mut(&mut **inner), read)?; }
+            a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Block(body) => annotations(body, read)?,
+            a::Statement::If { yes, no, .. } => { annotations(yes, read)?; annotations(no, read)?; }
+            a::Statement::Match { arms, .. } => for arm in arms { annotations(&mut arm.body, read)?; },
+            _ => {}
         }
-        Ok(())
     }
+    Ok(())
 }
 
 fn prefixes(paths: &mut BTreeSet<String>, mut path: &str) {
@@ -332,44 +341,45 @@ fn header(paths: &mut Paths, names: &[String], bounds: &[Vec<String>], data: &[a
 // information (including recursive calls) keeps the full signature.
 type Paths = BTreeSet<String>;
 
+#[derive(Default, Clone)]
+pub(super) struct Demand {
+    pub paths: Option<Paths>,
+    // A callee can use an application in its body even if the result
+    // has an unrelated type. Transfer the application, never its slot.
+    pub applications: Vec<a::Type>,
+}
+
 struct Clients<'a> {
     data: &'a [a::DataBounds],
     traits: &'a BTreeMap<String, super::Trait>,
     decls: &'a [a::Declaration],
     known: Vec<bool>,
-    paths: Vec<Option<Paths>>,
+    paths: Vec<Demand>,
 }
 
 impl<'a> Clients<'a> {
     fn visit(&mut self, index: usize, depth: usize) -> Option<()> {
-        if self.known[index] { return self.paths[index].as_ref().map(|_| ()); }
+        if self.known[index] { return self.paths[index].paths.as_ref().map(|_| ()); }
         self.known[index] = true;
         let a::Declaration::Function(f) = &self.decls[index] else { return None };
         if depth >= 48 { return None; }
         self.paths[index] = self.function(f, depth);
-        self.paths[index].as_ref().map(|_| ())
+        self.paths[index].paths.as_ref().map(|_| ())
     }
 
-    fn function(&mut self, f: &'a a::Function, depth: usize) -> Option<Paths> {
-        if f.required || f.inherited != 0 || f.name.contains(['.', '$'])
-            || !f.predicates.is_empty() { return None; }
-        let mut uses = Uses { f, paths: Paths::new(), locals: Vec::new(), depth, clients: self };
-        for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
-            demand(&mut uses.paths, ty, uses.clients.data)?;
-        }
-        for e in &f.requires { uses.value(e)?; }
-        for post in &f.ensures {
-            let a::PostconditionKind::Predicate(e) = &post.kind else { return None };
-            uses.value(e)?;
-        }
-        uses.block(&f.body)?;
-        header(&mut uses.paths, &f.generics, &f.bounds, uses.clients.data)?;
-        Some(uses.paths)
+    fn function(&mut self, f: &'a a::Function, depth: usize) -> Demand {
+        let families = super::families::requested_by(&f.bounds, self.traits);
+        let simple = !f.required && f.inherited == 0 && !f.name.contains(['.', '$']) && f.predicates.is_empty();
+        if !simple && !families { return Demand::default(); }
+        let mut uses = Uses { f, paths: Paths::new(), locals: Vec::new(), depth, clients: self,
+            families, complete: simple, applications: Vec::new() };
+        let complete = uses.collect().is_some() && uses.complete;
+        Demand { paths: complete.then_some(uses.paths), applications: uses.applications }
     }
 }
 
-pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Vec<Option<Paths>> {
-    let mut clients = Clients { data, traits, decls, known: vec![false; decls.len()], paths: vec![None; decls.len()] };
+pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Vec<Demand> {
+    let mut clients = Clients { data, traits, decls, known: vec![false; decls.len()], paths: vec![Demand::default(); decls.len()] };
     for (i, d) in decls.iter().enumerate() {
         if let a::Declaration::Function(f) = d && super::projects(&f.bounds, traits) {
             clients.visit(i, 0);
@@ -378,7 +388,7 @@ pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits
     clients.paths
 }
 
-pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Option<Paths> {
+pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Demand {
     Clients { data, traits, decls: &[], known: Vec::new(), paths: Vec::new() }.function(f, 0)
 }
 
@@ -388,6 +398,9 @@ struct Uses<'a, 'b> {
     f: &'a a::Function,
     locals: Vec<(&'a str, Option<String>)>,
     paths: Paths,
+    applications: Vec<a::Type>,
+    families: bool,
+    complete: bool,
     depth: usize,
     clients: &'b mut Clients<'a>,
 }
@@ -398,6 +411,29 @@ fn named(mut t: &a::Type) -> Option<&str> {
 }
 
 impl<'a> Uses<'a, '_> {
+    fn collect(&mut self) -> Option<()> {
+        let f = self.f;
+        for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
+            self.annotation(ty)?;
+        }
+        for e in &f.requires { self.value(e)?; }
+        for post in &f.ensures {
+            let a::PostconditionKind::Predicate(e) = &post.kind else { return None };
+            self.value(e)?;
+        }
+        self.block(&f.body)?;
+        header(&mut self.paths, &f.generics, &f.bounds, self.clients.data)
+    }
+
+    fn annotation(&mut self, ty: &a::Type) -> Option<()> {
+        if demand(&mut self.paths, ty, self.clients.data).is_none() {
+            if !self.families { return None; }
+            self.complete = false;
+        }
+        if self.families { super::families::collect(&mut self.applications, ty); }
+        Some(())
+    }
+
     fn block(&mut self, body: &'a [a::Statement]) -> Option<()> {
         use a::Statement as S;
         let start = self.locals.len();
@@ -409,7 +445,7 @@ impl<'a> Uses<'a, '_> {
                 S::Bind { name, ty, value, .. } => {
                     let mut path = self.value(value)?;
                     if let Some(ty) = ty {
-                        demand(&mut self.paths, ty, self.clients.data)?;
+                        self.annotation(ty)?;
                         path = named(ty).map(str::to_owned);
                     }
                     self.locals.push((name, path));
@@ -425,6 +461,17 @@ impl<'a> Uses<'a, '_> {
                     self.block(body)?;
                 }
                 S::Assign { target, value, .. } => { self.value(target)?; self.value(value)?; }
+                S::Match { value, arms, .. } if self.families => {
+                    self.complete = false;
+                    self.value(value)?;
+                    for arm in arms {
+                        let start = self.locals.len();
+                        self.locals.extend(arm.binding.iter().chain(&arm.open).map(|n| (n.as_str(), None)));
+                        self.block(&arm.body)?;
+                        self.locals.truncate(start);
+                    }
+                }
+                _ if self.families => self.complete = false,
                 _ => return None,
             }
         }
@@ -435,6 +482,15 @@ impl<'a> Uses<'a, '_> {
     // Outer None means resolution needs more information. Inner None
     // means the expression makes no further receiver path available.
     fn value(&mut self, e: &'a a::Expr) -> Option<Option<String>> {
+        let resolved = self.expression(e);
+        if self.families && resolved.is_none() {
+            self.complete = false;
+            return Some(None);
+        }
+        resolved
+    }
+
+    fn expression(&mut self, e: &'a a::Expr) -> Option<Option<String>> {
         use a::Expression as E;
         match &e.kind {
             E::Name(n) => {
@@ -457,9 +513,13 @@ impl<'a> Uses<'a, '_> {
             E::Bool(_) | E::Integer(_) | E::Unit | E::Float(_) => Some(None),
             E::Call(callee, args) => match &callee.kind {
                 E::Field(x, method) => {
-                    let path = self.value(x)??;
-                    for arg in args { self.value(arg)?; }
-                    self.method(path, method, args.len())
+                    let path = self.value(x)?;
+                    let mut given = Vec::new();
+                    for arg in args {
+                        let arg = self.value(arg)?;
+                        if self.families { given.push(arg); }
+                    }
+                    self.method(path?, method, args.len(), &given)
                 }
                 E::Name(function) => self.call(function, args),
                 _ => None,
@@ -499,7 +559,8 @@ impl<'a> Uses<'a, '_> {
         named(&ty).map(str::to_owned)
     }
 
-    fn method(&mut self, mut path: String, method: &str, args: usize) -> Option<Option<String>> {
+    fn method(&mut self, mut path: String, written: &str, args: usize, given: &[Option<String>]) -> Option<Option<String>> {
+        let method = super::bound_name(written);
         let mut parts = path.split('.');
         let root = parts.next()?;
         let initial = &self.f.bounds[self.f.generics.iter().position(|n| n == root)?];
@@ -515,11 +576,23 @@ impl<'a> Uses<'a, '_> {
             .flat_map(|(_, value)| value.split(crate::parser::WHERE_BETWEEN));
         let mut matches = bounds.iter().map(String::as_str).chain(extra).filter_map(|b| {
             let decl = traits.get(super::bound_name(b))?;
-            Some((decl, decl.methods.iter().find(|m| m.name == method)?))
+            Some((b, decl, decl.methods.iter().find(|m| m.name == method)?))
         });
-        let (decl, sig) = matches.next()?;
-        if matches.next().is_some() || !decl.generics.is_empty() || !sig.generics.is_empty()
-            || sig.parameters.len() != args + 1 || decl.defaults.iter().any(|n| n == method) { return None; }
+        let (bound, decl, sig) = matches.next()?;
+        if matches.next().is_some() || sig.parameters.len() != args + 1 || decl.defaults.iter().any(|n| n == method) { return None; }
+        if self.families && decl.outputs.iter().any(|o| !o.parameters.is_empty()) {
+            let mut map = super::families::arguments(sig, written, 1, given)?;
+            map.insert("Self".into(), a::Type::Named(path.clone(), vec![]));
+            if !decl.generics.is_empty() {
+                let (_, inputs, _) = crate::parser::parse_bound(bound).ok()?;
+                if inputs.len() != decl.generics.len() { return None; }
+                map.extend(decl.generics.iter().cloned().zip(inputs));
+            }
+            for ty in sig.parameters.iter().map(|(_, t)| t).chain([&sig.result]) {
+                super::families::collect(&mut self.applications, &super::for_type(ty, &map));
+            }
+        }
+        if !decl.generics.is_empty() || !sig.generics.is_empty() { return None; }
         // The lifted method takes its trait's immediate output slots.
         // Only an actual use of an output demands the next level.
         for item in &decl.outputs {
@@ -535,7 +608,12 @@ impl<'a> Uses<'a, '_> {
         Some(Some(path))
     }
 
-    fn call(&mut self, name: &str, args: &'a [a::Expr]) -> Option<Option<String>> {
+    fn call(&mut self, written: &str, args: &'a [a::Expr]) -> Option<Option<String>> {
+        let name = super::bound_name(written);
+        let mut actual = Vec::new();
+        if self.families {
+            for arg in args { actual.push(self.value(arg)?); }
+        }
         let mut choices = self.clients.decls.iter().enumerate().filter_map(|(i, d)| match d {
             a::Declaration::Function(f) if f.name == name => Some((i, f)),
             _ => None,
@@ -543,8 +621,8 @@ impl<'a> Uses<'a, '_> {
         let (i, f) = choices.next()?;
         if choices.next().is_some() || args.len() != f.parameters.len() { return None; }
         let mut given = Vec::new();
-        for (arg, (_, ty)) in args.iter().zip(&f.parameters) {
-            let path = self.value(arg)?;
+        for (index, (arg, (_, ty))) in args.iter().zip(&f.parameters).enumerate() {
+            let path = if self.families { actual[index].clone() } else { self.value(arg)? };
             if let Some(formal) = named(ty) && f.generics.iter().any(|n| n == formal)
                 && let Some(path) = path { given.push((formal, path)); }
         }
@@ -554,8 +632,16 @@ impl<'a> Uses<'a, '_> {
             Some(if tail.is_empty() { base.clone() } else { format!("{base}.{tail}") })
         };
         if super::projects(&f.bounds, self.clients.traits) {
-            self.clients.visit(i, self.depth + 1)?;
-            for p in self.clients.paths[i].as_ref()? { prefixes(&mut self.paths, &apply(p)?); }
+            let visited = self.clients.visit(i, self.depth + 1);
+            let needs = &self.clients.paths[i];
+            if self.families && !needs.applications.is_empty()
+                && let Some(map) = super::families::arguments(f, written, 0, &actual) {
+                for ty in &needs.applications {
+                    super::families::collect(&mut self.applications, &super::for_type(ty, &map));
+                }
+            }
+            visited?;
+            for p in needs.paths.as_ref()? { prefixes(&mut self.paths, &apply(p)?); }
         }
         Some(named(&f.result).and_then(apply))
     }

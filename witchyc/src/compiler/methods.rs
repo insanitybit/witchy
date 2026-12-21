@@ -68,14 +68,6 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
             }
             a::Type::Named(name.clone(), vec![element, term])
         }
-        a::Type::Named(name, arguments) if name.starts_with("#counted#") && arguments.len() == 1 => {
-            let element = for_type(&arguments[0], names);
-            if let Some(a::Type::Named(key, _)) = names.get(name)
-                && let Some(length) = key.strip_prefix("#length#").and_then(|n| n.parse().ok()) {
-                return a::Type::Array { element: Box::new(element), length };
-            }
-            a::Type::Named(name.clone(), vec![element])
-        }
         // `Self.Item<'a>` as `Self.Item`: lifetimes are not types.
         a::Type::Named(name, arguments) if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && names.contains_key(name) => names[name].clone(),
         a::Type::Named(name, arguments) if name.contains('.') => {
@@ -441,7 +433,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                 }
             };
             written.add(spelled, a::Type::Named(trait_name.clone(), arguments.clone()), ty.clone(), bound_to.is_some());
-            projections.push(a::Projection { lengths: Vec::new(), parameter: *parameter as u32, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
+            projections.push(a::Projection { parameter: *parameter as u32, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
     }
@@ -490,16 +482,23 @@ fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data:
 }
 
 fn project_body(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a::DataBounds],
-    demand: Option<BTreeSet<String>>) -> Result<(), Diagnostic> {
+    demand: projections::Demand) -> Result<(), Diagnostic> {
     let at = f.span.clone();
     let before = f.generics.len();
-    let (projections, written) = project(demand.as_ref(), &mut f.generics, &mut f.any, &mut f.bounds, traits, &at)?;
+    let (projections, written) = project(demand.paths.as_ref(), &mut f.generics, &mut f.any, &mut f.bounds, traits, &at)?;
     f.projections = projections;
     written.function(f)?;
-    if f.bounds.iter().flatten().any(|b| traits.get(bound_name(b)).is_some_and(|t| t.outputs.iter().any(|o| !o.parameters.is_empty()))) {
+    if families::requested_by(&f.bounds, traits) {
         let mut apps = families::Applications { data, traits, generics:&mut f.generics, any:&mut f.any, bounds:&mut f.bounds, projections:&mut f.projections, at:&at };
         for (_,ty) in &mut f.parameters { apps.read(ty)?; }
         apps.read(&mut f.result)?;
+        for (ty, _) in &mut f.predicates { apps.read(ty)?; }
+        projections::annotations(&mut f.body, &mut |ty| apps.read(ty))?;
+        if demand.applications.len() > 4096 { return Err(refuse(&at, "associated family application limit")); }
+        for mut application in demand.applications {
+            written.read(&mut application, &at)?;
+            apps.read(&mut application)?;
+        }
     }
     f.nosuspend.extend(std::iter::repeat_n(false, f.generics.len() - before));
     Ok(())
@@ -656,11 +655,8 @@ fn fill_defaults(declared: &Trait, target: &a::Type, blanket: bool, arguments: &
         if !item.parameters.is_empty() {
             // Avoid binding the impl's parameters when a default uses
             // the same spelling for one of its own parameters.
-            // A counted array carries its length by name. Its length
-            // binder already has a scope separate from all impl types.
-            let fresh = item.parameters.iter().enumerate().map(|(i,(name,kind))| {
-                let key = if *kind == a::FamilyKind::Length { name.clone() } else { format!("#family{i}") };
-                (key, *kind)
+            let fresh = item.parameters.iter().enumerate().map(|(i,(_,kind))| {
+                (format!("#family{i}"), *kind)
             }).collect::<Vec<_>>();
             let slots = item.parameters.iter().zip(&fresh).map(|((n,_),(key,_))| (n.clone(),a::Type::Named(key.clone(),vec![]))).collect();
             let renamed = for_type(default,&slots);
@@ -991,7 +987,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
                 // A call of this witness checks the actual output using the
                 // ordinary trait solver, including the selected impl's premises.
-                for item in outputs.iter().filter(|o| !o.bounds.is_empty() || o.default.is_some()) {
+                for item in outputs.iter().filter(|o| families::needs_witness(o) || o.default.is_some()) {
                     let mut witness = written(format!("{trait_name}#requires#{}", item.name), file(&methods, &span), &item.span, vec![a::Statement::Return(None, item.span.clone())]);
                     witness.generics.push("__witchy_Output".into());
                     witness.any.push(item.any);
@@ -1001,27 +997,19 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         let this = crate::parser::DEFAULT_SELF;
                         let names = BTreeMap::from([("Self".to_string(), a::Type::Named(this.to_string(), vec![]))]);
                         instantiate_bounds(&mut witness.bounds[0], &names)?;
-                        for parameter in std::iter::once(this).chain(generics.iter().map(String::as_str)) {
-                            witness.generics.push(parameter.to_string());
-                            witness.any.push(true);
-                            witness.nosuspend.push(false);
-                            witness.bounds.push(Vec::new());
-                        }
-                        for (param, kind) in &item.parameters {
-                            witness.generics.push(param.clone());
-                            witness.any.push(*kind == a::FamilyKind::Any);
-                            witness.nosuspend.push(false);
-                            witness.bounds.push(Vec::new());
-                        }
+                        witness.generics.push(this.to_string());
+                        witness.generics.extend(generics.iter().cloned());
+                        witness.any.resize(witness.generics.len(), true);
+                        witness.nosuspend.resize(witness.generics.len(), false);
+                        witness.bounds.push(Vec::new());
+                        witness.bounds.extend(traits[&trait_name].input_bounds.iter().cloned());
+                        families::add_parameters(&mut witness, &item.parameters);
                     }
                     widen_all(&witness.generics, &mut witness.bounds, &traits, &item.span)?;
                     project_function(&mut witness, &traits, &program.data_bounds)?;
                     out.push(a::Declaration::Function(witness));
                     if let Some(value) = &item.default {
-                        if item.parameters.iter().any(|(_,kind)| *kind == a::FamilyKind::Length) {
-                            families::storage_default(item, value)?;
-                            continue;
-                        }
+                        if !item.parameters.is_empty() { families::validate_storage(item, value)?; }
                         let this = crate::parser::DEFAULT_SELF;
                         let mut rename = BTreeMap::from([("Self".to_string(), a::Type::Named(this.to_string(), Vec::new()))]);
                         for other in &outputs {
@@ -1033,13 +1021,10 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         let mut check = written(format!("{trait_name}#default#{}", item.name), file(&methods, &span), &item.span, vec![a::Statement::Expr(call)]);
                         check.generics = std::iter::once(this.to_string()).chain(generics.iter().cloned()).collect();
                         check.any = vec![true; check.generics.len()];
-                        for (param,kind) in &item.parameters {
-                            check.generics.push(param.clone());
-                            check.any.push(*kind == a::FamilyKind::Any);
-                        }
-                        check.bounds = vec![Vec::new(); check.generics.len()];
-                        check.bounds[0].push(bound.clone());
+                        check.bounds = std::iter::once(vec![bound.clone()])
+                            .chain(traits[&trait_name].input_bounds.iter().cloned()).collect();
                         check.nosuspend = vec![false; check.generics.len()];
+                        families::add_parameters(&mut check, &item.parameters);
                         widen_all(&check.generics, &mut check.bounds, &traits, &item.span)?;
                         project_function(&mut check, &traits, &program.data_bounds)?;
                         out.push(a::Declaration::Function(check));
@@ -1062,7 +1047,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     method.generics.splice(..0, std::iter::once("Self".to_string()).chain(generics.iter().cloned()).chain(outputs.iter().map(associated)));
                     method.any.splice(..0, std::iter::repeat_n(true, 1 + generics.len()).chain(outputs.iter().map(|o| o.any)));
                     method.bounds.splice(..0, std::iter::once(of_self.clone()).chain(traits[&trait_name].input_bounds.iter().cloned()).chain(outputs.iter().map(kinds)));
-                    method.projections.splice(..0, outputs.iter().map(|output| a::Projection { lengths: Vec::new(), parameter: 0, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }));
+                    method.projections.splice(..0, outputs.iter().map(|output| a::Projection { parameter: 0, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }));
                     if has_families {
                         let mut apps = families::Applications { data: &program.data_bounds, traits: &traits,
                             generics: &mut method.generics, any: &mut method.any, bounds: &mut method.bounds,
@@ -1193,7 +1178,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         project_function(&mut witness, &traits, &program.data_bounds)?;
                         out.push(a::Declaration::Function(witness));
                     }
-                    for item in declared.outputs.iter().filter(|o| !o.bounds.is_empty()) {
+                    for item in declared.outputs.iter().filter(|o| families::needs_witness(o)) {
                         let (_, actual, at) = outputs.iter().find(|(n, ..)| n == &item.name).expect("given_outputs checked completeness");
                         let (params, actual) = families::equation(item,actual,at)?;
                         let callee = a::Expr { kind: a::Expression::Name(requirement(item, trait_name, actual, &target, &trait_arguments, &params)), span: at.clone() };
@@ -1206,13 +1191,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         witness.predicates = predicates.clone();
                         witness.nosuspend = vec![false; generics.len()];
                         witness.lifetimes = lifetimes.clone();
-                        for (param, kind) in params {
-                            if kind == a::FamilyKind::Length { return Err(refuse(at, "a length-dependent guarantee needs a symbolic trait witness")); }
-                            witness.generics.push(param);
-                            witness.any.push(kind == a::FamilyKind::Any);
-                            witness.bounds.push(vec![]);
-                            witness.nosuspend.push(false);
-                        }
+                        families::add_parameters(&mut witness, &params);
                         project_function(&mut witness, &traits, &program.data_bounds)?;
                         out.push(a::Declaration::Function(witness));
                     }

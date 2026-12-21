@@ -164,7 +164,30 @@ impl Types {
     }
 
     pub(super) fn sub_constant(&mut self, ty: Ty, owner: FunctionId, args: &[Ty]) -> Result<Ty> {
-        let Some(Constant::Linear { base, weights, lo, hi }) = self.constant(ty) else { return Ok(ty) };
+        let Some(next) = self.compose(ty, owner, &|i| args.get(i).copied())? else { return Ok(ty) };
+        self.intern_constant(next)
+    }
+
+    // Compare an already determined argument without reconstructing its
+    // enclosing type. This does not solve for a missing coefficient.
+    pub(super) fn applied_form(&self, term: Ty, owner: FunctionId, args: &[Option<Ty>]) -> Result<Option<Constant>> {
+        self.compose(term, owner, &|i| args.get(i).map(|t|
+            t.unwrap_or(Ty::Param { owner, index: i as u32 })))
+    }
+
+    pub(super) fn matches_term(&self, term: Ty, owner: FunctionId, args: &[Option<Ty>], actual: Ty) -> Result<bool> {
+        let Some(next) = self.applied_form(term, owner, args)? else { return Ok(term == actual); };
+        Ok(match (&next, self.constant(actual)) {
+            (Constant::Linear { base, weights, .. }, Some(Constant::Linear { base: b, weights: w, .. })) =>
+                base == b && weights == w,
+            (Constant::Linear { base: 0, weights, .. }, None) if weights.len() == 1 =>
+                matches!(actual, Ty::Param { owner, index } if weights.get(&(owner, index)) == Some(&1)),
+            _ => Some(&next) == self.constant(actual),
+        })
+    }
+
+    fn compose(&self, ty: Ty, owner: FunctionId, arg: &dyn Fn(usize) -> Option<Ty>) -> Result<Option<Constant>> {
+        let Some(Constant::Linear { base, weights, lo, hi }) = self.constant(ty) else { return Ok(None) };
         let invalid = || error("invalid or overflowing scalar substitution");
         let mut value = *base;
         let mut terms = BTreeMap::<Slot, i128>::new();
@@ -175,7 +198,7 @@ impl Types {
         };
         for (&(f, i), &k) in weights {
             if f != owner { add((f, i), k)?; continue; }
-            let t = *args.get(i as usize).ok_or_else(invalid)?;
+            let t = arg(i as usize).ok_or_else(invalid)?;
             if let Ty::Param { owner, index } = t {
                 add((owner, index), k)?;
                 continue;
@@ -201,7 +224,7 @@ impl Types {
             if terms.len() > 64 { return Err(error("scalar substitution exceeds 64 parameters")); }
             Constant::Linear { base: value, weights: terms, lo: *lo, hi: *hi }
         };
-        self.intern_constant(next)
+        Ok(Some(next))
     }
 }
 

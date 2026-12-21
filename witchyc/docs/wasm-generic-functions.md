@@ -241,7 +241,7 @@ forwards that condition as `where Request<D.Table.Row.Key>: Policy`.
 It can call `present()` on `Response<D>`. It cannot read the
 private field that holds the answer.
 
-### Associated families with element types and lengths
+### Associated families with type and constant arguments
 
 A storage policy can supply a different buffer representation for
 each element type and length.
@@ -296,10 +296,42 @@ because the family gives the caller no lifetime for a borrowed
 element. Removing that bound would allow the array to retain a
 borrow that the caller could no longer see.
 
-Lengths here are U64 arguments. The supported length equations are
-arrays and boxed arrays using a length parameter directly. The fixed
-array and total layout limits still apply. A length-dependent trait
-guarantee still needs a symbolic witness and is currently refused.
+A length can be a U64 parameter from the surrounding function or
+record. A [generic method](../tests/fixtures/typed-family/open-method.wy)
+can take its own length and return `Self.Buffer<T, N>`. Applications
+also work in [local annotations](../tests/fixtures/typed-family/open-forward.wy)
+and [record fields](../tests/fixtures/typed-family/open-carrier.wy).
+For example, this function returns a buffer with its original length.
+
+```wy
+fn keep<S: Storage, T, const N: U64>(s: S, b: S.Buffer<T, N>) -> S.Buffer<T, N>:
+    return b
+```
+
+Array length and total layout limits still apply when a caller
+selects concrete arguments. A family can take [Boolean arguments](../tests/fixtures/typed-family/open-flag.wy)
+too. Give all arguments in the declared order, as in
+`type Input<const On: Bool, T, const N: U64>` and `S.Input<true, U64, 7>`.
+An implementation can rename these binders while preserving their kinds.
+
+A declared [guarantee](../tests/fixtures/typed-family/open-guarantee.wy)
+such as `type Entry<T, const N: U64>: Size<N>` holds for every admitted
+`T` and `N`. An implementation restricted to positive lengths cannot
+meet that requirement because it excludes zero. A default must meet
+the same guarantee even if every current implementation overrides
+it. Only the declared guarantee is available to generic callers.
+
+When two traits declare an `Item` family, use
+`(S as Left).Item<U64, N>` or `(S as Right).Item<U64, N>`.
+The [qualified example](../tests/fixtures/typed-family/open-qualified.wy)
+returns an array from the first policy. Returning the scalar from
+the other policy is a type error. A record field keeps its chosen
+trait when the surrounding function has both bounds.
+
+A [length expression](../tests/fixtures/typed-family/open-linear.wy)
+such as `M + 1` requires enough information to rule out overflow.
+The same check applies to every intermediate, even when a later
+subtraction would recover the original length.
 
 ### Borrowing from a typed family
 

@@ -1,0 +1,14 @@
+import console
+trait Storage:
+    type Buffer<T, const N: U64> = [T; N]
+type Inline:
+    tag: U64
+impl Storage for Inline
+fn keep<S: Storage, const N: U64>(s: &S, b: S.Buffer<U64, N>) -> S.Buffer<U64, N>:
+    return b
+fn next<S: Storage, const M: U64>(s: &S, x: S.Buffer<U64, M + 1>) -> S.Buffer<U64, 1 + M> where M <= 8:
+    return keep<S, M + 1>(s, x)
+fn main(console: Console<Write>):
+    let s = Inline(0)
+    let result = next<Inline, 2>(&s, [1, 2, 42])
+    console.print_int(result[2])

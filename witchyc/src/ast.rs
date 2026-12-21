@@ -77,8 +77,15 @@ impl Type {
                 format!("{name} {}", arguments[0].render()),
             Type::Named(name, bounds) if name == "#OpaqueResult" =>
                 format!("impl {}", bounds.iter().map(Type::render).collect::<Vec<_>>().join(" + ")),
-            Type::Named(name, args) if name.starts_with("#as:") && args.len() == 2 =>
-                format!("({} as {}).{}", args[0].render(), args[1].render(), &name[4..]),
+            Type::Named(name, args) if name.starts_with("#as:") && args.len() >= 2 => {
+                let mut path = format!("({} as {}).{}", args[0].render(), args[1].render(), &name[4..]);
+                if args.len() > 2 {
+                    path.push('<');
+                    path.push_str(&list(&args[2..]));
+                    path.push('>');
+                }
+                path
+            }
             // An associated type a bound binds: `Seq<Item = U64>`.
             Type::Named(name, arguments) if name.starts_with('=') && arguments.len() == 1 => format!("{} = {}", &name[1..], arguments[0].render()),
             Type::Named(name, arguments) if arguments.is_empty() => name.clone(),
@@ -430,19 +437,34 @@ pub enum Made {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub struct Projection {
-    /// Closed U64 inputs of the associated family, in binder order.
-    pub lengths: Vec<u64>,
     /// Which type parameter, by position.
     pub parameter: u32,
     pub trait_name: String,
-    /// The trait's type arguments in that bound.
+    /// Trait inputs followed by the family's type and scalar arguments in binder order.
     pub arguments: Vec<Type>,
     pub name: String,
     pub ty: Type,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, witchy_library_image::Image)]
-pub enum FamilyKind { Copy, Any, Length }
+pub enum FamilyKind { Copy, Any, Length, Flag }
+
+impl FamilyKind {
+    pub fn scalar(self) -> Option<&'static str> {
+        match self {
+            Self::Length => Some("U64"),
+            Self::Flag => Some("Bool"),
+            Self::Copy | Self::Any => None,
+        }
+    }
+
+    pub fn bounds(self) -> Vec<String> {
+        match self.scalar() {
+            Some(kind) => vec![format!("Witchy#Const{kind}")],
+            None => Vec::new(),
+        }
+    }
+}
 
 /// Keep the equation and its own binders together until the implementing
 /// trait is known. The internal marker cannot be written in source.
@@ -453,6 +475,7 @@ pub(crate) fn family_equation(body: Type, params: Vec<(String, FamilyKind)>) -> 
         FamilyKind::Copy => vec![],
         FamilyKind::Any => vec![Type::Named("Any".into(), vec![])],
         FamilyKind::Length => vec![Type::Named("U64".into(), vec![])],
+        FamilyKind::Flag => vec![Type::Named("Bool".into(), vec![])],
     })));
     Type::Named("#Family".into(), terms)
 }

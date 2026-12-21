@@ -1,0 +1,18 @@
+import console
+trait Storage:
+    type Buffer<T, const N: U64>: Any = [T; N]
+    fn make<T: 'static, const N: U64>(self: &Self, value: T) -> Self.Buffer<T, N>
+type Inline:
+    tag: U64
+impl Storage for Inline:
+    fn make<E: 'static, const M: U64>(self: &Inline, value: E) -> [E; M]:
+        return [value; M]
+fn exercise<S: Storage, const L: U64>(s: &S, n: U64) -> U64:
+    let x = s.make<U64, L>(n)
+    let y = s.make<Bool, 2>(true)
+    return n
+fn transfer<X: Storage, const M: U64>(x: &X) -> U64:
+    return exercise<X, M>(x, 42)
+fn main(console: Console<Write>):
+    let s = Inline(0)
+    console.print_int(transfer<Inline, 3>(&s))

@@ -75,14 +75,17 @@ trait implementations, the layout choice, lifetime capture or the
 translation of a method result into an associated output.
 
 `Family.lean` separates receiver and trait inputs from the binders of
-a selected family. Its executable evaluator reads elements and lengths
-from distinct lists. `sound`, `complete`, `unique` and `selected`
-relate evaluation to inductive rules for parameter, array and box
-terms. `separate_lengths` distinguishes applications at two lengths.
-The offline comparison reads the actual compiler layout for the
-inline and boxed policies at 16 and 64. The model assumes the supplied
-lookup and excludes machine layout, element validity, loan checking,
-destruction and trait implementation correctness.
+a selected family. Each application checks one ordered list of elements,
+lengths and Boolean arguments. `sound`, `complete`, `unique` and
+`selected` relate evaluation to inductive rules for parameters, arrays,
+boxes and packets. `total` shows that a kind-correct expression in this
+fragment produces a result for any inputs with the declared kinds.
+`separate_lengths` distinguishes two lengths. The offline comparison
+reads the compiler layout for inline and boxed policies at 16 and 64.
+It also tries all 27 triples of a flag, a type and a length. A success
+requires the exact field arguments of the resulting packet. The model
+assumes the supplied lookup and excludes machine layout, element
+validity, loan checking, destruction and trait implementation correctness.
 
 ## Calls through borrowed interfaces
 

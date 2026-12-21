@@ -1,0 +1,16 @@
+import console
+trait Left:
+    type Item<T, const N: U64>
+trait Right:
+    type Item<T, const N: U64>
+type Both:
+    id: U64
+impl Left for Both:
+    type Item<E, const M: U64> = [E; M]
+impl Right for Both:
+    type Item<E, const M: U64> = E
+fn choose<S: Left + Right, const N: U64>(s: S, a: S.Item<U64, N>, b: (S as Right).Item<U64, N>) -> S.Item<U64, N>:
+    return a
+fn main(console: Console<Write>):
+    let selected = choose<Both, 2>(Both(0), [3, 42], 9)
+    console.print_int(selected[1])

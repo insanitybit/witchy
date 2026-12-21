@@ -240,7 +240,7 @@ impl Checker<'_> {
             let mut arguments=Vec::with_capacity(projection.arguments.len());
             for argument in &projection.arguments { if let Some(t)=self.layouts.partial(*argument,sig.definition,solved)? { arguments.push(t); } }
             if arguments.len()!=projection.arguments.len() { continue; }
-            let actual=match self.project_family(of,&projection.trait_name,&arguments,&projection.lengths,&projection.name) {
+            let actual=match self.project(of,&projection.trait_name,&arguments,&projection.name) {
                 Ok(actual)=>actual,
                 // No impl for these arguments: said as a bound not met is, with the impls the type has.
                 Err(refusal)=>{
@@ -254,8 +254,12 @@ impl Checker<'_> {
                 if let (Ty::Param { owner: a, index: i }, Ty::Param { owner: b, index: j }) = (actual, asked)
                     && a == self.definition && b == self.definition
                     && let (Some(found), Some(wanted)) = (self.generics.get(i as usize), self.generics.get(j as usize))
-                    && !found.contains('#') && !wanted.contains('#')
+                    && ((!found.contains('#') && !wanted.contains('#')) || found.contains("#family") || wanted.contains("#family"))
                 {
+                    if found.contains("#family") || wanted.contains("#family") {
+                        return Err(error(format!("associated family mismatch: the call requires `{}` but was given `{}`",
+                            self.show_type(actual), self.show_type(asked))));
+                    }
                     let receiver = self.show_type(of);
                     return Err(error(format!("associated type mismatch for the type `{receiver}` supplies as its `{}`: expected `{wanted}`, found `{found}`", projection.name)));
                 }

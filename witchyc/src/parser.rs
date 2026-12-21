@@ -994,14 +994,16 @@ impl Parser {
                 regions.push(l);
                 return Ok(());
             }
-            let constant = parser.keyword("const");
+            let constant = parser.keyword("Witchy#FamilyConst");
             let name = parser.name()?;
             if parser.generic_scope.contains(&name) || params.iter().any(|(n,_)| n == &name) || name == "Self" {
                 return Err(parser.error("a family parameter must have a fresh name"));
             }
             let kind = if constant {
-                if !parser.symbol(":") || !parser.keyword("U64") { return Err(parser.error("a family length has kind U64")); }
-                FamilyKind::Length
+                parser.expect(Kind::Symbol(":"))?;
+                if parser.keyword("U64") { FamilyKind::Length }
+                else if parser.keyword("Bool") { FamilyKind::Flag }
+                else { return Err(parser.error("a family constant has kind U64 or Bool")); }
             } else if parser.symbol(":") {
                 if !parser.keyword("Any") { return Err(parser.error("a family parameter takes a kind, without extra impl requirements")); }
                 FamilyKind::Any
@@ -1433,6 +1435,7 @@ impl Parser {
                 self.expect(Kind::Symbol(")"))?;
                 self.expect(Kind::Symbol("."))?;
                 let item = self.name()?;
+                if self.symbol("<") { types.extend(self.type_arguments(true)?); }
                 return Ok(Type::Named(format!("#as:{item}"), types));
             }
             if !self.at(&Kind::Symbol(",")) { self.expect(Kind::Symbol(")"))?; return Ok(types.pop().expect("one")); }
@@ -1452,7 +1455,7 @@ impl Parser {
                 }
                 if let Kind::Name(n) = &self.token().kind
                     && self.generic_scope.iter().any(|g| g.strip_prefix("#length#") == Some(n)) {
-                    let array = Type::Named(format!("#counted#{n}"), vec![*element]);
+                    let array = Type::Named("Witchy#Array".into(), vec![*element, const_generics::length_slot(n)]);
                     self.take();
                     self.expect(Kind::Symbol("]"))?;
                     return Ok(array);
@@ -1533,29 +1536,36 @@ impl Parser {
             name = format!("{name}.{associated}");
         }
         let recorded = self.uses.len();
-        let args = if self.symbol("<") {
-            // `Span<'a>`, `Pair<'a, T>`: lifetimes first, then types.
-            let mut typed = false;
-            self.parameters(">", |parser| {
-                if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
-                    let at = parser.take().span.clone();
-                    if typed { return Err(Diagnostic::new("W0100", at, "lifetime arguments come before type arguments: `Pair<'a, T>`")); }
-                    parser.used_lifetime(&lifetime, &at)?;
-                    return Ok(Type::Lifetime(lifetime));
-                }
-                typed = true;
-                if name.contains('.') && let Kind::Integer(value) = parser.token().kind {
-                    parser.take();
-                    return Ok(Type::Named(format!("#length#{value}"),Vec::new()));
-                }
-                parser.ty()
-            })?
-        } else {
-            Vec::new()
-        };
+        let args = if self.symbol("<") { self.type_arguments(name.contains('.'))? } else { Vec::new() };
         // `Console<Read>`, `Dir<Write>`: a capability's right, whatever a program calls its own types.
         if matches!(name.as_str(), "Console" | "Dir" | "File") { self.uses.truncate(recorded); }
         Ok(Type::Named(name, args))
+    }
+    fn type_arguments(&mut self, family: bool) -> Result<Vec<Type>, Diagnostic> {
+        // `Span<'a>`, `Pair<'a, T>`: lifetimes first, then types.
+        let mut typed = false;
+        self.parameters(">", |parser| {
+            if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
+                let at = parser.take().span.clone();
+                if typed { return Err(Diagnostic::new("W0100", at, "lifetime arguments come before type arguments: `Pair<'a, T>`")); }
+                parser.used_lifetime(&lifetime, &at)?;
+                return Ok(Type::Lifetime(lifetime));
+            }
+            typed = true;
+            if family {
+                let scalar = match &parser.token().kind {
+                    Kind::Integer(value) => Some(format!("Witchy#U64#{value}")),
+                    Kind::Name(n) if n == "true" => Some("Witchy#Bool#T".into()),
+                    Kind::Name(n) if n == "false" => Some("Witchy#Bool#F".into()),
+                    _ => None,
+                };
+                if let Some(marker) = scalar {
+                    parser.take();
+                    return Ok(Type::Named(marker, vec![]));
+                }
+            }
+            parser.ty()
+        })
     }
     fn open_length(&self) -> bool {
         matches!(&self.token().kind, Kind::Name(n) if n.starts_with("Witchy#Linear#"))

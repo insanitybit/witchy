@@ -197,7 +197,7 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
         let mut projections = Vec::with_capacity(i.projections.len());
         for projection in &i.projections {
             projections.push(Associated {
-                lengths: projection.lengths.clone(), parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
+                parameter: projection.parameter, trait_name: projection.trait_name.clone(), name: projection.name.clone(),
                 arguments: projection.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<_>>().map_err(placed)?,
                 ty: layouts.ty_in(&projection.ty, IMPL, &i.parameters).map_err(placed)?,
             });

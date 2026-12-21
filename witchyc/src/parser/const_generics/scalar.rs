@@ -288,11 +288,50 @@ impl Expansion<'_> {
         while pos < ts.len() {
             let i = pos;
             pos += 1;
-            if word(ts.get(i)) != Some("fn") || !symbol(ts.get(i+2), "<") { continue; }
+            if !matches!(word(ts.get(i)), Some("fn" | "type")) || !symbol(ts.get(i+2), "<") { continue; }
             let Some(name) = word(ts.get(i+1)) else { continue };
             let Some((end, _)) = list(ts, i+2) else { continue };
             if !(i+3..end).any(|j| declares(ts, j)) { continue; }
             pos = super::declaration_end(ts, i);
+            if word(ts.get(i)) == Some("type") {
+                // These inputs extend only the equation and its bounds.
+                // Keep the ordered binders for associated_parameters.
+                // A nested nominal application must still see the
+                // forwarded kind before ordinary const expansion.
+                let mut family = ts[i..pos].to_vec();
+                let mut params = Vec::new();
+                for j in (i+3..end).filter(|&j| declares(ts, j)) {
+                    let (Some(param), Some(kind @ ("U64" | "Bool"))) =
+                        (word(ts.get(j+1)), word(ts.get(j+3))) else {
+                        return Err(refuse(&ts[j], "a family constant has kind U64 or Bool"));
+                    };
+                    if (0..i).take_while(|&k| ts[k].kind != Kind::Newline)
+                        .any(|k| declares(ts, k) && word(ts.get(k+1)) == Some(param)) {
+                        return Err(refuse(&ts[j+1], "a family parameter must have a fresh name"));
+                    }
+                    self.anchor.get_or_insert_with(|| ts[j].clone());
+                    self.kinds[usize::from(kind == "Bool")] = true;
+                    family[j-i].kind = named("Witchy#FamilyConst");
+                    params.push(super::Parameter { name: param.to_owned(), kind: kind.to_owned(), default: None });
+                }
+                let domains = sizes::Domains::new(vec![sizes::Domain { lo: 0, hi: u64::MAX }; params.len()]);
+                let names = family.windows(2).filter(|pair| symbol(pair.get(1), "<"))
+                    .filter_map(|pair| word(pair.first()).map(str::to_owned)).collect();
+                let edits = sizes::check(&family, &params, &domains, self.constants, &names)?;
+                sizes::shared(&mut family, &edits, &params);
+                for k in end+1-i..family.len() {
+                    if matches!(family[k-1].kind, Kind::Symbol("<" | ","))
+                        && (symbol(family.get(k+1), ">") || symbol(family.get(k+1), ","))
+                        && let Some(name) = word(family.get(k))
+                        && let Some(param) = params.iter().find(|p| p.name == name) {
+                        family[k].kind = Kind::Name(format!("{FORWARD}{}#{}", param.kind, param.name));
+                    }
+                }
+                out.extend_from_slice(&ts[copied..i]);
+                out.extend(family);
+                copied = pos;
+                continue;
+            }
             let (mut tokens, consts) = self.parameters(&ts[i..pos], 2, true)?;
             for j in (0..i).take_while(|&j| ts[j].kind != Kind::Newline) {
                 if declares(ts, j) && consts.iter().any(|p| word(ts.get(j+1)) == Some(&p.name)) {

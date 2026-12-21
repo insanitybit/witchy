@@ -21,6 +21,14 @@ impl Types {
         }
     }
 
+    pub(super) fn matches_extent(&self, wanted: Extent, actual: Extent, owner: FunctionId, args: &[Option<Ty>]) -> Result<bool> {
+        let Extent::Open(i) = wanted else { return Ok(wanted == actual); };
+        match actual {
+            Extent::Open(j) => self.matches_term(Ty::Const(i), owner, args, Ty::Const(j)),
+            Extent::Fixed(n) => Ok(self.applied_form(Ty::Const(i), owner, args)? == Some(Constant::Number(u64::from(n)))),
+        }
+    }
+
     pub(in crate::compiler) fn sub_extent(&mut self, length: Extent, owner: FunctionId, args: &[Ty]) -> Result<Extent> {
         let Extent::Open(i) = length else { return Ok(length); };
         let term = self.sub_constant(Ty::Const(i), owner, args)?;

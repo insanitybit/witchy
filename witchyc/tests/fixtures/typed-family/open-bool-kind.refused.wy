@@ -1,0 +1,14 @@
+import console
+type Cell<T, const V: Bool>:
+    value: T
+trait Store:
+    type Entry<const Flag: Bool, T> = Cell<T, Flag>
+type Basic:
+    tag: U64
+impl Store for Basic
+fn pass<S: Store, T, const F: Bool>(s: S, x: S.Entry<F, T>) -> S.Entry<0, T>:
+    return x
+fn main(console: Console<Write>):
+    let cell: Cell<U64, true> = Cell<U64, true>(42)
+    let entry = pass<Basic, U64, true>(Basic(0), cell)
+    console.print_int(entry.value)

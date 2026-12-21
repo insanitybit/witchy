@@ -1,0 +1,14 @@
+import console
+type Packet<E, const Ready: Bool, const Count: U64>:
+    data: E
+trait Policy:
+    type Input<const On: Bool, T, const N: U64> = Packet<T, On, N>
+type Selected:
+    id: U64
+impl Policy for Selected
+fn pass<S: Policy, T, const Flag: Bool, const K: U64>(s: S, x: S.Input<Flag, T, K>) -> S.Input<Flag, T, K>:
+    return x
+fn main(console: Console<Write>):
+    let p = Packet<U64, true, 7>(42)
+    let q = pass<Selected, U64, true, 7>(Selected(0), p)
+    console.print_int(q.data)

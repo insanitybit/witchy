@@ -2,22 +2,16 @@
 use super::{IMPL, Result, Ty, Types, error};
 use crate::ast::{self as a, FamilyKind};
 
-/// The layout of an array remains symbolic while the defining impl is
-/// checked. A family length is a binder index, never a trait input.
-#[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
-enum FamilyBody {
-    Value(Ty),
-    Array { element: Ty, length: usize, boxed: bool },
-}
-
+/// The impl's parameters and then the family's parameters form one
+/// rigid scope. The body uses the same affine arrays as a function.
+/// A lifetime is an origin on the application, never a layout input.
 #[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
 pub(in crate::compiler) struct Family {
     pub name: String,
-    pub kinds: Vec<bool>,
-    pub lengths: usize,
+    kinds: Vec<FamilyKind>,
     shared: bool,
-    body: FamilyBody,
-    pub any: bool,
+    body: Ty,
+    any: bool,
 }
 
 impl Family {
@@ -30,88 +24,65 @@ impl Family {
         any: &bool,
     ) -> Result<Self> {
         let fail = |message: &str| error(message.to_owned());
-        // Type arguments extend the impl's rigid scope. The length
-        // telescope is disjoint, even if two applications have equal
-        // element types.
-        let lengths = params.iter().filter(|(_, k)| *k == FamilyKind::Length).map(|(n, _)| n).collect::<Vec<_>>();
-        let typed = params.iter().filter(|(_, k)| *k != FamilyKind::Length);
-        let names = i.parameters.iter().cloned().chain(typed.clone().map(|(n, _)| n.clone())).collect::<Vec<_>>();
-        let kinds = typed.map(|(_, k)| *k == FamilyKind::Any).collect::<Vec<_>>();
         // The equation reader has already matched the outer shared
         // borrow to the family binder. No nested origins are admitted.
         let (shared, body) = match body {
             a::Type::Borrow { mutable: false, inner, .. } => (true, inner.as_ref()),
             _ => (false, body),
         };
-        let boxed = matches!(body,a::Type::Named(n,args) if n == "Box" && args.len() == 1);
+        let boxed = matches!(body, a::Type::Named(n, args) if n == "Box" && args.len() == 1);
         let inner = match body {
             a::Type::Named(_, args) if boxed => &args[0],
             _ => body,
         };
-        let array = match inner {
-            a::Type::Named(n, args) if args.len() == 1 => n.strip_prefix("#counted#").map(|key| (key, &args[0])),
+        let element = match inner {
+            a::Type::Named(n, args) if n == "Witchy#Array" => args.first(),
+            a::Type::Array { element, .. } => Some(element.as_ref()),
             _ => None,
         };
-        let written = array.map_or(body, |(_, elem)| elem);
-        if shared && (boxed || !matches!(written, a::Type::Named(n, args) if args.is_empty() &&
+        if shared && (boxed || !matches!(element.unwrap_or(body), a::Type::Named(n, args) if args.is_empty() &&
             params.iter().any(|(p,k)| p == n && *k == FamilyKind::Copy))) {
             return Err(fail("a lending typed family borrows a copied parameter or an array of it"));
         }
-        let ty = layouts.ty_in(written, IMPL, &names)?;
+        if boxed && !any {
+            return Err(fail("a boxed family requires an Any output"));
+        }
+        let ty = layouts.family_body(&i.parameters, params, body)?;
         let owns = |index: usize| {
-            if index < i.any.len() { i.any[index] } else { kinds.get(index - i.any.len()).copied().unwrap_or(true) }
+            if index < i.any.len() { i.any[index] }
+            else { params.get(index - i.any.len()).is_none_or(|(_, kind)| *kind == FamilyKind::Any) }
         };
-        if (!any || array.is_some())
-            && layouts
-                .parameters_of(ty)
-                .into_iter()
-                .any(|t| matches!(t, Ty::Param { owner: IMPL, index } if owns(index as usize)))
+        if (!any || element.is_some()) && layouts.parameters_of(ty).into_iter()
+            .any(|t| matches!(t, Ty::Param { owner: IMPL, index } if owns(index as usize)))
         {
             return Err(fail("a copied associated family or array element cannot hold an owner parameter"));
         }
         if layouts.lends(ty) || matches!(ty, Ty::Borrow { .. }) {
             return Err(fail("a borrowing family output needs a lifetime origin"));
         }
-        let body = if let Some((key, _)) = array {
-            let length = lengths.iter().position(|n| *n == key).ok_or_else(|| fail("unbound family length"))?;
-            if boxed && !any {
-                return Err(fail("a boxed family requires an Any output"));
-            }
-            layouts.copy_storage(ty)?;
-            layouts.associated_argument(ty, false, false)?;
-            FamilyBody::Array { element: ty, length, boxed }
-        } else {
-            layouts.associated_argument(ty, *any, false)?;
-            FamilyBody::Value(ty)
-        };
-        Ok(Family { name: name.to_string(), kinds, lengths: lengths.len(), shared, body, any: *any })
+        layouts.associated_argument(ty, *any, false)?;
+        let kinds = params.iter().map(|(_, k)| *k).collect();
+        Ok(Family { name: name.to_string(), kinds, shared, body: ty, any: *any })
     }
 
-    pub(super) fn instantiate(
-        &self,
-        types: &mut Types,
-        mut given: Vec<Ty>,
-        inputs: &[Ty],
-        lengths: &[u64],
-    ) -> Result<Ty> {
-        if inputs.len() != self.kinds.len() || lengths.len() != self.lengths {
+    pub(super) fn instantiate(&self, types: &mut Types, mut given: Vec<Ty>, inputs: &[Ty]) -> Result<Ty> {
+        if inputs.len() != self.kinds.len() {
             return Err(error(format!("wrong argument count for associated family `{}`", self.name)));
         }
-        for (&arg, &any) in inputs.iter().zip(&self.kinds) {
+        for (&arg, &kind) in inputs.iter().zip(&self.kinds) {
+            if let Some(expected) = kind.scalar() {
+                if !matches!(arg, Ty::Param { .. }) && !types.constant(arg).is_some_and(|t| t.kind() == expected) {
+                    return Err(error(format!("associated family needs a {expected} constant")));
+                }
+                continue;
+            }
             if types.lends(arg) || matches!(arg, Ty::Borrow { .. }) {
                 return Err(error("a borrowed family argument needs a lifetime origin".into()));
             }
-            types.function_argument(arg, any, false)?;
+            types.function_argument(arg, kind == FamilyKind::Any, false)?;
         }
         given.extend_from_slice(inputs);
-        let actual = match self.body {
-            FamilyBody::Value(ty) => types.substitute(ty, IMPL, &given)?,
-            FamilyBody::Array { element, length, boxed } => {
-                let element = types.substitute(element, IMPL, &given)?;
-                let array = types.array(element, lengths[length])?;
-                if boxed { types.boxed_value(array)? } else { array }
-            }
-        };
+        let actual = types.substitute(self.body, IMPL, &given)?;
         let actual = if self.shared {
             let pointee = crate::compiler::logical_body::Pointee::from_ty(actual)
                 .ok_or_else(|| error("a lending family needs a referenceable element".into()))?;

@@ -659,8 +659,9 @@ fn main():
     for policy in ["Inline", "Heap", "Defaulted"] {
         let [implementation] = program.impls.own("Storage", policy) else { panic!("missing storage impl") };
         for length in [16, 64] {
+            let size = program.types.intern_constant(super::semantic_types::Constant::Number(length)).unwrap();
             let result = program.impls.project(&mut program.types, implementation.this, "Storage",
-                &[Ty::U64], &[length], "Buffer", None, 0).unwrap();
+                &[Ty::U64, size], "Buffer", None, 0).unwrap();
             let (boxed, inner) = match result {
                 Ty::OwnedBox(id) => (true, program.types.element_layouts()[id as usize].element),
                 _ => (false, result),
@@ -671,6 +672,36 @@ fn main():
             assert_eq!(width as u64, length);
             assert_eq!(boxed, policy == "Heap");
             println!("projection-v1 family {policy} U64 {width} {boxed}");
+        }
+    }
+
+    let ordered = "type Packet<E, const Ready: Bool, const Count: U64>:
+    data: E
+trait Policy:
+    type Input<const On: Bool, T, const N: U64> = Packet<T, On, N>
+type Selected:
+    id: U64
+impl Policy for Selected
+fn main():
+    return
+";
+    let mut program = super::check::program(&super::parse(ordered).unwrap()).unwrap();
+    let [selected] = program.impls.own("Policy", "Selected") else { panic!("missing policy") };
+    use super::semantic_types::Constant;
+    let flag = program.types.intern_constant(Constant::Flag(true)).unwrap();
+    let size = program.types.intern_constant(Constant::Number(7)).unwrap();
+    let inputs = [flag, Ty::U64, size];
+    for (x, &a) in inputs.iter().enumerate() {
+        for (y, &b) in inputs.iter().enumerate() {
+            for (z, &c) in inputs.iter().enumerate() {
+                let result = program.impls.project(&mut program.types, selected.this, "Policy",
+                    &[a, b, c], "Input", None, 0);
+                if let Ok(packet) = result {
+                    assert_eq!(program.types.nominal(packet), Some("Packet"));
+                    assert_eq!(program.types.arguments(packet), [Ty::U64, flag, size]);
+                }
+                println!("projection-v1 ordered {x}{y}{z} {}", result.is_ok());
+            }
         }
     }
 }

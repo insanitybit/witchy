@@ -50,7 +50,7 @@ impl Types {
         solved: &mut [Option<Ty>],
     ) -> Result<()> {
         if !names.iter().any(|n| n.starts_with("Row#")) {
-            return self.unify(pattern, actual, owner, solved);
+            return self.unify_terms(pattern, actual, owner, solved, true);
         }
         let mut todo = vec![(pattern, actual)];
         let mut seen = Vec::new();
@@ -112,7 +112,7 @@ impl Types {
                 todo.extend(l.arms.into_iter().zip(r.arms));
                 continue;
             }
-            self.unify(p, a, owner, solved)?;
+            self.unify_terms(p, a, owner, solved, true)?;
         }
         Ok(())
     }
