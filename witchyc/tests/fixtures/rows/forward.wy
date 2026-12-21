@@ -1,0 +1,12 @@
+import console
+fn shift<row R>(p: .{x: U64, y: U64, ..R}) -> .{x: U64, y: U64, ..R}:
+    let mut q = p
+    q.x = q.x + 1
+    return q
+fn twice<row S>(p: .{x: U64, y: U64, a: Bool, ..S}) -> .{x: U64, y: U64, a: Bool, ..S}:
+    return shift(shift(p))
+fn main(console: Console<Write>):
+    let p = .{x: 41, y: 2, a: true, color: 43, z: 7}
+    let q = twice(p)
+    console.print_int(q.x)
+    console.print_int(q.color)

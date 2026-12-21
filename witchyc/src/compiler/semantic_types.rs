@@ -1,5 +1,6 @@
 //! Semantic template/type interning. No layout, byte offsets or carrier ranges.
 mod formation;
+mod rows;
 use super::{logical_body::{Ty, FunctionId, Ghost, PointerKind}, properties::Properties, scalar::Scalar};
 use crate::{ast as a, diagnostic::Diagnostic};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -912,6 +913,7 @@ impl Types {
     }
     /// The record with exactly these labelled fields. Label order does not matter and there is one per shape.
     pub fn anonymous(&mut self, mut fields: Vec<(String,Ty)>) -> Result<Ty> {
+        if fields.first().is_some_and(|(n,_)| n=="#row") { self.splice_row(&mut fields,false)?; }
         if let Some((_,t))=fields.iter().find(|(_,t)| self.immovable_type(*t)) {
             return Err(error(format!("`{}` is `!Move`: a tuple or an anonymous record holding one would move it; hold it in a record that says `impl !Move`", self.type_name(*t).unwrap_or_default())));
         }
@@ -2225,6 +2227,7 @@ impl Types {
     }
     /// The anonymous sum with exactly these tags and payloads. Tag order does not matter and there is one per shape.
     pub fn union(&mut self, mut variants: Vec<(String,Ty)>) -> Result<Ty> {
+        if variants.first().is_some_and(|(n,_)| n=="#row") { self.splice_row(&mut variants,true)?; }
         variants.sort_by(|a,b| a.0.cmp(&b.0));
         if variants.is_empty() || variants.len()>32 { return Err(error("an anonymous sum has between 1 and 32 tags")); }
         if variants.windows(2).any(|w| w[0].0==w[1].0) { return Err(error("an anonymous sum names each tag once")); }

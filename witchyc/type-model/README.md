@@ -107,3 +107,9 @@ the read and previously established equality survives a successful
 selection. `local_change` proves isolation of distinct keys. Resolving
 dependencies between items, translating layouts and proving that
 concrete branches preserve the typed program remain open.
+
+`Rows.lean` models shapes as label lookups. The single-label split
+theorem characterizes success and proves that the remainder is unique.
+Extending at a fresh label preserves all prior lookups. The examples
+exercise a list of demands and repeated-label rejection. No theorem
+relates the model to the compiler's physical field offsets or tags.

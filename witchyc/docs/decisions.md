@@ -9343,3 +9343,20 @@ The first implementation covers direct constant tests on function bounds
 and aliases, and projections for scalar array lengths used in signatures.
 It leaves arithmetic over associated lengths and predicates on traits
 with additional inputs open. Do not select an impl using a value proof.
+
+### Open anonymous records and sums, 20 December 2026
+
+Use one explicit residual variable per shape. Remove required labels
+by name and unify their types and the complete remainder. Repeated
+variables require equality. Closed constructors check collisions,
+storage and layout limits. The marker in a template is rigid and may
+carry owners or loans. Only closed records derive fieldwise disposal.
+After substitution resolve projections and widening maps by label.
+A change in label order can change any physical ordinal.
+
+Keep open result variant loans together. One template slot may
+represent zero or many actual tags. Passing its position table on to
+a match on the result would select the wrong loan or index past the
+table. Matching requires a closed sum in this implementation.
+The offline model proves uniqueness and preservation at a single
+label. Layout, disposal and borrowing remain separate obligations.

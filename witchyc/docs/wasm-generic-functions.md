@@ -308,3 +308,35 @@ checks its constant against the required range.
 A signature can use an associated length for a fixed scalar array.
 `where E.WIDTH = 4` allows a caller to use its result as `[U8; 4]`.
 A default of four on the trait alone gives no such guarantee.
+
+### Rows of fields and tags
+
+A function can work on just the fields it needs and return every field
+the caller supplied. Declare the remaining fields with `row R` and put
+`..R` last in the record.
+
+```wy
+fn shift<row R>(p: .{x: U64, y: U64, ..R}) -> .{x: U64, y: U64, ..R}:
+    let mut q = p
+    q.x = q.x + 1
+    return q
+```
+
+For a point with a color and a vector of samples, the two extra fields
+travel with the point. The function can move the record once. The caller
+receives the vector back and must handle its disposal. A point with just
+the two coordinates also works. Two uses of the same row in a signature
+require the same remaining labels and types.
+
+A parser can add an error while preserving every error from its input.
+
+```wy
+fn widen<row E>(e: .[Empty | ..E]) -> .[Empty | Missing | ..E]:
+    return e
+```
+
+The input must include `Empty` and exclude `Missing`. The caller can
+pass the result to another such function before matching the closed
+sum. Each variable stands for fields or for tags. Unknown variants
+cannot be matched inside the generic body. The compiler determines
+the layout of each instance statically.

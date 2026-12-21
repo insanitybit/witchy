@@ -1,0 +1,4 @@
+fn bad<row R>(a: .{x: U64, ..R}, b: .[Empty | ..R]):
+    return
+fn main():
+    return

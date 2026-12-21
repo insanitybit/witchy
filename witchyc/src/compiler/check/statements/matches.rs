@@ -112,6 +112,9 @@ impl Checker<'_> {
             let shown = self.layouts.type_name(value.ty).map(|t| format!(": this value is a `{t}`, which has no variants to match")).unwrap_or_default();
             return Err(error(format!("match requires a value of a sum type{shown}")));
         }
+        if self.layouts.sum(matched).is_some_and(|s| s.anonymous && s.names[0]=="#row") {
+            return Err(error("close the sum row before matching its tags"));
+        }
         let mut payloads = self.layouts.sum(matched).ok_or_else(|| error(if handed_back { "`?` follows a Result value" } else { "match requires a value of a sum type" }))?.arms.clone();
         if through.is_some() {
             if handed_back { return Err(error("`?` follows a Result value, not a reference to one")); }

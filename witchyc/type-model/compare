@@ -10,6 +10,7 @@ lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
 "$lean_bin/lean" witchyc/type-model/Effects.lean
 "$lean_bin/lean" witchyc/type-model/View.lean
 "$lean_bin/lean" witchyc/type-model/Associated.lean
+"$lean_bin/lean" witchyc/type-model/Rows.lean
 "$lean_bin/lean" witchyc/type-model/Lending.lean
 "$lean_bin/lean" witchyc/type-model/Opaque.lean
 "$lean_bin/lean" --run witchyc/type-model/Projection.lean >"$dir/lean"

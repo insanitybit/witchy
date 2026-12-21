@@ -1,0 +1,12 @@
+import console
+fn widen<row E>(e: .[Empty | ..E]) -> .[Empty | Missing | ..E]:
+    return e
+fn main(console: Console<Write>):
+    let source: .[Empty | Missing | TooBig(U64)] = .TooBig(42)
+    match widen(source):
+        .Empty:
+            console.print_int(0)
+        .Missing:
+            console.print_int(1)
+        .TooBig(n):
+            console.print_int(n)

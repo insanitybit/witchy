@@ -149,6 +149,7 @@ fn take_instance(source: &mut Function) -> Function {
 }
 mod cases;
 mod views;
+mod rows;
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
     cases: cases::Cases,
     constants: std::collections::BTreeMap<u32, Expr>,
@@ -331,7 +332,17 @@ impl Builder {
     // Visit children in the original order so the first refusal and instance
     // numbering remain stable.
     fn place(&mut self, p: &mut Place, owner: FunctionId, args: &[Ty]) -> Result<()> {
+        let original=p.root_ty;
         p.root_ty = self.types.substitute(p.root_ty, owner, args)?;
+        if !p.projections.is_empty() && self.has_rows(owner) {
+            let mut pair=(original,p.root_ty);
+            for step in &mut p.projections {
+                match step {
+                    Projection::Field{ordinal} => self.field_step(&mut pair,ordinal)?,
+                    Projection::Index{..} => self.field_step(&mut pair,&mut 0)?,
+                }
+            }
+        }
         p.ty = self.types.substitute(p.ty, owner, args)?;
         for projection in &mut p.projections {
             if let Projection::Index { value, .. } = projection {
@@ -352,7 +363,12 @@ impl Builder {
     }
 
     fn expr(&mut self, e: &mut Expr, owner: FunctionId, args: &[Ty]) -> Result<()> {
+        let original=e.ty;
         e.ty = self.types.substitute(e.ty, owner, args)?;
+        if !args.is_empty() && matches!(e.kind, Value::Retag(..) | Value::Sum{..} | Value::Part(..) | Value::Deref(..) | Value::Project(..))
+            && self.has_rows(owner) {
+            self.row_expr(original,e,owner,args)?;
+        }
         match &mut e.kind {
             Value::ReadPlace(p) | Value::SliceOf(p, _) | Value::Move { place: p, .. }
             | Value::Extract { place: p, .. } => self.place(p, owner, args)?,

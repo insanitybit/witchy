@@ -1172,7 +1172,11 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         }
         _ => None,
     };
-    let by_variant = !by_lifetime && sum.is_some() && positions.len() > 1 && positions.iter().any(|p| *p != positions[0]);
+    // The residual tag can stand for zero or more concrete variants.
+    // Keep their loans together until the caller has a closed tag set.
+    let open_sum = sum.is_some_and(|names| names.first().is_some_and(|n| n=="#row"));
+    let referent = if open_sum { None } else { referent };
+    let by_variant = !by_lifetime && !open_sum && sum.is_some() && positions.len() > 1 && positions.iter().any(|p| *p != positions[0]);
     if !by_variant && !by_lifetime {
         let all: BTreeSet<Lifetime> = positions.iter().flatten().copied().collect();
         let words: Vec<String> = spoken.iter().flatten().fold(Vec::new(), |mut seen, w| { if !seen.contains(w) { seen.push(w.clone()); } seen });

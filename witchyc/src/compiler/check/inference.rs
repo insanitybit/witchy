@@ -270,7 +270,7 @@ impl Checker<'_> {
         let mut solved=vec![None;sig.generics.len()];
         solved[0]=this;
         if let Some(given)=given{for (slot,ty) in written.into_iter().zip(given){solved[slot]=Some(ty);}}
-        if let Some(t)=expected{self.layouts.unify(sig.result,t,sig.definition,&mut solved).map_err(|e| {
+        if let Some(t)=expected{self.layouts.unify_input(sig.result,t,sig.definition,&sig.generics,&mut solved).map_err(|e| {
             // `if !v.push_mut(...)`: the call gives a sum (a `Result`), and a plain value is wanted.
             let gives=self.layouts.nominal(sig.result).map(|n| n.split('@').next().unwrap_or(n).to_string());
             match (gives, matches!(t, Ty::Bool|Ty::Unsigned(_)|Ty::I64|Ty::F64)) {
@@ -301,7 +301,7 @@ impl Checker<'_> {
                     let context=self.layouts.partial(*pattern,sig.definition,&solved)?;
                     if let Some(t)=self.infer_hint(arg,context,depth+1,visits)? {
                         // A brand conflict is placed at the argument, named by its type.
-                        self.layouts.unify(*pattern,t,sig.definition,&mut solved).map_err(|e| match e.message.strip_prefix("brand conflict: this comes from") {
+                        self.layouts.unify_input(*pattern,t,sig.definition,&sig.generics,&mut solved).map_err(|e| match e.message.strip_prefix("brand conflict: this comes from") {
                             Some(rest) => { let what=self.layouts.nominal(match t { Ty::Borrow{pointee,..}=>pointee.ty(), other=>other }).unwrap_or("value").to_string();
                                 Diagnostic::new("W0402",arg.span.clone(),format!("this `{what}` comes from{rest}")) }
                             // Two of this function's own brands (`G`, `H`): name the argument's.

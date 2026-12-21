@@ -1,0 +1,12 @@
+import console
+fn shift<row R>(p: .{x: U64, y: U64, ..R}) -> .{x: U64, y: U64, ..R}:
+    let mut q = p
+    q.x = q.x + 1
+    return q
+fn main(console: Console<Write>):
+    let mut n = 43
+    let p = .{color: &n, x: 41, y: 2, z: 7}
+    let q = shift(p)
+    n = 0
+    console.print_int(q.x)
+    console.print_int(*q.color)

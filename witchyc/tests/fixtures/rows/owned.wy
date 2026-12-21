@@ -1,0 +1,14 @@
+import console
+import vec
+fn shift<row R>(p: .{x: U64, y: U64, ..R}) -> .{x: U64, y: U64, ..R}:
+    let mut q = p
+    q.x = q.x + 1
+    return q
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.push_mut(&allocator, 7)
+    let p = .{items: items, x: 41, y: 2}
+    let q = shift(p)
+    console.print_int(q.x)
+    console.print_int(q.items.len())
+    q.discard()

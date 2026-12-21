@@ -1,0 +1,16 @@
+import console
+fn widen<row E>(e: .[Empty | ..E]) -> .[Empty | Missing | ..E]:
+    return e
+fn add<row F>(e: .[Missing | ..F]) -> .[Busy | Missing | ..F]:
+    return e
+fn main(console: Console<Write>):
+    let source: .[Empty | TooBig(U64)] = .TooBig(42)
+    match add(widen(source)):
+        .Busy:
+            console.print_int(2)
+        .Empty:
+            console.print_int(0)
+        .Missing:
+            console.print_int(1)
+        .TooBig(n):
+            console.print_int(n)
