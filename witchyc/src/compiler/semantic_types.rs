@@ -294,6 +294,24 @@ pub(super) fn changed_through_shared(program: &a::Program) -> BTreeSet<String> {
     }
     out
 }
+// A signature already owns its ordered binder names. Most scopes have
+// at most a few slots. Read them directly instead of cloning every name
+// and building a tree for each parameter, result and projection.
+#[derive(Clone, Copy)]
+enum Parameters<'a> {
+    Names(&'a [String]),
+    Indexed(&'a BTreeMap<String, usize>),
+}
+
+impl Parameters<'_> {
+    fn get(self, name: &str) -> Option<usize> {
+        match self {
+            Self::Names(names) => names.iter().rposition(|n| n == name),
+            Self::Indexed(map) => map.get(name).copied(),
+        }
+    }
+}
+
 impl Types {
     pub fn unsigned(&self, name: &str) -> Option<Scalar> {
         if name == "Usize" {
@@ -536,7 +554,7 @@ impl Types {
         Ok(types)
     }
     fn resolve(&self, source: &a::Type, params: &BTreeMap<String, usize>) -> Result<TemplateType> {
-        self.resolve_inner(source,params,0,&mut 0)
+        self.resolve_inner(source,Parameters::Indexed(params),0,&mut 0)
     }
     /// A type name nothing declares: the nearest declared record or sum names.
     fn unknown_type(&self, name: &str) -> Diagnostic {
@@ -559,7 +577,7 @@ impl Types {
             },
         }
     }
-    fn resolve_inner(&self, source: &a::Type, params: &BTreeMap<String, usize>, depth: usize, visits: &mut usize) -> Result<TemplateType> {
+    fn resolve_inner(&self, source: &a::Type, params: Parameters<'_>, depth: usize, visits: &mut usize) -> Result<TemplateType> {
         *visits += 1;
         if depth>16 || *visits>4096 { return Err(error("record template complexity limit")); }
         use TemplateType as T;
@@ -574,7 +592,7 @@ impl Types {
             a::Type::Named(name, args) => {
                 if let Some(id) = params.get(name) {
                     if !args.is_empty() { return Err(error("type parameter cannot take arguments")); }
-                    T::Param(*id)
+                    T::Param(id)
                 } else if let Some(s) = self.unsigned(name) {
                     if !args.is_empty() { return Err(error("scalar type cannot take arguments")); } T::Base(Ty::Unsigned(s))
                 } else if name == "F64" {
@@ -640,7 +658,7 @@ impl Types {
                         // A cycle of aliases runs into the depth limit.
                         let mut own=generics.iter().cloned().enumerate().map(|(i,n)|(n,i)).collect();
                         self.output_slots(name, &mut own);
-                        let body=self.resolve_inner(body,&own,depth+1,visits)?;
+                        let body=self.resolve_inner(body,Parameters::Indexed(&own),depth+1,visits)?;
                         if self.formation.is_some() || self.opaque_aliases.contains_key(name) { T::Alias(Box::new((name.clone(), args, body))) }
                         else { Self::instantiate(body,&args) } },
                     _ if self.sum_names.contains_key(name) => { let id = self.sum_names[name];
@@ -1141,10 +1159,17 @@ impl Types {
     pub fn is_anonymous(&self,t:Ty)->bool { self.opaque_return_parts(t).is_none() && self.get(t).is_some_and(|a| a.origin.is_none() && matches!(a.kind,Kind::Record(_))) }
     pub fn ty(&mut self, source:&a::Type)->Result<Ty> { self.ty_in(source,FunctionId(u32::MAX),&[]) }
     pub fn ty_in(&mut self, source:&a::Type, owner:FunctionId, names:&[String])->Result<Ty> {
-        let params=names.iter().cloned().enumerate().map(|(i,n)|(n,i)).collect();
-        let resolved=self.resolve(source,&params)?;
-        let args=(0..names.len()).map(|i|Ty::Param{owner,index:i as u32}).collect::<Vec<_>>();
-        self.materialize(&resolved,&args)
+        let resolved = self.resolve_inner(source, Parameters::Names(names), 0, &mut 0)?;
+        let parameter = |i: usize| Ty::Param { owner, index: i as u32 };
+        match resolved {
+            TemplateType::Base(ty) => Ok(ty),
+            TemplateType::Param(index) => Ok(parameter(index)),
+            _ if names.is_empty() => self.materialize(&resolved, &[]),
+            _ => {
+                let args = (0..names.len()).map(parameter).collect::<Vec<_>>();
+                self.materialize(&resolved, &args)
+            }
+        }
     }
     pub fn parameter_name_available(&self,name:&str)->bool { !reserved(name)&&!self.names.contains_key(name)&&!self.aliases.contains_key(name)&&!self.sum_names.contains_key(name)&&!self.variants.contains_key(name) }
     /// The same, apart from variant names: a type parameter is written where types are, a
