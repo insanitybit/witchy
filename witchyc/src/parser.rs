@@ -1424,6 +1424,9 @@ impl Parser {
         if let Some(name) = declared {
             if let Some((first, earlier, earlier_private)) = self.declared.get(&name).cloned() {
                 if !(first != module && private_function && earlier_private) {
+                    if let Some((base, key)) = name.split_once("$case$") {
+                        return Err(Diagnostic::new("W0401", start, format!("duplicate specialization for `{base}<{key}>` (first at ⟪at {}⟫)", earlier.start)));
+                    }
                     let message = if first == module { format!("duplicate declaration: `{name}` is declared twice in this file (first at ⟪at {}⟫)", earlier.start) }
                         else { format!("duplicate declaration: `{name}` is also declared by another file of the program; a type or trait offered with `pub` is declared once per program") };
                     return Err(Diagnostic::new("W0401", start, message));
@@ -2447,9 +2450,7 @@ impl Parser {
     fn specialization(&mut self) -> Result<Option<String>, Diagnostic> {
         if !self.keyword("specialize") { return Ok(None); }
         self.expect(Kind::Symbol("<"))?;
-        let mut types = vec![self.name()?];
-        while self.symbol(",") { types.push(self.name()?); }
-        self.expect(Kind::Symbol(">"))?;
+        let types = self.parameters(">", |parser| parser.ty().map(|ty| ty.render()))?;
         if !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "pure" | "nopanic")) {
             return Err(self.error("a specialization needs a function body"));
         }

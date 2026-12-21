@@ -35,3 +35,9 @@ terms and references to earlier slots in a list of defaults.
 width checks. `eval_sound` gives a derivation for every successful
 evaluation under a fixed assignment. The proof leaves the compiler's
 affine normalization and range analysis open.
+
+`Dispatch.lean` checks a priority rule over a table of supplied matches.
+`select_sound` derives a choice and `unique` shows it is the only one
+for a valid table. The table assumes the structural predicates and exact
+keys. Checking a structural pattern, ruling out intersections and proving
+the selected body meets its interface remain separate obligations.

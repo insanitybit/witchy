@@ -1,0 +1,20 @@
+import console
+trait Source:
+    type Item
+    fn get(self: &Self) -> Self.Item
+type Hold<T>:
+    value: T
+impl<T> Source for Hold<T>:
+    type Item = T
+    fn get(self: &Hold<T>) -> T:
+        self.value
+
+fn read<A: Source>(a: &A) -> A.Item:
+    a.get()
+specialize<Hold<U64>> fn read(a: &Hold<U64>) -> U64:
+    a.value + 1
+fn outer<A: Source>(a: &A) -> A.Item:
+    read(a)
+fn main(console: Console<Write>):
+    let a: Hold<U64> = Hold(41)
+    console.print_int(outer(&a))

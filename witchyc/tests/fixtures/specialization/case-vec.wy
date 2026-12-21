@@ -1,0 +1,27 @@
+import console
+import vec
+
+fn tag<T: Any>(value: &T) -> U64:
+    0
+
+specialize<Vec<U8>> fn tag(value: &Vec<U8>) -> U64:
+    2
+
+specialize<Vec<T>> fn tag<T: Any>(value: &Vec<T>) -> U64:
+    1 + value.len()
+
+fn forward<T: Any>(value: &T) -> U64:
+    tag(value)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: Vec<U8> = Vec.new()
+    let b: Vec<U64> = Vec.new()
+    let c: Vec<Vec<U64>> = Vec.new()
+    let d = true
+    console.print_int(forward(&a))
+    console.print_int(forward(&b))
+    console.print_int(forward(&c))
+    console.print_int(forward(&d))
+    a.close()
+    b.close()
+    c.discard()

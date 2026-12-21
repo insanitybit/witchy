@@ -1,0 +1,24 @@
+import console
+
+type Reader:
+    n: U64
+type Wrap<T>:
+    item: T
+
+impl Reader:
+    fn tag<T>(self: &Reader, value: &T) -> U64:
+        self.n
+    specialize<Wrap<T>> fn tag<T>(self: &Reader, value: &Wrap<T>) -> U64:
+        self.n + 1
+    specialize<Wrap<U64>> fn tag(self: &Reader, value: &Wrap<U64>) -> U64:
+        self.n + 2
+
+fn forward<T>(reader: &Reader, value: &T) -> U64:
+    reader.tag(value)
+fn main(console: Console<Write>):
+    let s = Reader(40)
+    let a: Wrap<U64> = Wrap(9)
+    let b: Wrap<Bool> = Wrap(true)
+    console.print_int(forward(&s, &a))
+    console.print_int(forward(&s, &b))
+    console.print_int(forward(&s, &s))

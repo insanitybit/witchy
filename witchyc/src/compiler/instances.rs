@@ -147,8 +147,9 @@ fn take_instance(source: &mut Function) -> Function {
         span: source.span,
     }
 }
+mod cases;
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
-    cases: std::collections::HashMap<(FunctionId, Vec<Ty>), FunctionId>,
+    cases: cases::Cases,
     constants: std::collections::BTreeMap<u32, Expr>,
     constant_nodes: usize,
     foreign: bool,
@@ -534,12 +535,12 @@ impl Builder {
                     let given=refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE;
                     let here=if given{gave}else{args.is_empty()&&!refusal.message.starts_with("the program needs")};
                     if here&&refusal.span==(0..0){if given||refusal.message.contains(super::effects::NEVER_PAUSES){refusal.code="W0401";}refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal};
-                if !self.cases.is_empty() && !call.substitutions.is_empty()
-                    && let Some(&target) = self.cases.get(&(call.definition, call.substitutions.clone()))
+                if !call.substitutions.is_empty()
+                    && let Some((target, given)) = self.cases.select(&self.types, call.definition, &call.substitutions)
                 {
                     self.validate_arguments(call.definition, &call.substitutions).map_err(placed)?;
                     call.definition = target;
-                    call.substitutions.clear();
+                    call.substitutions = given;
                 }
                 let instance=self.register(call.definition,call.substitutions.clone()).map_err(placed)?;call.instance=Some(instance);
                 self.expand(instance).map_err(placed)?;
@@ -641,22 +642,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name: std::collections::BTreeMap<_,_>=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut cases = std::collections::HashMap::new();
-    for case in &p.functions {
-        let Some((base, args)) = case.name.split_once("$case$") else { continue };
-        let Some(&definition) = by_name.get(base) else { return Err(error("missing specialization fallback")) };
-        let mut keys = Vec::new();
-        for name in args.split(',') {
-            let ty = p.types.ty(&crate::ast::Type::Named(name.into(), Vec::new()))?;
-            if !p.types.concrete(ty) || p.types.carries(ty) || p.types.authority_in(ty,0) || p.types.brand_origin(ty).is_some() {
-                return Err(error("a specialization key must be a concrete type without loans, brands or authority"));
-            }
-            keys.push(ty);
-        }
-        if cases.insert((definition, keys), case.definition).is_some() {
-            return Err(error("duplicate specialization for these type arguments"));
-        }
-    }
+    let cases = cases::Cases::collect(&mut p, &by_name)?;
     let mut b=Builder{cases,constants:p.constants,constant_nodes:1_000_000,latest:vec![None; p.functions.len()],workers:vec![],movable:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,test_directories:false,test_streams:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     // Initializers were checked on their original bodies, including all
     // proof sites. A published value has no runtime function or ABI limits.

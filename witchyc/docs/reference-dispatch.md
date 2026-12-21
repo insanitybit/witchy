@@ -42,7 +42,7 @@ to `[T]` or `Box<T>` to `T` through the library's stable dereference operation.
 Trait selection and generic inference use the original type. No user-defined
 conversion search runs.
 
-## Choose a body for an exact type
+## Choose a body after substitution
 
 ~~~witchy
 fn tag<T>(value: T) -> U64:
@@ -59,10 +59,31 @@ substitution. A generic forwarding call selects the same case as a direct call.
 The compiler checks bounds on the original call before selecting the body.
 No trait implementation, associated output or lifetime relation changes.
 
-Keys are concrete named types without loans, brands or authority. Duplicate
-keys, partial cases, cases without a fallback, suspending functions, contracts,
-associated projections and compile-time functions are excluded. A case cannot
-change purity or the no-panic guarantee. See `tests/fixtures/specialization`.
+An exact case takes priority over a structural case. With no match the
+fallback runs. The order of the declarations has no effect.
+
+~~~witchy
+fn tag<T: Any>(value: &T) -> U64:
+    0
+
+specialize<Vec<U8>> fn tag(value: &Vec<U8>) -> U64:
+    2
+
+specialize<Vec<T>> fn tag<T: Any>(value: &Vec<T>) -> U64:
+    1 + value.len()
+~~~
+
+An empty `Vec<U8>` gives 2, an empty `Vec<U64>` gives 1 and a Boolean
+gives 0. Structural parameters bind once within the input patterns.
+Two structural cases cannot intersect, even when an exact case would win
+at the intersection. Scope identities, lifetimes and authority cannot
+select a case. Use `Any` to admit elements that own storage.
+
+The fallback supplies the preconditions and postconditions. Each case must
+prove the inherited guarantees and may add no preconditions. Purity and
+the no-panic guarantee must agree. The checker resolves projected types
+before checking a projected signature. Suspending and compile-time
+functions remain excluded. See `tests/fixtures/specialization`.
 
 ## Choose an optimization
 

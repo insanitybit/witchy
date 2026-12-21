@@ -1,0 +1,9 @@
+import console
+fn value<T>(input: T, n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    return n + 1
+specialize<U64> fn value(input: U64, n: U64) -> U64:
+    return 1 + n
+fn main(console: Console<Write>):
+    console.print_int(value(0, 41))

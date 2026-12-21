@@ -320,6 +320,25 @@ fn headers(
             }
         }
     }
+    // With a projected interface, the hidden slots are outputs. Complete
+    // them under the selected impl before comparing the case signature.
+    for d in &program.declarations {
+        let a::Declaration::Function(f) = d else { continue };
+        if !f.name.as_bytes().contains(&b'$') { continue; }
+        let Some((name, args)) = f.name.split_once("$case$") else { continue };
+        let base = &signatures[name];
+        if base.projections.is_empty() { continue; }
+        let case = &signatures[&f.name];
+        let mut given = crate::compiler::methods::case_keys(args)?.iter()
+            .map(|t| layouts.ty_in(t, case.definition, &case.generics)).collect::<Result<Vec<_>>>()?;
+        impls.complete(&mut layouts, &base.projections, base.definition, &mut given, None, 0)?;
+        let mismatch = || Diagnostic::new("W0401", f.span.clone(), "a specialization must have the fallback signature after normalizing associated types");
+        if given.len() != base.generics.len() || layouts.substitute(base.result, base.definition, &given)? != case.result
+            || (layouts.carries(case.result) && base.reading != case.reading) { return Err(mismatch()); }
+        for (&t, &u) in base.params.iter().zip(&case.params) {
+            if layouts.substitute(t, base.definition, &given)? != u { return Err(mismatch()); }
+        }
+    }
     // A trait call on a value is sent to `Type.method` when that exists, so a type with a method of
     // a blanket trait's name must have it from implementing that trait directly; otherwise refuse.
     for blanket in impls.all().filter(|i| i.blanket) {

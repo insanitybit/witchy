@@ -9214,3 +9214,14 @@ generic body, substitute those arguments from the premise that supplies
 the projection. In an impl, check the declared output against the same
 bound with the actual receiver and trait arguments, even when the impl
 has no callers.
+
+## Structural specialization and contracts (2026-12-20)
+
+Check the fallback first. After substitution, use its declared type inputs
+for selection. Hidden projection slots participate in signature checks
+and stay out of the key. Resolve exact matches before testing structural
+patterns. Reject intersecting structural cases even without a caller.
+The structural parameters currently bind once in nominal input patterns.
+Cases inherit the fallback's contracts. The proof checker sees the
+inherited obligations even on an uncalled exact case. Existing suspension,
+authority and scoped identity restrictions remain in force.

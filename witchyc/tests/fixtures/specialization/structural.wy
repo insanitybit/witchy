@@ -1,0 +1,23 @@
+import console
+
+type Wrap<T>:
+    item: T
+
+fn tag<T>(value: &T) -> U64:
+    0
+
+specialize<Wrap<T>> fn tag<T>(value: &Wrap<T>) -> U64:
+    1
+
+specialize<Wrap<U64>> fn tag(value: &Wrap<U64>) -> U64:
+    2
+
+fn forward<T>(value: &T) -> U64:
+    tag(value)
+fn main(console: Console<Write>):
+    let a: Wrap<U64> = Wrap(9)
+    let b: Wrap<Bool> = Wrap(true)
+    console.print_int(forward(&a))
+    console.print_int(forward(&b))
+    let c = true
+    console.print_int(forward(&c))

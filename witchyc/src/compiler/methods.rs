@@ -600,7 +600,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     defaults::data(&mut program)?;
     program.key_roots = super::key_law::check(&program)?;
     if program.data_bounds.is_empty() && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
-        check_cases(&program.declarations)?;
+        check_cases(&mut program.declarations)?;
         return Ok(program);
     }
     // Where each type is declared: an impl `derive` wrote there carries the declaration's place.
@@ -1096,7 +1096,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             other => out.push(other),
         }
     }
-    check_cases(&out)?;
+    check_cases(&mut out)?;
     program.declarations = out;
     Ok(program)
 }
@@ -1111,43 +1111,65 @@ pub(super) fn once_bound(bound: &str) -> bool {
     bound.strip_prefix("WitchyOnce").and_then(|rest| rest.split('<').next()).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+pub(super) fn case_keys(args: &str) -> Result<Vec<a::Type>, Diagnostic> {
+    Ok(crate::parser::parse_bound(&format!("Case<{args}>"))?.1)
+}
+
 /// Validate the written lifetime relations before erasing region names.
-fn check_cases(declarations: &[a::Declaration]) -> Result<(), Diagnostic> {
+fn check_cases(declarations: &mut [a::Declaration]) -> Result<(), Diagnostic> {
     if !declarations.iter().any(|d| matches!(d, a::Declaration::Function(f)
         if f.name.as_bytes().contains(&b'$') && f.name.contains("$case$"))) { return Ok(()); }
-    let functions: BTreeMap<_, _> = declarations.iter().filter_map(|d| match d {
-        a::Declaration::Function(f) => Some((f.name.as_str(), f)),
+    let functions: BTreeMap<_, _> = declarations.iter().enumerate().filter_map(|(i,d)| match d {
+        a::Declaration::Function(f) => Some((f.name.clone(), i)),
         _ => None,
     }).collect();
-    for case in functions.values() {
+    let mut inherited = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (slot, d) in declarations.iter().enumerate() {
+        let a::Declaration::Function(case) = d else { continue };
         let Some((name, args)) = case.name.split_once("$case$") else { continue };
-        let Some(base) = functions.get(name) else {
+        if !seen.insert(case.name.as_str()) {
+            return Err(refuse(&case.span, "duplicate specialization for these type arguments"));
+        }
+        let Some(a::Declaration::Function(base)) = functions.get(name).map(|&i| &declarations[i]) else {
             return Err(refuse(&case.span, "a specialization needs a generic fallback in this module"));
         };
-        if base.module != case.module || base.required || !case.generics.is_empty()
-            || base.generics.len() != args.split(',').count()
-        {
+        let keys = case_keys(args)?;
+        if base.module != case.module || base.required || base.generics.iter().filter(|n| !n.contains('.')).count() != keys.len() {
             return Err(refuse(&case.span, "specialize all parameters of a generic fallback in this module"));
+        }
+        if case.bounds.iter().any(|b| !b.is_empty()) || !case.predicates.is_empty() || case.nosuspend.contains(&true) {
+            return Err(refuse(&case.span, "structural case parameters cannot add requirements"));
         }
         if base.bounds.iter().flatten().any(|b| matches!(b.as_str(), "Brand" | "Fresh")) {
             return Err(refuse(&case.span, "a specialization cannot select a scoped identity"));
         }
-        if !base.projections.is_empty() || !base.keeps.is_empty() || !case.keeps.is_empty()
+        if !base.keeps.is_empty() || !case.keeps.is_empty()
             || base.made.is_some() || base.const_fn || case.const_fn
-            || !base.requires.is_empty() || !base.ensures.is_empty()
-            || !case.requires.is_empty() || !case.ensures.is_empty()
+            || !case.requires.is_empty()
             || base.suspends || case.suspends || base.pure != case.pure
             || base.nopanic.is_some() != case.nopanic.is_some()
         {
             return Err(refuse(&case.span, "a specialization must preserve a synchronous runtime signature and its guarantees"));
         }
-        let names: BTreeMap<_, _> = base.generics.iter().cloned()
-            .zip(args.split(',').map(|s| a::Type::Named(s.into(), Vec::new()))).collect();
+        let names: BTreeMap<_, _> = base.generics.iter().cloned().zip(keys).collect();
         if base.lifetimes != case.lifetimes || base.parameters.len() != case.parameters.len()
-            || base.parameters.iter().zip(&case.parameters).any(|((n,t),(m,u))| n != m || for_type(t, &names) != *u)
-            || for_type(&base.result, &names) != case.result
+            || base.parameters.iter().zip(&case.parameters).any(|((n,t),(m,u))| n != m || (base.projections.is_empty() && for_type(t, &names) != *u))
+            || (base.projections.is_empty() && for_type(&base.result, &names) != case.result)
         {
             return Err(refuse(&case.span, "a specialization must have the fallback signature with its type arguments substituted"));
+        }
+        if !base.requires.is_empty() || !base.ensures.is_empty() {
+            inherited.push((slot, base.requires.clone(), base.ensures.clone()));
+        }
+    }
+    for (slot, requires, mut ensures) in inherited {
+        let a::Declaration::Function(case) = &mut declarations[slot] else { unreachable!() };
+        case.requires = requires;
+        ensures.append(&mut case.ensures);
+        case.ensures = ensures;
+        if !case.body.iter().any(|s| matches!(s, a::Statement::Proof(_))) {
+            case.body.insert(0, a::Statement::Proof(vec![a::ProofStep::Auto]));
         }
     }
     Ok(())
