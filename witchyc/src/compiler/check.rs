@@ -345,7 +345,7 @@ struct Checker<'a> {
     /// order: what `provided` reads, without a scan of every signature at each method call.
     defaults: &'a BTreeMap<String, Vec<String>>,
     /// Only available while resolving a closure's lexical captures.
-    capture_bodies: &'a [(&'a str, &'a a::Function)],
+    capture_bodies: &'a [(&'a str, &'a a::Function, bool)],
     /// `gen fn`s as written that a `for` may run in place (inline_generator.rs).
     inline_generators: &'a BTreeMap<String, Vec<a::Function>>,
     /// The generators being run in place around the code being checked: never again inside.

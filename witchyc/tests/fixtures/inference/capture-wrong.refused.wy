@@ -1,0 +1,9 @@
+import console
+fn answer() -> U8:
+    let n = 42
+    let value = fn() -> Bool: n
+    if value():
+        return 2
+    return 0
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

@@ -81,7 +81,12 @@ struct Asking { told: BTreeMap<(usize, String), Type>, parameters: Vec<Parameter
 pub(crate) type Parameter = (String, bool, Vec<String>);
 /// A closure, by where it starts, and a variable it captures, by its name and where it is bound.
 #[derive(Clone)]
-pub(crate) struct Asked { pub(crate) closure: usize, pub(crate) name: String, pub(crate) bound: usize }
+pub(crate) struct Asked {
+    pub(crate) closure: usize,
+    pub(crate) name: String,
+    pub(crate) bound: usize,
+    pub(crate) open_result: bool,
+}
 thread_local! { static ASKING: std::cell::RefCell<Option<Asking>> = const { std::cell::RefCell::new(None) }; }
 /// Closures may ask while this is held.
 pub(crate) struct Answering(());
@@ -101,8 +106,8 @@ impl Answering {
     }
 }
 impl Drop for Answering { fn drop(&mut self) { ASKING.with(|a| *a.borrow_mut() = None); } }
-fn ask(closure: usize, name: &str, bound: usize) -> bool {
-    ASKING.with(|a| a.borrow_mut().as_mut().is_some_and(|a| { a.asked.push(Asked { closure, name: name.to_string(), bound }); true }))
+fn ask(closure: usize, name: &str, bound: usize, open_result: bool) -> bool {
+    ASKING.with(|a| a.borrow_mut().as_mut().is_some_and(|a| { a.asked.push(Asked { closure, name: name.to_string(), bound, open_result }); true }))
 }
 /// The names asked for, from the `from`th on.
 fn asked_from(from: usize) -> Vec<String> { ASKING.with(|a| a.borrow().as_ref().map(|a| a.asked[from..].iter().map(|a| a.name.clone()).collect()).unwrap_or_default()) }
@@ -172,7 +177,7 @@ impl Parser {
     /// function has its own instance of the closure (docs/wasm-closures.md).
     fn closure_generics_of(&self, types: &[&Type], body: &str) -> Generic {
         let shown = format!("{types:?}");
-        let variable = |name: &str| self.scope_types.iter().any(|(n, _, _, _)| n == name);
+        let variable = |name: &str| self.scope_types.iter().any(|local| local.name == *name);
         let inner: Vec<&Vec<String>> = self.closure_generics.iter().filter(|(record, _)| body.contains(&format!("Name({record:?})"))).map(|(_, names)| names).collect();
         let hidden: Vec<Parameter> = if shown.contains("\"#Captured") || inner.iter().any(|names| names.iter().any(|n| n.starts_with("#Captured"))) { ASKING.with(|a| a.borrow().as_ref().map(|a| a.parameters.clone()).unwrap_or_default()) } else { Vec::new() };
         let in_scope: Vec<&String> = self.generic_scope.iter().chain(hidden.iter().map(|(name, ..)| name)).fold(Vec::new(), |mut seen, name| { if !seen.contains(&name) { seen.push(name); } seen });
@@ -442,6 +447,7 @@ impl Parser {
             Some(statements)
         } else { None };
         let body = match block { Some(_) => Expr { kind: Expression::Unit, span: at.clone() }, None => self.expression(0)? };
+        let mut open_result = false;
         let result = match stated {
             Some(result) => result,
             None => match &block {
@@ -451,7 +457,10 @@ impl Parser {
                 None => match self.inferred(&body, &parameters) {
                     Some(result) => result,
                     // Shown once the types it asks for are told.
-                    None if self.asks(&body, &parameters) => Type::Unit,
+                    None if self.asks(&body, &parameters) => {
+                        open_result = true;
+                        Type::Unit
+                    }
                     None => return Err(refuse(&at, "this closure's result type is not evident from its body (a parameter, a captured variable, a comparison or a decimal number): state it, `fn(n: U64) -> U64: ...`".into())),
                 },
             },
@@ -472,11 +481,23 @@ impl Parser {
         // Owners the closure takes over (moved in); a closure holding one is called once.
         let mut owned: Vec<(String, Type)> = Vec::new();
         let mut seen: Vec<&str> = Vec::new();
-        for (name, ty, _, bound) in self.scope_types.iter().rev() {
-            if seen.contains(&name.as_str()) { continue; }
+        let direct = match &body.kind { Expression::Name(name) if block.is_none() => Some(name), _ => None };
+        for local in self.scope_types.iter().rev() {
+            let name = &local.name;
+            if direct.is_some_and(|only| only != name) || seen.contains(&name.as_str()) { continue; }
             seen.push(name);
-            if parameters.iter().any(|(p, _)| p == name) || !text.contains(&format!("Name({name:?})")) { continue; }
-            match ty {
+            if parameters.iter().any(|(p, _)| p == name) { continue; }
+            if direct.is_none() && !text.contains(&format!("Name({name:?})")) { continue; }
+            // An integer literal captured as the entire result has a
+            // direct width requirement. The generated record field
+            // carries it to the same equations as a written use.
+            if local.integer && direct.is_some() && matches!(&result, Type::Named(n, args)
+                if args.is_empty() && matches!(n.as_str(), "U8" | "U16" | "U32" | "U64" | "Usize" | "I64"))
+            {
+                captures.push((name.clone(), result.clone()));
+                break;
+            }
+            match &local.ty {
                 Some(t) if scalar(t) => captures.push((name.clone(), t.clone())),
                 // A shared reference or slice is copied in too: the closure is then a view, and
                 // keeps what it borrows lent while it is in use (docs/design-references-to-views.md,
@@ -494,7 +515,7 @@ impl Parser {
                 Some(t @ Type::Borrow { mutable: true, .. }) if once => owned.push((name.clone(), t.clone())),
                 Some(t) if capability(t) => held.push((name.clone(), t.clone())),
                 Some(_) => return Err(refuse(&at, format!("`{name}` is captured by a closure, which holds numbers, Bools, shared references and capabilities that need no finishing in this first version"))),
-                None if ask(at.start, name, *bound) => {}
+                None if ask(at.start, name, local.at, open_result) => {}
                 None => return Err(refuse(&at, format!("`{name}` is captured by a closure: give it a type where it is declared (`let {name}: Type = ...`)"))),
             }
         }
@@ -778,14 +799,15 @@ impl Parser {
         if !ASKING.with(|a| a.borrow().is_some()) { return false; }
         let text = format!("{body:?}");
         let mut seen: Vec<&str> = parameters.iter().map(|(n, _)| n.as_str()).collect();
-        self.scope_types.iter().rev().any(|(name, ty, _, _)| {
+        self.scope_types.iter().rev().any(|local| {
+            let name = &local.name;
             if seen.contains(&name.as_str()) { return false; }
             seen.push(name);
-            ty.is_none() && text.contains(&format!("Name({name:?})"))
+            local.ty.is_none() && text.contains(&format!("Name({name:?})"))
         })
     }
     pub(super) fn evident(&self, value: &Expr) -> Option<Type> {
-        let known = |name: &str| self.scope_types.iter().rev().find(|(n, _, _, _)| n == name).and_then(|(_, t, _, _)| t.clone());
+        let known = |name: &str| self.scope_types.iter().rev().find(|local| local.name == name).and_then(|local| local.ty.clone());
         match &value.kind {
             Expression::Name(name) => known(name),
             // A float literal is an F64, whatever it is used with (an integer literal is not
@@ -806,7 +828,7 @@ impl Parser {
             Expression::Unary("-" | "~", inner) => self.evident(inner),
             // A call of a plain function whose result type its signature names (`results`).
             Expression::Call(callee, _) if matches!(callee.kind, Expression::Name(_)) => match &callee.kind {
-                Expression::Name(name) if known(name).is_none() && !self.scope_types.iter().any(|(n, _, _, _)| n == name) => super::library::get(&self.results, name).cloned().flatten()
+                Expression::Name(name) if known(name).is_none() && !self.scope_types.iter().any(|local| local.name == *name) => super::library::get(&self.results, name).cloned().flatten()
                     // A non-generic record built by its name (`Box(3, 4)`) is a `Box`.
                     .or_else(|| self.record_fields.contains_key(name).then(|| Type::Named(name.clone(), Vec::new()))),
                 _ => None,

@@ -46,3 +46,23 @@ fn a_chain_is_the_calls_it_stands_for(){
         assert_ne!(checked("(m + n) + (n + m)").unwrap(),checked("(m + n) + (m + n)").unwrap());
     });
 }
+
+#[test]
+fn directly_captured_literal_uses_the_declared_result_in_one_parse() {
+    for width in ["U8", "U16", "U32", "U64", "I64", "Usize"] {
+        let source = format!("fn read() -> {width}:
+    let n = 42
+    let get = fn() -> {width}: n
+    return get()
+fn main():
+    let x = read()
+");
+        let mut passes = 0;
+        let program = super::parsed(|| {
+            passes += 1;
+            crate::parser::parse(&source)
+        }).unwrap();
+        assert_eq!(passes, 1, "{width}");
+        super::check::program(&program).unwrap_or_else(|e| panic!("{width}: {}", e.message));
+    }
+}

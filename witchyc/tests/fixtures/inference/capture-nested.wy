@@ -1,0 +1,9 @@
+import console
+fn answer() -> U8:
+    let n = 42
+    let get = fn() -> U8:
+        let inner = fn(): n
+        return inner()
+    return get()
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

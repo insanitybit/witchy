@@ -206,7 +206,6 @@ impl Checker<'_> {
                     =>
             {
                 self.visible(name, &callee.span)?;
-                if super::generators::collecting() { self.captured_types(name); }
                 let ty = match self.closure_type(name)?.map_or_else(|| self.layouts.constructor(name, expected), Ok) {
                     Ok(ty) => ty,
                     // A generic record whose type is not given: what its field values are may settle it.

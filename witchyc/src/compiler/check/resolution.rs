@@ -144,6 +144,10 @@ impl Checker<'_> {
     /// parameter of that name. None: not such a record.
     pub(super) fn closure_type(&mut self, name: &str) -> Result<Option<Ty>> {
         if !name.starts_with("Closure#") { return Ok(None); }
+        // A callback argument is inspected before the call is checked.
+        // Collect its visible bindings here, before its provisional
+        // signature can conflict with the required callback result.
+        if super::generators::collecting() { self.captured_types(name); }
         let Some(parameters) = self.layouts.record_parameters(name).map(<[String]>::to_vec) else { return Ok(None) };
         // One that stands for a captured type no source can write (parser/closure.rs, `Told`) is
         // settled by the value captured, unless this is inside a closure given it.

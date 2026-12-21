@@ -737,8 +737,7 @@ struct Parser {
     /// The fields a method's view receiver lends (`self: Self { &mut count }`), with whether
     /// each is mutable, while its body is parsed: `self.count` is that field's parameter.
     pub(super) view: Vec<(String, bool)>,
-    /// Last, where it was bound: what asks for its type, or is told it, goes by that (`Parser::bound`).
-    scope_types: Vec<(String, Option<Type>, usize, usize)>,
+    scope_types: Vec<LocalType>,
     indent: usize,
     /// Each closure's record, with its parameter types and result type (`returned` checks a
     /// declared `-> fn(...) -> R` against it).
@@ -767,12 +766,34 @@ struct Parser {
     deferred: Vec<DeferredGenerator>,
 }
 
+/// A binding visible to a closure. The position also identifies which
+/// binding to ask for across shadowing and the two parsing passes.
+#[derive(Clone, witchy_library_image::Image)]
+struct LocalType {
+    name: String,
+    ty: Option<Type>,
+    level: usize,
+    at: usize,
+    integer: bool,
+}
+
 impl Parser {
     /// A name bound here, in scope at `level`, with its type if that is written or evident. A
     /// closure that captures one without asks the checker for it (closure.rs, `Asking`).
     fn bound(&mut self, name: &str, ty: Option<Type>, level: usize) {
+        self.remember(name, ty, level, false);
+    }
+
+    fn initializer_type(&mut self, name: &str, ty: Option<&Type>, value: &Expr, level: usize) {
+        let integer = ty.is_none() && matches!(value.kind, Expression::Integer(_));
+        let known = ty.cloned().or_else(|| self.evident(value));
+        self.remember(name, known, level, integer);
+    }
+
+    fn remember(&mut self, name: &str, ty: Option<Type>, level: usize, integer: bool) {
         let at = self.tokens.get(self.cursor).map_or(0, |t| t.span.start);
-        self.scope_types.push((name.to_string(), ty.or_else(|| closure::told(at, name)), level, at));
+        let ty = ty.or_else(|| closure::told(at, name));
+        self.scope_types.push(LocalType { name: name.to_owned(), ty, level, at, integer });
     }
     /// What a pattern binds, for the block after it.
     fn opened(&mut self, pattern: &Pattern) {
@@ -843,7 +864,7 @@ impl Parser {
                 self.cursor += 1;
                 self.indent = self.indent.saturating_sub(1);
                 let level = self.indent;
-                self.scope_types.retain(|(_, _, at, _)| *at <= level);
+                self.scope_types.retain(|local| local.level <= level);
                 self.fn_locals.retain(|(_, at)| *at <= level);
             }
             _ => self.cursor += 1,
@@ -2876,7 +2897,9 @@ impl Parser {
         let level = self.indent + 1;
         let mut callback_effects = Vec::new();
         self.fn_locals = self.function_parameters(&mut generics, &mut any, &mut bounds, &mut nosuspend, &mut callback_effects, &mut parameters)?.into_iter().map(|n| (n, level)).collect();
-        self.scope_types = parameters.iter().map(|(n, t)| (n.clone(), Some(t.clone()), level, 0)).collect();
+        self.scope_types = parameters.iter().map(|(n, t)| LocalType {
+            name: n.clone(), ty: Some(t.clone()), level, at: 0, integer: false,
+        }).collect();
         // A function may return a closure: `-> fn(U64) -> U64` (closure.rs `returned`).
         self.fn_types = true;
         let result = if self.symbol("->") {
@@ -2970,7 +2993,7 @@ impl Parser {
         let made = match &target.kind {
             Expression::Call(callee, _) => !matches!(&callee.kind, Expression::Name(name) if name == "Text"),
             // A variant that holds nothing is written as a name.
-            Expression::Name(name) => name.starts_with(|c: char| c.is_ascii_uppercase()) && !self.scope_types.iter().any(|(bound, ..)| bound == name),
+            Expression::Name(name) => name.starts_with(|c: char| c.is_ascii_uppercase()) && !self.scope_types.iter().any(|local| local.name == *name),
             Expression::Integer(_) | Expression::Float(_) | Expression::Bool(_) | Expression::Binary(..) | Expression::Record(_) | Expression::Inject(..) | Expression::Array(_) | Expression::Repeat(..) => true,
             _ => false,
         };
@@ -3381,8 +3404,7 @@ impl Parser {
             let ty = if self.symbol(":") { Some(self.ty()?) } else { None };
             self.expect(Kind::Symbol("="))?;
             let value = self.expression(0)?;
-            let known = ty.clone().or_else(|| self.evident(&value));
-            self.bound(&name, known, self.indent + 1);
+            self.initializer_type(&name, ty.as_ref(), &value, self.indent + 1);
             let body = self.block()?;
             return Ok(Statement::Using { mutable, name, ty, value, body });
         }
@@ -3659,8 +3681,7 @@ impl Parser {
         let value = self.ranged(value)?;
         // What a later closure may capture, and whether this name is now called as a function.
         // Unwritten, the type is taken from what is plainly evident (`allocator.share()`, `move x`).
-        let known = ty.clone().or_else(|| self.evident(&value));
-        self.bound(&name, known, self.indent);
+        self.initializer_type(&name, ty.as_ref(), &value, self.indent);
         let closure = matches!(&value.kind, Expression::Call(callee, _) if matches!(&callee.kind, Expression::Name(n) if n.starts_with("Closure#")));
         self.fn_locals.retain(|(n, _)| *n != name);
         if closure { self.fn_locals.push((name.clone(), self.indent)); }

@@ -1,0 +1,10 @@
+import console
+fn answer() -> U8:
+    let n = 42
+    let value = fn(n: Bool) -> Bool: n
+    let chosen = fn() -> U8: n
+    if value(true):
+        return chosen()
+    return 1
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

@@ -1,0 +1,12 @@
+import console
+fn answer() -> U8:
+    let n = 42
+    let m = 500
+    let f = fn(): n
+    let g = fn(): m
+    let b: U16 = g()
+    if b == 500:
+        return f()
+    return 0
+fn main(out: Console<Write>):
+    out.print_int(U8.to_u64(answer()))

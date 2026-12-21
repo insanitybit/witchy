@@ -34,7 +34,11 @@ struct Equations<'a> {
     // Shadowing in generated syntax must not leak across sibling blocks.
     locals: BTreeMap<&'a str, Id>,
     trail: Vec<(&'a str, Option<Id>)>,
-    closures: &'a [(&'a str, &'a a::Function)],
+    closures: &'a [(&'a str, &'a a::Function, bool)],
+    // A provisional closure whose result depends on a capture shares
+    // one position with every call of this particular lifted record.
+    open_results: Vec<(&'a str, Id)>,
+    returning: Option<Id>,
     result: Option<Ty>,
     depth: usize,
     choices: Vec<(&'a str, Id)>,
@@ -293,6 +297,7 @@ impl<'a> Equations<'a> {
             for kind in ["WitchyFn", "WitchyOnce"] {
                 let head = format!("{kind}{}", args.len());
                 if let [implementation] = c.impls.own(&head, owner) {
+                    let open = self.open_results.iter().find(|(record, _)| *record == owner).map(|p| p.1);
                     let unknown = vec![None; implementation.parameters.len()];
                     let (result, parameters) = implementation.arguments.split_last()?;
                     let result = c.layouts.partial(*result,
@@ -300,6 +305,7 @@ impl<'a> Equations<'a> {
                     for (&id, &pattern) in args.iter().zip(parameters) {
                         self.state(id, c.layouts.partial(pattern, crate::compiler::impls::IMPL, &unknown).ok().flatten());
                     }
+                    if result == Some(Ty::Unit) && open.is_some() { return open; }
                     return Some(self.slot(result));
                 }
             }
@@ -340,6 +346,22 @@ impl<'a> Equations<'a> {
         }
         let layouts = &*c.layouts;
         let mut terms: Vec<_> = sig.params.iter().copied().zip(inputs.iter().copied()).collect();
+        // A callback bound gives the result of an unannotated closure
+        // even when it is passed inline and never called by name here.
+        // Keep the result pattern under the callee's substitution.
+        if !self.open_results.is_empty() {
+            for (&pattern, &id) in sig.params.iter().zip(inputs) {
+                let Some(owner) = self.owner(layouts, id) else { continue };
+                let Some(&(_, result)) = self.open_results.iter().find(|(name, _)| *name == owner) else { continue };
+                for p in &sig.predicates {
+                    if p.receiver == pattern && (crate::compiler::methods::call_bound(&p.name)
+                        || crate::compiler::methods::once_bound(&p.name))
+                        && let Some(&output) = p.arguments.last() {
+                        terms.push((output, result));
+                    }
+                }
+            }
+        }
         let same = terms.iter().find(|(t, _)| *t == sig.result).map(|p| p.1);
         // Match the visible components too. For &[U8; N] the element
         // is available while N is still unknown. Descend only through
@@ -477,16 +499,21 @@ impl<'a> Equations<'a> {
     // Only a closure written at this point shares the lexical scope.
     // Its unresolved captures have no bindings in the preliminary body.
     fn capture(&mut self, c: &mut Checker<'_>, name: &str) {
-        let Some(&(_, f)) = self.closures.iter().find(|(record, _)| *record == name) else { return };
+        let Some(&(record, f, open)) = self.closures.iter().find(|(record, ..)| *record == name) else { return };
         let level = self.trail.len();
         for (n, ty) in &f.parameters {
             let id = self.slot(c.layouts.ty_in(ty, c.definition, &c.generics).ok());
             self.bind(n, id);
         }
-        let outer = self.result;
+        let outer = (self.result, self.returning);
         self.result = c.layouts.ty_in(&f.result, c.definition, &c.generics).ok().filter(|t| *t != Ty::Unit);
+        self.returning = if open {
+            let id = self.slot(None);
+            self.open_results.push((record, id));
+            Some(id)
+        } else { None };
         self.block(c, &f.body);
-        self.result = outer;
+        (self.result, self.returning) = outer;
         self.restore(level);
     }
 
@@ -658,7 +685,8 @@ impl<'a> Equations<'a> {
             S::Expr(e) | S::Assert(e) => { self.expr(c, e); }
             S::Return(Some(e), _) => {
                 let id = self.expr(c, e);
-                self.state(id, self.result);
+                if let Some(out) = self.returning { self.tie(id, out); }
+                else { self.state(id, self.result); }
             }
             S::Assign { target, value, .. } => {
                 let x = self.expr(c, target);

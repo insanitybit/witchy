@@ -10172,3 +10172,21 @@ See [method arguments](../tests/fixtures/provided/outputs-extra.wy),
 [the generic default](../tests/fixtures/traits/paths-method.wy).
 The [offline comparison](../type-model/Method.lean) checks one
 two-field fragment. Its source correspondence remains trusted.
+
+### Widths of captured integers
+
+Carry a declared integer result to a capture when the initializer
+is an unannotated integer literal and the entire closure body returns
+that local. Its record field supplies a constraint on the initializer.
+Use ordinary checking for overflow, later uses and conflicting demands.
+The [parse test](../src/compiler/inference_tests.rs) verifies that
+six declared widths take one pass.
+
+For a closure waiting on a capture, record whether its result also
+depends on that capture. A declared unit result stays known. An
+unresolved result has one slot per closure in the enclosing body.
+Link the returned expression, each call and a callback bound in
+the applied signature to this slot. Record visible captures before
+the preliminary check of a callback's arguments, including inline
+closures. The complete ordered check still verifies the final types.
+See the [closure guide](wasm-closures.md) and [callback](../tests/fixtures/inference/capture-inline.wy).

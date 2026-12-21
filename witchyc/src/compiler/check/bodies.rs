@@ -487,8 +487,8 @@ fn check_bodies(
                 && f.name.starts_with("Closure#")
                 && let Some((owner, method)) = f.name.split_once('.')
                 && matches!(method.split('#').next(), Some("call" | "call_once"))
-                && super::generators::requested(owner) {
-                capture_bodies.push((owner, f));
+                && let Some(open) = super::generators::requested(owner) {
+                capture_bodies.push((owner, f, open));
             }
         }
     }

@@ -138,6 +138,13 @@ that writes one is refused and told the spelling, as it is for any name that beg
   returning `n`](../tests/fixtures/inference/equations-capture.wy)
   as a `U8` can determine it, as can a closure taking it as an
   [argument](../tests/fixtures/inference/equations-input.wy).
+  The result can be inferred too. Given `let get = fn(): n`,
+  [returning `get()`](../tests/fixtures/inference/capture-result.wy)
+  from a function returning `U8` fixes both widths. Passing
+  [the closure directly](../tests/fixtures/inference/capture-inline.wy)
+  to a helper taking `fn() -> U8` gives the same constraint. All
+  [calls of that closure](../tests/fixtures/inference/capture-two-results.refused.wy)
+  share the one result. A declared result of `()` stays fixed.
   For unresolved captures the compiler checks the enclosing function
   up to the closure and parses again with the inferred types
   (`src/compiler/mod.rs`, `parsed` and `untyped-capture*.wy`). The first check is
