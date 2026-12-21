@@ -966,3 +966,33 @@ pub fn disposal_order(count: usize, borrows: &[(u32, u32)]) -> Vec<usize> {
         out.push(next);
     }
 }
+
+/// Fixed view inputs are positional. Output bindings are named, so
+/// their spelling order cannot affect interface identity. Restrict the
+/// private name to ground scalar atoms with no module or lifetime scope.
+pub(crate) fn view_suffix(args: &[Type]) -> Option<String> {
+    fn scalar(ty: &Type) -> Option<&str> {
+        let Type::Named(name, children) = ty else { return None };
+        (children.is_empty() && matches!(name.as_str(), "Bool" | "U8" | "U16" | "U32" | "U64" | "I64" | "F64"))
+            .then_some(name)
+    }
+    let mut suffix = String::new();
+    let mut outputs = std::collections::BTreeMap::new();
+    for arg in args {
+        if let Type::Named(key, parts) = arg && let Some(name) = key.strip_prefix('=') {
+            let [term] = parts.as_slice() else { return None };
+            if outputs.insert(name, scalar(term)?).is_some() { return None; }
+        } else {
+            if !outputs.is_empty() { return None; }
+            suffix.push_str("#in#");
+            suffix.push_str(scalar(arg)?);
+        }
+    }
+    for (key, value) in outputs {
+        suffix.push_str("#out#");
+        suffix.push_str(key);
+        suffix.push('#');
+        suffix.push_str(value);
+    }
+    Some(suffix)
+}

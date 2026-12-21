@@ -1,0 +1,34 @@
+pub dyn trait Read<K>:
+    type Item
+    fn size(self: &Self) -> U64
+    fn get(self: &Self, index: K) -> Self.Item
+pub type Asc:
+    n: U64
+pub type Desc:
+    n: U64
+impl Read<U64> for Asc:
+    type Item = U64
+    fn size(self: &Asc) -> U64:
+        return 21
+    fn get(self: &Asc, index: U64) -> U64:
+        return self.n + index
+impl Read<U64> for Desc:
+    type Item = U64
+    fn size(self: &Desc) -> U64:
+        return 1
+    fn get(self: &Desc, index: U64) -> U64:
+        return self.n - index
+impl Read<Bool> for Asc:
+    type Item = Bool
+    fn size(self: &Asc) -> U64:
+        return 31
+    fn get(self: &Asc, index: Bool) -> Bool:
+        return !index
+pub type Check:
+    n: U64
+impl Read<U64> for Check:
+    type Item = Bool
+    fn size(self: &Check) -> U64:
+        return 0
+    fn get(self: &Check, index: U64) -> Bool:
+        return self.n == index

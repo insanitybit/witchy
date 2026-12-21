@@ -1,0 +1,15 @@
+import console
+import "parts/select.wy"
+
+fn flag(r: &dyn Read<Bool, Item = Bool>) -> Bool:
+    return r.get(false)
+fn consume<R: Any + Read<U64, Item = U64>>(r: &R) -> U64:
+    return r.get(1)
+fn check(r: &dyn Read<U64, Item = U64>) -> U64:
+    return consume(r)
+fn main(console: Console<Write>):
+    let a = Asc(41)
+    let b = Check(42)
+    console.print_int(check(&a))
+    console.print_int(check(&b))
+    console.print("${flag(&a)}")

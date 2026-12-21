@@ -9422,3 +9422,12 @@ type and length arguments. Each written occurrence carries its own
 lifetime through the signature or a field. Adding the receiver's
 generic lifetime to every occurrence would incorrectly permit a
 function promising the first input's lifetime to return the second.
+
+### Fixed arguments of borrowed dynamic interfaces
+
+Group concrete receivers by trait, ordered scalar inputs and named
+scalar outputs. Sort the output names and include defaults selected
+by the implementation. Each group has its own representation and
+forwarding methods. Qualify each call with all inputs even when no
+argument can determine one. Omitting an equation from a view would
+let a client forget which result layout the caller expects.

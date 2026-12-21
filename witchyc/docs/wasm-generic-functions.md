@@ -315,11 +315,21 @@ immediately. This matters in a `nosuspend` block and through generic
 forwarding. A different method on the same interface can still be
 called in that block if it has no permission to pause.
 
-The initial lowering covers concrete implementations of interfaces
+For a trait with inputs and associated outputs, fix both at the
+borrow site. In the [reader example](../tests/fixtures/dynamic/selector.wy),
+`&dyn Read<U64, Item = U64>` accepts two readers. A third reader
+also takes a U64 index but returns Bool, so it cannot join this
+view. Even a method such as `size()` with no index argument uses
+the implementation for the chosen input. Give inputs in order,
+then each associated type by name in any order. Write the output
+even when it agrees with a default. These arguments currently
+support fixed scalar types.
+
+The lowering covers concrete implementations of interfaces
 with borrowed receivers and fixed signatures. A view cannot expose
 `Self` as a result, require a generic method or associated family,
-or hide capabilities. Keep interfaces with type arguments, unbound
-associated outputs or blanket implementations as static bounds.
+or hide capabilities. Keep interfaces with unbound associated
+outputs or blanket implementations as static bounds.
 
 ### Associated constants
 

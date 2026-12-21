@@ -86,13 +86,15 @@ destruction and trait implementation correctness.
 
 ## Calls through borrowed interfaces
 
-`View.lean` checks an interface number and method slot in a supplied
+`View.lean` checks a trait identity, positional inputs, ordered output
+bindings and method slot in a supplied
 witness, a live loan with matching generation, owner and access, and
 absence of hidden authority. It tests the requested method's suspension
 permission independently of the remaining entries. The theorem
 `authorized` gives the necessary premises of a successful call and the
 identity of its returned loan. The theorem `stale` excludes a retired
-slot. The heap and selected witness are inputs. Construction of a
+slot. The theorem `mismatch` excludes a change of inputs or output
+equations. The heap and selected witness are inputs. Construction of a
 witness, method contracts, changes to the heap, transfer of a result
 loan, cancellation, cleanup and correctness of dispatch remain open.
 

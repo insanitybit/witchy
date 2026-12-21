@@ -1376,7 +1376,11 @@ impl Parser {
                 let at = self.token().span.clone();
                 let name = self.name()?;
                 self.type_use(&name, at);
-                Type::Named(format!("Dyn#{mutable}#{name}"), Vec::new())
+                let suffix = if self.symbol("<") {
+                    let args = self.parameters(">", Self::bound_argument)?;
+                    view_suffix(&args).ok_or_else(|| self.error("a dynamic view needs fixed scalar inputs followed by distinct scalar output bindings"))?
+                } else { String::new() };
+                Type::Named(format!("Dyn#{mutable}#{name}{suffix}"), Vec::new())
             } else { self.ty()? };
             let loan = Type::Borrow { mutable, inner: Box::new(inner), lifetime };
             return Ok(if pair {

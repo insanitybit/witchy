@@ -1,0 +1,24 @@
+import console
+dyn trait Lookup:
+    type Item = U64
+    type Flag = Bool
+    fn read(self: &Self, flag: Self.Flag) -> Self.Item
+type Table:
+    n: U64
+impl Lookup for Table:
+    fn read(self: &Table, flag: Bool) -> U64:
+        if flag:
+            return self.n
+        return 0
+type Empty:
+    n: U64
+impl Lookup for Empty:
+    type Item = Bool
+    fn read(self: &Empty, flag: Bool) -> Bool:
+        return false
+fn check(t: &dyn Lookup<Flag = Bool, Item = U64>) -> U64:
+    return t.read(true)
+fn main(console: Console<Write>):
+    let t = Table(42)
+    let reader: &dyn Lookup<Item = U64, Flag = Bool> = &t
+    console.print_int(check(reader))

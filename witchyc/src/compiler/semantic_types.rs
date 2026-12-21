@@ -560,6 +560,7 @@ impl Types {
     /// A type name nothing declares: the nearest declared record or sum names.
     fn unknown_type(&self, name: &str) -> Diagnostic {
         if let Some(trait_name) = name.strip_prefix("Dyn#false#").or_else(|| name.strip_prefix("Dyn#true#")) {
+            let trait_name = trait_name.split('#').next().unwrap_or(trait_name);
             return Diagnostic::new("W0403", 0..0, format!("a borrowed interface needs a `dyn trait {trait_name}` with a matching implementation and receiver"));
         }
         let shown = name.split('@').next().unwrap_or(name);
