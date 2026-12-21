@@ -781,3 +781,26 @@ and the second calls the method specific to A. A call such as
 `x.read(1)` alone cannot choose between the two constant inputs.
 Changing the second declaration to `Fetch<U64, 1>` creates an
 overlap even if no caller uses the method.
+
+### Reserving one extra element
+
+A trait alias can combine the size of a particular implementation
+with a length supplied by its caller.
+
+```witchy
+pub trait Fits<K, const N: U64> = Layout<K> where Self.WIDTH <= 8, Self.WIDTH + 1 >= N
+pub trait Readable<const N: U64> = Fits<Bool, N>
+
+pub fn width<T: Any + Readable<M>, const M: U64>(x: &T) -> U64:
+    let _ = x
+    return T.WIDTH
+```
+
+In [the example module](../tests/fixtures/associated-constants/parts/reserve.wy),
+`Packet` has width 2 for `Bool` and 40 for `U64`. It satisfies `Readable<3>`
+and fails `Readable<4>`. The first clause guarantees that adding one
+is safe for every permitted width. Removing that clause leaves a
+possible overflow in the alias itself, even before its first use.
+With two possible inputs in scope, qualify the access as
+`(Self as Layout<K>).WIDTH`. A [bounded record](../tests/fixtures/associated-constants/predicate-frame.wy)
+can use a lower bound to subtract a reserved length in a field type.

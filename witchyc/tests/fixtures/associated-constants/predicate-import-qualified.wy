@@ -1,0 +1,9 @@
+import console
+import "parts/widths.wy"
+
+fn example<T: Any + Layout<Bool> + Layout<U64>, const N: U64>(p: &T) -> U64 where (T as Layout<Bool>).WIDTH < (T as Layout<U64>).WIDTH, N <= 4:
+    let _ = p
+    return N + 40
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(example<2>(&p))

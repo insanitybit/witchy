@@ -245,10 +245,11 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
                     for (ty, _) in &data.predicates { read(vec![ty], &data.parameters, &data.bounds, None); }
                 }
             }
-            D::Trait { name, methods, .. } => {
+            D::Trait { name, methods, constraints, .. } => {
                 for (f, _) in methods {
                     function(f, None, Some(("Self", name)))?;
                 }
+                for (ty, _) in constraints { read(vec![ty], &[], &[], Some(("Self", name))); }
             }
             D::Impl {
                 target: Type::Named(owner, _),
@@ -531,6 +532,8 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+pub(super) const ALIAS: &str = "Witchy#Alias#";
+
 pub(super) fn requirements(
     generics: &[String],
     parameters: &mut [Vec<String>],
@@ -538,18 +541,27 @@ pub(super) fn requirements(
     at: &Range<usize>,
     traits: &BTreeMap<String, super::Trait>,
 ) -> Result<(), Diagnostic> {
-    if predicates.is_empty() && !parameters.iter().flatten().any(|b| b.starts_with("#test:")) {
+    let attached = |s: &String| s.starts_with("#test:") || s.starts_with(ALIAS);
+    if predicates.is_empty() && !parameters.iter().flatten().any(attached) {
         return Ok(());
     }
     for (name, bounds) in generics.iter().zip(parameters.iter_mut()) {
-        bounds.retain(|bound| {
-            if !bound.starts_with("#test:") {
-                return true;
+        for bound in bounds.iter().filter(|s| attached(s)) {
+            let receiver = Type::Named(name.clone(), vec![]);
+            if let Some(applied) = bound.strip_prefix(ALIAS) {
+                let (head, args, _) = crate::parser::parse_bound(applied)?;
+                let declared = traits.get(&head).filter(|t| t.alias && t.generics.len() == args.len())
+                    .ok_or_else(|| refuse(at, "invalid constrained trait alias"))?;
+                let mut names: BTreeMap<_, _> = declared.generics.iter().cloned().zip(args).collect();
+                names.insert("Self".into(), receiver);
+                let mut clauses = declared.constraints.clone();
+                super::instantiate_predicates(&mut clauses, &names)?;
+                predicates.extend(clauses);
+            } else {
+                predicates.push((receiver, vec![bound.clone()]));
             }
-            predicates
-                .push((Type::Named(name.clone(), vec![]), vec![bound.clone()]));
-            false
-        });
+        }
+        bounds.retain(|b| !attached(b));
     }
     let mut ranges = BTreeMap::new();
     for (receiver, bounds) in predicates.iter_mut() {

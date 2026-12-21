@@ -1485,7 +1485,12 @@ impl Parser {
                 self.expect(Kind::Symbol(")"))?;
                 self.expect(Kind::Symbol("."))?;
                 let item = self.name()?;
-                if self.symbol("<") { types.extend(self.type_arguments(true)?); }
+                // A qualified scalar can be the left operand of <.
+                // A family application has a closing angle of its own.
+                if self.at(&Kind::Symbol("<")) && const_generics::list(&self.tokens, self.cursor).is_some() {
+                    self.take();
+                    types.extend(self.type_arguments(true)?);
+                }
                 return Ok(Type::Named(format!("#as:{item}"), types));
             }
             if !self.at(&Kind::Symbol(",")) { self.expect(Kind::Symbol(")"))?; return Ok(types.pop().expect("one")); }
@@ -1891,10 +1896,14 @@ impl Parser {
                 self.where_clauses(&["Self".to_owned()], &mut [false], &mut supplied,
                     &mut lifetimes, Some(&mut terms))?;
                 for (receiver, predicates) in terms {
-                    if receiver != Type::Named("Self".into(), vec![]) || !predicates.iter().all(|p|p.starts_with("#test:")) {
+                    let interval = matches!(&receiver, Type::Named(n, args) if n == "Self" && args.is_empty())
+                        && predicates.iter().all(|p| p.starts_with("#test:"));
+                    let relation = matches!(&receiver, Type::Named(n, args) if n == "Witchy#Operands" && args.len() == 2)
+                        && matches!(predicates.as_slice(), [name] if name.starts_with("Witchy#Compare#"));
+                    if !interval && !relation {
                         return Err(self.error("an alias condition compares an associated constant of Self"));
                     }
-                    constraints.extend(predicates);
+                    constraints.push((receiver, predicates));
                 }
                 if constraints.is_empty() || !supplied[0].is_empty() {
                     return Err(self.error("an alias condition compares an associated constant of Self"));

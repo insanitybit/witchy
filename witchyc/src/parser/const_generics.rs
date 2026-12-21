@@ -35,7 +35,7 @@ fn declares(tokens: &[Token], at: usize) -> bool {
         && word(tokens.get(at + 1)).is_some() && symbol(tokens.get(at + 2), ":")
 }
 /// The index of the `>` that closes the list opened at `open`, and where its top-level commas are.
-fn list(tokens: &[Token], open: usize) -> Option<(usize, Vec<usize>)> {
+pub(super) fn list(tokens: &[Token], open: usize) -> Option<(usize, Vec<usize>)> {
     let (mut angle, mut other, mut commas) = (0usize, 0usize, Vec::new());
     for (at, token) in tokens.iter().enumerate().skip(open) {
         match &token.kind {

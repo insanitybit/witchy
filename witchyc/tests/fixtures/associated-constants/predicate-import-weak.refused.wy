@@ -1,0 +1,9 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+
+fn use<A: Any + Layout<Bool>, const K: U64>(p: &A) -> U64:
+    return width<K>(p) + 40
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(use<3>(&p))

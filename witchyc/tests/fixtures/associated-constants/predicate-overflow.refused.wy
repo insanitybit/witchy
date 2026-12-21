@@ -1,0 +1,6 @@
+import console
+import "parts/widths.wy"
+trait Admit = Layout<Bool> where Self.WIDTH + 1 <= 3
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(42)

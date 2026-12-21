@@ -1,0 +1,15 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+
+fn use<A: Any + Fits<U64, K>, const K: U64>(p: &A) -> U64:
+    return width<K>(p) + 40
+type Both:
+    mark: Bool
+impl Layout<U64> for Both:
+    const WIDTH: U64 = 2
+impl Layout<Bool> for Both:
+    const WIDTH: U64 = 2
+fn main(out: Console<Write>):
+    let p = Both(true)
+    out.print_int(use<3>(&p))

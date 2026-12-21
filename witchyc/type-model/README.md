@@ -425,3 +425,23 @@ of this elaborator. These results depend on the supplied declaration
 environment and field semantics. They leave arbitrary Witchy bodies,
 loans, effects, representation and the mapping from the two source
 generators to these declarations unproved.
+
+## Arithmetic in a trait alias
+
+`compare` also runs `AliasSize.lean` on 768 independent descriptions
+of a call using a constrained alias. Each example varies the two
+instance widths, the choice of Layout input, the offset, the
+comparison and the threshold. A successful row looks like
+`alias-v1 64 Layout U64 WIDTH 2 0 + 1 ≥ 0` with a case number chosen
+for that environment. A failed row ends in `reject` after the case
+number. The Rust producer reads the output, scalar premises and
+call substitutions and checks the parameter owner and both input
+slots. A refusal must diagnose a failed size relation.
+
+`AliasSize.valid_iff` characterizes success by selection, the width
+bound, safe evaluation over the whole declared width range and
+satisfaction of the comparison. The acceptance and refusal theorems
+connect the text check to that judgment. The model takes the two
+implementations and the alias shape as inputs. Deriving that
+environment from source, expanding arbitrary aliases and checking
+general arithmetic in Rust remain outside these proofs.

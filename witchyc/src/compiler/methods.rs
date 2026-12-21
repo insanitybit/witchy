@@ -92,7 +92,7 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     }
 }
 
-struct Trait { input_bounds: Vec<Vec<String>>, constraints: Vec<String>, alias: bool, type_defaults: Vec<a::Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
+struct Trait { input_bounds: Vec<Vec<String>>, constraints: Vec<(a::Type, Vec<String>)>, alias: bool, type_defaults: Vec<a::Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
 
 /// The supertraits of each trait among one type parameter's bounds, added to them, and theirs
 /// in turn: `T: Ordered` with `trait Ordered: Eq + Before` is `T: Ordered + Eq + Before`. A
@@ -146,8 +146,11 @@ fn widen(parameter: &str, bounds: &mut Vec<String>, traits: &BTreeMap<String, Tr
             if arguments.len() != declared.generics.len() { continue; }
             names.extend(declared.generics.iter().cloned().zip(arguments));
         }
-        for constraint in &declared.constraints {
-            if !bounds.contains(constraint) { bounds.push(constraint.clone()); }
+        if !declared.constraints.is_empty() {
+            // Keep the application until predicates can be attached to
+            // this receiver. Its arguments are in the caller's scope.
+            let selected = format!("{}{bound}", constants::ALIAS);
+            if !bounds.contains(&selected) { bounds.push(selected); }
         }
         for written in &declared.supers {
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut handed).into_iter().partition(|(output, _)| gives(traits, bound_name(written), output, 0));
@@ -1008,18 +1011,30 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     requirements.extend(traits[&trait_name].input_bounds.iter().cloned());
                     requirements[0] = supers;
                     widen("Self", &mut requirements[0], &traits, &span)?;
-                    requirements[0].extend(traits[&trait_name].constraints.iter().cloned());
-                    if requirements[0].iter().any(|b|b.starts_with("#test:")) {
-                        constants::requirements(&parameters, &mut requirements, &mut Vec::new(), &span, &traits)?;
-                    }
+                    let mut clauses = traits[&trait_name].constraints.clone();
+                    constants::requirements(&parameters, &mut requirements, &mut clauses, &span, &traits)?;
                     for bound in &requirements[0] {
                         let (head, args, _) = crate::parser::parse_bound(bound)?;
                         if traits[&head].generics.len() != args.len() {
                             return Err(refused(&span, format!("wrong number of arguments for `{bound}` in trait alias `{trait_name}`")));
                         }
                     }
-                    let demand = projections::alias(&parameters, &requirements, &program.data_bounds);
-                    project(demand.as_ref(), &mut parameters, &mut any, &mut requirements, &traits, &span)?;
+                    if clauses.iter().any(|(ty, _)| matches!(ty, a::Type::Named(n, _) if n == "Witchy#Operands")) {
+                        // An unused alias must establish the definedness
+                        // of its own arithmetic, before any instantiation.
+                        let mut check = written(format!("{trait_name}#conditions"), file(&methods, &span),
+                            &span, vec![a::Statement::Return(None, span.clone())]);
+                        check.nosuspend = vec![false; parameters.len()];
+                        check.generics = parameters;
+                        check.any = any;
+                        check.bounds = requirements;
+                        check.predicates = clauses;
+                        project_function(&mut check, &traits, &program.data_bounds)?;
+                        out.push(a::Declaration::Function(check));
+                    } else {
+                        let demand = projections::alias(&parameters, &requirements, &program.data_bounds);
+                        project(demand.as_ref(), &mut parameters, &mut any, &mut requirements, &traits, &span)?;
+                    }
                     continue;
                 }
                 // A trait may have neither methods nor implementations.

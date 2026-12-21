@@ -1,0 +1,9 @@
+import console
+import "parts/widths.wy"
+trait Admit<const N: U64> = Layout<Bool> where Self.WIDTH >= N
+type Frame<T: Admit<M>, const M: U64>:
+    packet: T
+    data: [U64; T.WIDTH - M]
+fn main(out: Console<Write>):
+    let p = Frame<Packet, 3>(Packet(true), [42; 1])
+    out.print_int(p.data[0])

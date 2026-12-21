@@ -558,7 +558,7 @@ pub enum Declaration {
     /// `defaults` names the methods written with a body: an impl that leaves one out has it.
     /// `supers` are the traits written after its name (`trait Ordered: Eq + Before:`), each as
     /// a bound's text: a type that implements this one implements those.
-    Trait { dynamic: bool, constraints: Vec<String>, alias: bool, name: String, input_bounds: Vec<Vec<String>>, type_defaults: Vec<Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, defaults: Vec<String>, span: Range<usize> },
+    Trait { dynamic: bool, constraints: Vec<(Type, Vec<String>)>, alias: bool, name: String, input_bounds: Vec<Vec<String>>, type_defaults: Vec<Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, defaults: Vec<String>, span: Range<usize> },
     /// `type Name<T> = Type`: another spelling of a type, not a new one.
     Alias { name: String, lifetimes: Vec<String>, generics: Vec<String>, ty: Type },
     /// `type Name<T>:` followed by variants: a value is exactly one of them.

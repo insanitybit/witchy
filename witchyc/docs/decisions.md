@@ -10207,3 +10207,16 @@ more equation to the length solver. This never chooses between
 implementations. The full call check still checks the arguments,
 receiver and all bounds. See [the mixed guard](../tests/fixtures/associated-constants/relation-guard-plus.wy)
 and [the invalid intermediate](../tests/fixtures/associated-constants/relation-guard-plus.refused.wy).
+
+### Trait aliases preserve their size predicates
+
+Check the predicates even for an unused alias, with the alias's own
+parameters, receiver and implied traits in scope. A caller cannot
+repair an unsafe intermediate in the declaration. When expanding
+the alias, substitute the receiver and ordered type and constant
+inputs in both the trait heads and their predicates. Preserve the
+selected head through another alias or an import. An unqualified
+constant must still identify just one head. Callers must establish
+each predicate before relying on it in a generic body or field.
+See the [qualified case](../tests/fixtures/associated-constants/predicate-qualified.wy)
+and [unused overflow](../tests/fixtures/associated-constants/predicate-overflow.refused.wy).

@@ -1,0 +1,11 @@
+import console
+import "parts/widths.wy"
+trait Admit<const N: U64> = Layout<Bool> where Self.WIDTH >= N
+fn good<T: Any + Admit<2>>(x: &T) -> U64:
+    let _ = x
+    return T.WIDTH + 40
+fn pass<A: Any + Layout<Bool>>(x: &A) -> U64 where A.WIDTH >= 1:
+    return good(x)
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(pass(&p))

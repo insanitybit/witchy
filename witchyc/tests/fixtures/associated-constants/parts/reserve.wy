@@ -1,0 +1,8 @@
+import "widths.wy"
+
+pub trait Fits<K, const N: U64> = Layout<K> where Self.WIDTH <= 8, Self.WIDTH + 1 >= N
+pub trait Readable<const N: U64> = Fits<Bool, N>
+
+pub fn width<T: Any + Readable<M>, const M: U64>(x: &T) -> U64:
+    let _ = x
+    return T.WIDTH

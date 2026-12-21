@@ -109,7 +109,9 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     let data = name > 0 && word(ts.get(name - 1)) == Some("type");
     // Impl premises constrain applicability after header selection.
     // Keep them in the same form used by data formation.
-    let relations = data || pattern.name.is_none();
+    let alias = name > 0 && word(ts.get(name - 1)) == Some("trait")
+        && ts.iter().take_while(|t| t.kind != Kind::Newline).any(|t| symbol(Some(t), "="));
+    let relations = data || alias || pattern.name.is_none();
     if !relations { intervals(&mut ts, pattern); }
     let from = out.len();
     let mut end = ts.iter().position(|t| t.kind == Kind::Newline).unwrap_or(ts.len());
