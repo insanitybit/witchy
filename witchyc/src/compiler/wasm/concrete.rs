@@ -59,12 +59,12 @@ impl Lower<'_> {
             s::Ty::Allocation(id) => c::Ty::Allocation(self.element_layout(id)?),
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
                 if let SemanticKind::Array(element, n) = a.kind
-                    && let Some(words) = byte_words(element, n.into()) {
+                    && let Some(words) = byte_words(element, n.fixed().into()) {
                     let fields = (0..words).map(|i| (i.to_string(), c::Ty::U64)).collect();
                     self.layouts.aggregate_into(Kind::Array(c::Ty::U64, words), fields, None)?
                 } else {
                     let kind=a.kind.clone(); let fields=a.fields.clone();
-                    let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
+                    let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n.fixed()) };
                     // A unit field is refused; an erased token's field is unit too, and is kept
                     // (layout.rs `aggregate`).
                     if fields.iter().any(|f| f.ty==s::Ty::Unit) { return Err(error("unit or duplicate aggregate field")); }
@@ -188,7 +188,7 @@ impl Lower<'_> {
                 let SemanticKind::Array(element,_)=self.types.get(current).expect("semantic array").kind else { unreachable!() };
                 let t=self.ty(element)?; let stride=u32::try_from(self.layouts.storage(t)?.0).map_err(|_|error("array stride exceeds memory32"))?;
                 let slots=self.layouts.flat(t).len() as u32;
-                projections.push(Projection::Index{value:self.expr(value,locals)?,length,slots,stride,site}); current=element;
+                projections.push(Projection::Index{value:self.expr(value,locals)?,length:length.fixed(),slots,stride,site}); current=element;
             },
         }}
         Ok(Place{root:locals[p.root as usize],root_ty,ty,pointer:p.pointer,projections})
@@ -222,6 +222,7 @@ impl Lower<'_> {
             s::Value::Aggregate(values)=>c::Value::Aggregate(values.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Sum{arm,payload}=>c::Value::Sum{arm,payload:Box::new(self.expr(*payload,locals)?)},
             s::Value::Repeat(v,n)=>{
+                let n = n.fixed();
                 let packed = byte_words(v.ty, n.into());
                 let scalar = self.expr(*v,locals)?;
                 if let Some(words) = packed {
@@ -234,12 +235,12 @@ impl Lower<'_> {
             s::Value::Retag(v,map)=>c::Value::Retag(Box::new(self.expr(*v,locals)?),map),
             s::Value::Project(v,ordinal)=>{let t=self.ty(v.ty)?;let slot=self.layouts.get(t).expect("projected record").fields[ordinal as usize].slot;
                 c::Value::Project(Box::new(self.expr(*v,locals)?),slot)},
-            s::Value::Index(v,i,n,id)=>c::Value::Index(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),n,id),
+            s::Value::Index(v,i,n,id)=>c::Value::Index(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),n.fixed(),id),
             // `&[T]` is two words: a reference to the first element, then the count.
             s::Value::SliceOf(p,n)=>{ let first=self.layouts.flat(ty)[0];
-                c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Address(self.place(p,locals)?)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n as u64)}]) },
+                c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Address(self.place(p,locals)?)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n.fixed() as u64)}]) },
             s::Value::SliceWhole(v,n)=>{ let first=self.layouts.flat(ty)[0];
-                c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Part(Box::new(self.expr(*v,locals)?),0)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n as u64)}]) },
+                c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Part(Box::new(self.expr(*v,locals)?),0)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n.fixed() as u64)}]) },
             s::Value::Deref(v,path)|s::Value::Part(v,path)=>{
                 let s::Ty::Borrow{pointee,..}=v.ty else { return Err(error("a read through a value that is no reference")) };
                 let mut at=self.ty(pointee.ty())?; let mut offset=0u64;

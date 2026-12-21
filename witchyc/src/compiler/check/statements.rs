@@ -1300,7 +1300,7 @@ impl Checker<'_> {
                 a::Statement::For { index, binding, start, end: None, invariants, body } => 'walk: {
                     let walked = crate::compiler::iteration::walked(start);
                     // An array written out has its length on the page, whatever its elements are.
-                    let written = match &walked.kind { a::Expression::Array(values) => Some(values.len() as u64), _ => None };
+                    let written = match &walked.kind { a::Expression::Array(values) => Some(Extent::Fixed(values.len() as u32)), _ => None };
                     // An element that owns something, reached through its container's `index`
                     // (`for x in &grid[0]`, a `Vec` in a `Vec`): lent once, and the loop walks
                     // through that reference. Read again each step it would be copied out.
@@ -1337,7 +1337,7 @@ impl Checker<'_> {
                         break 'walk;
                     }
                     let ty = if written.is_some() { None } else { self.infer_hint(walked, None, 0, &mut 0)?.map(|ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other }) };
-                    let array = if written.is_some() { written } else { ty.and_then(|ty| self.layouts.get(ty)).and_then(|layout| if let Kind::Array(_, length) = layout.kind { Some(length as u64) } else { None }) };
+                    let array = if written.is_some() { written } else { ty.and_then(|ty| self.layouts.get(ty)).and_then(|layout| if let Kind::Array(_, length) = layout.kind { Some(length) } else { None }) };
                     // A shared slice, not walked through `&mut`: reached at a counter below its length.
                     let walked_ty = self.infer_hint(walked, None, 0, &mut 0)?;
                     let shared_slice = written.is_none() && !matches!(start.kind, a::Expression::Unary("&mut", _))
@@ -1478,7 +1478,7 @@ impl Checker<'_> {
                             let integers=self.scope.values().filter(|l|l.ty==Ty::I64).map(|l|l.id).collect();
                             let scalars=self.scope.values().filter(|l|matches!(l.ty,Ty::Unsigned(_)|Ty::Bool|Ty::I64)).map(|l|l.id).collect();
                             let bools=self.scope.values().filter(|l|l.ty==Ty::Bool).map(|l|l.id).collect();
-                            Invariants { memory: Vec::new(), record: Vec::new(), scalar: crate::compiler::contract::resolve_loop(invariants,&names,&bools,&scalars,&integers,&|local,method|self.observer(local,method),&|local,fields,starred|self.clause_field(local,fields,starred)).map_err(|e|self.clause_refusal(e))?, at: None }
+                            Invariants { memory: Vec::new(), record: Vec::new(), scalar: crate::compiler::contract::resolve_loop(invariants,self.generics,self.bounds,&names,&bools,&scalars,&integers,&|local,method|self.observer(local,method),&|local,fields,starred|self.clause_field(local,fields,starred)).map_err(|e|self.clause_refusal(e))?, at: None }
                         } else { return Err(error("loop invariants require a function with a contract and proof auto")); }
                     };
                     invariants.at = at;

@@ -587,6 +587,7 @@ impl Context<'_> {
             let frame = frames.swap_remove(at);
             if frame.poisoned { return Err(refused("the body changes the buffer in a way that is not followed (a loop, a store of the whole value, a kept `&mut`, or a call whose contract does not say what it does to the cells)")); }
             let term = |context: &mut Self, m: &Math| m.rewrite(&mut |m| match m {
+                Math::Const(i) => context.slot(*i),
                 Math::Result => Err(error("an `elements.` clause does not read the result")),
                 Math::Observe { .. } | Math::Field { .. } => context.observe(m),
                 other => Ok(other.clone()),

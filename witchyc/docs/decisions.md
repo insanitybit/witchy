@@ -9727,3 +9727,26 @@ a type fact from a mutable local. Check equality in both directions.
 If an equality is forced for a pair required to differ, the domain
 is empty. A bound on the proof work can cause a refusal and never
 justifies accepting a call.
+
+## Scoped array lengths and scalar contracts (2026-12-21)
+
+Keep the element and the normalized length of an open array in
+the checked type. The length refers to the scalar slots of one
+definition. Preserve it through indexing, repetition, iteration,
+places and slices. Close it before emitting the selected instance.
+An open array has no numbered fields, so the loan exporter reports
+it as unsupported. A concrete array keeps its existing treatment.
+
+Infer missing scalar slots from affine array equations by solving
+for a constant and each coefficient of the caller's slots. Check
+the resulting terms against the actual lengths and the callee's
+predicates. Length equality may depend on the current branch.
+It cannot change a borrow's permission or the element type.
+
+A scalar contract names const parameters by slot. A proof inside
+the definition may use its kind limits and the same signature
+predicates every application must meet. At a call substitute
+the actual checked terms. Keep natural subtraction until after
+the positive and negative terms have each been summed. An impl
+that renames the trait method's scalar slots inherits the same
+clauses. No result of proof search feeds inference or selection.

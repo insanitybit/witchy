@@ -127,14 +127,14 @@ impl Visit for Survey {
         match p.projections.as_slice() {
             [] | [Projection::Field { .. }] if !p.pointer => {}
             [Projection::Index { value, length, .. }] if !p.pointer => {
-                let fixed = matches!(value.kind, Logical::U64(n) if n < u64::from(*length));
+                let fixed = matches!(value.kind, Logical::U64(n) if n < u64::from(length.fixed()));
                 range.fixed_index |= fixed;
                 range.indexed |= !fixed;
             }
             path if nested && !p.pointer && path.len() <= 4 && path.iter().all(|step| match step {
                 Projection::Field { .. } => true,
                 Projection::Index { value, length, .. } =>
-                    matches!(value.kind, Logical::U64(i) if i < u64::from(*length)),
+                    matches!(value.kind, Logical::U64(i) if i < u64::from(length.fixed())),
             }) => {}
             _ => range.exposed = true,
         }
@@ -160,7 +160,7 @@ fn literal_table(
     }
     let Stmt::Set(dest, value) = f.body.get(range.first.checked_sub(1)?)? else { return None };
     if *dest != id || value.ty != ty { return None; }
-    let Kind::Array(element @ Ty::Unsigned(scalar), n @ 4..=256) = layout.types.get(ty)?.kind else {
+    let Kind::Array(element @ Ty::Unsigned(scalar), crate::compiler::logical_body::Extent::Fixed(n @ 4..=256)) = layout.types.get(ty)?.kind else {
         return None;
     };
     let Logical::Aggregate(fields) = &value.kind else { return None };
@@ -329,7 +329,7 @@ pub(in crate::compiler::native) fn analyze(
         match layout.aggregate(l.ty)?.kind {
             Kind::Record(_) if lanes > 2 && layout.scalar_record(l.ty)? => {}
             // Packed bytes require byte-addressed indexing, even for a constant subscript.
-            Kind::Array(_, n) if n > 256 => continue,
+            Kind::Array(_, n) if n.fixed() > 256 => continue,
             Kind::Array(Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64, _) if lanes > 0 => {}
             Kind::Record(_) | Kind::Array(..)
                 if nested && !r.indexed && lanes > 0 && lanes <= remaining.min(8) => {

@@ -667,6 +667,7 @@ fn main():
             };
             let super::semantic_types::Kind::Array(Ty::U64, width) = program.types.get(inner).unwrap().kind
                 else { panic!("wrong family representation") };
+            let width = width.fixed();
             assert_eq!(width as u64, length);
             assert_eq!(boxed, policy == "Heap");
             println!("projection-v1 family {policy} U64 {width} {boxed}");

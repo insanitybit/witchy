@@ -65,7 +65,7 @@ impl Counted<'_> {
         if p.pointer
             || !constant(bound)
             || carrier(layout, p.root_ty)?.1 != self.limit
-            || *length != self.limit
+            || length.fixed() != self.limit
             || local(value)? != self.index
         {
             return None;
@@ -96,7 +96,7 @@ impl Counted<'_> {
             };
             p.projections[0] = Projection::Index {
                 value: word(n.into()),
-                length: self.limit,
+                length: crate::compiler::logical_body::Extent::Fixed(self.limit),
                 site: u32::MAX,
             };
             let flag = Expr {

@@ -1,0 +1,22 @@
+import console
+
+fn exact(a: &[U64; 16]) -> U64:
+    return a[15]
+
+fn filled<const N: U64>(x: U64) -> [U64; N]:
+    return [x; N]
+
+fn choose<const N: U64>(a: &[U64; N]) -> U64:
+    static if N == 16:
+        return exact(a)
+    else:
+        return a[0] + a.len()
+
+fn next<const N: U64>(x: U64) -> [U64; N + 1] where N < 256:
+    return filled<N + 1>(x)
+
+fn main(out: Console<Write>):
+    let a = next<15>(42)
+    let b = next<1>(40)
+    out.print_int(choose<16>(&a))
+    out.print_int(choose<2>(&b))

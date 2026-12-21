@@ -1,0 +1,13 @@
+import console
+fn total<const N: U64>(a: &[U64; N]) -> U64:
+    let mut sum: U64 = 0
+    for x in a:
+        sum += *x
+    return sum
+fn grow<const N: U64>(a: &mut [U64; N]):
+    for x in &mut a:
+        *x += 1
+fn main(out: Console<Write>):
+    let mut a = [12, 13, 14]
+    grow<3>(&mut a)
+    out.print_int(total<3>(&a))

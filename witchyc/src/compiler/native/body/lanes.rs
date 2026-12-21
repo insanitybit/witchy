@@ -8,7 +8,7 @@ use super::{
 };
 use crate::compiler::{
     instances,
-    logical_body::{Binary, Bits, Float, InstanceCall},
+    logical_body::{Binary, Bits, Extent, Float, InstanceCall},
     logical_visit::Visit,
     semantic_types::Kind,
 };
@@ -23,7 +23,7 @@ mod mask;
 pub(in crate::compiler::native) fn carrier(layout: &Layout, ty: Ty) -> Option<(Type, u32)> {
     let aggregate = layout.types.get(ty)?;
     let (element, n) = match aggregate.kind {
-        Kind::Array(element, n @ (2 | 4 | 6 | 8)) => (element, n),
+        Kind::Array(element, Extent::Fixed(n @ (2 | 4 | 6 | 8))) => (element, n),
         // Keep the existing two-field ABI and all owner records intact.
         Kind::Record(_) if matches!(aggregate.fields.len(), 4 | 6 | 8) => {
             let element = aggregate.fields[0].ty;
@@ -188,7 +188,7 @@ impl<'a> Counted<'a> {
             return None;
         };
         if p.pointer
-            || *length != self.limit
+            || length.fixed() != self.limit
             || carrier(layout, p.root_ty)?.1 != self.limit
             || local(value)? != self.index
         {
@@ -236,14 +236,14 @@ impl Arguments<'_> {
         let i = match p.projections.as_slice() {
             [Projection::Field { ordinal }] if map.is_none() => u64::from(*ordinal),
             [Projection::Index { value, length, .. }]
-                if map.is_some_and(|m| m.limit == *length && local(value) == Some(m.index)) =>
+                if map.is_some_and(|m| m.limit == length.fixed() && local(value) == Some(m.index)) =>
             {
                 n
             }
             [Projection::Index { value, length, .. }]
                 if map.is_none()
                     && let V::U64(i) = value.kind
-                    && i < u64::from(*length) =>
+                    && i < u64::from(length.fixed()) =>
             {
                 i
             }
@@ -337,7 +337,7 @@ fn lane(
                     .push(Projection::Field { ordinal: *ordinal });
             }
             [Projection::Index { value, length, .. }]
-                if map.is_none() && matches!(value.kind,V::U64(i) if i < u64::from(*length)) =>
+                if map.is_none() && matches!(value.kind,V::U64(i) if i < u64::from(length.fixed())) =>
             {
                 source.projections.push(Projection::Index {
                     value: value.clone(),
@@ -346,7 +346,7 @@ fn lane(
                 });
             }
             [Projection::Index { value, length, .. }]
-                if map.is_some_and(|m| *length == m.limit && local(value) == Some(m.index)) =>
+                if map.is_some_and(|m| length.fixed() == m.limit && local(value) == Some(m.index)) =>
             {
                 source.projections.push(Projection::Index {
                     value: Expr {
@@ -660,7 +660,7 @@ fn compatible(a: &Expr, b: &Expr, depth: u8) -> bool {
         V::ReadPlace(p) if !p.pointer && (p.projections.is_empty()
         || matches!(&p.projections[..], [Projection::Field{..}])
         || matches!(&p.projections[..], [Projection::Index { value,length,.. }]
-            if matches!(value.kind,V::U64(i) if i < u64::from(*length)))))
+            if matches!(value.kind,V::U64(i) if i < u64::from(length.fixed())))))
     })
 }
 

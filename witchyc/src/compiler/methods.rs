@@ -494,8 +494,39 @@ fn inherit(method: &mut a::Function, wanted: &[a::Function], at: &std::ops::Rang
         return Err(refuse(at, "an implementation of a trait method with a contract names its parameters as the trait does"));
     }
     method.requires = signature.requires.clone();
-    let own = std::mem::take(&mut method.ensures);
-    method.ensures = signature.ensures.iter().cloned().chain(own).collect();
+    let mut clauses = signature.ensures.clone();
+    // A method may rename the trait's scalar slots. Apply that
+    // substitution simultaneously, only to the inherited clauses.
+    if method.generics != signature.generics {
+        let rename = |expr: &mut a::Expr| {
+            expr.visit_mut(&mut |e| {
+                if let a::Expression::Field(base, field) = &mut e.kind
+                    && matches!(field.as_str(), "VALUE" | "#const#VALUE")
+                    && let a::Expression::Name(name) = &mut base.kind
+                    && let Some(i) = signature.generics.iter().position(|n| n == name)
+                    && crate::parser::const_generics::scalar_bound(&signature.bounds[i]).is_some() {
+                    name.clone_from(&method.generics[i]);
+                    return true;
+                }
+                false
+            });
+        };
+        fn posts(clauses: &mut [a::Postcondition], rename: &dyn Fn(&mut a::Expr)) {
+            for clause in clauses {
+                match &mut clause.kind {
+                    a::PostconditionKind::Predicate(p) => rename(p),
+                    a::PostconditionKind::Match { value, arms } => {
+                        rename(value);
+                        for arm in arms { posts(&mut arm.clauses, rename); }
+                    }
+                }
+            }
+        }
+        method.requires.iter_mut().for_each(&rename);
+        posts(&mut clauses, &rename);
+    }
+    clauses.append(&mut method.ensures);
+    method.ensures = clauses;
     if !method.body.iter().any(|s| matches!(s, a::Statement::Proof(_))) {
         method.body.insert(0, a::Statement::Proof(vec![a::ProofStep::Auto]));
     }

@@ -1,0 +1,8 @@
+import console
+fn duplicate<const N: U64>(seed: U8) -> [U8; N]:
+    return [seed; N]
+fn main(out: Console<Write>):
+    let mut data = duplicate<1024>(42)
+    out.print_int(data.len())
+    data[1023] = 41
+    out.print_int(U8.to_u64(data[1023]) + 1)

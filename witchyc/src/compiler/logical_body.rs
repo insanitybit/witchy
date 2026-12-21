@@ -160,6 +160,21 @@ pub(super) struct Frozen {
     pub name: String,
 }
 
+/// The index of a normalized linear constant or a concrete array
+/// length. Only the latter can occur in an emitted body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, witchy_library_image::Image)]
+pub(super) enum Extent { Fixed(u32), Open(u32) }
+
+impl Extent {
+    pub(super) fn contains(self, index: u64) -> bool {
+        matches!(self, Self::Fixed(n) if index < u64::from(n))
+    }
+
+    pub(super) fn fixed(self) -> u32 {
+        match self { Self::Fixed(n) => n, Self::Open(_) => unreachable!("array length before specialization") }
+    }
+}
+
 #[derive(Clone, Debug)]
 #[derive(witchy_library_image::Image)]
 pub(super) enum Value {
@@ -194,13 +209,13 @@ pub(super) enum Value {
     Stored(Place, Box<Expr>),
     Aggregate(Vec<Expr>),
     Sum { arm: u8, payload: Box<Expr> },
-    Repeat(Box<Expr>, u32),
+    Repeat(Box<Expr>, Extent),
     /// A value of one anonymous sum as a value of a wider one: for each tag of the source, its tag in the result.
     Retag(Box<Expr>, Vec<u8>),
     Project(Box<Expr>, u32),
-    Index(Box<Expr>, Box<Expr>, u32, u32),
+    Index(Box<Expr>, Box<Expr>, Extent, u32),
     /// `a.slice()`: the whole fixed array at the place, of this many elements, as `&[T]`.
-    SliceOf(Place, u32),
+    SliceOf(Place, Extent),
     /// `*e` of a reference that is no plain local (`*view.item`, `*v.cell(0)`), or a field
     /// reached through one (`view.item.size`): a copy of it, read where the expression is
     /// written. The fields lead from what `e` points at to what is read.
@@ -210,7 +225,7 @@ pub(super) enum Value {
     Part(Box<Expr>, Vec<u32>),
     /// The slice of a whole fixed array that a reference points at, of this many elements
     /// (`view.cells.slice()` of a `cells: &[T; N]`): `SliceOf` where no name holds the reference.
-    SliceWhole(Box<Expr>, u32),
+    SliceWhole(Box<Expr>, Extent),
     /// `s.len()`: how many elements a slice has.
     SliceLen(Box<Expr>),
     /// A reference to element `i`, reached as `Reach` says.
@@ -384,10 +399,17 @@ pub(super) struct LogicalLocal {
 pub(super) struct Arm { pub payload: Ty, pub binding: Option<u32>, pub body: Vec<Stmt> }
 #[derive(Clone, Debug)]
 #[derive(witchy_library_image::Image)]
+pub(super) enum ScalarPremise {
+    Between(Ty, u64, u64),
+    Compare(&'static str, Ty, Ty),
+}
+#[derive(Clone, Debug, witchy_library_image::Image)]
 pub(super) struct Function {
     pub const_fn: bool,
     pub definition: FunctionId,
     pub type_parameters: Vec<TypeParameter>,
+    /// Signature requirements established by type checking each application.
+    pub scalar_premises: Option<std::sync::Arc<Vec<ScalarPremise>>>,
     pub calls: Vec<CallEdge>,
     pub contract: Option<super::contract::Contract>,
     pub name: String,

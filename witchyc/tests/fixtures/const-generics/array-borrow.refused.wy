@@ -1,0 +1,4 @@
+fn duplicate<const N: U64>(x: &mut U64) -> [&mut U64; N]:
+    return [x; N]
+fn main():
+    return

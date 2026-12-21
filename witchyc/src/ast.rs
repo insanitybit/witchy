@@ -107,6 +107,11 @@ pub struct Expr {
 /// The method name of a [`Statement::Dispose`] that gives up what a closure took over.
 pub const GIVE_UP: &str = "?give-up";
 
+/// A repetition can depend on the enclosing scalar arguments. Keep
+/// the normalized term until checking attaches its parameter slots.
+#[derive(Clone, Debug, PartialEq, Eq, witchy_library_image::Image)]
+pub enum Count { Fixed(u64), Open(Box<Type>) }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub enum Expression {
@@ -123,7 +128,7 @@ pub enum Expression {
     /// A specification-only match; a guarded clause has one arm and is vacuous elsewhere.
     SpecCase { value: Box<Expr>, arms: Vec<(String, Option<String>, Expr)>, guarded: bool },
     Array(Vec<Expr>),
-    Repeat(Box<Expr>, u64),
+    Repeat(Box<Expr>, Count),
     Unary(&'static str, Box<Expr>),
     Binary(&'static str, Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),

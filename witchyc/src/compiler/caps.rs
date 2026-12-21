@@ -35,7 +35,7 @@ pub(super) fn held(types: &Types, ty: Ty, out: &mut BTreeSet<Cow<'static, str>>,
         // A type argument too, whether or not a field shows it: a handle holds its `T` behind
         // a pointer, where no field says so.
         Ty::Aggregate(id) => if seen.insert(id) {
-            for field in types.get(ty).map(|a| a.fields.as_slice()).unwrap_or_default() { held(types, field.ty, out, seen, depth + 1); }
+            if let Some(a) = types.get(ty) { for part in a.components() { held(types, part, out, seen, depth + 1); } }
             for argument in types.arguments(ty) { held(types, argument, out, seen, depth + 1); }
         },
         Ty::Sum(id) => if seen.insert(u32::MAX - id) {
@@ -425,7 +425,7 @@ fn parameters_in(types: &Types, ty: Ty, out: &mut BTreeSet<(u32, u32)>, seen: &m
         Ty::Borrow { pointee: Pointee::Param(owner, index), .. } => { out.insert((owner.0, index)); }
         Ty::Borrow { pointee, .. } => parameters_in(types, pointee.ty(), out, seen, depth + 1),
         Ty::Aggregate(id) => if seen.insert(id) {
-            for field in types.get(ty).map(|a| a.fields.as_slice()).unwrap_or_default() { parameters_in(types, field.ty, out, seen, depth + 1); }
+            if let Some(a) = types.get(ty) { for part in a.components() { parameters_in(types, part, out, seen, depth + 1); } }
             for argument in types.arguments(ty) { parameters_in(types, argument, out, seen, depth + 1); }
         },
         Ty::Sum(id) => if seen.insert(u32::MAX - id) {

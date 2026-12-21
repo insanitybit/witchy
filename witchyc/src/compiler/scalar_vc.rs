@@ -21,6 +21,7 @@ mod arithmetic;
 mod boxes;
 mod expressions;
 mod calls;
+mod constants;
 mod claims;
 mod elements;
 mod stores;
@@ -563,6 +564,7 @@ fn function(
         member_goals: Vec::new(), obligations: Vec::new(), next: function.locals.len() as u32, nodes: contract.map_or(0, |c| c.nodes), bytes: super::MAX_SOURCE_BYTES,
         tokens: function.locals.iter().any(|local| types.holds_token(local.ty)),
         chunks: types.holds_chunks(function.result) || function.locals.iter().any(|local| types.holds_chunks(local.ty)) };
+    context.introduce_constants()?;
     for local in function.locals.iter().take(function.params.len()) {
         if local.ty == Ty::I64 { context.state.insert((local.id, Vec::new()), Math::Binding(local.id)); context.integer(local.id); continue; }
         let Some(range) = scalar(local.ty) else { continue };
@@ -592,7 +594,9 @@ fn function(
         // `assumed` (a type's invariant on what is received) is a fact here as a `requires` is,
         // and unlike one, no caller shows it.
         for clause in contract.requires.iter().chain(&contract.assumed) {
-            let fact = clause.value.rewrite(&mut |m| match m { Math::Observe { root, function, .. } => context.observe(&Math::Observe { root: *root, function: *function, before: true }),
+            let fact = clause.value.rewrite(&mut |m| match m {
+                Math::Const(i) => context.slot(*i),
+                Math::Observe { root, function, .. } => context.observe(&Math::Observe { root: *root, function: *function, before: true }),
                 Math::Field { root, path, ty, .. } => context.observe(&Math::Field { root: *root, path: path.clone(), ty: *ty, before: true }), other => Ok(other.clone()) })
                 .map_err(|refusal| super::proof_advice::at_clause(refusal, &clause.span))?;
             context.hypotheses.push(fact);

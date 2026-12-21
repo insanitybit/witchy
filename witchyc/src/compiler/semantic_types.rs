@@ -1,9 +1,10 @@
 //! Semantic template/type interning. No layout, byte offsets or carrier ranges.
 mod formation;
 mod constants;
+mod arrays;
 pub(super) use constants::Constant;
 mod rows;
-use super::{logical_body::{Ty, FunctionId, Ghost, PointerKind}, properties::Properties, scalar::Scalar};
+use super::{logical_body::{Ty, Extent, FunctionId, Ghost, PointerKind}, properties::Properties, scalar::Scalar};
 use crate::{ast as a, diagnostic::Diagnostic};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -56,7 +57,7 @@ fn named(message: &str, name: &str) -> Diagnostic {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
-pub(super) enum Kind { Record(String), Array(Ty, u32) }
+pub(super) enum Kind { Record(String), Array(Ty, Extent) }
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Field { pub name: String, pub ty: Ty }
@@ -65,6 +66,19 @@ pub(super) struct Field { pub name: String, pub ty: Ty }
 pub(super) struct Aggregate { pub kind: Kind, pub fields: Vec<Field>, pub origin: Option<(usize,Vec<Ty>)>, concrete: bool, properties: Properties,
     /// The fields are still being resolved; and whether the record was named meanwhile.
     building: bool, recursive: bool }
+
+impl Aggregate {
+    /// For type reachability only. An array always reaches its element,
+    /// including when the length is open and there are no numbered fields.
+    pub(super) fn components(&self) -> impl Iterator<Item = Ty> + '_ {
+        let (element, fields) = match self.kind {
+            Kind::Array(t, _) => (Some(t), &[][..]),
+            Kind::Record(_) => (None, self.fields.as_slice()),
+        };
+        element.into_iter().chain(fields.iter().map(|f| f.ty))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Sum { pub arms: Vec<Ty>,
@@ -102,6 +116,8 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
     /// A permission token for cells of the element type (OWNERSHIP-DESIGN §5).
     Token(super::logical_body::Ghost, Box<Self>),
     Array(Box<Self>, u64), Result(Box<Self>, Box<Self>),
+    ArrayBy(Box<Self>, Box<Self>),
+    Scalar(Box<(Constant, Vec<Self>)>),
     /// `&mut T` as a value: a unique reference to a storable value.
     Unique(Box<Self>),
     /// `&T`: a shared reference to a storable value.
@@ -227,7 +243,7 @@ pub(super) struct Types {
     /// Generic records already carry their definition and arguments in `origin`.
     generic_records: Vec<u32>,
     building_records: usize,
-    arrays: HashMap<(Ty, u32), u32>,
+    arrays: HashMap<(Ty, Extent), u32>,
     sum_definitions: Vec<SumDefinition>, sum_names: BTreeMap<String, usize>,
     /// Each variant name, with every sum that has a variant of that name and its tag there.
     variants: BTreeMap<String,Vec<(usize,usize)>>,
@@ -615,6 +631,24 @@ impl Types {
         use TemplateType as T;
         Ok(match source {
             a::Type::Unit => T::Base(Ty::Unit),
+            a::Type::Named(name, args) if name == "Witchy#Array" => {
+                let [element, length] = args.as_slice() else { return Err(error("invalid dependent array")); };
+                let element = self.resolve_inner(element, params, depth+1, visits)?;
+                let length = self.resolve_inner(length, params, depth+1, visits)?;
+                T::ArrayBy(Box::new(element), Box::new(length))
+            }
+            a::Type::Named(name, args) if name.starts_with("Witchy#Linear#") => {
+                let mut names = Vec::with_capacity(args.len());
+                let mut inputs = Vec::with_capacity(args.len());
+                for a in args {
+                    let a::Type::Named(n, parts) = a else { return Err(error("expected a size parameter")); };
+                    let Some(i) = params.get(n).filter(|_| parts.is_empty()) else { return Err(error("unbound size parameter")); };
+                    names.push(n.clone());
+                    inputs.push(T::Param(i));
+                }
+                let form = Constant::read(&name["Witchy#".len()..], args, super::impls::IMPL, &names)?;
+                T::Scalar(Box::new((form, inputs)))
+            }
             a::Type::Named(name, args) if args.iter().any(|a| matches!(a, a::Type::Lifetime(_))) => {
                 // Lifetimes are the lifetime check's (check/lifetimes.rs): the type is the same.
                 let args: Vec<a::Type> = args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).cloned().collect();
@@ -730,7 +764,8 @@ impl Types {
                 }
                 T::Sum(id, args) => if sums.insert(id) { pending.extend(self.sum_definitions[id].variants.iter().map(|(_, v)| Self::instantiate(v.clone(), &args))); },
                 T::Array(e, _) => pending.push(*e),
-                T::Result(a, b) => { pending.push(*a); pending.push(*b); }
+                T::Result(a, b) | T::ArrayBy(a, b) => { pending.push(*a); pending.push(*b); }
+                T::Scalar(_) => {}
                 T::Anonymous(fields) | T::Union(fields) => pending.extend(fields.into_iter().map(|(_, f)| f)),
                 T::Base(_) | T::Param(_) | T::Allocation(_) | T::Pointer(_, _) | T::Token(_, _) | T::OwnedBox(_) | T::Shared(_) | T::Unique(_) | T::Slice(_) | T::Str => {}
             }
@@ -753,7 +788,8 @@ impl Types {
                 T::Record(id, args) => { pending.extend(args); if records.insert(id) { pending.extend(self.definitions[id].fields.iter().map(|(_, f)| f.clone())); } }
                 T::Sum(id, args) => { pending.extend(args); if sums.insert(id) { pending.extend(self.sum_definitions[id].variants.iter().map(|(_, v)| v.clone())); } }
                 T::Array(e, _) | T::Allocation(e) | T::OwnedBox(e) | T::Pointer(_, e) | T::Token(_, e) | T::Slice(e) => pending.push(*e),
-                T::Result(a, b) => { pending.push(*a); pending.push(*b); }
+                T::Result(a, b) | T::ArrayBy(a, b) => { pending.push(*a); pending.push(*b); }
+                T::Scalar(_) => {}
                 T::Anonymous(fields) | T::Union(fields) => pending.extend(fields.into_iter().map(|(_, f)| f)),
                 T::Base(_) | T::Param(_) | T::Str => {}
             }
@@ -779,6 +815,12 @@ impl Types {
             T::Unique(e) => T::Unique(Box::new(Self::instantiate(*e,args))),
             T::Slice(e) => T::Slice(Box::new(Self::instantiate(*e,args))),
             T::Array(e,n) => T::Array(Box::new(Self::instantiate(*e,args)),n),
+            T::ArrayBy(e,n) => T::ArrayBy(Box::new(Self::instantiate(*e,args)),Box::new(Self::instantiate(*n,args))),
+            T::Scalar(term) => {
+                let (form, inputs) = *term;
+                let inputs = inputs.into_iter().map(|t| Self::instantiate(t,args)).collect();
+                T::Scalar(Box::new((form, inputs)))
+            }
             T::Result(a,b) => T::Result(Box::new(Self::instantiate(*a,args)),Box::new(Self::instantiate(*b,args))),
             T::Anonymous(fields) => T::Anonymous(fields.into_iter().map(|(n,t)|(n,Self::instantiate(t,args))).collect()),
             T::Union(variants) => T::Union(variants.into_iter().map(|(n,t)|(n,Self::instantiate(t,args))).collect()),
@@ -918,6 +960,18 @@ impl Types {
                 self.token(*kind, element)
             }
             T::Array(element,n) => { let element=self.materialize(element,params)?; self.array(element,*n) },
+            T::ArrayBy(element, length) => {
+                let element = self.materialize(element, params)?;
+                let term = self.materialize(length, params)?;
+                let length = self.extent(term)?;
+                self.array_by(element, length)
+            }
+            T::Scalar(term) => {
+                let mut given = Vec::with_capacity(term.1.len());
+                for input in &term.1 { given.push(self.materialize(input, params)?); }
+                let form = self.intern_constant(term.0.clone())?;
+                self.sub_constant(form, super::impls::IMPL, &given)
+            }
             T::Result(ok,err) => { let ok=self.materialize(ok,params)?; let err=self.materialize(err,params)?; self.result([ok,err]) },
             T::Sum(id,args) => { let args=args.iter().map(|t| self.materialize(t,params)).collect::<Result<Vec<_>>>()?; self.declared_sum(*id,&args) },
             // `[T]` behind a reference: a run of initialized elements, which hold no reference.
@@ -1182,7 +1236,7 @@ impl Types {
             }
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];let (origin,kind)=(a.origin.clone(),a.kind.clone());
                 if let Some((id,args))=origin {let args=args.into_iter().map(|t|self.erase_inner(t,depth+1)).collect::<Result<Vec<_>>>()?;self.record(id,&args)?}
-                else if let Kind::Array(e,n)=kind {let e=self.erase_inner(e,depth+1)?;self.array(e,n as u64)?}
+                else if let Kind::Array(e,n)=kind {let e=self.erase_inner(e,depth+1)?;self.array_by(e,n)?}
                 // An anonymous record (a tuple is one): rebuilt by its labels (review: a brand inside
                 // `(Row<G>, Bool)` made an instance per opening).
                 else {let fields=self.aggregates[i as usize].fields.clone();let fields=fields.into_iter().map(|f|Ok((f.name,self.erase_inner(f.ty,depth+1)?))).collect::<Result<Vec<_>>>()?;self.anonymous(fields)?}},
@@ -1239,6 +1293,11 @@ impl Types {
                     (None, None) => {}
                 }
                 let (x, y) = (&self.aggregates[i as usize], &self.aggregates[j as usize]);
+                if let (Kind::Array(a, n), Kind::Array(b, m)) = (&x.kind, &y.kind) {
+                    // A surrounding predicate can equate open lengths.
+                    return (!matches!((n,m), (Extent::Fixed(l),Extent::Fixed(r)) if l != r))
+                        && self.same_inside(*a, *b, depth + 1);
+                }
                 match (&x.origin, &y.origin) {
                     (Some((left, xs)), Some((right, ys))) => left == right && all(self, xs.clone(), ys.clone()),
                     (None, None) => all(self, x.fields.iter().map(|f| f.ty).collect(), y.fields.iter().map(|f| f.ty).collect()),
@@ -1269,7 +1328,7 @@ impl Types {
                 Ty::Sum(i) => { let sum = &self.sums[i as usize]; pending.extend(sum.arms.iter().copied()); if let Some((_, args)) = &sum.origin { pending.extend(args.iter().copied()); } }
                 Ty::Aggregate(i) => {
                     let record = &self.aggregates[i as usize];
-                    pending.extend(record.fields.iter().map(|f| f.ty));
+                    pending.extend(record.components());
                     if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); }
                     if let Some((_, args)) = self.opaque_returns.get(&i) { pending.extend(args.iter().copied()); }
                 }
@@ -1293,7 +1352,7 @@ impl Types {
             match t {
                 Ty::Param { .. } => if self.may_borrow(t) { return true; },
                 Ty::Sum(i) => { let sum = &self.sums[i as usize]; pending.extend(sum.arms.iter().copied()); if let Some((_, args)) = &sum.origin { pending.extend(args.iter().copied()); } }
-                Ty::Aggregate(i) => { let record = &self.aggregates[i as usize]; pending.extend(record.fields.iter().map(|f| f.ty)); if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); } }
+                Ty::Aggregate(i) => { let record = &self.aggregates[i as usize]; pending.extend(record.components()); if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); } }
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                 Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
@@ -1320,7 +1379,7 @@ impl Types {
                     pending.push(pointee.ty());
                 }
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].components()),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                 _ => {}
@@ -1370,7 +1429,7 @@ impl Types {
                 Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
                 Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].components()),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 _ => {}
             }
@@ -1541,7 +1600,7 @@ impl Types {
                 Ty::Param { .. } => if generic { return true; },
                 Ty::Borrow { mutable: true, .. } | Ty::Pointer(PointerKind::Mut, _) => return true,
                 Ty::Borrow { pointee, .. } => pending.push((pointee.ty(), true)),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| (f.ty, behind))),
+                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].components().map(|ty| (ty, behind))),
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().map(|a| (*a, behind))),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push((self.element_layouts[i as usize].element, behind)),
                 Ty::Slice(i) => if let SliceType::Elements(element) = self.slices[i as usize] { pending.push((element, behind)); },
@@ -1562,7 +1621,7 @@ impl Types {
             match t {
                 Ty::OwnedBox(i) | Ty::Allocation(i) => if !self.properties(self.element_layouts[i as usize].element).copy { return true; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].components()),
                 _ => {}
             }
         }
@@ -1597,7 +1656,7 @@ impl Types {
         let standing = origin.map_or(&[][..], |(definition, _)| definition.standing.as_slice());
         let outer = origin.map_or(&[][..], |(definition, _)| definition.outer.as_slice());
         let read = move |k: usize| !standing.iter().any(|(field, _)| *field as usize == k) || outer.iter().any(|(field, named)| *field as usize == k && named.is_none());
-        record.fields.iter().enumerate().filter(move |(k, _)| read(*k)).map(|(_, f)| f.ty)
+        record.components().enumerate().filter(move |(k, _)| read(*k)).map(|(_, ty)| ty)
             .chain(outer.iter().filter_map(|(_, named)| named.as_ref()).flatten().filter_map(move |at| origin.and_then(|(_, arguments)| arguments.get(*at as usize)).copied()))
     }
     /// Whether the field `k` of a record, one that borrows a sibling, carries loans of its
@@ -1769,7 +1828,7 @@ impl Types {
         // references live in locals, where matching them preserves loan origins.
         // Stored data, never authority: what an allocation refuses (`element_layout_id`), through a
         // reference too.
-        if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty) && self.authority_in(f.ty, 0))) {
+        if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.components().any(|ty| self.lends(ty) && self.authority_in(ty, 0))) {
             return Err(error("an array does not hold a capability, or a value that reaches one"));
         }
         for (index, a) in self.aggregates.iter().enumerate().skip(aggregates) {
@@ -1797,7 +1856,7 @@ impl Types {
             };
             self.brand_origin(ty).is_some()
         };
-        let aggregate_fields = self.aggregates.iter().flat_map(|record| record.fields.iter().map(|field| field.ty));
+        let aggregate_fields = self.aggregates.iter().flat_map(Aggregate::components);
         let sum_payloads = self.sums.iter().flat_map(|sum| sum.arms.iter().copied());
         let pointees = self.element_layouts.iter().map(|layout| layout.element);
         let slice_elements = self.slices.iter().filter_map(|slice| match slice {
@@ -2239,28 +2298,6 @@ impl Types {
             _ => {}
         }
     }
-    pub fn array(&mut self,element:Ty,n:u64)->Result<Ty> {
-        if n==0 || (n>256 && byte_words(element,n).is_none()) { return Err(error(ARRAY_LENGTH)); }
-        if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: an array's elements move with it and are copied in and out of it; hold each in a `let`, a field of a `!Move` record or a `Box`", self.type_name(element).unwrap_or_default()))); }
-        // An array literal writes every element by itself, so a `&mut`, or a record that holds one,
-        // has one holder in each: nothing is copied. A sum that holds a reference has no stored form.
-        match element {
-            Ty::Borrow { mutable: true, pointee } if !matches!(pointee.ty(), Ty::Token(..)) => {}
-            Ty::Aggregate(_) | Ty::Sum(_) if self.lends_unique(element) && !self.holds_token(element) => {}
-            _ => self.copy_storage(element)?,
-        }
-        let kind=Kind::Array(element,n as u32);
-        if let Some(&id) = self.arrays.get(&(element, n as u32)) { return Ok(Ty::Aggregate(id)); }
-        let fields=(0..n).map(|i| Field { name:i.to_string(),ty:element }).collect();
-        let properties=self.properties(element);let concrete=self.concrete(element);
-        let id = self.aggregates.len() as u32;
-        self.aggregates.push(Aggregate { kind, fields, origin:None, concrete, properties, building:false, recursive:false });
-        self.walked_grow();
-        self.arrays.insert((element, n as u32), id);
-        let ty = Ty::Aggregate(id);
-        self.order.push(LayoutEntry::Value(ty));
-        Ok(ty)
-    }
     pub fn result(&mut self,arms:[Ty;2])->Result<Ty> {
         if let Some(id)=self.sums.iter().position(|s| s.origin.is_none() && !s.anonymous && s.arms==arms) { return Ok(Ty::Sum(id as u32)); }
         self.intern_sum(arms.to_vec(),vec!["Ok".into(),"Err".into()],None)
@@ -2417,7 +2454,7 @@ impl Types {
     fn capability_in(&self,t:Ty,depth:usize)->bool { match t {
         Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)=>true,
         Ty::Aggregate(_) if depth>=128=>true,
-        Ty::Aggregate(_)=>self.get(t).is_some_and(|r|r.fields.iter().any(|f|self.capability_in(f.ty,depth+1))),
+        Ty::Aggregate(_)=>self.get(t).is_some_and(|r|r.components().any(|ty|self.capability_in(ty,depth+1))),
         _=>false } }
     /// Like `holds_capability`, and through the arms of sums as well.
     /// Whether a value of this type holds a capability anywhere: in fields, arms, allocation
@@ -2437,7 +2474,7 @@ impl Types {
             // A library's own authority, granted by the run: not a type argument, not in heap
             // cells, held only where `wasm-caps` sees it (found by an adversarial review).
             Ty::Aggregate(_) if self.nominal(t).is_some_and(|n| self.grantable.contains(n))=>true,
-            Ty::Aggregate(_)=>self.get(t).is_some_and(|r|r.fields.iter().any(|f|self.authority_walk(f.ty,seen))),
+            Ty::Aggregate(_)=>self.get(t).is_some_and(|r|r.components().any(|ty|self.authority_walk(ty,seen))),
             Ty::Sum(_)=>self.sum(t).is_some_and(|s|s.arms.iter().any(|a|self.authority_walk(*a,seen))),
             // A type still being built is taken to hold one: the check fails closed.
             Ty::OwnedBox(i) | Ty::Allocation(i)=>self.element_layouts.get(i as usize).is_none_or(|b|self.authority_walk(b.element,seen)),
@@ -2583,9 +2620,9 @@ impl Types {
                 if seen[slot] <= depth { return false; }
                 seen[slot] = depth;
             }
-            let mut child = |ty| visit(types, ty, depth + 1, seen, test);
+            let child = |ty| visit(types, ty, depth + 1, seen, test);
             match t {
-                Ty::Aggregate(i) => types.aggregates[i as usize].fields.iter().any(|f| child(f.ty)),
+                Ty::Aggregate(i) => types.aggregates[i as usize].components().any(child),
                 Ty::Sum(i) => types.sums[i as usize].arms.iter().copied().any(child),
                 _ => unreachable!(),
             }
@@ -2679,7 +2716,8 @@ impl Types {
                 if brand || self.opaque_returns.contains_key(&i) { return self.hide(t, brand, generics, hidden, depth); }
                 match (&aggregate.origin, &aggregate.kind) {
                     (Some((_, arguments)), Kind::Record(name)) => named(name, arguments),
-                    (None, Kind::Array(element, length)) => Some(a::Type::Array { element: Box::new(inner(*element)?), length: u64::from(*length) }),
+                    (None, Kind::Array(element, Extent::Fixed(length))) => Some(a::Type::Array { element: Box::new(inner(*element)?), length: u64::from(*length) }),
+                    (None, Kind::Array(_, Extent::Open(_))) => None,
                     (None, Kind::Record(_)) => Some(a::Type::Record(aggregate.fields.iter().map(|f| Some((f.name.clone(), inner(f.ty)?))).collect::<Option<_>>()?)),
                     _ => None,
                 }
@@ -2759,7 +2797,7 @@ impl Types {
                 }
             }else if matches!(a.kind,Kind::Record(_)){Self::name_append(out,".{")?;
                 for(i,f)in a.fields.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}Self::name_append(out,&f.name)?;Self::name_append(out,": ")?;self.name_inner(f.ty,out,depth+1,visits)?;}Self::name_append(out,"}")?;
-            }else if let Kind::Array(t,n)=a.kind{Self::name_append(out,"[")?;self.name_inner(t,out,depth+1,visits)?;Self::name_append(out,"; ")?;Self::name_append(out,&n.to_string())?;Self::name_append(out,"]")?;}},
+            }else if let Kind::Array(t,n)=a.kind{Self::name_append(out,"[")?;self.name_inner(t,out,depth+1,visits)?;Self::name_append(out,"; ")?;match n { Extent::Fixed(n) => Self::name_append(out,&n.to_string())?, Extent::Open(i) => self.name_inner(Ty::Const(i),out,depth+1,visits)? } Self::name_append(out,"]")?;}},
             Ty::Sum(i) if self.sums[i as usize].anonymous=>{let sum=&self.sums[i as usize];Self::name_append(out,".[")?;
                 for(i,(n,t))in sum.names.iter().zip(&sum.arms).enumerate(){if i!=0{Self::name_append(out," | ")?;}Self::name_append(out,n)?;
                     if *t!=Ty::Unit{Self::name_append(out,"(")?;self.name_inner(*t,out,depth+1,visits)?;Self::name_append(out,")")?;}}
@@ -2824,7 +2862,7 @@ impl Types {
                     self.opaque_return(declaration, arguments, hidden)
                 }
                 else if let Some((id,params))=origin {let params=params.into_iter().map(|t|self.sub_inner(t,owner,args,depth+1,visits)).collect::<Result<Vec<_>>>()?;self.record(id,&params)?}
-                else if let Kind::Array(e,n)=kind {let e=self.sub_inner(e,owner,args,depth+1,visits)?;self.array(e,n as u64)?}
+                else if let Kind::Array(e,n)=kind {let e=self.sub_inner(e,owner,args,depth+1,visits)?;let n=self.sub_extent(n,owner,args)?;self.array_by(e,n)?}
                 else{let fields=self.aggregates[i as usize].fields.clone();let fields=fields.into_iter().map(|f|Ok((f.name,self.sub_inner(f.ty,owner,args,depth+1,visits)?))).collect::<Result<Vec<_>>>()?;self.anonymous(fields)?}},
             Ty::Sum(i) if self.sums[i as usize].anonymous=>{let names=self.sums[i as usize].names.clone();let arms=self.sums[i as usize].arms.clone();
                 let variants=names.into_iter().zip(arms).map(|(n,t)|Ok((n,self.sub_inner(t,owner,args,depth+1,visits)?))).collect::<Result<Vec<_>>>()?;self.union(variants)?},
@@ -2859,7 +2897,7 @@ impl Types {
             },
             Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i) | Ty::Token(_, i)=>pending.push(self.element_layouts[i as usize].element),
             Ty::Slice(i)=>pending.push(self.slice_element(i)),
-            Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=self.opaque_returns.get(&i){pending.extend(args);} if let Some((_,args))=&a.origin{pending.extend(args)}else if let Kind::Array(t,_)=a.kind{pending.push(t)}else{pending.extend(a.fields.iter().map(|f|f.ty))}},
+            Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=self.opaque_returns.get(&i){pending.extend(args);} if let Some((_,args))=&a.origin{pending.extend(args)}else if let Kind::Array(t,len)=a.kind{pending.push(t); if let Extent::Open(i)=len { pending.push(Ty::Const(i)); }}else{pending.extend(a.fields.iter().map(|f|f.ty))}},
             Ty::Sum(i)=>{let s=&self.sums[i as usize];pending.extend(s.arms.iter().copied());if let Some((_,args))=&s.origin{pending.extend(args.iter().copied());}},Ty::Borrow{pointee,..}=>pending.push(pointee.ty()),_=>{} }
         }
     }

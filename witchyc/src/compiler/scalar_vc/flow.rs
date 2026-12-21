@@ -213,6 +213,7 @@ impl Context<'_> {
                 _ => {}
             }
             let goal = clause.value.rewrite(&mut |m| match m {
+                Math::Const(i) => self.slot(*i),
                 Math::Result => result.clone().ok_or_else(|| error("function contracts ghost result was not bound to actual return")),
                 Math::Observe { .. } | Math::Field { .. } => self.observe(m),
                 other => Ok(other.clone()),
@@ -283,6 +284,7 @@ impl Context<'_> {
     }
     pub(super) fn invariant(&mut self, clause: &Prop) -> Result<Prop> {
         clause.rewrite(&mut |m| match m {
+            Math::Const(i) => self.slot(*i),
             Math::Binding(local) => {
                 let key = (*local, Vec::new());
                 let ty = self.ty(&key).ok_or_else(|| error("loop invariants name scalar locals"))?;

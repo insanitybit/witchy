@@ -107,9 +107,9 @@ impl<'a> Layout<'a> {
                 self.lanes(ty)?; // enforce the existing per-value limit before expanding fields
                 let aggregate = self.aggregate(ty)?;
                 if let Kind::Array(element, n) = aggregate.kind
-                    && let Some(words) = byte_words(element, n.into())
+                    && let Some(words) = byte_words(element, n.fixed().into())
                 {
-                    layout.size = n;
+                    layout.size = n.fixed();
                     layout.align = 8;
                     layout.cells.extend((0..words).map(|i| Cell { offset: 8 * i, bytes: 8 }));
                 } else {
@@ -212,8 +212,8 @@ impl Layout<'_> {
                 1
             }
             Ty::Aggregate(_) => match self.aggregate(ty)?.kind {
-                Kind::Array(element, length) => byte_words(element, length.into())
-                    .unwrap_or(self.lanes(element)? * length),
+                Kind::Array(element, length) => byte_words(element, length.fixed().into())
+                    .unwrap_or(self.lanes(element)? * length.fixed()),
                 Kind::Record(_) => self
                     .aggregate(ty)?
                     .fields
@@ -294,7 +294,7 @@ impl Layout<'_> {
 
     pub fn array(&self, ty: Ty, length: u32) -> Result<Ty> {
         match self.aggregate(ty)?.kind {
-            Kind::Array(element, count) if count == length => Ok(element),
+            Kind::Array(element, count) if count.fixed() == length => Ok(element),
             _ => Err(error("expected fixed array")),
         }
     }

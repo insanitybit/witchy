@@ -144,7 +144,9 @@ impl Context<'_> {
             // A slice copied from another keeps its length through the arm below (every known part).
             Value::SliceOf(_, length) => {
                 self.effects(e)?;
-                writes.push(((root, join(path, &[SLICE_LENGTH])), Math::Literal(*length as u64)));
+                if let Extent::Fixed(n) = length {
+                    writes.push(((root, join(path, &[SLICE_LENGTH])), Math::Literal(*n as u64)));
+                }
             }
             Value::SliceWithin(slice, from, to, _) | Value::SlicePart(slice, from, to, Some(_)) => {
                 let required = matches!(e.kind, Value::SliceWithin(..));

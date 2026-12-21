@@ -1,0 +1,6 @@
+import console
+fn bigger<const N: U64>() -> U64 where N < 50:
+    ensures result <= 50
+    return N + 1
+fn main(out: Console<Write>):
+    out.print_int(bigger<41>())

@@ -197,7 +197,7 @@ pub(super) fn walked(start: &a::Expr) -> &a::Expr {
 /// How a `for` reaches each element.
 pub(super) enum Way {
     /// An array of this many elements, by index.
-    Array(u64),
+    Array(super::logical_body::Extent),
     /// `at(index)` of `Walk` (`at_mut` of `WalkMut` after `&mut`), a reference to the element
     /// where it is, until it answers `Err`.
     At,
@@ -277,13 +277,22 @@ pub(super) fn walk(index: Option<&str>, binding: &str, start: &a::Expr, invarian
     };
     out.push(a::Statement::Bind { mutable: true, name: hidden(""), ty: u64, value: expr(a::Expression::Integer(0)), proof: None });
     if let Way::Array(length) = way {
+        let end = match length {
+            super::logical_body::Extent::Fixed(n) => expr(a::Expression::Integer(n.into())),
+            super::logical_body::Extent::Open(_) => {
+                let len = expr(a::Expression::Field(Box::new(container.clone()), "len".into()));
+                let bound = expr(a::Expression::Call(Box::new(len), vec![]));
+                out.push(bind(false, hidden(".end"), bound));
+                name(hidden(".end"))
+            }
+        };
         // The index is below the length, so the element is there; the counter moves on first.
         let element = expr(a::Expression::Index(Box::new(container), Box::new(name(hidden(".at")))));
         let mut inner = vec![bind(false, hidden(".at"), name(hidden(""))), step,
             bind(false, binding.to_owned(), expr(a::Expression::Unary(if changing { "&mut" } else { "&" }, Box::new(element))))];
         inner.extend(position.clone());
         inner.extend(body.iter().cloned());
-        let condition = expr(a::Expression::Binary("<", Box::new(name(hidden(""))), Box::new(expr(a::Expression::Integer(length)))));
+        let condition = expr(a::Expression::Binary("<", Box::new(name(hidden(""))), Box::new(end)));
         // The element has no name at the head of the loop, so the invariants cannot speak of it.
         out.push(a::Statement::While { condition, invariants: invariants.to_vec(), body: inner });
         return out;

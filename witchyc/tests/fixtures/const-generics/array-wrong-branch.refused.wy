@@ -1,0 +1,9 @@
+fn exact(a: &[U64; 16]) -> U64:
+    return a[15]
+fn choose<const N: U64>(a: &[U64; N]) -> U64:
+    static if N == 16:
+        return 0
+    else:
+        return exact(a)
+fn main():
+    return

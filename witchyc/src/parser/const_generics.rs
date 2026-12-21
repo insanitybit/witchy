@@ -196,6 +196,11 @@ impl Expansion<'_> {
             let found = if symbol(tokens.get(at + 1), "<") { list(&tokens, at + 1) } else { None };
             let mut edges = Vec::new();
             let close = if let Some((close, commas)) = found {
+                // A local may share a free function's name. In particular
+                // the two comparisons in `x < lo || x > hi` are no call.
+                if !typed && !symbol(tokens.get(close + 1), "(") {
+                    out.push(token.clone()); at += 1; continue;
+                }
                 edges.push(at + 1);
                 edges.extend(commas);
                 edges.push(close);
@@ -234,6 +239,13 @@ impl Expansion<'_> {
             let inferred = if edges.is_empty() && !typed && pattern.consts.iter().any(|p| p.default.is_none()) {
                 sizes::infer::arguments(&results, pattern, &tokens, at, self.constants)?
             } else { None };
+            if edges.is_empty() && !typed && inferred.is_none() && self.scalar.contains(name)
+                && pattern.consts.iter().any(|p| p.default.is_none())
+                && pattern.tokens.iter().any(|t| symbol(Some(t), ";")) {
+                // Only typed operands can reveal an open caller's lengths.
+                // Leave the arguments absent for ordinary call inference.
+                out.push(token.clone()); at += 1; continue;
+            }
             let mut values = Vec::with_capacity(count);
             if args.len() - first > count { return Err(refuse(token, wanted())); }
             for (index, param) in pattern.consts.iter().enumerate() {

@@ -1,0 +1,6 @@
+import console
+fn first<T, const N: U64>(a: &[T; N]) -> T:
+    return a[0]
+fn main(out: Console<Write>):
+    let a = [42, 0]
+    out.print_int(first(&a))

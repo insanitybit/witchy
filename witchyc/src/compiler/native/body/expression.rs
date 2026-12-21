@@ -218,12 +218,13 @@ impl Body<'_, '_> {
                 return Ok(values);
             }
             Logical::Repeat(inner, count) => {
+                let count = count.fixed();
                 let values = self.abi_lanes(inner)?;
-                if let Some(words) = crate::compiler::semantic_types::byte_words(inner.ty, (*count).into()) {
+                if let Some(words) = crate::compiler::semantic_types::byte_words(inner.ty, count.into()) {
                     let word = self.fb.ins().imul_imm_u(values[0], 0x0101010101010101);
                     return Ok(vec![word; words as usize]);
                 }
-                return Ok(values.repeat(*count as usize));
+                return Ok(values.repeat(count as usize));
             }
             Logical::Project(inner, ordinal) => {
                 let offset = self.layout.field(inner.ty, *ordinal)?.lane_offset;
@@ -231,27 +232,28 @@ impl Body<'_, '_> {
                 return Ok(values[offset as usize..(offset + lanes) as usize].to_vec());
             }
             Logical::Index(inner, index, length, site) => {
-                self.layout.array(inner.ty, *length)?;
+                let length = length.fixed();
+                self.layout.array(inner.ty, length)?;
                 let values = self.expr(inner)?;
                 let checked = !self.abi.proved_array_bounds
                     && !self.abi.proved_sites.contains(&CheckSite::Array(*site))
-                    && !self.contents.covers(*site, *length);
+                    && !self.contents.covers(*site, length);
                 // Indexing a temporary never lends its address. Both producers
                 // still run in order, including every unused element. There
                 // is no allocator capability or fallible heap request here.
                 if self.abi.temporaries
                     && matches!(expr.ty, Ty::U64 | Ty::F64 | Ty::I64)
                     && !values.is_empty()
-                    && values.len() == *length as usize
-                    && (*length <= 4 || matches!(index.kind, Logical::U64(_)))
+                    && values.len() == length as usize
+                    && (length <= 4 || matches!(index.kind, Logical::U64(_)))
                 {
-                    self.charge_frame(*length)?;
+                    self.charge_frame(length)?;
                     let i = self.one(index)?;
                     if checked {
                         let past = self.fb.ins().icmp_imm_u(
                             super::IntCC::UnsignedGreaterThanOrEqual,
                             i,
-                            i64::from(*length),
+                            i64::from(length),
                         );
                         self.fb.ins().trapnz(past, TRAP);
                     }
@@ -272,7 +274,7 @@ impl Body<'_, '_> {
                 let addr = self.scratch(inner.ty)?;
                 self.store_typed(addr, inner.ty, &values)?;
                 let index = self.one(index)?;
-                let len = checked.then(|| self.fb.ins().iconst(I64, i64::from(*length)));
+                let len = checked.then(|| self.fb.ins().iconst(I64, i64::from(length)));
                 let addr = self.index_address(addr, index, len, expr.ty, None)?;
                 let values = self.load_element(addr, expr.ty, lanes)?;
                 if !self.relations.fields.is_empty() {
@@ -281,16 +283,18 @@ impl Body<'_, '_> {
                 return Ok(values);
             }
             Logical::SliceOf(place, length) => {
-                self.layout.array(place.ty, *length)?;
+                let length = length.fixed();
+                self.layout.array(place.ty, length)?;
                 let addr = self.place(place)?;
-                let len = self.fb.ins().iconst(I64, i64::from(*length));
+                let len = self.fb.ins().iconst(I64, i64::from(length));
                 return Ok(vec![addr, len]);
             }
             Logical::SliceWhole(reference, length) => {
+                let length = length.fixed();
                 let Ty::Borrow { pointee, .. } = reference.ty else { return Err(error("a slice of a value that is no reference")) };
-                self.layout.array(pointee.ty(), *length)?;
+                self.layout.array(pointee.ty(), length)?;
                 let addr = self.one(reference)?;
-                let len = self.fb.ins().iconst(I64, i64::from(*length));
+                let len = self.fb.ins().iconst(I64, i64::from(length));
                 return Ok(vec![addr, len]);
             }
             Logical::Deref(reference, path) | Logical::Part(reference, path) => {

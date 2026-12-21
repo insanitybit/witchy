@@ -8,6 +8,8 @@ fn error(m: impl Into<std::borrow::Cow<'static, str>>)->Diagnostic{Diagnostic::n
 #[derive(Clone,Debug,PartialEq,Eq,Hash)]
 #[derive(witchy_library_image::Image)]
 pub(super) enum Math { Literal(u64),
+    /// A scalar parameter of this signature, substituted at each call.
+    Const(u32),
     /// A literal read as an integer: it stands beside I64 values.
     Int(i64), Binding(u32), Result, Add(Box<Self>,Box<Self>), Sub(Box<Self>,Box<Self>), Mul(Box<Self>,Box<Self>), Div(Box<Self>,Box<Self>), Mod(Box<Self>,Box<Self>),
     /// What a method that returns one field of its receiver would return for this local: now, or (`before`) on entry.
@@ -66,7 +68,9 @@ pub(super) struct ElementInvariant {
     pub upper:Math,pub body:Prop,#[image_location] pub span:Range<usize>}
 /// The root of a field read from the result: no local has this number.
 pub(super) const RESULT:u32=u32::MAX;
-struct Resolve<'a>{scope:&'a BTreeMap<String,u32>,result:bool,
+struct Resolve<'a>{
+    generics: &'a [String], bounds: &'a [Vec<String>],
+    scope:&'a BTreeMap<String,u32>,result:bool,
     /// The clause is an `ensures`: it may read a field of the result.
     ensures:bool,nodes:usize,
     /// Methods the clauses call that return an I64.
@@ -122,8 +126,26 @@ impl Resolve<'_>{
     /// type's invariant is resolved inside each function that receives the type, and the
     /// refusal points at the invariant's line.
     fn math(&mut self,e:&a::Expr,depth:usize)->Result<Math>{self.math_at(e,depth).map_err(|refusal|placed(refusal,e))}
+    fn constant(&self, e: &a::Expr) -> Option<(u32, &'static str)> {
+        use a::Expression::{Call, Field, Name};
+        let head = match &e.kind {
+            Call(c, args) if args.is_empty() => &c.kind,
+            other => other,
+        };
+        let Field(base, field) = head else { return None };
+        if !matches!(field.as_str(), "VALUE" | "#const#VALUE") { return None; }
+        let Name(n) = &base.kind else { return None };
+        if self.scope.contains_key(n) { return None; }
+        let i = self.generics.iter().position(|name| name == n)?;
+        Some((i as u32, crate::parser::const_generics::scalar_bound(self.bounds.get(i)?)?))
+    }
+
     fn math_at(&mut self,e:&a::Expr,depth:usize)->Result<Math>{self.count(depth)?;Ok(match &e.kind{
         a::Expression::Integer(n)=>Math::Literal(*n),
+        _ if self.constant(e).is_some() => match self.constant(e) {
+            Some((i, "U64")) => Math::Const(i),
+            _ => return Err(error("function contracts compare numbers; a Bool is a proposition")),
+        },
         // A negated literal is an integer; anything else negated is taken from zero.
         a::Expression::Unary("-",v)=>match &v.kind{
             a::Expression::Integer(n) if *n<=9223372036854775808=>Math::Int((*n as i128).wrapping_neg() as i64),
@@ -216,14 +238,16 @@ impl Resolve<'_>{
         let(path,ty)=(self.field)(root,&names,starred).ok_or_else(||error("function contracts name a number or Bool: a field this file may read, or `*name` for a reference to one"))?;
         Ok(Math::Field{root,path,ty,before:false})}
     /// A Bool field, now or (`old(...)`) on entry, read as a proposition.
-    fn flag(&self,e:&a::Expr)->Option<Math>{match &e.kind{
+    fn flag(&self,e:&a::Expr)->Option<Math>{
+        if let Some((i,"Bool")) = self.constant(e) { return Some(Math::Const(i)); }
+        match &e.kind{
         _ if scalar_place(e)=>self.part(e).ok().filter(|m|matches!(m,Math::Field{ty:super::logical_body::Ty::Bool,..})),
         a::Expression::Call(c,args) if self.old&&matches!(&c.kind,a::Expression::Name(n) if n=="old")&&args.len()==1=>match self.flag(&args[0])?{Math::Field{root,path,ty,before:false} if root!=RESULT=>Some(Math::Field{root,path,ty,before:true}),_=>None},
         _=>None}}
     /// Whether a value is an integer (`Some(true)`), a natural number, or a literal that is either.
     /// The two kinds do not meet, and an integer is not divided: `/` rounds toward zero at run time.
     fn kind(&self,m:&Math)->Result<Option<bool>>{Ok(match m{
-        Math::Literal(_)=>None,Math::Int(_)=>Some(true),Math::Cast(integer,_)=>Some(*integer),
+        Math::Const(_)=>Some(false),Math::Literal(_)=>None,Math::Int(_)=>Some(true),Math::Cast(integer,_)=>Some(*integer),
         Math::Binding(id)=>Some(self.integers.contains(id)),Math::Result=>Some(self.integer_result),
         Math::Field{ty,..}=>Some(*ty==super::logical_body::Ty::I64),Math::Observe{function,..}=>Some(self.observed.contains(function)),
         Math::Add(a,b)|Math::Sub(a,b)|Math::Mul(a,b)=>self.same(a,b)?,
@@ -287,9 +311,9 @@ impl Resolve<'_>{
         Ok(Some(ElementClause{arm,buffer,kind,span:e.span.clone()}))}
 }
 /// Loop invariants of a scalar function: clauses over the locals in scope at the loop.
-pub(super) fn resolve_loop(expressions:&[a::Expr],scope:&BTreeMap<String,u32>,bools:&BTreeSet<u32>,scalars:&BTreeSet<u32>,integers:&BTreeSet<u32>,observe:Observe,field:Fields)->Result<Vec<Prop>>{
+pub(super) fn resolve_loop(expressions:&[a::Expr],generics:&[String],bounds:&[Vec<String>],scope:&BTreeMap<String,u32>,bools:&BTreeSet<u32>,scalars:&BTreeSet<u32>,integers:&BTreeSet<u32>,observe:Observe,field:Fields)->Result<Vec<Prop>>{
     if expressions.len()>32{return Err(error("function contracts allow at most 32 invariants on a loop"));}
-    let mut r=Resolve{scope,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:false,scalars,integers,integer_result:false,observe,field,old:true,arm:None};
+    let mut r=Resolve{generics,bounds,scope,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:false,scalars,integers,integer_result:false,observe,field,old:true,arm:None};
     expressions.iter().map(|e|r.prop(e,0)).collect()
 }
 /// `result`: whether the function returns a number or Bool (`Some(true)` for Bool); any other result cannot be named.
@@ -298,7 +322,7 @@ pub(super) fn resolve(f:&a::Function,parameters:&BTreeMap<String,u32>,bools:&BTr
     // Which of the two: no `ensures`, or past the limit (the message starts as it always did).
     if f.ensures.is_empty(){return Err(error("function contracts require ensures and at most 32 combined clauses/parameters: this contract has no `ensures`; a function that promises nothing about its result says `ensures true`"));}
     if f.requires.len()+f.ensures.len()>32||parameters.len()>32{return Err(error(format!("function contracts require ensures and at most 32 combined clauses/parameters: this one has {} clauses and {} parameters",f.requires.len()+f.ensures.len(),parameters.len())));}
-    let mut r=Resolve{scope:parameters,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:result==Some(true),scalars,integers,integer_result,observe,field,old:false,arm:None};
+    let mut r=Resolve{generics:&f.generics,bounds:&f.bounds,scope:parameters,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:result==Some(true),scalars,integers,integer_result,observe,field,old:false,arm:None};
     let requires=f.requires.iter().map(|e|Ok(Clause{value:r.prop(e,0)?,span:e.span.clone(),arm:None})).collect::<Result<_>>()?;
     r.result=result.is_some();r.old=true;r.ensures=true;
     let mut ensures=Vec::new();let mut effects=Vec::new();
@@ -335,7 +359,7 @@ impl Math{
             Self::Add(a,b)=>{let(a,b)=pair(a,b)?;Self::Add(a,b)},Self::Sub(a,b)=>{let(a,b)=pair(a,b)?;Self::Sub(a,b)},Self::Mul(a,b)=>{let(a,b)=pair(a,b)?;Self::Mul(a,b)},
             Self::Div(a,b)=>{let(a,b)=pair(a,b)?;Self::Div(a,b)},Self::Mod(a,b)=>{let(a,b)=pair(a,b)?;Self::Mod(a,b)},
             Self::Cast(to,inner)=>Self::Cast(*to,Box::new(inner.rewrite(leaf)?)),
-            Self::Binding(_)|Self::Result|Self::Observe{..}|Self::Field{..}=>return leaf(self),
+            Self::Const(_)|Self::Binding(_)|Self::Result|Self::Observe{..}|Self::Field{..}=>return leaf(self),
         })
     }
 }

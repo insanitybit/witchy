@@ -28,7 +28,7 @@ impl Context<'_> {
             Value::SliceLen(inner) if self.slice_length(inner).is_some() => { let key = self.slice_length(inner).expect("guarded"); self.leaf(key, e.ty) }
             // An element of an array value at a literal index within it: that element's leaf, as
             // `xs[0]` in a clause names it. A computed index is not followed.
-            Value::Index(array, at, length, _) if matches!(at.kind, Value::U64(k) if k < *length as u64 && k < ELEMENT as u64)
+            Value::Index(array, at, length, _) if matches!(at.kind, Value::U64(k) if length.contains(k) && k < ELEMENT as u64)
                 && matches!(&array.kind, Value::ReadPlace(place) if fields(place).is_some()) => {
                 let (Value::ReadPlace(place), Value::U64(k)) = (&array.kind, &at.kind) else { unreachable!("guarded") };
                 let mut path = fields(place).expect("guarded");
@@ -139,9 +139,22 @@ impl Context<'_> {
     /// An array index, evaluated; and when a proof is being made and the facts already bound it
     /// below the length, the goal that it is, so the run-time check may go (`proved_index`). An
     /// index the facts do not bound is left to its check: no goal is added that might not prove.
-    pub(super) fn index(&mut self, value: &Expr, length: u32) -> Result<()> {
+    pub(super) fn index(&mut self, value: &Expr, length: Extent) -> Result<()> {
         if !tracked(value.ty) { return self.effects(value); }
         let at = self.number(value)?;
+        let length = match length {
+            Extent::Fixed(n) => n,
+            Extent::Open(i) => {
+                if self.proving {
+                    let bound = Prop::Compare("<", at, self.applied(Ty::Const(i))?);
+                    if self.hypotheses.contains(&bound) {
+                        self.body("an array index that may be past the end", bound)?;
+                        self.covered.insert(value as *const Expr as usize | INDEX_NODE);
+                    }
+                }
+                return Ok(());
+            }
+        };
         if !self.proving {
             self.result_index(at, Math::Literal(length as u64), value as *const Expr as usize | INDEX_NODE);
             return Ok(());

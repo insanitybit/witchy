@@ -1,0 +1,9 @@
+import console
+fn reveal<const N: U64>() -> U64:
+    ensures result == N
+    return N
+fn copy<const M: U64>() -> U64:
+    ensures result == M
+    return reveal<M>()
+fn main(out: Console<Write>):
+    out.print_int(copy<42>())

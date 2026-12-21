@@ -43,7 +43,7 @@ impl Checker<'_> {
                 }
             }
             let Some(layout) = self.layouts.get(ty) else { break };
-            ty = match projection { Projection::Field { ordinal } => layout.fields[*ordinal as usize].ty, Projection::Index { .. } => layout.fields[0].ty };
+            ty = projection.result_type(layout);
         }
         Ok(())
     }
@@ -251,7 +251,7 @@ impl Checker<'_> {
                 return Ok(Expr { ty: expected, kind: Value::ReadPlace(Place { root: local.id, identity: local.id, root_ty: local.ty, ty: local.ty, pointer: false, mutable: false, projections: Vec::new() }) });
             }
             let value = self.expr_expected(expr, self.layouts.is_str(id).then_some(expected))?;
-            if value.ty != expected && !(value.ty == Ty::Borrow { mutable: true, pointee } && !mutable) {
+            if value.ty != expected && !(value.ty == Ty::Borrow { mutable: true, pointee } && !mutable) && !self.same_array(value.ty, expected) {
                 let given = match value.ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other };
                 return Err(self.borrow_mismatch(given, pointee.ty(), mutable, given == pointee.ty()));
             }
@@ -264,7 +264,7 @@ impl Checker<'_> {
         // the call it is given to ends. A function proved by a model borrows named values only.
         if matches!(expr.kind, a::Expression::Call(..)) && !self.modelled() {
             let value = self.expr(expr)?;
-            if value.ty != expected && !(value.ty == Ty::Borrow { mutable: true, pointee } && !mutable) {
+            if value.ty != expected && !(value.ty == Ty::Borrow { mutable: true, pointee } && !mutable) && !self.same_array(value.ty, expected) {
                 let given = match value.ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other };
                 return Err(self.borrow_mismatch(given, pointee.ty(), mutable, given == pointee.ty()));
             }
@@ -347,7 +347,7 @@ impl Checker<'_> {
         if let (Ty::Host(given), Ty::Host(wanted)) = (place.ty, pointee.ty()) && given != wanted && !narrowed {
             return Err(Diagnostic::new("W0401", expr.span.clone(), format!("a {} is not a {}: a capability gives up rights, never gains them", given.name(), wanted.name())));
         }
-        if (place.ty != pointee.ty() && !narrowed) || (mutable && !place.mutable) {
+        if (place.ty != pointee.ty() && !narrowed && !self.same_array(place.ty, pointee.ty())) || (mutable && !place.mutable) {
             return Err(self.borrow_mismatch(place.ty, pointee.ty(), mutable, place.ty == pointee.ty() || narrowed));
         }
         // A record that holds a reference lives in locals; no part of it has an address.
@@ -448,7 +448,7 @@ impl Checker<'_> {
         let place = self.place(field)?;
         let Ty::Borrow { pointee: held, .. } = place.ty else { return Err(error("a reborrow reads a `&mut` held in a record")); };
         let Ty::Borrow { pointee, .. } = expected else { return Err(error("a reborrow reads a `&mut` held in a record")); };
-        if held != pointee { return Err(self.borrow_mismatch(held.ty(), pointee.ty(), mutable, false)); }
+        if held != pointee && !self.same_array(held.ty(), pointee.ty()) { return Err(self.borrow_mismatch(held.ty(), pointee.ty(), mutable, false)); }
         // (A value held by name needs no `mut`, as a name that is a `&mut` needs none: what is
         // written is what it points at.)
         if mutable && place.pointer && !place.mutable {
@@ -476,7 +476,7 @@ impl Checker<'_> {
         let Some(Ty::Borrow { pointee, .. }) = self.hint(outer).or_else(|| self.call_hint(outer)) else { return Err(error("a reborrow reads a `&mut` held in a record")) };
         let (ty, path) = self.field_path(pointee.ty(), fields)?;
         let (Ty::Borrow { mutable: true, pointee: held }, Ty::Borrow { pointee: wanted, .. }) = (ty, expected) else { return Err(error("a reborrow reads a `&mut` held in a record")) };
-        if held != wanted { return Err(self.borrow_mismatch(held.ty(), wanted.ty(), mutable, false)); }
+        if held != wanted && !self.same_array(held.ty(), wanted.ty()) { return Err(self.borrow_mismatch(held.ty(), wanted.ty(), mutable, false)); }
         let given = self.given(outer, mutable, &[&path, beyond].concat())?;
         if mutable && !matches!(given.ty, Ty::Borrow { mutable: true, .. }) {
             return Err(error("cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through `&`"));
@@ -746,7 +746,7 @@ impl Checker<'_> {
         if mutable && !unique { return Err(error("cannot borrow this part as mutable: it is reached through a shared reference (`&`), and nothing is written through one")); }
         let (ty, path) = self.field_path(pointee.ty(), &fields)?;
         if self.layouts.lends_unique(ty) { return Err(error("this part holds a `&mut` reference: bind the reference it is reached through with `let` first")); }
-        if ty != wanted.ty() { return Err(self.borrow_mismatch(ty, wanted.ty(), mutable, false)); }
+        if ty != wanted.ty() && !self.same_array(ty, wanted.ty()) { return Err(self.borrow_mismatch(ty, wanted.ty(), mutable, false)); }
         if mutable { self.part_written(pointee.ty(), ty, &path)?; }
         self.note_reread(at, expected, inner);
         Ok(Some(Expr { ty: expected, kind: Value::Part(Box::new(given), path) }))

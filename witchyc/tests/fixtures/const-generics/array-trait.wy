@@ -1,0 +1,15 @@
+import console
+
+trait Builder:
+    fn filled<const N: U64>(self: &Self) -> [U64; N]
+type Reading:
+    x: U64
+impl Builder for Reading:
+    fn filled<const M: U64>(self: &Reading) -> [U64; M]:
+        return [self.x; M]
+fn repeat<B: Builder, const N: U64>(b: &B) -> [U64; N]:
+    return b.filled<N>()
+fn main(out: Console<Write>):
+    let x = Reading(42)
+    let a = repeat<Reading, 3>(&x)
+    out.print_int(a[2])

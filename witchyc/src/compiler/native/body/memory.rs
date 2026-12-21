@@ -18,7 +18,7 @@ impl Body<'_, '_> {
             return Ok(false);
         };
         let width = usize::from(scalar.layout().size);
-        if !matches!(width, 1 | 2 | 4) || n as usize != lanes.len() || !(lanes.len() * width).is_multiple_of(8)
+        if !matches!(width, 1 | 2 | 4) || n.fixed() as usize != lanes.len() || !(lanes.len() * width).is_multiple_of(8)
             || self.layout.storage(ty)?.size as usize != lanes.len() * width
             || self.pairs.visits + lanes.len() * 2 > self.pairs.limit
         {
@@ -94,7 +94,7 @@ impl Body<'_, '_> {
         };
         let width = ty.lane_type().bytes();
         let size = self.layout.storage(value.ty)?.size;
-        if !(16..=512).contains(&size) || count.checked_mul(width) != Some(size) {
+        if !(16..=512).contains(&size) || count.fixed().checked_mul(width) != Some(size) {
             return Ok(false);
         }
         let suffix = size % 16;

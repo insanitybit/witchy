@@ -29,7 +29,7 @@ pub(super) fn reached_types(layouts: &Types, ty: Ty) -> Vec<Ty> {
             Ty::Slice(id) => pending.push(layouts.slice_element(id)),
             Ty::OwnedBox(id) | Ty::Allocation(id) => if let Some(buffer) = layouts.element_layouts().get(id as usize) { pending.push(buffer.element) },
             Ty::Aggregate(_) => if let Some(aggregate) = layouts.get(t) {
-                pending.extend(aggregate.fields.iter().map(|f| f.ty));
+                pending.extend(aggregate.components());
                 if let Some((_, args)) = &aggregate.origin { pending.extend(args.iter().copied()); }
             },
             Ty::Sum(_) => if let Some(sum) = layouts.sum(t) { pending.extend(sum.arms.iter().copied()); },

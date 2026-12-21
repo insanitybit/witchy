@@ -1,0 +1,9 @@
+import console
+fn both<const A: U64, const B: U64>(x: &[U64; A + B], y: &[U64; 2 * A + B]) -> U64 where A <= 30, B <= 30:
+    return A * 10 + B
+fn inner<const M: U64>(x: &[U64; M + 2], y: &[U64; 2 * M + 2]) -> U64 where M <= 30:
+    return both(x, y)
+fn main(out: Console<Write>):
+    let a = [0; 6]
+    let b = [0; 10]
+    out.print_int(inner(&a, &b))

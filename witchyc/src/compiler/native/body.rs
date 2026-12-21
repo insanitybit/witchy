@@ -385,8 +385,8 @@ pub(super) fn lower(
                     && let crate::compiler::semantic_types::Kind::Array(element, n) = a.kind
                 {
                     match element {
-                        Ty::F64 => body.comparisons.table(*value, n),
-                        Ty::U64 | Ty::I64 => body.comparisons.words(*value, n),
+                        Ty::F64 => body.comparisons.table(*value, n.fixed()),
+                        Ty::U64 | Ty::I64 => body.comparisons.words(*value, n.fixed()),
                         _ => {}
                     }
                 }
@@ -793,8 +793,8 @@ impl Body<'_, '_> {
                 }
                 [Projection::Index { value, length, .. }]
                     if let Logical::U64(n) = value.kind
-                        && n < u64::from(*length)
-                        && *length as usize == (end - start) * 2 =>
+                        && n < u64::from(length.fixed())
+                        && length.fixed() as usize == (end - start) * 2 =>
                 {
                     Ok(Location::VectorPair(self.words[start + n as usize / 2], ty, Some((n % 2) as u8)))
                 }
@@ -807,7 +807,7 @@ impl Body<'_, '_> {
                 let ordinal = match projection {
                     Projection::Field { ordinal } => *ordinal,
                     Projection::Index { value, length, .. }
-                        if let Logical::U64(i) = value.kind && i < u64::from(*length) => i as u32,
+                        if let Logical::U64(i) = value.kind && i < u64::from(length.fixed()) => i as u32,
                     _ => return Err(error("invalid nested word projection")),
                 };
                 let field = self.layout.field(ty, ordinal)?;
@@ -829,7 +829,7 @@ impl Body<'_, '_> {
                 }
                 [Projection::Index { value, length, .. }]
                     if let Logical::U64(i) = value.kind
-                        && i < u64::from(*length) && *length as usize == end - start => {
+                        && i < u64::from(length.fixed()) && length.fixed() as usize == end - start => {
                     let at = start + i as usize;
                     Ok(Location::Words(at, at + 1))
                 }
@@ -875,9 +875,9 @@ impl Body<'_, '_> {
                     let index = self.one(value)?;
                     let len = (!self.abi.proved_array_bounds
                         && !self.abi.proved_sites.contains(&CheckSite::Array(*site))
-                        && !self.contents.covers(*site, *length))
-                        .then(|| self.fb.ins().iconst(I64, i64::from(*length)));
-                    ty = self.layout.array(ty, *length)?;
+                        && !self.contents.covers(*site, length.fixed()))
+                        .then(|| self.fb.ins().iconst(I64, i64::from(length.fixed())));
+                    ty = self.layout.array(ty, length.fixed())?;
                     addr = self.index_address(addr, index, len, ty, None)?;
                 }
             }

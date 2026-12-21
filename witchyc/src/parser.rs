@@ -1442,6 +1442,11 @@ impl Parser {
         if self.symbol("[") {
             let element = Box::new(self.ty()?);
             if self.symbol(";") {
+                if self.open_length() {
+                    let length = self.ty()?;
+                    self.expect(Kind::Symbol("]"))?;
+                    return Ok(Type::Named("Witchy#Array".into(), vec![*element, length]));
+                }
                 if let Kind::Name(n) = &self.token().kind
                     && self.generic_scope.iter().any(|g| g.strip_prefix("#length#") == Some(n)) {
                     let array = Type::Named(format!("#counted#{n}"), vec![*element]);
@@ -1547,8 +1552,10 @@ impl Parser {
         if matches!(name.as_str(), "Console" | "Dir" | "File") { self.uses.truncate(recorded); }
         Ok(Type::Named(name, args))
     }
-    // Both fixed array types and repetition counts are laid out before
-    // body checking. At this point all remaining size arithmetic is closed.
+    fn open_length(&self) -> bool {
+        matches!(&self.token().kind, Kind::Name(n) if n.starts_with("Witchy#Linear#"))
+    }
+    // Only closed array lengths and repetition counts use this path.
     fn integer(&mut self) -> Result<u64, Diagnostic> {
         if matches!(self.token().kind, Kind::Symbol("("))
             || matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("+" | "-" | "*"))) {

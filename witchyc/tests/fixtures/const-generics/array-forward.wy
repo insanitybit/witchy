@@ -1,0 +1,8 @@
+import console
+fn width<const N: U64>(a: &[U64; N]) -> U64:
+    return N
+fn inner<const M: U64>(a: &[U64; M]) -> U64:
+    return width(a)
+fn main(out: Console<Write>):
+    let a = [1; 42]
+    out.print_int(inner(&a))

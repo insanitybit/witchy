@@ -1,0 +1,6 @@
+import console
+fn difference<const N: U64, const M: U64>() -> U64 where M <= N:
+    ensures result + M == N
+    return N - M
+fn main(out: Console<Write>):
+    out.print_int(difference<47, 5>())

@@ -1,0 +1,10 @@
+import console
+fn at<const N: U64>(a: &[U64; N], i: U64) -> U64:
+    requires i < N
+    ensures true
+    return a[i]
+fn get<const M: U64>(a: &[U64; 2 * M + 1]) -> U64 where M <= 100:
+    return at(a, M)
+fn main(out: Console<Write>):
+    let a = [1, 42, 3]
+    out.print_int(get(&a))

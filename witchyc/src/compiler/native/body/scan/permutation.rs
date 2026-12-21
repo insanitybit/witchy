@@ -27,7 +27,7 @@ fn element(p: &Place) -> Option<(&Expr, u32)> {
     let [Projection::Index { value, length, .. }] = p.projections.as_slice() else {
         return None;
     };
-    (!p.pointer && matches!(p.ty, Ty::Unsigned(_))).then_some((value, *length))
+    (!p.pointer && matches!(p.ty, Ty::Unsigned(_))).then_some((value, length.fixed()))
 }
 
 fn reversal(test: &Expr, steps: &[Stmt]) -> Option<Reverse> {

@@ -1,0 +1,15 @@
+import console
+trait Counter:
+    fn get<const N: U64>(self: &Self) -> U64:
+        ensures result == N
+type Count:
+    number: U64
+impl Counter for Count:
+    fn get<const M: U64>(self: &Count) -> U64:
+        return M
+fn dispatch<T: Counter, const A: U64>(c: &T) -> U64:
+    ensures result == A
+    return c.get<A>()
+fn main(out: Console<Write>):
+    let c = Count(1)
+    out.print_int(dispatch<Count, 42>(&c))

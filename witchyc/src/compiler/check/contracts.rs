@@ -184,7 +184,7 @@ impl Checker<'_> {
             // `ELEMENT`), below the array's length.
             if let Some(k) = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')).and_then(|n| n.parse::<u32>().ok()) {
                 let Some(Kind::Array(element, length)) = self.layouts.get(ty).map(|a| a.kind.clone()) else { return None };
-                if (k as u64) >= length as u64 || k >= crate::compiler::scalar_vc::ELEMENT { return None; }
+                if !length.contains(k.into()) || k >= crate::compiler::scalar_vc::ELEMENT { return None; }
                 path.push(crate::compiler::scalar_vc::ELEMENT | k);
                 ty = element;
                 continue;

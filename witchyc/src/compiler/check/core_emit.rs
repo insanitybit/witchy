@@ -517,7 +517,7 @@ impl<'p> Emitter<'p> {
             Ty::Token(..) => out("permission token", self.show(t)),
             Ty::Aggregate(_) | Ty::Sum(_) => match self.adt(t) {
                 Ok(adt) => Ok(Shape::Adt(adt.name, adt.nlts)),
-                Err(o) if !self.lends(t) && !self.layouts.holds_token(t) => { let _ = o; Ok(Shape::Int) }
+                Err(o) if o.reason != "symbolic array" && !self.lends(t) && !self.layouts.holds_token(t) => { let _ = o; Ok(Shape::Int) }
                 Err(o) => Err(o),
             },
             // What holds its elements in memory holds what they hold: one element stands for all,
@@ -599,6 +599,11 @@ impl<'p> Emitter<'p> {
             self.adt_text.push(format!("(struct {name} (lt {}) (each {field}))", names.join(" ")));
             return Ok(Adt { name: name.clone(), nlts: n, record: true,
                 variants: vec![(name, vec![("each".into(), element, true)])], within: vec![vec![names.clone()]], lts: names });
+        }
+        // The core uses one numbered field per element. An open length
+        // has no such list, and is never a record with zero fields.
+        if self.layouts.get(t).is_some_and(|a| matches!(a.kind, Kind::Array(_, Extent::Open(_)))) {
+            return out("symbolic array", "the loan core requires a concrete array length");
         }
         // A fixed array is a flat record in the core. Its elements share the lifetimes of the
         // one element type, as `[&'a mut T; 2]` says and as the checker keeps one set of loans
@@ -3536,6 +3541,14 @@ mod visited_tests {
             let call = format!("(call Witchy#Const{kind}.#const#VALUE<Param");
             assert!(core.lines().any(|l| l.contains(&call) && l.contains(&format!("index:{slot}"))));
         }
+    }
+
+    #[test]
+    fn open_array_is_not_an_empty_record() {
+        let core = fixture("const-generics/array-guard.wy");
+        assert!(core.contains("choose outside=symbolic-array"), "{core}");
+        assert!(!core.contains("(extern choose<"));
+        assert!(core.contains("exact core="), "{core}");
     }
 
     #[test]

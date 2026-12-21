@@ -493,7 +493,7 @@ impl Checker<'_> {
                     .and_then(|t| self.layouts.get(t))
                     .and_then(|layout| {
                         if let Kind::Array(element, len) = layout.kind {
-                            if len as usize == items.len() {
+                            if len == Extent::Fixed(items.len() as u32) {
                                 Some(element)
                             } else {
                                 None
@@ -516,12 +516,13 @@ impl Checker<'_> {
                 )
             }
             a::Expression::Repeat(value, count) => {
+                let count = self.layouts.repetition(count, self.definition, self.generics)?;
                 let expected_element =
                     expected
                         .and_then(|t| self.layouts.get(t))
                         .and_then(|layout| {
                             if let Kind::Array(element, len) = layout.kind {
-                                if len as u64 == *count {
+                                if len == count {
                                     Some(element)
                                 } else {
                                     None
@@ -534,8 +535,8 @@ impl Checker<'_> {
                 if self.layouts.lends_unique(value.ty) {
                     return Err(error("a repeated array element is copied, so it cannot hold a `&mut` reference: write every element separately"));
                 }
-                let ty = self.layouts.array(value.ty, *count)?;
-                (ty, Value::Repeat(Box::new(value), *count as u32))
+                let ty = self.layouts.array_by(value.ty, count)?;
+                (ty, Value::Repeat(Box::new(value), count))
             }
             a::Expression::Field(value, name) => {
                 let mark = self.carried.len();

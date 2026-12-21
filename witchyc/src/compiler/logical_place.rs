@@ -16,5 +16,20 @@ pub(super) struct Place {
 #[derive(witchy_library_image::Image)]
 pub(super) enum Projection {
     Field { ordinal: u32 },
-    Index { value: Expr, site: u32, length: u32 },
+    Index { value: Expr, site: u32, length: super::logical_body::Extent },
+}
+
+impl Projection {
+    /// An array element is known before the layout has numbered fields.
+    pub(super) fn result_type(&self, base: &super::semantic_types::Aggregate) -> Ty {
+        match self {
+            Self::Field { ordinal } => base.fields[*ordinal as usize].ty,
+            Self::Index { .. } => {
+                let super::semantic_types::Kind::Array(element, _) = base.kind else {
+                    unreachable!("index projection into a non-array")
+                };
+                element
+            }
+        }
+    }
 }

@@ -353,7 +353,7 @@ impl Checker<'_> {
                 if standing.iter().any(|(d, _)| d == ordinal) { steps.push((level, ty, *ordinal, true)); }
                 else if standing.iter().any(|(_, o)| o == ordinal) { steps.push((level, ty, *ordinal, false)); }
             }
-            ty = match projection { Projection::Field { ordinal } => layout.fields[*ordinal as usize].ty, Projection::Index { .. } => layout.fields[0].ty };
+            ty = projection.result_type(layout);
         }
         steps
     }

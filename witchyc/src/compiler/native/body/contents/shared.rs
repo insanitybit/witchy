@@ -248,7 +248,7 @@ impl Visit for Calls {
                     V::ReadPlace(p) | V::Address(p) if p.projections.is_empty() => {
                         Actual::Local((self.caller, p.root as usize))
                     }
-                    V::SliceOf(_, n) => Actual::Extent(u64::from(*n)),
+                    V::SliceOf(_, n) => Actual::Extent(u64::from(n.fixed())),
                     _ => Actual::Unproved,
                 });
             }

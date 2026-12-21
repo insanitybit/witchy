@@ -42,7 +42,14 @@ length. In the example above, `total(&three)` supplies 3. Direct local
 array annotations, repeated arrays and array literals can supply lengths.
 For `&[U64; 2 * N + 1]`, length 5 determines `N = 2`. Length 4 fails.
 Independent equations from multiple arguments can determine several
-lengths. Write the numbers explicitly if the equations do not determine
+lengths. A generic caller can leave the numbers open as well. If the
+caller supplies `&[U64; 2 * M + 3]` to a function expecting
+`&[U64; 2 * N + 1]`, inference finds `N = M + 1`. The caller must
+guarantee every bound on this argument. See
+[array-affine.wy](../tests/fixtures/const-generics/array-affine.wy)
+and [array-simultaneous.wy](../tests/fixtures/const-generics/array-simultaneous.wy).
+
+Write the numbers explicitly if the equations do not determine
 a unique integer solution or the argument's length is unavailable here.
 A type name still needs all required arguments.
 
@@ -190,11 +197,36 @@ where the two methods named `gap` require opposite orders. The
 implementation of a trait method must match the declared requirements
 even if it renames the parameters.
 
+## Arrays in generic bodies
+
+A function or generic method can use its own sizes in parameter
+types, results and repeated values. The checker uses equality of
+lengths under the declared bounds and the current branch condition.
+A proof about lengths leaves element types and borrowing permissions
+unchanged. The concrete layout and its limits apply when each length
+becomes known. Open arrays need copyable elements.
+
+```witchy
+fn at<const N: U64>(a: &[U64; N], i: U64) -> U64:
+    requires i < N
+    ensures true
+    return a[i]
+```
+
+The proof of a generic function covers all permitted arguments.
+The caller proves the requirement for its own length, including a
+symbolic length such as `2 * M + 1`. A generic body can use the
+relations in its `where` clause to show that arithmetic is safe.
+See [array-contract-forward.wy](../tests/fixtures/const-generics/array-contract-forward.wy)
+and [array-contract-relation.wy](../tests/fixtures/const-generics/array-contract-relation.wy).
+An implementation must also prove a trait method's contract when
+it renames a const parameter.
+
 ## Layout-dependent declarations
 
-A declaration that needs a dependent layout, or that must supply
-a whole tuple for another declaration's relational bound, can still
-need separate expansion. Such a declaration is a pattern. The compiler writes it out once for
+A declaration that depends on a const application of a record,
+sum or trait can still need separate expansion. Such a declaration
+is a pattern. The compiler writes it out once for
 each list of values the program uses it with, before it parses anything
 (`src/parser/const_generics.rs`), and what it writes is an ordinary declaration:
 `Ring<3>` is a record with an array of 3, and `Ring<6>` another. So:
@@ -210,7 +242,7 @@ each list of values the program uses it with, before it parses anything
 - A message names a use as it is written, `Ring<3>`.
 - The compiler checks size expressions in unused patterns too. Checking
   their remaining body still requires an instantiation. This limit also
-  applies to functions that use further const applications in their body.
+  applies to functions that require such a pattern in their body.
 
 A use inside a pattern is written out with it, so patterns may use one another and
 themselves (`square<N>` returns a `Grid<U64, N, N>`). A program writes patterns out at most
@@ -243,10 +275,9 @@ a `&Ring<3>` and a `&Ring<6>`.
 
 - Const parameters require matching kinds (`not-u64.refused.wy`) and follow the type
   parameters (`before-type.refused.wy`).
-- Method-local const parameters currently support scalar values, linear arguments
-  and linear static conditions. A method-local parameter cannot yet
-  determine an array layout or have a default. Generic methods require
-  static dispatch.
+- Method-local const parameters support scalar values, linear arguments,
+  array lengths and linear static conditions. They cannot yet have
+  defaults. Generic methods require static dispatch.
 - An impl cannot be for every length of an array, `impl<const N: U64> Show for [U64; N]`:
   an array's length is not a use the compiler can list. Wrap the array in a type with
   the parameter.

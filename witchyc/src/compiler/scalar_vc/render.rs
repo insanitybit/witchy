@@ -38,6 +38,7 @@ impl Context<'_> {
                 self.push(out, if matches!(value, Math::Div(..)) { "(Int.tdiv " } else { "(Int.tmod " })?;
                 self.math(out, a, integer)?; self.push(out, " ")?; self.math(out, b, integer)?; return self.push(out, ")");
             }
+            Math::Const(_) => return Err(error("a scalar parameter was not substituted in a function contract")),
             Math::Result | Math::Observe { .. } | Math::Field { .. } => return Err(error("function contracts ghost result was not bound to actual return")),
             Math::Add(a, b) => (" + ", a, b), Math::Sub(a, b) => (" - ", a, b), Math::Mul(a, b) => (" * ", a, b),
             Math::Div(a, b) => (" / ", a, b), Math::Mod(a, b) => (" % ", a, b),

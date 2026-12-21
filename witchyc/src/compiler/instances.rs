@@ -124,6 +124,7 @@ fn take_instance(source: &mut Function) -> Function {
         definition: source.definition,
         unchecked: source.unchecked,
         type_parameters: Vec::new(),
+        scalar_premises: None,
         calls: Vec::new(),
         contract: source.contract.take(),
         name: source.name.clone(),
@@ -343,6 +344,7 @@ impl Builder {
         let body = std::sync::Arc::get_mut(&mut f.body).expect("private instance body");
         self.block(body, owner, &args)?;
         f.type_parameters.clear();
+        f.scalar_premises = None;
         f.calls.clear();
         self.pending[i as usize].body=Some(f);Ok(())
     }
@@ -350,6 +352,16 @@ impl Builder {
     // and nested blocks in place as we resolve their types and call targets.
     // Visit children in the original order so the first refusal and instance
     // numbering remain stable.
+    fn close_length(&mut self, n: &mut Extent, owner: FunctionId, args: &[Ty]) -> Result<()> {
+        if let Extent::Open(_) = n {
+            *n = self.types.sub_extent(*n, owner, args)?;
+            if !matches!(n, Extent::Fixed(_)) {
+                return Err(Diagnostic::new("W0401", 0..0, "array length still open in a concrete instance"));
+            }
+        }
+        Ok(())
+    }
+
     fn place(&mut self, p: &mut Place, owner: FunctionId, args: &[Ty]) -> Result<()> {
         let original=p.root_ty;
         p.root_ty = self.types.substitute(p.root_ty, owner, args)?;
@@ -358,13 +370,20 @@ impl Builder {
             for step in &mut p.projections {
                 match step {
                     Projection::Field{ordinal} => self.field_step(&mut pair,ordinal)?,
-                    Projection::Index{..} => self.field_step(&mut pair,&mut 0)?,
+                    Projection::Index{..} => {
+                        let element = |ty| match self.types.get(ty).map(|a| &a.kind) {
+                            Some(super::semantic_types::Kind::Array(t, _)) => Ok(*t),
+                            _ => Err(Diagnostic::new("W0401", 0..0, "expected array at an index in a row")),
+                        };
+                        pair = (element(pair.0)?, element(pair.1)?);
+                    }
                 }
             }
         }
         p.ty = self.types.substitute(p.ty, owner, args)?;
         for projection in &mut p.projections {
-            if let Projection::Index { value, .. } = projection {
+            if let Projection::Index { value, length, .. } = projection {
+                self.close_length(length, owner, args)?;
                 self.expr(value, owner, args)?;
             }
         }
@@ -384,6 +403,10 @@ impl Builder {
     fn expr(&mut self, e: &mut Expr, owner: FunctionId, args: &[Ty]) -> Result<()> {
         let original=e.ty;
         e.ty = self.types.substitute(e.ty, owner, args)?;
+        if let Value::Repeat(_, n) | Value::Index(_, _, n, _) | Value::SliceOf(_, n)
+            | Value::SliceWhole(_, n) = &mut e.kind {
+            self.close_length(n, owner, args)?;
+        }
         if !args.is_empty() && matches!(e.kind, Value::Retag(..) | Value::Sum{..} | Value::Part(..) | Value::Deref(..) | Value::Project(..))
             && self.has_rows(owner) {
             self.row_expr(original,e,owner,args)?;

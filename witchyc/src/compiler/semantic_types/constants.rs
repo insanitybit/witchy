@@ -48,7 +48,7 @@ impl Constant {
         }
     }
 
-    pub(super) fn name(&self) -> String {
+    pub(in crate::compiler) fn name(&self) -> String {
         match self {
             Self::Number(n) => format!("Witchy#U64#{n}"),
             Self::Flag(b) => format!("Witchy#Bool#{}", if *b { "T" } else { "F" }),
@@ -93,6 +93,8 @@ impl Constant {
 }
 
 impl Types {
+    pub(in crate::compiler) fn has_constants(&self) -> bool { self.constants.is_some() }
+
     pub(in crate::compiler) fn constant(&self, ty: Ty) -> Option<&Constant> {
         let Ty::Const(id) = ty else { return None };
         self.constants.as_ref()?.values.get(id as usize)

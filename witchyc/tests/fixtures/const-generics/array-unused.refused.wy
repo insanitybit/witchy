@@ -1,0 +1,4 @@
+fn bad<const N: U64>() -> [U64; N]:
+    return [false; N]
+fn main():
+    return

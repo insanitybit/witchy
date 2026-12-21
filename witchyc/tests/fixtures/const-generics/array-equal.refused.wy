@@ -1,0 +1,4 @@
+fn wrong<const N: U64, const M: U64>() -> [U64; M] where N <= M:
+    return [0; N]
+fn main():
+    return

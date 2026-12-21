@@ -1,0 +1,8 @@
+import console
+fn same<const N: U64, const M: U64>(a: &[U64; N]) -> U64 where N == M:
+    return last<M>(a)
+fn last<const K: U64>(a: &[U64; K]) -> U64:
+    return a[K - 1]
+fn main(out: Console<Write>):
+    let a = [1, 2, 42]
+    out.print_int(same<3, 3>(&a))

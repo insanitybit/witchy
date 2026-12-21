@@ -86,7 +86,7 @@ fn plan<'a>(b: &Body<'_, '_>, test: &'a Expr, stmts: &'a [Stmt]) -> Option<Plan<
         [] if var(output.root).is_some() => None,
         [Projection::Index { value, length, .. }]
             if matches!(b.locals[output.root as usize], Local::Stack(..)) && invariant(value) =>
-            Some((value, *length)),
+            Some((value, length.fixed())),
         _ => return None,
     };
     let limit = match &n.kind {

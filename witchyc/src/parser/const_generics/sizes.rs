@@ -1,6 +1,6 @@
 //! Affine size expressions. Prove definedness at every operator in source
 //! order before retaining a normalized form for substitution.
-pub(super) mod infer;
+pub(crate) mod infer;
 mod linear;
 pub(crate) use linear::Domains;
 
@@ -33,11 +33,20 @@ impl Form {
         sum.try_into().ok()
     }
 
-    fn extreme(&self, domains: &Domains, max: bool) -> Option<u64> {
+    pub(crate) fn extreme(&self, domains: &Domains, max: bool) -> Option<u64> {
         self.at(|slot, negative| {
             let range = domains.ranges[slot];
             if max ^ negative { range.hi } else { range.lo }
         })
+    }
+
+    pub(crate) fn range(&self, domains: &Domains) -> Option<(u64, u64)> {
+        let endpoint = |max| match self.extreme(domains, max) {
+            Some(n) => Some(n),
+            None if domains.excludes_overflow(self, max)? => Some(if max { u64::MAX } else { 0 }),
+            None => None,
+        };
+        Some((endpoint(false)?, endpoint(true)?))
     }
 
     pub(crate) fn operator(mut self, op: &str, rhs: Self, domains: &Domains) -> Result<Self, &'static str> {
@@ -238,7 +247,8 @@ fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
     let mut read = |start: usize, end: usize| -> Result<(), Diagnostic> {
         let term = &tokens[start..end];
         let refined = term.len() == 1 && params.iter().enumerate().any(|(i, p)| {
-            p.kind == "U64" && word(term.first()) == Some(&p.name) && domains.ranges[i].endpoints() != (0, u64::MAX)
+            p.kind == "U64" && word(term.first()) == Some(&p.name) && (domains.ranges[i].endpoints() != (0, u64::MAX)
+                || (start != 0 && symbol(tokens.get(start - 1), ";")))
         });
         if !refined && (term.len() < 2 || !term.iter().any(|t| matches!(t.kind, Kind::Symbol("+" | "-" | "*")))) { return Ok(()); }
         if term.iter().any(|t| matches!(t.kind, Kind::Symbol("<" | ">" | "[" | "]"))) { return Ok(()); }

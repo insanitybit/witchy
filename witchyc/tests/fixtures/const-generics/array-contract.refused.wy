@@ -1,0 +1,9 @@
+import console
+fn at<const N: U64>(a: &[U64; N], i: U64) -> U64:
+    requires i < N
+    ensures true
+    return a[i]
+
+fn main(out: Console<Write>):
+    let a = [40, 41, 42]
+    out.print_int(at<3>(&a, 3))

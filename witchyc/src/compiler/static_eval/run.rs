@@ -176,7 +176,7 @@ impl Machine<'_> {
                 Projection::Field { ordinal } => *ordinal as usize,
                 Projection::Index { value, length, .. } => {
                     let i = self.expr(value)?.index()?;
-                    if i >= *length as usize {
+                    if i >= length.fixed() as usize {
                         return Err(error("constant array index out of bounds"));
                     }
                     i
@@ -257,12 +257,12 @@ impl Machine<'_> {
                 Data::Arm(map[arm as usize], payload)
             }
             Repeat(x, n) => {
-                self.charge(*n as usize)?;
-                Data::Fields(Rc::new(vec![self.expr(x)?; *n as usize]))
+                self.charge(n.fixed() as usize)?;
+                Data::Fields(Rc::new(vec![self.expr(x)?; n.fixed() as usize]))
             }
             Project(x, i) => self.expr(x)?.field(*i as usize)?.clone(),
             Index(x, i, ..) => self.expr(x)?.field(self.expr(i)?.index()?)?.clone(),
-            SliceOf(p, n) => Data::Slice(View::Array(self.place(p)?), 0, *n as usize),
+            SliceOf(p, n) => Data::Slice(View::Array(self.place(p)?), 0, n.fixed() as usize),
             Deref(x, path) => {
                 let Data::Ref(addr) = self.expr(x)? else { return Err(error("expected a constant reference")) };
                 self.charge(1 + path.len())?;
@@ -278,7 +278,7 @@ impl Machine<'_> {
             }
             SliceWhole(x, n) => {
                 let Data::Ref(addr) = self.expr(x)? else { return Err(error("expected a constant reference")) };
-                Data::Slice(View::Array(addr), 0, *n as usize)
+                Data::Slice(View::Array(addr), 0, n.fixed() as usize)
             }
             SliceLen(x) => Data::Number(self.expr(x)?.view()?.2 as u64),
             SliceIndex(x, i, _) | SliceAt(x, i, _) => {

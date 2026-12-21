@@ -61,7 +61,7 @@ impl Effects {
 
     fn place(&mut self, place: &Place) {
         for projection in &place.projections {
-            if let Projection::Index { value, length, site } = projection { self.index(value, *length, *site); }
+            if let Projection::Index { value, length, site } = projection { self.index(value, length.fixed(), *site); }
         }
     }
 
@@ -98,7 +98,7 @@ impl Effects {
             }
             Value::Index(array, index, length, site) => {
                 self.expr(array);
-                self.index(index, *length, *site);
+                self.index(index, length.fixed(), *site);
             }
             Value::SliceIndex(slice, index, tested) => {
                 if let Some(id) = tested { self.conditional.push(CheckSite::Slice(*id)); }

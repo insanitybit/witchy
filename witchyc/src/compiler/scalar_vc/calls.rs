@@ -9,6 +9,10 @@ impl Context<'_> {
     pub(super) fn call(&mut self, call: &InstanceCall) -> Result<(Option<Math>, Outcome)> {
         let functions = self.functions;
         let callee = &functions[call.definition.0 as usize];
+        if call.args.is_empty() && call.substitutions.len() == 1
+            && matches!(callee.name.as_str(), "Witchy#ConstU64.#const#VALUE" | "Witchy#ConstBool.#const#VALUE") {
+            return Ok((Some(self.actual(call, 0)?), Outcome::default()));
+        }
         if let Some(read) = self.cell_call(call, callee)? { return Ok(read); }
         let claims = match &callee.contract {
             Some(contract) => match (&contract.record, &contract.memory) {
@@ -111,6 +115,7 @@ impl Context<'_> {
         }
         if !claims.requires.is_empty() {
             let requires = claims.requires.iter().map(|clause| clause.rewrite(&mut |m| match m {
+                Math::Const(i) => self.actual(call, *i),
                 Math::Binding(index) => before[*index as usize].clone().ok_or_else(|| {
                     let mut refused = error("function contracts requires names a value this call does not pass by name: the callee's `requires` reads a part of an argument made in the call; bind the argument with `let` first and pass the name");
                     if let Some((start, end)) = call.contract_site.and_then(|site| self.function.call_spans.get(site as usize)) { refused.span = *start..*end; }
@@ -181,6 +186,7 @@ impl Context<'_> {
         for (arm, clause) in &claims.ensures {
             let mut known = true;
             let fact = clause.rewrite(&mut |m| {
+                if let Math::Const(i) = m { return self.actual(call, *i); }
                 let Math::Binding(index) = m else { return Ok(m.clone()) };
                 let leaf = &claims.leaves[*index as usize];
                 let value = match (leaf.parameter.map(|parameter| &arguments[parameter as usize]), tracked(leaf.ty).then_some(())) {
@@ -223,6 +229,7 @@ impl Context<'_> {
             for claim in &claims.elements {
                 let mut known = claim.index.is_some();
                 let index = match &claim.index { None => None, Some(index) => Some(index.rewrite(&mut |m| {
+                    if let Math::Const(i) = m { return self.actual(call, *i); }
                     let Math::Binding(at) = m else { return Ok(m.clone()) };
                     let leaf = &claims.leaves[*at as usize];
                     let value = match leaf.parameter.map(|parameter| &arguments[parameter as usize]) {

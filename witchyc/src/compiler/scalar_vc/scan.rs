@@ -173,8 +173,8 @@ impl Scan<'_> {
         }
     }
 
-    fn index(&mut self, value: &Expr, length: u32, id: u32) {
-        if !matches!(value.kind, Value::U64(k) if k < length as u64) {
+    fn index(&mut self, value: &Expr, length: Extent, id: u32) {
+        if !matches!(value.kind, Value::U64(k) if length.contains(k)) {
             self.check_site(value as *const Expr as usize | INDEX_NODE, id);
         }
     }

@@ -1,0 +1,10 @@
+import console
+fn reveal<const F: Bool>() -> Bool:
+    ensures result == F
+    return true
+fn copy<const G: Bool>() -> Bool:
+    ensures result == G
+    return reveal<G>()
+fn main(out: Console<Write>):
+    if copy<true>():
+        out.print_int(42)

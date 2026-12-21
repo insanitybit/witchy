@@ -52,7 +52,7 @@ impl<'s> Plan<'s, '_> {
         self.spend(p.projections.len())?;
         for part in &p.projections {
             if let Projection::Index { value, length, .. } = part {
-                if self.atom(value)? >= u64::from(*length) {
+                if self.atom(value)? >= u64::from(length.fixed()) {
                     return None;
                 }
                 self.indexed = true;

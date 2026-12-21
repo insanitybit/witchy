@@ -85,6 +85,7 @@ impl Checker<'_> {
             return Err(Diagnostic::new("W0402", expr.span.clone(),
                 "an anonymous sum becomes a wider one only: every tag it has must be in the expected type, holding the same type. Match it and build the other value by hand"));
         }
+        if value.ty != expected && self.same_array(value.ty, expected) { value.ty = expected; }
         if value.ty != expected {
             if std::env::var("WITCHY_DEBUG_MISMATCH").is_ok() { crate::compiler::compiler_diagnostic!("mismatch: {:?} vs {:?} sum {:?} / {:?}", value.ty, expected, self.layouts.sum(value.ty).map(|s| s.arms.clone()), self.layouts.sum(expected).map(|s| s.arms.clone())); }
             // Say what kind of mismatch it is, and what would mend it. Every message keeps the
@@ -118,6 +119,9 @@ impl Checker<'_> {
                 (given, Ty::Borrow { pointee, .. }) if pointee.ty() == given => "scalar expression type mismatch: a reference is expected and this is the value; lend it with `&` or `&mut`".into(),
                 (Ty::Unsigned(_) | Ty::I64 | Ty::F64, Ty::Bool) => "scalar expression type mismatch: a Bool is expected here and this is a number; compare it (`n != 0`)".into(),
                 // Older controls match this text as the start of the message.
+                (given, wanted) if self.sizes.is_some() => format!(
+                    "scalar expression type mismatch: this is a `{}` where a `{}` is expected",
+                    self.show_array(given), self.show_array(wanted)).into(),
                 (given, wanted) => match (self.layouts.type_name(given), self.layouts.type_name(wanted)) {
                     (Ok(given), Ok(wanted)) => format!("scalar expression type mismatch: this is a `{given}` where a `{wanted}` is expected").into(),
                     _ => "scalar expression type mismatch".into(),
@@ -340,12 +344,16 @@ impl Checker<'_> {
         let mut solved=vec![None;sig.generics.len()];
         solved[0]=this;
         if let Some(given)=given{for (slot,ty) in written.into_iter().zip(given){solved[slot]=Some(ty);}}
+        if self.layouts.has_constants() && solved.iter().zip(&sig.bounds).any(|(ty, bounds)|
+            ty.is_none() && crate::parser::const_generics::scalar_bound(bounds) == Some("U64")) {
+            self.infer_sizes(sig, args, expected, &mut solved, depth, visits)?;
+        }
         // A scalar context may read the base of a refined associated
         // output. Select that output first, then convert the value in expect.
         let projected_scalar = !sig.projections.is_empty() && matches!(sig.result, Ty::Param{..})
             && expected.is_some_and(|t| matches!(t, Ty::Unsigned(_)) || self.layouts.refinement(t).is_some())
             && sig.projections.iter().any(|p|p.ty==sig.result);
-        if let Some(t)=expected && !projected_scalar {self.layouts.unify_input(sig.result,t,sig.definition,&sig.generics,&mut solved).map_err(|e| {
+        if let Some(t)=expected && !projected_scalar {self.unify_call_input(sig,true,sig.result,t,&mut solved).map_err(|e| {
             // `if !v.push_mut(...)`: the call gives a sum (a `Result`), and a plain value is wanted.
             let gives=self.layouts.nominal(sig.result).map(|n| n.split('@').next().unwrap_or(n).to_string());
             match (gives, matches!(t, Ty::Bool|Ty::Unsigned(_)|Ty::I64|Ty::F64)) {
@@ -376,7 +384,7 @@ impl Checker<'_> {
                     let context=self.layouts.partial(*pattern,sig.definition,&solved)?;
                     if let Some(t)=self.infer_hint(arg,context,depth+1,visits)? {
                         // A brand conflict is placed at the argument, named by its type.
-                        self.layouts.unify_input(*pattern,t,sig.definition,&sig.generics,&mut solved).map_err(|e| match e.message.strip_prefix("brand conflict: this comes from") {
+                        self.unify_call_input(sig,false,*pattern,t,&mut solved).map_err(|e| match e.message.strip_prefix("brand conflict: this comes from") {
                             Some(rest) => { let what=self.layouts.nominal(match t { Ty::Borrow{pointee,..}=>pointee.ty(), other=>other }).unwrap_or("value").to_string();
                                 Diagnostic::new("W0402",arg.span.clone(),format!("this `{what}` comes from{rest}")) }
                             // Two of this function's own brands (`G`, `H`): name the argument's.
@@ -856,7 +864,7 @@ impl Checker<'_> {
                 let mut element=context;for v in values{element=element.or(self.infer_hint(v,context,depth+1,visits)?.map(|t|self.stored_text(t)));}
                 if let Some(t)=element{Some(self.layouts.array(t,values.len() as u64)?)}else{None}},
             a::Expression::Repeat(v,n)=>{let context=expected.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_) =a.kind{Some(t)}else{None});
-                if let Some(t)=self.infer_hint(v,context,depth+1,visits)?{Some(self.layouts.array(t,*n)?)}else{None}},_=>None,
+                if let Some(t)=self.infer_hint(v,context,depth+1,visits)?{let count=self.layouts.repetition(n,self.definition,self.generics)?;Some(self.layouts.array_by(t,count)?)}else{None}},_=>None,
         })
     }
 }

@@ -1,0 +1,8 @@
+import console
+fn measure<const N: U64>(a: &[U64; 2 * N + 1]) -> U64 where N <= 20:
+    return N
+fn inner<const M: U64>(a: &[U64; 2 * M + 5]) -> U64 where M <= 19:
+    return measure(a)
+fn main(out: Console<Write>):
+    let a = [0; 43]
+    out.print_int(inner(&a))

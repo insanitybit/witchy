@@ -30,8 +30,7 @@ impl Pattern {
             || tokens[..at].iter().any(|t| word(Some(t)) == Some("gen")) {
             return false;
         }
-        // Array lengths and repetitions still need layout expansion.
-        !tokens[at+1..].iter().any(|t| symbol(Some(t), ";"))
+        true
     }
 }
 

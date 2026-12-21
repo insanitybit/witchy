@@ -89,29 +89,42 @@ fn actual<'a>(before: &'a [Token], arg: &'a [Token], constants: &BTreeMap<String
 
 // Fraction-free elimination. Reject arithmetic exhaustion, underdetermined
 // systems and fractional roots. Never choose a value by trying candidates.
-fn solve(mut rows: Vec<Vec<i128>>, n: usize) -> Option<Vec<u64>> {
+fn solve(rows: Vec<Vec<i128>>, n: usize) -> Option<Vec<u64>> {
+    solve_system(rows, n, true)?.into_iter().map(|r| r[0].try_into().ok()).collect()
+}
+
+// The trailing columns are independent right hand sides. One constant
+// column suffices for closed inputs. Keeping the caller's coefficients in
+// additional columns solves an affine tuple with the same elimination.
+// A typed caller can have additional equalities between its parameters.
+// In that case recheck every equation after substitution in that context.
+pub(crate) fn solve_system(mut rows: Vec<Vec<i128>>, n: usize, closed: bool) -> Option<Vec<Vec<i128>>> {
     if rows.len() < n { return None; }
+    let width = rows.first()?.len();
+    if n == 0 || width <= n || rows.iter().any(|r|r.len()!=width) { return None; }
     for col in 0..n {
         let pivot = (col..rows.len()).find(|&i| rows[i][col] != 0)?;
         rows.swap(col, pivot);
         for i in col + 1..rows.len() {
             let factor = rows[i][col];
             if factor == 0 { continue; }
-            for j in col+1..=n {
+            for j in col+1..width {
                 rows[i][j] = rows[i][j].checked_mul(rows[col][col])?
                     .checked_sub(factor.checked_mul(rows[col][j])?)?;
             }
         }
     }
-    if rows[n..].iter().any(|r| r[n] != 0) { return None; }
-    let mut result = vec![0u64; n];
+    if closed && rows[n..].iter().any(|r| r[n..].iter().any(|&x|x != 0)) { return None; }
+    let mut result = vec![vec![0i128; width - n]; n];
     for i in (0..n).rev() {
-        let mut rhs = rows[i][n];
-        for j in i+1..n {
-            rhs = rhs.checked_sub(rows[i][j].checked_mul(result[j].into())?)?;
+        for k in 0..width - n {
+            let mut rhs = rows[i][n+k];
+            for j in i+1..n {
+                rhs = rhs.checked_sub(rows[i][j].checked_mul(result[j][k])?)?;
+            }
+            if rhs.checked_rem(rows[i][i])? != 0 { return None; }
+            result[i][k] = rhs.checked_div(rows[i][i])?;
         }
-        if rhs.checked_rem(rows[i][i])? != 0 { return None; }
-        result[i] = rhs.checked_div(rows[i][i])?.try_into().ok()?;
     }
     Some(result)
 }
