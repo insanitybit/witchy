@@ -9402,3 +9402,12 @@ receiver can determine that parameter's type. Use a unique method
 of a known receiver and substitute only what the receiver settles.
 The ordered check still resolves visibility, argument order, loans
 and effects. A second receiver imposing a different type fails.
+
+### Receiver families in method signatures
+
+A trait signature can request applications of its receiver's family.
+Keep those resolved outputs after the method's own parameters.
+An implementation checks against its selected equation with the
+method arguments substituted. The effect analysis and concrete call
+both pass only the implementation and method parameters to its body.
+The trait signature still controls which borrows can escape.

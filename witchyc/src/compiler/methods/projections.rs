@@ -81,7 +81,13 @@ impl Written {
                     args.extend_from_slice(&slots[n..]);
                     name.clone_from(alias);
                 } else {
-                    for arg in args { self.normalize(arg, at, state)?; }
+                    for arg in args.iter_mut() { self.normalize(arg, at, state)?; }
+                    let equation = &self.local[name];
+                    if matches!(equation, a::Type::Named(marker, _) if marker == "#Family") {
+                        let a::Type::Named(_, parts) = self.expand(equation, at, state)? else { unreachable!() };
+                        *ty = super::families::instantiate(&parts, args)
+                            .ok_or_else(|| refuse(at, "wrong arguments for the selected associated family"))?;
+                    }
                 }
             }
             a::Type::Named(name, args) if args.is_empty() && name.contains('.') => {

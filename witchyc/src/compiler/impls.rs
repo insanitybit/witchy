@@ -105,9 +105,15 @@ pub(super) struct Impl {
 }
 impl Impl {
     /// After Self, a trait call carries inputs, associated outputs and
-    /// method arguments. Only the last group follows the impl parameters.
-    pub fn method_arguments<'a>(&self, after_self: &'a [Ty]) -> Result<&'a [Ty]> {
-        after_self.get(self.arguments.len() + self.outputs.len()..)
+    /// method arguments and finally requested receiver family outputs.
+    /// Only method arguments follow the impl parameters in the callee.
+    pub fn method_arguments<'a>(&self, method: &super::logical_body::Function, after_self: &'a [Ty]) -> Result<&'a [Ty]> {
+        let start = self.arguments.len() + self.outputs.len();
+        let extra = if self.families.is_empty() { 0 } else {
+            method.type_parameters.iter().rev().take_while(|p| p.receiver_family).count()
+        };
+        let end = after_self.len().checked_sub(extra).ok_or_else(|| error("missing family outputs".into()))?;
+        after_self.get(start..end)
             .ok_or_else(|| error("missing trait arguments or associated outputs".into()))
     }
 

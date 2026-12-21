@@ -442,7 +442,10 @@ pub(super) enum ParameterFamily {
 /// reach, through an impl for one type, what is of that type (an impl for `U64` may answer a
 /// `&mut U64` into any record it is given), so it is not opaque to which fields a result reaches.
 #[derive(witchy_library_image::Image)]
-pub(super) struct TypeParameter { pub ty: Ty, pub name: String, pub family: ParameterFamily, pub work: bool, pub bounded: bool,
+pub(super) struct TypeParameter {
+    /// A trailing associated family output requested on the trait receiver.
+    pub receiver_family: bool,
+    pub ty: Ty, pub name: String, pub family: ParameterFamily, pub work: bool, pub bounded: bool,
     /// Bounded by a function type (`F: fn(U64) -> U64`).
     pub calls: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]

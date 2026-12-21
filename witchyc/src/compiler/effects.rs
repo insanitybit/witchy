@@ -144,7 +144,7 @@ impl Analysis<'_> {
                 if !program.types.concrete(this) { return Ok(Vec::new()); }
                 return Err(none());
             };
-            given.extend_from_slice(found.method_arguments(arguments)?);
+            given.extend_from_slice(found.method_arguments(&program.functions[m as usize], arguments)?);
             let g = *self.by_name.get(&found.method(method)).ok_or_else(none)?;
             return Ok(vec![(g, given)]);
         }
@@ -157,7 +157,7 @@ impl Analysis<'_> {
             let mut given = of;
             // The impl's associated types, where its bounds are met; one whose are not is never called.
             if given.len() < found.parameters.len() && program.impls.complete(&mut program.types, &found.projections, super::impls::IMPL, &mut given, None, 0).is_err() { continue; }
-            given.extend_from_slice(found.method_arguments(arguments)?);
+            given.extend_from_slice(found.method_arguments(&program.functions[m as usize], arguments)?);
             out.push((g, given));
         }
         if out.is_empty() && program.types.concrete(this) { return Err(none()); }
@@ -259,7 +259,7 @@ impl Quiet {
         let none = || Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation");
         let inputs = arguments.get(..program.impls.inputs(trait_name).unwrap_or(0)).ok_or_else(none)?;
         let Some((found, mut given)) = program.impls.select(program.types, trait_name, this, inputs, None, 0)? else { return Err(none()) };
-        given.extend_from_slice(found.method_arguments(arguments)?);
+        given.extend_from_slice(found.method_arguments(&program.functions[m as usize], arguments)?);
         let h = program.by_name.get(&found.method(method)).ok_or_else(none)?.0;
         self.runs(program, h, &given, active)
     }

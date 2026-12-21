@@ -58,9 +58,21 @@ pub(crate) fn bound_name(bound: &str) -> &str { bound.split_once('<').map_or(bou
 /// `Self` replaced by the implementing type, and a trait's own parameters by its arguments.
 fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     match ty {
+        a::Type::Named(name, arguments) if name.starts_with("#counted#") && arguments.len() == 1 => {
+            let element = for_type(&arguments[0], names);
+            if let Some(a::Type::Named(key, _)) = names.get(name)
+                && let Some(length) = key.strip_prefix("#length#").and_then(|n| n.parse().ok()) {
+                return a::Type::Array { element: Box::new(element), length };
+            }
+            a::Type::Named(name.clone(), vec![element])
+        }
         // `Self.Item<'a>` as `Self.Item`: lifetimes are not types.
         a::Type::Named(name, arguments) if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && names.contains_key(name) => names[name].clone(),
         a::Type::Named(name, arguments) if name.contains('.') => {
+            if let Some(a::Type::Named(marker, parts)) = names.get(name) && marker == "#Family" {
+                let args = arguments.iter().map(|t| for_type(t, names)).collect::<Vec<_>>();
+                if let Some(result) = families::instantiate(parts, &args) { return result; }
+            }
             let (root, tail) = name.split_once('.').unwrap();
             let path = match names.get(root) {
                 Some(a::Type::Named(new, args)) if args.is_empty() => format!("{new}.{tail}"),
@@ -876,6 +888,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         out.push(a::Declaration::Function(check));
                     }
                 }
+                let has_families = outputs.iter().any(|o| !o.parameters.is_empty());
                 outputs.retain(|o| o.parameters.is_empty());
                 // After `Self` and the trait's parameters, its associated types: `Self.Item`.
                 let associated = |output: &a::AssociatedType| format!("Self.{}", output.name);
@@ -893,6 +906,14 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     method.any.splice(..0, std::iter::repeat_n(true, 1 + generics.len()).chain(outputs.iter().map(|o| o.any)));
                     method.bounds.splice(..0, std::iter::once(of_self.clone()).chain(std::iter::repeat_n(Vec::new(), generics.len())).chain(outputs.iter().map(kinds)));
                     method.projections.splice(..0, outputs.iter().map(|output| a::Projection { lengths: Vec::new(), parameter: 0, trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }));
+                    if has_families {
+                        let mut apps = families::Applications { data: &program.data_bounds, traits: &traits,
+                            generics: &mut method.generics, any: &mut method.any, bounds: &mut method.bounds,
+                            projections: &mut method.projections, at: &method.span };
+                        for (_, ty) in &mut method.parameters { apps.read(ty)?; }
+                        apps.read(&mut method.result)?;
+                        method.nosuspend.resize(method.generics.len(), false);
+                    }
                     out.push(a::Declaration::Function(method));
                 }
             }
@@ -1022,7 +1043,6 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         project_function(&mut witness, &traits, &program.data_bounds)?;
                         out.push(a::Declaration::Function(witness));
                     }
-                    outputs.retain(|(name,..)| !families.iter().any(|(n,..)| n == name));
                     // The impl's own associated types (`impl<I: Seq> Seq for Skip<I>` has `I.Item`),
                     // written out in its header, its trait arguments and what it gives.
                     let (projections, written) = project(None, &mut generics, &mut any, &mut bounds, &traits, &span)?;
@@ -1079,6 +1099,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                             crate::diagnostic::name_impl_method(&lifted(&filed, method, number), &header);
                         }
                     }
+                    outputs.retain(|(name,..)| !families.iter().any(|(n,..)| n == name));
                     program.implements.push(a::Implements {
                         families,
                         header, trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: if blanket { format!("#{}", generics[0]) } else { owner.clone() }, self_type: target.clone(),

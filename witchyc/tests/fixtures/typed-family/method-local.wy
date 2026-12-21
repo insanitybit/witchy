@@ -1,0 +1,15 @@
+import console
+trait Storage:
+    type Buffer<T, const N: U64> = [T; N]
+    fn make(self: &Self, value: U64) -> Self.Buffer<U64, 2>
+type Inline:
+    tag: U64
+impl Storage for Inline:
+    fn make(self: &Inline, value: U64) -> Self.Buffer<U64, 2>:
+        return [value; 2]
+fn make<S: Storage>(store: &S, value: U64) -> S.Buffer<U64, 2>:
+    return store.make(value)
+fn main(console: Console<Write>):
+    let s = Inline(0)
+    let x = make(&s, 42)
+    console.print_int(x[1])

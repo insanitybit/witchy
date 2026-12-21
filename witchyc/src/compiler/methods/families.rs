@@ -230,3 +230,23 @@ pub(super) fn storage_default(item: &a::AssociatedType, value: &a::Type) -> Resu
     }
     Err(refuse(&item.span, "a storage default needs an array of a copied parameter and a family length"))
 }
+
+/// Apply a selected equation when comparing an implementation with
+/// its method signature. The caller's generic names must already be
+/// substituted in the arguments. Never bind an impl parameter here.
+pub(super) fn instantiate(parts: &[a::Type], args: &[a::Type]) -> Option<a::Type> {
+    let (body, binders) = parts.split_first()?;
+    if args.len() != binders.len() { return None; }
+    let mut slots = BTreeMap::new();
+    for (binder, arg) in binders.iter().zip(args) {
+        let a::Type::Named(name, flags) = binder else { return None };
+        if matches!(flags.as_slice(), [a::Type::Named(kind, _)] if kind == "U64") {
+            let a::Type::Named(n, _) = arg else { return None };
+            n.strip_prefix("#length#")?.parse::<u64>().ok()?;
+            slots.insert(format!("#counted#{name}"), arg.clone());
+        } else {
+            slots.insert(name.clone(), arg.clone());
+        }
+    }
+    Some(for_type(body, &slots))
+}

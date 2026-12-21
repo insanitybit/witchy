@@ -489,7 +489,7 @@ impl Builder {
                     let Some((found,mut given))=self.impls.select(&mut self.types,&trait_name,this,arguments,None,0)? else { return Err(error("a trait method was called on a type with no implementation")) };
                     // The impl substitutes the receiver, trait inputs and outputs.
                     // The method's own arguments travel with this particular call.
-                    given.extend_from_slice(found.method_arguments(&call.substitutions[1..])?);
+                    given.extend_from_slice(found.method_arguments(&self.functions[call.definition.0 as usize], &call.substitutions[1..])?);
                     let implementation=*self.by_name.get(&found.method(&method)).ok_or_else(||error("a trait method was called on a type with no implementation"))?;
                     if self.types.opaque_return_parts(this).is_some() {
                         let defining = &self.functions[implementation.0 as usize];

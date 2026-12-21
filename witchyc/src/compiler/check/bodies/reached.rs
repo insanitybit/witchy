@@ -106,6 +106,7 @@ impl Waiting {
 /// A function's type parameters, as its checked form lists them.
 pub(super) fn type_parameters(sig: &Signature) -> Vec<TypeParameter> {
     sig.generics.iter().enumerate().map(|(index, name)| TypeParameter {
+        receiver_family: sig.required && name.starts_with("Self.") && name.contains("#family"),
         ty: Ty::Param { owner: sig.definition, index: index as u32 }, name: name.clone(),
         family: if sig.any[index] { ParameterFamily::AnyStorage } else { ParameterFamily::CopyStorage },
         work: sig.bounds[index].iter().any(|b| crate::compiler::methods::once_bound(b)),

@@ -885,7 +885,7 @@ fn check_bodies(
                 functions.push(Function {
                     const_fn: f.const_fn,
                     definition: sig.definition,
-                    type_parameters: vec![TypeParameter{ty:Ty::Param{owner:sig.definition,index:0},name:"Self".into(),family:ParameterFamily::AnyStorage,work:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::once_bound(b))),bounded:true,calls:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::call_bound(b)))}],
+                    type_parameters: reached::type_parameters(sig),
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
                     locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, unchecked: false, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });

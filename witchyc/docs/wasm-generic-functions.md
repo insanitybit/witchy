@@ -250,6 +250,14 @@ default requires an `Any` output. The impl can omit the equation or
 supply a different one. A caller given only `S: Storage` cannot
 index a buffer as an array.
 
+A [generic method](../tests/fixtures/typed-family/method.wy) can
+return `Self.Buffer<T, 2>`. An implementation using the inline
+default can write `[T; 2]`. An array of length three fails the
+signature check. The example bounds the element by `'static`
+because the family gives the caller no lifetime for a borrowed
+element. Removing that bound would allow the array to retain a
+borrow that the caller could no longer see.
+
 Lengths here are U64 arguments. The supported length equations are
 arrays and boxed arrays using a length parameter directly. The fixed
 array and total layout limits still apply. A family combining type
