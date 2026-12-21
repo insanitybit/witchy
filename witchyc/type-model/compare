@@ -4,6 +4,8 @@ cd "$(dirname "$0")/../.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
+"$lean_bin/lean" witchyc/type-model/Scope.lean
+"$lean_bin/lean" witchyc/type-model/Coherence.lean
 "$lean_bin/lean" witchyc/type-model/Size.lean
 "$lean_bin/lean" witchyc/type-model/Bytes.lean
 "$lean_bin/lean" witchyc/type-model/Dispatch.lean

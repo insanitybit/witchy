@@ -169,3 +169,28 @@ the bound for a packed list, the value of any indexed digit, the
 repeated-byte multiplier and the relation between word and byte
 indices. The layout of records, frames, Wasm instructions and native
 code remains outside this argument.
+
+## Scope and method evidence
+
+`Scope.lean` separates an executable kind check from the rules for
+variables, constructors, application and universal lifetime binding.
+Renaming and simultaneous substitution preserve those rules.
+`no_escape` rejects references to missing variables at any depth.
+In the family example an inserted borrow passes under two binders
+and still refers to the outer lifetime. The signature is supplied.
+A well-kinded premise can still be false.
+
+`Coherence.lean` checks pairwise disjointness of implementation
+heads over an erased receiver, one type and one typed constant.
+Each wildcard is independent. The selection proof returns the
+unique matching implementation, including its output and body id.
+For a method promising to add one, `checked` requires an actual
+body at that id. It computes coefficients for a language of
+natural numbers, literals and addition. `fulfills` proves the
+contract for all inputs after successful checking. A missing body
+or a body that doubles its argument fails this check.
+
+These two files run as independent Lean examples. They do not read
+Rust evidence yet. The contract example excludes machine overflow,
+borrowed results, recursion, effects and external calls. The
+coherence proof assumes erasure has already taken place.

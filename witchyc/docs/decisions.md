@@ -9513,3 +9513,11 @@ Widening an anonymous error sum preserves the complete type and
 ownership of each payload. The imported parse and read functions
 in rows/errors.wy compose under a checked offset precondition.
 The final match consumes the outstanding token exactly once.
+
+### Offline scope and method judgments
+
+The independent kind checker uses indices under lifetime binders.
+The method example keeps selection and body satisfaction separate.
+A unique entry with a missing body cannot justify the example
+contract. Its proof uses mathematical naturals. The model stays
+outside both compiler builds and ordinary program proof checks.
