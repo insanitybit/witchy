@@ -1,0 +1,23 @@
+import console
+trait Width:
+    fn size(self: Self) -> U64
+type Hidden<const N: U64>:
+    data: [U64; N]
+impl<const N: U64> Width for Hidden<N>:
+    fn size(self: Hidden<N>) -> U64:
+        return N
+trait Factory:
+    fn make<const N: U64>(self: &Self, n: U64) -> impl Width:
+        return Hidden<N>([n; N])
+    fn tag(self: &Self) -> U64
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn tag(self: &Maker) -> U64:
+        return self.n
+fn read<F: Factory, const M: U64>(f: &F) -> U64:
+    let item = f.make<M>(0)
+    return item.size()
+fn main(out: Console<Write>):
+    let maker = Maker(0)
+    out.print_int(read<Maker, 42>(&maker))

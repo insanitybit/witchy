@@ -1,0 +1,26 @@
+import console
+type Pending<'a>:
+    released: &'a mut U64
+impl<'a> Discard for Pending<'a>:
+    fn discard(self: Pending<'a>):
+        let Pending(count) = self
+        *count += 1
+
+trait Factory:
+    fn hold<'s>(self: &Self, count: &'s mut U64) -> impl Discard + 's:
+        return Pending(count)
+    fn tag(self: &Self) -> U64
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn tag(self: &Maker) -> U64:
+        return self.n
+
+fn release<F: Factory>(src: &F, count: &mut U64):
+    let held = src.hold(count)
+    held.discard()
+fn main(out: Console<Write>):
+    let maker = Maker(0)
+    let mut count = 0
+    release(&maker, &mut count)
+    out.print_int(count)

@@ -19,6 +19,12 @@ pub(super) fn equation<'a>(
         return Err(refuse(at, "missing family equation"));
     };
     let params = match (item.lifetimes.as_slice(), params) {
+        // The method result names its captured lifetimes directly on
+        // the hidden alias. They are checked by the producer's signature.
+        (regions, rest) if item.name.starts_with("#return#")
+            && matches!(value, a::Type::Named(key, args) if key.starts_with("#Opaque") &&
+                args.iter().take_while(|t| matches!(t,a::Type::Lifetime(_))).count() == regions.len())
+            => rest,
         ([_], [a::Type::Lifetime(step), rest @ ..]) => {
             if !matches!(value, a::Type::Borrow { lifetime: Some(origin), mutable:false, inner }
                 if origin == step && !inner.names_lifetime()) {
@@ -63,7 +69,7 @@ pub(super) fn requested_by(bounds: &[Vec<String>], traits: &BTreeMap<String, Tra
 // Read only explicit arguments and the rigid parameters that correspond
 // directly to known operand paths. Never capture an identically spelled
 // name in the caller when an argument is unknown.
-pub(super) fn arguments(f: &a::Function, written: &str, skip: usize, actual: &[Option<String>])
+pub(super) fn arguments(f: &a::Function, written: &str, skip: usize, actual: &[Option<a::Type>])
     -> Option<BTreeMap<String, a::Type>> {
     let mut names = BTreeMap::new();
     if f.generics.is_empty() { return Some(names); }
@@ -79,12 +85,25 @@ pub(super) fn arguments(f: &a::Function, written: &str, skip: usize, actual: &[O
         }
     }
     for ((_, formal), path) in f.parameters.iter().skip(skip).zip(actual) {
-        let Some(path) = path else { continue };
+        let Some(mut actual) = path.as_ref() else { continue };
         let mut inner = formal;
-        while let a::Type::Borrow { inner: next, .. } = inner { inner = next; }
+        while let a::Type::Borrow { inner: next, .. } = inner {
+            inner = next;
+            if let a::Type::Borrow { inner: referent, .. } = actual { actual = referent; }
+        }
         if let a::Type::Named(n, args) = inner && args.is_empty()
             && f.generics.contains(n) && !names.contains_key(n) {
-            names.insert(n.clone(), a::Type::Named(path.clone(), vec![]));
+            let mut arg = actual.clone();
+            // A local reference requests a layout, with no lifetime
+            // supplied by the caller's signature. Only private method
+            // results may use it. The actual origin is checked at each
+            // call, independent of layout reuse.
+            if let a::Type::Borrow { lifetime: slot @ None, .. } = &mut arg {
+                // The parser reserves bare 'self. In particular it can
+                // never alias a declared lifetime or a 'self.field loan.
+                *slot = Some("'self".into());
+            }
+            names.insert(n.clone(), arg);
         }
     }
     (names.len() == f.generics.len()).then_some(names)
@@ -224,7 +243,10 @@ impl Applications<'_> {
             return Err(refused(self.at, format!("`{path}` needs {} arguments", item.parameters.len())));
         }
         let mut required = item.bounds.clone();
-        if !item.lifetimes.is_empty() { required.push(crate::compiler::check::LENT.to_string()); }
+        let hidden = item.name.starts_with("#return#");
+        if !item.lifetimes.is_empty() || (hidden && args.iter().any(|a| matches!(a, a::Type::Borrow { .. }) || a.names_lifetime())) {
+            required.push(crate::compiler::check::LENT.to_string());
+        }
         if required.iter().any(|b| b.contains('<')) {
             let mut map = BTreeMap::from([("Self".to_string(), a::Type::Named(root.to_string(), vec![]))]);
             map.extend(decl.generics.iter().cloned().zip(inputs.iter().cloned()));
@@ -248,7 +270,7 @@ impl Applications<'_> {
                 }
             } else {
                 if scalar.is_some() { return Err(refused(self.at, format!("`{path}` requires a type here"))); }
-                if matches!(arg, a::Type::Borrow { .. }) || arg.names_lifetime() {
+                if !hidden && (matches!(arg, a::Type::Borrow { .. }) || arg.names_lifetime()) {
                     return Err(refuse(self.at, "a borrowed family argument needs a lifetime origin"));
                 }
                 if *kind == FamilyKind::Copy && slot.is_some_and(|index| self.any[index]) {
@@ -330,7 +352,15 @@ pub(super) fn validate_storage(item: &a::AssociatedType, value: &a::Type) -> Res
 /// substituted in the arguments. Never bind an impl parameter here.
 pub(super) fn instantiate(parts: &[a::Type], args: &[a::Type]) -> Option<a::Type> {
     let (body, binders) = parts.split_first()?;
-    if args.len() != binders.len() { return None; }
+    let captures = match body {
+        a::Type::Named(key, ts) if key.starts_with("#Opaque") =>
+            ts.iter().take_while(|t| matches!(t, a::Type::Lifetime(_))).count(),
+        _ => 0,
+    };
+    let (regions, args) = args.split_at_checked(captures)?;
+    if args.len() != binders.len() || regions.iter().any(|t| !matches!(t, a::Type::Lifetime(_))) {
+        return None;
+    }
     let mut slots = BTreeMap::new();
     let mut origin = None;
     for (binder, arg) in binders.iter().zip(args) {
@@ -342,6 +372,10 @@ pub(super) fn instantiate(parts: &[a::Type], args: &[a::Type]) -> Option<a::Type
         slots.insert(name.clone(), arg.clone());
     }
     let mut result = for_type(body, &slots);
+    if captures != 0 {
+        let a::Type::Named(_, applied) = &mut result else { return None; };
+        applied[..captures].clone_from_slice(regions);
+    }
     if let Some(region) = origin {
         let a::Type::Borrow { lifetime, .. } = &mut result else { return None };
         *lifetime = Some(region);

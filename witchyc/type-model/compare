@@ -26,7 +26,12 @@ test "$(wc -l <"$dir/refine-lean")" -eq 288
 diff -u "$dir/refine-lean" "$dir/refine-rust"
 echo 'refine-v1 288 comparisons agree'
 "$lean_bin/lean" witchyc/type-model/Lending.lean
-"$lean_bin/lean" witchyc/type-model/Opaque.lean
+"$lean_bin/lean" --run witchyc/type-model/Opaque.lean >"$dir/opaque-lean"
+t/test rust --incremental --lib compiler::traits_tests::opaque_grid -- --ignored --exact --nocapture >"$dir/opaque-test" || { cat "$dir/opaque-test"; exit 1; }
+grep '^opaque-v1 ' "$dir/opaque-test" >"$dir/opaque-rust"
+test "$(wc -l <"$dir/opaque-lean")" -eq 216
+diff -u "$dir/opaque-lean" "$dir/opaque-rust"
+echo 'opaque-v1 216 comparisons agree'
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Projection.olean" witchyc/type-model/Projection.lean
 t/test rust --incremental --lib compiler::traits_tests::projection_evidence -- --exact --nocapture >"$dir/test" || { cat "$dir/test"; exit 1; }
 grep '^projection-v1 ' "$dir/test" >"$dir/rust"

@@ -1,0 +1,19 @@
+pub trait Readout:
+    fn number(self: Self) -> U64
+
+type Hidden:
+    n: U64
+impl Readout for Hidden:
+    fn number(self: Hidden) -> U64:
+        return self.n
+
+pub type Other:
+    n: U64
+impl Readout for Other:
+    fn number(self: Other) -> U64:
+        return self.n + 1
+
+pub trait Factory:
+    fn seed(self: &Self) -> U64
+    fn make(self: &Self) -> impl Readout:
+        return Hidden(self.seed())

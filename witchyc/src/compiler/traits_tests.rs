@@ -1378,3 +1378,89 @@ fn refinement_grid() {
         println!("refine-v1 {seed} {decision}");
     }
 }
+
+#[test]
+#[ignore = "offline comparison of static method results, captures and overrides"]
+fn opaque_grid() {
+    use super::logical_body::{Stmt, Value};
+    const PREFIX: &str = "trait Readout<T>:
+    fn take(self: Self) -> T
+type Link<'s, T>:
+    value: &'s T
+impl<'s, T> Readout<T> for Link<'s, T>:
+    fn take(self: Link<'s, T>) -> T:
+        return *self.value
+type Extra<'s, T>:
+    value: &'s T
+impl<'s, T> Readout<T> for Extra<'s, T>:
+    fn take(self: Extra<'s, T>) -> T:
+        return *self.value
+type Missing<'s, T>:
+    value: &'s T
+";
+    for seed in 0..216 {
+        let captures = ["'a", "'b", "'a + 'b"][seed % 3];
+        let source = ["x", "y"][seed / 3 % 2];
+        let route = seed / 6 % 3;
+        let write = ["", "    x = y\n", "    y = x\n"][seed / 18 % 3];
+        let (scalar, literal) = [("U64", "42"), ("Bool", "true")][seed / 54 % 2];
+        let record = ["Link", "Missing"][seed / 108];
+        let method = |receiver| format!("    fn make<'a, 'b, T: 'static>(self: &{receiver}, x: &'a T, y: &'b T) -> impl Readout<T> + {captures}");
+        let body = format!(":\n        return {record}({source})");
+        let provided = if route == 0 { "" } else { &body };
+        let explicit = match route {
+            0 => format!("{}{body}\n", method("Maker")),
+            1 => String::new(),
+            _ => format!("{}:\n        return Extra(x)\n", method("Maker")),
+        };
+        let source = format!("{PREFIX}trait Factory:
+{}{provided}
+    fn tag(self: &Self) -> U64
+type Maker:
+    n: U64
+impl Factory for Maker:
+{explicit}    fn tag(self: &Maker) -> U64:
+        return self.n
+fn generic<F: Factory, E: 'static>(m: &F, x: &E, y: &E) -> E:
+    let each = m.make(x, y)
+    return each.take()
+fn main():
+    let m = Maker(0)
+    let mut x: {scalar} = {literal}
+    let mut y: {scalar} = {literal}
+    let _ = generic(&m, &x, &y)
+    let item = m.make(&x, &y)
+{write}    let _ = item.take()
+", method("Self"));
+        let parsed = super::parse(&source).unwrap();
+        let mut program = match super::check::program(&parsed) {
+            Ok(program) => program,
+            Err(e) => {
+                assert!(e.message.contains("lifetime may not live long enough")
+                    || e.message.contains("is lent")
+                    || e.message.contains("does not implement `Readout"), "{seed}: {}\n{source}", e.message);
+                println!("opaque-v1 {seed} reject");
+                continue;
+            }
+        };
+        let main = program.functions.iter().find(|f| f.name == "main").unwrap();
+        let item = main.body.iter().find_map(|s| match s {
+            Stmt::Set(i, e) if main.local_names.get(i).is_some_and(|n| n == "item") => Some(e),
+            _ => None,
+        }).expect("a bound result");
+        let Value::Call(call) = &item.kind else { panic!("method call at {seed}") };
+        let (owner, inputs, hidden) = program.types.opaque_return_parts(item.ty).unwrap();
+        let producer = &program.functions[owner.0 as usize];
+        assert!(!producer.required && !producer.unchecked);
+        let defaulted = producer.name == crate::parser::default_function("Factory", "make");
+        if !defaulted { assert_eq!(owner, call.definition); }
+        let arg = *inputs.last().unwrap();
+        let display = |t| program.types.display_type(t, main.definition, &[]).unwrap();
+        let repr = display(hidden);
+        let data = display(arg);
+        assert!(program.types.opaque_bound(item.ty, "Readout", &[arg]).unwrap().is_some());
+        let origin = if defaulted { "default" } else { "impl" };
+        super::instances::prepare(program).unwrap();
+        println!("opaque-v1 {seed} {origin} {repr} {data}");
+    }
+}

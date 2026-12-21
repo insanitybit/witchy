@@ -1,0 +1,43 @@
+import console
+trait Readout:
+    fn number(self: Self) -> U64
+
+type Link<'s, F>:
+    source: &'s F
+impl<'s, F: Factory> Readout for Link<'s, F>:
+    fn number(self: Link<'s, F>) -> U64:
+        return self.source.seed()
+
+type Other:
+    n: U64
+impl Readout for Other:
+    fn number(self: Other) -> U64:
+        return self.n + 1
+
+trait Factory:
+    fn seed(self: &Self) -> U64
+    fn make<'s>(self: &'s Self) -> impl Readout + 's:
+        return Link(self)
+
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn seed(self: &Maker) -> U64:
+        return self.n
+
+type Extra:
+    n: U64
+impl Factory for Extra:
+    fn seed(self: &Extra) -> U64:
+        return self.n
+    fn make<'s>(self: &'s Extra) -> impl Readout + 's:
+        return self.n
+
+fn read<F: Factory>(f: &F) -> U64:
+    let item = f.make()
+    return item.number()
+fn main(out: Console<Write>):
+    let maker = Maker(42)
+    out.print_int(read(&maker))
+    out.print_int(maker.make().number())
+    out.print_int(read(&Extra(42)))

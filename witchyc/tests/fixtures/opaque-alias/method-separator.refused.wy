@@ -1,0 +1,6 @@
+trait Value:
+    fn read<'s T>(self: &Self, n: &'s T) -> T:
+        return *n
+
+fn main():
+    return

@@ -1,0 +1,19 @@
+pub trait Readout:
+    fn number(self: Self) -> U64
+
+type Link<'s, F>:
+    source: &'s F
+impl<'s, F: Factory> Readout for Link<'s, F>:
+    fn number(self: Link<'s, F>) -> U64:
+        return self.source.seed()
+
+pub type Other:
+    n: U64
+impl Readout for Other:
+    fn number(self: Other) -> U64:
+        return self.n + 1
+
+pub trait Factory:
+    fn seed(self: &Self) -> U64
+    fn make<'s>(self: &'s Self) -> impl Readout + 's:
+        return Link(self)

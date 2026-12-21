@@ -1,0 +1,22 @@
+import console
+trait Readout<T>:
+    fn number(self: &Self) -> T
+type Hidden<T>:
+    n: T
+impl<T> Readout<T> for Hidden<T>:
+    fn number(self: &Hidden<T>) -> T:
+        return self.n
+type Reading<T> = impl Readout<T>
+fn store<C>(n: C) -> Hidden<C>:
+    return Hidden(n)
+fn pack<A>(n: A) -> Reading<A>:
+    return store(n)
+fn another<B>(n: B) -> Reading<B>:
+    return store(n)
+fn keep<T>(x: Reading<T>) -> Reading<T>:
+    return x
+fn main(console: Console<Write>):
+    let x: Reading<U64> = keep(pack(42))
+    let y: Reading<Bool> = another(true)
+    if y.number():
+        console.print_int(x.number())

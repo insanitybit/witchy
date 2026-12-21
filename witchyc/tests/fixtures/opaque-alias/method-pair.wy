@@ -1,0 +1,31 @@
+import console
+trait Take<T>:
+    fn take(self: Self) -> T
+type Hidden<T>:
+    n: T
+impl<T> Take<T> for Hidden<T>:
+    fn take(self: Hidden<T>) -> T:
+        return self.n
+trait Factory:
+    fn make<T>(self: &Self, n: T) -> impl Take<T>
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn make<A>(self: &Maker, n: A) -> impl Take<A>:
+        return Hidden(n)
+fn read<F: Factory, E>(f: &F, n: E) -> E:
+    let item = f.make(n)
+    return item.take()
+fn choose<F: Factory, A, B>(src: &F, x: A, y: B) -> A:
+    let a = src.make(x)
+    let b = src.make(y)
+    let _ = b.take()
+    return a.take()
+
+fn main(out: Console<Write>):
+    let maker = Maker(0)
+    let mut n = 42
+    let mut other = 0
+    let picked = choose(&maker, &n, &other)
+    other = 2
+    out.print_int(*picked)

@@ -1,7 +1,11 @@
 //! Give all producers of a named opaque alias one nominal identity.
 //! The layout seed is only a proposed representation. Each producer is
 //! checked by the ordinary opaque body path before any client may run.
-use super::{Diagnostic, a, refuse, refused};
+use super::{Diagnostic, a, refuse};
+
+mod layout;
+
+const DEFAULT: &str = "#OpaqueDefault#";
 
 pub(super) fn prepare(
     program: &mut a::Program,
@@ -29,7 +33,11 @@ pub(super) fn prepare(
         let mut seed = None;
         for (index, d) in program.declarations.iter().enumerate() {
             let a::Declaration::Function(f) = d else { continue };
-            if !is_alias(&f.result) || f.module != module || f.required || f.parameters.iter().any(|(_, t)| is_alias(t))
+            if !is_alias(&f.result)
+                || f.module != module
+                || f.required
+                || name.strip_prefix(DEFAULT).is_some_and(|producer| producer != f.name)
+                || f.parameters.iter().any(|(_, t)| is_alias(t))
             {
                 continue;
             }
@@ -44,53 +52,53 @@ pub(super) fn prepare(
             // determined by the inputs and do not bind new alias arguments.
             if f.generics.len() < parameters.len()
                 || f.generics[parameters.len()..].iter().any(|n| {
-                    !n.contains('.') || !f.projections.iter().any(|p| {
-                        matches!(&p.ty, a::Type::Named(witness, args) if witness == n && args.is_empty())
-                    })
+                    !n.contains('.')
+                        || !f
+                            .projections
+                            .iter()
+                            .any(|p| matches!(&p.ty, a::Type::Named(witness, args) if witness == n && args.is_empty()))
                 })
                 || args.len() != parameters.len()
                 || !args.iter().zip(&f.generics).all(|(arg, n)| *arg == a::Type::Named(n.clone(), vec![]))
             {
                 return Err(refuse(&f.span, "an opaque producer must capture exactly the alias parameters in order"));
             }
+            if producers.is_empty()
+                && name.starts_with("#Opaque")
+                && f.bounds[..parameters.len()]
+                    .iter()
+                    .any(|bs| crate::parser::const_generics::scalar_bound(bs).is_some())
+            {
+                // Unlike a source alias the private family never passed
+                // through the parser's collection of const binders. Keep
+                // the producer's scalar kinds for layout and formation.
+                let mut bounds = vec![Vec::new(); parameters.len()];
+                for (output, bs) in bounds.iter_mut().zip(&f.bounds) {
+                    if let Some(kind) = crate::parser::const_generics::scalar_bound(bs) {
+                        output.push(format!("Witchy#Const{kind}"));
+                    }
+                }
+                program.data_bounds.push(a::DataBounds {
+                    name: name.clone(),
+                    arity: parameters.len(),
+                    parameters: parameters.clone(),
+                    any: f.any[..parameters.len()].to_vec(),
+                    bounds,
+                    type_defaults: Vec::new(),
+                    projections: Vec::new(),
+                    predicates: Vec::new(),
+                    span: span.clone(),
+                });
+            }
             producers.push((index, regions.to_vec(), parameters.iter().cloned().zip(args.iter().cloned()).collect()));
-            // Only a closed constructor or an explicit result type can
-            // supply the initial layout. Never pick by proof success.
-            let Some(a::Statement::Return(Some(value), _) | a::Statement::Expr(value)) = f.body.last() else {
-                continue;
-            };
-            let a::Expression::Call(callee, _) = &value.kind else { continue };
-            let a::Expression::Name(head) = &callee.kind else { continue };
-            let ty = program.declarations.iter().find_map(|d| match d {
-                a::Declaration::Record { name, generics, .. }
-                    if name == head && (generics.is_empty() || generics.len() == parameters.len()) =>
-                {
-                    Some(a::Type::Named(
-                        name.clone(),
-                        parameters.iter().take(generics.len()).map(|n| a::Type::Named(n.clone(), vec![])).collect(),
-                    ))
-                }
-                a::Declaration::Function(g)
-                    if g.name == *head
-                        && g.generics.is_empty()
-                        && !is_alias(&g.result)
-                        && !matches!(&g.result, a::Type::Named(marker, _) if marker.starts_with('#')) =>
-                {
-                    Some(g.result.clone())
-                }
-                _ => None,
-            });
-            if let Some(ty) = ty {
-                if seed.as_ref().is_some_and(|prior| *prior != ty) {
-                    return Err(refused(&f.span, format!("producers of `{name}` disagree on its hidden type")));
-                }
-                seed = Some(ty);
+            if seed.is_none() {
+                seed = layout::candidate(program, f, &parameters, &name);
             }
         }
         let Some(seed) = seed else {
             return Err(refuse(
                 &span,
-                "an opaque alias needs a producer returning a concrete constructor or a function with a concrete result",
+                "an opaque alias needs a producer with a known result representation in its defining module",
             ));
         };
         // Keep the alias declaration in place. Layout reads the seed and
@@ -122,6 +130,22 @@ fn captures(bounds: &[a::Type]) -> Vec<String> {
     bounds.iter().filter_map(|b| if let a::Type::Lifetime(l) = b { Some(l.clone()) } else { None }).collect()
 }
 
+fn parameters(f: &a::Function) -> Vec<(String, a::FamilyKind)> {
+    f.generics
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let kind = match crate::parser::const_generics::scalar_bound(&f.bounds[i]) {
+                Some("U64") => a::FamilyKind::Length,
+                Some("Bool") => a::FamilyKind::Flag,
+                _ if f.any[i] => a::FamilyKind::Any,
+                _ => a::FamilyKind::Copy,
+            };
+            (name.clone(), kind)
+        })
+        .collect()
+}
+
 fn application(name: String, bounds: &[a::Type], parameters: &[String]) -> a::Type {
     a::Type::Named(
         name,
@@ -133,6 +157,15 @@ fn application(name: String, bounds: &[a::Type], parameters: &[String]) -> a::Ty
     )
 }
 
+struct Required {
+    item: String,
+    bounds: Vec<a::Type>,
+    inputs: Vec<String>,
+    defaults: Vec<a::Type>,
+    parameters: Vec<String>,
+    regions: Vec<String>,
+}
+
 /// A static trait method with an opaque result introduces an unspellable
 /// associated output. Each implementation supplies a distinct opaque alias.
 /// This shares the usual projection, output witness, and impl checks.
@@ -140,8 +173,9 @@ pub(super) fn lower(program: &mut a::Program) -> Result<bool, Diagnostic> {
     let mut named = false;
     let mut associated = false;
     let mut required = std::collections::BTreeMap::new();
+    let mut provided = std::collections::BTreeMap::new();
     for d in &mut program.declarations {
-        let a::Declaration::Trait { name, methods, outputs, defaults, .. } = d else {
+        let a::Declaration::Trait { name, generics, type_defaults, methods, outputs, defaults, .. } = d else {
             match d {
                 a::Declaration::Alias { ty: a::Type::Named(marker, _), .. } => named |= marker == "#OpaqueResult",
                 a::Declaration::Impl { outputs, .. } => {
@@ -157,44 +191,113 @@ pub(super) fn lower(program: &mut a::Program) -> Result<bool, Diagnostic> {
             if marker != "#OpaqueResult" {
                 continue;
             }
-            if !method.generics.is_empty() || defaults.contains(&method.name) {
-                return Err(refuse(
-                    at,
-                    "an opaque trait result currently needs a required method without method type parameters",
-                ));
-            }
             let item = format!("#return#{}", method.name);
-            required.insert((name.clone(), method.name.clone()), (item.clone(), bounds.clone()));
+            required.insert(
+                (name.clone(), method.name.clone()),
+                Required {
+                    item: item.clone(),
+                    bounds: bounds.clone(),
+                    inputs: generics.clone(),
+                    defaults: type_defaults.clone(),
+                    parameters: method.generics.clone(),
+                    regions: method.lifetimes.names.clone(),
+                },
+            );
+            let default = if defaults.contains(&method.name) {
+                // One representation per substitution of the checked
+                // default body. Only implementations that inherit the
+                // method get this equation.
+                let key = crate::parser::default_function(name, &method.name);
+                let alias = format!("{DEFAULT}{key}");
+                let mut params = vec!["Self".into()];
+                params.extend(generics.iter().chain(&method.generics).cloned());
+                provided.insert(key, (alias.clone(), at.start));
+                Some(application(alias, bounds, &params))
+            } else {
+                None
+            };
             outputs.push(a::AssociatedType {
-                parameters: Vec::new(),
+                parameters: parameters(method),
                 name: item.clone(),
-                default: None,
+                default,
                 any: true,
                 lifetimes: captures(bounds),
                 bounds: bounds.iter().filter(|b| !matches!(b, a::Type::Lifetime(_))).map(a::Type::render).collect(),
                 span: at.clone(),
             });
-            method.result = application(format!("Self.{item}"), bounds, &[]);
+            method.result = application(format!("Self.{item}"), bounds, &method.generics);
         }
     }
     if !associated && required.is_empty() {
         return Ok(named);
     }
     let mut aliases = Vec::new();
+    if !provided.is_empty() {
+        for d in &mut program.declarations {
+            let a::Declaration::Function(f) = d else { continue };
+            let Some((name, at)) = provided.remove(&f.name) else { continue };
+            let a::Type::Named(_, bounds) = &f.result else {
+                return Err(refuse(&f.span, "missing opaque default result"));
+            };
+            let alias = application(name.clone(), bounds, &f.generics);
+            program.type_homes.insert(name.clone(), (f.module, at));
+            aliases.push(a::Declaration::Alias {
+                name,
+                lifetimes: captures(bounds),
+                generics: f.generics.clone(),
+                ty: std::mem::replace(&mut f.result, alias),
+            });
+        }
+        if let Some((_, at)) = provided.into_values().next() {
+            return Err(refuse(&(at..at), "missing opaque default body"));
+        }
+    }
     for d in &mut program.declarations {
-        let a::Declaration::Impl { implements: Some(head), generics, methods, outputs, .. } = d else { continue };
+        let a::Declaration::Impl {
+            implements: Some(head), target, trait_arguments, generics, methods, outputs, ..
+        } = d
+        else {
+            continue;
+        };
         for (method, at) in methods.iter_mut() {
             let a::Type::Named(marker, bounds) = &method.result else { continue };
             if marker != "#OpaqueResult" {
                 continue;
             }
-            let Some((item, expected)) = required.get(&(head.clone(), method.name.clone())) else { continue };
-            if expected != bounds {
+            let Some(sig) = required.get(&(head.clone(), method.name.clone())) else { continue };
+            let mut names = super::BTreeMap::from([("Self".to_string(), target.clone())]);
+            super::defaults::complete(&sig.inputs, &sig.defaults, trait_arguments, Some(target), at)?;
+            names.extend(sig.inputs.iter().cloned().zip(trait_arguments.iter().cloned()));
+            for (old, new) in sig.parameters.iter().zip(&method.generics) {
+                names.insert(old.clone(), a::Type::Named(new.clone(), Vec::new()));
+            }
+            // Lifetime captures are positional binders, like the type
+            // parameters. Do not erase them when comparing results.
+            let aligns = |wanted: &a::Type, given: &a::Type| {
+                if let a::Type::Lifetime(l) = wanted
+                    && let Some(index) = sig.regions.iter().position(|name| name == l)
+                {
+                    return matches!(given, a::Type::Lifetime(actual)
+                        if Some(actual) == method.lifetimes.names.get(index));
+                }
+                super::for_type(wanted, &names) == *given
+            };
+            if sig.bounds.len() != bounds.len() || !sig.bounds.iter().zip(bounds).all(|(b, g)| aligns(b, g)) {
                 return Err(refuse(at, "an opaque method must expose exactly its trait's bounds"));
             }
-            let ty = application(format!("#Opaque{}", at.start), bounds, generics);
-            outputs.push((item.clone(), method.result.clone(), at.clone()));
-            method.result = ty;
+            let name = format!("#Opaque{}", at.start);
+            let mut captured = generics.clone();
+            captured.extend(method.generics.iter().cloned());
+            let alias = application(name.clone(), bounds, &captured);
+            let params = parameters(method);
+            outputs.push((sig.item.clone(), a::family_equation(alias.clone(), params), at.clone()));
+            program.type_homes.insert(name.clone(), (method.module, at.start));
+            aliases.push(a::Declaration::Alias {
+                name,
+                lifetimes: captures(bounds),
+                generics: captured,
+                ty: std::mem::replace(&mut method.result, alias),
+            });
         }
         for (_, value, at) in outputs {
             let a::Type::Named(marker, bounds) = value else { continue };

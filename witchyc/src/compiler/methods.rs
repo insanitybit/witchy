@@ -818,7 +818,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             listed.push(method.clone());
         }
         for (index, output) in outputs.iter().enumerate() {
-            if !output.parameters.is_empty() && !output.lifetimes.is_empty()
+            if !output.parameters.is_empty() && !output.lifetimes.is_empty() && !output.name.starts_with("#return#")
                 && (output.lifetimes.len() != 1 || output.default.is_some() || !output.bounds.is_empty()) {
                 return Err(refuse(&output.span, "a lending typed family needs one lifetime and an explicit equation without additional bounds"));
             }

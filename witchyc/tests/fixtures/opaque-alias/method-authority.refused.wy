@@ -1,0 +1,19 @@
+import console
+trait Readout:
+    fn number(self: &Self) -> U64
+type Wrapper:
+    out: Console<Write>
+impl Readout for Wrapper:
+    fn number(self: &Wrapper) -> U64:
+        return 42
+trait Factory:
+    fn make(self: Self) -> impl Readout
+type Maker:
+    out: Console<Write>
+impl Factory for Maker:
+    fn make(self: Maker) -> impl Readout:
+        let Maker(out) = self
+        return Wrapper(out)
+fn main(out: Console<Write>):
+    let w = Maker(out).make()
+    let n = w.number()

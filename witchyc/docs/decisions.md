@@ -10094,3 +10094,31 @@ predicate validity. It proves store preservation given a valid input
 and successful conversion, assuming a known location for each alias.
 The normal proof pipeline establishes the predicate obligations. A
 fixed bound on an index cannot certify a read after truncation.
+
+### Static method results and scoped captures
+
+Give a method returning `impl Trait` a private associated output,
+applied to its own type and constant binders. The receiver and the
+trait arguments identify the implementation. An inherited default
+uses the equation of the checked default body at that substitution.
+A written override supplies its own representation and must match
+the public bounds and lifetime captures up to binder renaming. Check
+the default independently of which bodies are reached. Keep dynamic
+methods subject to their visible result requirement.
+
+The public result has one position for loans. The names of the
+captured lifetimes and the values of the captured parameters state
+what it can hold. The order of these names has no relationship to
+the order of fields of the private type. Retain the actual borrowed
+type when requesting a hidden family and check the source at each
+call. No such origin is available for an arbitrary storage family.
+Keep the restrictions on moving, discarding and hiding authority.
+
+Propose an opaque layout from a returned expression, following typed
+locals, constructors and helper results under their lexical bindings.
+Bound this search before substituting repeated type arguments. Require
+the checked hidden type to agree in every producer. No syntax hint
+establishes a bound, a lifetime or a right to construct the alias.
+The offline comparison checks selection, publication, supplied
+captures and writes while the result lives. Proving that the compiler
+found all the producers, bounds and actual loans remains separate.

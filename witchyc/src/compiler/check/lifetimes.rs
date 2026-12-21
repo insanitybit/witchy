@@ -902,7 +902,15 @@ pub(super) fn read(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, 
     let _loan_time = crate::compiler::loan_time::span();
     let known = MEMO.with(|m| m.borrow().as_ref().and_then(|m| m.readings.get(&f.name).filter(|(at, _)| *at == f.span).map(|(_, r)| r.clone())));
     if let Some(reading) = known { return Ok(reading); }
-    let reading = match opaque_captures(&f.result, &f.generics) {
+    // The signature's hidden output is a projection after trait
+    // lowering. It can still retain each method input type, including
+    // borrowed data inside a generic argument the receiver did not fix.
+    let projected = if f.required && let a::Type::Named(key, regions) = &f.result
+        && f.projections.iter().any(|p| p.name.starts_with("#return#")
+            && matches!(&p.ty, a::Type::Named(slot, _) if slot == key)) {
+        Some(a::Type::Named("#OpaqueResult".into(), regions.clone()))
+    } else { None };
+    let reading = match opaque_captures(projected.as_ref().unwrap_or(&f.result), &f.generics) {
         Some(captures) => { let mut seen = f.clone(); seen.result = captures; std::rc::Rc::new(read_once(&seen, params, result, shapes, layouts, true)?) }
         None => std::rc::Rc::new(read_once(f, params, result, shapes, layouts, false)?),
     };
@@ -1307,7 +1315,10 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         invariant.push((p, others));
     }
     // The result part by part, where its parts name different lifetimes below the top.
-    let nest = {
+    // An opaque result is one position. The synthetic fields made by
+    // opaque_captures enumerate the allowed inputs, not the fields of
+    // the hidden representation. Check every loan against that position.
+    let nest = if opaque { None } else {
         // `narrow`: a part not looked into (below the depth `nest_of` reads to) may carry only
         // what every lifetime it names allows, not any of them (second review of stage 3, `v5`).
         let resolve = |t: &a::Type, walk: &mut Walk, narrow: bool| -> Option<(Vec<Lifetime>, Vec<String>)> {
@@ -1674,6 +1685,17 @@ fn bound_lifetimes(f: &a::Function, shapes: &Shapes) -> Result<()> {
 fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
     let mut edges = Vec::new();
     if f.projections.is_empty() && !f.bounds.iter().flatten().any(|bound| bound.contains('<')) { return edges; }
+    // A method's private result family can contain its actual type
+    // arguments. Flow is toward this application only. In particular
+    // two applications to independent argument types need not alias.
+    for p in &f.projections {
+        if !p.name.starts_with("#return#") || p.arguments.is_empty() { continue; }
+        let a::Type::Named(slot, _) = &p.ty else { continue };
+        if !f.generics.contains(slot) { continue; }
+        let mut sources = BTreeSet::new();
+        for arg in &p.arguments { tied_in(f, &arg.render(), &mut sources); }
+        for source in sources { edges.push((source, format!("#{slot}"))); }
+    }
     let both = |named: BTreeSet<String>, edges: &mut Vec<(String, String)>| {
         for a in &named { for b in &named { if a != b { edges.push((a.clone(), b.clone())); } } }
     };

@@ -1,0 +1,40 @@
+import console
+trait Readout<T>:
+    fn number(self: Self) -> T
+
+type Link<'s, T>:
+    source: &'s T
+impl<'s, T> Readout<T> for Link<'s, T>:
+    fn number(self: Link<'s, T>) -> T:
+        return *self.source
+
+trait Factory:
+    fn make<'s, T: 'static>(self: &Self, x: &'s T) -> impl Readout<T> + 's:
+        return Link(x)
+    fn tag(self: &Self) -> U64
+
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn tag(self: &Maker) -> U64:
+        return self.n
+
+type Extra:
+    n: U64
+impl Factory for Extra:
+    fn tag(self: &Extra) -> U64:
+        return self.n
+    fn make<'x, V: 'static>(self: &Extra, x: &'x V) -> impl Readout<V> + 'x:
+        return Link(x)
+
+fn read<F: Factory, E: 'static>(f: &F, x: &E) -> E:
+    let item = f.make(x)
+    return item.number()
+fn main(out: Console<Write>):
+    let src = Maker(0)
+    let mut n = 42
+    if read(&Extra(0), &true):
+        out.print_int(read(&src, &n))
+    let item = src.make(&n)
+    out.print_int(item.number())
+    n = 0

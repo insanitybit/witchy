@@ -1,0 +1,24 @@
+import console
+trait Take<T>:
+    fn take(self: Self) -> T
+type Hidden<T>:
+    n: T
+impl<T> Take<T> for Hidden<T>:
+    fn take(self: Hidden<T>) -> T:
+        return self.n
+trait Factory:
+    fn make<T>(self: &Self, n: T) -> impl Take<T>
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn make<A>(self: &Maker, n: A) -> impl Take<A>:
+        return Hidden(n)
+fn read<F: Factory, E>(f: &F, n: E) -> E:
+    let item = f.make(n)
+    return item.take()
+fn leak<'a, 'b, F: Factory>(src: &'a F, other: &'b U64) -> &'a U64:
+    let local = 42
+    let item = src.make(other)
+    return item.take()
+fn main():
+    return

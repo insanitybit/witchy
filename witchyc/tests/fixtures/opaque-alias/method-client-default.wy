@@ -1,0 +1,25 @@
+import console
+import "parts/default.wy"
+
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn seed(self: &Maker) -> U64:
+        return self.n
+
+type Extra:
+    n: U64
+impl Factory for Extra:
+    fn seed(self: &Extra) -> U64:
+        return self.n
+    fn make(self: &Extra) -> impl Readout:
+        return Other(self.n)
+
+fn read<F: Factory>(f: &F) -> U64:
+    let item = f.make()
+    return item.number()
+fn main(out: Console<Write>):
+    let maker = Maker(42)
+    out.print_int(read(&maker))
+    out.print_int(maker.make().number())
+    out.print_int(read(&Extra(42)))

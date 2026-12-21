@@ -2641,7 +2641,30 @@ impl Parser {
         }
         // The method's own type parameters, where it has them, come after these.
         let own = matches!(self.tokens[self.cursor + 1].kind, Kind::Symbol("<"));
-        if own { written.push(token(Kind::Symbol(","))); self.tokens.splice(self.cursor + 2..self.cursor + 2, written); }
+        if own {
+            // Method lifetimes precede every type parameter, including
+            // the receiver and trait inputs inserted here. Keep each
+            // outlives clause with its binder.
+            let mut at = self.cursor + 2;
+            while matches!(self.tokens.get(at).map(|t| &t.kind), Some(Kind::Lifetime(_))) {
+                at += 1;
+                while matches!(self.tokens.get(at).map(|t| &t.kind),
+                    Some(Kind::Symbol(":" | "+") | Kind::Lifetime(_))) { at += 1; }
+                if !matches!(self.tokens.get(at).map(|t| &t.kind), Some(Kind::Symbol(","))) {
+                    // On malformed input keep the missing separator for
+                    // generic_list to diagnose.
+                    if matches!(self.tokens.get(at).map(|t| &t.kind), Some(Kind::Symbol(">"))) {
+                        written.insert(0, token(Kind::Symbol(",")));
+                    }
+                    break;
+                }
+                at += 1;
+            }
+            if !matches!(self.tokens.get(at).map(|t| &t.kind), Some(Kind::Symbol(">"))) {
+                written.push(token(Kind::Symbol(",")));
+            }
+            self.tokens.splice(at..at, written);
+        }
         else { written.insert(0, token(Kind::Symbol("<"))); written.push(token(Kind::Symbol(">"))); self.tokens.splice(self.cursor + 1..self.cursor + 1, written); }
     }
     /// What a default method parsed so (`default_method_tokens`) is: the function that holds

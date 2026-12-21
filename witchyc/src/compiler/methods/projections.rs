@@ -422,7 +422,7 @@ pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &BTree
 // returned by d.table() carries D.Table through further calls.
 struct Uses<'a, 'b> {
     f: &'a a::Function,
-    locals: Vec<(&'a str, Option<String>)>,
+    locals: Vec<(&'a str, Option<String>, Option<a::Type>)>,
     paths: Paths,
     applications: Vec<a::Type>,
     families: bool,
@@ -474,7 +474,10 @@ impl<'a> Uses<'a, '_> {
                         self.annotation(ty)?;
                         path = named(ty).map(str::to_owned);
                     }
-                    self.locals.push((name, path));
+                    let actual = if self.families {
+                        ty.clone().or_else(|| self.operand(value, &path))
+                    } else { None };
+                    self.locals.push((name, path, actual));
                 }
                 S::If { condition, yes, no, .. } => {
                     self.value(condition)?;
@@ -492,7 +495,7 @@ impl<'a> Uses<'a, '_> {
                     self.value(value)?;
                     for arm in arms {
                         let start = self.locals.len();
-                        self.locals.extend(arm.binding.iter().chain(&arm.open).map(|n| (n.as_str(), None)));
+                        self.locals.extend(arm.binding.iter().chain(&arm.open).map(|n| (n.as_str(), None, None)));
                         self.block(&arm.body)?;
                         self.locals.truncate(start);
                     }
@@ -520,7 +523,7 @@ impl<'a> Uses<'a, '_> {
         use a::Expression as E;
         match &e.kind {
             E::Name(n) => {
-                if let Some((_, path)) = self.locals.iter().rev().find(|(l, _)| *l == n) {
+                if let Some((_, path, _)) = self.locals.iter().rev().find(|(l, ..)| *l == n) {
                     return Some(path.clone());
                 }
                 Some(self.f.parameters.iter().find(|(p, _)| p == n).and_then(|(_, t)| named(t)).map(str::to_owned))
@@ -555,8 +558,8 @@ impl<'a> Uses<'a, '_> {
                     let path = self.value(x)?;
                     let mut given = Vec::new();
                     for arg in args {
-                        let arg = self.value(arg)?;
-                        if self.families { given.push(arg); }
+                        let found = self.value(arg)?;
+                        if self.families { given.push(self.operand(arg, &found)); }
                     }
                     self.method(path?, method, args.len(), &given)
                 }
@@ -572,6 +575,31 @@ impl<'a> Uses<'a, '_> {
         }
     }
 
+    // A receiver path follows through references. A type argument
+    // preserves the actual type, including the reference itself.
+    fn operand(&self, e: &a::Expr, path: &Option<String>) -> Option<a::Type> {
+        use a::{Expression as E, Type as T};
+        match &e.kind {
+            E::Name(n) => {
+                if let Some((_, _, ty)) = self.locals.iter().rev().find(|(k, ..)| *k == n) {
+                    return ty.clone();
+                }
+                if let Some((_, ty)) = self.f.parameters.iter().find(|(k, _)| k == n) {
+                    return Some(ty.clone());
+                }
+            }
+            E::Labelled(_, inner) | E::Unary("move", inner) => return self.operand(inner, path),
+            E::Unary("&" | "&mut", inner) => {
+                let mutable = matches!(&e.kind, E::Unary("&mut", _));
+                return Some(T::borrow(mutable, self.operand(inner, path)?));
+            }
+            E::Bool(_) => return Some(T::Named("Bool".into(), vec![])),
+            E::Integer(_) => return Some(T::Named("U64".into(), vec![])),
+            _ => {}
+        }
+        Some(T::Named(path.clone()?, Vec::new()))
+    }
+
     // Follow stored fields through named applications in the caller's
     // scope. Use each record's own formals when descending a layer.
     fn field_path(&self, mut e: &a::Expr) -> Option<String> {
@@ -581,7 +609,7 @@ impl<'a> Uses<'a, '_> {
             e = base;
         }
         let a::Expression::Name(name) = &e.kind else { return None };
-        if self.locals.iter().any(|(n, _)| *n == name) { return None; }
+        if self.locals.iter().any(|(n, ..)| *n == name) { return None; }
         let mut ty = self.f.parameters.iter().find(|(n, _)| n == name)?.1.clone();
         for field in fields.into_iter().rev() {
             while let a::Type::Borrow { inner, .. } = ty { ty = *inner; }
@@ -598,7 +626,7 @@ impl<'a> Uses<'a, '_> {
         named(&ty).map(str::to_owned)
     }
 
-    fn method(&mut self, mut path: String, written: &str, args: usize, given: &[Option<String>]) -> Option<Option<String>> {
+    fn method(&mut self, mut path: String, written: &str, args: usize, given: &[Option<a::Type>]) -> Option<Option<String>> {
         let method = super::bound_name(written);
         let mut parts = path.split('.');
         let root = parts.next()?;
@@ -618,7 +646,10 @@ impl<'a> Uses<'a, '_> {
             Some((b, decl, decl.methods.iter().find(|m| m.name == method)?))
         });
         let (bound, decl, sig) = matches.next()?;
-        if matches.next().is_some() || sig.parameters.len() != args + 1 || decl.defaults.iter().any(|n| n == method) { return None; }
+        if matches.next().is_some() || sig.parameters.len() != args + 1 { return None; }
+        // A default can be overridden. Its application still needs the
+        // family named by the trait signature, even when the remaining
+        // caller analysis must fall back to complete projections.
         if self.families && decl.outputs.iter().any(|o| !o.parameters.is_empty()) {
             let mut map = super::families::arguments(sig, written, 1, given)?;
             map.insert("Self".into(), a::Type::Named(path.clone(), vec![]));
@@ -631,7 +662,7 @@ impl<'a> Uses<'a, '_> {
                 super::families::collect(&mut self.applications, &super::for_type(ty, &map));
             }
         }
-        if !decl.generics.is_empty() || !sig.generics.is_empty() { return None; }
+        if !decl.generics.is_empty() || !sig.generics.is_empty() || decl.defaults.iter().any(|n| n == method) { return None; }
         // The lifted method takes its trait's immediate output slots.
         // Only an actual use of an output demands the next level.
         for item in &decl.outputs {
@@ -671,10 +702,11 @@ impl<'a> Uses<'a, '_> {
             Some(if tail.is_empty() { base.clone() } else { format!("{base}.{tail}") })
         };
         if super::projects(&f.bounds, self.clients.traits) {
+            let operands = args.iter().zip(&actual).map(|(arg, path)| self.operand(arg, path)).collect::<Vec<_>>();
             let visited = self.clients.visit(i, self.depth + 1);
             let needs = &self.clients.paths[i];
             if self.families && !needs.applications.is_empty()
-                && let Some(map) = super::families::arguments(f, written, 0, &actual) {
+                && let Some(map) = super::families::arguments(f, written, 0, &operands) {
                 for ty in &needs.applications {
                     super::families::collect(&mut self.applications, &super::for_type(ty, &map));
                 }

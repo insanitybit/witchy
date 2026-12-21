@@ -209,16 +209,22 @@ Here `Counter` implements `Iterator` with `Item = U64`. Users of
 private to the representation. Two aliases with the same bounds and
 representation still name different types.
 
-Define the representation in the alias's module. At least one producer
-must return a record constructor directly or call a function with a
-concrete result. Give each producer the alias parameters in order.
-Another function can accept a `Numbers` and return it unchanged.
+Define the representation in the alias's module. Give each producer
+the alias parameters in order. The compiler needs enough information
+from one return to reserve a layout. A record constructor, a typed
+local or a helper's result can establish that layout, including in an
+arm of a branch. It follows local initializers with a bounded search.
+Give the returned local a type if the search cannot determine one.
+Every producer and every return still has to agree on one hidden type
+at each substitution. Another function may accept a `Numbers` and
+return it unchanged.
 Name a borrowed capture explicitly, as in
 `type Reading<'a> = impl Read + 'a`. A caller keeps that input lent
 through the last use of the result, including after forwarding it.
 
-For a required, statically dispatched method, write the bounds in the
-trait and repeat them in each impl.
+On a statically dispatched method, write the bounds in the trait.
+A required method and an overridable default can both return
+`impl Trait`. Repeat the same bounds and captures on a written implementation.
 
 ```wy
 trait Factory:
@@ -232,6 +238,35 @@ return `Self.Made<'s>` instead. An impl can then give
 `type Made<'s> = impl Readout + 's`. The examples in
 [the opaque fixtures](../tests/fixtures/opaque-alias/) exercise both
 forms with two different borrowing records.
+
+A method may also introduce type and constant parameters. In this
+[example](../tests/fixtures/opaque-alias/method-lend.wy), `Link` holds
+a reference to the argument. `Readout<T>` consumes it to read a `T`.
+
+```wy
+trait Factory:
+    fn make<'s, T: 'static>(self: &Self, x: &'s T) -> impl Readout<T> + 's:
+        return Link(x)
+    fn tag(self: &Self) -> U64
+```
+
+Here `'s` keeps `x` borrowed. The receiver's outer borrow can end at
+the call. A hidden result may also store values of the captured type
+parameters. Those values can themselves contain loans. A caller that
+returns a borrowed value extracted through a generic receiver must
+allow for the loans held inside that receiver. See
+[an outlives bound](../tests/fixtures/opaque-alias/method-reborrow.wy)
+and [a static receiver type](../tests/fixtures/opaque-alias/method-param-static.wy).
+
+The default is checked even when every implementation overrides it.
+Its private result family depends on the receiver, the trait inputs
+and the method inputs. An override can choose another representation.
+For example a [length parameter](../tests/fixtures/opaque-alias/method-const-consume.wy)
+selects the size of a private array. A Boolean cannot fill a length slot.
+The interface must expose `Discard` for a result that requires cleanup.
+See [automatic cleanup](../tests/fixtures/opaque-alias/method-cleanup-auto.wy)
+and [explicit cleanup](../tests/fixtures/opaque-alias/method-cleanup.wy).
+An opaque result cannot hide authority or appear on a `dyn trait`.
 
 An opaque alias can hide the reply from a database adapter. In
 [the adapter](../tests/fixtures/traits/parts/adapter.wy), the

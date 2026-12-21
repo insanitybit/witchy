@@ -1,0 +1,30 @@
+import console
+trait Number:
+    fn value(self: &Self) -> U64
+type Hidden<T>:
+    n: T
+impl<T: Number> Number for Hidden<T>:
+    fn value(self: &Hidden<T>) -> U64:
+        return self.n.value()
+type Meter:
+    n: U64
+impl Number for Meter:
+    fn value(self: &Meter) -> U64:
+        return self.n
+trait Factory:
+    fn make<T: Number>(self: &Self, n: T) -> impl Number:
+        return Hidden(n)
+    fn extra(self: &Self) -> U64
+type Maker:
+    n: U64
+impl Factory for Maker:
+    fn make<E: Number + Factory>(self: &Maker, n: E) -> impl Number:
+        return Hidden(n)
+    fn extra(self: &Maker) -> U64:
+        return self.n
+fn read<F: Factory, E: Number>(f: &F, n: E) -> U64:
+    let item = f.make(n)
+    return item.value()
+fn main(out: Console<Write>):
+    let maker = Maker(0)
+    out.print_int(read(&maker, Meter(42)))

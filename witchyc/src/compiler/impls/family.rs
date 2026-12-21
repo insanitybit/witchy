@@ -57,10 +57,11 @@ impl Family {
         {
             return Err(fail("a copied associated family or array element cannot hold an owner parameter"));
         }
-        if layouts.lends(ty) || matches!(ty, Ty::Borrow { .. }) {
+        let captured = name.starts_with("#return#") && body.names_lifetime();
+        if !captured && (layouts.lends(ty) || matches!(ty, Ty::Borrow { .. })) {
             return Err(fail("a borrowing family output needs a lifetime origin"));
         }
-        layouts.associated_argument(ty, *any, false)?;
+        layouts.associated_argument(ty, *any, captured)?;
         let kinds = params.iter().map(|(_, k)| *k).collect();
         Ok(Family { name: name.to_string(), kinds, shared, body: ty, any: *any })
     }
@@ -69,6 +70,10 @@ impl Family {
         if inputs.len() != self.kinds.len() {
             return Err(error(format!("wrong argument count for associated family `{}`", self.name)));
         }
+        // The hidden output of a static method takes its own function
+        // inputs and carries their loan origins. A public storage
+        // equation has no such tie to an application.
+        let captured = self.name.starts_with("#return#");
         for (&arg, &kind) in inputs.iter().zip(&self.kinds) {
             if let Some(expected) = kind.scalar() {
                 if !matches!(arg, Ty::Param { .. }) && !types.constant(arg).is_some_and(|t| t.kind() == expected) {
@@ -76,10 +81,10 @@ impl Family {
                 }
                 continue;
             }
-            if types.lends(arg) || matches!(arg, Ty::Borrow { .. }) {
+            if !captured && (types.lends(arg) || matches!(arg, Ty::Borrow { .. })) {
                 return Err(error("a borrowed family argument needs a lifetime origin".into()));
             }
-            types.function_argument(arg, kind == FamilyKind::Any, false)?;
+            types.function_argument(arg, kind == FamilyKind::Any, captured)?;
         }
         given.extend_from_slice(inputs);
         let actual = types.substitute(self.body, IMPL, &given)?;
@@ -88,7 +93,7 @@ impl Family {
                 .ok_or_else(|| error("a lending family needs a referenceable element".into()))?;
             Ty::Borrow { mutable: false, pointee }
         } else { actual };
-        types.associated_argument(actual, self.any, self.shared)?;
+        types.associated_argument(actual, self.any, self.shared || captured)?;
         Ok(actual)
     }
 }

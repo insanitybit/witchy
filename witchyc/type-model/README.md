@@ -70,9 +70,16 @@ from impl headers or cover reference validity after lowering.
 `Opaque.lean` checks that at a given declaration and argument list,
 each producer gives the same representation and all required witnesses.
 `sound`, `agree` and `distinct` prove those properties of publication.
-Resolved types and witnesses are inputs. The fragment does not verify
-trait implementations, the layout choice, lifetime capture or the
-translation of a method result into an associated output.
+`OpaqueResult.Method` distinguishes the public trait, method, receiver
+and argument lists from the body supplying an equation. `selected`
+checks the default even in the presence of an override. `obligations`
+and `preserves` cover publication, capabilities, cleanup, permitted
+sources and writes. `identity` recovers the public head. The 216
+`opaque-v1` rows compare rejection or the selected body, hidden
+representation and public type argument for two source parameters.
+Resolved types, witnesses and loan origins are inputs. Establishing
+that the source produces those facts, that callees respect contracts
+and that the compiler preserves them through lowering remains open.
 
 `Family.lean` separates receiver and trait inputs from the binders of
 a selected family. Each application checks one ordered list of elements,
