@@ -1,0 +1,8 @@
+import console
+import option
+
+gen fn log<const N: U64>(output: &Console<Write>) -> U64:
+    yield N
+
+fn main(console: Console<Write>):
+    console.print_int(1)

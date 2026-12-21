@@ -1,0 +1,13 @@
+import console
+import option
+
+gen fn count<const N: U64>(start: U64) -> U64 where N >= 4:
+    yield N
+    yield start
+
+fn show<const M: U64>(out: &Console<Write>):
+    for i in count<M>(1):
+        out.print_int(i)
+
+fn main(console: Console<Write>):
+    show<7>(&console)

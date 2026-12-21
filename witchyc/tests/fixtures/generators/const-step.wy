@@ -1,0 +1,11 @@
+import console
+import option
+
+gen fn count<const N: U64>(start: U64) -> U64 where N >= 4:
+    for i in 0..N:
+        yield start + i
+
+fn main(console: Console<Write>):
+    let mut c = count<5>(4)
+    while let Some(n) = c.next():
+        console.print_int(n)

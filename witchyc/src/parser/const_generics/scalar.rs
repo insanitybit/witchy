@@ -48,7 +48,7 @@ impl Pattern {
         }
         if at == 0 || word(tokens.get(at-1)) != Some("fn")
             || !(symbol(tokens.get(at+1), "(") || symbol(tokens.get(at+1), "<"))
-            || tokens[..at].iter().any(|t| word(Some(t)) == Some("gen")) {
+        {
             return false;
         }
         true

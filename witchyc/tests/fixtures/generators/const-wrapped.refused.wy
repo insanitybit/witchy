@@ -1,0 +1,13 @@
+import console
+import option
+
+type Wrapped<const N: U64>:
+    log: Console<Write>
+    data: [U64; N]
+
+gen fn words<const N: U64>(w: &Wrapped<N>) -> U64:
+    for i in 0..N:
+        yield w.data[i]
+
+fn main(console: Console<Write>):
+    console.print_int(0)

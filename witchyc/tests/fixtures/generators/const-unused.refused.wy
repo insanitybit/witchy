@@ -1,0 +1,9 @@
+import console
+import option
+
+gen fn count<const N: U64>(start: U64) -> U64:
+    for i in 0..N:
+        yield false
+
+fn main(console: Console<Write>):
+    console.print_int(42)

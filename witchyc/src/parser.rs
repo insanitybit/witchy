@@ -1592,6 +1592,18 @@ impl Parser {
         self.take();
         Ok(n)
     }
+    // A state record stores the constructor's parameters across yields.
+    // Keep their kinds and predicates when its fields use open lengths.
+    // A scalar slot cannot be checked as an unconstrained type argument.
+    fn generator_parameters(&mut self, name: &str, f: &Function, span: &std::ops::Range<usize>) {
+        if !f.bounds.iter().any(|list| const_generics::scalar_bound(list).is_some()) { return; }
+        self.data_bounds.push(DataBounds {
+            predicates: f.predicates.clone(), type_defaults: Vec::new(),
+            name: name.to_owned(), arity: f.generics.len(), parameters: f.generics.clone(),
+            any: f.any.clone(), bounds: f.bounds.clone(), projections: Vec::new(), span: span.clone(),
+        });
+    }
+
     fn declaration(&mut self) -> Result<Declaration, Diagnostic> { self.declaration_in(false,false) }
     fn declaration_in(&mut self, test_entry: bool, original: bool) -> Result<Declaration, Diagnostic> {
         self.generic_scope.clear();
@@ -1743,6 +1755,7 @@ impl Parser {
             // the source's (`Program::inline_generators`, under `name#adapter`).
             if crate::compiler::inline_generator::adapter(&function).is_some() { self.inline_generators.entry(format!("{}{}", function.name, crate::compiler::inline_generator::ADAPTER)).or_default().push(function.clone()); }
             let written = function.clone();
+            self.generator_parameters(&made, &function, &at);
             let generator::Desugared { record, constructor, impls: methods, deferred, .. } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
             if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: None, first_mark: 0 }); }
             self.generators.push((made.clone(), at.clone()));
@@ -2092,6 +2105,7 @@ impl Parser {
                     function.lifetimes.types = lifetimes.types.iter().chain(&its.types).cloned().collect();
                     if own.0.is_empty() && generics.is_empty() && generator::inlinable(&function) { self.inline_generators.entry(format!("{owner}.{}", function.name)).or_default().push(function.clone()); }
                     let written = function.clone();
+                    self.generator_parameters(&made, &function, &at);
                     let generator::Desugared { record, mut constructor, impls: state_methods, deferred, .. } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
                     if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: Some(own.clone()), first_mark: 0 }); }
                     (constructor.generics, constructor.any, constructor.bounds) = own;

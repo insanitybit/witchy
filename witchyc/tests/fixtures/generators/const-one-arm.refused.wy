@@ -1,0 +1,15 @@
+import console
+import option
+
+gen fn count<const N: U64, const Reverse: Bool>(start: U64) -> U64:
+    static if Reverse:
+        yield N
+    static else:
+        yield false
+
+fn run<const N: U64>(console: &Console<Write>):
+    for i in count<N, true>(4):
+        console.print_int(i)
+
+fn main(console: Console<Write>):
+    run<9>(&console)

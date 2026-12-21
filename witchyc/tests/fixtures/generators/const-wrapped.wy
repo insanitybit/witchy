@@ -1,0 +1,14 @@
+import console
+import option
+
+type Wrapped<const N: U64>:
+    data: [U64; N]
+
+gen fn words<const N: U64>(w: &Wrapped<N>) -> U64:
+    for i in 0..N:
+        yield w.data[i]
+
+fn main(console: Console<Write>):
+    let x: Wrapped<3> = Wrapped<3>([4,5,6])
+    for word in words(&x):
+        console.print_int(word)

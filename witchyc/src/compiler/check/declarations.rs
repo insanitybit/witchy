@@ -69,44 +69,6 @@ pub(super) fn declarations(
     // A grantable capability is policy data the run hands in: it may hold no authority
     // (granting it can never be a disguised `Net`), and in this first version its fields are
     // numbers and Bools, which the run can give by value.
-    // A generator keeps its arguments between steps and can be handed on: it holds no
-    // authority, not even a reference to some (docs/wasm-generators.md).
-    for (name, at) in &program.generators {
-        layouts.generators.insert(name.clone());
-        // A generic generator (`gen fn all<G: Brand>`) has no concrete record to look at: its
-        // fields are read as written with each type parameter `U64`, which lays out wherever a
-        // type parameter may stand. A type argument never holds authority (semantic_types,
-        // `argument`), so what could is in the fields themselves. A field that still has no
-        // layout is refused, not passed (review: `Wrap<()>` failed to lay out and was let by).
-        let declared = program.declarations.iter().find_map(|d| match d { a::Declaration::Record { name: n, generics, fields, .. } if n == name && !generics.is_empty() => Some((generics.clone(), fields.clone())), _ => None });
-        if let Some((generics, fields)) = declared {
-            fn unit(t: &a::Type, generics: &[String]) -> a::Type {
-                match t {
-                    a::Type::Named(n, args) if args.is_empty() && generics.contains(n) => a::Type::Named("U64".into(), Vec::new()),
-                    a::Type::Named(n, args) => a::Type::Named(n.clone(), args.iter().map(|t| unit(t, generics)).collect()),
-                    a::Type::Borrow { mutable, inner, lifetime } => a::Type::Borrow { mutable: *mutable, inner: Box::new(unit(inner, generics)), lifetime: lifetime.clone() },
-                    a::Type::Slice(inner) => a::Type::Slice(Box::new(unit(inner, generics))),
-                    a::Type::Array { element, length } => a::Type::Array { element: Box::new(unit(element, generics)), length: *length },
-                    a::Type::Record(fields) => a::Type::Record(fields.iter().map(|(n, t)| (n.clone(), unit(t, generics))).collect()),
-                    a::Type::Union(tags) => a::Type::Union(tags.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| unit(t, generics)))).collect()),
-                    a::Type::Unit | a::Type::Lifetime(_) => t.clone(),
-                }
-            }
-            for (_, t) in &fields {
-                let concrete = layouts.ty(&unit(t, &generics));
-                if concrete.as_ref().map_or(true, |ty| layouts.authority_in(*ty, 0)) {
-                    let shown = name.split('@').next().unwrap_or(name);
-                    return Err(Diagnostic::new("W0401", at.clone(), format!("the generator type `{shown}` would hold authority: a `gen fn` takes no capability, nor a reference to one")));
-                }
-            }
-            continue;
-        }
-        let ty = layouts.named_record(name).ok_or_else(|| error("generator type missing"))?;
-        if layouts.authority_in(ty, 0) {
-            let shown = name.split('@').next().unwrap_or(name);
-            return Err(Diagnostic::new("W0401", at.clone(), format!("the generator type `{shown}` would hold authority: a `gen fn` takes no capability, nor a reference to one")));
-        }
-    }
     for name in &program.grantable {
         let shown = name.split('@').next().unwrap_or(name);
         let refuse = |why: &str| Diagnostic::new("W0401", 0..0, format!("grantable capability `{shown}` {why}"));

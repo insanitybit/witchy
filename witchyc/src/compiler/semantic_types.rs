@@ -2197,7 +2197,12 @@ impl Types {
         else { self.generic_records.push(found as u32); }
         // A `gen fn`'s record keeps its locals between steps, and the generator is a value that
         // is returned and moved into a `for`: a `!Move` local cannot be kept there.
-        let kept_by=self.generator_spans.get(&name).cloned();
+        let kept_by = self.generator_spans.get(&name).cloned();
+        // The constructor names the state at its own parameters, even
+        // if unused. Check authority on that declaration. An actual
+        // callable argument may itself hold a capability. Ordinary call
+        // checking and wasm-caps account for that at the call site.
+        let declared_state = kept_by.is_some() && args.iter().all(|t| matches!(t, Ty::Param { .. }));
         let args = expanded.as_deref().unwrap_or(args);
         let fields=self.definitions[id].fields.clone().into_iter().map(|(field,t)| match self.materialize(&t,args) {
             Ok(ty)=>Ok(Field { name:field, ty }),
@@ -2207,6 +2212,14 @@ impl Types {
             }
             Err(e)=>Err(e),
         }).collect::<Result<Vec<_>>>()?;
+        // Check the actual state at formation, including each abstract
+        // constructor result. Substituting U64 for every parameter loses
+        // both scalar lengths and the distinction between a slot and its
+        // element. Open arrays reach their element through components().
+        if declared_state && let Some(at) = kept_by && fields.iter().any(|f| self.authority_in(f.ty, 0)) {
+            let shown = name.split('@').next().unwrap_or(&name);
+            return Err(Diagnostic::new("W0401", at, format!("the generator type `{shown}` would hold authority: a `gen fn` takes no capability, nor a reference to one")));
+        }
         // A record field may be a reference to a value that holds references (`&'a Node<'a>`,
         // `&'a mut Vec<&'b T>`) or a sum that holds `&` references (`Option<&'a Node<'a>>`, as a
         // generator's kept `Option` of a copy is), or one that holds a `&mut`, which is moved in.

@@ -289,17 +289,27 @@ cannot select an implementation. Nor may two declarations use
 disjoint conditions to claim the same header. See
 [conditional-overlap.refused.wy](../tests/fixtures/const-generics/conditional-overlap.refused.wy).
 
-## Remaining expansion
+## Generators
 
-A generator can still need separate expansion. So can a declaration
-that depends on one. Such a declaration is a pattern. The compiler writes it out once for each
-list of values the program uses it with before parsing. For these
-patterns it checks size expressions even when unused, but checking
-the remaining body still requires an instantiation.
+```
+gen fn each<const N: U64>(x: &[U64; N]) -> U64:
+    for i in 0..N:
+        yield x[i]
+```
 
-A use inside a pattern is written out with it, so patterns may use one another and
-themselves (`square<N>` returns a `Grid<U64, N, N>`). A program writes patterns out at most
-4096 times.
+The length is available in the body and in the saved state. A call
+like `each(&xs)` can infer it from the array. If the length is
+`N + 1`, the same check can solve for N and check the generator's
+`where` clause. A caller that forwards another parameter must
+establish the bound for every value it accepts.
+
+A generator undergoes checking even when unused. Each possible
+`static if` arm must yield values of the declared type. A saved
+borrow stays tied to the input across steps. See
+[an inferred length](../tests/fixtures/generators/const-offset.wy),
+[a bad yield](../tests/fixtures/generators/const-one-arm.refused.wy),
+[mutable elements](../tests/fixtures/generators/const-loan.wy) and
+[an overlapping write](../tests/fixtures/generators/const-loan.refused.wy).
 
 ## Impls
 

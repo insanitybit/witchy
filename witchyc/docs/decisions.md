@@ -9943,3 +9943,23 @@ at a checked call. Exact matching of trait heads and offline loan
 translation do not have the same evidence. In particular, the open
 array in const-generics/array-guard.wy and the calls that need its
 symbolic parameter must remain outside the current loan model.
+
+### Scalar arguments of a language generator
+
+Check a generator with scalar inputs at declaration time, including
+its possible static arms. The constructor, state record and methods
+share those inputs. Form the state under the generator's bounds.
+An open length can be a slot, an affine expression or a value after
+substitution. Its kind and range follow the same rules at each use.
+
+Check the declared generator state for authority at record formation.
+The constructor applies the state to its own parameters even when
+unused. This reaches the elements of open arrays and the contents of
+a bounded wrapper without inventing a layout. The callable argument
+rule still permits a closure holding authority where the function
+bound allows it. Report its capabilities at the instantiation.
+
+The stricter cases in generators/kept-inline-part-whole.refused.wy
+and generators/kept-mutable-beside.refused.wy remain. Neither a
+constant length nor a type equation supplies evidence for reassembling
+a split local or preserving the parent of a live reborrow across steps.

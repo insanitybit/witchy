@@ -1,0 +1,14 @@
+import console
+import option
+
+gen fn positions<const N: U64>(xs: &mut [U64; N]) -> &mut U64:
+    for i in 0..N:
+        yield &mut xs[i]
+
+fn main(console: Console<Write>):
+    let mut xs: [U64; 3] = [2, 3, 4]
+    let mut it = positions(&mut xs)
+    while let Some(x) = it.next():
+        *x += 4
+    console.print_int(xs[0])
+    console.print_int(xs[2])

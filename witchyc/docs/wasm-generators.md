@@ -56,8 +56,11 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   values: numbers, records (`generators/yield-record.wy`), and references or values that
   hold one (below). A `gen fn` may be generic, and a generator
   method of a generic impl takes the impl's type parameters: the record is generic over them
-  (`generators/generic*.wy`); its fields are checked for authority as written, each type
-  parameter read as `()` (`generic-capability.refused.wy`). Arguments may also be shared references
+  (`generators/generic*.wy`). The state also keeps
+  [const parameters](wasm-const-generics.md#generators) and their bounds.
+  The authority check follows the fields with their own declared parameters,
+  including elements of arrays whose lengths are still open
+  (`generators/const-wrapped.refused.wy`). Arguments may also be shared references
   and slices: `gen fn evens(items: &[U64]) -> U64` walks a container, and the generator then
   keeps what it borrows lent while it is in use (`generators/over-slice.wy`, `over-vec.wy`,
   `over-slice-changed.refused.wy`, `over-slice-escape.refused.wy`). One may be a `&mut`: the

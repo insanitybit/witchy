@@ -349,6 +349,21 @@ impl Types {
 
     fn require_trait(&mut self, impls: &Impls, ty: Ty, name: &str, inputs: &[Ty], bound: &str, required: Option<&ConstInterval>, universal: bool, depth: usize) -> Result<()> {
         if depth > 32 { return Err(error("data bounds are nested too deeply")); }
+        // A scalar predicate, including an interval inherited by a
+        // generator state, has the same meaning at either level. There
+        // is no source impl to select for the internal kind marker.
+        if let Some(kind) = name.strip_prefix("Witchy#Const") {
+            if self.scalar_kind(ty) != Some(kind) || !inputs.is_empty() {
+                return Err(error("cannot establish scalar prerequisite of the impl"));
+            }
+            if let Some(r) = required && (r.item != "VALUE" || !self.scalar_fits(ty, r)?) {
+                if depth == 0 {
+                    return Err(error(format!("cannot establish scalar range {}..={} to form this type", r.lo, r.hi)));
+                }
+                return Err(error("cannot establish scalar range of the impl"));
+            }
+            return Ok(());
+        }
         let scope = self.formation_scope(ty).or_else(|| {
             // Only inspect the environment belonging to a slot of this
             // application. Names shared with an earlier function prove
@@ -413,13 +428,6 @@ impl Types {
                 let [rhs] = inputs.as_slice() else { return Err(error("invalid size comparison in impl")); };
                 if !self.entails_size(receiver, op, *rhs)? {
                     return Err(error(format!("cannot establish the size relation `{op}` for `{}`", found.header)));
-                }
-            } else if let Some(kind) = premise.name.strip_prefix("Witchy#Const") {
-                if self.scalar_kind(receiver) != Some(kind) || !inputs.is_empty() {
-                    return Err(error("cannot establish scalar prerequisite of the impl"));
-                }
-                if let Some(r) = premise.interval.as_deref() && (r.item != "VALUE" || !self.scalar_fits(receiver, r)?) {
-                    return Err(error("cannot establish scalar range of the impl"));
                 }
             } else {
                 self.require_trait(impls, receiver, &premise.name, &inputs, &premise.name,

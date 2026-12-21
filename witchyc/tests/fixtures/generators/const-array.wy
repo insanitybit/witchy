@@ -1,0 +1,11 @@
+import console
+import option
+
+gen fn each<const N: U64>(x: &[U64; N]) -> U64:
+    for i in 0..N:
+        yield x[i]
+
+fn main(console: Console<Write>):
+    let xs: [U64; 3] = [7, 8, 9]
+    for i in each(&xs):
+        console.print_int(i)
