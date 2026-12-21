@@ -1,0 +1,23 @@
+import console
+trait Convert<K>:
+    fn convert(self: &Self, key: K) -> U64
+trait Source<K>:
+    type Item: Convert<K>
+    fn item(self: &Self, key: K) -> Self.Item
+type Cell:
+    n: U64
+impl Convert<U64> for Cell:
+    fn convert(self: &Cell, key: U64) -> U64:
+        self.n + key
+type Store:
+    n: U64
+impl Source<U64> for Store:
+    type Item = Cell
+    fn item(self: &Store, key: U64) -> Cell:
+        Cell(self.n)
+fn read<S: Source<X>, X>(s: &S, key: X) -> U64:
+    let item = s.item(key)
+    item.convert(key)
+fn main(console: Console<Write>):
+    let s = Store(40)
+    console.print_int(read(&s, 2))

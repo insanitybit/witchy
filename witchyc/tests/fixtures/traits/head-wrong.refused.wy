@@ -1,0 +1,18 @@
+trait Convert<K>:
+    fn convert(self: &Self, key: K) -> U64
+trait Source<K>:
+    type Item: Convert<K>
+    fn item(self: &Self, key: K) -> Self.Item
+type Cell:
+    n: U64
+impl Convert<Bool> for Cell:
+    fn convert(self: &Cell, key: Bool) -> U64:
+        self.n
+type Store:
+    n: U64
+impl Source<U64> for Store:
+    type Item = Cell
+    fn item(self: &Store, key: U64) -> Cell:
+        Cell(self.n)
+fn main():
+    return

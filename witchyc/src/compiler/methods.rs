@@ -233,6 +233,18 @@ fn kinds(output: &a::AssociatedType) -> Vec<String> {
     bounds
 }
 
+/// Read the output guarantee in the receiver's scope. Trait arguments
+/// and equality bindings must be substituted together.
+fn instantiate_bounds(bounds: &mut [String], names: &BTreeMap<String, a::Type>) -> Result<(), Diagnostic> {
+    for bound in bounds.iter_mut().filter(|b| b.contains('<')) {
+        let (head, inputs, bindings) = crate::parser::parse_bound(bound)?;
+        let terms = inputs.iter().map(|t| for_type(t, names)).chain(bindings.into_iter().map(|(key, ty)|
+            a::Type::Named(format!("={key}"), vec![for_type(&ty, names)]))).collect();
+        *bound = a::Type::Named(head, terms).render();
+    }
+    Ok(())
+}
+
 /// Whether any bound here may give or bind an associated type.
 fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
     bounds.iter().flatten().any(|bound| bound.contains(" = ") || bound.starts_with('.') || traits.get(bound_name(bound)).is_some_and(|t| !t.outputs.is_empty()))
@@ -338,6 +350,11 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
                     any.push(output.any);
                     // What `where` clauses ask of it (`I.Item: Show`) are this parameter's bounds.
                     let mut asked = kinds(output);
+                    if asked.iter().any(|bound| bound.contains('<')) {
+                        let mut names = BTreeMap::from([("Self".to_owned(), a::Type::Named(generics[*parameter].clone(), Vec::new()))]);
+                        names.extend(traits[trait_name].generics.iter().cloned().zip(arguments.iter().cloned()));
+                        instantiate_bounds(&mut asked, &names)?;
+                    }
                     clauses.retain(|(of, traits)| {
                         if *of != spelled || shared { return true; }
                         for bound in traits { if !asked.contains(bound) { asked.push(bound.clone()); } }
@@ -386,6 +403,15 @@ fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>) -> Re
     f.nosuspend.extend(std::iter::repeat_n(false, f.generics.len() - before));
     f.projections = projections;
     written.function(f)
+}
+
+fn requirement(item: &a::AssociatedType, trait_name: &str, output: &a::Type, receiver: &a::Type, args: &[a::Type]) -> String {
+    let mut given = vec![output.render()];
+    if item.bounds.iter().any(|b| b.contains('<')) {
+        given.push(receiver.render());
+        given.extend(args.iter().map(a::Type::render));
+    }
+    format!("{trait_name}#requires#{}<{}>", item.name, given.join(", "))
 }
 
 /// A trait method's contract is every implementation's: `method` proves the trait's clauses (and
@@ -615,17 +641,21 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     // supertraits, reject cyclic derivations before expanding any signatures.
     for (name, declared) in &traits {
         for item in declared.outputs.iter().filter(|o| !o.bounds.is_empty()) {
-            let mut pending: Vec<&str> = item.bounds.iter().map(String::as_str).collect();
+            for bound in &item.bounds {
+                let (head, args, _) = crate::parser::parse_bound(bound)?;
+                if let Some(parent) = traits.get(&head) && (args.len() > parent.generics.len()
+                    || args.len() + parent.type_defaults.len() < parent.generics.len()) {
+                    return Err(refused(&item.span, format!("associated bound `{head}` needs {} trait arguments", parent.generics.len())));
+                }
+            }
+            let mut pending: Vec<&str> = item.bounds.iter().map(|b| bound_name(b)).collect();
             let mut seen = BTreeSet::new();
             while let Some(next) = pending.pop() {
                 if next == name { return Err(refused(&item.span, format!("cyclic associated bound through `{name}.{}`", item.name))); }
                 if !seen.insert(next) { continue; }
                 let Some(parent) = traits.get(next) else { return Err(refused(&item.span, format!("unknown trait `{next}` on associated type `{}`", item.name))); };
-                if item.bounds.iter().any(|b| b == next) && !parent.generics.is_empty() {
-                    return Err(refused(&item.span, format!("associated bound `{next}` needs trait arguments")));
-                }
                 pending.extend(parent.supers.iter().map(|s| bound_name(s)));
-                pending.extend(parent.outputs.iter().flat_map(|o| o.bounds.iter().map(String::as_str)));
+                pending.extend(parent.outputs.iter().flat_map(|o| o.bounds.iter().map(|b| bound_name(b))));
             }
         }
     }
@@ -739,10 +769,21 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 // ordinary trait solver, including the selected impl's premises.
                 for item in outputs.iter().filter(|o| !o.bounds.is_empty() || o.default.is_some()) {
                     let mut witness = written(format!("{trait_name}#requires#{}", item.name), file(&methods, &span), &item.span, vec![a::Statement::Return(None, item.span.clone())]);
-                    witness.generics.push("Output".into());
+                    witness.generics.push("__witchy_Output".into());
                     witness.any.push(item.any);
                     witness.nosuspend.push(false);
                     witness.bounds.push(item.bounds.clone());
+                    if item.bounds.iter().any(|b| b.contains('<')) {
+                        let this = crate::parser::DEFAULT_SELF;
+                        let names = BTreeMap::from([("Self".to_string(), a::Type::Named(this.to_string(), vec![]))]);
+                        instantiate_bounds(&mut witness.bounds[0], &names)?;
+                        for parameter in std::iter::once(this).chain(generics.iter().map(String::as_str)) {
+                            witness.generics.push(parameter.to_string());
+                            witness.any.push(true);
+                            witness.nosuspend.push(false);
+                            witness.bounds.push(Vec::new());
+                        }
+                    }
                     widen_all(&witness.generics, &mut witness.bounds, &traits, &item.span)?;
                     project_function(&mut witness, &traits)?;
                     out.push(a::Declaration::Function(witness));
@@ -753,7 +794,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                             rename.insert(format!("Self.{}", other.name), a::Type::Named(format!("{this}.{}", other.name), Vec::new()));
                         }
                         let ty = for_type(value, &rename);
-                        let callee = a::Expr { kind: a::Expression::Name(format!("{trait_name}#requires#{}<{}>", item.name, ty.render())), span: item.span.clone() };
+                        let callee = a::Expr { kind: a::Expression::Name(requirement(item, &trait_name, &ty, &a::Type::Named(this.to_string(), Vec::new()), &arguments)), span: item.span.clone() };
                         let call = a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: item.span.clone() };
                         let mut check = written(format!("{trait_name}#default#{}", item.name), file(&methods, &span), &item.span, vec![a::Statement::Expr(call)]);
                         check.generics = std::iter::once(this.to_string()).chain(generics.iter().cloned()).collect();
@@ -873,7 +914,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     for item in declared.outputs.iter().filter(|o| !o.bounds.is_empty()) {
                         let (_, actual, at) = outputs.iter().find(|(n, ..)| n == &item.name).expect("given_outputs checked completeness");
-                        let callee = a::Expr { kind: a::Expression::Name(format!("{trait_name}#requires#{}<{}>", item.name, actual.render())), span: at.clone() };
+                        let callee = a::Expr { kind: a::Expression::Name(requirement(item, trait_name, actual, &target, &trait_arguments)), span: at.clone() };
                         let call = a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at.clone() };
                         let mut witness = written(format!("{trait_name}#checks#{}#{}", item.name, span.start), file(&methods, &span), at, vec![a::Statement::Expr(call)]);
                         witness.public = false;

@@ -954,3 +954,12 @@ supply `Encode` for that event. An implementation for `U64` alone would
 leave the call unsatisfied. A reference can have its own requirement,
 as in `where &T: Tag`. See `where/constructed.wy` and `where/ref-dot.wy`.
 This form currently accepts trait inputs and excludes output bindings.
+
+### A bound that refers to a trait input
+
+In `trait Source<K>`, the declaration `type Item: Convert<K>` promises
+that the item accepts the same key as the source. A function bounded by
+`S: Source<X>` can call the item's conversion with an `X`. Even an unused
+implementation of `Source<U64>` must supply an item implementing
+`Convert<U64>`. An output bound may refer to the implementing type as
+`Self`. See `traits/head-bound.wy` and `traits/head-self.wy`.

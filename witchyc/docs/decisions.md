@@ -9206,3 +9206,11 @@ Only proceed after checking both limits against U64. Refuse a checked
 coefficient calculation that exceeds the signed 128-bit working range.
 Apply the checked form when expanding a concrete argument list. Cross-slot
 assumptions and normalized associated constants remain open.
+
+## Receiver and inputs in associated bounds (2026-12-20)
+
+An associated output bound can take trait inputs and the receiver. In a
+generic body, substitute those arguments from the premise that supplies
+the projection. In an impl, check the declared output against the same
+bound with the actual receiver and trait arguments, even when the impl
+has no callers.

@@ -1648,6 +1648,9 @@ impl Parser {
                                 any = true;
                             } else {
                                 self.type_use(&bound, at);
+                                let bound = if self.symbol("<") {
+                                    Type::Named(bound, self.parameters(">", Self::bound_argument)?).render()
+                                } else { bound };
                                 if !bounds.contains(&bound) { bounds.push(bound); }
                             }
                             if !self.symbol("+") { break; }

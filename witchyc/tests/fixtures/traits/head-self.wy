@@ -1,0 +1,23 @@
+import console
+trait Related<K>:
+    fn score(self: &Self, k: &K) -> U64
+trait Collection:
+    type Item: Related<Self>
+    fn item(self: &Self) -> Self.Item
+type Store:
+    n: U64
+type Cell:
+    n: U64
+impl Related<Store> for Cell:
+    fn score(self: &Cell, k: &Store) -> U64:
+        self.n + k.n
+impl Collection for Store:
+    type Item = Cell
+    fn item(self: &Store) -> Cell:
+        Cell(self.n)
+fn read<S: Collection>(s: &S) -> U64:
+    let item = s.item()
+    item.score(s)
+fn main(console: Console<Write>):
+    let s = Store(21)
+    console.print_int(read(&s))
