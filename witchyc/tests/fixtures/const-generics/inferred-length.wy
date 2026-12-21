@@ -1,0 +1,12 @@
+// A typed array argument determines the length.
+import console
+
+fn total<const N: U64>(items: &[U64; N]) -> U64:
+    let mut sum: U64 = 0
+    for i in 0..N:
+        sum += items[i]
+    return sum
+
+fn main(console: Console<Write>):
+    let three: [U64; 3] = [4, 5, 6]
+    console.print_int(total(&three))

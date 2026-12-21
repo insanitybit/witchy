@@ -1,0 +1,5 @@
+fn split<const N: U64, const M: U64>(x: &[U64; N + M]) -> U64 where N < 8, M < 8:
+    return N
+fn main():
+    let a: [U64; 3] = [0; 3]
+    let _ = split(&a)

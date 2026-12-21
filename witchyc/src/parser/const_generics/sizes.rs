@@ -1,5 +1,7 @@
 //! Affine size expressions. Prove definedness at every operator in source
 //! order before retaining a normalized form for substitution.
+pub(super) mod infer;
+
 use super::{Diagnostic, Expression, Kind, Parameter, Token, Value, refuse, symbol, word};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -114,7 +116,9 @@ impl Size {
 
 // Read a final list of comparisons to literal limits on a generic header.
 pub(super) fn domains(tokens: &mut Vec<Token>, params: &[Parameter]) -> Result<Vec<Domain>, Diagnostic> {
-    let mut ranges = vec![Domain { lo: 0, hi: u64::MAX }; params.len()];
+    let mut ranges: Vec<_> = params.iter().map(|p| Domain {
+        lo: 0, hi: if p.kind == "Bool" { 1 } else { u64::MAX },
+    }).collect();
     let line = tokens.iter().position(|t| t.kind == Kind::Newline).unwrap_or(tokens.len());
     let Some(start) = tokens[..line].iter().position(|t| word(Some(t)) == Some("where")) else { return Ok(ranges) };
     let mut pos = start + 1;
@@ -162,7 +166,7 @@ pub(in crate::parser) fn closed(tokens: &[Token], constants: &BTreeMap<String, E
     value.at(|_, _| unreachable!()).ok_or_else(|| refuse(&tokens[0], "size is outside U64"))
 }
 
-pub(super) fn check(tokens: &[Token], params: &[Parameter], domains: &[Domain],
+fn straight(tokens: &[Token], params: &[Parameter], domains: &[Domain],
     constants: &BTreeMap<String, Expression>, patterns: &std::collections::BTreeSet<String>) -> Result<Vec<Size>, Diagnostic> {
     let mut sizes = Vec::new();
     let mut read = |start: usize, end: usize| -> Result<(), Diagnostic> {
@@ -188,4 +192,216 @@ pub(super) fn check(tokens: &[Token], params: &[Parameter], domains: &[Domain],
     }
     sizes.sort_by_key(|size| size.range.start);
     Ok(sizes)
+}
+
+pub(super) struct Edit {
+    range: Range<usize>,
+    action: Action,
+}
+
+enum Action {
+    Fold(Size),
+    Select { left: Form, op: &'static str, right: Form, arms: [Arm; 2] },
+}
+
+#[derive(Default)]
+struct Arm {
+    body: Range<usize>,
+    edits: Vec<Edit>,
+}
+
+fn number(value: Value) -> u64 {
+    match value { Value::U64(n) => n, Value::Bool(b) => b.into() }
+}
+
+fn compare(x: u64, op: &str, y: u64) -> bool {
+    match op {
+        "==" => x == y, "!=" => x != y, "<" => x < y,
+        "<=" => x <= y, ">" => x > y, ">=" => x >= y,
+        _ => unreachable!("checked comparison"),
+    }
+}
+
+// An arm's edits are relative to its own slice. Select before evaluating
+// any folds, since an unselected subtraction might be undefined here.
+pub(super) fn apply(tokens: &mut Vec<Token>, edits: &[Edit], args: &[Value]) -> Result<(), Diagnostic> {
+    for edit in edits.iter().rev() {
+        let start = edit.range.start;
+        let invalid = || refuse(&tokens[start], "size expression cannot be represented");
+        let replacement = match &edit.action {
+            Action::Fold(size) => {
+                let mut t = tokens[start].clone();
+                t.kind = Kind::Integer(size.value(args).ok_or_else(invalid)?);
+                t.span.end = tokens[edit.range.end - 1].span.end;
+                vec![t]
+            }
+            Action::Select { left, op, right, arms } => {
+                let eval = |t: &Form| t.at(|slot, _| number(args[slot])).ok_or_else(invalid);
+                let arm = &arms[usize::from(!compare(eval(left)?, op, eval(right)?))];
+                let mut body = tokens[arm.body.clone()].to_vec();
+                apply(&mut body, &arm.edits, args)?;
+                body
+            }
+        };
+        tokens.splice(edit.range.clone(), replacement);
+    }
+    Ok(())
+}
+
+// Intersect a single-variable comparison with the incoming interval.
+// A disequality can leave a hole. Retain its interval hull in that case.
+fn refine(left: &Form, op: &str, right: &Form, yes: bool, domains: &mut [Domain]) -> bool {
+    let mut slots = left.factors.keys().chain(right.factors.keys());
+    let Some(&slot) = slots.next() else {
+        return compare(left.base as u64, op, right.base as u64) == yes;
+    };
+    if slots.any(|&other| slot != other) { return true; }
+    let d = &mut domains[slot];
+    let diff = |x| {
+        let at = |t: &Form| t.at(|_, _| x).expect("bounded linear comparison");
+        i128::from(at(left)) - i128::from(at(right))
+    };
+    let low = diff(d.lo);
+    let high = diff(d.hi);
+    if low == high { return compare(low.max(0) as u64, op, (-low).max(0) as u64) == yes; }
+    let mut op = match (op, yes) {
+        (op, true) => op, ("==", _) => "!=", ("!=", _) => "==",
+        ("<", _) => ">=", ("<=", _) => ">", (">", _) => "<=", _ => "<",
+    };
+    let descending = low > high;
+    if descending {
+        op = match op { "<" => ">", ">" => "<", ">=" => "<=", "<=" => ">=", same => same };
+    }
+    // Use a wider exclusive endpoint so MAX remains an ordinary input.
+    let first = |threshold| {
+        let (mut lo, mut hi) = (d.lo as u128, d.hi as u128 + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let delta = diff(mid as u64);
+            let value = if descending { -delta } else { delta };
+            if value < threshold { lo = mid + 1; } else { hi = mid; }
+        }
+        lo
+    };
+    let (lo, hi) = (d.lo as u128, d.hi as u128 + 1);
+    let (a, b) = match op {
+        "<" => (lo, first(0)), "<=" => (lo, first(1)),
+        ">" => (first(1), hi), ">=" => (first(0), hi),
+        "==" => (first(0), first(1)),
+        _ if low == 0 => (first(1), hi),
+        _ if high == 0 => (lo, first(0)),
+        _ => (lo, hi),
+    };
+    if a >= b { return false; }
+    *d = Domain { lo: a as u64, hi: (b - 1) as u64 };
+    true
+}
+
+pub(super) fn check(tokens: &[Token], params: &[Parameter], domains: &[Domain],
+    constants: &BTreeMap<String, Expression>, patterns: &std::collections::BTreeSet<String>) -> Result<Vec<Edit>, Diagnostic> {
+    let checker = Branches { params, constants, patterns };
+    checker.block(tokens, domains, 0)
+}
+
+struct Branches<'a> {
+    params: &'a [Parameter],
+    constants: &'a BTreeMap<String, Expression>,
+    patterns: &'a std::collections::BTreeSet<String>,
+}
+
+impl Branches<'_> {
+    fn condition(&self, at: &Token, ts: &[Token], domains: &[Domain]) -> Result<(Form, &'static str, Form), Diagnostic> {
+        if let [Token { kind: Kind::Name(name), .. }] = ts
+            && let Some(i) = self.params.iter().position(|p| p.name == *name && p.kind == "Bool") {
+            return Ok((Form { base: 0, factors: BTreeMap::from([(i, 1)]) }, "==", Form::literal(1)));
+        }
+        let mut r = Reader { params: self.params, domains, constants: self.constants, tokens: ts, cursor: 0 };
+        let bad = || refuse(at, "static if needs a Bool parameter or a linear size comparison");
+        if ts.is_empty() { return Err(bad()); }
+        let lhs = r.expr(0, 0)?;
+        let Some(Token { kind: Kind::Symbol(op @ ("==" | "!=" | "<" | ">" | "<=" | ">=")), .. }) = ts.get(r.cursor) else { return Err(bad()); };
+        r.cursor += 1;
+        let rhs = r.expr(0, 0)?;
+        if r.cursor != ts.len() { return Err(bad()); }
+        Ok((lhs, op, rhs))
+    }
+
+    fn block(&self, ts: &[Token], domains: &[Domain], depth: usize) -> Result<Vec<Edit>, Diagnostic> {
+        let mut edits = Vec::new();
+        let mut start = 0;
+        loop {
+            let end = ts[start..].windows(2).position(|t| word(t.first()) == Some("static") && word(t.get(1)) == Some("if"))
+                .map_or(ts.len(), |i| start + i);
+            for size in straight(&ts[start..end], self.params, domains, self.constants, self.patterns)? {
+                edits.push(Edit { range: start + size.range.start..start + size.range.end, action: Action::Fold(size) });
+            }
+            if end == ts.len() { break; }
+            let at = &ts[end];
+            if depth >= 60 { return Err(refuse(at, "static branch nesting exceeds 60 levels")); }
+            let malformed = || refuse(at, "expected a static condition and indented block");
+            let colon = ts[end..].iter().position(|t| t.kind == Kind::Newline)
+                .and_then(|n| n.checked_sub(1)).map(|n| end + n).ok_or_else(malformed)?;
+            if colon < end + 2 || !symbol(ts.get(colon), ":") { return Err(malformed()); }
+            let (left, op, right) = self.condition(at, &ts[end+2..colon], domains)?;
+            let mut arms = [Arm::default(), Arm::default()];
+            start = colon + 2;
+            for (i, arm) in arms.iter_mut().enumerate() {
+                if i == 1 {
+                    let keyword = start + usize::from(word(ts.get(start)) == Some("static"));
+                    if word(ts.get(keyword)) != Some("else") { break; }
+                    if !symbol(ts.get(keyword+1), ":") || !matches!(ts.get(keyword+2).map(|t| &t.kind), Some(Kind::Newline)) {
+                        return Err(malformed());
+                    }
+                    start = keyword + 3;
+                }
+                let close = super::super::static_if::block(ts, start, at)?;
+                let mut local = domains.to_vec();
+                if refine(&left, op, &right, i == 0, &mut local) {
+                    arm.body = start + 1..close;
+                    arm.edits = self.block(&ts[arm.body.clone()], &local, depth + 1)?;
+                }
+                start = close + 1;
+            }
+            edits.push(Edit { range: end..start, action: Action::Select { left, op, right, arms } });
+        }
+        Ok(edits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_hulls_cover_exactly_the_reachable_extremes() {
+        for slope in -3..=3 {
+            for offset in [0, 4, 8, 12, 24, 43, 50] {
+                let x = Form { base: 24, factors: BTreeMap::from([(0, slope)]) };
+                let y = Form::literal(offset);
+                for op in ["==", "!=", "<", "<=", ">", ">="] {
+                    for yes in [true, false] {
+                        let mut range = [Domain { lo: 0, hi: 8 }];
+                        let expected = (0..=8).filter(|n| {
+                            compare(x.at(|_, _| *n).unwrap(), op, offset) == yes
+                        }).collect::<Vec<_>>();
+                        assert_eq!(refine(&x, op, &y, yes, &mut range), !expected.is_empty());
+                        if !expected.is_empty() {
+                            assert_eq!(range[0].lo, expected[0]);
+                            assert_eq!(range[0].hi, *expected.last().unwrap());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upper_endpoint_survives_inclusive_and_exclusive_comparisons() {
+        let x = Form { base: 0, factors: BTreeMap::from([(0, 1)]) };
+        let y = Form::literal(u64::MAX);
+        let mut range = [Domain { lo: 0, hi: u64::MAX }];
+        assert!(refine(&x, "<", &y, false, &mut range));
+        assert_eq!(range[0].lo, u64::MAX);
+        assert!(!refine(&x, "!=", &y, true, &mut range));
+    }
 }

@@ -207,37 +207,40 @@ impl Checker<'_> {
     /// one impl of that trait the type given for `F` has says what its arguments are. A
     /// type with several is never asked which would fit: the arguments come from the call.
     fn fixed_by_bounds(&mut self,sig:&Signature,mut solved:Vec<Option<Ty>>)->Result<Vec<Option<Ty>>> {
-        for (at, bounds) in sig.bounds.iter().enumerate() {
-            let Some(Some(given)) = solved.get(at).copied() else { continue };
-            // Given this function's own type parameter (`W` handed on as `W`), its bound
-            // here says what they are: `W: WitchyOnce0<R>` fixes the callee's `R`. One
-            // bound of the trait: two leave the choice to the arguments.
-            if let Ty::Param { owner, index } = given && owner == self.definition {
-                let (generics, mine) = (self.generics.clone(), self.bounds.get(index as usize).cloned().unwrap_or_default());
-                for bound in bounds {
-                    let Some((trait_name, _)) = bound.split_once('<') else { continue };
-                    let matching: Vec<&String> = mine.iter().filter(|b| b.split_once('<').is_some_and(|(n, _)| n == trait_name)).collect();
-                    let [only] = matching.as_slice() else { continue };
-                    let arguments = self.bound_arguments(only, self.definition, &generics, None)?;
-                    let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
-                    if written.len() != arguments.len() { continue; }
-                    let mut tried = solved.clone();
-                    if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { solved = tried; }
-                }
-                continue;
-            }
-            if self.layouts.nominal(given).is_none() { continue; }
-            for bound in bounds {
-                let Some((trait_name, _)) = bound.split_once('<') else { continue };
-                let Some(arguments) = self.only_trait_arguments(trait_name, given)? else { continue };
-                let written = self.bound_arguments(bound, sig.definition, &sig.generics, None)?;
-                if written.len() != arguments.len() { continue; }
-                let mut tried = solved.clone();
-                if written.iter().zip(&arguments).all(|(pattern, t)| self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) { solved = tried; }
+        for premise in &sig.predicates {
+            if premise.arguments.is_empty() { continue; }
+            let Ty::Param { owner, index } = premise.receiver else { continue };
+            if owner != sig.definition { continue; }
+            let Some(Some(given)) = solved.get(index as usize).copied() else { continue };
+            let concrete;
+            let arguments = if let Ty::Param { owner, index } = given && owner == self.definition {
+                let Some(args) = self.unique_inputs(index, &premise.name) else { continue };
+                args
+            } else {
+                if self.layouts.nominal(given).is_none() { continue; }
+                let Some(args) = self.only_trait_arguments(&premise.name, given)? else { continue };
+                concrete = args;
+                &concrete
+            };
+            if premise.arguments.len() != arguments.len() { continue; }
+            let mut tried = solved.clone();
+            if premise.arguments.iter().zip(arguments).all(|(pattern, t)|
+                self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) {
+                solved = tried;
             }
         }
-    Ok(solved)
+        Ok(solved)
     }
+
+    // The declaration checker has already resolved these terms in the
+    // caller's scope. Two applications leave the choice to the arguments.
+    fn unique_inputs(&self, index: u32, name: &str) -> Option<&[Ty]> {
+        let receiver = Ty::Param { owner: self.definition, index };
+        let mut matches = self.predicates.iter().filter(|p| p.receiver == receiver && p.name == name);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(&first.arguments)
+    }
+
     /// `this`: `Self` of a trait method called on a type parameter (`T.method(args)`), given.
     pub(super) fn infer_call(&mut self,sig:&Signature,args:&[a::Expr],expected:Option<Ty>,this:Option<Ty>,given:Option<Vec<Ty>>,depth:usize,visits:&mut usize)->Result<Vec<Ty>> {
         // An opening's brand is offered to its own call only: taken before the arguments are
@@ -373,9 +376,7 @@ impl Checker<'_> {
             && args.iter().any(|arg| matches!(arg.kind, a::Expression::Integer(_))) {
             let only = match this {
                 Ty::Param { owner, index } if owner == self.definition => {
-                    let (generics, mine) = (self.generics.clone(), self.bounds.get(index as usize).cloned().unwrap_or_default());
-                    let matching: Vec<&String> = mine.iter().filter(|b| b.split_once('<').is_some_and(|(n, _)| n == trait_name)).collect();
-                    match matching.as_slice() { [only] => Some(self.bound_arguments(only, self.definition, &generics, None)?), _ => None }
+                    self.unique_inputs(index, trait_name).map(<[Ty]>::to_vec)
                 }
                 Ty::Param { .. } => None,
                 _ => self.only_trait_arguments(trait_name, this)?,
@@ -428,11 +429,7 @@ impl Checker<'_> {
         // what `f.call(x)` returns), whatever the call's result is used for.
         if solved.iter().any(Option::is_none) && let Some(Some(Ty::Param { owner, index })) = solved.first().copied()
             && owner == self.definition && let Some([bound]) = sig.bounds.first().map(Vec::as_slice) && let Some((trait_name, _)) = bound.split_once('<') {
-            let (generics, mine) = (self.generics.clone(), self.bounds.get(index as usize).cloned().unwrap_or_default());
-            let matching: Vec<&String> = mine.iter().filter(|b| b.split_once('<').is_some_and(|(n, _)| n == trait_name)).collect();
-            // One bound of the trait: two (`F: T<U64> + T<Bool>`) leave the choice to the arguments.
-            if let [only] = matching.as_slice() {
-                let given = self.bound_arguments(only, self.definition, &generics, None)?;
+            if let Some(given) = self.unique_inputs(index, trait_name) {
                 if given.len() + 1 == sig.generics.len() {
                     let mut tried = solved.clone();
                     let ok = given.iter().enumerate().all(|(at, t)| match tried[at + 1] { Some(found) => found == *t, None => { tried[at + 1] = Some(*t); true } });

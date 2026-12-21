@@ -1,0 +1,5 @@
+fn count<const N: U64>(x: &[U64; N]) -> U64 where N < 3:
+    return N
+fn main():
+    let a: [U64; 3] = [0; 3]
+    let _ = count(&a)

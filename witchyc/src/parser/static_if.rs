@@ -128,6 +128,13 @@ fn expand(tokens: &[Token], target: Target, depth: usize, keep: &mut [bool]) -> 
             i += 1;
             continue;
         }
+        // Const parameter conditions need their declaration's scope.
+        // Keep scanning inside both arms for early target selections.
+        if !name(tokens.get(i + 2), "target") {
+            keep[i] = true;
+            i += 1;
+            continue;
+        }
         if depth == 60 {
             return Err(error(at, "static branch nesting exceeds 60 levels"));
         }

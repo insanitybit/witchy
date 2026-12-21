@@ -66,3 +66,51 @@ example : eval (fun _ => 0) (.sub (.arg 0) (.lit 1)) = none := by decide
 example : eval (fun _ => 2) (.scale 2 (.add (.arg 0) (.lit 1))) = some 6 := by decide
 
 end SizeModel
+
+namespace SizeModel
+
+-- Only the selected arm needs to be defined at an assignment. The
+-- premises range over all assignments that satisfy the respective guard.
+def branch (condition : (Nat → Nat) → Bool) (yes no : Expr) (args : Nat → Nat) :=
+  eval args (if condition args then yes else no)
+
+theorem branch_sound {guard : (Nat → Nat) → Bool} {yes no : Expr}
+    (yt : ∀ args, guard args = true → ∃ n, eval args yes = some n)
+    (nt : ∀ args, guard args = false → ∃ n, eval args no = some n)
+    (args : Nat → Nat) :
+    ∃ n, branch guard yes no args = some n ∧
+      Defined args (if guard args then yes else no) n := by
+  unfold branch
+  cases h : guard args with
+  | true =>
+    obtain ⟨n, hn⟩ := yt args h
+    exact ⟨n, hn, eval_sound hn⟩
+  | false =>
+    obtain ⟨n, hn⟩ := nt args h
+    exact ⟨n, hn, eval_sound hn⟩
+
+def inferLength (factor offset actual : Nat) : Option Nat :=
+  if factor = 0 ∨ actual < offset then none
+  else
+    let candidate := (actual - offset) / factor
+    if factor * candidate + offset = actual then fit candidate else none
+
+theorem infer_unique {a b n k : Nat} (h : inferLength a b n = some k) :
+    a * k + b = n ∧ k ≤ limit ∧ ∀ j, a * j + b = n → j = k := by
+  unfold inferLength at h
+  split at h
+  · contradiction
+  next nz =>
+    dsimp at h
+    split at h
+    next eq =>
+      obtain ⟨rfl, bound⟩ := fit_some h
+      refine ⟨eq, bound, fun j hj => ?_⟩
+      have ha : 0 < a := Nat.pos_of_ne_zero (fun e => nz (Or.inl e))
+      exact Nat.eq_of_mul_eq_mul_left ha (Nat.add_right_cancel (hj.trans eq.symm))
+    · contradiction
+
+example : inferLength 2 1 5 = some 2 := by decide
+example : inferLength 2 0 3 = none := by decide
+example : inferLength 0 1 1 = none := by decide
+end SizeModel

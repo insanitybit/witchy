@@ -368,7 +368,7 @@ struct Checker<'a> {
     /// through is the operator's, not a name this file wrote, and is read once, at that call.
     /// The method it reaches is still found by the operands' type (`finds`).
     operator: bool,
-    generics: Vec<String>,
+    generics: &'a [String],
     calls: Vec<CallEdge>,
     /// Every call with where it is written, for the effect check (effects.rs).
     sites: Vec<(CallEdge, (usize, usize))>,
@@ -578,9 +578,9 @@ struct Checker<'a> {
     /// Spans): each holds the opened value's loans until its own last use.
     opened_views: Vec<(String, u32)>,
     /// The traits each of this function's type parameters is declared to implement.
-    bounds: Vec<Vec<String>>,
+    bounds: &'a [Vec<String>],
     /// The associated types of this function's own type parameters' bounds.
-    projections: Vec<Associated>,
+    projections: &'a [Associated],
     predicates: &'a [Predicate],
     impls: &'a Impls,
     /// The opening being checked (`brand value as name:`): the value's own call, and the brand new

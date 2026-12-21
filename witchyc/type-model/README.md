@@ -55,3 +55,8 @@ evaluation. `filter_sound` requires the caller to establish the absence
 of each filtered effect. The model assumes resolved dependencies and
 leaves primitive classification, fixed point construction, elaboration,
 cleanup and lowering open.
+
+`SizeModel.branch_sound` derives definedness in the selected arm from
+definedness under each arm's guard. `infer_unique` proves uniqueness
+for a successful inversion of one nonnegative affine length. General
+elimination, collecting equations and interval refinement remain open.

@@ -1,0 +1,27 @@
+import console
+fn span<const N: U64>() -> U64:
+    return N
+fn tail<const N: U64, const ENABLED: Bool = true>() -> U64:
+    static if ENABLED:
+        static if N >= 4:
+            return span<N - 4>()
+        else:
+            return span<4 - N>()
+    else:
+        return 99
+fn exact(a: &[U64; 16]) -> U64:
+    return a[15]
+fn choose<const N: U64>(a: &[U64; N]) -> U64:
+    static if N == 16:
+        return exact(a)
+    else:
+        return N
+fn main(console: Console<Write>):
+    console.print_int(tail<3>())
+    console.print_int(tail<4>())
+    console.print_int(tail<7>())
+    console.print_int(tail<1, false>())
+    let large = [42; 16]
+    let small = [0; 3]
+    console.print_int(choose<16>(&large))
+    console.print_int(choose<3>(&small))

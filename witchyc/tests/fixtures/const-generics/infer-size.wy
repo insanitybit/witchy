@@ -1,0 +1,11 @@
+import console
+fn measure<const N: U64>(items: &[U64; 2 * N + 1]) -> U64 where N <= 32:
+    return N
+fn solve<const N: U64, const M: U64>(x: &[U64; N + M], y: &[U64; N + 2 * M]) -> U64 where N <= 32, M <= 32:
+    return N * 10 + M
+fn main(console: Console<Write>):
+    let three: [U64; 3] = [1, 2, 3]
+    let five = [1; 5]
+    console.print_int(measure(&three))
+    console.print_int(measure(&five))
+    console.print_int(solve(&three, &five))

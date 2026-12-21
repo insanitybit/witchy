@@ -71,7 +71,7 @@ struct Pattern {
     tokens: Vec<Token>,
     consts: Vec<Parameter>,
     domains: Vec<sizes::Domain>,
-    sizes: Vec<sizes::Size>,
+    sizes: Vec<sizes::Edit>,
     /// Where its name is among `tokens`; an impl has none.
     name: Option<usize>,
     /// An impl's: the declaration whose uses it is written out with, and for each of that
@@ -143,10 +143,15 @@ impl Expansion<'_> {
             };
             let mut first = 0;
             while first < args.len() && scalar(args[first])?.is_none() { first += 1; }
+            let inferred = if edges.is_empty() && !typed && pattern.consts.iter().any(|p| p.default.is_none()) {
+                sizes::infer::arguments(pattern, &tokens, at, self.constants)?
+            } else { None };
             let mut values = Vec::with_capacity(count);
             if args.len() - first > count { return Err(refuse(token, wanted())); }
             for (index, param) in pattern.consts.iter().enumerate() {
-                let value = if let Some(arg) = args.get(first + index) {
+                let value = if let Some(solved) = &inferred {
+                    solved[index]
+                } else if let Some(arg) = args.get(first + index) {
                     scalar(arg)?.ok_or_else(|| refuse(token, wanted()))?
                 } else {
                     match param.default {
@@ -192,13 +197,7 @@ impl Expansion<'_> {
             for (&d, value) in pattern.domains.iter().zip(&given) {
                 if let Value::U64(n) = value && !d.contains(*n) { return Err(refuse(&tokens[0], "impl size bound is not met")); }
             }
-            for size in pattern.sizes.iter().rev() {
-                let mut t = tokens[size.range.start].clone();
-                let n = size.value(&given).ok_or_else(|| refuse(&t, "size expression cannot be represented"))?;
-                t.kind = Kind::Integer(n);
-                t.span.end = tokens[size.range.end - 1].span.end;
-                tokens.splice(size.range.clone(), [t]);
-            }
+            sizes::apply(&mut tokens, &pattern.sizes, &given)?;
         }
         Ok(tokens)
     }

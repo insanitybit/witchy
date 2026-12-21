@@ -1,0 +1,6 @@
+fn pair<const N: U64>(x: &[U64; N], y: &[U64; N]) -> U64:
+    return N
+fn main():
+    let a: [U64; 3] = [0; 3]
+    let b: [U64; 2] = [0; 2]
+    let _ = pair(&a, &b)

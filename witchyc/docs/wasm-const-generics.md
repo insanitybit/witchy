@@ -37,10 +37,16 @@ let wide = Ring<WIDE>.new()
 ```
 
 A const argument is a whole number, a Boolean, a module constant (`let WIDE = 6`) or a const
-parameter of the declaration the use is in. It is not found from an argument's type:
-`total(&three)` is refused, with what to write (`const-generics/unwritten.refused.wy`), as
-is a type named without its numbers or with something else for one
-(`missing-arguments.refused.wy`, `not-number.refused.wy`). For a use like `Ring<N + 1>`, the declaration
+parameter of the declaration the use is in. An array argument can determine an omitted
+length. In the example above, `total(&three)` supplies 3. Direct local
+array annotations, repeated arrays and array literals can supply lengths.
+For `&[U64; 2 * N + 1]`, length 5 determines `N = 2`. Length 4 fails.
+Independent equations from multiple arguments can determine several
+lengths. Write the numbers explicitly if the equations do not determine
+a unique integer solution or the argument's length is unavailable here.
+A type name still needs all required arguments.
+
+For a use like `Ring<N + 1>`, the declaration
 must rule out overflow of `N + 1`.
 
 ## Linear sizes
@@ -60,6 +66,27 @@ With type parameters the type arguments come first, `Grid<U64, 3, 2>`. A functio
 arguments are inferred as they are elsewhere, so a call may write the numbers alone, and
 a record is made so: `Pair<2>(left: [true, false], right: [false, false])` for a
 `Pair<Bool, 2>`.
+
+## Selecting an arm
+
+```witchy
+fn span<const N: U64>() -> U64:
+    return N
+
+fn distance<const N: U64>() -> U64:
+    static if N >= 4:
+        return span<N - 4>()
+    else:
+        return span<4 - N>()
+```
+
+Both subtractions are valid. Each is checked only for lengths that
+can reach its arm. A Boolean parameter can also be the condition.
+A comparison between linear expressions can narrow one varying size.
+With multiple varying sizes, the check retains the incoming bounds.
+Only the selected arm reaches ordinary body checking and emission.
+The compiler checks size operations in the other reachable arm even
+when no caller selects it. Target conditions are selected first.
 
 ## Defaults
 

@@ -38,8 +38,7 @@ impl Checker<'_> {
         let (a::Expression::Name(written) | a::Expression::Field(_, written)) = &callee.kind else { return Ok(None) };
         if !written.ends_with('>') { return Ok(None); }
         let Some((base, list)) = written.split_once('<') else { return Ok(None) };
-        let generics = self.generics.clone();
-        let types = self.bound_arguments(&format!("X<{list}"), self.definition, &generics, None)?;
+        let types = self.bound_arguments(&format!("X<{list}"), self.definition, self.generics, None)?;
         let kind = match &callee.kind { a::Expression::Field(receiver, _) => a::Expression::Field(receiver.clone(), base.to_string()), _ => a::Expression::Name(base.to_string()) };
         let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind, span: callee.span.clone() }), args.clone()), span: expr.span.clone() };
         Ok(Some((call, base.to_string(), types)))

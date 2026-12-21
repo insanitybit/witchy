@@ -1,0 +1,9 @@
+fn span<const N: U64>() -> U64:
+    return N
+fn bad<const N: U64>() -> U64:
+    static if N >= 4:
+        return span<N - 4>()
+    else:
+        return span<N - 1>()
+fn main():
+    let _ = bad<8>()

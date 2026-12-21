@@ -1,0 +1,7 @@
+fn bad<const N: U64>() -> U64:
+    static if N + 1 > 0:
+        return N
+    else:
+        return 0
+fn main():
+    return

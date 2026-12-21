@@ -9248,3 +9248,20 @@ inherits its method's promises. Include all possible cases in a fallback
 summary, conservatively counting unresolved case dependencies as possible.
 Recheck the selected call graph after specialization. Purity, authority
 and proof obligations keep their own checks.
+
+## Guarded lengths and array arguments (2026-12-20)
+
+Select target facts before resolving declarations. For generic static
+conditions, check the arithmetic in every reachable arm under the
+arm's own bounds. A single varying parameter admits exact interval
+endpoints for a linear comparison. A hole in a disequality is covered
+by its interval hull. Select the arm before evaluating any of its
+length expressions. Ordinary body checks still operate on instantiations.
+
+An omitted length can be inferred from an argument with a known array
+length. Use checked integer elimination and require a unique integral
+answer. Reject conflicting rows, insufficient rank and arithmetic
+exhaustion. Check the substituted signature as for explicit arguments.
+Use resolved premises directly when inferring ordinary type arguments.
+A caller with several applications of the same trait still needs
+other evidence to determine its inputs.

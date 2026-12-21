@@ -1,0 +1,13 @@
+import console
+fn size<const N: U64>() -> U64:
+    return N
+fn range<const N: U64>() -> U64 where N <= 100:
+    static if 10 >= 2 * N:
+        return size<5 - N>()
+    static else:
+        return size<N - 6>()
+fn main(console: Console<Write>):
+    console.print_int(range<3>())
+    console.print_int(range<5>())
+    console.print_int(range<6>())
+    console.print_int(range<10>())
