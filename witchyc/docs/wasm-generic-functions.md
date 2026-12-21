@@ -460,6 +460,24 @@ same receiver, trait, inputs and item. The
 [mutation example](../tests/fixtures/associated-constants/dimension-mutable.wy)
 still needs an exclusive loan of the array.
 
+The same rules cover addition, subtraction and multiplication by a
+known number. Supply enough information to make *each step* fit U64.
+For example, a [wider array](../tests/fixtures/associated-constants/arithmetic-basic.wy)
+can use one expression for the result and the repeat count.
+
+```witchy
+fn grow<T: Any + Layout<Bool>>(x: &T) -> [U64; T.WIDTH + 1] where T.WIDTH <= 5:
+    let _ = x
+    return [42; T.WIDTH + 1]
+```
+
+Without an upper bound even `(T.WIDTH + 1) - 1` can overflow.
+A [static comparison](../tests/fixtures/associated-constants/arithmetic-guard.wy)
+such as `static if T.WIDTH >= 4` makes `T.WIDTH - 3` valid in the
+first arm. The fact ends there. Reading the width into a local and
+testing the local leaves the type unchanged. After substitution the
+length must fit the target's array limits.
+
 The same constraint can guard a record, sum, alias or implementation.
 This record names the exact width needed to read the last byte.
 

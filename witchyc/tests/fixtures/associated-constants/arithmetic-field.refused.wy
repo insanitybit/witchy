@@ -1,0 +1,12 @@
+import console
+import "parts/widths.wy"
+
+type Pad<T: Layout<Bool>>:
+    packet: T
+    data: [U64; T.WIDTH + 1]
+
+fn inspect<K>(frame: &Pad<K>) -> U64:
+    return frame.data[2]
+
+fn main(out: Console<Write>):
+    out.print_int(42)

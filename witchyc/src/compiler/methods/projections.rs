@@ -158,8 +158,30 @@ impl Written {
         for (ty, _) in &mut f.predicates { self.read(ty, &at)?; }
         for (_, ty) in &mut f.parameters { self.read(ty, &at)?; }
         self.read(&mut f.result, &at)?;
+        if self.choices.keys().any(|key| key.contains(".#extent#")) {
+            repetitions(&mut f.body, &mut |ty| self.read(ty, &at))?;
+        }
         annotations(&mut f.body, &mut |ty| self.read(ty, &at))
     }
+}
+
+pub(super) fn repetitions(
+    body: &mut [a::Statement],
+    read: &mut dyn FnMut(&mut a::Type) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    for statement in body {
+        let mut status = Ok(());
+        statement.visit_exprs_mut(&mut |expr| {
+            if status.is_ok()
+                && let a::Expression::Repeat(_, a::Count::Open(ty)) = &mut expr.kind
+            {
+                status = read(ty);
+            }
+            status.is_err()
+        });
+        status?;
+    }
+    Ok(())
 }
 
 pub(super) fn annotations(

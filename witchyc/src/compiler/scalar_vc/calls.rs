@@ -13,6 +13,16 @@ impl Context<'_> {
             && matches!(callee.name.as_str(), "Witchy#ConstU64.#const#VALUE" | "Witchy#ConstBool.#const#VALUE") {
             return Ok((Some(self.actual(call, 0)?), Outcome::default()));
         }
+        // A required associated scalar is resolved by the checker
+        // together with its trait inputs and output substitutions. Read
+        // that output, even when another bound has an item of this name.
+        if call.args.is_empty() && callee.required
+            && let Some((_, item)) = callee.name.split_once(".#const#")
+            && let Some(i) = callee.type_parameters.iter().position(|p|
+                matches!(p.family, ParameterFamily::ConstU64) && p.name.strip_prefix("Self.#extent#") == Some(item))
+        {
+            return Ok((Some(self.actual(call, i as u32)?), Outcome::default()));
+        }
         if let Some(read) = self.cell_call(call, callee)? { return Ok(read); }
         let claims = match &callee.contract {
             Some(contract) => match (&contract.record, &contract.memory) {

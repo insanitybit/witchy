@@ -1,0 +1,15 @@
+import console
+import "parts/widths.wy"
+
+fn test<T: Any + Layout<U64> + Layout<Bool>>(x: &T) -> U64:
+    let _ = x
+    static if (T as Layout<U64>).WIDTH >= 4:
+        let large = [42; (T as Layout<Bool>).WIDTH - 3]
+        return large[0]
+    else:
+        let small = [42; 4 - (T as Layout<Bool>).WIDTH]
+        return small[0]
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(test(&p))

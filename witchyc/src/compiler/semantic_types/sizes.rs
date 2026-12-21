@@ -60,3 +60,20 @@ impl Types {
         Ok(Some(Box::new(env)))
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, witchy_library_image::Image)]
+pub(super) enum Arithmetic { Add, Sub, Mul }
+
+impl Arithmetic {
+    pub(super) fn read(name: &str) -> Result<Self> {
+        match name {
+            "Witchy#SizeAdd" => Ok(Self::Add),
+            "Witchy#SizeSub" => Ok(Self::Sub),
+            "Witchy#SizeMul" => Ok(Self::Mul),
+            _ => Err(error("unrecognized size operation")),
+        }
+    }
+    pub(super) fn symbol(self) -> &'static str {
+        match self { Self::Add => "+", Self::Sub => "-", Self::Mul => "*" }
+    }
+}

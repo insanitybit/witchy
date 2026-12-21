@@ -1,0 +1,17 @@
+import console
+
+trait Reader:
+    const LEN: U64
+    fn make(self: &Self) -> [U64; Self.LEN + 1]
+
+type Boxed:
+    value: U64
+impl Reader for Boxed:
+    const LEN: U64 = 2
+    fn make(self: &Boxed) -> [U64; Self.LEN + 1]:
+        return [self.value; Self.LEN + 1]
+
+fn main(out: Console<Write>):
+    let p = Boxed(42)
+    let result = p.make()
+    out.print_int(result[1])

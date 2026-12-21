@@ -409,6 +409,7 @@ pub(super) enum ScalarPremise {
 pub(super) struct LayoutArm {
     pub test: Expr,
     pub taken: bool,
+    pub impossible: bool,
     pub locals: std::ops::Range<usize>,
     pub limits: std::ops::Range<usize>,
     pub nested_from: usize,

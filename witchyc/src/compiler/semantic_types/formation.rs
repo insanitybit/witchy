@@ -79,7 +79,8 @@ impl Types {
     }
 
     pub(super) fn declare_data(&mut self, program: &a::Program) {
-        if program.data_bounds.is_empty() { return; }
+        if program.data_bounds.is_empty()
+            && !program.type_uses.iter().any(|(n, _)| n.starts_with("#extent#")) { return; }
         let mut env = Formation { reach: Arc::new(crate::compiler::check::Reach::of(program)), ..Formation::default() };
         for data in &program.data_bounds {
             env.declarations.insert(data.name.clone(), Arc::new(data.clone()));
@@ -130,8 +131,10 @@ impl Types {
                 _ => continue,
             };
             let mut applications = Vec::new();
+            let mut lengths = Vec::new();
             while let Some(ty) = pending.pop() {
                 match ty {
+                    a::Type::Named(head, _) if head.starts_with("Witchy#Size") => lengths.push(ty),
                     a::Type::Named(head, args) if self.bounded(head) => applications.push((head, args)),
                     a::Type::Named(_, args) => pending.extend(args),
                     a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } => pending.push(inner),
@@ -142,7 +145,7 @@ impl Types {
             }
             let env = self.formation.as_ref().unwrap();
             let data = env.declarations.get(name);
-            if applications.is_empty() && !data.is_some_and(|d| d.predicates.iter().any(|(t,_)|
+            if applications.is_empty() && lengths.is_empty() && !data.is_some_and(|d| d.predicates.iter().any(|(t,_)|
                 !matches!(t, a::Type::Named(n,_) if n == "Witchy#Operands"))) { continue; }
             *at = span;
             let types = scratch.get_or_insert_with(|| self.clone());
@@ -175,6 +178,7 @@ impl Types {
             } else if !generics.is_empty() {
                 types.remember_bounds(owner, names, &vec![Vec::new(); names.len()], &[]);
             }
+            for term in lengths { types.ty_in(term, owner, names)?; }
             for (head, args) in applications {
                 let given = args.iter().filter(|arg| !matches!(arg, a::Type::Lifetime(_)))
                     .map(|arg| types.ty_in(arg, owner, names)).collect::<Result<Vec<_>>>()?;
@@ -313,15 +317,44 @@ impl Types {
         Ok(given)
     }
 
-    fn entails_size(&self, x: Ty, op: &'static str, y: Ty) -> Result<bool> {
-        let owner = |t| match t {
+    fn size_owner(&self, t: Ty) -> Option<FunctionId> {
+        match t {
             Ty::Param { owner, .. } => Some(owner),
             _ => match self.constant(t) {
                 Some(Constant::Linear { weights, .. }) => weights.keys().next().map(|(owner, _)| *owner),
                 _ => None,
-            }
+            },
+        }
+    }
+
+    /// The operands have already been checked, including every nested
+    /// intermediate. Normalize this step only after checking the U64
+    /// operation in the selecting binder's evidence environment.
+    pub(super) fn apply_size(&mut self, op: sizes::Arithmetic, x: Ty, y: Ty) -> Result<Ty> {
+        let owner = self.size_owner(x).or_else(|| self.size_owner(y));
+        let scope = owner.and_then(|d| self.formation.as_ref()?.scopes.get(&d.0));
+        let definition = owner.unwrap_or(IMPL);
+        let bounds = scope.map_or(&[][..], |s| s.bounds.as_slice());
+        let invalid = || error("an associated size needs U64 operands in the same scope");
+        let left = self.scoped_size(x, definition, bounds).ok_or_else(invalid)?;
+        let right = self.scoped_size(y, definition, bounds).ok_or_else(invalid)?;
+        let env = match scope {
+            Some(s) => self.size_context(definition, bounds, &s.conditions, &s.projections)?,
+            None => None,
+        }.unwrap_or_default();
+        let form = left.operator(op.symbol(), right, &env).map_err(error)?;
+        let (lo, hi) = form.range(&env).ok_or_else(|| error("cannot establish the range of this length"))?;
+        let value = if form.factors.is_empty() {
+            Constant::Number(lo)
+        } else {
+            let weights = form.factors.into_iter().map(|(i, k)| ((definition, i as u32), k)).collect();
+            Constant::Linear { base: form.base, weights, lo, hi }
         };
-        let definition = owner(x).or_else(|| owner(y)).unwrap_or(IMPL);
+        self.intern_constant(value)
+    }
+
+    fn entails_size(&self, x: Ty, op: &'static str, y: Ty) -> Result<bool> {
+        let definition = self.size_owner(x).or_else(|| self.size_owner(y)).unwrap_or(IMPL);
         let scope = self.formation.as_ref().and_then(|env| env.scopes.get(&definition.0));
         let (bounds, facts) = scope.map_or((&[][..], &[][..]), |s| (s.bounds.as_slice(), s.conditions.as_slice()));
         let Some(left) = self.scoped_size(x, definition, bounds) else { return Ok(false) };

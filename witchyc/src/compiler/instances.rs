@@ -365,6 +365,9 @@ impl Builder {
             let Some(selected) = super::static_eval::closed_guard(&test) else {
                 return Err(error("a scalar layout guard did not close"));
             };
+            if selected == arm.taken && arm.impossible {
+                return Err(error("instance contradicts the declared scalar bounds"));
+            }
             if selected != arm.taken {
                 for local in &mut f.locals[arm.locals.clone()] {
                     local.ty = Ty::Unit;

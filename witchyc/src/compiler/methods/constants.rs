@@ -164,6 +164,7 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
     // Visit it under the same binders as the surrounding signature.
     for d in &mut program.declarations {
         let mut function = |f: &mut Function, outer: Option<(&[String], &[Vec<String>])>, this: Option<(&str, &str)>| {
+            if f.generics.is_empty() && outer.is_none() && this.is_none() { return Ok(()); }
             let mut inspect = |ty: &Type| {
                 if let Some((generics, bounds)) = outer {
                     read(vec![ty], generics, bounds, None);
@@ -172,10 +173,9 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
             };
             for (_, ty) in &f.parameters { inspect(ty); }
             inspect(&f.result);
-            super::projections::annotations(&mut f.body, &mut |ty| {
-                inspect(ty);
-                Ok(())
-            })
+            let mut visit = |ty: &mut Type| { inspect(ty); Ok(()) };
+            super::projections::repetitions(&mut f.body, &mut visit)?;
+            super::projections::annotations(&mut f.body, &mut visit)
         };
         match d {
             D::Function(f) => function(f, None, None)?,
@@ -388,6 +388,10 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
         if !resolved.is_empty() {
             for (f, _) in methods {
                 f.result = super::for_type(&f.result, &resolved);
+                super::projections::repetitions(&mut f.body, &mut |ty| {
+                    *ty = super::for_type(ty, &resolved);
+                    Ok(())
+                })?;
                 for (_, ty) in &mut f.parameters {
                     *ty = super::for_type(ty, &resolved);
                 }

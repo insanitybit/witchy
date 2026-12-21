@@ -10022,3 +10022,20 @@ one common length from two to four. The proof assumes a valuation of
 the declared size keys. It establishes identity and range transfer.
 Implementation selection, translation and memory layout need separate
 justification. The loan core still excludes symbolic arrays.
+
+### Arithmetic on an associated length
+
+Keep the operation tree for a projected length through name resolution.
+Evaluate each operation under the premises of the signature or the
+current static arm. Only then form a normalized linear expression.
+In particular, reducing `(T.WIDTH + 1) - 1` to `T.WIDTH` before checking
+the addition would admit overflow. Resolve the count of a repeated
+element in the same scope as a length in an annotation.
+
+Use the resolved trait method and its substitutions when a read of that
+constant enters a proof or a size comparison. Local variables introduce
+no size facts. A contradiction in the static arm's premises makes the
+arm unreachable. Retain a terminating statement for control flow and
+the proof walk. At each closed instance check that the instantiated
+test in fact discards that arm. Exhausting the arithmetic budget gives
+a diagnostic and cannot establish a contradiction.

@@ -134,7 +134,10 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
     Union(Vec<(String, Self)>),
     /// `[T]`: valid only directly behind `&` (docs/design-slices.md).
     Slice(Box<Self>),
-    Str }
+    Str,
+    /// One operation whose safety depends on a selected associated value.
+    SizeOp(Box<(sizes::Arithmetic, Self, Self)>),
+}
 #[derive(Clone, Debug, PartialEq)]
 /// `impl !Copy` makes every instance move by value even when all fields
 /// copy. Ending a value still follows the rules for its fields.
@@ -642,6 +645,13 @@ impl Types {
                 let length = self.resolve_inner(length, params, depth+1, visits)?;
                 T::ArrayBy(Box::new(element), Box::new(length))
             }
+            a::Type::Named(name, args) if name.starts_with("Witchy#Size") => {
+                let [left, right] = args.as_slice() else { return Err(error("invalid length expression")); };
+                let op = sizes::Arithmetic::read(name)?;
+                let left = self.resolve_inner(left, params, depth + 1, visits)?;
+                let right = self.resolve_inner(right, params, depth + 1, visits)?;
+                T::SizeOp(Box::new((op, left, right)))
+            }
             a::Type::Named(name, args) if name.starts_with("Witchy#Linear#")
                 || name.starts_with("Witchy#U64#") || name.starts_with("Witchy#Bool#") => {
                 // Transfer to an application can replace a slot with a
@@ -769,7 +779,7 @@ impl Types {
                 T::Sum(id, args) => if sums.insert(id) { pending.extend(self.sum_definitions[id].variants.iter().map(|(_, v)| Self::instantiate(v.clone(), &args))); },
                 T::Array(e, _) => pending.push(*e),
                 T::Result(a, b) | T::ArrayBy(a, b) => { pending.push(*a); pending.push(*b); }
-                T::Scalar(_) => {}
+                T::Scalar(_) | T::SizeOp(_) => {}
                 T::Anonymous(fields) | T::Union(fields) => pending.extend(fields.into_iter().map(|(_, f)| f)),
                 T::Base(_) | T::Param(_) | T::Allocation(_) | T::Pointer(_, _) | T::Token(_, _) | T::OwnedBox(_) | T::Shared(_) | T::Unique(_) | T::Slice(_) | T::Str => {}
             }
@@ -793,7 +803,7 @@ impl Types {
                 T::Sum(id, args) => { pending.extend(args); if sums.insert(id) { pending.extend(self.sum_definitions[id].variants.iter().map(|(_, v)| v.clone())); } }
                 T::Array(e, _) | T::Allocation(e) | T::OwnedBox(e) | T::Pointer(_, e) | T::Token(_, e) | T::Slice(e) => pending.push(*e),
                 T::Result(a, b) | T::ArrayBy(a, b) => { pending.push(*a); pending.push(*b); }
-                T::Scalar(_) => {}
+                T::Scalar(_) | T::SizeOp(_) => {}
                 T::Anonymous(fields) | T::Union(fields) => pending.extend(fields.into_iter().map(|(_, f)| f)),
                 T::Base(_) | T::Param(_) | T::Str => {}
             }
@@ -820,6 +830,10 @@ impl Types {
             T::Slice(e) => T::Slice(Box::new(Self::instantiate(*e,args))),
             T::Array(e,n) => T::Array(Box::new(Self::instantiate(*e,args)),n),
             T::ArrayBy(e,n) => T::ArrayBy(Box::new(Self::instantiate(*e,args)),Box::new(Self::instantiate(*n,args))),
+            T::SizeOp(term) => {
+                let (op, left, right) = *term;
+                T::SizeOp(Box::new((op, Self::instantiate(left, args), Self::instantiate(right, args))))
+            }
             T::Scalar(term) => {
                 let (form, inputs) = *term;
                 let inputs = inputs.into_iter().map(|t| Self::instantiate(t,args)).collect();
@@ -868,7 +882,7 @@ impl Types {
             T::Token(_, element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 0, owners: 1 }) },
             T::Record(id,args) => { let args = args.iter().map(|t| self.role(t,params,stack,depth+1,visits)).collect::<Result<Vec<_>>>()?;
                 self.roles(*id,&args,stack,depth+1,visits) },
-            T::Scalar(_) => Ok(Role { leaves: 0, owners: 0 }),
+            T::Scalar(_) | T::SizeOp(_) => Ok(Role { leaves: 0, owners: 0 }),
             T::ArrayBy(element, _) => {
                 // Each legal layout has at least one element. Its
                 // concrete count is checked when substituting the slots.
@@ -977,6 +991,11 @@ impl Types {
                 let term = self.materialize(length, params)?;
                 let length = self.extent(term)?;
                 self.array_by(element, length)
+            }
+            T::SizeOp(term) => {
+                let left = self.materialize(&term.1, params)?;
+                let right = self.materialize(&term.2, params)?;
+                self.apply_size(term.0, left, right)
             }
             T::Scalar(term) => {
                 let mut given = Vec::with_capacity(term.1.len());

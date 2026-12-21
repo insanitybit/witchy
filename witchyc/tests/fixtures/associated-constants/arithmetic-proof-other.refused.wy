@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+
+fn count<T: Any + Layout<Bool> + Layout<U64>>(x: &T, data: &[U64; (T as Layout<Bool>).WIDTH]) -> U64 where (T as Layout<Bool>).WIDTH >= 2, (T as Layout<Bool>).WIDTH <= 3:
+    ensures result >= 2
+    let _ = x
+    let _ = data
+    return (T as Layout<U64>).WIDTH
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    let nums: [U64; 2] = [40, 42]
+    out.print_int(40 + count(&p, &nums))

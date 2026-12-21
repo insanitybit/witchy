@@ -253,6 +253,9 @@ fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
     let mut sizes = Vec::new();
     let mut read = |start: usize, end: usize| -> Result<(), Diagnostic> {
         let term = &tokens[start..end];
+        // An associated size is tied to the selected head. Only the
+        // checker has the bounds that establish its intermediate steps.
+        if term.iter().any(|t| symbol(Some(t), ".")) { return Ok(()); }
         let refined = term.len() == 1 && params.iter().enumerate().any(|(i, p)| {
             p.kind == "U64" && word(term.first()) == Some(&p.name) && (domains.ranges[i].endpoints() != (0, u64::MAX)
                 || (start != 0 && symbol(tokens.get(start - 1), ";")))

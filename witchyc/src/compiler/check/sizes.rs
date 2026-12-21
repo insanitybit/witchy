@@ -83,9 +83,27 @@ impl Checker<'_> {
     fn size_operand(&self, expr: &Expr, env: &Domains) -> Option<Form> {
         match &expr.kind {
             Value::U64(n) => Some(Form::literal(*n)),
-            Value::Call(c) if c.args.is_empty() && c.substitutions.len() == 1
-                && self.signatures.get("Witchy#ConstU64.#const#VALUE")?.definition == c.definition =>
-                self.size_form(c.substitutions[0]),
+            Value::Call(c) if c.args.is_empty() => {
+                let (receiver, inputs) = c.substitutions.split_first()?;
+                if inputs.is_empty() && self.signatures.get("Witchy#ConstU64.#const#VALUE")
+                    .is_some_and(|sig| sig.definition == c.definition)
+                {
+                    return self.size_form(*receiver);
+                }
+                // A comparison with T.WIDTH narrows exactly the layout
+                // slot for the read chosen by static method resolution.
+                // Matching source spelling alone loses the trait inputs.
+                for p in self.projections {
+                    let Some(item) = p.name.strip_prefix("#extent#") else { continue };
+                    if *receiver != (Ty::Param { owner: self.definition, index: p.parameter })
+                        || !inputs.starts_with(&p.arguments) { continue; }
+                    let key = format!("{}.#const#{item}", p.trait_name);
+                    if self.signatures.get(&key).is_some_and(|sig| sig.definition == c.definition) {
+                        return self.size_form(p.ty);
+                    }
+                }
+                None
+            }
             Value::Binary(_, op, a, b) => {
                 let op = match op { Binary::Add => "+", Binary::Sub => "-", Binary::Mul => "*", _ => return None };
                 self.size_operand(a, env)?.operator(op, self.size_operand(b, env)?, env).ok()
@@ -97,7 +115,9 @@ impl Checker<'_> {
     // Read only immutable scalar operations the instance planner can
     // close. Runtime comparisons of locals do not introduce type facts.
     fn size_test(&self, e: &Expr, yes: bool) -> Option<(Form, &'static str, &'static str, Form)> {
-        let env = self.sizes.as_deref()?;
+        if self.sizes.is_none() && self.projections.is_empty() { return None; }
+        let empty = Domains::default();
+        let env = self.sizes.as_deref().unwrap_or(&empty);
         let Value::Binary(_, op, a, b) = &e.kind else { return None };
         let (op, code) = match (op, yes) {
             (Binary::Eq, true) | (Binary::Ne, false) => ("==", "eq"),
@@ -110,7 +130,11 @@ impl Checker<'_> {
         };
         let x = self.size_operand(a, env)?;
         let y = self.size_operand(b, env)?;
-        if x.factors.is_empty() && y.factors.is_empty() { return None; }
+        // Only a scalar parameter or a read of a selected associated
+        // constant can turn a branch into an instance-time decision.
+        if x.factors.is_empty() && y.factors.is_empty()
+            && !matches!(a.kind, Value::Call(_)) && !matches!(b.kind, Value::Call(_))
+        { return None; }
         Some((x, op, code, y))
     }
 
@@ -130,11 +154,15 @@ impl Checker<'_> {
             self.signatures.get("Witchy#ConstBool.#const#VALUE").is_some_and(|s| s.definition == c.definition)) {
             return self.block(body);
         }
+        let mut impossible = false;
         let mut entered = false;
         let mut outer = None;
         if let Some((x, op, code, y)) = test {
-            let mut env = self.sizes.clone().unwrap();
-            if env.assume(&x, op, &y, true) == Some(true) {
+            let mut env = self.sizes.clone().unwrap_or_default();
+            let possible = env.assume(&x, op, &y, true)
+                .ok_or_else(|| error("size guard exceeds the arithmetic budget"))?;
+            impossible = !possible;
+            if possible && !(x.factors.is_empty() && y.factors.is_empty()) {
                 let fact = Predicate {
                     name: format!("Witchy#Compare#{code}"),
                     receiver: self.scalar_term(x)?, arguments: vec![self.scalar_term(y)?],
@@ -146,13 +174,20 @@ impl Checker<'_> {
         }
         let nested_from = self.layout_arms.as_ref().map_or(0, |a| a.len());
         let start = (self.locals.len(), self.element_limits.len());
-        let result = self.block(body);
+        // No admissible substitution reaches this branch. Keep a
+        // terminating statement for flow and proof, and require the
+        // instance planner to confirm removal before lowering.
+        let result = if impossible {
+            Ok((vec![Stmt::Trap(a::Site { span: 0..0, why: a::Why::Lowered })], true))
+        } else {
+            self.block(body)
+        };
         if entered { self.layouts.leave_size_arm(self.definition); }
         if outer.is_some() { self.sizes = outer; }
-        if start != (self.locals.len(), self.element_limits.len()) {
+        if impossible || start != (self.locals.len(), self.element_limits.len()) {
             let arms = self.layout_arms.get_or_insert_with(Default::default);
             std::sync::Arc::make_mut(arms).push(LayoutArm {
-                test: e.clone(), taken, nested_from,
+                test: e.clone(), taken, nested_from, impossible,
                 locals: start.0..self.locals.len(), limits: start.1..self.element_limits.len(),
             });
         }

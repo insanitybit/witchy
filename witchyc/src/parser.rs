@@ -22,6 +22,7 @@ mod grants;
 pub(crate) mod closure;
 mod interpolation;
 mod expression;
+mod associated_sizes;
 mod postcondition;
 mod text_literal;
 mod derive;
@@ -1485,32 +1486,8 @@ impl Parser {
                     self.expect(Kind::Symbol("]"))?;
                     return Ok(array);
                 }
-                let qualified = self.at(&Kind::Symbol("("))
-                    && matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as");
-                if qualified || (matches!(self.token().kind, Kind::Name(_))
-                    && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol(".")))) {
-                    let at = self.token().span.clone();
-                    let (root, item, head) = if qualified {
-                        let Type::Named(key, args) = self.ty()? else {
-                            return Err(self.error("expected a qualified associated constant"));
-                        };
-                        let Some(item) = key.strip_prefix("#as:") else {
-                            return Err(self.error("expected a qualified associated constant"));
-                        };
-                        (String::new(), item.to_owned(), args)
-                    } else {
-                        let root = self.name()?;
-                        let root = if root.starts_with(IMPL_SELF) { "Self".into() } else { root };
-                        self.take();
-                        (root, self.name()?, vec![])
-                    };
+                if let Some(length) = self.associated_size()? {
                     self.expect(Kind::Symbol("]"))?;
-                    let key = format!("#extent#{item}");
-                    self.uses.push((key.clone(), at));
-                    // Project the size, retaining the element and array
-                    // shape while the implementation is still abstract.
-                    let path = if qualified { format!("#as:{key}") } else { format!("{root}.{key}") };
-                    let length = const_generics::length_of(Type::Named(path, head));
                     return Ok(Type::Named("Witchy#Array".into(), vec![*element, length]));
                 }
                 let length = self.integer()?;

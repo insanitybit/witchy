@@ -257,6 +257,8 @@ impl Parser {
                     if self.symbol(";") {
                         let count = if self.open_length() {
                             crate::ast::Count::Open(Box::new(self.ty()?))
+                        } else if let Some(length) = self.associated_size()? {
+                            crate::ast::Count::Open(Box::new(length))
                         } else { crate::ast::Count::Fixed(self.integer()?) };
                         self.expect(Kind::Symbol("]"))?;
                         Expression::Repeat(Box::new(first), count)
