@@ -1017,3 +1017,55 @@ fn main():
         }
     }
 }
+
+#[test]
+#[ignore = "offline data formation comparison"]
+fn formation_grid() {
+    // No concrete impl can fill a gap. The argument order at the
+    // application is deliberately different from the declaration's.
+    fn clause(i: usize, slots: [&str; 2], life: &str) -> String {
+        let head = ["Codec", "OtherCodec"][i / 12];
+        let root = slots[(i / 2) % 2];
+        let input = slots[i % 2];
+        let receiver = match (i / 4) % 3 {
+            0 => format!("Event<{root}>"),
+            1 => format!("Other<{root}>"),
+            _ => format!("for<'{life}> &'{life} {root}"),
+        };
+        format!("{receiver}: {head}<{input}>")
+    }
+    let base = "trait Codec<Key>:
+    fn code(self: &Self, k: Key) -> U64
+trait OtherCodec<Key>:
+    fn other(self: &Self, k: Key) -> U64
+type Event<A>:
+    value: A
+type Other<A>:
+    data: A
+";
+    let shapes = [
+        (" = U64", "n"),
+        (":\n    field: U64", "Witness(n)"),
+        (":\n    Present(U64)\n    Unavailable", "Present(n)"),
+    ];
+    for (shape, (body, init)) in shapes.iter().enumerate() {
+        for i in 0..12 {
+            let required = clause(i, ["T","K"], "a");
+            for j in 0..24 {
+                let provided = clause(j, ["X","Y"], "b");
+                let src = format!("{base}type Witness<T, K> where {required}{body}
+fn via<X, Y>(n: U64) where {provided}:
+    let proof_value: Witness<Y, X> = {init}
+fn main():
+    return
+");
+                let ok = match super::parse(&src).and_then(|p| super::check::program(&p)) {
+                    Ok(_) => true,
+                    Err(e) if e.message.contains("does not implement `Codec<") => false,
+                    Err(e) => panic!("{}\n{src}",e.message),
+                };
+                println!("formation-v1 {shape} {i} {j} {ok}");
+            }
+        }
+    }
+}

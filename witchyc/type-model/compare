@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
-"$lean_bin/lean" witchyc/type-model/Scope.lean
+"$lean_bin/lean" -R witchyc/type-model -o "$dir/Scope.olean" witchyc/type-model/Scope.lean
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Size.olean" witchyc/type-model/Size.lean
 "$lean_bin/lean" witchyc/type-model/Bytes.lean
 "$lean_bin/lean" witchyc/type-model/Dispatch.lean
@@ -81,4 +81,16 @@ for mutation in overlap slots; do
         exit 1
     fi
     grep -q 'invalid header transcript' "$dir/header-refusal"
+done
+t/test rust --incremental --lib compiler::traits_tests::formation_grid -- --ignored --exact --nocapture >"$dir/formation-test" || { cat "$dir/formation-test"; exit 1; }
+grep '^formation-v1 ' "$dir/formation-test" >"$dir/formation-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Formation.lean "$dir/formation-rust"
+sed '/^formation-v1 0 0 0 /s/ false$/ true/' "$dir/formation-rust" >"$dir/formation-erased"
+sed '/^formation-v1 2 8 11 /s/ true$/ false/' "$dir/formation-rust" >"$dir/formation-lifetime"
+for mutation in erased lifetime; do
+    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Formation.lean "$dir/formation-$mutation" >"$dir/formation-refusal" 2>&1; then
+        echo "incorrect formation $mutation accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid formation transcript' "$dir/formation-refusal"
 done

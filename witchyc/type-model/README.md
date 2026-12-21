@@ -307,3 +307,23 @@ generic bound. The Rust transcript uses the selected method instance's
 arguments in declaration order. Reversing the arguments or changing an
 overlap verdict must fail validation. The model omits other receiver
 shapes, trait arguments, arithmetic constraints and the Rust lowering.
+
+## Formation premises
+
+[Formation.lean](Formation.lean) imports [Scope](Scope.lean) and gives
+a checked application with a result and a list of requirements. A
+requirement remains mandatory even when its slot does not occur in
+the result. The model uses exact premise membership after substitution.
+It proves well-kindedness of both result and evidence, transfer under a
+subsequent substitution, rejection on missing evidence and absence
+of escaping variables. The transfer theorem is conditional on an
+interpretation that satisfies the caller's supplied facts.
+
+The offline driver varies the data form, receiver, trait head, type
+argument and lifetime binder. Each application reverses the order of
+the two type variables. The transcript compares 864 decisions. Its
+negative controls alter an erased alias and a bound reference.
+These programs have no concrete impls for the tested traits. Checking
+the selection of concrete impls, building the environment, normalizing
+projections, and establishing the issuer of each piece of evidence
+remain separate obligations.
