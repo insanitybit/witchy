@@ -9225,3 +9225,14 @@ The structural parameters currently bind once in nominal input patterns.
 Cases inherit the fallback's contracts. The proof checker sees the
 inherited obligations even on an uncalled exact case. Existing suspension,
 authority and scoped identity restrictions remain in force.
+
+## Constraints from direct bindings (2026-12-20)
+
+Use later constraints on a direct constructor call even when its
+ambiguity diagnostic identifies each open parameter. A generic helper
+can determine the receiver through another argument. The receiver of
+a method can be constrained by an annotated result. In longer blocks
+build a local index of reads and binding dependencies on demand. Visit
+related statements in source order. The ordinary body check still
+accounts for ownership, loans and consistency across both branches.
+Generic call recovery and closure inference remain distinct paths.

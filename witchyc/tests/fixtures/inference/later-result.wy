@@ -1,0 +1,15 @@
+import console
+type Bag<T>:
+    n: U64
+impl<T> Bag<T>:
+    fn empty() -> Bag<T>:
+        Bag(0)
+    fn get(self: &Bag<T>, value: T) -> T:
+        value
+    fn len(self: &Bag<T>) -> U64:
+        self.n
+fn main(console: Console<Write>):
+    let bag = Bag.empty()
+    let n = bag.len()
+    let x: U8 = bag.get(9)
+    console.print_int(n)

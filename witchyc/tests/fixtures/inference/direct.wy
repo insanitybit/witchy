@@ -1,0 +1,33 @@
+import console
+import vec
+fn item0(allocator: &Allocator) -> U64:
+    let mut values = Vec.new()
+    let before = values.len()
+    let n: U64 = 1
+    match values.push_mut(allocator, n):
+        Ok:
+            let after = values.len()
+        Err(item):
+            values.close()
+            return 0
+    let found = values.index(before)
+    values.close()
+    return found
+fn item1(allocator: &Allocator) -> U64:
+    let mut values = Vec.new()
+    let before = values.len()
+    let n: U64 = 2
+    match values.push_mut(allocator, n):
+        Ok:
+            let after = values.len()
+        Err(item):
+            values.close()
+            return 0
+    let found = values.index(before)
+    values.close()
+    return found
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut total: U64 = 0
+    total += item0(&allocator)
+    total += item1(&allocator)
+    console.print_int(total)

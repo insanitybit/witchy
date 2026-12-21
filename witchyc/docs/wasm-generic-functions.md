@@ -101,6 +101,12 @@ inside a branch. An ordinary helper taking `&Vec<U64>` also determines the
 element when passed `&numbers`. Every use must agree, including in the other
 branch. A number without a determining context falls back to U64.
 
+The same rule applies to `let mut numbers = Vec.new()`. A call to
+`accepts<T>(items: &Vec<T>, example: T)` can determine the element
+through its second argument. A local alias of `&numbers` carries that
+constraint back to the binding. An explicit result type can also fix a
+method's receiver argument. See [several vectors in one block](../tests/fixtures/inference/many-later.wy).
+
 Reading only the length still leaves the element ambiguous. Annotate the
 binding in that case. This recovery covers results of `Type.constructor(...)`
 and `Type.constructor(...)?`. It does not infer a signature from its callers.

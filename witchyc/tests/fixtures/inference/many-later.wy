@@ -1,0 +1,21 @@
+import console
+import vec
+
+fn accepts<T>(items: &Vec<T>, example: T) -> U64:
+    items.len()
+fn main(console: Console<Write>, allocator: Allocator):
+    let first = Vec.new()
+    let second = Vec.new()
+    let third = Vec.new()
+    let before = first.len() + second.len() + third.len()
+    let key: Bool = true
+    let value: U64 = 7
+    let byte: U8 = 4
+    let view = &second
+    let a = accepts(&first, key)
+    let b = accepts(view, value)
+    let c = accepts(&third, byte)
+    first.close()
+    second.close()
+    third.close()
+    console.print_int(before + a + b + c)

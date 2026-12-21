@@ -41,3 +41,10 @@ affine normalization and range analysis open.
 for a valid table. The table assumes the structural predicates and exact
 keys. Checking a structural pattern, ruling out intersections and proving
 the selected body meets its interface remain separate obligations.
+
+`Inference.lean` describes one slot after collecting equalities. Integer
+hints request fallback only. Literal admissibility and representation
+checks follow slot selection. The lemmas `read_neutral`, `solved_iff` and
+`order_independent` cover inserting nondetermining reads, agreement of
+determining hints and permutation invariance for a solution. Constraint
+collection from Witchy control flow remains outside these proofs.

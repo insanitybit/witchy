@@ -407,6 +407,7 @@ impl Checker<'_> {
         let looping = self.loop_starts.len();
         let mut skip = 0;
         let mut ordinary_end = 0;
+        let mut uses = None;
         for (index, stmt) in body.iter().enumerate() {
             if index < skip { continue; }
             if self.layouts.any_immovable() { self.emptied_for(index.checked_sub(1).map(|k| &body[k]), stmt); }
@@ -682,7 +683,7 @@ impl Checker<'_> {
                             Ok(value) => value,
                             // `let mut names = Vec.with_capacity(&allocator, 4)` with `names.push_mut(&allocator, 7)`
                             // later: use the constraints on the result to settle the type arguments.
-                            Err(e) if e.message == "generic call has ambiguous type arguments" || e.message.contains("is already a reference: pass") => match self.later_use(name, value, &body[index + 1..])? {
+                            Err(e) if super::inference::needs_context(&e) => match self.later_binding(name, value, body, index + 1, &mut uses)? {
                                 Some(expected) => self.expect(value, expected)?,
                                 None => return Err(e),
                             },

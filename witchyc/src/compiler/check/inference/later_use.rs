@@ -1,9 +1,84 @@
 use super::*;
 
+/// Built on the first open binding in a block. The index owns no typed
+/// values, so a speculative constraint cannot change the flow state.
+#[derive(Default)]
+pub(in crate::compiler::check) struct Uses {
+    reads: BTreeMap<String, Vec<usize>>,
+    dependencies: Vec<Vec<usize>>,
+}
+
+impl Uses {
+    fn index(body: &[a::Statement]) -> Self {
+        let mut uses = Self::default();
+        let mut declarations = BTreeMap::new();
+        let mut aliases = Vec::new();
+        for (index, statement) in body.iter().enumerate() {
+            let mut deps = Vec::new();
+            let record = std::cell::RefCell::new((&mut uses.reads, &mut deps));
+            statement.any_expr(&|expr| {
+                if let a::Expression::Name(name) = &expr.kind {
+                    let mut state = record.borrow_mut();
+                    let indices = state.0.entry(name.clone()).or_default();
+                    if indices.last() != Some(&index) {
+                        indices.push(index);
+                        if let Some(&prior) = declarations.get(name.as_str()) { state.1.push(prior); }
+                    }
+                }
+                false
+            });
+            uses.dependencies.push(deps);
+            if let a::Statement::Bind { name, value, .. } = statement && alias(value).is_some() {
+                aliases.push((name, index));
+            }
+            match statement {
+                a::Statement::Bind { name, .. } | a::Statement::Guard { binding: name, .. } => {
+                    declarations.insert(name.as_str(), index);
+                }
+                a::Statement::Open { names, .. } => {
+                    for n in names { declarations.insert(n.as_str(), index); }
+                }
+                a::Statement::OpenFields { fields, .. } => {
+                    for (_, n) in fields { declarations.insert(n.as_str(), index); }
+                }
+                _ => {}
+            }
+        }
+        // A constraint on an alias can also determine the original type.
+        // Preserve the definition edge so the reverse walk is scoped.
+        for (name, index) in aliases {
+            if let Some(reads) = uses.reads.get(name) {
+                uses.dependencies[index].extend(reads.iter().copied().filter(|&i| i > index));
+            }
+        }
+        uses
+    }
+
+    fn related(&self, name: &str, first: usize) -> BTreeSet<usize> {
+        let mut needed = BTreeSet::new();
+        let mut todo = Vec::new();
+        if let Some(indices) = self.reads.get(name) {
+            todo.extend_from_slice(&indices[indices.partition_point(|&i| i < first)..]);
+        }
+        while let Some(i) = todo.pop() {
+            if i >= first && needed.insert(i) {
+                todo.extend_from_slice(&self.dependencies[i]);
+            }
+        }
+        needed
+    }
+}
+
 impl Checker<'_> {
     /// Recover an ambiguous constructor's type from uses of its result.
     /// Ordinary expression checking still checks every use against the answer.
     pub(in crate::compiler::check) fn later_use(&mut self, name: &str, value: &a::Expr, rest: &[a::Statement]) -> Result<Option<Ty>> {
+        self.later_binding(name, value, rest, 0, &mut None)
+    }
+
+    pub(in crate::compiler::check) fn later_binding(&mut self, name: &str, value: &a::Expr,
+        body: &[a::Statement], first: usize, index: &mut Option<Box<Uses>>) -> Result<Option<Ty>> {
+        let rest = &body[first..];
         // `Vec.with_capacity(...)?` is the value the later call is made on.
         let call = match &value.kind { a::Expression::Try(inner) => inner.as_ref(), _ => value };
         let a::Expression::Call(callee, _) = &call.kind else { return Ok(None) };
@@ -23,7 +98,15 @@ impl Checker<'_> {
             (name, rest) = (next.clone(), after);
         }
         let mut search = Constraints { name: &name, owner: type_name, locals: Vec::new(), fallback: None };
-        Ok(search.block(self, rest)?.or(search.fallback))
+        let answer = if first == 0 || body.len() <= 8 {
+            // A match binder owns its continuation. It is queried only once.
+            search.block(self, rest)?
+        } else {
+            let uses = index.get_or_insert_with(|| Box::new(Uses::index(body)));
+            let indices = uses.related(&name, body.len() - rest.len());
+            search.statements(self, indices.into_iter().map(|i| &body[i]))?
+        };
+        Ok(answer.or(search.fallback))
     }
 }
 
@@ -37,8 +120,18 @@ struct Constraints<'a> {
     fallback: Option<Ty>,
 }
 
+fn alias(e: &a::Expr) -> Option<&str> {
+    use a::Expression as E;
+    let inner = match &e.kind { E::Unary("&" | "&mut" | "move", x) => x.as_ref(), _ => e };
+    if let E::Name(n) = &inner.kind { Some(n) } else { None }
+}
+
 impl<'a> Constraints<'a> {
     fn block(&mut self, checker: &mut Checker<'_>, body: &'a [a::Statement]) -> Result<Option<Ty>> {
+        self.statements(checker, body.iter())
+    }
+
+    fn statements(&mut self, checker: &mut Checker<'_>, body: impl Iterator<Item = &'a a::Statement>) -> Result<Option<Ty>> {
         use a::Statement as S;
         let start = self.locals.len();
         for stmt in body {
@@ -49,7 +142,15 @@ impl<'a> Constraints<'a> {
                 | S::Match { value: e, .. } | S::Using { value: e, .. } | S::For { start: e, .. } => Some(e),
                 _ => None,
             };
-            if let Some(e) = value && let Some(ty) = self.expr(checker, e)? { return Ok(Some(ty)); }
+            if let Some(e) = value {
+                let expected = match stmt {
+                    S::Bind { ty: Some(ty), .. } if matches!(e.kind, a::Expression::Call(..)) =>
+                        checker.layouts.ty_in(ty, checker.definition, &checker.generics).ok(),
+                    S::Return(..) => Some(checker.result),
+                    _ => None,
+                };
+                if let Some(ty) = self.expr(checker, e, expected)? { return Ok(Some(ty)); }
+            }
             let nested = match stmt {
                 S::Bind { name, ty, value, .. } => {
                     if name == self.name { break; }
@@ -79,7 +180,7 @@ impl<'a> Constraints<'a> {
                 },
                 S::While { body, .. } | S::Block(body) => self.block(checker, body)?,
                 S::For { binding, index, end, body, .. } => {
-                    if let Some(end) = end && let Some(ty) = self.expr(checker, end)? { return Ok(Some(ty)); }
+                    if let Some(end) = end && let Some(ty) = self.expr(checker, end, None)? { return Ok(Some(ty)); }
                     if binding == self.name || index.as_deref() == Some(self.name) { continue; }
                     let level = self.locals.len();
                     self.locals.push((binding, None, None));
@@ -123,52 +224,83 @@ impl<'a> Constraints<'a> {
         Ok(found)
     }
 
-    fn expr(&mut self, checker: &mut Checker<'_>, e: &'a a::Expr) -> Result<Option<Ty>> {
+    fn refers_to_binding(&self, mut name: &'a str) -> bool {
+        if name == self.name { return true; }
+        for &(local, _, init) in self.locals.iter().rev() {
+            if local != name { continue; }
+            let Some(prior) = init.and_then(alias) else { return false; };
+            if prior == self.name { return true; }
+            name = prior;
+        }
+        false
+    }
+
+    fn expr(&mut self, checker: &mut Checker<'_>, e: &'a a::Expr, expected: Option<Ty>) -> Result<Option<Ty>> {
         use a::Expression as E;
         match &e.kind {
             E::Call(callee, args) => {
                 if let E::Field(receiver, method) = &callee.kind
-                    && matches!(&receiver.kind, E::Name(n) if n == self.name)
-                    && let Some(ty) = self.method(checker, method, args)? { return Ok(Some(ty)); }
+                    && matches!(&receiver.kind, E::Name(n) if self.refers_to_binding(n))
+                    && let Some(ty) = self.method(checker, method, args, expected)? { return Ok(Some(ty)); }
                 if let E::Name(function) = &callee.kind
                     && !checker.scope.contains_key(function)
                     && !self.locals.iter().any(|(n, ..)| *n == function)
-                    && let Some(sig) = checker.signatures.get(function)
-                    && sig.generics.is_empty() {
-                    for (arg, param) in args.iter().zip(&sig.params) {
+                    && let Some(sig) = checker.signatures.get(&checker.function_named(function))
+                    && args.len() == sig.params.len() {
+                    for (index, arg) in args.iter().enumerate() {
                         let arg = match &arg.kind { E::Unary("&" | "&mut" | "move", x) => x, _ => arg };
-                        if !matches!(&arg.kind, E::Name(n) if n == self.name) { continue; }
-                        let ty = match param { Ty::Borrow { pointee, .. } => pointee.ty(), _ => *param };
-                        if checker.layouts.declared_name(ty).as_deref() == Some(self.owner) { return Ok(Some(ty)); }
+                        if !matches!(&arg.kind, E::Name(n) if self.refers_to_binding(n)) { continue; }
+                        let Some(ty) = self.solve(checker, sig, args, 0, index, expected)? else { continue };
+                        return Ok(Some(ty));
                     }
                 }
-                if let Some(ty) = self.expr(checker, callee)? { return Ok(Some(ty)); }
+                if let Some(ty) = self.expr(checker, callee, None)? { return Ok(Some(ty)); }
                 for arg in args {
-                    if let Some(ty) = self.expr(checker, arg)? { return Ok(Some(ty)); }
+                    if let Some(ty) = self.expr(checker, arg, None)? { return Ok(Some(ty)); }
                 }
             }
-            E::Field(x, _) | E::Unary(_, x) | E::Labelled(_, x) | E::Try(x) => return self.expr(checker, x),
+            E::Field(x, _) | E::Unary(_, x) | E::Labelled(_, x) | E::Try(x) => return self.expr(checker, x, None),
             E::Binary(_, x, y) | E::Index(x, y) => {
-                if let Some(ty) = self.expr(checker, x)? { return Ok(Some(ty)); }
-                return self.expr(checker, y);
+                if let Some(ty) = self.expr(checker, x, None)? { return Ok(Some(ty)); }
+                return self.expr(checker, y, None);
             }
             E::Conditional(c, yes, no) => {
-                for x in [c, yes, no] {
-                    if let Some(ty) = self.expr(checker, x)? { return Ok(Some(ty)); }
+                if let Some(ty) = self.expr(checker, c, Some(Ty::Bool))? { return Ok(Some(ty)); }
+                for x in [yes, no] {
+                    if let Some(ty) = self.expr(checker, x, expected)? { return Ok(Some(ty)); }
                 }
             }
+            E::Array(items) => for x in items {
+                if let Some(ty) = self.expr(checker, x, None)? { return Ok(Some(ty)); }
+            },
+            E::Record(fields) => for (_, x) in fields {
+                if let Some(ty) = self.expr(checker, x, None)? { return Ok(Some(ty)); }
+            },
+            E::Repeat(x, _) | E::Inject(_, Some(x)) => return self.expr(checker, x, None),
             _ => {}
         }
         Ok(None)
     }
 
-    fn method(&mut self, checker: &mut Checker<'_>, method: &str, args: &[a::Expr]) -> Result<Option<Ty>> {
+    fn method(&mut self, checker: &mut Checker<'_>, method: &str, args: &[a::Expr], expected: Option<Ty>) -> Result<Option<Ty>> {
         let key = crate::compiler::methods::name(self.owner, method);
         let Some(sig) = checker.signatures.get(&key) else { return Ok(None) };
-        if args.is_empty() || args.len() + 1 != sig.params.len() { return Ok(None); }
+        if (args.is_empty() && expected.is_none()) || args.len() + 1 != sig.params.len() { return Ok(None); }
+        self.solve(checker, sig, args, 1, 0, expected)
+    }
+
+    // Infer just the slot used by this binding. Other arguments of the
+    // helper can remain unresolved until the ordered check of the call.
+    fn solve(&mut self, checker: &mut Checker<'_>, sig: &Signature, args: &[a::Expr],
+             offset: usize, slot: usize, expected: Option<Ty>) -> Result<Option<Ty>> {
         let mut solved = vec![None; sig.generics.len()];
+        if let Some(ty) = expected && checker.layouts.unify(sig.result, ty, sig.definition, &mut solved).is_err() {
+            return Ok(None);
+        }
         let mut defaulted = false;
-        for (arg, pattern) in args.iter().zip(&sig.params[1..]) {
+        for (index, arg) in args.iter().enumerate() {
+            if index + offset == slot { continue; }
+            let pattern = &sig.params[index + offset];
             let context = checker.layouts.partial(*pattern, sig.definition, &solved)?;
             let local = match &arg.kind {
                 a::Expression::Name(n) => self.locals.iter().rev().find(|(name, ..)| *name == n),
@@ -184,7 +316,9 @@ impl<'a> Constraints<'a> {
                     _ => None,
                 },
                 Some(_) => None,
-                None => checker.infer_hint(arg, context, 0, &mut visits).ok().flatten(),
+                None if checker.opening.is_none() && checker.fresh_for.is_none() =>
+                    checker.infer_hint(arg, context, 0, &mut visits).ok().flatten(),
+                None => None,
             };
             let hint = hint.or_else(|| {
                 if !matches!(arg.kind, a::Expression::Integer(_)) { return None; }
@@ -195,8 +329,9 @@ impl<'a> Constraints<'a> {
                 return Ok(None);
             }
         }
-        let Some(receiver) = checker.layouts.partial(sig.params[0], sig.definition, &solved)? else { return Ok(None) };
+        let Some(receiver) = checker.layouts.partial(sig.params[slot], sig.definition, &solved)? else { return Ok(None) };
         let ty = match receiver { Ty::Borrow { pointee, .. } => pointee.ty(), other => other };
+        if offset == 0 && checker.layouts.declared_name(ty).as_deref() != Some(self.owner) { return Ok(None); }
         if defaulted { self.fallback.get_or_insert(ty); return Ok(None); }
         Ok(Some(ty))
     }

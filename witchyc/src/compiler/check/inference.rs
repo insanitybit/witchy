@@ -1,5 +1,12 @@
 mod later_use;
 
+// An inference failure may include the open slots and a suggested
+// annotation. Keep the context test consistent for bindings and hints.
+pub(super) fn needs_context(e: &Diagnostic) -> bool {
+    e.message.starts_with("generic call has ambiguous type arguments")
+        || e.message.contains("is already a reference: pass")
+}
+
 use super::*;
 
 impl Checker<'_> {
@@ -706,7 +713,7 @@ impl Checker<'_> {
                         let given=self.written_types(n,&e.span);
                         match self.infer_call(sig,args,expected,this,given,depth+1,visits){
                             Ok(subs)=>Some(self.layouts.substitute(sig.result,sig.definition,&subs)?),
-                            Err(e) if expected.is_none()&&(e.message=="generic call has ambiguous type arguments"||e.message.contains("is already a reference: pass"))=>None,
+                            Err(e) if expected.is_none() && needs_context(&e)=>None,
                             Err(e)=>return Err(e),
                         }
                     }else if let Ok((t,_))=self.layouts.variant(n,expected){

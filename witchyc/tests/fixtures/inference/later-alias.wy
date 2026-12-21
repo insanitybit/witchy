@@ -1,0 +1,13 @@
+import console
+import vec
+fn accepts<T>(items: &Vec<T>, example: T) -> U64:
+    items.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let values = Vec.new()
+    let before = values.len()
+    let view = &values
+    let example: Bool = true
+    let after = accepts(view, example)
+    values.close()
+    console.print_int(before + after)
