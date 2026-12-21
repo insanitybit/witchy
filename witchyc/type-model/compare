@@ -41,3 +41,8 @@ cat "$dir/impl-rust"
 t/test rust --incremental --lib parser::const_generics::sizes::linear::evidence::linear_grid -- --ignored --exact --nocapture >"$dir/sizes" || { cat "$dir/sizes"; exit 1; }
 grep '^linear-v1 ' "$dir/sizes" >"$dir/rows"
 "$lean_bin/lean" --run witchyc/type-model/Linear.lean "$dir/rows"
+"$lean_bin/lean" --run witchyc/type-model/Scalar.lean >"$dir/scalar-lean"
+t/test rust --incremental --lib compiler::semantic_types::constants::tests::scalar_grid -- --ignored --exact --nocapture >"$dir/scalar-test" || { cat "$dir/scalar-test"; exit 1; }
+grep '^scalar-v1 ' "$dir/scalar-test" >"$dir/scalar-rust"
+diff -u "$dir/scalar-lean" "$dir/scalar-rust"
+cat "$dir/scalar-rust"

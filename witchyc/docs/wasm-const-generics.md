@@ -148,6 +148,14 @@ A lower or upper bound on an argument travels with it. For example,
 `where M >= 6` is sufficient to forward `M` to a method requiring at
 least 4. Without the bound this fails even if all existing calls give 6.
 
+An argument can combine the enclosing parameters. For example,
+`self.scale<2 * (W + 1)>()` satisfies `W <= 42` on the callee's argument
+when the caller guarantees `W <= 20`. At 21, the largest result is
+44. That declaration fails even without a call. Each branch of
+`static if` can use its own bounds. See
+[method-arithmetic.wy](../tests/fixtures/const-generics/method-arithmetic.wy).
+The method and its enclosing impl must use different parameter names.
+
 ## Layout-dependent declarations
 
 A declaration that still needs separate expansion is a pattern. The compiler writes it out once for
@@ -199,7 +207,7 @@ a `&Ring<3>` and a `&Ring<6>`.
 
 - Const parameters require matching kinds (`not-u64.refused.wy`) and follow the type
   parameters (`before-type.refused.wy`).
-- Method-local const parameters currently support scalar values, forwarding
+- Method-local const parameters currently support scalar values, linear arguments
   and simple static conditions. A method-local parameter cannot yet
   determine an array layout or have a default. Generic methods require
   static dispatch.

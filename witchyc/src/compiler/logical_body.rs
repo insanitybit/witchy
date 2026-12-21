@@ -40,6 +40,8 @@ impl Ghost {
 #[derive(witchy_library_image::Image)]
 pub(super) enum Ty {
     Unit,
+    /// A kinded scalar argument. Its table index is never a run-time value.
+    Const(u32),
     Param { owner: FunctionId, index: u32 },
     Unsigned(Scalar),
     /// Two's-complement 64-bit integer.
@@ -434,6 +436,8 @@ pub(super) enum ParameterFamily {
     CopyStorage,
     /// Any storable value, owners included; the body moves each one exactly once.
     AnyStorage,
+    ConstU64,
+    ConstBool,
 }
 #[derive(Clone, Debug)]
 /// `work`: bounded by `WitchyOnce0` (work to run once, `race`'s `A`): given authority by value.
@@ -556,6 +560,7 @@ impl Pointee {
         match ty {
             Ty::Borrow { mutable, pointee } => pointee.slot(mutable),
             Ty::Unit => Some(Self::Unit),
+            Ty::Const(_) => None,
             Ty::Param { owner, index } => Some(Self::Param(owner,index)),
             Ty::Unsigned(s) => Some(Self::Unsigned(s)),
             Ty::I64 => Some(Self::I64),

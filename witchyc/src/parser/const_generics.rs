@@ -21,12 +21,6 @@ pub(crate) fn scalar_bound(bounds: &[String]) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn scalar_argument(record: &str) -> Option<&'static str> {
-    if record.starts_with("Witchy#U64#") { Some("U64") }
-    else if record.starts_with("Witchy#Bool#") { Some("Bool") }
-    else { None }
-}
-
 fn refuse(at: &Token, message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Diagnostic::new("W0100", at.span.clone(), message) }
 fn word<'a>(token: Option<&'a Token>) -> Option<&'a str> { match token.map(|t| &t.kind) { Some(Kind::Name(name)) => Some(name), _ => None } }
 fn symbol(token: Option<&Token>, wanted: &str) -> bool { matches!(token.map(|t| &t.kind), Some(Kind::Symbol(s)) if *s == wanted) }
@@ -100,7 +94,6 @@ struct Expansion<'a> {
     impls: Vec<Pattern>,
     made: std::collections::BTreeSet<(String, Vec<Value>)>,
     scalar: std::collections::BTreeSet<String>,
-    markers: std::collections::BTreeSet<Value>,
     methods: std::collections::BTreeSet<String>,
     kinds: [bool; 2],
     anchor: Option<Token>,
@@ -255,7 +248,6 @@ impl Expansion<'_> {
             if self.scalar.contains(name) {
                 let types = if first == 0 { Vec::new() } else { self.uses(tokens[at + 2..edges[first]].to_vec())? };
                 scalar::call(&mut out, token, &tokens[close], types, &values);
-                self.markers.extend(values);
                 at = close + 1;
                 continue;
             }
@@ -340,7 +332,7 @@ fn declaration_end(tokens: &[Token], at: usize) -> usize {
 /// a cached library can check whether the expansion could have changed its tokens.
 pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression>) -> Result<(Vec<Token>, Vec<String>), Diagnostic> {
     if !(0..tokens.len()).any(|at| declares(&tokens, at)) { return Ok((tokens, Vec::new())); }
-    let mut expansion = Expansion { constants, anchor: None, kinds: [false; 2], methods: Default::default(), scalar: Default::default(), markers: Default::default(), named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
+    let mut expansion = Expansion { constants, anchor: None, kinds: [false; 2], methods: Default::default(), scalar: Default::default(), named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
     let mut kept: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut end_token = None;
     let mut at = 0;
@@ -442,7 +434,7 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
     if let Some(at) = expansion.anchor.take() {
         for name in &expansion.scalar { scalar::body(&mut out, &expansion.named[name], false); }
         if !expansion.methods.is_empty() { expansion.method_arguments(&mut out)?; }
-        scalar::declarations(&mut out, &at, expansion.kinds, &expansion.markers);
+        scalar::declarations(&mut out, &at, expansion.kinds);
     }
     out.extend(end_token);
     Ok((out, expansion.named.into_keys().collect()))

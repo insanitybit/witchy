@@ -221,3 +221,18 @@ invalid arithmetic and malformed proofs. The test checks one family
 of queries. It leaves parsing, the translation of source assumptions,
 the completeness of the decision procedure and cost accounting open.
 Trace collection is compiled only in Rust tests.
+
+## Scoped scalar arguments
+
+`Scalar.lean` defines affine evaluation and substitution over lists of
+weighted slots. Each slot has a definition and an index. Substitution
+agrees with updating the chosen definition in the assignment. Other
+definitions retain their values. The closure rule checks both the U64
+domain and the supplied interval. A tagged Boolean cannot be the same
+closed argument as a number.
+
+`compare` matches 64 `scalar-v1` lines. Inputs x and y both occupy slot
+zero of different definitions in 2x + 3 − y. The grid includes boundary
+values, successful results and refusals. It tests the final substitution
+of supplied forms. The source checker remains responsible for the range
+of every intermediate operation and the validity of each supplied bound.

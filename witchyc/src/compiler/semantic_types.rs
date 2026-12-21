@@ -1,5 +1,7 @@
 //! Semantic template/type interning. No layout, byte offsets or carrier ranges.
 mod formation;
+mod constants;
+pub(super) use constants::Constant;
 mod rows;
 use super::{logical_body::{Ty, FunctionId, Ghost, PointerKind}, properties::Properties, scalar::Scalar};
 use crate::{ast as a, diagnostic::Diagnostic};
@@ -182,6 +184,7 @@ pub(super) struct Hidden { ty: Ty, pub any: bool, pub name: String, pub bounds: 
 #[derive(Clone, Default, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Types {
+    constants: Option<Box<constants::Constants>>,
     formation: Option<Box<formation::Formation>>,
     /// The program's positional types, by declared name.
     pub positional: std::sync::Arc<BTreeMap<String, Positional>>,
@@ -1194,6 +1197,12 @@ impl Types {
     pub fn is_anonymous(&self,t:Ty)->bool { self.opaque_return_parts(t).is_none() && self.get(t).is_some_and(|a| a.origin.is_none() && matches!(a.kind,Kind::Record(_))) }
     pub fn ty(&mut self, source:&a::Type)->Result<Ty> { self.ty_in(source,FunctionId(u32::MAX),&[]) }
     pub fn ty_in(&mut self, source:&a::Type, owner:FunctionId, names:&[String])->Result<Ty> {
+        if let a::Type::Named(name, args) = source
+            && let Some(head) = name.strip_prefix("Witchy#")
+            && (head.starts_with("U64#") || head.starts_with("Bool#") || head.starts_with("Linear#")) {
+            let c = Constant::read(head, args, owner, names)?;
+            return self.intern_constant(c);
+        }
         let resolved = self.resolve_inner(source, Parameters::Names(names), 0, &mut 0)?;
         let parameter = |i: usize| Ty::Param { owner, index: i as u32 };
         match resolved {
@@ -1644,7 +1653,7 @@ impl Types {
                 Ty::Borrow { .. } | Ty::Slice(_) => return Some((t, "ordinary worker captures and results hold no references")),
                 Ty::Pointer(..) => return Some((t, "worker values hold no raw pointers")),
                 Ty::Token(..) => return Some((t, "a permission token stays with its memory protocol")),
-                Ty::Param { .. } => return Some((t, "the type has no concrete representation")),
+                Ty::Const(_) | Ty::Param { .. } => return Some((t, "the type has no concrete representation")),
                 Ty::Host(Host::Task | Host::Thread) =>
                     return Some((t, "a task stack or raw join handle belongs to its executor")),
                 // These handles address process resources, synchronized
@@ -1947,6 +1956,7 @@ impl Types {
     }
     fn argument(&self, ty: Ty, any: bool, borrowed: bool, callable: bool) -> Result<()> {
         if ty==Ty::Unit { return Ok(()); }
+        if matches!(ty, Ty::Const(_)) { return Err(error("a scalar argument is not a type argument")); }
         // Generic code is given no authority its signature does not show: what `wasm-caps` and
         // `pure fn` read from signatures depends on it.
         // A closure holding a reference to a capability (adversarial review round 20: the old
@@ -2711,6 +2721,7 @@ impl Types {
     fn name_inner(&self,t:Ty,out:&mut String,depth:usize,visits:&mut usize)->Result<()> {
         *visits+=1;if depth>16||*visits>4096{return Err(error("semantic type name complexity limit"));}
         match t {
+            Ty::Const(_) => Self::name_append(out, &self.constant(t).ok_or_else(|| error("unbound scalar argument"))?.name())?,
             Ty::Param{..}=>return Err(error("unbound function type parameter has no canonical concrete name")),
             Ty::Unsigned(s)=>Self::name_append(out,s.layout().name)?,Ty::I64=>Self::name_append(out,"I64")?,Ty::F64=>Self::name_append(out,"F64")?,Ty::Bool=>Self::name_append(out,"Bool")?,
             Ty::Unit=>Self::name_append(out,"()")?,Ty::Console=>Self::name_append(out,"Console<Write>")?,Ty::Input=>Self::name_append(out,"Console<Read>")?,Ty::Host(h)=>Self::name_append(out,h.name())?,Ty::Allocator=>Self::name_append(out,"Allocator")?,
@@ -2760,6 +2771,7 @@ impl Types {
         }Ok(())
     }
     pub fn concrete(&self,t:Ty)->bool { match t {
+        Ty::Const(_) => self.constant(t).is_some_and(Constant::closed),
         Ty::Param{..}=>false,Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i) | Ty::Token(_, i)=>self.concrete(self.element_layouts[i as usize].element),
         Ty::Aggregate(i)=>self.aggregates[i as usize].concrete,
         Ty::Sum(i)=>self.sums[i as usize].concrete,
@@ -2785,6 +2797,7 @@ impl Types {
         if self.concrete(t){return Ok(t);} // cached identity: no parameter to substitute, no DAG expansion
         *visits+=1;if depth>16||*visits>4096{return Err(error("semantic substitution complexity limit"));}
         Ok(match t {
+            Ty::Const(_) => self.sub_constant(t, owner, args)?,
             Ty::Param{owner:o,index} if o==owner=>*args.get(index as usize).ok_or_else(||error("unbound function type parameter"))?,
             Ty::Pointer(kind, i) => {
                 let element = self.sub_inner(self.element_layouts[i as usize].element,owner,args,depth+1,visits)?;
@@ -2841,6 +2854,9 @@ impl Types {
         let mut pending=vec![t];let mut seen=vec![];
         while let Some(t)=pending.pop(){if seen.contains(&t){continue;}seen.push(t);match t {
             Ty::Param{owner:o,index} if o==owner=>out[index as usize]=true,
+            Ty::Const(_) => if let Some(Constant::Linear { weights, .. }) = self.constant(t) {
+                for &(f, i) in weights.keys() { if f == owner { out[i as usize] = true; } }
+            },
             Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i) | Ty::Token(_, i)=>pending.push(self.element_layouts[i as usize].element),
             Ty::Slice(i)=>pending.push(self.slice_element(i)),
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=self.opaque_returns.get(&i){pending.extend(args);} if let Some((_,args))=&a.origin{pending.extend(args)}else if let Kind::Array(t,_)=a.kind{pending.push(t)}else{pending.extend(a.fields.iter().map(|f|f.ty))}},

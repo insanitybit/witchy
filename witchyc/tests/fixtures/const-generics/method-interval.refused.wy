@@ -1,0 +1,9 @@
+type Reading:
+    n: U64
+impl Reading:
+    fn scale<const W: U64>(self: &Reading) -> U64 where W <= 42:
+        return W * self.n
+    fn grow<const N: U64>(self: &Reading) -> U64 where N <= 21:
+        return self.scale<2 * (N + 1)>()
+fn main():
+    return

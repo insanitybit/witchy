@@ -1,6 +1,5 @@
-//! A scalar argument used only as a value is an ordinary type witness.
-//! Its inaccessible marker implements one compiler-owned trait, with
-//! the scalar as an associated constant. The normal function checker
+//! The parser marks scalar arguments for interning as kinded constants.
+//! A compiler-owned bound grants one operation, reading the value. The normal function checker
 //! sees a single generic body even when there are no calls.
 use super::{Diagnostic, Expansion, Kind, Pattern, Token, Value, declares, list, refuse, sizes, symbol, word};
 use std::collections::BTreeSet;
@@ -83,7 +82,7 @@ fn intervals(ts: &mut Vec<Token>, pattern: &Pattern) {
 
 pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool) {
     let mut ts = pattern.tokens.clone();
-    super::sizes::reachable(&mut ts, &pattern.sizes);
+    super::sizes::shared(&mut ts, &pattern.sizes, &pattern.consts);
     if !method { intervals(&mut ts, pattern); }
     let name = pattern.name.unwrap();
     let at = &ts[name];
@@ -107,7 +106,8 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool) {
     let mut arguments = BTreeSet::new();
     for i in start..ts.len() {
         if symbol(ts.get(i), "<") && word(ts.get(i-1)).is_some()
-            && let Some((close, commas)) = list(&ts, i) && symbol(ts.get(close+1), "(") {
+            && let Some((close, commas)) = list(&ts, i)
+            && (symbol(ts.get(close+1), "(") || word(ts.get(i-1)).is_some_and(|n| n.starts_with("Witchy#Linear#"))) {
             let mut begin = i+1;
             for end in commas.into_iter().chain([close]) {
                 if end == begin+1 { arguments.insert(begin); }
@@ -124,19 +124,13 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, method: bool) {
     }
 }
 
-pub(super) fn declarations(out: &mut Vec<Token>, at: &Token, kinds: [bool;2], values: &BTreeSet<Value>) {
+pub(super) fn declarations(out: &mut Vec<Token>, at: &Token, kinds: [bool;2]) {
     use Kind::{Dedent, Indent, Newline, Symbol as S};
     for (need, kind) in kinds.into_iter().zip(["U64","Bool"]) {
         if need {
             put(out, at, [named("pub"),named("trait"),interface(kind),S(":"),Newline,Indent,
                 named("const"),named("VALUE"),S(":"),named(kind),Newline,Dedent]);
         }
-    }
-    for &arg in values {
-        put(out, at, [named("pub"),named("type"),marker(arg),S(":"),Newline,Indent,
-            named("#witness"),S(":"),named("U64"),Newline,Dedent]);
-        put(out, at, [named("impl"),interface(arg.kind()),named("for"),marker(arg),S(":"),Newline,Indent,
-            named("const"),named("VALUE"),S(":"),named(arg.kind()),S("="),arg.token(),Newline,Dedent]);
     }
 }
 
@@ -156,6 +150,11 @@ impl Expansion<'_> {
             if !(i+3..end).any(|j| declares(ts, j)) { continue; }
             pos = super::declaration_end(ts, i);
             let (tokens, consts) = self.parameters(&ts[i..pos], 2, true)?;
+            for j in (0..i).take_while(|&j| ts[j].kind != Kind::Newline) {
+                if declares(ts, j) && consts.iter().any(|p| word(ts.get(j+1)) == Some(&p.name)) {
+                    return Err(refuse(&ts[i+1], "a method cannot repeat a const parameter of its impl or trait"));
+                }
+            }
             let domains = sizes::domains(&mut tokens.clone(), &consts, self.constants)?;
             let sizes = sizes::check(&tokens, &consts, &domains, self.constants, &BTreeSet::new())?;
             let method = Pattern { tokens, consts, domains, sizes, name: Some(1), of: None };
@@ -191,7 +190,6 @@ impl Expansion<'_> {
                     Some(Value::U64(sizes::closed(arg, self.constants)?))
                 } else { self.value(arg) };
                 if let Some(value) = value {
-                    self.markers.insert(value);
                     self.kinds[usize::from(value.kind() == "Bool")] = true;
                     changes.push((start..end, value));
                 }

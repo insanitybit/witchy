@@ -307,12 +307,12 @@ impl Checker<'_> {
             let all:Vec<usize>=(0..sig.generics.len()).filter(|at|{let g=&sig.generics[*at];g!="Self"&&!g.contains('#')&&!g.contains('.')}).collect();
             let own:Vec<usize>=all.iter().copied().filter(|at|*at>=sig.inherited).collect();
             let listed=|slots:&[usize]|slots.iter().map(|at|format!("`{}`",sig.generics[*at])).collect::<Vec<_>>().join(", ");
-            use crate::parser::const_generics::{scalar_bound, scalar_argument};
+            use crate::parser::const_generics::scalar_bound;
             let scalar = |slot: usize| sig.bounds.get(slot).and_then(|bs| scalar_bound(bs));
             let kind = |ty: Ty| match ty {
                 Ty::Param { owner, index } if owner == self.definition =>
                     self.bounds.get(index as usize).and_then(|bs| scalar_bound(bs)),
-                _ => self.layouts.record_name(ty).and_then(scalar_argument),
+                _ => self.layouts.constant(ty).map(|v| v.kind()),
             };
             written=if !own.is_empty()&&given.len()==own.len(){own}else if !all.is_empty()&&given.len()==all.len(){all}
                 else if !given.is_empty() && given.iter().all(|t| kind(*t).is_some())
@@ -573,6 +573,12 @@ impl Checker<'_> {
         // method's other type parameters (closure.rs writes these traits).
         let call_trait=sig.generics.len()>=2&&sig.generics.first().is_some_and(|g|g=="Self")&&sig.bounds.first().is_some_and(|b|matches!(b.as_slice(),[only] if *only==format!("WitchyFn{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", "))||(sig.generics.len()>2&&*only==format!("WitchyOnce{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", ")))));
         for (i,(t,any)) in solved.iter().zip(&sig.any).enumerate(){
+            if let Some(value) = self.layouts.constant(*t) {
+                if crate::parser::const_generics::scalar_bound(&sig.bounds[i]) != Some(value.kind()) {
+                    return Err(error("a scalar argument is not a type argument"));
+                }
+                continue;
+            }
             // A function type's parameter, or any type argument of a call trait's `call` (`Self`
             // may hold authority; an argument may be a reference), may be given authority.
             // Its result `R` (the last) is no reference: through the trait an argument and the

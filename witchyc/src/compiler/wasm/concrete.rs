@@ -36,6 +36,7 @@ impl Lower<'_> {
     fn shape(&mut self, ty:s::Ty)->Result<c::Ty> {
         if let Some(t)=self.mapping.get(&ty) { return Ok(*t); }
         let concrete=match ty {
+            s::Ty::Const(_)=>return Err(error("a const argument has no run-time layout")),
             s::Ty::Param{..}=>return Err(error("unbound function type parameter has no concrete layout")),
             s::Ty::Unit=>c::Ty::Unit,s::Ty::Bool=>c::Ty::Bool,s::Ty::Unsigned(s)=>c::Ty::Unsigned(s),s::Ty::I64=>c::Ty::I64,s::Ty::F64=>c::Ty::F64,
             s::Ty::Host(crate::compiler::host::Host::Stderr)=>return Err(error("Stderr requires a native target")),

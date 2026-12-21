@@ -75,6 +75,7 @@ pub(super) fn record_loan(what: Counted) {
 }
 #[derive(Clone, PartialEq)]
 enum Argument {
+    Constant(crate::compiler::semantic_types::Constant),
     Concrete(String),
     // An index has a meaning only within the calling definition.
     Parameter(u32),
@@ -184,6 +185,7 @@ pub(super) fn record_arguments(layouts: &Types, owner: FunctionId, call: &std::o
     let at = (call.start, call.end);
     let written = given.iter().map(|t| match *t {
         Ty::Param { owner: f, index } if f == owner => Some(Argument::Parameter(index)),
+        Ty::Const(_) => layouts.constant(*t).cloned().map(Argument::Constant),
         _ => layouts.type_name(*t).ok().map(Argument::Concrete),
     }).collect::<Option<Vec<_>>>();
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
@@ -510,6 +512,7 @@ impl<'p> Emitter<'p> {
             // A type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a
             // generic body its value is a shared reference with that lifetime, which the body
             // can only move, copy (when it is `Copy`), store and hand on.
+            Ty::Const(_) => out("type", "a const argument is not a value"),
             Ty::Param { .. } => Ok(Shape::Ref { mutable: false, pointee: None }),
             Ty::Token(..) => out("permission token", self.show(t)),
             Ty::Aggregate(_) | Ty::Sum(_) => match self.adt(t) {
@@ -544,6 +547,8 @@ impl<'p> Emitter<'p> {
 
     /// How many lifetime slots a value of `t` has in the core, in the order `walk` reads them.
     fn slots(&mut self, t: Ty) -> R<usize> {
+        // A scalar argument has no value and carries no lifetime.
+        if matches!(t, Ty::Const(_)) { return Ok(0); }
         Ok(match self.shape(t)? {
             Shape::Int => 0,
             Shape::Ref { pointee, .. } => 1 + pointee.map_or(0, |p| p.1),
@@ -1045,8 +1050,9 @@ impl<'p> Emitter<'p> {
         // Each type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): the slots
         // of its argument, after the written lifetimes.
         let mut generics = Vec::new();
-        for (g, t) in sig.generics.iter().zip(targs) {
-            let n = self.slots(*t)?;
+        for (i, (g, t)) in sig.generics.iter().zip(targs).enumerate() {
+            let n = if crate::parser::const_generics::scalar_bound(&sig.bounds[i]).is_some() { 0 }
+                else { self.slots(*t)? };
             generics.push((g.clone(), *t, (0..n).map(|k| format!("g{}_{k}", generics.len())).collect::<Vec<_>>()));
         }
         self.signature_with(f, &params, result, &generics)
@@ -1126,7 +1132,11 @@ impl<'p> Emitter<'p> {
             for (_, t) in &f.parameters { params.push(self.layouts.ty(t).map_err(|e| Out { reason: "type", detail: e.message.to_string() })?); }
         }
         let generics: Vec<(String, Ty, Vec<String>)> = sig.generics.iter().enumerate()
-            .map(|(i, g)| (g.clone(), Ty::Param { owner: sig.definition, index: i as u32 }, vec![format!("g{i}_0")])).collect();
+            .map(|(i, g)| {
+                let names = if crate::parser::const_generics::scalar_bound(&sig.bounds[i]).is_some() { vec![] }
+                    else { vec![format!("g{i}_0")] };
+                (g.clone(), Ty::Param { owner: sig.definition, index: i as u32 }, names)
+            }).collect();
         let (lts, outlives, ptys, rty) = self.signature_with(f, &params, sig.result, &generics)?;
         let name = self.fresh_name(&f.name);
         self.bodies.insert(f.name.clone(), name.clone());
@@ -1333,6 +1343,10 @@ impl<'e, 'p> Body<'e, 'p> {
                 Argument::Parameter(index) => {
                     self.generics.get(*index as usize)?;
                     return Some(Ty::Param { owner: self.owner, index: *index });
+                }
+                Argument::Constant(c) => {
+                    if !c.scoped(self.owner, self.generics.len()) { return None; }
+                    return self.e.layouts.intern_constant(c.clone()).ok();
                 }
                 Argument::Concrete(t) => t,
             };

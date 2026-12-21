@@ -1,0 +1,7 @@
+type A<const N: U64>:
+    n: U64
+impl<const N: U64> A<N>:
+    fn scale<const N: U64>(self: &A<N>) -> U64:
+        return N
+fn main():
+    return

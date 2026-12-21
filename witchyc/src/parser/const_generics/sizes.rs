@@ -115,9 +115,30 @@ impl Reader<'_> {
 pub(super) struct Size {
     pub range: Range<usize>,
     form: Form,
+    domain: Domain,
 }
 
 impl Size {
+    // Keep the arguments as parameters until the signature checker
+    // attaches each one to its actual enclosing definition. The head
+    // carries only checked coefficients and the scope's interval.
+    fn symbolic(&self, at: &Token, params: &[Parameter]) -> Vec<Token> {
+        use std::fmt::Write;
+        let token = |kind| Token { kind, span: at.span.clone() };
+        if self.form.factors.is_empty() {
+            return vec![token(Kind::Integer(self.form.base as u64))];
+        }
+        let mut head = format!("Witchy#Linear#{}#{}#{:x}", self.domain.lo, self.domain.hi, self.form.base);
+        for factor in self.form.factors.values() { let _ = write!(head, "#{factor:x}"); }
+        let mut out = vec![token(Kind::Name(head)), token(Kind::Symbol("<"))];
+        for (i, &index) in self.form.factors.keys().enumerate() {
+            if i > 0 { out.push(token(Kind::Symbol(","))); }
+            out.push(token(Kind::Name(params[index].name.clone())));
+        }
+        out.push(token(Kind::Symbol(">")));
+        out
+    }
+
     pub fn value(&self, args: &[Value]) -> Option<u64> {
         self.form.at(|slot, _| match args[slot] { Value::U64(n) => n, Value::Bool(_) => unreachable!("checked size parameter") })
     }
@@ -183,12 +204,18 @@ fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
     let mut sizes = Vec::new();
     let mut read = |start: usize, end: usize| -> Result<(), Diagnostic> {
         let term = &tokens[start..end];
-        if term.len() < 2 || !term.iter().any(|t| matches!(t.kind, Kind::Symbol("+" | "-" | "*"))) { return Ok(()); }
+        let refined = term.len() == 1 && params.iter().enumerate().any(|(i, p)| {
+            p.kind == "U64" && word(term.first()) == Some(&p.name) && domains.ranges[i].endpoints() != (0, u64::MAX)
+        });
+        if !refined && (term.len() < 2 || !term.iter().any(|t| matches!(t.kind, Kind::Symbol("+" | "-" | "*")))) { return Ok(()); }
         if term.iter().any(|t| matches!(t.kind, Kind::Symbol("<" | ">" | "[" | "]"))) { return Ok(()); }
         let mut reader = Reader { params, domains, constants, tokens: term, cursor: 0 };
         let form = reader.expr(0, 0)?;
         if reader.cursor != term.len() { return Err(refuse(&term[reader.cursor], "expected linear size arithmetic")); }
-        sizes.push(Size { range: start..end, form });
+        // The checked proof can be relational even when interval
+        // endpoints alone exceed U64. The full range is always safe.
+        let domain = Domain { lo: form.extreme(domains, false).unwrap_or(0), hi: form.extreme(domains, true).unwrap_or(u64::MAX) };
+        sizes.push(Size { range: start..end, form, domain });
         Ok(())
     };
     for (i, token) in tokens.iter().enumerate() {
@@ -196,7 +223,8 @@ fn straight(tokens: &[Token], params: &[Parameter], domains: &Domains,
             if let Some(len) = tokens[i+1..].iter().position(|t| matches!(t.kind, Kind::Symbol("]") | Kind::Newline)) {
                 read(i + 1, i + 1 + len)?;
             }
-        } else if word(Some(token)).is_some_and(|name| patterns.contains(name)) && symbol(tokens.get(i+1), "<")
+        } else if word(Some(token)).is_some_and(|name| patterns.contains(name) || (i > 0 && symbol(tokens.get(i-1), ".")))
+            && symbol(tokens.get(i+1), "<")
             && let Some((close, commas)) = super::list(tokens, i + 1) {
             let mut start = i + 2;
             for end in commas.into_iter().chain([close]) { read(start, end)?; start = end + 1; }
@@ -238,18 +266,25 @@ fn compare(x: u64, op: &str, y: u64) -> bool {
 // In a shared body, eliminate only branches ruled out by the
 // declaration or enclosing arm. Preserve the other conditions for
 // specialization. Work from right to left so all ranges remain valid.
-pub(super) fn reachable(ts: &mut Vec<Token>, edits: &[Edit]) {
+pub(super) fn shared(ts: &mut Vec<Token>, edits: &[Edit], params: &[Parameter]) {
     for edit in edits.iter().rev() {
-        let Action::Select { arms, .. } = &edit.action else { continue };
+        let arms = match &edit.action {
+            Action::Select { arms, .. } => arms,
+            Action::Fold(size) => {
+                let replacement = size.symbolic(&ts[edit.range.start], params);
+                ts.splice(edit.range.clone(), replacement);
+                continue;
+            }
+        };
         if let Some(skipped) = arms.iter().position(|a| !a.reachable) {
             let chosen = &arms[1-skipped];
             let mut body = ts[chosen.body.clone()].to_vec();
-            reachable(&mut body, &chosen.edits);
+            shared(&mut body, &chosen.edits, params);
             ts.splice(edit.range.clone(), body);
         } else {
             for arm in arms.iter().rev().filter(|a| !a.edits.is_empty()) {
                 let mut body = ts[arm.body.clone()].to_vec();
-                reachable(&mut body, &arm.edits);
+                shared(&mut body, &arm.edits, params);
                 ts.splice(arm.body.clone(), body);
             }
         }

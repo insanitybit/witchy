@@ -1,0 +1,23 @@
+import console
+
+type Reading:
+    n: U64
+
+impl Reading:
+    fn scale<const W: U64>(self: &Reading) -> U64 where W <= 42:
+        return self.n * W
+    fn grow<const W: U64>(self: &Reading) -> U64 where W <= 20:
+        return self.scale<2 * (W + 1)>()
+
+fn distance<const N: U64>(reading: &Reading) -> U64 where N <= 46:
+    static if N >= 4:
+        return reading.scale<N - 4>()
+    else:
+        return reading.scale<4 - N>()
+
+fn main(console: Console<Write>):
+    let reading = Reading(1)
+    console.print_int(reading.grow<20>())
+    console.print_int(distance<46>(&reading))
+    console.print_int(distance<4>(&reading))
+    console.print_int(distance<1>(&reading))

@@ -179,7 +179,12 @@ macro_rules! integer {
         }
     )+};
 }
-integer!(usize, u16, u32, u64);
+integer!(usize, u16, u32, u64, u128);
+
+impl Image for i128 {
+    fn encode(&self, out: &mut Writer) { (*self as u128).encode(out); }
+    fn decode(input: &mut Reader<'_>) -> Option<Self> { Some(u128::decode(input)? as i128) }
+}
 
 impl Image for &'static str {
     fn encode(&self, out: &mut Writer) {

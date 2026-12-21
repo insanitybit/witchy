@@ -262,6 +262,13 @@ impl Builder {
         let count=self.functions[definition.0 as usize].type_parameters.len();
         for (at,(parameter,t)) in self.functions[definition.0 as usize].type_parameters.iter().zip(arguments).enumerate(){
             if !self.types.concrete(*t){return Err(error("unbound function type parameter has no concrete layout"));}
+            let kind = match parameter.family {
+                ParameterFamily::ConstU64 => Some("U64"),
+                ParameterFamily::ConstBool => Some("Bool"),
+                _ => None,
+            };
+            if kind != self.types.constant(*t).map(|c| c.kind()) { return Err(error("wrong argument kind at instantiation")); }
+            if kind.is_some() { continue; }
             let any=matches!(parameter.family,ParameterFamily::AnyStorage);
             // A `!Move` type for a parameter that says `?Move` (checked where it is called).
             if self.types.immovable_type(*t)&&self.types.unmoved_param(definition,at as u32){continue;}
@@ -484,6 +491,19 @@ impl Builder {
                     // type's arguments, and the associated types its bounds give.
                     let (trait_name,method)=self.functions[call.definition.0 as usize].name.split_once('.').map(|(t,m)|(t.to_string(),m.to_string())).expect("a trait method name");
                     let this=call.substitutions[0];
+                    if let Some(c) = self.types.constant(this) {
+                        use super::semantic_types::Constant;
+                        if method != "#const#VALUE" || trait_name.strip_prefix("Witchy#Const") != Some(c.kind())
+                            || !call.args.is_empty() || call.substitutions.len() != 1 {
+                            return Err(error("invalid operation on a scalar argument"));
+                        }
+                        e.kind = match c {
+                            Constant::Number(n) if e.ty == Ty::U64 => Value::U64(*n),
+                            Constant::Flag(b) if e.ty == Ty::Bool => Value::Bool(*b),
+                            _ => return Err(error("a scalar read needs a closed argument of its declared kind")),
+                        };
+                        return Ok(());
+                    }
                     let inputs=self.impls.inputs(&trait_name).unwrap_or(0);
                     let arguments=call.substitutions.get(1..1+inputs).ok_or_else(||error("a trait method was called with too few type arguments"))?;
                     let Some((found,mut given))=self.impls.select(&mut self.types,&trait_name,this,arguments,None,0)? else { return Err(error("a trait method was called on a type with no implementation")) };

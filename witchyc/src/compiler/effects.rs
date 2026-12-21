@@ -113,6 +113,12 @@ impl Analysis<'_> {
     /// What calling trait method `m` of the trait with these type `arguments` on a value of
     /// type `this` may do, from function `f`.
     fn method(&mut self, f: u32, m: u32, this: Ty, arguments: &[Ty]) -> Result<Summary> {
+        // Reading a compiler-bound scalar becomes a literal. It can
+        // neither suspend nor call an operation supplied by the user.
+        if matches!(self.program.functions[m as usize].name.as_str(),
+            "Witchy#ConstU64.#const#VALUE" | "Witchy#ConstBool.#const#VALUE") {
+            return Ok(Summary::default());
+        }
         if let Ty::Param { owner, index } = this {
             // One of `f`'s own parameters: its bound decides, and the trait method's permission.
             if owner.0 != f || !self.allowed(m) { return Ok(Summary::default()); }
@@ -255,6 +261,9 @@ impl Quiet {
     /// Whether trait method `m`, called on a value of the concrete type `this`, may pause.
     fn pauses(&self, program: &mut Concrete, m: u32, this: Ty, arguments: &[Ty], active: &mut Vec<(u32, Vec<Ty>)>) -> Result<bool> {
         let name = program.functions[m as usize].name.clone();
+        if matches!(name.as_str(), "Witchy#ConstU64.#const#VALUE" | "Witchy#ConstBool.#const#VALUE") {
+            return Ok(false);
+        }
         let Some((trait_name, method)) = name.split_once('.') else { return Ok(false) };
         let none = || Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation");
         let inputs = arguments.get(..program.impls.inputs(trait_name).unwrap_or(0)).ok_or_else(none)?;

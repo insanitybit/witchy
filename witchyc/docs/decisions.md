@@ -9652,3 +9652,19 @@ no corresponding binder for a constructed lifetime predicate. Report
 the affected signatures and calls outside until the tie has an exact
 translation. This applies to a universal reborrow as well as to a
 particular named lifetime. Keep the existing comparison unchanged.
+
+## Scope and representation of scalar arguments (2026-12-21)
+
+Keep U64 and Bool arguments in a separate interned constant table.
+A logical constant is an argument with no storage or lifetime slots.
+It cannot occupy a value, field or pointee. Read a closed argument
+as a literal when lowering the selected instance. Avoid manufacturing
+a data type and a trait implementation for each distinct value.
+
+A linear argument carries coefficients indexed by definition and
+parameter, and the interval established at the call. Substitution
+changes only slots of the selected definition. Check the closed value
+against its interval. Only the kind and value determine a closed key.
+The loan exporter transfers an open term only within its owning scope.
+The library image includes the table and uses the compiler stamp for
+invalidation. The independent scalar model runs offline.

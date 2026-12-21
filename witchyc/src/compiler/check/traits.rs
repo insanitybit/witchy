@@ -66,6 +66,20 @@ impl Checker<'_> {
         self.establish(ty, name, arguments, None, false)
     }
     pub(super) fn require_premise(&mut self, premise: &super::Predicate, ty: Ty, arguments: &[Ty]) -> Result<()> {
+        if let Some(c) = self.layouts.constant(ty) {
+            if !arguments.is_empty() || premise.name.strip_prefix("Witchy#Const") != Some(c.kind()) {
+                return Err(error("a scalar argument cannot satisfy a value trait"));
+            }
+            if let Some(required) = &premise.interval {
+                let (lo, hi) = c.range();
+                if required.item != "VALUE" || lo < required.lo || hi > required.hi {
+                    let found = if lo == hi { lo.to_string() } else { format!("{lo}..={hi}") };
+                    return Err(Diagnostic::new("W0402", 0..0, format!(
+                        "const argument of kind `{}` expected {}..={}, found {found}", c.kind(), required.lo, required.hi)));
+                }
+            }
+            return Ok(());
+        }
         self.establish(ty, &premise.name, arguments, None, premise.universal)?;
         let Some(required) = &premise.interval else { return Ok(()) };
         if self.predicates.iter().any(|p|p.receiver==ty && p.name==premise.name && p.arguments==arguments
@@ -81,9 +95,6 @@ impl Checker<'_> {
                 let expected = if required.lo == required.hi { show(required.lo) }
                     else { format!("{}..={}", required.lo, required.hi) };
                 let receiver = self.layouts.type_name(ty)?;
-                if let Some(kind) = crate::parser::const_generics::scalar_argument(&receiver) {
-                    return Err(Diagnostic::new("W0402", 0..0, format!("const argument of kind `{kind}` expected {expected}, found {}", show(n))));
-                }
                 return Err(Diagnostic::new("W0402", 0..0, format!(
                     "associated constant `{}.{}` for `{receiver}` expected {expected}, found {}",
                     premise.name, required.item, show(n))));

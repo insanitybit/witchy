@@ -108,7 +108,12 @@ pub(super) fn type_parameters(sig: &Signature) -> Vec<TypeParameter> {
     sig.generics.iter().enumerate().map(|(index, name)| TypeParameter {
         receiver_family: sig.required && name.starts_with("Self.") && name.contains("#family"),
         ty: Ty::Param { owner: sig.definition, index: index as u32 }, name: name.clone(),
-        family: if sig.any[index] { ParameterFamily::AnyStorage } else { ParameterFamily::CopyStorage },
+        family: match crate::parser::const_generics::scalar_bound(&sig.bounds[index]) {
+            Some("U64") => ParameterFamily::ConstU64,
+            Some("Bool") => ParameterFamily::ConstBool,
+            _ if sig.any[index] => ParameterFamily::AnyStorage,
+            _ => ParameterFamily::CopyStorage,
+        },
         work: sig.bounds[index].iter().any(|b| crate::compiler::methods::once_bound(b)),
         bounded: !sig.bounds[index].is_empty(),
         calls: sig.bounds[index].iter().any(|b| crate::compiler::methods::call_bound(b)),

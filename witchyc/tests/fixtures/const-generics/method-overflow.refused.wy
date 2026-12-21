@@ -1,0 +1,9 @@
+type Reading:
+    n: U64
+impl Reading:
+    fn scale<const W: U64>(self: &Reading) -> U64:
+        return W * self.n
+    fn grow<const W: U64>(self: &Reading) -> U64:
+        return self.scale<W + 1 - 1>()
+fn main():
+    return
