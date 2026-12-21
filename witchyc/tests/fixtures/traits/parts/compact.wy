@@ -1,0 +1,20 @@
+pub type NonZero = U64 where self != 0
+pub trait Encoder:
+    const WIDTH: U64
+pub trait Compact = Iterator<Item = NonZero> + Encoder where Self.WIDTH <= 16
+
+pub type Codes<const N: U64>:
+    n: NonZero
+impl<const N: U64> Encoder for Codes<N>:
+    const WIDTH: U64 = N
+impl<const N: U64> Iterator for Codes<N>:
+    type Item = NonZero
+    fn next(self: &mut Codes<N>) -> Option<NonZero>:
+        return Some(self.n)
+
+pub fn divisor<I: Any + Compact>(input: &mut I) -> NonZero:
+    match input.next():
+        Some(n):
+            return n
+        None:
+            return 1

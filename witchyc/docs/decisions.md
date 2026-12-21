@@ -9485,3 +9485,11 @@ An opaque iterator stored in an adapter exposes only its public
 equations and bounds. The collection example checks both producers,
 the item equation and the distinction between a declared capability
 to report remaining items and a private position method.
+
+### Composed defaults and bounds
+
+An associated output default is chosen after the operand types
+select a unique implementation. The subtraction example keeps the
+right operand fixed and changes the result. The Compact iterator
+example requires an exact refined output and a range on the
+encoder width. Neither obligation discharges the other.

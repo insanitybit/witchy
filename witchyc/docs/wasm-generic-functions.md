@@ -483,3 +483,18 @@ constructors produce the same cursor type. The
 `Sequence` in a field and passes a unique loan of that field to a
 generic consumer. It can request the remaining count. The cursor's
 internal position method is outside the public bounds.
+
+### Combining a refined item and an encoder limit
+
+The [Compact alias](../tests/fixtures/traits/parts/compact.wy)
+requires both `Iterator<Item = NonZero>` and `Encoder` with
+`Self.WIDTH <= 16`. The [client](../tests/fixtures/traits/compact.wy)
+writes those conditions out and passes its iterator to a function
+using the alias. A width of 15 or 16 works. A guarantee of at most
+17 is insufficient even if every current caller uses a smaller
+width. An iterator of plain U64 values also fails the item equation.
+
+In [the subtraction example](../tests/fixtures/traits/operator-default.wy)
+the trait defaults both the right operand and the output to Self.
+Duration uses both defaults. Subtracting two instants explicitly
+selects the Instant operand and overrides the result to Duration.

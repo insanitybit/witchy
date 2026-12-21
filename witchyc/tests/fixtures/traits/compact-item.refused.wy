@@ -1,0 +1,16 @@
+import console
+import "parts/compact.wy"
+
+type Plain:
+    n: U64
+impl Encoder for Plain:
+    const WIDTH: U64 = 15
+impl Iterator for Plain:
+    type Item = U64
+    fn next(self: &mut Plain) -> Option<U64>:
+        return Some(self.n)
+
+fn main(console: Console<Write>):
+    let mut input = Plain(0)
+    let answer = divisor(&mut input)
+    console.print_int(answer)

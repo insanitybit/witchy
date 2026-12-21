@@ -1,0 +1,11 @@
+import console
+import "parts/compact.wy"
+
+fn expanded<I: Any + Encoder + Iterator<Item = NonZero>>(input: &mut I) -> U64 where I.WIDTH <= 16:
+    let d = divisor(input)
+    return 42 / d
+fn main(console: Console<Write>):
+    let n: NonZero = 2
+    let mut x = Codes<15>(n)
+    let mut y = Codes<17>(n)
+    console.print_int(expanded(&mut x) + expanded(&mut y))
