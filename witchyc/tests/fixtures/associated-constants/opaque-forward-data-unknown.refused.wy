@@ -1,0 +1,14 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/opaque-limits.wy"
+
+type Small<T: Readable<3>>:
+    value: T
+fn make() -> impl Low:
+    return Packet(true)
+fn main(out: Console<Write>):
+    let p = make()
+    let s = Small(p)
+    let _ = s
+    out.print_int(42)

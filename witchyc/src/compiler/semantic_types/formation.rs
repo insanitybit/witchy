@@ -325,7 +325,7 @@ impl Types {
         match t {
             Ty::Param { owner, .. } => Some(owner),
             _ => match self.constant(t) {
-                Some(Constant::Linear { weights, .. }) => weights.keys().next().map(|(owner, _)| *owner),
+                Some(Constant::Linear { weights, .. }) => weights.keys().map(|(owner, _)| *owner).find(|owner| *owner != constants::SEALED),
                 _ => None,
             },
         }
@@ -340,18 +340,22 @@ impl Types {
         let definition = owner.unwrap_or(IMPL);
         let bounds = scope.map_or(&[][..], |s| s.bounds.as_slice());
         let invalid = || error("an associated size needs U64 operands in the same scope");
-        let left = self.scoped_size(x, definition, bounds).ok_or_else(invalid)?;
-        let right = self.scoped_size(y, definition, bounds).ok_or_else(invalid)?;
-        let env = match scope {
+        let mut env = match scope {
             Some(s) => self.size_context(definition, bounds, &s.conditions, &s.projections)?,
             None => None,
         }.unwrap_or_default();
+        let start = env.ranges.len();
+        let mut sealed = Vec::new();
+        let left = self.public_size(x, definition, bounds, &mut env, &mut sealed).ok_or_else(invalid)?;
+        let right = self.public_size(y, definition, bounds, &mut env, &mut sealed).ok_or_else(invalid)?;
         let form = left.operator(op.symbol(), right, &env).map_err(error)?;
         let (lo, hi) = form.range(&env).ok_or_else(|| error("cannot establish the range of this length"))?;
         let value = if form.factors.is_empty() {
             Constant::Number(lo)
         } else {
-            let weights = form.factors.into_iter().map(|(i, k)| ((definition, i as u32), k)).collect();
+            let weights = form.factors.into_iter().map(|(i, k)| {
+                if i < start { ((definition, i as u32), k) } else { ((constants::SEALED, sealed[i - start]), k) }
+            }).collect();
             Constant::Linear { base: form.base, weights, lo, hi }
         };
         self.intern_constant(value)
@@ -361,10 +365,11 @@ impl Types {
         let definition = self.size_owner(x).or_else(|| self.size_owner(y)).unwrap_or(IMPL);
         let scope = self.formation.as_ref().and_then(|env| env.scopes.get(&definition.0));
         let (bounds, facts) = scope.map_or((&[][..], &[][..]), |s| (s.bounds.as_slice(), s.conditions.as_slice()));
-        let Some(left) = self.scoped_size(x, definition, bounds) else { return Ok(false) };
-        let Some(right) = self.scoped_size(y, definition, bounds) else { return Ok(false) };
         let projections = scope.map_or(&[][..], |s| s.projections.as_slice());
-        let domain = self.size_context(definition, bounds, facts, projections)?.unwrap_or_default();
+        let mut domain = self.size_context(definition, bounds, facts, projections)?.unwrap_or_default();
+        let mut sealed = Vec::new();
+        let Some(left) = self.public_size(x, definition, bounds, &mut domain, &mut sealed) else { return Ok(false) };
+        let Some(right) = self.public_size(y, definition, bounds, &mut domain, &mut sealed) else { return Ok(false) };
         domain.entails(&left, op, &right).ok_or_else(|| error("data size bound exceeds the arithmetic budget"))
     }
 
@@ -407,6 +412,15 @@ impl Types {
                 return Err(error("cannot establish scalar range of the impl"));
             }
             return Ok(());
+        }
+        if self.opaque_return_parts(ty).is_some() {
+            if let Some(public) = self.opaque_bound(ty, name, inputs)? {
+                if let Some(r) = required && !public.ranges.iter().any(|d| d.entails(r)) {
+                    return Err(missing_range(bound, r));
+                }
+                return Ok(());
+            }
+            return Err(error(format!("the opaque result needs a `{bound}` bound to form this type")));
         }
         let scope = self.formation_scope(ty).or_else(|| {
             // Only inspect the environment belonging to a slot of this

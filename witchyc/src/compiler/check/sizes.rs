@@ -42,11 +42,16 @@ impl Checker<'_> {
 
     pub(super) fn check_relation(&self, name: &str, x: Ty, arguments: &[Ty]) -> Result<()> {
         let (Some(op), [y]) = (operation(name), arguments) else { return Err(error("invalid size premise")); };
-        let (Some(left), Some(right)) = (self.size_form(x), self.size_form(*y)) else {
-            return Err(error("a size relation needs two U64 arguments in scope"));
+        let mut local = Domains::default();
+        let (left, right, env) = if let (Some(a), Some(b)) = (self.size_form(x), self.size_form(*y)) {
+            (a, b, self.sizes.as_deref().unwrap_or(&local))
+        } else {
+            let mut sealed = Vec::new();
+            if let Some(current) = self.sizes.as_deref() { local.clone_from(current); }
+            let mut read = |t| self.layouts.public_size(t, self.definition, self.bounds, &mut local, &mut sealed)
+                .ok_or_else(|| error("a size relation needs two U64 arguments in scope"));
+            (read(x)?, read(*y)?, &local)
         };
-        let empty = Domains::default();
-        let env = self.sizes.as_deref().unwrap_or(&empty);
         match env.entails(&left, op, &right) {
             Some(true) => Ok(()),
             Some(false) => {

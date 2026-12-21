@@ -202,7 +202,35 @@ fn widen_opaque(result: &mut a::Type, traits: &BTreeMap<String, Trait>, at: &std
     let mut before = bounds.len();
     let rewritten = bounds.iter().any(|bound| traits.get(bound_name(bound)).is_some_and(|t| t.alias || !t.type_defaults.is_empty()));
     widen("Self", &mut bounds, traits, at)?;
-    if rewritten {
+    if bounds.iter().any(|b| b.starts_with(constants::ALIAS)) {
+        let receiver = a::Type::Named("Self".into(), vec![]);
+        let mut clauses = Vec::new();
+        constants::attach(&receiver, &mut bounds, &mut clauses, at, traits)?;
+        written.retain(|t| matches!(t, a::Type::Lifetime(_)));
+        for (subject, tests) in clauses {
+            let [test] = tests.as_slice() else { return Err(refuse(at, "invalid opaque result constraint")); };
+            if test.starts_with("#range:") && subject == receiver {
+                written.push(a::Type::Named(test.clone(), vec![]));
+            } else if test.starts_with("Witchy#Compare#")
+                && let a::Type::Named(operands, mut args) = subject && operands == "Witchy#Operands" {
+                // Self is the hidden result, never the surrounding method
+                // receiver. Keep this path until the producer is checked.
+                let mut pending = args.iter_mut().collect::<Vec<_>>();
+                while let Some(t) = pending.pop() {
+                    if let a::Type::Named(n, children) = t {
+                        if n.starts_with("#as:#extent#") && children.first() == Some(&receiver) {
+                            n.replace_range(..4, "#result:");
+                        }
+                        pending.extend(children);
+                    }
+                }
+                written.push(a::Type::Named(test.clone(), args));
+            } else {
+                return Err(refuse(at, "invalid opaque result predicate"));
+            }
+        }
+        before = 0;
+    } else if rewritten {
         written.retain(|t| matches!(t, a::Type::Lifetime(_)));
         before = 0;
     }

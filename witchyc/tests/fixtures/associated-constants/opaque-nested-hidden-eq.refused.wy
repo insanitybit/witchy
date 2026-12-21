@@ -1,0 +1,22 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/opaque-limits.wy"
+
+type Parcel<const N: U64>:
+    n: U64
+impl<const N: U64> Layout<Bool> for Parcel<N>:
+    const WIDTH: U64 = N
+fn make<const N: U64>() -> impl Low where N <= 8:
+    return Packet(true)
+fn build<T: Any + Layout<Bool>>(p: &T) -> [U64; T.WIDTH]:
+    let _ = p
+    return [42; T.WIDTH]
+fn same<A>(x: &A, y: &A) -> Bool:
+    let _ = x
+    let _ = y
+    return true
+fn main(out: Console<Write>):
+    let x = make<2>()
+    let a: [U64; 2] = build(&x)
+    out.print_int(a[0])

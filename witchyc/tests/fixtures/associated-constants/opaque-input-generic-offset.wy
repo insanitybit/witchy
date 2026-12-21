@@ -1,0 +1,23 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/opaque-limits.wy"
+
+type Parcel<const N: U64>:
+    n: U64
+impl<const N: U64> Layout<Bool> for Parcel<N>:
+    const WIDTH: U64 = N
+fn make<const N: U64>() -> impl Readable<N + 1> where N <= 8:
+    return Parcel<N>(42)
+fn demand<T: Any + Readable<M + 1>, const M: U64>(x: &T, witness: &Parcel<M>) -> U64 where M <= 8:
+    let _ = x
+    let _ = witness
+    return T.WIDTH + 40
+fn apply<const M: U64>() -> U64 where M <= 8:
+    let p = make<M>()
+    let witness = Parcel<M>(0)
+    return demand(&p, &witness)
+fn main(out: Console<Write>):
+    let x = make<2>()
+    let _ = x
+    out.print_int(apply<2>())

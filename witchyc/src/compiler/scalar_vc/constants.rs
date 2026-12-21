@@ -58,6 +58,7 @@ impl Context<'_> {
         match self.types.constant(ty).ok_or_else(invalid)? {
             Constant::Number(n) => Ok(Math::Literal(*n)),
             Constant::Flag(b) => Ok(Math::Literal(u64::from(*b))),
+            Constant::SealedFlag(_) => Err(error("the opaque result does not guarantee this flag in a contract")),
             Constant::Linear { base, weights, .. } => {
                 // Natural subtraction truncates. Sum the two sides
                 // separately and subtract only once, after normalization.

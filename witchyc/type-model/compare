@@ -47,6 +47,18 @@ grep '^alias-v1 ' "$dir/alias-test" >"$dir/alias-rows"
 t/test rust --incremental --lib compiler::traits_tests::subject_evidence::comparisons -- --ignored --exact --nocapture >"$dir/subject-test" || { cat "$dir/subject-test"; exit 1; }
 grep '^subject-v1 ' "$dir/subject-test" >"$dir/subject-rows"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Subject.lean "$dir/subject-rows"
+t/test rust --incremental --lib compiler::traits_tests::sealed_evidence::comparisons -- --ignored --exact --nocapture >"$dir/sealed-test" || { cat "$dir/sealed-test"; exit 1; }
+grep '^sealed-v1 ' "$dir/sealed-test" >"$dir/sealed-rows"
+"$lean_bin/lean" --run witchyc/type-model/Sealed.lean "$dir/sealed-rows"
+sed '1s/abstract$/exact/' "$dir/sealed-rows" >"$dir/sealed-leak"
+sed '47s/3 3 exact/0 3 abstract/' "$dir/sealed-rows" >"$dir/sealed-lost"
+for mutation in leak lost; do
+    if "$lean_bin/lean" --run witchyc/type-model/Sealed.lean "$dir/sealed-$mutation" >"$dir/sealed-refusal" 2>&1; then
+        echo "incorrect opaque guarantee $mutation accepted" >&2
+        exit 1
+    fi
+    grep -q 'sealed-v1 mismatch' "$dir/sealed-refusal"
+done
 t/test rust --incremental --lib compiler::traits_tests::projection_evidence -- --exact --nocapture >"$dir/test" || { cat "$dir/test"; exit 1; }
 grep '^projection-v1 ' "$dir/test" >"$dir/rust"
 head -n 10 "$dir/rust" >"$dir/evidence"

@@ -804,6 +804,9 @@ pub(super) fn prepare(mut p:Program)->Result<Plan>{
     plan(p,quiet)
 }
 fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
+    // Selection and type equality have finished. Only this private
+    // instance plan needs the layouts hidden by opaque guarantees.
+    p.types.reveal_constants();
     constraints(&mut p.functions,&mut p.types)?;
     let trait_methods:Vec<String>=p.functions.iter().filter(|f|f.required).map(|f|f.name.clone()).collect();
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();

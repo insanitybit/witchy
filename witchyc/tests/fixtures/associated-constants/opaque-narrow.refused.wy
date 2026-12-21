@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/opaque-limits.wy"
+
+fn make() -> impl Low:
+    return Packet(true)
+fn demand<T: Any + Two>(x: &T) -> U64:
+    let _ = x
+    return T.WIDTH + 40
+fn main(out: Console<Write>):
+    let p = make()
+    out.print_int(demand(&p))

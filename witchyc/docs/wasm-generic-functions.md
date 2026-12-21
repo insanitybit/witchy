@@ -853,3 +853,31 @@ If the default is [an earlier input](../tests/fixtures/associated-constants/comp
 it is filled from the preceding arguments. If it is
 [`Self`](../tests/fixtures/associated-constants/complete-self.wy) it is
 filled from the receiver of the projection.
+
+### Opaque widths
+
+A trait alias can state how much space an opaque result provides.
+
+```witchy
+trait Fits<K, const N: U64> = Layout<K> where Self.WIDTH <= 8, Self.WIDTH + 1 >= N
+trait Readable<const N: U64> = Fits<Bool, N>
+
+fn make<const N: U64>() -> impl Readable<N> where N <= 8:
+    return Parcel<N>(42)
+```
+
+The [generic caller](../tests/fixtures/associated-constants/opaque-input-generic.wy)
+can forward the result to a function requiring `Readable<N>`. Asking
+for [one more](../tests/fixtures/associated-constants/opaque-input-generic-bad.refused.wy)
+fails. Even though this particular parcel has width `N`, the
+signature only guarantees a width from `N - 1` through 8 for positive
+`N`, and from 0 through 8 for zero.
+
+A [named result](../tests/fixtures/associated-constants/opaque-input-named-offset.wy)
+keeps the same guarantees wherever that name is used. An equality
+[can establish a particular array length](../tests/fixtures/associated-constants/opaque-literal.wy).
+Without one, two calls of the same producer with the same arguments
+give [the same abstract length](../tests/fixtures/associated-constants/opaque-nested-same-size.wy).
+Another producer can have a [different length](../tests/fixtures/associated-constants/opaque-nested-different-size.refused.wy)
+even when both bodies happen to return the same parcel. The implementation
+must prove the bounds even if a caller [discards the result](../tests/fixtures/associated-constants/opaque-unused.refused.wy).

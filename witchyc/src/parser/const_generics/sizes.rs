@@ -16,7 +16,7 @@ impl Domain {
     pub(super) fn endpoints(self) -> (u64, u64) { (self.lo, self.hi) }
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, witchy_library_image::Image)]
 pub(crate) struct Form {
     pub(crate) base: i128,
     pub(crate) factors: BTreeMap<usize, i128>,
@@ -24,6 +24,19 @@ pub(crate) struct Form {
 
 impl Form {
     pub(crate) fn literal(n: u64) -> Self { Self { base: n.into(), ..Self::default() } }
+
+    // Simultaneous substitution of one term of a normalized form.
+    // Reject overflow of the arithmetic used by the compiler itself.
+    pub(crate) fn add_scaled(&mut self, term: &Self, k: i128) -> Option<()> {
+        let add = |x: i128, y: i128| x.checked_add(k.checked_mul(y)?);
+        self.base = add(self.base, term.base)?;
+        for (&i, &value) in &term.factors {
+            let current = self.factors.entry(i).or_default();
+            *current = add(*current, value)?;
+        }
+        self.factors.retain(|_, n| *n != 0);
+        Some(())
+    }
 
     fn at(&self, mut get: impl FnMut(usize, bool) -> u64) -> Option<u64> {
         let mut sum = self.base;

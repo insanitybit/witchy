@@ -1118,25 +1118,7 @@ fn check_bodies(
                     recursive_seed = Some(hidden);
                     return Ok(());
                 }
-                let mut public_bounds = Vec::new();
-                for bound in &sig.opaque_bounds {
-                    let (name, inputs, outputs) = crate::parser::parse_bound(bound)?;
-                    let inputs = inputs.iter().map(|ty| checker.layouts.ty_in(ty, sig.definition, &sig.generics))
-                        .collect::<Result<Vec<_>>>()?;
-                    checker.satisfies(hidden, &name, &inputs)?;
-                    let mut checked_outputs = Vec::new();
-                    for (output, written) in outputs {
-                        let expected = checker.layouts.ty_in(&written, sig.definition, &sig.generics)?;
-                        let actual = checker.project(hidden, &name, &inputs, &output)?;
-                        if expected != actual {
-                            return Err(error(crate::compiler::impls::bound_mismatch(
-                                checker.layouts, hidden, &output, actual, expected,
-                            )));
-                        }
-                        checked_outputs.push((output, expected));
-                    }
-                    public_bounds.push(crate::compiler::semantic_types::OpaqueBound { name, inputs, outputs: checked_outputs });
-                }
+                let mut public_bounds = checker.opaque_guarantees(hidden, sig)?;
                 if checker.layouts.authority_in(hidden, 0) {
                     return Err(error("an opaque return cannot hide capability authority"));
                 }
@@ -1150,7 +1132,7 @@ fn check_bodies(
                 // captures (`impl Trait + 'a`) at each `return` (`returned_sources`).
                 let properties = checker.layouts.properties(hidden);
                 if !properties.copy && !properties.implicit_discard
-                    && !public_bounds.iter().any(|bound| bound.name == "Discard" && bound.inputs.is_empty())
+                    && !public_bounds.heads.iter().any(|bound| bound.name == "Discard" && bound.inputs.is_empty())
                 {
                     return Err(error("an owning opaque return must expose its cleanup with a `Discard` bound"));
                 }
@@ -1166,7 +1148,7 @@ fn check_bodies(
                     }
                     if owner != sig.definition && !sig.generics.is_empty() {
                         let slots = (0..sig.generics.len()).map(|index| Ty::Param { owner, index: index as u32 }).collect::<Vec<_>>();
-                        for bound in &mut public_bounds {
+                        for bound in &mut public_bounds.heads {
                             for t in bound.inputs.iter_mut().chain(bound.outputs.iter_mut().map(|(_, t)| t)) {
                                 *t = checker.layouts.substitute(*t, sig.definition, &slots)?;
                             }

@@ -200,6 +200,9 @@ pub(super) fn declarations(
                 let a::Type::Named(name, arguments) = bound else {
                     return Err(error("an opaque return bound names a trait"));
                 };
+                // Constrained aliases retain their resolved operands until the
+                // producer's hidden type is available to check them.
+                if name.starts_with("#range:") || name.starts_with("Witchy#Compare#") { continue; }
                 if !traits.contains(name.as_str()) {
                     let shown = name.split('@').next().unwrap_or(name);
                     return Err(error(format!("opaque return bound `{shown}` must name a declared trait")));
@@ -224,7 +227,7 @@ pub(super) fn declarations(
             if f.required || f.name == "main" {
                 return Err(error("this declaration cannot define an opaque return type"));
             }
-            traits_named.iter().map(|bound| bound.render()).collect::<Vec<_>>()
+            traits_named.into_iter().cloned().collect::<Vec<_>>()
         } else {
             Vec::new()
         };

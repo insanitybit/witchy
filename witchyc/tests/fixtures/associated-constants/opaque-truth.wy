@@ -1,0 +1,12 @@
+import console
+import "parts/widths.wy"
+import "parts/opaque-limits.wy"
+
+fn make() -> impl Slow:
+    return Packet(true)
+fn demand<T: Any + Slow>(x: &T) -> U64:
+    let _ = x
+    return 42
+fn main(out: Console<Write>):
+    let p = make()
+    out.print_int(demand(&p))

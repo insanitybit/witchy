@@ -1,0 +1,17 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/opaque-limits.wy"
+
+type Parcel<const N: U64>:
+    n: U64
+impl<const N: U64> Layout<Bool> for Parcel<N>:
+    const WIDTH: U64 = N
+fn make<T: Low>(p: T) -> impl Low:
+    return p
+fn demand<T: Any + Low>(x: &T) -> U64:
+    let _ = x
+    return T.WIDTH + 40
+fn main(out: Console<Write>):
+    let x = make(Packet(true))
+    out.print_int(demand(&x))

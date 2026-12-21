@@ -555,8 +555,9 @@ impl Checker<'_> {
         if let Some((declaration, _, _)) = self.layouts.opaque_return_parts(owner) {
             let defining = self.signatures.values().find(|signature| signature.definition == declaration)
                 .expect("opaque type has a defining signature");
-            let functions = defining.opaque_bounds.iter().map(|bound| {
-                crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)
+            let functions = defining.opaque_bounds.iter().filter_map(|bound| {
+                let a::Type::Named(head, _) = bound else { return None };
+                Some(crate::compiler::methods::name(head, method))
             }).filter(|name| self.signatures.contains_key(name)).collect::<BTreeSet<_>>();
             let mut functions = functions.into_iter();
             let first = functions.next();

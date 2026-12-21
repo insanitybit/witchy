@@ -1,0 +1,14 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/opaque-limits.wy"
+
+fn make() -> impl Layout<Bool>:
+    return Packet(true)
+fn build<T: Any + Layout<Bool>>(x: &T) -> [U64; T.WIDTH]:
+    let _ = x
+    return [42; T.WIDTH]
+fn main(out: Console<Write>):
+    let p = make()
+    let r: [U64; 2] = build(&p)
+    out.print_int(r[0])

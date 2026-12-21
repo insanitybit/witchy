@@ -192,9 +192,28 @@ pub struct PositionPart {
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct OpaqueBound {
+    pub index: usize,
     pub name: String,
     pub inputs: Vec<Ty>,
     pub outputs: Vec<(String, Ty)>,
+    pub ranges: Vec<super::impls::ConstInterval>,
+}
+
+impl OpaqueBound {
+    pub fn add_range(&mut self, promise: super::impls::ConstInterval) -> Result<()> {
+        if let Some(d) = self.ranges.iter_mut().find(|d| d.item == promise.item) {
+            d.lo = d.lo.max(promise.lo);
+            d.hi = d.hi.min(promise.hi);
+            if d.lo > d.hi { return Err(error("contradictory opaque result bounds")); }
+        } else {
+            self.ranges.push(promise);
+        }
+        Ok(())
+    }
+
+    pub fn range(&self, item: &str) -> (u64, u64) {
+        self.ranges.iter().find(|d| d.item == item).map_or((0, u64::MAX), |d| (d.lo, d.hi))
+    }
 }
 
 /// A type no source can write, as the type parameter a closure that captures it is given.
@@ -269,7 +288,7 @@ pub(super) struct Types {
     opaque_aliases: BTreeMap<String, FunctionId>,
     opaque_producers: BTreeMap<u32, String>,
     opaque_returns: BTreeMap<u32, (FunctionId, Vec<Ty>)>,
-    opaque_traits: BTreeMap<u32, Vec<OpaqueBound>>,
+    opaque_traits: BTreeMap<u32, sizes::OpaqueContract>,
     /// The name of each function whose result is opaque, for reports (`type_name`).
     opaque_names: BTreeMap<u32, String>,
     brand_sites: BTreeMap<(u32, usize), Ty>,
@@ -1086,7 +1105,7 @@ impl Types {
         Ok(Some((name, owner, published, hidden)))
     }
 
-    pub fn declare_opaque_traits(&mut self, declaration: FunctionId, function: &str, bounds: Vec<OpaqueBound>) {
+    pub fn declare_opaque_traits(&mut self, declaration: FunctionId, function: &str, bounds: sizes::OpaqueContract) {
         self.opaque_names.insert(declaration.0, function.split('@').next().unwrap_or(function).to_string());
         self.opaque_traits.insert(declaration.0, bounds);
     }
@@ -1096,7 +1115,8 @@ impl Types {
             return Ok(Vec::new());
         };
         let substitutions = substitutions.to_vec();
-        let bounds = self.opaque_traits.get(&declaration.0).cloned().unwrap_or_default();
+        let Some(contract) = self.opaque_traits.get(&declaration.0) else { return Ok(Vec::new()) };
+        let bounds = contract.specialize(self, &substitutions)?;
         bounds.into_iter().filter(|bound| bound.name == name).map(|mut bound| {
             for input in &mut bound.inputs {
                 *input = self.substitute(*input, declaration, &substitutions)?;
@@ -1114,7 +1134,7 @@ impl Types {
 
     pub fn opaque_trait_representation(&self, mut ty: Ty, name: &str) -> Option<Ty> {
         while let Some((declaration, _, hidden)) = self.opaque_return_parts(ty) {
-            if !self.opaque_traits.get(&declaration.0).is_some_and(|bounds| bounds.iter().any(|bound| bound.name == name)) {
+            if !self.opaque_traits.get(&declaration.0).is_some_and(|c| c.heads.iter().any(|bound| bound.name == name)) {
                 return None;
             }
             ty = hidden;
@@ -2819,7 +2839,7 @@ impl Types {
         let mut bounds = Vec::new();
         if brand { bounds.push("Brand".to_string()); }
         if let Some((owner, arguments)) = self.opaque_return_parts(t).map(|(owner, arguments, _)| (owner, arguments.to_vec())) {
-            for bound in self.opaque_traits.get(&owner.0).into_iter().flatten() {
+            for bound in self.opaque_traits.get(&owner.0).into_iter().flat_map(|c| &c.heads) {
                 // A parameter of the function that gave it stands for what this call gave.
                 let given = |t: Ty| self.view_type(t, owner, &arguments.iter().copied().map(Some).collect::<Vec<_>>(), 0);
                 let mut written = Vec::new();
@@ -2843,7 +2863,7 @@ impl Types {
         match t {
             Ty::Const(_) => {
                 let c = self.constant(t).ok_or_else(|| error("unbound scalar argument"))?;
-                let name = match scope { Some((owner,names)) => c.display(owner,names), None => c.name() };
+                let name = match scope { Some((owner,names)) => c.display(self,owner,names), None => c.name() };
                 Self::name_append(out, &name)?;
             }
             Ty::Param { owner, index } if let Some((of, names)) = scope && owner == of =>
@@ -2869,7 +2889,7 @@ impl Types {
                 Self::name_append(out,name)?;Self::name_append(out,"(")?;Self::name_append(out,&origin)?;Self::name_append(out,")")?;
             }else if let Some((owner, arguments)) = self.opaque_returns.get(&i) {
                 // `impl Read returned by view`: the bounds it was declared with, and its function.
-                let bounds: Vec<&str> = self.opaque_traits.get(&owner.0).map(|bounds| bounds.iter().map(|bound| bound.name.as_str()).collect()).unwrap_or_default();
+                let bounds: Vec<&str> = self.opaque_traits.get(&owner.0).map(|c| c.heads.iter().map(|bound| bound.name.as_str()).collect()).unwrap_or_default();
                 let shown = if bounds.is_empty() { "the opaque result".to_string() } else { format!("impl {}", bounds.join(" + ")) };
                 match self.opaque_names.get(&owner.0) {
                     Some(function) => Self::name_append(out, &format!("{shown} returned by {function}"))?,
@@ -3001,7 +3021,8 @@ impl Types {
         // `map.get("pen")`: the parameter is `&Q`, so any value given there is lent with `&`.
         if matches!(expected,Ty::Borrow{..}) && !matches!(actual,Ty::Borrow{..}) { return Diagnostic::new("W0402",0..0,"generic type argument conflict: a reference is expected and this is a value; lend it with `&`, as `map.get(&\"pen\")`"); }
         // Name both types (it said only the first sentence).
-        if let (Ok(first),Ok(here))=(self.type_name(expected),self.type_name(actual)) {
+        let shown = |ty| self.display_type(ty, super::impls::IMPL, &[]);
+        if let (Ok(first),Ok(here))=(shown(expected),shown(actual)) {
             return Diagnostic::new("W0402",0..0,format!("generic type argument conflict: one type parameter is given a `{first}` and a `{here}`; one call gives each type parameter one type"));
         }
         Diagnostic::new("W0402",0..0,"generic type argument conflict")

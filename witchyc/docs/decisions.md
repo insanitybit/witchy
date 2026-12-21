@@ -10249,3 +10249,27 @@ This applies both to types and to constants in expressions,
 [contracts](../tests/fixtures/associated-constants/complete-contract.wy)
 and [array repetitions](../tests/fixtures/associated-constants/complete-repeat.wy).
 Declarations without defaults or qualified paths skip the traversal.
+
+### Constant promises on opaque results
+
+Selecting a method to execute can require its implementation. Selecting
+the evidence for a generic call or the formation of a data type must
+stop at the public interface of an opaque result. A previous lookup
+could accept a [private width](../tests/fixtures/associated-constants/opaque-secret.refused.wy)
+or [private flag](../tests/fixtures/associated-constants/opaque-leak.refused.wy).
+An unrelated use of a width as an array length could instead prevent a
+valid call.
+
+Each producer checks the public clauses on its own hidden type. Keep
+the resolved head, ordered inputs and output name on the declaration.
+For arithmetic, keep the promised comparisons in the scope of captured
+arguments and projected widths. Reapply them under the caller's
+substitution. A second producer can forward the resulting guarantee.
+It must independently prove [any stronger promise](../tests/fixtures/associated-constants/opaque-nested-relay-lost.refused.wy).
+
+A projection with an open range retains a rigid identity through
+checking. A promised singleton can supply a literal. Only after checking
+does the instance planner replace the remaining abstract constants with
+their representations for concrete layout. An opaque value supplies
+no extra proof of a private constant in a contract. The loan comparison
+continues to report unrepresented opaque returns outside its model.

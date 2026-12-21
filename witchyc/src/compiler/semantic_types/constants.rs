@@ -6,10 +6,26 @@ use std::collections::BTreeMap;
 
 type Slot = (FunctionId, u32);
 
+// A slot of an opaque output is rigid during checking. Its identity
+// includes the receiver and every input of the applied trait. It has
+// no source binder, even if its hidden definition uses one.
+pub(super) const SEALED: FunctionId = FunctionId(u32::MAX - 2);
+
+#[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
+struct Sealed {
+    receiver: Ty,
+    head: usize,
+    item: String,
+    lo: u64,
+    hi: u64,
+    actual: Ty,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, witchy_library_image::Image)]
 pub(in crate::compiler) enum Constant {
     Number(u64),
     Flag(bool),
+    SealedFlag(u32),
     // The bounds apply in this call's static arm. They are evidence,
     // not part of the concrete key after substitution.
     Linear {
@@ -24,34 +40,39 @@ pub(in crate::compiler) enum Constant {
 pub(super) struct Constants {
     values: Vec<Constant>,
     by_value: BTreeMap<Constant, u32>,
+    sealed: Vec<Sealed>,
+    reveal: bool,
 }
 
 impl Constant {
     pub(in crate::compiler) fn kind(&self) -> &'static str {
-        if matches!(self, Self::Flag(_)) { "Bool" } else { "U64" }
+        if matches!(self, Self::Flag(_) | Self::SealedFlag(_)) { "Bool" } else { "U64" }
     }
 
     pub(in crate::compiler) fn range(&self) -> (u64, u64) {
         match self {
             Self::Number(n) => (*n, *n),
             Self::Flag(b) => (u64::from(*b), u64::from(*b)),
+            Self::SealedFlag(_) => (0, 1),
             Self::Linear { lo, hi, .. } => (*lo, *hi),
         }
     }
 
-    pub(in crate::compiler) fn closed(&self) -> bool { !matches!(self, Self::Linear { .. }) }
+    pub(in crate::compiler) fn closed(&self) -> bool { matches!(self, Self::Number(_) | Self::Flag(_)) }
 
     pub(in crate::compiler) fn scoped(&self, owner: FunctionId, count: usize) -> bool {
         match self {
+            Self::SealedFlag(_) => false,
             Self::Linear { weights, .. } => weights.keys().all(|&(f, i)| f == owner && (i as usize) < count),
             _ => true,
         }
     }
 
-    pub(super) fn display(&self, scope: FunctionId, names: &[String]) -> String {
+    pub(super) fn display(&self, types: &Types, scope: FunctionId, names: &[String]) -> String {
         let (base, weights) = match self {
             Self::Number(n) => return n.to_string(),
             Self::Flag(b) => return b.to_string(),
+            Self::SealedFlag(_) => return "opaque flag".into(),
             Self::Linear { base, weights, .. } => (*base, weights),
         };
         let mut out = String::new();
@@ -60,6 +81,14 @@ impl Constant {
             if k < 0 { out.push_str(if out.is_empty() { "-" } else { " - " }); }
             else if !out.is_empty() { out.push_str(" + "); }
             if k.unsigned_abs() != 1 { out.push_str(&format!("{} * ", k.unsigned_abs())); }
+            if owner == SEALED && let Some((receiver, _, item)) = types.sealed_output(slot)
+                && let Some((producer, _, _)) = types.opaque_return_parts(receiver)
+                && let Some(source) = types.opaque_names.get(&producer.0) {
+                out.push_str(source);
+                out.push('.');
+                out.push_str(item);
+                continue;
+            }
             let slot = param.map_or("?", String::as_str);
             if let Some((root, name)) = slot.split_once(".#extent#") {
                 out.push_str(root);
@@ -80,6 +109,7 @@ impl Constant {
     pub(in crate::compiler) fn name(&self) -> String {
         match self {
             Self::Number(n) => format!("Witchy#U64#{n}"),
+            Self::SealedFlag(i) => format!("Witchy#OpaqueBool#{i}"),
             Self::Flag(b) => format!("Witchy#Bool#{}", if *b { "T" } else { "F" }),
             Self::Linear { base, weights, lo, hi } => {
                 use std::fmt::Write;
@@ -106,7 +136,7 @@ impl Constant {
 
     // The parser has checked all intermediates. Read the normalized
     // form once into scoped slots. Internal names cannot occur in source.
-    pub(super) fn read(head: &str, inputs: usize, owner: FunctionId) -> Result<Self> {
+    pub(in crate::compiler) fn read(head: &str, inputs: usize, owner: FunctionId) -> Result<Self> {
         let bad = || error("invalid scalar argument or unbound size parameter");
         if inputs == 0 {
             if let Some(n) = head.strip_prefix("U64#") {
@@ -159,6 +189,7 @@ impl Types {
             let Some(Constant::Linear { base, weights, lo, hi }) = self.constant(t) else { continue };
             let key = if *base == 0 && weights.len() == 1
                 && let Some((&(owner, index), &1)) = weights.first_key_value() {
+                if owner == SEALED { continue; }
                 Ty::Param { owner, index }
             } else if *lo != 0 || *hi != u64::MAX {
                 self.intern_constant(Constant::Linear {
@@ -170,7 +201,59 @@ impl Types {
         Ok(normalized)
     }
 
-    pub(super) fn sub_constant(&mut self, ty: Ty, owner: FunctionId, args: &[Ty]) -> Result<Ty> {
+    pub(in crate::compiler) fn sealed_scalar(&mut self, receiver: Ty, bound: super::OpaqueBound,
+        item: &str, flag: bool, actual: Ty) -> Result<Ty> {
+        let (lo, hi) = bound.range(item);
+        if lo == hi {
+            return self.intern_constant(if flag { Constant::Flag(lo != 0) } else { Constant::Number(lo) });
+        }
+        let table = self.constants.get_or_insert_with(Default::default);
+        if table.reveal { return Ok(actual); }
+        let index = match table.sealed.iter().position(|s| s.receiver == receiver && s.head == bound.index
+            && s.item == item) {
+            Some(i) => i,
+            None => {
+                table.sealed.push(Sealed { receiver, head: bound.index, item: item.to_owned(), lo, hi, actual });
+                table.sealed.len() - 1
+            }
+        };
+        let i = u32::try_from(index).map_err(|_| error("too many opaque constants"))?;
+        self.intern_constant(if flag { Constant::SealedFlag(i) } else {
+            Constant::Linear { base: 0, weights: BTreeMap::from([((SEALED, i), 1)]), lo, hi }
+        })
+    }
+
+    pub(in crate::compiler) fn reveal_constants(&mut self) {
+        if let Some(table) = &mut self.constants && !table.sealed.is_empty() { table.reveal = true; }
+    }
+
+    pub(super) fn sealed_output(&self, index: u32) -> Option<(Ty, usize, &str)> {
+        let s = self.constants.as_ref()?.sealed.get(index as usize)?;
+        Some((s.receiver, s.head, &s.item))
+    }
+
+    pub(super) fn sealed_range(&self, index: u32) -> Option<(u64, u64)> {
+        let s = self.constants.as_ref()?.sealed.get(index as usize)?;
+        Some((s.lo, s.hi))
+    }
+
+    pub(super) fn sub_constant(&mut self, mut ty: Ty, owner: FunctionId, args: &[Ty]) -> Result<Ty> {
+        if self.constants.as_ref().is_some_and(|t| t.reveal) {
+            // A second opaque producer can return the first one's result.
+            // Each saved representation predates the slot that hides it.
+            loop {
+                let actual = |i: usize| self.constants.as_ref()?.sealed.get(i).map(|s| s.actual);
+                match self.constant(ty) {
+                    Some(Constant::SealedFlag(i)) => ty = actual(*i as usize).ok_or_else(|| error("invalid opaque flag"))?,
+                    Some(Constant::Linear { weights, .. }) if weights.keys().any(|(f, _)| *f == SEALED) => {
+                        let next = self.compose(ty, SEALED, &actual)?.ok_or_else(|| error("invalid opaque length"))?;
+                        ty = self.intern_constant(next)?;
+                    }
+                    _ => break,
+                }
+            }
+            if let Ty::Param { .. } = ty { return self.substitute(ty, owner, args); }
+        }
         let Some(next) = self.compose(ty, owner, &|i| args.get(i).copied())? else { return Ok(ty) };
         self.intern_constant(next)
     }

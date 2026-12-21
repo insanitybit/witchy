@@ -1,0 +1,16 @@
+import console
+import "parts/widths.wy"
+import "parts/reserve.wy"
+import "parts/opaque-limits.wy"
+
+fn make() -> impl Fast:
+    return Packet(true)
+fn probe<T: Any + Layout<Bool>>(x: &T) -> U64:
+    let _ = x
+    static if T.FAST:
+        return 9
+    else:
+        return 42
+fn main(out: Console<Write>):
+    let p = make()
+    out.print_int(probe(&p))

@@ -379,11 +379,17 @@ impl Impls {
             }
             return Err(error(format!("this type parameter is not bound by `{shown}`, so it has no `{name}`: bound it, `T: {shown}`")));
         }
-        if types.opaque_return_parts(ty).is_some() {
-            return types.opaque_bound(ty, trait_name, arguments)?
-                .and_then(|bound| bound.outputs.into_iter().find(|(output, _)| output == name))
-                .map(|(_, ty)| ty)
-                .ok_or_else(|| error(format!("the opaque return does not bind associated type `{shown}.{name}`")));
+        if let Some((_, _, hidden)) = types.opaque_return_parts(ty) {
+            if let Some(bound) = types.opaque_bound(ty, trait_name, arguments)? {
+                if let Some((_, result)) = bound.outputs.iter().find(|(item, _)| item == name) {
+                    return Ok(*result);
+                }
+                if let Some(item) = name.strip_prefix("#extent#").or_else(|| name.strip_prefix("#flag#")) {
+                    let actual = self.project(types, hidden, trait_name, arguments, name, own, depth + 1)?;
+                    return types.sealed_scalar(ty, bound, item, name.starts_with("#flag#"), actual);
+                }
+            }
+            return Err(error(format!("the opaque return does not bind associated type `{shown}.{name}`")));
         }
         let arity = if arguments.is_empty() { 0 } else { self.inputs(trait_name).unwrap_or(arguments.len()) };
         let Some((arguments, family)) = arguments.split_at_checked(arity) else { return Err(error("missing trait inputs".into())); };
@@ -404,7 +410,7 @@ impl Impls {
 pub(super) fn bound_mismatch(types: &Types, of: Ty, name: &str, actual: Ty, bound: Ty) -> String {
     let shown = |t: Ty| types.type_name(t).unwrap_or_else(|_| "a type parameter".into());
     if let Some(item) = name.strip_prefix("#extent#") {
-        if matches!(actual, Ty::Param { .. }) {
+        if matches!(actual, Ty::Param { .. }) || types.constant(actual).is_some_and(|v| !v.closed()) {
             return format!("the associated constant `{item}` is still symbolic where length {} is required", shown(bound));
         }
         return format!("the associated constant `{item}` gives length {} where {} is required", shown(actual), shown(bound));

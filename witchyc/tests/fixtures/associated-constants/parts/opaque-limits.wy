@@ -1,0 +1,8 @@
+import "widths.wy"
+
+pub trait Low = Layout<Bool> where Self.WIDTH <= 8
+pub trait Tiny = Layout<Bool> where Self.WIDTH <= 2
+pub trait One = Layout<Bool> where Self.WIDTH <= 1
+pub trait Two = Layout<Bool> where Self.WIDTH == 2
+pub trait Fast = Layout<Bool> where Self.FAST == true
+pub trait Slow = Layout<Bool> where Self.FAST == false

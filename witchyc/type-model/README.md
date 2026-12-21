@@ -466,3 +466,25 @@ ambiguous or inconsistent environment produces no valid row. One
 group has equal widths for every receiver and both trait inputs.
 The equations, the origin of a shared reference and the connection
 between source and this term language still need separate justification.
+
+## Public constants of an opaque result
+
+[Sealed.lean](Sealed.lean) checks a single projection with a cap and a
+reserve. The reserve of the public result must be no larger than the
+width plus one. The cap rules out overflow of that intermediate.
+The theorems cover producer validity, sound and complete implication
+on a nonempty range under one key, composition, independence from a
+change of private witness and the criterion for knowing an exact width.
+They concern supplied promises and widths. They leave resolution of
+the source, general affine substitution, representation and lowering
+for further verification.
+
+The offline driver reads 1,000 `sealed-v1` records. A case chooses
+one of two trait inputs, a hidden width, a producer reserve, a consumer
+reserve, an anonymous or named declaration and a matching or different
+requested head. Rust reads the typed public bound and the scalar
+argument of the consumer call. For example,
+`sealed-v1 0 Layout Bool WIDTH 0 3 abstract` records an interval even
+though this hidden implementation uses zero. The checker distinguishes
+producer, consumer and trait selection refusals. Two mutations change
+the exactness or range of successful calls. Both must fail.

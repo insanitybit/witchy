@@ -15,6 +15,7 @@ mod destructuring;
 mod arguments;
 mod loans;
 mod traits;
+mod opaque;
 mod loan_flow;
 mod lifetimes;
 mod declared;
@@ -95,7 +96,7 @@ pub(super) struct Signature {
     requires: bool,
     pub(super) params: Vec<Ty>,
     pub(super) result: Ty,
-    opaque_bounds: Vec<String>,
+    opaque_bounds: Vec<a::Type>,
     /// The file it was written in, and whether other files may call it.
     pub(super) module: u32,
     pub(super) public: bool,

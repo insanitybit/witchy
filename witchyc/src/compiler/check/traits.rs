@@ -98,6 +98,12 @@ impl Checker<'_> {
             && p.interval.as_ref().is_some_and(|given| given.entails(required))) {
             return Ok(());
         }
+        // Selecting the implementation is valid for dispatch. Its private
+        // constants cannot discharge a public premise of the caller.
+        if let Some(bound) = self.layouts.opaque_bound(ty, &premise.name, arguments)? {
+            if bound.ranges.iter().any(|r| r.entails(required)) { return Ok(()); }
+            return Err(error(format!("the opaque result does not guarantee the required bound on `{}.{}`", premise.name, required.item)));
+        }
         if let Some((found,given)) = self.select(&premise.name,ty,arguments)? {
             let key = found.method(&format!("#const#{}",required.item));
             if let Some(sig) = self.signatures.get(&key)
