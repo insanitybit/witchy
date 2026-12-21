@@ -475,7 +475,7 @@ fn check_bodies(
         Some((saved, initial)) => (initial, saved.entry.index, saved.functions.clone(), saved.effects.clone(), saved.entry.sites.clone()),
         None => (headers(program, at, target)?, 0, Vec::new(), Vec::new(), BTreeMap::new()),
     };
-    let CheckpointEnvironment { mut layouts, mut signatures, reach, impls, main, secret_slots, .. } = initial;
+    let signatures = &initial.signatures;
     let mut first: Option<Diagnostic> = None;
     let mut defaults: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // Only these callees need resolution before checking an unlabelled call.
@@ -519,26 +519,21 @@ fn check_bodies(
     });
     let checkpoint = interval.as_ref().map(|range| range.start)
         .or_else(|| main_slot.filter(|&index| index != 0 || cache.is_some()));
-    let mut environment = checkpoint.map(|_| {
-        let mut signatures = signatures.clone();
-        let mut reach = reach.clone();
-        let mut impls = impls.clone();
-        // Resident checks compare a normalized key after resolving fresh
-        // declarations. Build sessions can restore the declarations directly
-        // on an exact match, so retain every diagnostic position there.
-        if cache.is_none() {
-            for (name, signature) in Rc::make_mut(&mut signatures) {
-                if name.starts_with("Format#") { signature.at = 0; }
-            }
-            for (name, (_, at)) in &mut reach.homes {
-                if name.starts_with("Format#") { *at = 0; }
-            }
-            for ((_, name), places) in &mut reach.impls {
-                if name.starts_with("Format#") { for (_, at) in places { *at = 0; } }
-            }
-            for entry in impls.all_mut() { if entry.owner.starts_with("Format#") { entry.at = 0; } }
+    // A build session compares the fresh headers directly. Only resident
+    // checks need a normalized copy before deciding whether to reuse.
+    let mut environment = checkpoint.filter(|_| cache.is_none()).map(|_| {
+        let mut env = initial.clone();
+        for (name, signature) in Rc::make_mut(&mut env.signatures) {
+            if name.starts_with("Format#") { signature.at = 0; }
         }
-        CheckpointEnvironment { target, main, secret_slots: secret_slots.clone(), layouts: layouts.clone(), signatures, reach, impls }
+        for (name, (_, at)) in &mut env.reach.homes {
+            if name.starts_with("Format#") { *at = 0; }
+        }
+        for ((_, name), places) in &mut env.reach.impls {
+            if name.starts_with("Format#") { for (_, at) in places { *at = 0; } }
+        }
+        for entry in env.impls.all_mut() { if entry.owner.starts_with("Format#") { entry.at = 0; } }
+        env
     });
     // Before the first local edit we don't know which helper will
     // change. A second starting point lets the first such edit keep
@@ -556,13 +551,14 @@ fn check_bodies(
             signatures.get_mut(&f.name).expect("checked constant").result = f.result;
         }
     };
-    if (!infer_constants || interval.is_some()) && let (Some(index), Some(env)) = (checkpoint, &environment) {
+    let mut prefix_layouts = None;
+    if (!infer_constants || interval.is_some()) && let Some(index) = checkpoint {
+        let env = environment.as_ref().unwrap_or(&initial);
         let mut restore = |saved: Option<&BodyCheckpoint>| {
             let Some(saved) = saved else { return };
             let Some(entry) = saved.prefix(program, env, index) else { return };
-            layouts = entry.layouts.clone();
+            prefix_layouts = Some(entry.layouts.clone());
             functions = saved.functions[..entry.functions].to_vec();
-            if infer_constants { restore_constants(Rc::make_mut(&mut signatures), &functions); }
             effects = saved.effects[..entry.functions].to_vec();
             assertion_sites = entry.sites.clone();
             start = entry.index;
@@ -580,6 +576,17 @@ fn check_bodies(
         } else {
             BODY_CHECKPOINT.with_borrow(|saved| restore(saved.as_ref()));
         }
+    }
+    // Keep the input environment only when installing a new boundary.
+    // Even a partially reusable prefix needs the original declarations,
+    // before installing its layouts or any inferred constant results.
+    if cache.is_some() && checkpoint.is_some() && !restored {
+        environment = Some(initial.clone());
+    }
+    let CheckpointEnvironment { mut layouts, mut signatures, reach, impls, main, secret_slots, .. } = initial;
+    if let Some(prefix) = prefix_layouts {
+        layouts = prefix;
+        if infer_constants { restore_constants(Rc::make_mut(&mut signatures), &functions); }
     }
     // A prefix restored without its read history keeps the entire table.
     let literal_prefix = std::cell::Cell::new(if start == 0 { 0 } else { program.text_literals.len() });
@@ -1424,6 +1431,36 @@ fn main():
         assert!(check(&source.replace("first(\"a\")", "first(\"\")")).0.is_some());
         assert_eq!(check(&source.replace("first(\"a\")", "first(\"b\")")).0, None);
         assert_eq!(check(source).0, None);
+    }
+
+    #[test]
+    fn edit_first_helper_rechecks_changed_headers_and_recovers_after_refusal() {
+        let source = "fn choose(v: U64) -> U64:
+    return v + 1
+
+fn twice(v: U64) -> U64:
+    return choose(choose(v))
+
+fn main(out: Console<Write>):
+    out.print_int(twice(40))
+";
+        let mut cache = BodyCache::default();
+        let mut check = |text: &str| {
+            let input = parse(text).unwrap();
+            let fresh = program_for_target(&input, Target::Wasm, None);
+            let live = program_for_target(&input, Target::Wasm, Some(&mut cache));
+            assert_eq!(fresh.as_ref().err(), live.as_ref().err());
+            (live.is_ok(), fresh.ok().map(|p| p.functions.len() - cache.reused()))
+        };
+        assert!(check(source).0);
+        assert!(check(&source.replace("+ 1", "+ 2")).0);
+        // Empty prefix, reusable tail. A signature change invalidates the
+        // tail even though the source of the two callers stays identical.
+        assert_eq!(check(&source.replace("+ 1", "+ 3")), (true, Some(1)));
+        let changed = source.replace("choose(v: U64) -> U64", "choose(v: U64) -> Bool")
+            .replace("v + 1", "v > 1");
+        assert!(!check(&changed).0);
+        assert_eq!(check(&source.replace("+ 1", "+ 4")), (true, Some(1)));
     }
 
     #[test]

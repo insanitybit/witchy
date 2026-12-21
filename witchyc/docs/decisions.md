@@ -9553,3 +9553,16 @@ to earlier bindings and consult the scope at the initializer. The
 ordinary statement check still performs the call, enforces ownership
 and refuses conflicting consumers. The inference/later-index pair
 exercises a byte read through two aliases and a Boolean conflict.
+
+## Checkpoint copies on helper edits (2026-12-20)
+
+A build session compares the complete fresh environment with its
+saved input before copying it. Keep a snapshot only when installing
+a new boundary, including a partially reusable prefix. Save the
+original declarations before applying restored layouts and inferred
+constant results. Resident checks still compare a normalized copy.
+All prefix, suffix, assertion and source checks remain in force.
+
+The first-helper edit test compares fresh and live diagnostics. It
+checks reuse of every other function, changes the callee signature
+without editing its callers and confirms recovery after the refusal.
