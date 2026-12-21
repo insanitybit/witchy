@@ -1,0 +1,22 @@
+import console
+import "parts/steps.wy"
+import "parts/steps-value.wy"
+
+trait Branch = T0
+
+type Wrap<D: Branch, M = Bool>:
+    input: D
+    marker: M
+
+trait Read:
+    type Key
+    fn get_key(self: &Self) -> Self.Key
+
+impl<D: Branch, M> Read for Wrap<D, M>:
+    type Key = D.Right.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value
+
+    fn get_key(self: &Wrap<D, M>) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+        self.input.left().left().left().left().left().left().left().left().left().left().left().left().left().get()
+
+fn main():
+    return

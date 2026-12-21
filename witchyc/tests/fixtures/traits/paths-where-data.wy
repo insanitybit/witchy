@@ -1,0 +1,9 @@
+import "parts/steps.wy"
+trait Mark:
+    fn mark(self: &Self) -> Bool
+type Hold<D>:
+    inner: D
+type Fixed<D: T0> where Hold<D>: Mark:
+    key: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value
+fn main():
+    return

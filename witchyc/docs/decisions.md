@@ -10146,3 +10146,29 @@ resulting widths and refusals. The independent [slot model](../type-model/Infere
 checks connected equalities and literal ranges. Its inputs already
 identify corresponding positions. The source translation and the
 completeness of constraint collection still require justification.
+
+### Method signatures and implementation output slots
+
+A generic method call supplies the method's declared inputs to its
+selected implementation. The implementation may use an additional
+projection inside its body. For example, a call of `x.key()` on
+`D: Side` can need both of Side's immediate outputs even if the
+enclosing signature returns just `D.Key`. Preserve the body's scoped
+equations and complete them after substituting the receiver, trait
+inputs and method inputs. Effect analysis uses the same substitution.
+When a caller cannot resolve an open slot it must allow everything
+the declared effect bound permits. Publication requires all slots.
+
+A default body is checked once. Its synthetic forwarding method
+inherits the paths used by that body. For a supertrait on a wrapper,
+include the selected supertrait implementation's dependencies on
+the wrapper's inputs. An identity recursion adds no new paths.
+Methods, nested records and matched payloads can pass a demand
+through a named application to its parameters. Unresolved calls and
+layouts can still require conservative expansion.
+
+See [method arguments](../tests/fixtures/provided/outputs-extra.wy),
+[reordered bounds](../tests/fixtures/provided/outputs-order.wy) and
+[the generic default](../tests/fixtures/traits/paths-method.wy).
+The [offline comparison](../type-model/Method.lean) checks one
+two-field fragment. Its source correspondence remains trusted.

@@ -395,3 +395,33 @@ These programs have no concrete impls for the tested traits. Checking
 the selection of concrete impls, building the environment, normalizing
 projections, and establishing the issuer of each piece of evidence
 remain separate obligations.
+
+## Projected arguments of a generic method
+
+[Method.lean](Method.lean) checks a provider selected by receiver,
+a required method or an inherited or overridden default, and the
+operation that reads a field from a copyable pair. The interface
+needs one associated output. The reader needs two, in declaration
+order. A direct implementation and a forwarded body have distinct
+slot numbers. A reader for the other field fails the generic contract
+even if both fields happen to have the same closed scalar type.
+
+The [Rust producer](../src/compiler/traits_tests/method_evidence.rs)
+writes one `method-v1 N reject` line for each refusal and two lines
+for each acceptance. The call line records the required signature and
+selected implementation. The body line records a separately reached
+default or a dash, the field operation, receiver arguments, field
+ordinal and result. Each slot gives the parameter index, trait,
+item and output index within that definition. The independently
+constructed source family fixes the meaning of each case number.
+Extra, missing or changed evidence is an error. Use the offline
+comparison command above to replay all 144 cases.
+
+For a two-line acceptance, `Method.accepted` establishes selection,
+output paths and an execution property. For every pair with those
+field kinds, the selected operation returns the promised field and
+its kind. `Method.rejected` relates the one-line refusal to failure
+of this elaborator. These results depend on the supplied declaration
+environment and field semantics. They leave arbitrary Witchy bodies,
+loans, effects, representation and the mapping from the two source
+generators to these declarations unproved.

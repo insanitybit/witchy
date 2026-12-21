@@ -1,0 +1,81 @@
+import "steps.wy"
+
+pub type Node<T>:
+    next: T
+pub type Leaf<T>:
+    value: T
+impl<T> T13 for Leaf<T>:
+    type Value = T
+    fn get(self: Leaf<T>) -> T:
+        self.value
+impl<T: T1> T0 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T2> T1 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T3> T2 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T4> T3 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T5> T4 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T6> T5 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T7> T6 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T8> T7 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T9> T8 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T10> T9 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T11> T10 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T12> T11 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+impl<T: T13> T12 for Node<T>:
+    type Left = T
+    type Right = T
+    fn left(self: Node<T>) -> T:
+        self.next
+
+
+pub type Tree<T> = Node<Node<Node<Node<Node<Node<Node<Node<Node<Node<Node<Node<Node<Leaf<T>>>>>>>>>>>>>>
+
+pub fn tree<T>(x: T) -> Tree<T>:
+    Node(Node(Node(Node(Node(Node(Node(Node(Node(Node(Node(Node(Node(Leaf(x))))))))))))))

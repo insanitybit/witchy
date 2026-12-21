@@ -419,6 +419,9 @@ pub(super) struct Function {
     pub const_fn: bool,
     pub definition: FunctionId,
     pub type_parameters: Vec<TypeParameter>,
+    /// Equations in this definition's scope, including projections used
+    /// only by a method body. None on ordinary monomorphic functions.
+    pub outputs: Option<std::sync::Arc<Vec<super::impls::Associated>>>,
     /// Signature requirements established by type checking each application.
     pub scalar_premises: Option<std::sync::Arc<Vec<ScalarPremise>>>,
     pub calls: Vec<CallEdge>,
@@ -481,8 +484,8 @@ pub(super) enum ParameterFamily {
 /// `&mut U64` into any record it is given), so it is not opaque to which fields a result reaches.
 #[derive(witchy_library_image::Image)]
 pub(super) struct TypeParameter {
-    /// A trailing associated family output requested on the trait receiver.
-    pub receiver_family: bool,
+    /// Introduced by projection, after the method's declared parameters.
+    pub projected: bool,
     pub ty: Ty, pub name: String, pub family: ParameterFamily, pub work: bool, pub bounded: bool,
     /// Bounded by a function type (`F: fn(U64) -> U64`).
     pub calls: bool }

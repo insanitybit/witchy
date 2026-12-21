@@ -161,14 +161,12 @@ pub(super) struct Impl {
     pub header: String,
 }
 impl Impl {
-    /// After Self, a trait call carries inputs, associated outputs and
-    /// method arguments and finally requested receiver family outputs.
-    /// Only method arguments follow the impl parameters in the callee.
+    /// After Self and the trait's own inputs and outputs come the
+    /// method inputs. Projections after these belong to the interface.
+    /// A body can need different outputs in a different order.
     pub fn method_arguments<'a>(&self, method: &super::logical_body::Function, after_self: &'a [Ty]) -> Result<&'a [Ty]> {
         let start = self.arguments.len() + self.outputs.len();
-        let extra = if self.families.is_empty() { 0 } else {
-            method.type_parameters.iter().rev().take_while(|p| p.receiver_family).count()
-        };
+        let extra = method.type_parameters.iter().skip(start + 1).rev().take_while(|p| p.projected).count();
         let end = after_self.len().checked_sub(extra).ok_or_else(|| error("missing family outputs".into()))?;
         after_self.get(start..end)
             .ok_or_else(|| error("missing trait arguments or associated outputs".into()))
@@ -298,6 +296,33 @@ impl Impls {
         }
         Ok(Some(given))
     }
+    /// Complete a selected body in the callee's scope. Effects may
+    /// analyze a still-open call. A projection with no witness in the
+    /// caller then leaves only the declared effect bound available.
+    /// With no open caller, every demanded output must be supplied.
+    pub fn method_outputs(&self, types: &mut Types, body: &super::logical_body::Function,
+        given: &mut Vec<Ty>, caller: Option<&super::logical_body::Function>) -> Result<bool> {
+        if given.len() == body.type_parameters.len() { return Ok(true); }
+        let own = caller.map(|f| Own {
+            definition: f.definition,
+            projections: f.outputs.as_ref().map_or(&[], |ps| ps.as_slice()),
+        });
+        if let Some(outputs) = &body.outputs {
+            for p in outputs.iter() {
+                let Ty::Param { owner, index } = p.ty else { continue };
+                if owner != body.definition || index as usize != given.len() { continue; }
+                if let Some(own) = &own && let Some(Ty::Param { owner, index }) = given.get(p.parameter as usize)
+                    && (*owner != own.definition || !own.projections.iter().any(|q|
+                        q.parameter == *index && q.trait_name == p.trait_name && q.name == p.name)) {
+                    return Ok(false);
+                }
+                self.complete(types, std::slice::from_ref(p), owner, given, own.as_ref(), 0)?;
+            }
+        }
+        if given.len() != body.type_parameters.len() { return Err(error("incomplete method type arguments".into())); }
+        Ok(true)
+    }
+
     /// `given`, the types of `owner`'s own type parameters, followed by its associated types:
     /// each from the impl of the type given for the parameter it is of. One a bound binds is
     /// checked to be the type bound.

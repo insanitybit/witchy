@@ -227,7 +227,7 @@ pub(super) fn data_paths(data: &[a::DataBounds], declarations: &[a::Declaration]
             if self.state[i] { return self.paths[i].as_ref().map(|_| ()); }
             self.state[i] = true;
             let d = &self.data[i];
-            if depth > 64 || !d.type_defaults.is_empty() || !d.predicates.is_empty() { return None; }
+            if depth > 64 { return None; }
             let mut paths = BTreeSet::new();
             let declarations = self.declarations;
             let data = self.data;
@@ -237,6 +237,8 @@ pub(super) fn data_paths(data: &[a::DataBounds], declarations: &[a::Declaration]
                     for used in self.paths[j].as_ref()? { transfer(paths, &data[j], args, used)?; }
                     Some(())
                 });
+            for ty in &d.type_defaults { read(ty)?; }
+            predicates(&d.predicates, &mut read)?;
             for item in declarations {
                 match item {
                     a::Declaration::Record { name, fields, conditions, invariants, .. } if *name == d.name => {
@@ -315,6 +317,28 @@ fn demand(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]) -> 
     })
 }
 
+// An obligation on a constructed type uses its receiver and all
+// supplied inputs. Scalar clauses have their own encoded references.
+fn predicates(list: &[(a::Type, Vec<String>)], read: &mut dyn FnMut(&a::Type) -> Option<()>) -> Option<()> {
+    for (receiver, bounds) in list {
+        read(receiver)?;
+        for b in bounds {
+            if b.starts_with("#range:") || b.starts_with("Witchy#Compare#") { return None; }
+            if !b.contains('<') { continue; }
+            let (_, args, bindings) = crate::parser::parse_bound(b).ok()?;
+            for t in &args { read(t)?; }
+            for (_, t) in &bindings { read(t)?; }
+        }
+    }
+    Some(())
+}
+
+pub(super) fn alias(names: &[String], bounds: &[Vec<String>], data: &[a::DataBounds]) -> Option<Paths> {
+    let mut paths = Paths::new();
+    header(&mut paths, names, bounds, data)?;
+    Some(paths)
+}
+
 // Where-clause receivers and either side of an equation are direct
 // demands, including when they appear nowhere in the value signature.
 fn header(paths: &mut Paths, names: &[String], bounds: &[Vec<String>], data: &[a::DataBounds]) -> Option<()> {
@@ -387,17 +411,68 @@ impl<'a> Clients<'a> {
     fn visit(&mut self, index: usize, depth: usize) -> Option<()> {
         if self.known[index] { return self.paths[index].paths.as_ref().map(|_| ()); }
         self.known[index] = true;
-        let a::Declaration::Function(f) = &self.decls[index] else { return None };
         if depth >= 48 { return None; }
-        self.paths[index] = self.function(f, depth);
+        self.paths[index] = match &self.decls[index] {
+            a::Declaration::Function(f) => self.function(f, depth, (&[], &[])),
+            d @ a::Declaration::Impl { .. } => Demand {
+                paths: self.implementation(d, depth), applications: Vec::new(),
+            },
+            _ => return None,
+        };
         self.paths[index].paths.as_ref().map(|_| ())
     }
 
-    fn function(&mut self, f: &'a a::Function, depth: usize) -> Demand {
+    // The impl has one substitution shared by the output equations,
+    // method signatures and bodies. Keep only the enclosing binders
+    // here. A method's own parameters are introduced by that method.
+    fn implementation(&mut self, declaration: &'a a::Declaration, depth: usize) -> Option<Paths> {
+        let a::Declaration::Impl { target, generics, bounds, predicates: clauses,
+            implements, trait_arguments, outputs, methods, .. } = declaration else { return None };
+        let mut paths = Paths::new();
+        let mut read = |t: &a::Type| demand(&mut paths, t, self.data);
+        read(target)?;
+        for arg in trait_arguments { read(arg)?; }
+        predicates(clauses, &mut read)?;
+        for (_, t, _) in outputs { read(t)?; }
+        // Proving a supertrait on a wrapper selects the wrapper's
+        // supertrait impl. Its outputs can mention an associated type
+        // of a field, even when the subtrait method ignores that type.
+        if let Some(head) = implements && let Some(decl) = self.traits.get(head) {
+            for parent in &decl.supers {
+                let parent = super::bound_name(parent);
+                for (i, d) in self.decls.iter().enumerate() {
+                    let a::Declaration::Impl { implements: Some(name), target: pattern,
+                        bounds, generics, .. } = d else { continue };
+                    if name != parent || !super::projects(bounds, self.traits) { continue; }
+                    let mut given = Vec::new();
+                    pair(pattern, target, generics, &mut given);
+                    if given.is_empty() { continue; }
+                    self.visit(i, depth + 1)?;
+                    for path in self.paths[i].paths.as_ref()? {
+                        let (root, rest) = path.split_once('.')?;
+                        let (_, arg) = given.iter().find(|(n, _)| *n == root)?;
+                        prefixes(&mut paths, &format!("{arg}.{rest}"));
+                    }
+                }
+            }
+        }
+        for (m, _) in methods {
+            let used = self.function(m, depth, (generics, bounds));
+            for p in used.paths? {
+                if generics.iter().any(|n| p.strip_prefix(n).is_some_and(|s| s.starts_with('.'))) {
+                    paths.insert(p);
+                }
+            }
+        }
+        header(&mut paths, generics, bounds, self.data)?;
+        Some(paths)
+    }
+
+    fn function(&mut self, f: &'a a::Function, depth: usize, owner: Binders<'a>) -> Demand {
         let families = super::families::requested_by(&f.bounds, self.traits);
-        let simple = !f.required && f.inherited == 0 && !f.name.contains(['.', '$']) && f.predicates.is_empty();
+        let simple = !f.name.contains('$');
         if !simple && !families { return Demand::default(); }
-        let mut uses = Uses { f, paths: Paths::new(), locals: Vec::new(), depth, clients: self,
+        let mut uses = Uses { f, owner, paths: Paths::new(), locals: Vec::new(), depth, clients: self,
             families, complete: simple, applications: Vec::new() };
         let complete = uses.collect().is_some() && uses.complete;
         Demand { paths: complete.then_some(uses.paths), applications: uses.applications }
@@ -407,20 +482,48 @@ impl<'a> Clients<'a> {
 pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Vec<Demand> {
     let mut clients = Clients { data, traits, decls, known: vec![false; decls.len()], paths: vec![Demand::default(); decls.len()] };
     for (i, d) in decls.iter().enumerate() {
-        if let a::Declaration::Function(f) = d && super::projects(&f.bounds, traits) {
-            clients.visit(i, 0);
-        }
+        let bounds = match d {
+            a::Declaration::Function(f) => &f.bounds,
+            a::Declaration::Impl { bounds, .. } => bounds,
+            _ => continue,
+        };
+        if super::projects(bounds, traits) { clients.visit(i, 0); }
     }
     clients.paths
 }
 
 pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Demand {
-    Clients { data, traits, decls: &[], known: Vec::new(), paths: Vec::new() }.function(f, 0)
+    Clients { data, traits, decls: &[], known: Vec::new(), paths: Vec::new() }.function(f, 0, (&[], &[]))
+}
+
+// A formal can reach a parameter inside a named application, e.g.
+// the D in &Bag<D>. This only transfers requests. Equalities between
+// different occurrences of D are checked by ordinary argument inference.
+fn pair<'a>(formal: &'a a::Type, actual: &a::Type, binders: &[String], out: &mut Vec<(&'a str, String)>) {
+    use a::Type as T;
+    match (formal, actual) {
+        (T::Borrow { inner: left, .. }, T::Borrow { inner: right, .. }) => pair(left, right, binders, out),
+        (T::Named(n, args), _) if args.is_empty() && binders.contains(n) => {
+            if let Some(value) = named(actual) { out.push((n, value.to_owned())); }
+        }
+        (T::Named(f, left), T::Named(g, right)) if f == g => {
+            let types = |t: &&T| !matches!(t, T::Lifetime(_));
+            for (formal, actual) in left.iter().filter(types).zip(right.iter().filter(types)) {
+                pair(formal, actual, binders, out);
+            }
+        }
+        (T::Array { element: left, .. }, T::Array { element: right, .. }) | (T::Slice(left), T::Slice(right)) =>
+            pair(left, right, binders, out),
+        _ => {}
+    }
 }
 
 // Each local names its receiver path, if any. In particular, a value
 // returned by d.table() carries D.Table through further calls.
+type Binders<'a> = (&'a [String], &'a [Vec<String>]);
+
 struct Uses<'a, 'b> {
+    owner: Binders<'a>,
     f: &'a a::Function,
     locals: Vec<(&'a str, Option<String>, Option<a::Type>)>,
     paths: Paths,
@@ -437,11 +540,20 @@ fn named(mut t: &a::Type) -> Option<&str> {
 }
 
 impl<'a> Uses<'a, '_> {
+    fn bounds(&self, root: &str) -> Option<&'a [String]> {
+        let f = self.f;
+        for (names, bounds) in [(&f.generics[..], &f.bounds[..]), self.owner] {
+            if let Some(i) = names.iter().position(|n| n == root) { return Some(&bounds[i]); }
+        }
+        None
+    }
+
     fn collect(&mut self) -> Option<()> {
         let f = self.f;
         for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
             self.annotation(ty)?;
         }
+        predicates(&f.predicates, &mut |ty| self.annotation(ty))?;
         for e in &f.requires { self.value(e)?; }
         for post in &f.ensures {
             let a::PostconditionKind::Predicate(e) = &post.kind else { return None };
@@ -474,9 +586,10 @@ impl<'a> Uses<'a, '_> {
                         self.annotation(ty)?;
                         path = named(ty).map(str::to_owned);
                     }
-                    let actual = if self.families {
-                        ty.clone().or_else(|| self.operand(value, &path))
-                    } else { None };
+                    let actual = ty.clone().or_else(|| {
+                        if self.families || path.is_none() { self.operand(value, &path) }
+                        else { None }
+                    });
                     self.locals.push((name, path, actual));
                 }
                 S::If { condition, yes, no, .. } => {
@@ -490,12 +603,18 @@ impl<'a> Uses<'a, '_> {
                     self.block(body)?;
                 }
                 S::Assign { target, value, .. } => { self.value(target)?; self.value(value)?; }
-                S::Match { value, arms, .. } if self.families => {
-                    self.complete = false;
-                    self.value(value)?;
+                S::Match { value, arms, .. } => {
+                    let path = self.value(value)?;
+                    let subject = self.operand(value, &path);
                     for arm in arms {
                         let start = self.locals.len();
-                        self.locals.extend(arm.binding.iter().chain(&arm.open).map(|n| (n.as_str(), None, None)));
+                        if arm.nested.is_some() || !arm.open.is_empty() || self.families { self.complete = false; }
+                        if let Some(name) = &arm.binding {
+                            let ty = subject.as_ref().and_then(|t| self.payload(t, &arm.variant));
+                            let path = ty.as_ref().and_then(named).map(str::to_owned);
+                            self.locals.push((name, path, ty));
+                        }
+                        self.locals.extend(arm.open.iter().map(|n| (n.as_str(), None, None)));
                         self.block(&arm.body)?;
                         self.locals.truncate(start);
                     }
@@ -506,6 +625,26 @@ impl<'a> Uses<'a, '_> {
         }
         self.locals.truncate(start);
         Some(())
+    }
+
+    // The origin of a payload path is the matched value. A reference
+    // changes its access mode, but the output still belongs to that sum.
+    fn payload(&self, mut ty: &a::Type, tag: &str) -> Option<a::Type> {
+        while let a::Type::Borrow { inner, .. } = ty { ty = inner; }
+        let a::Type::Named(owner, args) = ty else { return None };
+        let tag = tag.rsplit('.').next()?;
+        match (owner.as_str(), tag) {
+            ("Option", "Some") | ("Result", "Ok") => return args.first().cloned(),
+            ("Result", "Err") => return args.get(1).cloned(),
+            _ => {}
+        }
+        self.clients.decls.iter().find_map(|d| {
+            let a::Declaration::Sum { name, generics, variants, .. } = d else { return None };
+            if owner != name { return None; }
+            let t = variants.iter().find(|(n, _)| n == tag)?.1.as_ref()?;
+            let given = args.iter().filter(|t| !matches!(t, a::Type::Lifetime(_)));
+            Some(super::for_type(t, &generics.iter().cloned().zip(given.cloned()).collect()))
+        })
     }
 
     // Outer None means resolution needs more information. Inner None
@@ -530,7 +669,7 @@ impl<'a> Uses<'a, '_> {
             }
             E::Field(x, item) => {
                 if let E::Name(root) = &x.kind
-                    && self.f.generics.contains(root)
+                    && self.bounds(root).is_some()
                     && !self.f.parameters.iter().any(|(n, _)| n == root)
                 {
                     // A contract can be the only use of a scalar.
@@ -546,22 +685,48 @@ impl<'a> Uses<'a, '_> {
                 for operand in [x.as_ref(), y.as_ref()] {
                     if let Some(path) = self.value(operand)? {
                         let root = path.split('.').next()?;
-                        if self.f.generics.iter().any(|n| n == root) { return None; }
+                        if self.bounds(root).is_some() { return None; }
                     }
                 }
                 Some(None)
             }
             E::Labelled(_, x) | E::Unary("move" | "&" | "&mut" | "*", x) => self.value(x),
-            E::Bool(_) | E::Integer(_) | E::Unit | E::Float(_) => Some(None),
+            E::Bool(_) | E::Integer(_) | E::Unit | E::Float(_) | E::SourceSite(_) => Some(None),
+            E::Array(items) => {
+                for value in items { self.value(value)?; }
+                Some(None)
+            }
+            E::Repeat(value, count) => {
+                if let a::Count::Open(ty) = count { self.annotation(ty)?; }
+                self.value(value)?;
+                Some(None)
+            }
+            E::Index(container, i) => {
+                self.value(container)?;
+                self.value(i)?;
+                Some(None)
+            }
+            E::Record(fields) => {
+                for (_, value) in fields { self.value(value)?; }
+                Some(None)
+            }
+            E::Inject(_, held) => {
+                if let Some(value) = held { self.value(value)?; }
+                Some(None)
+            }
             E::Call(callee, args) => match &callee.kind {
                 E::Field(x, method) => {
                     let path = self.value(x)?;
                     let mut given = Vec::new();
                     for arg in args {
                         let found = self.value(arg)?;
-                        if self.families { given.push(self.operand(arg, &found)); }
+                        given.push(self.operand(arg, &found));
                     }
-                    self.method(path?, method, args.len(), &given)
+                    if let Some(name) = &path && self.bounds(name.split('.').next()?).is_some() {
+                        return self.method(path?, method, args.len(), &given);
+                    }
+                    let receiver = self.operand(x, &path)?;
+                    self.on_record(&receiver, method)
                 }
                 E::Name(function) => self.call(function, args),
                 _ => None,
@@ -592,6 +757,10 @@ impl<'a> Uses<'a, '_> {
             E::Unary("&" | "&mut", inner) => {
                 let mutable = matches!(&e.kind, E::Unary("&mut", _));
                 return Some(T::borrow(mutable, self.operand(inner, path)?));
+            }
+            E::Array(items) if !self.families => {
+                let element = self.operand(items.first()?, &None)?;
+                return Some(T::Array { element: Box::new(element), length: items.len() as u64 });
             }
             E::Bool(_) => return Some(T::Named("Bool".into(), vec![])),
             E::Integer(_) => return Some(T::Named("U64".into(), vec![])),
@@ -626,11 +795,46 @@ impl<'a> Uses<'a, '_> {
         named(&ty).map(str::to_owned)
     }
 
+    // Map the chosen block's formal receiver arguments, including
+    // projections used only inside the method. This is demand discovery.
+    // The checker still has to select and justify the actual impl.
+    fn on_record(&mut self, mut ty: &a::Type, written: &str) -> Option<Option<String>> {
+        while let a::Type::Borrow { inner, .. } = ty { ty = inner; }
+        if matches!(ty, a::Type::Array { .. } | a::Type::Slice(_)) && written == "len" {
+            return Some(None);
+        }
+        let a::Type::Named(owner, args) = ty else { return None };
+        let mut blocks = self.clients.decls.iter().enumerate().filter_map(|(i, d)| {
+            let a::Declaration::Impl { target: a::Type::Named(name, params), bounds, generics, methods, .. } = d else { return None };
+            if name != owner { return None; }
+            let m = &methods.iter().find(|(f, _)| f.name == written)?.0;
+            Some((i, params, bounds, generics, m))
+        });
+        let (i, params, bounds, generics, m) = blocks.next()?;
+        if blocks.next().is_some() || !m.generics.is_empty() { return None; }
+        let mut names = BTreeMap::new();
+        for (formal, actual) in params.iter().zip(args) {
+            if let Some(n) = named(formal) && generics.iter().any(|g| g == n) {
+                names.insert(n.to_owned(), actual.clone());
+            }
+        }
+        if names.len() != generics.len() { return None; }
+        if super::projects(bounds, self.clients.traits) {
+            self.clients.visit(i, self.depth + 1)?;
+            for path in self.clients.paths[i].paths.as_ref()? {
+                let (root, suffix) = path.split_once('.')?;
+                let base = named(names.get(root)?)?;
+                prefixes(&mut self.paths, &format!("{base}.{suffix}"));
+            }
+        }
+        Some(named(&super::for_type(&m.result, &names)).map(str::to_owned))
+    }
+
     fn method(&mut self, mut path: String, written: &str, args: usize, given: &[Option<a::Type>]) -> Option<Option<String>> {
         let method = super::bound_name(written);
         let mut parts = path.split('.');
         let root = parts.next()?;
-        let initial = &self.f.bounds[self.f.generics.iter().position(|n| n == root)?];
+        let initial = self.bounds(root)?;
         let mut bounds = initial;
         let traits = self.clients.traits;
         for part in parts {
@@ -650,7 +854,9 @@ impl<'a> Uses<'a, '_> {
         // A default can be overridden. Its application still needs the
         // family named by the trait signature, even when the remaining
         // caller analysis must fall back to complete projections.
-        if self.families && decl.outputs.iter().any(|o| !o.parameters.is_empty()) {
+        let mut mapped = None;
+        if !decl.generics.is_empty() || !sig.generics.is_empty()
+            || self.families && decl.outputs.iter().any(|o| !o.parameters.is_empty()) {
             let mut map = super::families::arguments(sig, written, 1, given)?;
             map.insert("Self".into(), a::Type::Named(path.clone(), vec![]));
             if !decl.generics.is_empty() {
@@ -658,17 +864,27 @@ impl<'a> Uses<'a, '_> {
                 if inputs.len() != decl.generics.len() { return None; }
                 map.extend(decl.generics.iter().cloned().zip(inputs));
             }
-            for ty in sig.parameters.iter().map(|(_, t)| t).chain([&sig.result]) {
-                super::families::collect(&mut self.applications, &super::for_type(ty, &map));
+            // The method's own parameters may project independently
+            // of the receiver. Apply its arguments before recording a
+            // path, so a coincidentally equal caller name cannot bind it.
+            if !sig.predicates.is_empty() || !sig.requires.is_empty() || !sig.ensures.is_empty() { return None; }
+            for p in alias(&sig.generics, &sig.bounds, self.clients.data)? {
+                let (root, suffix) = p.split_once('.')?;
+                prefixes(&mut self.paths, &format!("{}.{}", named(map.get(root)?)?, suffix));
             }
+            for ty in sig.parameters.iter().map(|(_, t)| t).chain([&sig.result]) {
+                let applied = super::for_type(ty, &map);
+                self.annotation(&applied)?;
+            }
+            mapped = Some(super::for_type(&sig.result, &map));
         }
-        if !decl.generics.is_empty() || !sig.generics.is_empty() || decl.defaults.iter().any(|n| n == method) { return None; }
         // The lifted method takes its trait's immediate output slots.
         // Only an actual use of an output demands the next level.
         for item in &decl.outputs {
             if !item.parameters.is_empty() || !item.lifetimes.is_empty() { return None; }
             self.paths.insert(format!("{path}.{}", item.name));
         }
+        if let Some(mapped) = &mapped { return Some(named(mapped).map(str::to_string)); }
         let result = named(&sig.result);
         if result == Some("Self") { return Some(Some(path)); }
         let Some(next) = result.and_then(|r| r.strip_prefix("Self.")) else { return Some(None) };
@@ -680,9 +896,23 @@ impl<'a> Uses<'a, '_> {
 
     fn call(&mut self, written: &str, args: &'a [a::Expr]) -> Option<Option<String>> {
         let name = super::bound_name(written);
+        // These calls are introduced during lifting. Their declarations
+        // have no value parameters or method bodies. Each obligation is
+        // on the explicit output, receiver or trait argument it names.
+        if args.is_empty() && name.contains("#requires#") {
+            let (_, types, _) = crate::parser::parse_bound(written).ok()?;
+            for ty in &types { self.annotation(ty)?; }
+            return Some(None);
+        }
         let mut actual = Vec::new();
         if self.families {
             for arg in args { actual.push(self.value(arg)?); }
+        }
+        // A variant supplies a value, with no independent body whose
+        // projection requirements might have to be carried to the caller.
+        if matches!(name, "Some" | "Ok" | "Err") && args.len() == 1 {
+            if !self.families { self.value(&args[0])?; }
+            return Some(None);
         }
         let mut choices = self.clients.decls.iter().enumerate().filter_map(|(i, d)| match d {
             a::Declaration::Function(f) if f.name == name => Some((i, f)),
@@ -693,8 +923,11 @@ impl<'a> Uses<'a, '_> {
         let mut given = Vec::new();
         for (index, (arg, (_, ty))) in args.iter().zip(&f.parameters).enumerate() {
             let path = if self.families { actual[index].clone() } else { self.value(arg)? };
-            if let Some(formal) = named(ty) && f.generics.iter().any(|n| n == formal)
-                && let Some(path) = path { given.push((formal, path)); }
+            if let Some(formal) = named(ty) && f.generics.iter().any(|n| n == formal) {
+                if let Some(path) = path { given.push((formal, path)); }
+            } else if !f.generics.is_empty() && let Some(actual) = self.operand(arg, &path) {
+                pair(ty, &actual, &f.generics, &mut given);
+            }
         }
         let apply = |path: &str| -> Option<String> {
             let (root, tail) = path.split_once('.').unwrap_or((path, ""));
@@ -702,6 +935,12 @@ impl<'a> Uses<'a, '_> {
             Some(if tail.is_empty() { base.clone() } else { format!("{base}.{tail}") })
         };
         if super::projects(&f.bounds, self.clients.traits) {
+            // A self-edge with the identity substitution adds no demand.
+            // Keep explicit remappings and uncertain inputs conservative.
+            if std::ptr::eq(f, self.f) && !written.contains('<') && !self.families
+                && f.generics.iter().all(|g| apply(g).as_ref() == Some(g)) {
+                return Some(named(&f.result).and_then(apply));
+            }
             let operands = args.iter().zip(&actual).map(|(arg, path)| self.operand(arg, path)).collect::<Vec<_>>();
             let visited = self.clients.visit(i, self.depth + 1);
             let needs = &self.clients.paths[i];

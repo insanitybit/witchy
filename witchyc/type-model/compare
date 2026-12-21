@@ -38,6 +38,9 @@ test "$(wc -l <"$dir/opaque-lean")" -eq 216
 diff -u "$dir/opaque-lean" "$dir/opaque-rust"
 echo 'opaque-v1 216 comparisons agree'
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Projection.olean" witchyc/type-model/Projection.lean
+t/test rust --incremental --lib compiler::traits_tests::method_evidence::body_outputs -- --ignored --exact --nocapture >"$dir/method-test" || { cat "$dir/method-test"; exit 1; }
+grep '^method-v1 ' "$dir/method-test" >"$dir/method-rows"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Method.lean "$dir/method-rows"
 t/test rust --incremental --lib compiler::traits_tests::projection_evidence -- --exact --nocapture >"$dir/test" || { cat "$dir/test"; exit 1; }
 grep '^projection-v1 ' "$dir/test" >"$dir/rust"
 head -n 10 "$dir/rust" >"$dir/evidence"

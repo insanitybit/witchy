@@ -1,0 +1,26 @@
+import console
+import "parts/steps.wy"
+import "parts/steps-value.wy"
+
+type Bag<D: T0>:
+    input: D
+
+impl<D: T0> Bag<D>:
+    fn leaf(self: &Bag<D>) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+        self.input.left().left().left().left().left().left().left().left().left().left().left().left().left().get()
+
+fn read<D: T0>(d: &Bag<D>, backup: Option<D>, choose: Bool) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    let flags = [choose, true]
+    match backup:
+        Some(x):
+            return x.left().left().left().left().left().left().left().left().left().left().left().left().left().get()
+        None:
+            if flags[0]:
+                let wrong: Option<Bool> = Some(false)
+                return read(d, wrong, false)
+            return d.leaf()
+
+fn main(console: Console<Write>):
+    let a: Bag<Tree<U64>> = Bag(tree(42))
+    console.print_int(read(&a, None, true))
+    console.print_int(read(&a, Some(tree(43)), true))

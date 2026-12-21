@@ -126,7 +126,7 @@ impl Analysis<'_> {
             return Ok(Summary { always: false, via: vec![(index, m, arguments.to_vec())] });
         }
         let mut out = Summary::default();
-        let selected = self.implementations(m, this, arguments)?;
+        let selected = self.implementations(f, m, this, arguments)?;
         if selected.is_empty() {
             // A where premise can be known before any impl matches the rigid
             // receiver. Only the trait contract is available in that scope.
@@ -139,7 +139,7 @@ impl Analysis<'_> {
     /// parameters are for that type. One: the impl the trait's arguments name
     /// (`instances.rs` calls the same). Where an argument is still a type parameter of the
     /// caller, each of the type's impls of the trait: what any may do is what the call may.
-    fn implementations(&mut self, m: u32, this: Ty, arguments: &[Ty]) -> Result<Vec<(u32, Vec<Ty>)>> {
+    fn implementations(&mut self, f: u32, m: u32, this: Ty, arguments: &[Ty]) -> Result<Vec<(u32, Vec<Ty>)>> {
         let name = self.program.functions[m as usize].name.clone();
         let (trait_name, method) = name.split_once('.').expect("a trait method name");
         let none = || Diagnostic::new("W0401", 0..0, "a trait method was called on a type with no implementation");
@@ -152,6 +152,8 @@ impl Analysis<'_> {
             };
             given.extend_from_slice(found.method_arguments(&program.functions[m as usize], arguments)?);
             let g = *self.by_name.get(&found.method(method)).ok_or_else(none)?;
+            if !program.impls.method_outputs(&mut program.types, &program.functions[g as usize], &mut given,
+                Some(&program.functions[f as usize]))? { return Ok(Vec::new()); }
             return Ok(vec![(g, given)]);
         }
         let this = program.types.opaque_trait_representation(this, trait_name).ok_or_else(none)?;
@@ -164,6 +166,8 @@ impl Analysis<'_> {
             // The impl's associated types, where its bounds are met; one whose are not is never called.
             if given.len() < found.parameters.len() && program.impls.complete(&mut program.types, &found.projections, super::impls::IMPL, &mut given, None, 0).is_err() { continue; }
             given.extend_from_slice(found.method_arguments(&program.functions[m as usize], arguments)?);
+            if !program.impls.method_outputs(&mut program.types, &program.functions[g as usize], &mut given,
+                Some(&program.functions[f as usize]))? { return Ok(Vec::new()); }
             out.push((g, given));
         }
         if out.is_empty() && program.types.concrete(this) { return Err(none()); }
@@ -270,6 +274,7 @@ impl Quiet {
         let Some((found, mut given)) = program.impls.select(program.types, trait_name, this, inputs, None, 0)? else { return Err(none()) };
         given.extend_from_slice(found.method_arguments(&program.functions[m as usize], arguments)?);
         let h = program.by_name.get(&found.method(method)).ok_or_else(none)?.0;
+        program.impls.method_outputs(program.types, &program.functions[h as usize], &mut given, None)?;
         self.runs(program, h, &given, active)
     }
     /// Whether function `h`, with these concrete type arguments, may pause.

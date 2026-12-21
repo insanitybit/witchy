@@ -1,0 +1,7 @@
+import "parts/steps.wy"
+type Wrap<D: T0, K = U64>:
+    input: D
+    value: K
+    key: D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value
+fn main():
+    return

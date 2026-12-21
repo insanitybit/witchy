@@ -1,0 +1,31 @@
+import console
+
+trait Side:
+    type Hidden
+    type Key
+    fn key(self: &Self) -> Self.Key
+
+type Pair<K, H>:
+    key: K
+    other: H
+
+impl<K, H> Side for Pair<K, H>:
+    type Hidden = H
+    type Key = K
+    fn key(self: &Pair<K, H>) -> K:
+        self.key
+
+trait Read:
+    fn read<D: Side>(self: &Self, x: &D) -> D.Key:
+        x.key()
+
+type Reader:
+    n: U64
+
+impl Read for Reader
+
+fn call<R: Read, D: Side>(reader: &R, x: &D) -> D.Hidden:
+    reader.read(x)
+
+fn main():
+    return

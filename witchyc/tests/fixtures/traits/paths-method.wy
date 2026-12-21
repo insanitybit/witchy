@@ -1,0 +1,24 @@
+import console
+import "parts/steps.wy"
+import "parts/steps-value.wy"
+
+trait Read:
+    fn read<D: T0>(self: &Self, d: D) -> D.Left:
+        d.left()
+
+type Reader:
+    flag: Bool
+
+impl Read for Reader
+
+fn read<D: T0, R: Read>(reader: &R, d: D) -> D.Left:
+    reader.read(d)
+
+fn rest<D: T1>(d: D) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    d.left().left().left().left().left().left().left().left().left().left().left().left().get()
+
+fn main(console: Console<Write>):
+    let a: Tree<U64> = tree(42)
+    let reader = Reader(true)
+    let b = read(&reader, a)
+    console.print_int(rest(b))

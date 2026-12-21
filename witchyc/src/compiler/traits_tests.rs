@@ -777,7 +777,21 @@ fn through<D: T0>(r: &Envelope<D>) -> {path}:
     let mid = r.record.input
     let value = mid{chain}.get()
     return value
+trait Branch = T0
+type Folder<D: Branch, M = Bool>:
+    input: D
+    marker: M
+impl<D: Branch, M> Folder<D, M>:
+    fn from_leaf(self: &Folder<D, M>, v: {path}) -> {path}:
+        return v
+fn via_folder<D: Branch>(r: &Folder<D>, v: {path}) -> {path}:
+    r.from_leaf(v)
+fn again<D: Branch>(d: D, n: Bool) -> D.Left:
+    if n:
+        return again(d, false)
+    return d.left()
 fn unused<D: T0>(d: D, n: U64) -> U64:
+    let sample = [n, n]
     let k = n
     return k + 1
 fn main():
@@ -788,7 +802,8 @@ fn main():
         let signature = &declarations.signatures["leaf"];
         assert_eq!(signature.params[1],signature.result);
         assert!(declarations.signatures["unused"].projections.is_empty());
-        for name in ["leaf", "read", "carry", "forward", "pass"] {
+        assert_eq!(declarations.signatures["again"].projections.len(), 2);
+        for name in ["leaf", "read", "carry", "forward", "pass", "via_folder"] {
             assert_eq!(declarations.signatures[name].projections.len(), depth + 1);
         }
         // Each trait method has two immediate output slots. The
@@ -1532,3 +1547,5 @@ fn main():
         }
     }
 }
+
+mod method_evidence;

@@ -1,0 +1,42 @@
+import console
+trait Key:
+    type K
+    fn key(self: &Self) -> Self.K
+
+trait Flag:
+    type Bit
+    fn bit(self: &Self) -> Self.Bit
+
+type Pair<A, B>:
+    x: A
+    y: B
+
+impl<A, B> Key for Pair<A, B>:
+    type K = A
+    fn key(self: &Pair<A, B>) -> A:
+        self.x
+
+impl<A, B> Flag for Pair<A, B>:
+    type Bit = B
+    fn bit(self: &Pair<A, B>) -> B:
+        self.y
+
+trait View:
+    fn flip<D: Flag + Key>(self: &Self, item: &D) -> Pair<D.K, D.Bit>
+
+type Swap:
+    n: Bool
+
+impl View for Swap:
+    fn flip<X: Key + Flag>(self: &Swap, x: &X) -> Pair<X.K, X.Bit>:
+        Pair(x.bit(), x.key())
+
+fn use<V: View, Y: Key + Flag>(v: &V, y: &Y) -> Pair<Y.K, Y.Bit>:
+    v.flip(y)
+
+fn main(console: Console<Write>):
+    let x: Pair<U64, Bool> = Pair(42, true)
+    let v = Swap(false)
+    let out = use(&v, &x)
+    console.print_int(out.x)
+    console.print("${out.y}")

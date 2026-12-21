@@ -1,0 +1,28 @@
+import console
+import "parts/steps.wy"
+import "parts/steps-value.wy"
+
+trait Branch = T0
+
+type Wrap<D: Branch, M = Bool>:
+    input: D
+    marker: M
+
+trait Read:
+    type Key
+    fn get_key(self: &Self) -> Self.Key
+
+impl<D: Branch, M> Read for Wrap<D, M>:
+    type Key = D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value
+
+    fn get_key(self: &Wrap<D, M>) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+        self.input.left().left().left().left().left().left().left().left().left().left().left().left().left().get()
+
+fn leaf<D: Branch>(w: &Wrap<D>) -> D.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Value:
+    w.get_key()
+
+fn main(console: Console<Write>):
+    let a: Wrap<Tree<U64>> = Wrap(tree(42), true)
+    let b: Wrap<Tree<Bool>> = Wrap(tree(false), true)
+    console.print_int(leaf(&a))
+    console.print("${leaf(&b)}")

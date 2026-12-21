@@ -264,6 +264,16 @@ left results. Each impl must still supply a valid right result.
 [This impl](../tests/fixtures/traits/paths-runtime.refused.wy)
 violates that bound and is rejected.
 
+A generic method can use more output types than it names in its
+signature. In [this example](../tests/fixtures/provided/outputs-extra.wy)
+the caller asks for `D.Key` and the method calls `key` on `D`. Its
+implementation can use `D.Hidden` internally. A caller cannot exchange
+these types. The rule is the same for required and inherited methods.
+[This example](../tests/fixtures/traits/paths-method.wy) calls a generic
+default and passes its result through the remaining twelve levels.
+[Another](../tests/fixtures/traits/paths-recur.wy) follows an output
+through a sum payload or a recursive call on a wrapper.
+
 A data input also supplies its equations and its requirements on nested
 items. For example, a function taking `&Cache<K>` where `Cache` declares
 `T: Source<Item = U8>` can call `get` on the source and use the result

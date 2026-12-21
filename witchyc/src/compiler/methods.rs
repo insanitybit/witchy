@@ -482,10 +482,31 @@ fn expand_predicates(
 
 /// A function's own associated types, written out (`project`).
 fn project_function(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a::DataBounds]) -> Result<(), Diagnostic> {
+    project_method(f, traits, data, None)
+}
+
+fn project_method(f: &mut a::Function, traits: &BTreeMap<String, Trait>, data: &[a::DataBounds],
+    forwarded: Option<&BTreeSet<String>>) -> Result<(), Diagnostic> {
     constants::requirements(&f.generics, &mut f.bounds, &mut f.predicates, &f.span, traits)?;
     expand_predicates(&mut f.predicates, traits, &f.span)?;
     if !projects(&f.bounds, traits) { return Ok(()); }
-    let demand = projections::leaf_paths(f, data, traits);
+    let demand = if let Some(used) = forwarded {
+        // Only the method's own binders are left here. Self and the
+        // enclosing arguments have been applied by defaulted().
+        let call = std::mem::take(&mut f.body);
+        let mut demand = projections::leaf_paths(f, data, traits);
+        f.body = call;
+        if let Some(requested) = &mut demand.paths {
+            for p in used {
+                if p.split_once('.').is_some_and(|(root, _)| f.generics.iter().any(|n| n == root)) {
+                    requested.insert(p.clone());
+                }
+            }
+        }
+        demand
+    } else {
+        projections::leaf_paths(f, data, traits)
+    };
     project_body(f, traits, data, demand)
 }
 
@@ -952,9 +973,29 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             widen_opaque(&mut f.result, &traits, &f.span)?;
             constants::requirements(&f.generics, &mut f.bounds, &mut f.predicates, &f.span, &traits)?;
             expand_predicates(&mut f.predicates, &traits, &f.span)?;
+        } else if let a::Declaration::Impl { generics, bounds, predicates, methods, span, .. } = declaration {
+            widen_all(generics, bounds, &traits, span)?;
+            constants::requirements(generics, bounds, predicates, span, &traits)?;
+            expand_predicates(predicates, &traits, span)?;
+            for (method, at) in methods {
+                widen_all(&method.generics, &mut method.bounds, &traits, at)?;
+                widen_opaque(&mut method.result, &traits, at)?;
+            }
         }
     }
     let paths = projections::functions(&program.declarations, &program.data_bounds, &traits);
+    // An omitted generic method forwards to the separately checked
+    // default body. Carry its demands on method parameters across that
+    // synthetic call, including outputs used only inside the body.
+    let mut provided = BTreeMap::new();
+    for (declaration, demand) in program.declarations.iter().zip(&paths) {
+        if let a::Declaration::Function(f) = declaration
+            && f.generics.first().is_some_and(|n| n == crate::parser::DEFAULT_SELF)
+            && f.name.contains('#') && demand.applications.is_empty()
+            && let Some(uses) = &demand.paths {
+            provided.insert(f.name.clone(), uses.clone());
+        }
+    }
     for (declaration, demand) in program.declarations.drain(..).zip(paths) {
         match declaration {
             a::Declaration::Trait { name: trait_name, generics, supers, mut outputs, methods, span, .. } => {
@@ -977,7 +1018,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                             return Err(refused(&span, format!("wrong number of arguments for `{bound}` in trait alias `{trait_name}`")));
                         }
                     }
-                    project(None, &mut parameters, &mut any, &mut requirements, &traits, &span)?;
+                    let demand = projections::alias(&parameters, &requirements, &program.data_bounds);
+                    project(demand.as_ref(), &mut parameters, &mut any, &mut requirements, &traits, &span)?;
                     continue;
                 }
                 // A trait may have neither methods nor implementations.
@@ -1103,13 +1145,6 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                 }
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
-                widen_all(&generics, &mut bounds, &traits, &span)?;
-                constants::requirements(&generics, &mut bounds, &mut predicates, &span, &traits)?;
-                expand_predicates(&mut predicates, &traits, &span)?;
-                for (method, at) in &mut methods {
-                    widen_all(&method.generics, &mut method.bounds, &traits, at)?;
-                    widen_opaque(&mut method.result, &traits, at)?;
-                }
                 // `impl<K: Eq> Equivalent<K> for K`: a trait for every type that meets the bounds.
                 // Its methods are one generic function per method, under a name no source spells.
                 let blanket = implements.is_some() && generics.len() == 1 && matches!(&target, a::Type::Named(name, inner) if *name == generics[0] && inner.is_empty());
@@ -1175,6 +1210,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 if implements.is_none() && !trait_arguments.is_empty() { return Err(refuse(&span, "an impl block names a declared type")); }
                 // Which of the type's impls of the trait this is, for a trait with type parameters.
                 let mut number = None;
+                let explicit_methods = methods.len();
                 if let Some(trait_name) = &implements {
                     let declared = traits.get(trait_name).ok_or_else(|| refuse(&span, "`impl Trait for Type` names a declared trait"))?;
                     if declared.alias { return Err(refused(&span, format!("cannot implement trait alias `{trait_name}` directly: implement its constituent traits"))); }
@@ -1206,7 +1242,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         witness.predicates = predicates.clone();
                         witness.nosuspend = vec![false; generics.len()];
                         witness.lifetimes = lifetimes.clone();
-                        project_function(&mut witness, &traits, &program.data_bounds)?;
+                        project_method(&mut witness, &traits, &program.data_bounds, demand.paths.as_ref())?;
                         out.push(a::Declaration::Function(witness));
                     }
                     for item in declared.outputs.iter().filter(|o| families::needs_witness(o)) {
@@ -1228,7 +1264,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     // The impl's own associated types (`impl<I: Seq> Seq for Skip<I>` has `I.Item`),
                     // written out in its header, its trait arguments and what it gives.
-                    let (projections, written) = project(None, &mut generics, &mut any, &mut bounds, &traits, &span)?;
+                    let (projections, written) = project(demand.paths.as_ref(), &mut generics, &mut any, &mut bounds, &traits, &span)?;
                     for argument in &mut trait_arguments { written.read(argument, &span)?; }
                     for (receiver, _) in &mut predicates { written.read(receiver, &span)?; }
                     for (_, given, at) in &mut outputs { written.read(given, at)?; }
@@ -1294,7 +1330,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     for (method, _) in &mut methods { method.projections = projections.clone(); }
                 }
                 let record_name = match &target { a::Type::Named(n, _) => n.as_str(), _ => "" };
-                for (mut method, at) in methods {
+                for (index, (mut method, at)) in methods.into_iter().enumerate() {
                     if let Some(trait_name) = &implements && let Some(declared) = traits.get(trait_name) { inherit(&mut method, trait_name, declared, &trait_arguments, &outputs, &at)?; }
                     if method.generics.iter().any(|g| generics.contains(g)) { return Err(refuse(&at, "a method type parameter repeats one of its impl block")); }
                     // A view receiver's fields take their types from the record, as this impl applies it.
@@ -1364,7 +1400,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     if implements.is_some() && (!method.generics.is_empty() || !method.predicates.is_empty()) {
                         let inherited = std::mem::take(&mut method.projections);
-                        project_function(&mut method, &traits, &program.data_bounds)?;
+                        let forwarded = implements.as_ref().filter(|_| index >= explicit_methods)
+                            .and_then(|head| provided.get(&crate::parser::default_function(head, &method.name)));
+                        project_method(&mut method, &traits, &program.data_bounds, forwarded)?;
                         for item in &mut method.projections { item.parameter += generics.len() as u32; }
                         method.projections.splice(..0, inherited);
                     }
@@ -1386,7 +1424,17 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         types: lifetimes.types.iter().cloned().chain(method.lifetimes.types).collect(),
                     };
                     // A type's own method may have associated types of its own bounds, and of its block's.
-                    if implements.is_none() { implied(&mut method, &inputs)?; project_function(&mut method, &traits, &program.data_bounds)?; }
+                    if implements.is_none() {
+                        implied(&mut method, &inputs)?;
+                        if demand.paths.is_some() && method.generics.len() == generics.len()
+                            && method.bounds == bounds && method.predicates == predicates
+                            && !families::requested_by(&bounds, &traits)
+                        {
+                            project_body(&mut method, &traits, &program.data_bounds, demand.clone())?;
+                        } else {
+                            project_function(&mut method, &traits, &program.data_bounds)?;
+                        }
+                    }
                     out.push(a::Declaration::Function(method));
                 }
             }

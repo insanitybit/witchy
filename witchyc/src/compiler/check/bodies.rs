@@ -941,7 +941,7 @@ fn check_bodies(
                 functions.push(Function {
                     const_fn: f.const_fn,
                     definition: sig.definition,
-                    type_parameters: reached::type_parameters(sig), scalar_premises: sizes::premises(sig),
+                    type_parameters: reached::type_parameters(sig), outputs: reached::outputs(sig), scalar_premises: sizes::premises(sig),
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
                     locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), layout_arms: None, required: true, unchecked: false, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });
@@ -1194,7 +1194,7 @@ fn check_bodies(
             functions.push(Function {
                 const_fn: f.const_fn,
                 definition: sig.definition,
-                type_parameters: reached::type_parameters(sig), scalar_premises: sizes::premises(sig),
+                type_parameters: reached::type_parameters(sig), outputs: reached::outputs(sig), scalar_premises: sizes::premises(sig),
                 calls: checker.calls,
                 contract,
                 name: f.name.clone(),

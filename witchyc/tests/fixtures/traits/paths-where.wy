@@ -1,0 +1,9 @@
+import "parts/steps.wy"
+trait Mark:
+    fn mark(self: &Self) -> Bool
+type Hold<D>:
+    inner: D
+fn first<D: T0>(d: D) -> D.Left where Hold<D>: Mark:
+    d.left()
+fn main():
+    return

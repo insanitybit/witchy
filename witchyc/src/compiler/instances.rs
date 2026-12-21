@@ -124,6 +124,7 @@ fn take_instance(source: &mut Function) -> Function {
         definition: source.definition,
         unchecked: source.unchecked,
         type_parameters: Vec::new(),
+        outputs: None,
         scalar_premises: None,
         calls: Vec::new(),
         contract: source.contract.take(),
@@ -348,6 +349,7 @@ impl Builder {
         let body = std::sync::Arc::get_mut(&mut f.body).expect("private instance body");
         self.block(body, owner, &args)?;
         f.type_parameters.clear();
+        f.outputs = None;
         f.scalar_premises = None;
         f.calls.clear();
         self.pending[i as usize].body=Some(f);Ok(())
@@ -585,6 +587,7 @@ impl Builder {
                     // The method's own arguments travel with this particular call.
                     given.extend_from_slice(found.method_arguments(&self.functions[call.definition.0 as usize], &call.substitutions[1..])?);
                     let implementation=*self.by_name.get(&found.method(&method)).ok_or_else(||error("a trait method was called on a type with no implementation"))?;
+                    self.impls.method_outputs(&mut self.types, &self.functions[implementation.0 as usize], &mut given, None)?;
                     if self.types.opaque_return_parts(this).is_some() {
                         let defining = &self.functions[implementation.0 as usize];
                         let parameters = defining.params.iter().map(|ty| {

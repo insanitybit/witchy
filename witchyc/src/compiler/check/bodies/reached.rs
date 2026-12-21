@@ -91,7 +91,7 @@ impl Waiting {
             let a::Declaration::Function(f) = declaration else { return None };
             let sig = &signatures[&f.name];
             let function = Function {
-                const_fn: f.const_fn, definition: sig.definition, type_parameters: type_parameters(sig), scalar_premises: None, calls: Vec::new(), contract: None,
+                const_fn: f.const_fn, definition: sig.definition, type_parameters: type_parameters(sig), outputs: outputs(sig), scalar_premises: None, calls: Vec::new(), contract: None,
                 name: f.name.clone(), checked_nodes: 0, checks: 0, params: sig.params.clone(), result: sig.result,
                 locals: Vec::new(), local_names: BTreeMap::new(), body: Vec::new().into(), addressed: BTreeSet::new(), element_limits: Vec::new(), layout_arms: None,
                 steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
@@ -104,9 +104,13 @@ impl Waiting {
 }
 
 /// A function's type parameters, as its checked form lists them.
+pub(super) fn outputs(sig: &Signature) -> Option<std::sync::Arc<Vec<crate::compiler::impls::Associated>>> {
+    (!sig.projections.is_empty()).then(|| sig.projections.clone().into())
+}
+
 pub(super) fn type_parameters(sig: &Signature) -> Vec<TypeParameter> {
     sig.generics.iter().enumerate().map(|(index, name)| TypeParameter {
-        receiver_family: sig.required && name.starts_with("Self.") && name.contains("#family"),
+        projected: name.contains('.'),
         ty: Ty::Param { owner: sig.definition, index: index as u32 }, name: name.clone(),
         family: match crate::parser::const_generics::scalar_bound(&sig.bounds[index]) {
             Some("U64") => ParameterFamily::ConstU64,
