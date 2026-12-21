@@ -133,6 +133,7 @@ type Sizes = BTreeMap<String, BTreeSet<String>>;
 fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
     let mut sizes = Sizes::new();
     let layouts = program.type_uses.iter().any(|(name, _)| name.starts_with("#extent#"));
+    let guards = program.type_uses.iter().any(|(name, _)| name == "#static-size");
     let user_items = program.declarations.iter().any(|d| matches!(d,
         D::Trait { name, methods, .. } if !matches!(name.as_str(), "Witchy#ConstU64" | "Witchy#ConstBool")
             && methods.iter().any(|(m, _)| m.name.starts_with("#const#"))));
@@ -197,10 +198,12 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
             // or the result without mentioning an array. Collect the
             // same receiver/item path under the same binders. Projection
             // lookup later chooses the exact applied trait.
-            if user_items && (!f.ensures.is_empty() || !f.requires.is_empty()) {
+            let contract = !f.ensures.is_empty() || !f.requires.is_empty();
+            if user_items && (contract || guards) {
                 let mut fields = BTreeSet::new();
                 let mut field = |e: &mut a::Expr| {
-                    if let E::Field(base, label) = &e.kind && let E::Name(root) = &base.kind {
+                    if let E::Field(base, label) = &e.kind && let E::Name(root) = &base.kind
+                        && (contract || label.starts_with("#static#")) {
                         let key = label.rsplit('#').next().unwrap_or(label);
                         fields.insert(format!("{root}.#extent#{key}"));
                     }
@@ -223,6 +226,7 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
             if !layouts { return Ok(()); }
             for (_, ty) in &f.parameters { inspect(ty); }
             inspect(&f.result);
+            for (ty, _) in &f.predicates { inspect(ty); }
             let mut visit = |ty: &mut Type| { inspect(ty); Ok(()) };
             super::projections::repetitions(&mut f.body, &mut visit)?;
             super::projections::annotations(&mut f.body, &mut visit)
@@ -238,6 +242,7 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
                         _ => unreachable!(),
                     };
                     read(fields, &data.parameters, &data.bounds, None);
+                    for (ty, _) in &data.predicates { read(vec![ty], &data.parameters, &data.bounds, None); }
                 }
             }
             D::Trait { name, methods, .. } => {
@@ -251,12 +256,14 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
                 methods,
                 generics,
                 bounds,
+                predicates,
                 ..
             } => {
                 for (f, _) in methods {
                     let outer = (!generics.is_empty()).then_some((generics.as_slice(), bounds.as_slice()));
                     function(f, outer, implements.as_ref().map(|t| (owner.as_str(), t.as_str())))?;
                 }
+                for (ty, _) in predicates { read(vec![ty], generics, bounds, None); }
             }
             _ => {}
         }

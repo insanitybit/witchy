@@ -10190,3 +10190,20 @@ the applied signature to this slot. Record visible captures before
 the preliminary check of a callback's arguments, including inline
 closures. The complete ordered check still verifies the final types.
 See the [closure guide](wasm-closures.md) and [callback](../tests/fixtures/inference/capture-inline.wy).
+
+### Size relations with associated operands
+
+Keep the operator tree for a comparison involving an associated
+constant until projection gives it a trait, arguments and scalar
+slot. Start with the independent intervals and plain comparisons
+of the signature. Check compound operands in order, before assuming
+their comparison. A call has to satisfy every premise. Resolve the
+projected slots on a record before applying the comparison to its
+arguments. A static condition may supply branch facts only about
+the slots it reads. Preserve checked arithmetic in the guard itself.
+
+For inference, a receiver and its trait arguments can supply one
+more equation to the length solver. This never chooses between
+implementations. The full call check still checks the arguments,
+receiver and all bounds. See [the mixed guard](../tests/fixtures/associated-constants/relation-guard-plus.wy)
+and [the invalid intermediate](../tests/fixtures/associated-constants/relation-guard-plus.refused.wy).

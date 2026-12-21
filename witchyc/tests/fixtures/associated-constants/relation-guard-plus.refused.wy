@@ -1,0 +1,15 @@
+import console
+import "parts/widths.wy"
+
+fn diff<T: Any + Layout<Bool>, const N: U64>(x: &T) -> U64 where N <= 40:
+    let _ = x
+    static if T.WIDTH + 1 > N:
+        let a = [42; 1]
+        return a[0]
+    else:
+        let b = [43; 1]
+        return b[0]
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(diff<1>(&p))
+    out.print_int(diff<4>(&p))

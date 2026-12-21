@@ -1,0 +1,13 @@
+import console
+import "parts/widths.wy"
+
+type Frame<T: Layout<Bool>, const N: U64> where T.WIDTH >= N:
+    packet: T
+    data: [U64; T.WIDTH - N]
+fn inspect<K, const M: U64>(frame: &Frame<K, M>) -> U64:
+    let b = [frame.data[0]; K.WIDTH - M]
+    return b[0]
+
+fn main(out: Console<Write>):
+    let p = Frame<Packet, 3>(Packet(true), [42; 1])
+    out.print_int(inspect<Packet, 3>(&p))

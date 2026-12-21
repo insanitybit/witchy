@@ -138,6 +138,19 @@ impl Checker<'_> {
         Some((x, op, code, y))
     }
 
+    // A failed arithmetic check in a static condition must not
+    // silently turn it into an ordinary runtime branch.
+    pub(super) fn check_guard(&self, test: &Expr, span: &std::ops::Range<usize>) -> Result<()> {
+        let empty = Domains::default();
+        let env = self.sizes.as_deref().unwrap_or(&empty);
+        if let Value::Binary(_, _, x, y) = &test.kind
+            && self.size_operand(x, env).is_some() && self.size_operand(y, env).is_some() {
+            return Ok(());
+        }
+        Err(Diagnostic::new("W0402", span.clone(),
+            "cannot establish every U64 operation in this static size comparison"))
+    }
+
     fn scalar_term(&mut self, form: Form) -> Result<Ty> {
         let value = if form.factors.is_empty() {
             Constant::Number(u64::try_from(form.base).map_err(|_| error("scalar argument out of range"))?)

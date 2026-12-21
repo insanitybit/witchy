@@ -1270,6 +1270,9 @@ impl Parser {
                     if !self.symbol("+") { break; }
                 }
             } else if let Some(terms) = predicates.as_deref_mut()
+                && associated_sizes::relation(&self.tokens[self.cursor..], true).is_some() {
+                self.size_relation(generics, &mut first, terms)?;
+            } else if let Some(terms) = predicates.as_deref_mut()
                 && (matches!(self.token().kind, Kind::Symbol("&" | "[" | "("))
                     || matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("<")))) {
                 let receiver = self.ty()?;
@@ -3450,14 +3453,7 @@ impl Parser {
             matches!(self.peek_token(self.cursor+1).map(|t|&t.kind),Some(Kind::Name(n)) if n=="if") {
             self.take();
             self.take();
-            let mut condition = self.expression(0)?;
-            let test = match &mut condition.kind {
-                Expression::Binary("==" | "!=" | "<" | "<=" | ">" | ">=", left, right)
-                    if matches!(right.kind, Expression::Integer(_)) => &mut left.kind,
-                other => other,
-            };
-            let Expression::Field(_,name) = test else {return Err(self.error("static if needs a generic constant condition"))};
-            *name=format!("#static#{name}");
+            let condition = self.static_comparison()?;
             let yes=self.block()?;
             let no=if self.keyword("else") { self.block()? } else { vec![] };
             return Ok(Statement::If {condition,yes,no});

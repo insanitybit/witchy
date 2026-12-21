@@ -52,6 +52,12 @@ impl Form {
     pub(crate) fn operator(mut self, op: &str, rhs: Self, domains: &Domains) -> Result<Self, &'static str> {
         let large = || "size expression exceeds the arithmetic budget";
         if op == "*" {
+            if !self.factors.is_empty() && !rhs.factors.is_empty() {
+                let known = |t: &Self| t.extreme(domains, false)
+                    .filter(|&n| t.extreme(domains, true) == Some(n));
+                if let Some(n) = known(&rhs) { return self.operator(op, Self::literal(n), domains); }
+                if let Some(n) = known(&self) { return rhs.operator(op, Self::literal(n), domains); }
+            }
             if !rhs.factors.is_empty() {
                 if !self.factors.is_empty() { return Err("a symbolic size product needs a known integer factor"); }
                 return rhs.operator(op, self, domains);
@@ -207,12 +213,19 @@ pub(super) fn domains(tokens: &mut Vec<Token>, params: &[Parameter],
     let mut angle = 0usize;
     let mut clause = pos;
     while pos < line {
-        let size_clause = || {
+        let size_clause = |pos: usize| {
             let first = tokens[pos..line].iter().find(|t| !symbol(Some(t), "("));
             matches!(first.map(|t| &t.kind), Some(Kind::Integer(_)))
                 || params.iter().any(|p| word(first) == Some(&p.name))
         };
-        if pos == clause && size_clause() {
+        // Keep a projected relation intact. Only the selecting
+        // signature knows the trait inputs and the output slots.
+        if pos == clause && let Some(len) = super::super::associated_sizes::relation(&tokens[pos..line], false) {
+            keep.extend_from_slice(&tokens[pos..pos + len]);
+            pos += len;
+            if pos == line { break; }
+        }
+        if pos == clause && size_clause(pos) {
             let mut reader = Reader { params, domains: &domains, constants, tokens: &tokens[..line], cursor: pos };
             let left = reader.expr(0, 0)?;
             let Some(Token { kind: Kind::Symbol(op @ ("==" | "!=" | "<=" | ">=" | "<" | ">")), .. }) = tokens.get(reader.cursor) else {
@@ -459,13 +472,21 @@ impl Branches<'_> {
             let colon = ts[end..].iter().position(|t| t.kind == Kind::Newline)
                 .and_then(|n| n.checked_sub(1)).map(|n| end + n).ok_or_else(malformed)?;
             if colon < end + 2 || !symbol(ts.get(colon), ":") { return Err(malformed()); }
-            let (left, op, right) = self.condition(at, &ts[end+2..colon], domains)?;
+            let guard = &ts[end+2..colon];
+            let comparison = if guard.iter().any(|t| symbol(Some(t), ".")) {
+                // Associated constants require a selected trait. Keep
+                // both arms for the checker in the enclosing scope.
+                None
+            } else { Some(self.condition(at, guard, domains)?) };
             let mut arms = [Arm::default(), Arm::default()];
             start = colon + 2;
             for (i, arm) in arms.iter_mut().enumerate() {
                 let mut local = domains.clone();
-                arm.reachable = local.assume(&left, op, &right, i == 0)
-                    .ok_or_else(|| refuse(at, "size guard exceeds the arithmetic budget"))?;
+                arm.reachable = match &comparison {
+                    None => true,
+                    Some((left, op, right)) => local.assume(left, op, right, i == 0)
+                        .ok_or_else(|| refuse(at, "size guard exceeds the arithmetic budget"))?,
+                };
                 if i == 1 {
                     let keyword = start + usize::from(word(ts.get(start)) == Some("static"));
                     if word(ts.get(keyword)) != Some("else") { break; }

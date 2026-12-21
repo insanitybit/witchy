@@ -4,6 +4,37 @@
 use super::*;
 
 impl Parser {
+    pub(super) fn static_comparison(&mut self) -> Result<Expr, Diagnostic> {
+        fn mark(e: &mut Expr, arithmetic: &mut bool, depth: u8) -> Option<bool> {
+            if depth > 32 { return None; }
+            match &mut e.kind {
+                Expression::Field(root, item) if matches!(root.kind, Expression::Name(_)) => {
+                    *item = format!("#static#{item}");
+                    Some(true)
+                }
+                Expression::Integer(_) | Expression::Bool(_) => Some(false),
+                Expression::Binary("+" | "-" | "*", a, b) => {
+                    *arithmetic = true;
+                    Some(mark(a, arithmetic, depth+1)? | mark(b, arithmetic, depth+1)?)
+                }
+                _ => None,
+            }
+        }
+        let mut e = self.expression(0)?;
+        let mut arithmetic = false;
+        let has_slot = match &mut e.kind {
+            Expression::Binary("==" | "!=" | "<" | "<=" | ">" | ">=", a, b) =>
+                mark(a, &mut arithmetic, 0).zip(mark(b, &mut arithmetic, 0)).map(|(x,y)| x || y),
+            Expression::Field(..) => mark(&mut e, &mut arithmetic, 0),
+            _ => None,
+        };
+        if has_slot != Some(true) { return Err(self.error("static if needs a generic constant condition")); }
+        if !arithmetic { return Ok(e); }
+        let span = e.span.clone();
+        self.uses.push(("#static-size".into(), span.clone()));
+        Ok(Expr { kind: Expression::Unary("#static-size", Box::new(e)), span })
+    }
+
     pub(super) fn associated_size(&mut self) -> Result<Option<Type>, Diagnostic> {
         if !self.tokens[self.cursor..].iter()
             .take_while(|t| !matches!(t.kind, Kind::Symbol("]") | Kind::Newline | Kind::End))
@@ -79,5 +110,70 @@ impl Parser {
         let key = format!("#extent#{item}");
         self.uses.push((key.clone(), at));
         Ok(const_generics::length_slot(&format!("{root}.{key}")))
+    }
+}
+
+// Return the length of a clause that compares two size expressions
+// with a projected operand. A qualifier can contain trait arguments,
+// commas and a closing angle. The direct literal and Bool bounds are
+// still intervals on the selected head, including equality written =.
+pub(super) fn relation(tokens: &[Token], keep_literals: bool) -> Option<usize> {
+    let mut parens = 0usize;
+    let mut dot = false;
+    let mut op = None;
+    let mut i = 0;
+    for t in tokens {
+        match &t.kind {
+            Kind::End | Kind::Newline => break,
+            Kind::Symbol("(") => parens += 1,
+            Kind::Symbol(")") => parens = parens.checked_sub(1)?,
+            Kind::Symbol(".") => dot = true,
+            Kind::Symbol("," | ":" | "=") if parens == 0 => break,
+            Kind::Symbol("<" | "<=" | ">" | ">=" | "==" | "!=") if parens == 0 => {
+                if op.is_some() { return None; }
+                op = Some(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let j = op?;
+    if !dot { return None; }
+    if keep_literals && i == j + 2 && tokens[j].kind != Kind::Symbol("!=")
+        && (matches!(tokens[j+1].kind, Kind::Integer(_))
+            || matches!(&tokens[j+1].kind, Kind::Name(n) if n == "true" || n == "false"))
+        && !tokens[..j].iter().any(|t| matches!(t.kind, Kind::Symbol("+" | "-" | "*")))
+        && !(tokens.first().is_some_and(|t| t.kind == Kind::Symbol("("))
+            && tokens[j - 1].kind == Kind::Symbol(")")) {
+        return None;
+    }
+    Some(i)
+}
+
+impl Parser {
+    pub(super) fn size_relation(&mut self, generics: &[String], first: &mut usize,
+        terms: &mut Vec<(Type, Vec<String>)>) -> Result<(), Diagnostic> {
+        let start = self.cursor;
+        let left = self.size_sum(0, 0)?;
+        let op = match self.token().kind {
+            Kind::Symbol("<") => "lt",
+            Kind::Symbol("<=") => "le",
+            Kind::Symbol(">") => "gt",
+            Kind::Symbol(">=") => "ge",
+            Kind::Symbol("==") => "eq",
+            Kind::Symbol("!=") => "ne",
+            _ => return Err(self.error("expected a size comparison")),
+        };
+        self.take();
+        let right = self.size_sum(0, 0)?;
+        for t in &self.tokens[start..self.cursor] {
+            if let Kind::Name(n) = &t.kind
+                && let Some(i) = generics.iter().position(|g| g == n) {
+                *first = (*first).min(i);
+            }
+        }
+        terms.push((Type::Named("Witchy#Operands".into(), vec![left, right]),
+            vec![format!("Witchy#Compare#{op}")]));
+        Ok(())
     }
 }

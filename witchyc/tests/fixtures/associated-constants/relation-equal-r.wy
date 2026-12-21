@@ -1,0 +1,11 @@
+import console
+import "parts/widths.wy"
+
+fn grow<T: Any + Layout<Bool>, const N: U64>(x: &T) -> [U64; N] where N == T.WIDTH:
+    let _ = x
+    return [42; T.WIDTH]
+
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    let a = grow<2>(&p)
+    out.print_int(a[0])

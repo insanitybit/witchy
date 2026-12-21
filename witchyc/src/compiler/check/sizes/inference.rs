@@ -19,7 +19,7 @@ fn rhs(cols: &mut [i128], k: i128, form: Form) -> Option<()> {
 impl Checker<'_> {
     // Collect only shape equalities. The ordinary checker still
     // compares all the types, permissions and required predicates.
-    fn size_inputs(&self, sig: &Signature, pattern: Ty, actual: Ty, out: &mut Vec<(Ty, Form)>) -> Result<()> {
+    fn size_inputs(&self, sig: &Signature, pattern: Ty, actual: Ty, out: &mut Vec<(Ty, Form)>, heads: &mut [Option<Ty>]) -> Result<()> {
         let mut pending = vec![(pattern, actual)];
         let mut seen = Vec::new();
         while let Some((p, a)) = pending.pop() {
@@ -34,6 +34,10 @@ impl Checker<'_> {
                 (Ty::Const(_) | Ty::Param { .. }, _) => {
                     if self.layouts.scoped_size(p, sig.definition, &sig.bounds).is_some()
                         && let Some(value) = self.size_form(a) { out.push((p, value)); }
+                    else if let Ty::Param { owner, index } = p && owner == sig.definition
+                        && let Some(slot) = heads.get_mut(index as usize) {
+                        slot.get_or_insert(a);
+                    }
                 }
                 _ if let Some(x) = self.layouts.get(p) && let Kind::Array(t, n) = x.kind
                     && let Some(y) = self.layouts.get(a) && let Kind::Array(u, m) = y.kind => {
@@ -61,13 +65,35 @@ impl Checker<'_> {
         if n > 64 || self.generics.len() > 256 { return Err(failed()); }
         let row = || vec![0i128; n + 1 + self.generics.len()];
         let mut inputs = Vec::new();
+        // A selected associated constant supplies another equation.
+        // Read receiver and input hints without committing to any type.
+        // Full argument unification still checks them at the call.
+        let mut heads = if sig.projections.iter().any(|p| p.name.starts_with("#extent#")) {
+            solved.to_vec()
+        } else { Vec::new() };
         for (arg, pattern) in args.iter().zip(&sig.params) {
             if self.layouts.names_parameter(*pattern, sig.definition, solved.len())
                 && let Some(actual) = self.infer_hint(arg, None, depth + 1, visits)? {
-                self.size_inputs(sig, *pattern, actual, &mut inputs)?;
+                self.size_inputs(sig, *pattern, actual, &mut inputs, &mut heads)?;
             }
         }
-        if let Some(t) = expected { self.size_inputs(sig, sig.result, t, &mut inputs)?; }
+        if let Some(t) = expected { self.size_inputs(sig, sig.result, t, &mut inputs, &mut heads)?; }
+        if !heads.is_empty() {
+            for p in &sig.projections {
+                if !p.name.starts_with("#extent#") { continue; }
+                let Some(of) = heads[p.parameter as usize] else { continue };
+                let mut args = Vec::new();
+                for &t in &p.arguments {
+                    let Some(t) = self.layouts.partial(t, sig.definition, &heads)? else { break };
+                    args.push(t);
+                }
+                if args.len() == p.arguments.len()
+                    && let Ok(ty) = self.project(of, &p.trait_name, &args, &p.name)
+                    && let Some(value) = self.size_form(ty) {
+                    inputs.push((p.ty, value));
+                }
+            }
+        }
         let term = |r: &mut [i128], k: i128, ty| -> Option<()> {
             let form = self.layouts.scoped_size(ty, sig.definition, &sig.bounds)?;
             add(&mut r[n], -k, form.base)?;

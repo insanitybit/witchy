@@ -76,6 +76,7 @@ struct Pattern {
     consts: Vec<Parameter>,
     domains: sizes::Domains,
     sizes: Vec<sizes::Edit>,
+    projected: bool,
     /// Where its name is among `tokens`; an impl has none.
     name: Option<usize>,
 }
@@ -265,13 +266,13 @@ impl Expansion<'_> {
                 at = close + 1;
                 continue;
             }
-            let inferred = if edges.is_empty() && !typed && pattern.consts.iter().any(|p| p.default.is_none()) {
+            let inferred = if edges.is_empty() && !typed && !pattern.projected && pattern.consts.iter().any(|p| p.default.is_none()) {
                 sizes::infer::arguments(&results, pattern, &tokens, at, self.constants)?
             } else { None };
             if edges.is_empty() && !typed && inferred.is_none()
                 && pattern.consts.iter().any(|p| p.default.is_none())
-                && pattern.tokens.iter().any(|t| symbol(Some(t), ";")
-                    || word(Some(t)).is_some_and(|n| n != name && self.named.contains_key(n) && n.starts_with(|c: char| c.is_ascii_uppercase()))) {
+                && (pattern.projected || pattern.tokens.iter().any(|t| symbol(Some(t), ";")
+                    || word(Some(t)).is_some_and(|n| n != name && self.named.contains_key(n) && n.starts_with(|c: char| c.is_ascii_uppercase())))) {
                 // Only typed operands can reveal an open caller's lengths.
                 // Leave the arguments absent for ordinary call inference.
                 out.push(token.clone()); at += 1; continue;
@@ -409,16 +410,18 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         }
         let (body, consts) = expansion.parameters(declaration, open, keyword == Some("impl"))?;
         if keyword == Some("impl") {
-            expansion.impls.push(Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], name: None });
+            expansion.impls.push(Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], projected: false, name: None });
             continue;
         }
         let Some(name) = word(declaration.get(head + 1)) else { return Err(refuse(&declaration[head], "a declaration with const parameters has a name")); };
-        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], name: Some(head + 1) }).is_some() {
+        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], projected: false, name: Some(head + 1) }).is_some() {
             return Err(refuse(&declaration[head + 1], format!("two declarations with const parameters are named `{}`: a use names one by its name alone", name.split('@').next().unwrap_or(name))));
         }
     }
     let patterns = expansion.named.keys().cloned().collect();
     for pattern in expansion.named.values_mut().chain(&mut expansion.impls) {
+        pattern.projected = pattern.tokens.iter().take_while(|t| t.kind != Kind::Newline)
+            .any(|t| symbol(Some(t), "."));
         pattern.domains = sizes::domains(&mut pattern.tokens, &pattern.consts, constants)?;
         pattern.sizes = sizes::check(&pattern.tokens, &pattern.consts, &pattern.domains, constants, &patterns)?;
     }

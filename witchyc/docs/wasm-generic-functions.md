@@ -553,6 +553,26 @@ first arm. The fact ends there. Reading the width into a local and
 testing the local leaves the type unchanged. After substitution the
 length must fit the target's array limits.
 
+Compare two symbolic sizes directly. For example, a caller of
+[this function](../tests/fixtures/associated-constants/relation-subtract.wy)
+must show that subtracting the supplied length is safe.
+
+~~~wy
+fn grow<T: Any + Layout<Bool>, const N: U64>(x: &T) -> [U64; T.WIDTH - N] where T.WIDTH >= N:
+    let _ = x
+    return [42; T.WIDTH - N]
+~~~
+
+The [reverse comparison](../tests/fixtures/associated-constants/relation-reverse.wy)
+supports subtraction in the opposite order. A product needs a fixed
+factor. A bound on a [different application](../tests/fixtures/associated-constants/relation-wrong-head.refused.wy)
+of the same trait gives no guarantee about this width. An equation
+[can determine N](../tests/fixtures/associated-constants/relation-infer.wy)
+when the input type selects a unique width. Check the operands of
+a [static comparison](../tests/fixtures/associated-constants/relation-guard-plus.wy)
+before using its result in either arm. For example, testing
+`T.WIDTH + 1 > N` first requires an upper bound on the width.
+
 The same constraint can guard a record, sum, alias or implementation.
 This record names the exact width needed to read the last byte.
 

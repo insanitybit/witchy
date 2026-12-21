@@ -145,8 +145,7 @@ impl Types {
             }
             let env = self.formation.as_ref().unwrap();
             let data = env.declarations.get(name);
-            if applications.is_empty() && lengths.is_empty() && !data.is_some_and(|d| d.predicates.iter().any(|(t,_)|
-                !matches!(t, a::Type::Named(n,_) if n == "Witchy#Operands"))) { continue; }
+            if applications.is_empty() && lengths.is_empty() && !data.is_some_and(|d| !d.predicates.is_empty()) { continue; }
             *at = span;
             let types = scratch.get_or_insert_with(|| self.clone());
             types.formation_module(program.type_homes.get(name).map(|&(file, _)| file));
@@ -251,15 +250,6 @@ impl Types {
                 self.require_data(impls, ty, bound, &data.parameters, &given, false)?;
             }
         }
-        for (operands, bounds) in &data.predicates {
-            if !matches!(operands,a::Type::Named(n,_) if n == "Witchy#Operands") { continue; }
-            let (x, y, name) = size_test(operands, bounds)?;
-            let actual = self.apply_data(&[x.clone(), y.clone()], &data.parameters, args)?;
-            let op = sizes::operation(name).ok_or_else(|| error("unrecognized data size comparison"))?;
-            if !self.entails_size(actual[0], op, actual[1])? {
-                return Err(error(format!("cannot establish the size relation `{op}` to form `{}` for every allowed argument", data.name)));
-            }
-        }
         for projection in &data.projections {
             let ty = *given.get(projection.parameter as usize).ok_or_else(|| error("missing associated receiver"))?;
             let scope = self.formation_scope(ty);
@@ -297,6 +287,15 @@ impl Types {
             }
         }
         if given.len() != data.parameters.len() { return Err(error("unresolved data projection")); }
+        for (operands, bounds) in &data.predicates {
+            if !matches!(operands,a::Type::Named(n,_) if n == "Witchy#Operands") { continue; }
+            let (x, y, name) = size_test(operands, bounds)?;
+            let actual = self.apply_data(&[x.clone(), y.clone()], &data.parameters, &given)?;
+            let op = sizes::operation(name).ok_or_else(|| error("unrecognized data size comparison"))?;
+            if !self.entails_size(actual[0], op, actual[1])? {
+                return Err(error(format!("cannot establish the size relation `{op}` to form `{}` for every allowed argument", data.name)));
+            }
+        }
         // Resolve projections before instantiating a constructed receiver.
         // An alias has the same obligations as the record or sum it names,
         // even when the expansion does not mention all its arguments.

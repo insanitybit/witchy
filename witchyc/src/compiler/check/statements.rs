@@ -1118,7 +1118,11 @@ impl Checker<'_> {
                     out.push(Stmt::Eval(value));
                 }
                 a::Statement::If { condition, yes, no } => {
-                    let condition = self.expect(condition, Ty::Bool)?;
+                    let condition = if let a::Expression::Unary("#static-size", e) = &condition.kind {
+                        let test = self.expect(e, Ty::Bool)?;
+                        self.check_guard(&test, &e.span)?;
+                        test
+                    } else { self.expect(condition, Ty::Bool)? };
                     let ended = std::mem::take(&mut self.carried); self.release(&ended);
                     // A reference last used in the condition is in use in neither branch: what it
                     // borrowed is free there, so a branch may close the container and leave.

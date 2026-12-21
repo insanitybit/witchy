@@ -166,7 +166,11 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
         }
         if word(Some(t)) == Some("static") {
             if word(ts.get(i+1)) == Some("else") { continue; }
-            if word(ts.get(i+1)) == Some("if") { guard = true; continue; }
+            if word(ts.get(i+1)) == Some("if") {
+                guard = true;
+                if !ts[i+2..].iter().take_while(|t| t.kind != Kind::Newline)
+                    .any(|t| symbol(Some(t), ".")) { continue; }
+            }
         }
         if symbol(Some(t), ":") { guard = false; }
         if !symbol(ts.get(i-1), ".") && let Some(n) = word(Some(t))
@@ -295,7 +299,7 @@ impl Expansion<'_> {
             }
             let domains = sizes::domains(&mut tokens, &consts, self.constants)?;
             let sizes = sizes::check(&tokens, &consts, &domains, self.constants, &BTreeSet::new())?;
-            let method = Pattern { tokens, consts, domains, sizes, name: Some(1) };
+            let method = Pattern { tokens, consts, domains, sizes, projected: false, name: Some(1) };
             if !method.has_parameters() {
                 return Err(refuse(&ts[i+1], "expected the parameters of a method"));
             }

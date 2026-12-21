@@ -23,10 +23,18 @@ pub(in crate::compiler) fn requirements(
         require(&mut predicates, layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
     }
     let direct = predicates.len();
+    // Intervals are combined on their selected heads before this
+    // pass. Install them and the plain scalar comparisons first. Check
+    // each remaining operand with only previously established facts.
+    let mut pending = Vec::new();
     for (receiver, bounds) in clauses {
         if let [name] = bounds.as_slice() && name.starts_with("Witchy#Compare#")
             && let a::Type::Named(head, terms) = receiver && head == "Witchy#Operands"
             && let [x, y] = terms.as_slice() {
+            if terms.iter().any(|t| matches!(t, a::Type::Named(n, _) if n.starts_with("Witchy#Size"))) {
+                pending.push((x,y,name));
+                continue;
+            }
             let receiver = layouts.ty_in(x, definition, names)?;
             let right = layouts.ty_in(y, definition, names)?;
             predicates.push(Predicate { receiver, arguments: vec![right], name: name.clone(),
@@ -37,6 +45,14 @@ pub(in crate::compiler) fn requirements(
         require(&mut predicates, layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
     }
     if !predicates.is_empty() { layouts.remember_predicates(definition, &predicates, direct); }
+    for (x, y, name) in pending {
+        let receiver = layouts.ty_in(x, definition, names)?;
+        let right = layouts.ty_in(y, definition, names)?;
+        let fact = Predicate { receiver, arguments: vec![right], name: name.clone(),
+            interval: None, universal: false };
+        layouts.remember_predicates(definition, std::slice::from_ref(&fact), 0);
+        predicates.push(fact);
+    }
     Ok(predicates)
 }
 
