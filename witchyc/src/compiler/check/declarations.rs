@@ -194,6 +194,7 @@ pub(super) fn declarations(
             let ty = layouts.ty_in(receiver, definition, &f.generics)?;
             require(&mut predicates, &mut layouts, ty, bounds, matches!(receiver, a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))?;
         }
+        if !predicates.is_empty() { layouts.remember_sizes(definition, &predicates); }
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {
                 program.declarations.iter().filter_map(|declaration| match declaration {

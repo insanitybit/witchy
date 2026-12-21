@@ -1,7 +1,7 @@
 //! Scalar arguments have no value layout. Intern them separately from
 //! records and brands. Only a closed, kinded value can reach an instance.
 //! A term is scoped by the definition of each parameter, not its spelling.
-use super::{FunctionId, Result, Ty, Types, a, error};
+use super::{FunctionId, Result, Ty, Types, error};
 use std::collections::BTreeMap;
 
 type Slot = (FunctionId, u32);
@@ -48,6 +48,28 @@ impl Constant {
         }
     }
 
+    pub(super) fn display(&self, scope: FunctionId, names: &[String]) -> String {
+        let (base, weights) = match self {
+            Self::Number(n) => return n.to_string(),
+            Self::Flag(b) => return b.to_string(),
+            Self::Linear { base, weights, .. } => (*base, weights),
+        };
+        let mut out = String::new();
+        for (&(owner, slot), &k) in weights {
+            let param = if owner == scope { names.get(slot as usize) } else { None };
+            if k < 0 { out.push_str(if out.is_empty() { "-" } else { " - " }); }
+            else if !out.is_empty() { out.push_str(" + "); }
+            if k.unsigned_abs() != 1 { out.push_str(&format!("{} * ", k.unsigned_abs())); }
+            out.push_str(param.map_or("?", String::as_str));
+        }
+        if out.is_empty() { return base.to_string(); }
+        if base != 0 {
+            out.push_str(if base > 0 { " + " } else { " - " });
+            out.push_str(&base.unsigned_abs().to_string());
+        }
+        out
+    }
+
     pub(in crate::compiler) fn name(&self) -> String {
         match self {
             Self::Number(n) => format!("Witchy#U64#{n}"),
@@ -65,9 +87,9 @@ impl Constant {
 
     // The parser has checked all intermediates. Read the normalized
     // form once into scoped slots. Internal names cannot occur in source.
-    pub(super) fn read(head: &str, args: &[a::Type], owner: FunctionId, names: &[String]) -> Result<Self> {
+    pub(super) fn read(head: &str, inputs: usize, owner: FunctionId) -> Result<Self> {
         let bad = || error("invalid scalar argument or unbound size parameter");
-        if args.is_empty() {
+        if inputs == 0 {
             if let Some(n) = head.strip_prefix("U64#") {
                 return n.parse().map(Self::Number).map_err(|_| bad());
             }
@@ -79,13 +101,12 @@ impl Constant {
         let hi = terms.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
         let int = |s: &str| u128::from_str_radix(s, 16).map(|n| n as i128).map_err(|_| bad());
         let base = int(terms.next().ok_or_else(bad)?)?;
-        if lo > hi || args.is_empty() || args.len() > 64 { return Err(bad()); }
+        if lo > hi || inputs == 0 || inputs > 64 { return Err(bad()); }
         let mut weights = BTreeMap::new();
-        for arg in args {
-            let a::Type::Named(name, inner) = arg else { return Err(bad()) };
-            let i = names.iter().position(|n| n == name).ok_or_else(bad)?;
+        for i in 0..inputs {
             let k = int(terms.next().ok_or_else(bad)?)?;
-            if !inner.is_empty() || k == 0 || weights.insert((owner, i as u32), k).is_some() { return Err(bad()); }
+            if k == 0 { return Err(bad()); }
+            weights.insert((owner, i as u32), k);
         }
         if terms.next().is_some() { return Err(bad()); }
         Ok(Self::Linear { base, weights, lo, hi })
@@ -107,6 +128,27 @@ impl Types {
         table.by_value.insert(c.clone(), id);
         table.values.push(c);
         Ok(Ty::Const(id))
+    }
+
+    /// Discard branch-local range evidence from nominal keys. An
+    /// identity map denotes its original binder, including when the
+    /// caller wrote it as a sum with zero.
+    pub(super) fn nominal_arguments(&mut self, args: &[Ty]) -> Result<Option<Vec<Ty>>> {
+        if !self.has_constants() { return Ok(None); }
+        let mut normalized = None;
+        for (i, &t) in args.iter().enumerate() {
+            let Some(Constant::Linear { base, weights, lo, hi }) = self.constant(t) else { continue };
+            let key = if *base == 0 && weights.len() == 1
+                && let Some((&(owner, index), &1)) = weights.first_key_value() {
+                Ty::Param { owner, index }
+            } else if *lo != 0 || *hi != u64::MAX {
+                self.intern_constant(Constant::Linear {
+                    base: *base, weights: weights.clone(), lo: 0, hi: u64::MAX,
+                })?
+            } else { continue };
+            normalized.get_or_insert_with(|| args.to_vec())[i] = key;
+        }
+        Ok(normalized)
     }
 
     pub(super) fn sub_constant(&mut self, ty: Ty, owner: FunctionId, args: &[Ty]) -> Result<Ty> {

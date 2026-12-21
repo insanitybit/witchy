@@ -1,0 +1,11 @@
+import console
+type Block<T, const N: U64>:
+    data: [T; N]
+type Square<T, const M: U64>:
+    rows: [Block<T, M>; M]
+fn entry<T, const K: U64>(x: &Square<T, K>) -> T:
+    return x.rows[1].data[0]
+fn main(out: Console<Write>):
+    let a = Block<U64, 2>([42,0])
+    let b = Square<U64, 2>([a; 2])
+    out.print_int(entry<U64, 2>(&b))

@@ -2,6 +2,7 @@
 //! missing callee slot, then one constant column and one per caller slot.
 //! Substitution and normal argument checking validate the entire solution.
 use super::*;
+use crate::parser::const_generics::scalar_bound;
 use crate::parser::const_generics::sizes::infer::solve_system;
 
 fn add(x: &mut i128, k: i128, v: i128) -> Option<()> {
@@ -16,10 +17,37 @@ fn rhs(cols: &mut [i128], k: i128, form: Form) -> Option<()> {
 }
 
 impl Checker<'_> {
-    fn array_length(&self, ty: Ty) -> Option<Extent> {
-        let value = match ty { Ty::Borrow { pointee, .. } => pointee.ty(), other => other };
-        let Kind::Array(_, length) = self.layouts.get(value)?.kind else { return None; };
-        Some(length)
+    // Collect only shape equalities. The ordinary checker still
+    // compares all the types, permissions and required predicates.
+    fn size_inputs(&self, sig: &Signature, pattern: Ty, actual: Ty, out: &mut Vec<(Ty, Form)>) -> Result<()> {
+        let mut pending = vec![(pattern, actual)];
+        let mut seen = Vec::new();
+        while let Some((p, a)) = pending.pop() {
+            if seen.contains(&(p, a)) { continue; }
+            if seen.len() >= 4096 || out.len() >= 128 { return Err(error("generic size inference complexity limit")); }
+            seen.push((p,a));
+            match (p,a) {
+                (Ty::Borrow { pointee: x, .. }, Ty::Borrow { pointee: y, .. }) =>
+                    pending.push((x.ty(), y.ty())),
+                (Ty::OwnedBox(x), Ty::OwnedBox(y)) | (Ty::Allocation(x), Ty::Allocation(y)) =>
+                    pending.push((self.layouts.element_layouts()[x as usize].element, self.layouts.element_layouts()[y as usize].element)),
+                (Ty::Const(_) | Ty::Param { .. }, _) => {
+                    if self.layouts.scoped_size(p, sig.definition, &sig.bounds).is_some()
+                        && let Some(value) = self.size_form(a) { out.push((p, value)); }
+                }
+                _ if let Some(x) = self.layouts.get(p) && let Kind::Array(t, n) = x.kind
+                    && let Some(y) = self.layouts.get(a) && let Kind::Array(u, m) = y.kind => {
+                    if let Extent::Open(i) = n && let Some(value) = self.extent_form(m) {
+                        out.push((Ty::Const(i), value));
+                    }
+                    pending.push((t,u));
+                }
+                _ if self.layouts.nominal(p).is_some() && self.layouts.nominal(p) == self.layouts.nominal(a) =>
+                    pending.extend(self.layouts.arguments(p).into_iter().zip(self.layouts.arguments(a))),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::compiler::check) fn infer_sizes(
@@ -34,19 +62,14 @@ impl Checker<'_> {
         let row = || vec![0i128; n + 1 + self.generics.len()];
         let mut inputs = Vec::new();
         for (arg, pattern) in args.iter().zip(&sig.params) {
-            if let Some(Extent::Open(i)) = self.array_length(*pattern)
-                && let Some(actual) = self.infer_hint(arg, None, depth + 1, visits)?
-                && let Some(length) = self.array_length(actual) {
-                inputs.push((Ty::Const(i), length));
+            if self.layouts.names_parameter(*pattern, sig.definition, solved.len())
+                && let Some(actual) = self.infer_hint(arg, None, depth + 1, visits)? {
+                self.size_inputs(sig, *pattern, actual, &mut inputs)?;
             }
         }
-        if let (Some(Extent::Open(i)), Some(length)) = (
-            self.array_length(sig.result), expected.and_then(|t| self.array_length(t))
-        ) {
-            inputs.push((Ty::Const(i), length));
-        }
+        if let Some(t) = expected { self.size_inputs(sig, sig.result, t, &mut inputs)?; }
         let term = |r: &mut [i128], k: i128, ty| -> Option<()> {
-            let form = self.scoped_size(ty, sig.definition, &sig.bounds)?;
+            let form = self.layouts.scoped_size(ty, sig.definition, &sig.bounds)?;
             add(&mut r[n], -k, form.base)?;
             for (i, v) in form.factors {
                 if let Some(given) = solved[i] {
@@ -61,7 +84,7 @@ impl Checker<'_> {
         for (pattern, actual) in inputs {
             let mut r = row();
             term(&mut r, 1, pattern).ok_or_else(failed)?;
-            rhs(&mut r[n..], 1, self.extent_form(actual).ok_or_else(failed)?).ok_or_else(failed)?;
+            rhs(&mut r[n..], 1, actual).ok_or_else(failed)?;
             rows.push(r);
         }
         for p in &sig.predicates {

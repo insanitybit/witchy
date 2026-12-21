@@ -159,7 +159,7 @@ impl Checker<'_> {
             // A type parameter has no concrete name: its own name, as written.
             let written = match ty { Ty::Param { owner, index } if owner == this.definition => this.generics.get(index as usize).cloned().unwrap_or_default(),
                 // A type with a type parameter inside has no concrete name either: its own name.
-                _ => this.layouts.type_name(ty).ok().or_else(|| this.layouts.nominal(ty).map(|n| format!("{n}<...>"))).unwrap_or_else(|| "this type".to_string()) };
+                _ => this.layouts.display_type(ty, this.definition, this.generics).ok().or_else(|| this.layouts.nominal(ty).map(|n| format!("{n}<...>"))).unwrap_or_else(|| "this type".to_string()) };
             // A trait two files declare is `Name@file` inside: shown as written, with whose it is.
             let (name, whose) = match name.split_once('@') {
                 Some((bare, file)) if file.parse::<u32>().is_ok_and(|file| file == this.module) => (bare, " (the one this file declares)"),
@@ -168,7 +168,7 @@ impl Checker<'_> {
             };
             // A type parameter of this function by its written name (`Equivalent<T>`, not `Equivalent<>`).
             let shown = |t: Ty| match t { Ty::Param { owner, index } if owner == this.definition => this.generics.get(index as usize).cloned().unwrap_or_default(),
-                _ => this.layouts.type_name(t).unwrap_or_default() };
+                _ => this.layouts.display_type(t, this.definition, this.generics).unwrap_or_default() };
             let wanted = if arguments.is_empty() { name.to_string() }
                 else { format!("{name}<{}>", arguments.iter().map(|t| shown(*t)).collect::<Vec<_>>().join(", ")) };
             // The message lives as long as the compiler run that reports it.
@@ -292,13 +292,20 @@ impl Checker<'_> {
     pub(super) fn trait_method(&self, owner: &str, method: &str, every: bool, at: &std::ops::Range<usize>) -> Result<Option<String>> { self.trait_method_of(owner, method, every, None, at) }
     /// The same, for a call with `given` arguments: of the call traits (`fn(A) -> R`, one for
     /// each number of arguments, each with a `call`) only the one that takes that many.
-    pub(super) fn trait_method_of(&self, owner: &str, method: &str, every: bool, given: Option<usize>, at: &std::ops::Range<usize>) -> Result<Option<String>> {
+    pub(super) fn trait_method_of(&self, owner: &str, method: &str, every: bool, call: Option<(Ty, usize)>, at: &std::ops::Range<usize>) -> Result<Option<String>> {
+        let given = call.map(|(_, n)| n);
+        let sized = call.map(|(ty, _)| ty).filter(|&t| self.layouts.has_constants()
+            && self.layouts.arguments(t).iter().any(|a| matches!(a, Ty::Const(_))));
         let other_arity = |trait_name: &str| matches!(method, "call" | "call_once") && given.is_some_and(|given| ["WitchyFn", "WitchyOnce"].iter().any(|family| trait_name.strip_prefix(family).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n != given)));
         let mut found: Vec<(&str, String)> = Vec::new();
         for trait_name in self.impls.found_by_trait(owner) {
             if other_arity(trait_name) { continue; }
             if !self.signatures.contains_key(&crate::compiler::methods::name(trait_name, method)) { continue; }
-            found.extend(self.impls.own(trait_name, owner).iter().map(|i| (trait_name.as_str(), i.method(method))));
+            // A method written for one size is unavailable on a
+            // different size of the same nominal type.
+            found.extend(self.impls.own(trait_name, owner).iter()
+                .filter(|i| sized.is_none_or(|ty| i.given(self.layouts, ty).is_some()))
+                .map(|i| (trait_name.as_str(), i.method(method))));
         }
         for trait_name in self.impls.found_by_trait("#").iter().filter(|_| every) {
             if !self.signatures.contains_key(&crate::compiler::methods::name(trait_name, method)) { continue; }

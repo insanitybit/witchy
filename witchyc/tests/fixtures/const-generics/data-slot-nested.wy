@@ -1,0 +1,10 @@
+import console
+type Fixed<const N: U64>:
+    values: [U64; N]
+fn take<const M: U64>(f: &Fixed<2 * M + 1>) -> U64 where M <= 127:
+    return M
+fn more<const K: U64>(f: &Fixed<2 * K + 3>) -> U64 where K <= 126:
+    return take(f)
+fn main(out: Console<Write>):
+    let x = Fixed<85>([0; 85])
+    out.print_int(more(&x))

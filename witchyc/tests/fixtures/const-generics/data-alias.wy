@@ -1,0 +1,7 @@
+import console
+type Line<T, const N: U64> = [T; N]
+fn first<T, const M: U64>(xs: &Line<T, M>) -> T:
+    return xs[0]
+fn main(out: Console<Write>):
+    let a: Line<U64, 4> = [42; 4]
+    out.print_int(first<U64, 4>(&a))

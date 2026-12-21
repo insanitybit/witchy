@@ -9750,3 +9750,21 @@ the actual checked terms. Keep natural subtraction until after
 the positive and negative terms have each been summed. An impl
 that renames the trait method's scalar slots inherits the same
 clauses. No result of proof search feeds inference or selection.
+
+## Scalar arguments of data declarations (2026-12-21)
+
+Check records, sums and aliases with their own scalar slots. Check
+the declaration of a field under the enclosing premises, and a use
+before interning or expanding the type. A parameter type makes the
+corresponding premises available to the body. Formation and call
+inference use the same scoped affine terms. Canonical names retain
+the nominal constructor and coefficients. A narrower range at a
+particular use does not give the same argument a different identity.
+
+Record the storage allocated in each arm of a checked scalar test.
+On instantiation, skip storage in an unselected arm, including nested
+tests whose operands may be undefined outside the outer guard. Keep
+the original local indices and drop the unused storage requirement.
+Size assumptions disappear when checking leaves their arm. Preserve
+the original callee identity for proofs and print explicit scalar
+arguments at a failed call.

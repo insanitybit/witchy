@@ -93,7 +93,7 @@ impl Waiting {
             let function = Function {
                 const_fn: f.const_fn, definition: sig.definition, type_parameters: type_parameters(sig), scalar_premises: None, calls: Vec::new(), contract: None,
                 name: f.name.clone(), checked_nodes: 0, checks: 0, params: sig.params.clone(), result: sig.result,
-                locals: Vec::new(), local_names: BTreeMap::new(), body: Vec::new().into(), addressed: BTreeSet::new(), element_limits: Vec::new(),
+                locals: Vec::new(), local_names: BTreeMap::new(), body: Vec::new().into(), addressed: BTreeSet::new(), element_limits: Vec::new(), layout_arms: None,
                 steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 required: false, unchecked: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends,
             };

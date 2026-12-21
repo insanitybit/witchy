@@ -685,6 +685,13 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
             a::Type::Named(name, args) => {
                 if let Some(data) = declarations.iter().find(|data| data.name == *name) {
                     let names = data.parameters.iter().cloned().zip(args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).cloned()).collect();
+                    if !data.predicates.is_empty() {
+                        let mut implied = data.predicates.clone();
+                        instantiate_predicates(&mut implied, &names)?;
+                        for p in implied {
+                            if !function.predicates.contains(&p) { function.predicates.push(p); }
+                        }
+                    }
                     for (arg, required) in args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).zip(&data.bounds) {
                         let a::Type::Named(parameter, inner) = arg else { continue };
                         if !inner.is_empty() { continue; }

@@ -1,0 +1,4 @@
+type Bad<const N: U64>:
+    field: [Box<U64>; N]
+fn main():
+    return

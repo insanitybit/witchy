@@ -67,6 +67,37 @@ impl Checker<'_> {
         let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind, span: callee.span.clone() }), args.clone()), span: expr.span.clone() };
         Ok(Some((call, base.to_string(), types)))
     }
+    /// An explicitly sized record constructor settles the same nominal
+    /// application as a type annotation. Fields still go through the
+    /// ordinary constructor, with all visibility and ownership checks.
+    pub(super) fn sized_constructor(&mut self, call: &a::Expr, name: &str, args: &[Ty],
+        expected: Option<Ty>, depth: usize, visits: &mut usize) -> Result<Option<Ty>> {
+        if !matches!(&call.kind, a::Expression::Call(c, _) if matches!(c.kind, a::Expression::Name(_)))
+            || self.scope.contains_key(name) { return Ok(None); }
+        let Some(parameters) = self.layouts.record_parameters(name) else { return Ok(None); };
+        let count = parameters.len();
+        if self.layouts.data_scalar(name, count - 1).is_none() { return Ok(None); }
+        if args.len() == count { return self.layouts.record_applied(name, args).map(Some); }
+        let Some(first) = count.checked_sub(args.len()).filter(|&i| i > 0
+            && self.layouts.data_scalar(name, i - 1).is_none()
+            && self.layouts.data_scalar(name, i).is_some()) else {
+            return Err(error("a sized constructor supplies its const arguments and optionally all its type arguments"));
+        };
+        if let Some(t) = expected.filter(|&t| self.layouts.record_name(t) == Some(name)) {
+            let mut given = self.layouts.arguments(t);
+            given.truncate(first);
+            given.extend_from_slice(args);
+            return self.layouts.record_applied(name, &given).map(Some);
+        }
+        let a::Expression::Call(_, items) = &call.kind else { unreachable!() };
+        let mut fields = Vec::with_capacity(items.len());
+        for item in items { fields.push(self.infer_hint(item, None, depth + 1, visits)?); }
+        let mut given = vec![None; first];
+        given.extend(args.iter().copied().map(Some));
+        let constructed = self.layouts.constructed_from(name, &fields, &given)?;
+        constructed.map(Some).ok_or_else(|| error("the constructor's fields do not determine its type arguments"))
+    }
+
     /// The type arguments written at the call of `name` at `at`, which that function now takes.
     pub(super) fn written_types(&mut self, name: &str, at: &std::ops::Range<usize>) -> Option<Vec<Ty>> {
         let (called, types, taken) = self.type_arguments.get_mut(&(at.start, at.end))?;
@@ -230,7 +261,7 @@ impl Checker<'_> {
         let mut found: Vec<(usize, String)> = self.signatures.iter().filter_map(|(key, sig)| {
             let name = key.strip_prefix(&prefix)?;
             let name = if owner.is_empty() { name.split('@').next().unwrap_or(name) } else { name };
-            if (!owner.is_empty() && name.contains('@')) || name.contains('.') || name.starts_with('#') || name == written { return None; }
+            if (!owner.is_empty() && name.contains('@')) || name.contains('.') || name.contains('#') || name == written { return None; }
             if !(sig.public || sig.module == self.module) { return None; }
             let d = distance(name, written);
             // A family word, or a longer name that begins with what was written (`equals_text`).

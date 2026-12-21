@@ -1,0 +1,9 @@
+import console
+type Limit<const N: U64> where N <= 49:
+    p: U64
+fn count<const M: U64>(x: &Limit<M>) -> U64:
+    ensures result <= 50
+    return M + 1
+fn main(out: Console<Write>):
+    let x = Limit<41>(0)
+    out.print_int(count(&x))

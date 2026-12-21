@@ -132,6 +132,17 @@ pub(super) struct Size {
 // both sides through ordinary name resolution so a method's own slots
 // survive lifting into its impl and renaming at a trait boundary.
 impl Domains {
+    pub(super) fn data_relations(&self, params: &[Parameter]) -> Self {
+        let mut clauses = self.clone();
+        for (i, (d,p)) in self.ranges.iter().zip(params).enumerate() {
+            if p.kind != "U64" { continue; }
+            let variable = Form { base: 0, factors: BTreeMap::from([(i,1)]) };
+            if d.lo > 0 { clauses.facts.push((variable.clone(), ">=", Form::literal(d.lo))); }
+            if d.hi < u64::MAX { clauses.facts.push((variable, "<=", Form::literal(d.hi))); }
+        }
+        clauses
+    }
+
     pub(super) fn clauses(&self, params: &[Parameter], at: &Token, from: usize, header: &mut Vec<Token>) {
         if self.facts.is_empty() { return; }
         let tok = |kind| Token { kind, span: at.span.clone() };
@@ -219,7 +230,7 @@ pub(super) fn domains(tokens: &mut Vec<Token>, params: &[Parameter],
             }
             pos = end;
             if symbol(tokens.get(pos), ",") { pos += 1; clause = pos; continue; }
-            if pos != line && !symbol(tokens.get(pos), ":") { return Err(refuse(&tokens[pos], "expected the end of a size bound")); }
+            if pos != line && !symbol(tokens.get(pos), ":") && !symbol(tokens.get(pos), "=") { return Err(refuse(&tokens[pos], "expected the end of a size bound")); }
             break;
         }
         if symbol(tokens.get(pos), "<") { angle += 1; }

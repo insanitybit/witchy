@@ -1,0 +1,11 @@
+import console
+type Small<const N: U64> where N <= 42:
+    v: U64
+fn run<const K: U64>() -> U64:
+    static if K <= 42:
+        let s = Small<K>(K)
+        return s.v
+    static else:
+        return 0
+fn main(out: Console<Write>):
+    out.print_int(run<42>() + run<43>())

@@ -1136,9 +1136,7 @@ impl Checker<'_> {
                     if !yes_leaves { back.extend(self.lend_to_leaving(yes)); }
                     let assigned = if yes_leaves { Vec::new() } else { self.lend_assigned(tracked, yes, &beyond) };
                     let jumped_mark = (self.jump_released.len(), self.jump_given.len());
-                    let outer = self.branch_sizes(&condition, true).and_then(|env| self.sizes.replace(env));
-                    let (mut yes, yes_returns) = self.block(yes)?;
-                    if outer.is_some() { self.sizes = outer; }
+                    let (mut yes, yes_returns) = self.size_arm(&condition, true, yes)?;
                     self.restore_jumped(jumped_mark, yes_returns);
                     // Conditional cleanup: a `using` owner this branch still holds is disposed of
                     // here if the other branch turns out to have handed it on. The disposal is
@@ -1157,9 +1155,7 @@ impl Checker<'_> {
                     let mut back = if no_leaves { Vec::new() } else { self.lend_to_branch(&watch, index, no) };
                     if !no_leaves { back.extend(self.lend_to_leaving(no)); }
                     let assigned = if no_leaves { Vec::new() } else { self.lend_assigned(tracked, no, &beyond) };
-                    let outer = self.branch_sizes(&condition, false).and_then(|env| self.sizes.replace(env));
-                    let (mut no, no_returns) = self.block(no)?;
-                    if outer.is_some() { self.sizes = outer; }
+                    let (mut no, no_returns) = self.size_arm(&condition, false, no)?;
                     self.restore_jumped(jumped_mark, no_returns);
                     if !yes_returns && !no_returns {
                         // What the first branch handed on and this one holds is disposed of here.

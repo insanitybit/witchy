@@ -778,7 +778,7 @@ fn check_bodies(
                 chosen: Vec::new(),
                 held: None,
                 checks: 0,
-                element_limits: Vec::new(),
+                element_limits: Vec::new(), layout_arms: None,
                 next_check_site: 0,
                 steps: BTreeSet::new(),
                 overwrites: BTreeSet::new(), lent_elements: BTreeMap::new(),
@@ -916,7 +916,7 @@ fn check_bodies(
                     definition: sig.definition,
                     type_parameters: reached::type_parameters(sig), scalar_premises: sizes::premises(sig),
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
-                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, unchecked: false, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
+                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), layout_arms: None, required: true, unchecked: false, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });
                 return Ok(());
             }
@@ -1179,7 +1179,7 @@ fn check_bodies(
                 body: body.into(),
                 addressed: checker.addressed,
                 checks: checker.checks,
-                element_limits: checker.element_limits,
+                element_limits: checker.element_limits, layout_arms: checker.layout_arms,
                 steps: checker.steps,
                 overwrites: checker.overwrites,
                 call_spans: checker.call_spans,

@@ -1,0 +1,8 @@
+import console
+type Segment<const N: U64>:
+    cells: [U64; N]
+fn first<const N: U64>(a: &Segment<N>) -> U64:
+    return a.cells[0] + N
+fn main(out: Console<Write>):
+    let s = Segment<2>([40,0])
+    out.print_int(first(&s))

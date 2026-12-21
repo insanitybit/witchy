@@ -1,0 +1,5 @@
+type Small<const N: U64> where N <= 4 = U64
+fn unused<const X: U64>(v: U64) -> Small<X> where X <= 3:
+    return v
+fn main():
+    return

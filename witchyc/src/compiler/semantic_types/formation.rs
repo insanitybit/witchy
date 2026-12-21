@@ -1,7 +1,7 @@
 //! Formation of a bounded data type. A field can use an associated
 //! output without making that output a caller-chosen type argument.
 use super::*;
-use crate::compiler::impls::{Associated, Impls, Own, IMPL};
+use crate::compiler::impls::{Associated, Impls, Own, Predicate, IMPL};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
@@ -9,6 +9,7 @@ struct Scope {
     names: Vec<String>,
     bounds: Vec<Vec<String>>,
     projections: Vec<Associated>,
+    sizes: Vec<Predicate>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, witchy_library_image::Image)]
@@ -28,8 +29,28 @@ impl Types {
 
     pub(in crate::compiler) fn remember_bounds(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>], projections: &[Associated]) {
         if let Some(env) = &mut self.formation && (!bounds.is_empty() || owner == IMPL) {
-            env.scopes.insert(owner.0, Arc::new(Scope { names: names.to_vec(), bounds: bounds.to_vec(), projections: projections.to_vec() }));
+            env.scopes.insert(owner.0, Arc::new(Scope { sizes: Vec::new(), names: names.to_vec(), bounds: bounds.to_vec(), projections: projections.to_vec() }));
         }
+    }
+
+    pub(in crate::compiler) fn remember_sizes(&mut self, owner: FunctionId, predicates: &[Predicate]) {
+        let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) else { return };
+        for p in predicates {
+            if sizes::operation(&p.name).is_some() || (p.name == "Witchy#ConstU64" && p.interval.is_some()) {
+                Arc::make_mut(scope).sizes.push(p.clone());
+            }
+        }
+    }
+
+    pub(in crate::compiler) fn enter_size_arm(&mut self, owner: FunctionId, fact: Predicate) -> bool {
+        let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) else { return false };
+        Arc::make_mut(scope).sizes.push(fact);
+        true
+    }
+
+    pub(in crate::compiler) fn leave_size_arm(&mut self, owner: FunctionId) {
+        let scope = self.formation.as_mut().unwrap().scopes.get_mut(&owner.0).unwrap();
+        Arc::make_mut(scope).sizes.pop().expect("entered size arm");
     }
 
     pub(in crate::compiler) fn forget_impl_bounds(&mut self) {
@@ -111,6 +132,15 @@ impl Types {
                                     });
                                 }
                                 types.remember_bounds(owner, names, &data.bounds, &projections);
+                                for (operands, bounds) in &data.predicates {
+                                    let (x, y, op) = size_test(operands, bounds)?;
+                                    let receiver = types.ty_in(x, owner, names)?;
+                                    let right = types.ty_in(y, owner, names)?;
+                                    types.remember_sizes(owner, &[Predicate {
+                                        receiver, name: op.to_owned(), arguments: vec![right],
+                                        interval: None, universal: false,
+                                    }]);
+                                }
                             }
                             initialized = true;
                         }
@@ -149,15 +179,44 @@ impl Types {
         result.map(Some)
     }
 
+    pub(in crate::compiler) fn data_scalar(&self, name: &str, i: usize) -> Option<&'static str> {
+        let data = self.formation.as_ref()?.declarations.get(name)?;
+        crate::parser::const_generics::scalar_bound(data.bounds.get(i)?)
+    }
+
+    fn scalar_kind(&self, ty: Ty) -> Option<&'static str> {
+        if let Ty::Param { index, .. } = ty {
+            let (_, scope) = self.formation_scope(ty)?;
+            crate::parser::const_generics::scalar_bound(scope.bounds.get(index as usize)?)
+        } else { self.constant(ty).map(Constant::kind) }
+    }
+
     fn form(&mut self, impls: &Impls, data: &a::DataBounds, args: &[Ty]) -> Result<Vec<Ty>> {
         if data.arity != args.len() { return Err(error("data type argument count mismatch")); }
         let mut given = args.to_vec();
         for (index, &ty) in args.iter().enumerate() {
+            if let Some(kind) = crate::parser::const_generics::scalar_bound(&data.bounds[index]) {
+                if self.scalar_kind(ty) != Some(kind) {
+                    return Err(error(format!("{} expects a const {kind} argument for {}", data.name, data.parameters[index])));
+                }
+                continue;
+            }
+            if self.scalar_kind(ty).is_some() {
+                return Err(error(format!("{} expects a type argument for {}", data.name, data.parameters[index])));
+            }
             if !data.bounds[index].is_empty() {
                 self.function_argument(ty, data.any[index], true)?;
             }
             for bound in &data.bounds[index] {
                 self.require_data(impls, ty, bound, &data.parameters, &given)?;
+            }
+        }
+        for (operands, bounds) in &data.predicates {
+            let (x, y, name) = size_test(operands, bounds)?;
+            let actual = self.apply_data(&[x.clone(), y.clone()], &data.parameters, args)?;
+            let op = sizes::operation(name).ok_or_else(|| error("unrecognized data size comparison"))?;
+            if !self.entails_size(actual[0], op, actual[1])? {
+                return Err(error(format!("cannot establish the size relation `{op}` to form `{}` for every allowed argument", data.name)));
             }
         }
         for projection in &data.projections {
@@ -191,6 +250,23 @@ impl Types {
             }
         }
         Ok(given)
+    }
+
+    fn entails_size(&self, x: Ty, op: &'static str, y: Ty) -> Result<bool> {
+        let owner = |t| match t {
+            Ty::Param { owner, .. } => Some(owner),
+            _ => match self.constant(t) {
+                Some(Constant::Linear { weights, .. }) => weights.keys().next().map(|(owner, _)| *owner),
+                _ => None,
+            }
+        };
+        let definition = owner(x).or_else(|| owner(y)).unwrap_or(IMPL);
+        let scope = self.formation.as_ref().and_then(|env| env.scopes.get(&definition.0));
+        let (bounds, facts) = scope.map_or((&[][..], &[][..]), |s| (s.bounds.as_slice(), s.sizes.as_slice()));
+        let Some(left) = self.scoped_size(x, definition, bounds) else { return Ok(false) };
+        let Some(right) = self.scoped_size(y, definition, bounds) else { return Ok(false) };
+        let domain = self.size_context(definition, bounds, facts)?.unwrap_or_default();
+        domain.entails(&left, op, &right).ok_or_else(|| error("data size bound exceeds the arithmetic budget"))
     }
 
     fn formation_scope(&self, ty: Ty) -> Option<(FunctionId, Arc<Scope>)> {
@@ -251,4 +327,13 @@ impl Types {
         }
         Ok(())
     }
+}
+
+fn size_test<'a>(operands: &'a a::Type, bounds: &'a [String]) -> Result<(&'a a::Type, &'a a::Type, &'a str)> {
+    if let [op] = bounds && sizes::operation(op).is_some()
+        && let a::Type::Named(pair, arguments) = operands && pair == "Witchy#Operands"
+        && let [left,right] = arguments.as_slice() {
+        return Ok((left, right, op));
+    }
+    Err(error("invalid size requirement on a data declaration"))
 }

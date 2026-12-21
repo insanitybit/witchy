@@ -1,0 +1,8 @@
+import console
+type Packet<const N: U64>:
+    bytes: [U64; N]
+fn pack<const N: U64>(x: U64) -> Packet<N>:
+    return Packet<4>([x; 4])
+fn main(out: Console<Write>):
+    let p = pack<4>(42)
+    out.print_int(p.bytes[0])

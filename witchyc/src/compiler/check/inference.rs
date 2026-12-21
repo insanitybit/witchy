@@ -119,9 +119,9 @@ impl Checker<'_> {
                 (given, Ty::Borrow { pointee, .. }) if pointee.ty() == given => "scalar expression type mismatch: a reference is expected and this is the value; lend it with `&` or `&mut`".into(),
                 (Ty::Unsigned(_) | Ty::I64 | Ty::F64, Ty::Bool) => "scalar expression type mismatch: a Bool is expected here and this is a number; compare it (`n != 0`)".into(),
                 // Older controls match this text as the start of the message.
-                (given, wanted) if self.sizes.is_some() => format!(
+                (given, wanted) if self.sizes.is_some() || self.layouts.has_constants() => format!(
                     "scalar expression type mismatch: this is a `{}` where a `{}` is expected",
-                    self.show_array(given), self.show_array(wanted)).into(),
+                    self.show_type(given), self.show_type(wanted)).into(),
                 (given, wanted) => match (self.layouts.type_name(given), self.layouts.type_name(wanted)) {
                     (Ok(given), Ok(wanted)) => format!("scalar expression type mismatch: this is a `{given}` where a `{wanted}` is expected").into(),
                     _ => "scalar expression type mismatch".into(),
@@ -721,7 +721,10 @@ impl Checker<'_> {
         if self.hint_work>HINT_WORK{return Err(Diagnostic::new("W0401",e.span.clone(),HINT_WORK_MESSAGE));}
         self.operands=None;
         if Self::past_index(e)&&let Some(through)=self.past_element(e)?{return self.infer_hint(&through,expected,depth+1,visits);}
-        if let Some((call,name,types))=self.typed_call(e)?{return Ok(self.with_types(&e.span,name,types,|this|this.infer_hint(&call,expected,depth+1,visits))?.0);}
+        if let Some((call,name,types))=self.typed_call(e)?{
+            if let Some(ty) = self.sized_constructor(&call, &name, &types, expected, depth, visits)? { return Ok(Some(ty)); }
+            return Ok(self.with_types(&e.span,name,types,|this|this.infer_hint(&call,expected,depth+1,visits))?.0);
+        }
         if let Some(call)=self.static_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}
         if let Some(call)=self.method_call(e)?{return self.infer_hint(&call,expected,depth+1,visits);}
         // Set by that call, for this expression, or not at all.
@@ -862,9 +865,14 @@ impl Checker<'_> {
                 self.layouts.anonymous(found).ok()},
             a::Expression::Array(values)=>{let context=expected.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_) =a.kind{Some(t)}else{None});
                 let mut element=context;for v in values{element=element.or(self.infer_hint(v,context,depth+1,visits)?.map(|t|self.stored_text(t)));}
+                if element.is_none() && !self.open_numbers && !values.is_empty()
+                    && values.iter().all(|v| matches!(v.kind, a::Expression::Integer(_))) {
+                    element = Some(Ty::U64);
+                }
                 if let Some(t)=element{Some(self.layouts.array(t,values.len() as u64)?)}else{None}},
             a::Expression::Repeat(v,n)=>{let context=expected.and_then(|t|self.layouts.get(t)).and_then(|a|if let Kind::Array(t,_) =a.kind{Some(t)}else{None});
-                if let Some(t)=self.infer_hint(v,context,depth+1,visits)?{let count=self.layouts.repetition(n,self.definition,self.generics)?;Some(self.layouts.array_by(t,count)?)}else{None}},_=>None,
+                let literal = (!self.open_numbers && matches!(v.kind, a::Expression::Integer(_))).then_some(Ty::U64);
+                if let Some(t)=self.infer_hint(v,context,depth+1,visits)?.or(literal){let count=self.layouts.repetition(n,self.definition,self.generics)?;Some(self.layouts.array_by(t,count)?)}else{None}},_=>None,
         })
     }
 }

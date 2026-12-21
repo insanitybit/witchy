@@ -5,7 +5,7 @@ impl Checker<'_> {
     /// A reference argument that does not fit: what it points at is another type, or it lends
     /// `&mut` what was not declared with `let mut`. The message starts as it always did.
     pub(super) fn borrow_mismatch(&self, given: Ty, wanted: Ty, mutable: bool, same: bool) -> Diagnostic {
-        let name = |t: Ty| self.show_array(t);
+        let name = |t: Ty| self.show_type(t);
         let message = if same && mutable {
             "borrow pointee mismatch or insufficient root permission: `&mut` lends something that was not declared with `let mut`, or a reference that is not `&mut` itself".to_string()
         } else {

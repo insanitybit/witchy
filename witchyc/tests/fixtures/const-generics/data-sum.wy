@@ -1,0 +1,13 @@
+import console
+type Payload<const N: U64>:
+    Data([U64; N])
+    Missing
+fn first<const M: U64>(x: Payload<M>) -> U64:
+    match x:
+        Data(a):
+            return a[0]
+        Missing:
+            return 0
+fn main(out: Console<Write>):
+    let p: Payload<4> = Data([42; 4])
+    out.print_int(first<4>(p))

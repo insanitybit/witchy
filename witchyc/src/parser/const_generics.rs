@@ -187,11 +187,17 @@ impl Expansion<'_> {
             let Some(pattern) = word(Some(token)).and_then(|name| self.named.get(name)) else { out.push(token.clone()); at += 1; continue };
             let Kind::Name(name) = &token.kind else { unreachable!() };
             let count = pattern.consts.len();
-            if at > 0 && (word(tokens.get(at - 1)) == Some("fn") ||
+            if at > 0 && (matches!(word(tokens.get(at - 1)), Some("fn" | "type" | "trait")) ||
                 (symbol(tokens.get(at - 1), ".") && self.methods.contains(name))) {
                 out.push(token.clone()); at += 1; continue;
             }
             let typed = name.starts_with(|c: char| c.is_ascii_uppercase());
+            // An anonymous variant can share a spelling with a type.
+            // Its name never takes the type's arguments.
+            if typed && at > 0 && (symbol(tokens.get(at-1), "|") ||
+                (at >= 2 && symbol(tokens.get(at-1), "[") && symbol(tokens.get(at-2), "."))) {
+                out.push(token.clone()); at += 1; continue;
+            }
             let wanted = || format!("`{}` has const parameters, and a use gives each a whole number, a constant or a const parameter of its own: `{}<{}>`", name.split('@').next().unwrap_or(name), name.split('@').next().unwrap_or(name), vec!["4"; count].join(", "));
             let found = if symbol(tokens.get(at + 1), "<") { list(&tokens, at + 1) } else { None };
             let mut edges = Vec::new();
@@ -241,7 +247,8 @@ impl Expansion<'_> {
             } else { None };
             if edges.is_empty() && !typed && inferred.is_none() && self.scalar.contains(name)
                 && pattern.consts.iter().any(|p| p.default.is_none())
-                && pattern.tokens.iter().any(|t| symbol(Some(t), ";")) {
+                && pattern.tokens.iter().any(|t| symbol(Some(t), ";")
+                    || word(Some(t)).is_some_and(|n| n != name && self.scalar.contains(n) && n.starts_with(|c: char| c.is_ascii_uppercase()))) {
                 // Only typed operands can reveal an open caller's lengths.
                 // Leave the arguments absent for ordinary call inference.
                 out.push(token.clone()); at += 1; continue;
@@ -454,7 +461,7 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
     expansion.expand(&mut out)?;
     if let Some(at) = expansion.anchor.take() {
         if !expansion.methods.is_empty() { expansion.method_arguments(&mut out)?; }
-        scalar::unmark(&mut out);
+        scalar::unmark(&mut out, &expansion.scalar)?;
         scalar::declarations(&mut out, &at, expansion.kinds);
     }
     out.extend(end_token);

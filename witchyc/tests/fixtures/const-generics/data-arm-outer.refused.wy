@@ -1,0 +1,10 @@
+type Small<const N: U64> where N <= 42:
+    v: U64
+fn run<const K: U64>() -> U64:
+    static if K <= 42:
+        let s = Small<K>(K)
+        let _ = s.v
+    let t = Small<K>(K)
+    return t.v
+fn main():
+    let _ = run<4>()

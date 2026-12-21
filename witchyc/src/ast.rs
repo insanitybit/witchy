@@ -590,6 +590,7 @@ pub struct TestCase {
 /// precede the slots for associated outputs. Only the former identify a type.
 #[derive(Clone, Debug, PartialEq, Eq, witchy_library_image::Image)]
 pub struct DataBounds {
+    pub predicates: Vec<(Type, Vec<String>)>,
     pub type_defaults: Vec<Type>,
     pub name: String,
     pub arity: usize,

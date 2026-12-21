@@ -1,0 +1,9 @@
+import console
+fn run<const K: U64>() -> U64:
+    static if K > 0:
+        let s = [42; K - 1]
+        return s[0]
+    else:
+        return 0
+fn main(out: Console<Write>):
+    out.print_int(run<4>() + run<0>())

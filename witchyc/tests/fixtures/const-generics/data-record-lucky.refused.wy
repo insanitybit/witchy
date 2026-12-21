@@ -1,0 +1,10 @@
+import console
+type Packet<const N: U64>:
+    bytes: [U64; N]
+fn pack<const N: U64>(x: U64) -> Packet<N>:
+    return Packet<N>([x; 4])
+fn head<const N: U64>(packet: &Packet<N>) -> U64:
+    return packet.bytes[0]
+fn main(out: Console<Write>):
+    let p = pack<4>(42)
+    out.print_int(head<4>(&p))

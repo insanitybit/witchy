@@ -403,6 +403,16 @@ pub(super) enum ScalarPremise {
     Between(Ty, u64, u64),
     Compare(&'static str, Ty, Ty),
 }
+/// Lexical storage allocated in one arm of a pure scalar test.
+/// Recorded in postorder so a discarded arm skips its nested tests.
+#[derive(Clone, Debug, witchy_library_image::Image)]
+pub(super) struct LayoutArm {
+    pub test: Expr,
+    pub taken: bool,
+    pub locals: std::ops::Range<usize>,
+    pub limits: std::ops::Range<usize>,
+    pub nested_from: usize,
+}
 #[derive(Clone, Debug, witchy_library_image::Image)]
 pub(super) struct Function {
     pub const_fn: bool,
@@ -425,6 +435,7 @@ pub(super) struct Function {
     pub body: std::sync::Arc<Vec<Stmt>>,
     pub addressed: BTreeSet<u32>,
     pub element_limits: Vec<Ty>,
+    pub layout_arms: Option<std::sync::Arc<Vec<LayoutArm>>>,
     /// A trait method: no body. Calls are replaced by the implementing type's method.
     pub required: bool,
     /// A standard-library function nothing in this program names, so its body was not checked

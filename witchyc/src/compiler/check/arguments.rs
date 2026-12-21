@@ -66,7 +66,7 @@ impl Checker<'_> {
                 }
                 if !short && !labelled { return false; }
                 let names = signature.map(|sig| sig.names.clone()).or_else(|| match &callee.kind {
-                    a::Expression::Name(name) => self.layouts.record_field_names(name),
+                    a::Expression::Name(name) => self.layouts.record_field_names(name.split_once('<').map_or(name.as_str(), |(base,_)| base)),
                     _ => None,
                 });
                 // A default is a literal: where it is placed among the arguments cannot matter.

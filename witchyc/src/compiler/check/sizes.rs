@@ -4,15 +4,10 @@
 use super::*;
 mod inference;
 use crate::compiler::semantic_types::Constant;
-use crate::parser::const_generics::{scalar_bound, sizes::{Domain, Form}};
+use crate::parser::const_generics::sizes::Form;
 pub(super) use crate::parser::const_generics::sizes::Domains;
 
-fn operation(name: &str) -> Option<&'static str> {
-    Some(match name.strip_prefix("Witchy#Compare#")? {
-        "le" => "<=", "lt" => "<", "ge" => ">=", "gt" => ">", "eq" => "==", "ne" => "!=",
-        _ => return None,
-    })
-}
+use crate::compiler::semantic_types::sizes::operation;
 
 // The proof walk can use precisely the scalar premises that callers
 // establish by require_premise. It does not expose body facts to typing.
@@ -34,53 +29,11 @@ pub(super) fn premises(sig: &Signature) -> Option<std::sync::Arc<Vec<ScalarPremi
 
 impl Checker<'_> {
     fn size_form(&self, ty: Ty) -> Option<Form> {
-        self.scoped_size(ty, self.definition, self.bounds)
-    }
-
-    fn scoped_size(&self, ty: Ty, definition: FunctionId, bounds: &[Vec<String>]) -> Option<Form> {
-        let slot = |owner, index: u32| {
-            let i = index as usize;
-            (owner == definition && scalar_bound(bounds.get(i)?) == Some("U64")).then_some(i)
-        };
-        if let Ty::Param { owner, index } = ty {
-            return Some(Form { base: 0, factors: BTreeMap::from([(slot(owner, index)?, 1)]) });
-        }
-        match self.layouts.constant(ty)? {
-            Constant::Number(n) => Some(Form::literal(*n)),
-            Constant::Flag(_) => None,
-            Constant::Linear { base, weights, .. } => {
-                let mut factors = BTreeMap::new();
-                for (&(owner, index), &k) in weights {
-                    factors.insert(slot(owner, index)?, k);
-                }
-                Some(Form { base: *base, factors })
-            }
-        }
+        self.layouts.scoped_size(ty, self.definition, self.bounds)
     }
 
     pub(super) fn declared_sizes(&self) -> Result<Option<Box<Domains>>> {
-        if !self.bounds.iter().any(|b| scalar_bound(b) == Some("U64")) { return Ok(None); }
-        let mut env = Domains::new(vec![Domain { lo: 0, hi: u64::MAX }; self.bounds.len()]);
-        for p in self.predicates {
-            if p.name == "Witchy#ConstU64" && let Some(d) = &p.interval
-                && let Ty::Param { owner, index } = p.receiver && owner == self.definition {
-                let range = &mut env.ranges[index as usize];
-                range.lo = range.lo.max(d.lo);
-                range.hi = range.hi.min(d.hi);
-                if range.lo > range.hi { return Err(error("contradictory size bounds")); }
-            }
-        }
-        for p in self.predicates {
-            let Some(op) = operation(&p.name) else { continue };
-            let Some(x) = self.size_form(p.receiver) else { return Err(error("unbound left size operand")); };
-            let Some(y) = self.size_form(p.arguments[0]) else { return Err(error("unbound right size operand")); };
-            match env.assume(&x, op, &y, true) {
-                Some(true) => {}
-                Some(false) => return Err(error("contradictory size bounds")),
-                None => return Err(error("size bound exceeds the arithmetic budget")),
-            }
-        }
-        Ok(Some(Box::new(env)))
+        self.layouts.size_context(self.definition, self.bounds, self.predicates)
     }
 
     pub(super) fn check_relation(&self, name: &str, x: Ty, arguments: &[Ty]) -> Result<()> {
@@ -119,42 +72,73 @@ impl Checker<'_> {
 
     // Read only immutable scalar operations the instance planner can
     // close. Runtime comparisons of locals do not introduce type facts.
-    pub(super) fn branch_sizes(&self, e: &Expr, yes: bool) -> Option<Box<Domains>> {
+    fn size_test(&self, e: &Expr, yes: bool) -> Option<(Form, &'static str, &'static str, Form)> {
         let env = self.sizes.as_deref()?;
         let Value::Binary(_, op, a, b) = &e.kind else { return None };
-        let op = match op {
-            Binary::Eq => "==", Binary::Ne => "!=", Binary::Lt => "<", Binary::Le => "<=",
-            Binary::Gt => ">", Binary::Ge => ">=", _ => return None,
+        let (op, code) = match (op, yes) {
+            (Binary::Eq, true) | (Binary::Ne, false) => ("==", "eq"),
+            (Binary::Ne, true) | (Binary::Eq, false) => ("!=", "ne"),
+            (Binary::Lt, true) | (Binary::Ge, false) => ("<", "lt"),
+            (Binary::Le, true) | (Binary::Gt, false) => ("<=", "le"),
+            (Binary::Gt, true) | (Binary::Le, false) => (">", "gt"),
+            (Binary::Ge, true) | (Binary::Lt, false) => (">=", "ge"),
+            _ => return None,
         };
         let x = self.size_operand(a, env)?;
         let y = self.size_operand(b, env)?;
-        let mut under = env.clone();
-        under.assume(&x, op, &y, yes)?.then(|| Box::new(under))
+        if x.factors.is_empty() && y.factors.is_empty() { return None; }
+        Some((x, op, code, y))
+    }
+
+    fn scalar_term(&mut self, form: Form) -> Result<Ty> {
+        let value = if form.factors.is_empty() {
+            Constant::Number(u64::try_from(form.base).map_err(|_| error("scalar argument out of range"))?)
+        } else {
+            let weights = form.factors.into_iter().map(|(i,k)| ((self.definition, i as u32), k)).collect();
+            Constant::Linear { base: form.base, weights, lo: 0, hi: u64::MAX }
+        };
+        self.layouts.intern_constant(value)
+    }
+
+    pub(super) fn size_arm(&mut self, e: &Expr, taken: bool, body: &[a::Statement]) -> Result<(Vec<Stmt>, bool)> {
+        let test = self.size_test(e, taken);
+        if test.is_none() && !matches!(&e.kind, Value::Call(c) if c.args.is_empty() &&
+            self.signatures.get("Witchy#ConstBool.#const#VALUE").is_some_and(|s| s.definition == c.definition)) {
+            return self.block(body);
+        }
+        let mut entered = false;
+        let mut outer = None;
+        if let Some((x, op, code, y)) = test {
+            let mut env = self.sizes.clone().unwrap();
+            if env.assume(&x, op, &y, true) == Some(true) {
+                let fact = Predicate {
+                    name: format!("Witchy#Compare#{code}"),
+                    receiver: self.scalar_term(x)?, arguments: vec![self.scalar_term(y)?],
+                    interval: None, universal: false,
+                };
+                entered = self.layouts.enter_size_arm(self.definition, fact);
+                outer = self.sizes.replace(env);
+            }
+        }
+        let nested_from = self.layout_arms.as_ref().map_or(0, |a| a.len());
+        let start = (self.locals.len(), self.element_limits.len());
+        let result = self.block(body);
+        if entered { self.layouts.leave_size_arm(self.definition); }
+        if outer.is_some() { self.sizes = outer; }
+        if start != (self.locals.len(), self.element_limits.len()) {
+            let arms = self.layout_arms.get_or_insert_with(Default::default);
+            std::sync::Arc::make_mut(arms).push(LayoutArm {
+                test: e.clone(), taken, nested_from,
+                locals: start.0..self.locals.len(), limits: start.1..self.element_limits.len(),
+            });
+        }
+        result
     }
 }
 
 impl Checker<'_> {
-    pub(super) fn show_array(&self, ty: Ty) -> String {
-        let mut name = self.layouts.type_name(ty).unwrap_or_else(|_| "?".into());
-        if !name.contains("Witchy#Linear#") { return name; }
-        let ty = if let Ty::Borrow { pointee, .. } = ty { pointee.ty() } else { ty };
-        if let Some(a) = self.layouts.get(ty) && let Kind::Array(_, Extent::Open(i)) = a.kind
-            && let Some(c @ Constant::Linear { base, weights, .. }) = self.layouts.constant(Ty::Const(i)) {
-            let mut out = String::new();
-            for (&(owner, slot), &k) in weights {
-                let param = if owner == self.definition { self.generics.get(slot as usize) } else { None };
-                if k < 0 { out.push_str(if out.is_empty() { "-" } else { " - " }); }
-                else if !out.is_empty() { out.push_str(" + "); }
-                if k.unsigned_abs() != 1 { out.push_str(&format!("{} * ", k.unsigned_abs())); }
-                out.push_str(param.map_or("?", String::as_str));
-            }
-            if *base != 0 {
-                out.push_str(if *base > 0 { " + " } else { " - " });
-                out.push_str(&base.unsigned_abs().to_string());
-            }
-            name = name.replace(&c.name(), &out);
-        }
-        name
+    pub(super) fn show_type(&self, ty: Ty) -> String {
+        self.layouts.display_type(ty, self.definition, self.generics).unwrap_or_else(|_| "?".into())
     }
 
     fn extent_form(&self, length: Extent) -> Option<Form> {
@@ -209,12 +193,25 @@ impl Checker<'_> {
                     let (given, wanted) = if result { (target, actual) } else { (actual, target) };
                     return Err(Diagnostic::new("W0402", 0..0, format!(
                         "array length mismatch: this is a `{}` where a `{}` is expected",
-                        self.show_array(given), self.show_array(wanted))));
+                        self.show_type(given), self.show_type(wanted))));
                 }
                 return Err(Diagnostic::new("W0402", 0..0, "generic array shape conflict"));
             }
-            return self.layouts.unify_input(element, given, sig.definition, &sig.generics, solved);
+            return self.unify_call_input(sig, result, element, given, solved);
         }
+        // Substitute scalar slots inside nominal arguments as well.
+        // Keep type slots open for ordinary unification, including
+        // those that the current operand still needs to determine.
+        let pattern = if sig.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
+            && self.layouts.names_parameter(p, sig.definition, solved.len()) {
+            let given: Vec<_> = solved.iter().enumerate().map(|(i,t)| {
+                let slot = Ty::Param { owner: sig.definition, index: i as u32 };
+                if crate::parser::const_generics::scalar_bound(&sig.bounds[i]).is_some() {
+                    t.unwrap_or(slot)
+                } else { slot }
+            }).collect();
+            self.layouts.substitute(pattern, sig.definition, &given)?
+        } else { pattern };
         self.layouts.unify_input(pattern, actual, sig.definition, &sig.generics, solved)
     }
 }

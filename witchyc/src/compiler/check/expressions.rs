@@ -20,6 +20,9 @@ impl Checker<'_> {
         }
         self.count()?;
         if let Some((call, name, types)) = self.typed_call(expr)? {
+            if let Some(ty) = self.sized_constructor(&call, &name, &types, expected, 0, &mut 0)? {
+                return self.expr_inner(&call, Some(ty));
+            }
             const NOT_A_FUNCTION: &str = "type arguments are written at a call of a function or method that has type parameters (`zero<U64>()`, `value.map<Bool>(f)`): a record or a variant takes its type from where it is used (`let pair: Pair<U64> = Pair(1, 2)`)";
             if matches!(&call.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if !self.scope.contains_key(n) && (self.layouts.has_record(n) || self.layouts.is_variant(n)))) { return Err(error(NOT_A_FUNCTION)); }
             let (value, taken) = self.with_types(&expr.span, name, types, |this| this.expr_inner(&call, expected))?;

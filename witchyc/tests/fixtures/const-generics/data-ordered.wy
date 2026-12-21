@@ -1,0 +1,8 @@
+import console
+type SpanPair<const L: U64, const H: U64> where L <= H:
+    width: U64
+fn make<const A: U64, const B: U64>() -> SpanPair<A, B> where A <= B:
+    return SpanPair<A, B>(B - A)
+fn main(out: Console<Write>):
+    let x = make<3, 45>()
+    out.print_int(x.width)

@@ -2118,8 +2118,12 @@ impl Parser {
             let mut lifetime_params = Lifetimes::default();
             let mut type_defaults = Vec::new();
             let (generics, mut any, mut bounds, quiet) = self.generic_list(&mut lifetime_params, Some(&mut type_defaults))?;
+            let mut predicates = Vec::new();
             if self.keyword("where") {
-                self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetime_params, None)?;
+                self.where_clauses(&generics, &mut any, &mut bounds, &mut lifetime_params, Some(&mut predicates))?;
+                if predicates.iter().any(|(_, bs)| !matches!(bs.as_slice(), [b] if b.starts_with("Witchy#Compare#"))) {
+                    return Err(self.error("a data declaration takes trait bounds on its parameters or comparisons on its sizes"));
+                }
             }
             if !lifetime_params.outlives.is_empty() || !lifetime_params.types.is_empty() || quiet.contains(&true) {
                 return Err(Diagnostic::new("W0100", span, "a data declaration takes trait bounds on its type parameters"));
@@ -2132,9 +2136,9 @@ impl Parser {
                     list.retain(|bound| bound != "?Move");
                 }
             }
-            if !type_defaults.is_empty() || bounds.iter().any(|list| !list.is_empty()) {
+            if !type_defaults.is_empty() || !predicates.is_empty() || bounds.iter().any(|list| !list.is_empty()) {
                 self.data_bounds.push(DataBounds {
-                    type_defaults,
+                    predicates, type_defaults,
                     name: name.clone(), arity: generics.len(), parameters: generics.clone(),
                     any, bounds, projections: Vec::new(), span: span.clone(),
                 });

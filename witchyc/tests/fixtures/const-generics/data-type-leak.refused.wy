@@ -1,0 +1,6 @@
+type Holder<T>:
+    t: T
+type Bad<const N: U64>:
+    field: Holder<N>
+fn main():
+    return

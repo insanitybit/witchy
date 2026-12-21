@@ -1,0 +1,8 @@
+import console
+type Segment<const N: U64> where N <= 32:
+    cells: [U64; N + 1]
+fn new<const N: U64>(n: U64) -> Segment<N> where N <= 33:
+    return Segment<N>([n; N + 1])
+fn main(out: Console<Write>):
+    let s = new<2>(42)
+    out.print_int(s.cells[0])

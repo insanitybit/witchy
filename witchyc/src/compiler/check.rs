@@ -437,6 +437,7 @@ struct Checker<'a> {
     held: Option<(String, Ty)>,
     checks: u32,
     element_limits: Vec<Ty>,
+    layout_arms: Option<std::sync::Arc<Vec<LayoutArm>>>,
     /// Next operation ordinal within this checked definition.
     next_check_site: u32,
     /// Counting-`for` counters (`Function::steps`).

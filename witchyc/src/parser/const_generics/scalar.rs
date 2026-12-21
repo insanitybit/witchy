@@ -13,18 +13,38 @@ pub(super) fn open(ts: &[Token]) -> bool {
     word(ts.first()).is_some_and(|s| s.starts_with(FORWARD) || s.starts_with("Witchy#Linear#"))
 }
 
-pub(super) fn unmark(ts: &mut [Token]) {
+// A forwarded parameter never becomes a type just because an
+// unbounded record has no formation predicates to check.
+pub(super) fn unmark(ts: &mut [Token], scalar: &BTreeSet<String>) -> Result<(), Diagnostic> {
+    for i in 1..ts.len() {
+        if !symbol(ts.get(i), "<") { continue; }
+        let Some(name) = word(ts.get(i-1)) else { continue };
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.starts_with("Witchy#") ||
+            scalar.contains(name) || (i >= 2 && symbol(ts.get(i-2), ".")) { continue; }
+        let Some((close, commas)) = list(ts, i) else { continue; };
+        let mut start = i+1;
+        for end in commas.into_iter().chain([close]) {
+            if open(&ts[start..end]) {
+                return Err(refuse(&ts[start], format!("a const argument cannot fill a type parameter of `{name}`")));
+            }
+            start = end+1;
+        }
+    }
     for t in ts {
         if let Kind::Name(name) = &mut t.kind && name.starts_with(FORWARD) {
             name.drain(..FORWARD.len());
         }
     }
+    Ok(())
 }
 
 impl Pattern {
     fn scalar(&self) -> bool {
         let Some(at) = self.name else { return false };
         let tokens = &self.tokens;
+        if at > 0 && word(tokens.get(at-1)) == Some("type") {
+            return true;
+        }
         if at == 0 || word(tokens.get(at-1)) != Some("fn")
             || !(symbol(tokens.get(at+1), "(") || symbol(tokens.get(at+1), "<"))
             || tokens[..at].iter().any(|t| word(Some(t)) == Some("gen")) {
@@ -85,11 +105,15 @@ fn intervals(ts: &mut Vec<Token>, pattern: &Pattern) {
 pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap<String, super::Expression>) {
     let mut ts = pattern.tokens.clone();
     super::sizes::shared(&mut ts, &pattern.sizes, &pattern.consts);
-    intervals(&mut ts, pattern);
+    let name = pattern.name.unwrap();
+    let data = word(ts.get(name - 1)) == Some("type");
+    if !data { intervals(&mut ts, pattern); }
     let from = out.len();
     let mut end = ts.iter().position(|t| t.kind == Kind::Newline).unwrap_or(ts.len());
     if end > 0 && symbol(ts.get(end-1), ":") { end -= 1; }
-    let name = pattern.name.unwrap();
+    if data && let Some(alias) = ts[..end].iter().position(|t| symbol(Some(t), "=")) {
+        end = alias;
+    }
     let at = &ts[name];
     out.extend_from_slice(&ts[..=name]);
     let mut start = name + 1;
@@ -112,7 +136,7 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     for i in start..ts.len() {
         if symbol(ts.get(i), "<") && word(ts.get(i-1)).is_some()
             && let Some((close, commas)) = list(&ts, i)
-            && (symbol(ts.get(close+1), "(") || word(ts.get(i-1)).is_some_and(|n| n.starts_with("Witchy#Linear#"))) {
+            && (symbol(ts.get(close+1), "(") || word(ts.get(i-1)).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))) {
             let mut begin = i+1;
             for end in commas.into_iter().chain([close]) {
                 if end == begin+1 { arguments.insert(begin); }
@@ -125,7 +149,10 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     // checker. The instance pass evaluates the closed comparison.
     let mut guard = false;
     for (i, t) in ts.iter().enumerate().skip(start) {
-        if i == end { pattern.domains.clauses(&pattern.consts, at, from, out); }
+        if i == end {
+            if data { pattern.domains.data_relations(&pattern.consts).clauses(&pattern.consts, at, from, out); }
+            else { pattern.domains.clauses(&pattern.consts, at, from, out); }
+        }
         if word(Some(t)) == Some("static") {
             if word(ts.get(i+1)) == Some("else") { continue; }
             if word(ts.get(i+1)) == Some("if") { guard = true; continue; }
@@ -165,8 +192,9 @@ impl Expansion<'_> {
     pub(super) fn shared_functions(&mut self) {
         let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut pending = Vec::new();
+        let expanded: BTreeSet<_> = self.impls.iter().filter_map(|p| p.of.as_ref().map(|(name,_)|name)).collect();
         for (name, p) in &self.named {
-            if !p.scalar() {
+            if !p.scalar() || expanded.contains(name) {
                 pending.push(name.as_str());
                 continue;
             }

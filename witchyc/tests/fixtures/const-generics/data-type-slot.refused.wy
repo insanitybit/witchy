@@ -1,0 +1,6 @@
+type Wrong<T, const N: U64>:
+    t: T
+fn bad<const N: U64>(a: Wrong<N, 3>):
+    return
+fn main():
+    return

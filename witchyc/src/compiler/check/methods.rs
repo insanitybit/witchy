@@ -47,7 +47,7 @@ impl Checker<'_> {
         let Some(owner) = self.layouts.impl_owner(ty).map(std::borrow::Cow::into_owned) else { return Ok(None) };
         let own = crate::compiler::methods::name(&owner, method);
         if self.signatures.contains_key(&own) { return Ok(Some(own)); }
-        self.trait_method_of(&owner, method, false, Some(given), at)
+        self.trait_method_of(&owner, method, false, Some((ty, given)), at)
     }
     /// What `expr` is written out as, when it is a method call or an operator that is one. An
     /// inference of its own when nothing else is open (`infer_hint`): what it reads of one
@@ -641,8 +641,8 @@ impl Checker<'_> {
                 // impl for every type. `f(x)` of a closure that took over an owner: it has
                 // `call_once` alone, and is consumed.
                 let found = if self.signatures.contains_key(&own) { None } else {
-                    match self.trait_method_of(nominal, method, true, Some(args.len()), &callee.span)? {
-                        None if method == "call" => self.trait_method_of(nominal, "call_once", true, Some(args.len()), &callee.span)?,
+                    match self.trait_method_of(nominal, method, true, Some((owner, args.len())), &callee.span)? {
+                        None if method == "call" => self.trait_method_of(nominal, "call_once", true, Some((owner, args.len())), &callee.span)?,
                         found => found,
                     }
                 };
@@ -735,7 +735,7 @@ impl Checker<'_> {
             // Say which type and which method, and the field when the receiver is one (a derived
             // impl's tokens all carry the type's span: `derive(Hash)` over an F64 field said only
             // the first sentence).
-            if let Ok(shown) = self.layouts.type_name(owner) {
+            if let Ok(shown) = self.layouts.display_type(owner, self.definition, self.generics) {
                 let field = match &receiver.kind { a::Expression::Field(_, f) => format!(" (field `{f}`)"), _ => String::new() };
                 let trait_note = match method.as_str() {
                     "hash" => format!(": `{shown}` does not implement `Hash`{}", if shown == "F64" { " (a NaN is not equal to itself, so equal keys could hash apart)" } else { "" }),

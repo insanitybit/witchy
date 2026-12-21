@@ -1,0 +1,9 @@
+import console
+type Bounded<const N: U64> where N <= 42:
+    value: U64
+fn take<const N: U64>(x: &Bounded<N + 1>) -> U64 where N <= 100:
+    ensures result <= 42
+    return N + 1
+fn main(out: Console<Write>):
+    let x = Bounded<42>(0)
+    out.print_int(take(&x))

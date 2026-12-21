@@ -137,6 +137,7 @@ fn take_instance(source: &mut Function) -> Function {
         body: take(&mut source.body),
         addressed: take(&mut source.addressed),
         element_limits: take(&mut source.element_limits),
+        layout_arms: take(&mut source.layout_arms),
         required: source.required,
         nopanic: source.nopanic.clone(),
         module: source.module,
@@ -339,6 +340,9 @@ impl Builder {
         // Register active recursion before traversing callees, without cloning another body.
         self.pending[i as usize].active=true;
         for t in &mut f.params{*t=self.types.substitute(*t,owner,&args)?;}f.result=self.types.substitute(f.result,owner,&args)?;
+        if let Some(arms) = f.layout_arms.take() {
+            self.select_layouts(&mut f, &arms, owner, &args)?;
+        }
         for l in &mut f.locals{l.ty=self.types.substitute(l.ty,owner,&args)?;}
         for t in &mut f.element_limits{*t=self.types.substitute(*t,owner,&args)?;}
         let body = std::sync::Arc::get_mut(&mut f.body).expect("private instance body");
@@ -348,6 +352,33 @@ impl Builder {
         f.calls.clear();
         self.pending[i as usize].body=Some(f);Ok(())
     }
+    // Close just the pure scalar test before demanding the layouts it
+    // guards. No user function is called here. A local from a discarded
+    // arm keeps its index, with no storage or initialization obligation.
+    fn select_layouts(&mut self, f: &mut Function, arms: &[LayoutArm], owner: FunctionId, args: &[Ty]) -> Result<()> {
+        let mut end = arms.len();
+        while end > 0 {
+            end -= 1;
+            let arm = &arms[end];
+            let mut test = arm.test.clone();
+            self.expr(&mut test, owner, args)?;
+            let Some(selected) = super::static_eval::closed_guard(&test) else {
+                return Err(error("a scalar layout guard did not close"));
+            };
+            if selected != arm.taken {
+                for local in &mut f.locals[arm.locals.clone()] {
+                    local.ty = Ty::Unit;
+                    f.addressed.remove(&local.id);
+                }
+                // Postorder, last range first. Removing a later range
+                // never changes the lower endpoints of an earlier one.
+                f.element_limits.drain(arm.limits.clone());
+                end = arm.nested_from;
+            }
+        }
+        Ok(())
+    }
+
     // Each instance already owns its body. Keep the boxes, argument lists
     // and nested blocks in place as we resolve their types and call targets.
     // Visit children in the original order so the first refusal and instance

@@ -1,0 +1,6 @@
+type Limited<const N: U64> where N <= 15:
+    value: U64
+type Unused<const N: U64> where N <= 14:
+    item: Limited<N>
+fn main():
+    return

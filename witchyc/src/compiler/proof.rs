@@ -341,6 +341,17 @@ pub(super) fn explain(program: &a::Program, source: &str, refusal: Refusal) -> O
                 }).unwrap_or_default();
                 for clause in &clauses { super::compiler_diagnostic!("  not proved: requires {clause}"); }
                 let at = call_place(program, &failure.function, callee, failure.site).or_else(|| function_place(&failure.function));
+                // Proof identities always name the checked definition.
+                // In a diagnostic preserve the caller's written scalar
+                // arguments, including constants and open parameters.
+                let callee = at.as_ref().and_then(|span| source.get(span.clone()))
+                    .and_then(|call| call.split_once('('))
+                    .map(|(name, _)| name.trim())
+                    .filter(|name| name.strip_prefix(callee.as_str()).is_some_and(|args|
+                        args.starts_with('<') && args.ends_with('>') && !args.contains('\n')))
+                    .filter(|_| advice::function(program, callee).is_some_and(|f|
+                        f.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())))
+                    .unwrap_or(callee);
                 let shown = match clauses.as_slice() {
                     [one] if callee.starts_with("#refine#") => format!("conversion to `{}` requires {one}", &callee[8..]),
                     [] => format!("this call to `{callee}` does not establish the callee's `requires`"),

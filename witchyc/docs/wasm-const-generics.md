@@ -222,27 +222,43 @@ and [array-contract-relation.wy](../tests/fixtures/const-generics/array-contract
 An implementation must also prove a trait method's contract when
 it renames a const parameter.
 
-## Layout-dependent declarations
+## Records, sums and aliases
 
-A declaration that depends on a const application of a record,
-sum or trait can still need separate expansion. Such a declaration
-is a pattern. The compiler writes it out once for
-each list of values the program uses it with, before it parses anything
-(`src/parser/const_generics.rs`), and what it writes is an ordinary declaration:
-`Ring<3>` is a record with an array of 3, and `Ring<6>` another. So:
+A scalar argument is part of the type. A body that promises `Packet<N>`
+cannot always return a `Packet<4>`, even if its only caller supplies 4.
+The same rule applies when checking the length of an array field.
+A scalar parameter cannot fill an ordinary type slot.
 
-- Dispatch is static and nothing is counted while the program runs. `N` is a literal.
-- Each use is checked with its numbers. `total<4>(&three)` is refused because a
-  `[U64; 3]` is not a `[U64; 4]` (`other-length.refused.wy`). An index the checker can see
-  is past the end is refused where it sees it, and otherwise stops the run as any index
-  does (`index-past.traps.wy`).
-- A contract over a const parameter is one over that use's number, and the proof of each
-  use has the number in hand: `requires row < H` is `row < 2` for a `Grid<3, 2>`
-  (`mixed.wy`, `contract-unmet.refused.wy`).
-- A message names a use as it is written, `Ring<3>`.
-- The compiler checks size expressions in unused patterns too. Checking
-  their remaining body still requires an instantiation. This limit also
-  applies to functions that require such a pattern in their body.
+```
+type Small<const N: U64> where N <= 42:
+    value: U64
+
+fn read<const M: U64>(x: &Small<M>) -> U64:
+    ensures result <= 42
+    return M
+```
+
+To form `Small<K>` show `K <= 42` under the declaration's bounds
+or inside the matching static arm. An argument of type `&Small<M>`
+already carries that guarantee. The rule also applies to fields of
+an unused generic record and to an alias before expanding its name.
+
+The checker can infer a length through the arguments of a named
+type. In [data-slot-nested.wy](../tests/fixtures/const-generics/data-slot-nested.wy)
+a parameter `&Fixed<2 * M + 1>` receives a `&Fixed<2 * K + 3>`, so
+`M` is `K + 1`. This requires a unique solution and a valid range.
+In [data-arm-nested.wy](../tests/fixtures/const-generics/data-arm-nested.wy)
+the outer test excludes zero before computing `K - 1`. A discarded
+arm contributes no local storage to an instance.
+
+## Remaining expansion
+
+A declaration that depends on a generic impl with const parameters,
+a const trait or a generator can still need separate expansion. Such
+a declaration is a pattern. The compiler writes it out once for each
+list of values the program uses it with before parsing. For these
+patterns it checks size expressions even when unused, but checking
+the remaining body still requires an instantiation.
 
 A use inside a pattern is written out with it, so patterns may use one another and
 themselves (`square<N>` returns a `Grid<U64, N, N>`). A program writes patterns out at most

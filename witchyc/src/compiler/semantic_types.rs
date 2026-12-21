@@ -2,6 +2,7 @@
 mod formation;
 mod constants;
 mod arrays;
+pub(super) mod sizes;
 pub(super) use constants::Constant;
 mod rows;
 use super::{logical_body::{Ty, Extent, FunctionId, Ghost, PointerKind}, properties::Properties, scalar::Scalar};
@@ -637,16 +638,15 @@ impl Types {
                 let length = self.resolve_inner(length, params, depth+1, visits)?;
                 T::ArrayBy(Box::new(element), Box::new(length))
             }
-            a::Type::Named(name, args) if name.starts_with("Witchy#Linear#") => {
-                let mut names = Vec::with_capacity(args.len());
-                let mut inputs = Vec::with_capacity(args.len());
-                for a in args {
-                    let a::Type::Named(n, parts) = a else { return Err(error("expected a size parameter")); };
-                    let Some(i) = params.get(n).filter(|_| parts.is_empty()) else { return Err(error("unbound size parameter")); };
-                    names.push(n.clone());
-                    inputs.push(T::Param(i));
-                }
-                let form = Constant::read(&name["Witchy#".len()..], args, super::impls::IMPL, &names)?;
+            a::Type::Named(name, args) if name.starts_with("Witchy#Linear#")
+                || name.starts_with("Witchy#U64#") || name.starts_with("Witchy#Bool#") => {
+                // Transfer to an application can replace a slot with a
+                // constant, another affine term, or a repeated input.
+                // Decode the positional coefficients first, then apply
+                // all operands simultaneously when materializing.
+                let form = Constant::read(&name["Witchy#".len()..], args.len(), super::impls::IMPL)?;
+                let inputs = args.iter().map(|a| self.resolve_inner(a, params, depth+1, visits))
+                    .collect::<Result<Vec<_>>>()?;
                 T::Scalar(Box::new((form, inputs)))
             }
             a::Type::Named(name, args) if args.iter().any(|a| matches!(a, a::Type::Lifetime(_))) => {
@@ -864,6 +864,14 @@ impl Types {
             T::Token(_, element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 0, owners: 1 }) },
             T::Record(id,args) => { let args = args.iter().map(|t| self.role(t,params,stack,depth+1,visits)).collect::<Result<Vec<_>>>()?;
                 self.roles(*id,&args,stack,depth+1,visits) },
+            T::Scalar(_) => Ok(Role { leaves: 0, owners: 0 }),
+            T::ArrayBy(element, _) => {
+                // Each legal layout has at least one element. Its
+                // concrete count is checked when substituting the slots.
+                let item = self.role(element, params, stack, depth+1, visits)?;
+                if item.owners != 0 { return Err(error("arrays require Copy elements without ownership")); }
+                Ok(item)
+            }
             T::Array(element,n) if *n > 256 && matches!(**element, T::Base(Ty::Unsigned(Scalar::U8))) => {
                 let words = byte_words(Ty::Unsigned(Scalar::U8), *n).ok_or_else(|| error(ARRAY_LENGTH))?;
                 Ok(Role { leaves: words as usize, owners: 0 })
@@ -1253,8 +1261,8 @@ impl Types {
     pub fn ty_in(&mut self, source:&a::Type, owner:FunctionId, names:&[String])->Result<Ty> {
         if let a::Type::Named(name, args) = source
             && let Some(head) = name.strip_prefix("Witchy#")
-            && (head.starts_with("U64#") || head.starts_with("Bool#") || head.starts_with("Linear#")) {
-            let c = Constant::read(head, args, owner, names)?;
+            && args.is_empty() && (head.starts_with("U64#") || head.starts_with("Bool#")) {
+            let c = Constant::read(head, 0, owner)?;
             return self.intern_constant(c);
         }
         let resolved = self.resolve_inner(source, Parameters::Names(names), 0, &mut 0)?;
@@ -2149,10 +2157,13 @@ impl Types {
         })
     }
     fn record(&mut self, id: usize, args: &[Ty]) -> Result<Ty> {
+        let normalized = self.nominal_arguments(args)?;
+        let args = normalized.as_deref().unwrap_or(args);
         self.unmoved_arguments(&self.definitions[id].name.clone(), args)?;
         // A view, or a `&` reference to a stored value, may be a type argument: a field of that
         // type makes the record a view, and anything with a stored form refuses it below.
         for (parameter, t) in args.iter().enumerate() {
+            if self.data_scalar(&self.definitions[id].name, parameter).is_some() { continue; }
             // A generated closure also names its enclosing function's
             // result parameter. It may specialize to unit without being
             // stored. Validate the actual capture fields below.
@@ -2289,6 +2300,8 @@ impl Types {
             T::Record(id,args) => if let Some(Aggregate{origin:Some((origin,given)),..})=self.get(actual) {
                 if origin==id { for(pattern,actual)in args.iter().zip(given.clone()){ self.settle(pattern,actual,solved,depth+1); } }
             },
+            T::ArrayBy(element,_) | T::Array(element,_) => if let Some(a)=self.get(actual)
+                && let Kind::Array(ty,_) = a.kind { self.settle(element,ty,solved,depth+1); },
             // Through a reference, and through a slice to its elements: `Cursor(numbers.slice(), 0)`.
             T::Shared(inner)|T::Unique(inner) => match (&**inner,actual) {
                 (T::Slice(element),Ty::Borrow{pointee:super::logical_body::Pointee::Slice(i),..}) if !self.is_str(i) => self.settle(element,self.slice_element(i),solved,depth+1),
@@ -2331,6 +2344,8 @@ impl Types {
     }
     /// The declared sum `id` at these type arguments.
     fn declared_sum(&mut self,id:usize,args:&[Ty])->Result<Ty> {
+        let normalized = self.nominal_arguments(args)?;
+        let args = normalized.as_deref().unwrap_or(args);
         self.unmoved_arguments(&self.sum_definitions[id].name.clone(), args)?;
         const ITSELF:&str="a sum type can contain itself only through indirection: its values have a fixed size";
         let expanded = if self.formation.is_some() { self.data_arguments(&self.sum_definitions[id].name.clone(), args)? } else { None };
@@ -2688,7 +2703,7 @@ impl Types {
         _=>Properties{copy:true,implicit_discard:true} } }
     fn combine(&self,types:impl Iterator<Item=Ty>)->Properties { types.fold(Properties{copy:true,implicit_discard:true},|p,t| { let next=self.properties(t); Properties{copy:p.copy&&next.copy,implicit_discard:p.implicit_discard&&next.implicit_discard} }) }
     pub fn type_name(&self,t:Ty)->Result<String> {
-        let mut out=String::new();self.name_inner(t,&mut out,0,&mut 0)?;Ok(out)
+        let mut out=String::new();self.name_inner(t,&mut out,0,&mut 0,None)?;Ok(out)
     }
     fn name_append(out:&mut String,s:&str)->Result<()> {
         if out.len().checked_add(s.len()).is_none_or(|n|n>super::MAX_SOURCE_BYTES){return Err(error("semantic type name complexity limit"));}
@@ -2731,7 +2746,7 @@ impl Types {
             // A number, `Bool` or a capability, which is one name and what it may do (`Console<Write>`).
             t => {
                 let mut name = String::new();
-                self.name_inner(t, &mut name, 0, &mut 0).ok()?;
+                self.name_inner(t, &mut name, 0, &mut 0, None).ok()?;
                 let (head, rest) = name.split_once('<').map_or((name.as_str(), None), |(head, rest)| (head, rest.strip_suffix('>')));
                 Some(a::Type::Named(head.to_string(), rest.map(|r| r.split(" + ").map(|r| a::Type::Named(r.to_string(), Vec::new())).collect()).unwrap_or_default()))
             }
@@ -2756,25 +2771,37 @@ impl Types {
         hidden.push(Hidden { ty: t, any: self.lends(t), name: name.clone(), bounds });
         Some(named(&name))
     }
-    fn name_inner(&self,t:Ty,out:&mut String,depth:usize,visits:&mut usize)->Result<()> {
+    pub(super) fn display_type(&self, t: Ty, owner: FunctionId, names: &[String]) -> Result<String> {
+        let mut out = String::new();
+        self.name_inner(t, &mut out, 0, &mut 0, Some((owner, names)))?;
+        Ok(out)
+    }
+
+    fn name_inner(&self,t:Ty,out:&mut String,depth:usize,visits:&mut usize,scope:Option<(FunctionId,&[String])>)->Result<()> {
         *visits+=1;if depth>16||*visits>4096{return Err(error("semantic type name complexity limit"));}
         match t {
-            Ty::Const(_) => Self::name_append(out, &self.constant(t).ok_or_else(|| error("unbound scalar argument"))?.name())?,
+            Ty::Const(_) => {
+                let c = self.constant(t).ok_or_else(|| error("unbound scalar argument"))?;
+                let name = match scope { Some((owner,names)) => c.display(owner,names), None => c.name() };
+                Self::name_append(out, &name)?;
+            }
+            Ty::Param { owner, index } if let Some((of, names)) = scope && owner == of =>
+                Self::name_append(out, names.get(index as usize).map_or("?", String::as_str))?,
             Ty::Param{..}=>return Err(error("unbound function type parameter has no canonical concrete name")),
             Ty::Unsigned(s)=>Self::name_append(out,s.layout().name)?,Ty::I64=>Self::name_append(out,"I64")?,Ty::F64=>Self::name_append(out,"F64")?,Ty::Bool=>Self::name_append(out,"Bool")?,
             Ty::Unit=>Self::name_append(out,"()")?,Ty::Console=>Self::name_append(out,"Console<Write>")?,Ty::Input=>Self::name_append(out,"Console<Read>")?,Ty::Host(h)=>Self::name_append(out,h.name())?,Ty::Allocator=>Self::name_append(out,"Allocator")?,
             Ty::Pointer(kind, i)=>{Self::name_append(out, match kind { PointerKind::Const => "*const ", PointerKind::Mut => "*mut " })?;
-                self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits)?;
+                self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits,scope)?;
             },
-            Ty::OwnedBox(i)=>{Self::name_append(out,"Box<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits)?;Self::name_append(out,">")?;},
-            Ty::Allocation(i)=>{Self::name_append(out,"Allocation<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits)?;Self::name_append(out,">")?;},
-            Ty::Token(kind,i)=>{Self::name_append(out,kind.name())?;Self::name_append(out,"<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits)?;Self::name_append(out,">")?;},
+            Ty::OwnedBox(i)=>{Self::name_append(out,"Box<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits,scope)?;Self::name_append(out,">")?;},
+            Ty::Allocation(i)=>{Self::name_append(out,"Allocation<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits,scope)?;Self::name_append(out,">")?;},
+            Ty::Token(kind,i)=>{Self::name_append(out,kind.name())?;Self::name_append(out,"<")?;self.name_inner(self.element_layouts[i as usize].element,out,depth+1,visits,scope)?;Self::name_append(out,">")?;},
             Ty::Slice(i) if self.is_str(i) => Self::name_append(out,"str")?,
-            Ty::Slice(i)=>{Self::name_append(out,"[")?;self.name_inner(self.slice_element(i),out,depth+1,visits)?;Self::name_append(out,"]")?;},
+            Ty::Slice(i)=>{Self::name_append(out,"[")?;self.name_inner(self.slice_element(i),out,depth+1,visits,scope)?;Self::name_append(out,"]")?;},
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=&a.origin {
                 let Kind::Record(name)=&a.kind else{unreachable!()};
                 Self::name_append(out,name)?;
-                if !args.is_empty(){Self::name_append(out,"<")?;for(i,t)in args.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}self.name_inner(*t,out,depth+1,visits)?;}Self::name_append(out,">")?;}
+                if !args.is_empty(){Self::name_append(out,"<")?;for(i,t)in args.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}self.name_inner(*t,out,depth+1,visits,scope)?;}Self::name_append(out,">")?;}
             }else if let Some(origin)=self.brands.iter().find(|(b,_)| *b==t).map(|(_,o)| o.clone()){
                 // A brand: its own name, unique, then what it was opened from.
                 let Kind::Record(name)=&a.kind else{unreachable!()};
@@ -2791,21 +2818,21 @@ impl Types {
                     Self::name_append(out, "<")?;
                     for (index, argument) in arguments.iter().enumerate() {
                         if index != 0 { Self::name_append(out, ", ")?; }
-                        self.name_inner(*argument, out, depth + 1, visits)?;
+                        self.name_inner(*argument, out, depth + 1, visits, scope)?;
                     }
                     Self::name_append(out, ">")?;
                 }
             }else if matches!(a.kind,Kind::Record(_)){Self::name_append(out,".{")?;
-                for(i,f)in a.fields.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}Self::name_append(out,&f.name)?;Self::name_append(out,": ")?;self.name_inner(f.ty,out,depth+1,visits)?;}Self::name_append(out,"}")?;
-            }else if let Kind::Array(t,n)=a.kind{Self::name_append(out,"[")?;self.name_inner(t,out,depth+1,visits)?;Self::name_append(out,"; ")?;match n { Extent::Fixed(n) => Self::name_append(out,&n.to_string())?, Extent::Open(i) => self.name_inner(Ty::Const(i),out,depth+1,visits)? } Self::name_append(out,"]")?;}},
+                for(i,f)in a.fields.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}Self::name_append(out,&f.name)?;Self::name_append(out,": ")?;self.name_inner(f.ty,out,depth+1,visits,scope)?;}Self::name_append(out,"}")?;
+            }else if let Kind::Array(t,n)=a.kind{Self::name_append(out,"[")?;self.name_inner(t,out,depth+1,visits,scope)?;Self::name_append(out,"; ")?;match n { Extent::Fixed(n) => Self::name_append(out,&n.to_string())?, Extent::Open(i) => self.name_inner(Ty::Const(i),out,depth+1,visits,scope)? } Self::name_append(out,"]")?;}},
             Ty::Sum(i) if self.sums[i as usize].anonymous=>{let sum=&self.sums[i as usize];Self::name_append(out,".[")?;
                 for(i,(n,t))in sum.names.iter().zip(&sum.arms).enumerate(){if i!=0{Self::name_append(out," | ")?;}Self::name_append(out,n)?;
-                    if *t!=Ty::Unit{Self::name_append(out,"(")?;self.name_inner(*t,out,depth+1,visits)?;Self::name_append(out,")")?;}}
+                    if *t!=Ty::Unit{Self::name_append(out,"(")?;self.name_inner(*t,out,depth+1,visits,scope)?;Self::name_append(out,")")?;}}
                 Self::name_append(out,"]")?;},
             Ty::Sum(i)=>{let sum=&self.sums[i as usize];let (name,args)=match &sum.origin{Some((id,args))=>(self.sum_definitions[*id].name.as_str(),args.clone()),None=>("Result",sum.arms.clone())};
                 Self::name_append(out,name)?;
-                if !args.is_empty(){Self::name_append(out,"<")?;for(i,t)in args.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}self.name_inner(*t,out,depth+1,visits)?;}Self::name_append(out,">")?;}},
-            Ty::Borrow{mutable,pointee}=>{Self::name_append(out,if mutable{"&mut "}else{"&"})?;self.name_inner(pointee.ty(),out,depth+1,visits)?;},
+                if !args.is_empty(){Self::name_append(out,"<")?;for(i,t)in args.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}self.name_inner(*t,out,depth+1,visits,scope)?;}Self::name_append(out,">")?;}},
+            Ty::Borrow{mutable,pointee}=>{Self::name_append(out,if mutable{"&mut "}else{"&"})?;self.name_inner(pointee.ty(),out,depth+1,visits,scope)?;},
         }Ok(())
     }
     pub fn concrete(&self,t:Ty)->bool { match t {
@@ -2933,7 +2960,7 @@ impl Types {
                         return Err(Diagnostic::new("W0402",0..0,text));
                     }
                     return Err(self.conflict(t,a));}}else{*slot=Some(a);}continue;}}
-            if p==a&&(self.concrete(p)||matches!(p,Ty::Param{..})){continue;}
+            if p==a&&(self.concrete(p)||matches!(p,Ty::Param{..}|Ty::Const(_))){continue;}
             match(p,a){
                 (Ty::Allocation(a),Ty::Allocation(b)) if self.element_layouts[a as usize].direct!=self.element_layouts[b as usize].direct=>return Err(Diagnostic::new("W0402",0..0,"generic nominal shape conflict")),
                 (Ty::Pointer(left, a),Ty::Pointer(right, b)) if left == right => pending.push((self.element_layouts[a as usize].element, self.element_layouts[b as usize].element)),

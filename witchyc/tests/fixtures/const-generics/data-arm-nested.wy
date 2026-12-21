@@ -1,0 +1,14 @@
+import console
+type Small<const N: U64> where N <= 42:
+    cells: [U64; N + 1]
+fn run<const K: U64>() -> U64:
+    static if K > 0:
+        static if K - 1 <= 42:
+            let s = Small<K - 1>([K - 1; K])
+            return s.cells[0]
+        else:
+            return 0
+    static else:
+        return 0
+fn main(out: Console<Write>):
+    out.print_int(run<43>() + run<44>() + run<0>())

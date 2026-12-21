@@ -1,0 +1,11 @@
+import console
+type Maybe<const Yes: Bool = false>:
+    value: U64
+fn read<const On: Bool>(x: &Maybe<On>) -> U64:
+    if On:
+        return x.value
+    return 0
+fn main(out: Console<Write>):
+    let a: Maybe = Maybe<false>(1)
+    let b = Maybe<true>(42)
+    out.print_int(read<false>(&a) + read<true>(&b))
