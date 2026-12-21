@@ -274,3 +274,20 @@ affine function to both, or increment just the first. The Rust test
 counts only a failed relation as an expected negative result. The
 proof does not justify extracting constraints from a source program
 or identifying which method supplied an obligation.
+
+The `extent-v1` comparison reads the actual substitution of the selected
+`width` call in 384 generic bodies. Both signatures bind a parameter
+spelled `N`. The terms on the two sides have different owners. Write
+`a * N + b` for the formal length and `c * M + d` for the caller's length.
+The model searches natural linear maps from `M` to `N`. Every accepted
+map must work from 0 through 10 and produce an argument at most 24.
+The comparison checks the owner, coefficient and offset, or the refusal.
+A changed offset must fail validation.
+
+[Extent.lean](Extent.lean) proves exact acceptance and rejection for
+one unknown in this fragment, under a positive formal coefficient
+and a caller range containing 0 and 1. The view statement holds
+the element, permission and origin fixed. It covers only changes
+of length. Multiple unknowns, signed coefficients, arbitrary layout
+limits, extraction and the Rust elimination algorithm remain outside
+these statements.

@@ -61,3 +61,12 @@ grep '^pair-v1 ' "$dir/pair-test" >"$dir/pair-rust"
 diff -u "$dir/pair-lean" "$dir/pair-rust"
 test "$(wc -l <"$dir/pair-rust")" -eq 180
 echo "pair-v1 180 comparisons agree"
+t/test rust --incremental --lib compiler::traits_tests::extent_grid -- --ignored --exact --nocapture >"$dir/extent-test" || { cat "$dir/extent-test"; exit 1; }
+grep '^extent-v1 ' "$dir/extent-test" >"$dir/extent-rust"
+"$lean_bin/lean" --run witchyc/type-model/Extent.lean "$dir/extent-rust"
+sed '1s/ 1 0$/ 1 1/' "$dir/extent-rust" >"$dir/extent-wrong"
+if "$lean_bin/lean" --run witchyc/type-model/Extent.lean "$dir/extent-wrong" >"$dir/extent-refusal" 2>&1; then
+    echo "incorrect size substitution accepted" >&2
+    exit 1
+fi
+grep -q 'invalid extent transcript' "$dir/extent-refusal"

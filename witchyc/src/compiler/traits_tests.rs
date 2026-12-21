@@ -913,3 +913,40 @@ fn main():
         }
     }
 }
+
+#[test]
+#[ignore = "offline symbolic array inference comparison"]
+fn extent_grid() {
+    use super::semantic_types::Constant;
+    for a in 1..=4 {
+        for b in 1..=4 {
+            for c in 1..=6 {
+                for d in 1..=4 {
+                    let source = format!("fn width<const N: U64>(x: &[U64; {a} * N + {b}]) -> U64 where N <= 24:
+    return N
+fn caller<const N: U64>(x: &[U64; {c} * N + {d}]) -> U64 where N <= 10:
+    return width(x)
+fn main():
+    return
+");
+                    let evidence = match super::parse(&source).and_then(|p| super::check::program(&p)) {
+                        Ok(program) => {
+                            let f = program.functions.iter().find(|f| f.name == "caller").unwrap();
+                            let edge = f.calls.iter().find(|e| program.functions[e.definition.0 as usize].name == "width").unwrap();
+                            let [answer] = edge.substitutions.as_slice() else { panic!("missing argument: {source}") };
+                            let Some(Constant::Linear { base, weights, .. }) = program.types.constant(*answer)
+                                else { panic!("inferred a closed value: {source}") };
+                            assert_eq!(weights.len(), 1);
+                            let k = weights[&(f.definition, 0)];
+                            format!("{k} {base}")
+                        }
+                        Err(e) if e.message.contains("array lengths do not determine one whole-number solution")
+                            || e.message.contains("const argument of kind `U64` expected 0..=24") => "reject".into(),
+                        Err(e) => panic!("{}\n{source}", e.message),
+                    };
+                    println!("extent-v1 {a} {b} {c} {d} {evidence}");
+                }
+            }
+        }
+    }
+}
