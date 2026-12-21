@@ -9635,3 +9635,20 @@ sorting code for many different entry types. Check the count before
 allocation, require every key and value and preserve symbol indices and
 the byte order of the writer. The wire format and invalidation key are
 unchanged. Continue measuring both release rebuilds and image reuse.
+
+## Method-local constants and forwarded evidence (2026-12-21)
+
+A generic method can bind U64 and Bool arguments. Lift them in their
+own method scope so trait signature matching, overrides, defaults and
+effects use the existing generic method rules. Check argument kinds
+against the selected signature. A spelling shared by methods of two
+types grants no privileges. A scalar-only argument list may leave the
+earlier type arguments to ordinary inference. Retain the declared
+individual intervals as signature premises for forwarded calls.
+
+Record a substitution in the loan exporter after the call's premises
+are established, before checking loans in the operands. The model has
+no corresponding binder for a constructed lifetime predicate. Report
+the affected signatures and calls outside until the tie has an exact
+translation. This applies to a universal reborrow as well as to a
+particular named lifetime. Keep the existing comparison unchanged.

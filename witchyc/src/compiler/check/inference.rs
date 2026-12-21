@@ -307,10 +307,34 @@ impl Checker<'_> {
             let all:Vec<usize>=(0..sig.generics.len()).filter(|at|{let g=&sig.generics[*at];g!="Self"&&!g.contains('#')&&!g.contains('.')}).collect();
             let own:Vec<usize>=all.iter().copied().filter(|at|*at>=sig.inherited).collect();
             let listed=|slots:&[usize]|slots.iter().map(|at|format!("`{}`",sig.generics[*at])).collect::<Vec<_>>().join(", ");
+            use crate::parser::const_generics::{scalar_bound, scalar_argument};
+            let scalar = |slot: usize| sig.bounds.get(slot).and_then(|bs| scalar_bound(bs));
+            let kind = |ty: Ty| match ty {
+                Ty::Param { owner, index } if owner == self.definition =>
+                    self.bounds.get(index as usize).and_then(|bs| scalar_bound(bs)),
+                _ => self.layouts.record_name(ty).and_then(scalar_argument),
+            };
             written=if !own.is_empty()&&given.len()==own.len(){own}else if !all.is_empty()&&given.len()==all.len(){all}
+                else if !given.is_empty() && given.iter().all(|t| kind(*t).is_some())
+                    && own.iter().filter(|i| scalar(**i).is_some()).count() == given.len() {
+                    // The receiver and value operands may still determine
+                    // the preceding ordinary type arguments.
+                    own.into_iter().filter(|i| scalar(*i).is_some()).collect()
+                }
                 else if all.is_empty(){return Err(error("this call gives type arguments to a function that has no type parameters: write the call without `<...>`"));}
                 else{return Err(error(format!("a call gives all of a function's type parameters or none: this one has {}{}, and {} {} given",listed(&all),
                     if !own.is_empty()&&own.len()<all.len(){format!(" (its own: {}; the others are its type's)",listed(&own))}else{String::new()},given.len(),if given.len()==1{"is"}else{"are"})));};
+            for (&slot, &actual) in written.iter().zip(given) {
+                let expected = scalar(slot);
+                let found = kind(actual);
+                if expected != found {
+                    let describe = |k: Option<&str>| match k {
+                        Some(k) => format!("a const `{k}` argument"),
+                        None => "a type argument".into(),
+                    };
+                    return Err(error(format!("parameter `{}` expects {}, got {}", sig.generics[slot], describe(expected), describe(found))));
+                }
+            }
         }
         if sig.generics.is_empty(){return Ok(vec![]);}
         let mut solved=vec![None;sig.generics.len()];

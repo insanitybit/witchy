@@ -1,0 +1,8 @@
+import console
+type A:
+    x: U64
+impl A:
+    fn scale<const N: U64>(self: &A) -> U64 where N >= 4:
+        return self.x * N
+fn main(console: Console<Write>):
+    console.print_int(A(7).scale<3>())

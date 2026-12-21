@@ -70,7 +70,6 @@ impl Checker<'_> {
         let given=self.written_types(name,call_span);
         let direct = this.is_some() || given.is_some();
         let substitutions=self.infer_call(sig,args,expected,this,given,0,&mut 0)?;
-        if !substitutions.is_empty() && crate::compiler::check::core_emit::recording() { crate::compiler::check::core_emit::record_arguments(self.layouts, self.definition, call_span, &self.function_named(name), &substitutions, direct); }
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
             // A type parameter is a type whose values move unless it says `?Move` (§8, case 3).
             if self.layouts.any_immovable() && self.layouts.immovable_type(*given) && !wanted.iter().any(|b| b == "?Move") {
@@ -89,6 +88,9 @@ impl Checker<'_> {
         if steers(self, &params, result) {
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{name}` is private to the module that declares it, and here it would be given a type the deriving file chose")));
         }
+        // Only a substitution satisfying the callee's premises justifies
+        // this call. Still record it before the ordered operand loan checks.
+        if !substitutions.is_empty() && crate::compiler::check::core_emit::recording() { crate::compiler::check::core_emit::record_arguments(self.layouts, self.definition, call_span, &self.function_named(name), &substitutions, direct); }
         let edge=CallEdge{definition:sig.definition,substitutions:substitutions.clone()};
         self.sites.push((edge.clone(),(call_span.start,call_span.end)));
         if !self.calls.contains(&edge){self.calls.push(edge);}

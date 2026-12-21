@@ -1,0 +1,10 @@
+import console
+type A:
+    x: U64
+impl A:
+    fn scale<const N: U64>(self: &A) -> U64 where N >= 4:
+        return self.x * N
+fn read<const M: U64>(a: &A) -> U64:
+    return a.scale<M>()
+fn main(console: Console<Write>):
+    console.print_int(read<6>(&A(7)))

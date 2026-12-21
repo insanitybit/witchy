@@ -81,10 +81,28 @@ impl Checker<'_> {
                 let expected = if required.lo == required.hi { show(required.lo) }
                     else { format!("{}..={}", required.lo, required.hi) };
                 let receiver = self.layouts.type_name(ty)?;
+                if let Some(kind) = crate::parser::const_generics::scalar_argument(&receiver) {
+                    return Err(Diagnostic::new("W0402", 0..0, format!("const argument of kind `{kind}` expected {expected}, found {}", show(n))));
+                }
                 return Err(Diagnostic::new("W0402", 0..0, format!(
                     "associated constant `{}.{}` for `{receiver}` expected {expected}, found {}",
                     premise.name, required.item, show(n))));
             }
+        }
+        if let Ty::Param { owner, index } = ty && owner == self.definition
+            && let Some(kind) = crate::parser::const_generics::scalar_bound(&self.bounds[index as usize]) {
+            let (mut lo, mut hi) = (0, if kind == "Bool" { 1 } else { u64::MAX });
+            for p in self.predicates {
+                if p.receiver == ty && p.name == premise.name && p.arguments == arguments
+                    && let Some(range) = &p.interval && range.item == required.item {
+                    lo = lo.max(range.lo);
+                    hi = hi.min(range.hi);
+                }
+            }
+            let name = &self.generics[index as usize];
+            return Err(Diagnostic::new("W0402", 0..0, format!(
+                "const parameter `{name}` expected {}..={}, found {lo}..={hi} under its declared bounds",
+                required.lo, required.hi)));
         }
         let inputs = arguments.iter().map(|ty| match *ty {
             Ty::Param { owner, index } if owner == self.definition => self.generics[index as usize].clone(),

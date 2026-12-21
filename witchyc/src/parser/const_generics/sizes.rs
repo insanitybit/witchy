@@ -13,6 +13,7 @@ pub(super) struct Domain { lo: u64, hi: u64 }
 
 impl Domain {
     pub(super) fn contains(self, n: u64) -> bool { self.lo <= n && n <= self.hi }
+    pub(super) fn endpoints(self) -> (u64, u64) { (self.lo, self.hi) }
 }
 
 #[derive(Clone, Default)]

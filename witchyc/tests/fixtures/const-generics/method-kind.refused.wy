@@ -1,0 +1,11 @@
+import console
+
+type Meter:
+    reading: U64
+
+impl Meter:
+    fn scaled<const BY: U64>(self: &Meter) -> U64:
+        return self.reading * BY
+
+fn main(console: Console<Write>):
+    console.print_int(Meter(reading: 2).scaled<true>())

@@ -12,6 +12,21 @@ use std::collections::BTreeMap;
 /// Between a declaration's name and the numbers of one of its uses, in that use's own name.
 pub(crate) const MARK: &str = "__witchy_n";
 
+/// Compiler-only witness names. No source type can spell one.
+pub(crate) fn scalar_bound(bounds: &[String]) -> Option<&'static str> {
+    bounds.iter().find_map(|b| match b.as_str() {
+        "Witchy#ConstU64" => Some("U64"),
+        "Witchy#ConstBool" => Some("Bool"),
+        _ => None,
+    })
+}
+
+pub(crate) fn scalar_argument(record: &str) -> Option<&'static str> {
+    if record.starts_with("Witchy#U64#") { Some("U64") }
+    else if record.starts_with("Witchy#Bool#") { Some("Bool") }
+    else { None }
+}
+
 fn refuse(at: &Token, message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Diagnostic::new("W0100", at.span.clone(), message) }
 fn word<'a>(token: Option<&'a Token>) -> Option<&'a str> { match token.map(|t| &t.kind) { Some(Kind::Name(name)) => Some(name), _ => None } }
 fn symbol(token: Option<&Token>, wanted: &str) -> bool { matches!(token.map(|t| &t.kind), Some(Kind::Symbol(s)) if *s == wanted) }
@@ -86,6 +101,9 @@ struct Expansion<'a> {
     made: std::collections::BTreeSet<(String, Vec<Value>)>,
     scalar: std::collections::BTreeSet<String>,
     markers: std::collections::BTreeSet<Value>,
+    methods: std::collections::BTreeSet<String>,
+    kinds: [bool; 2],
+    anchor: Option<Token>,
     /// The functions declared without const parameters.
     plain: std::collections::BTreeSet<String>,
     waiting: Vec<(String, Vec<Value>)>,
@@ -107,6 +125,63 @@ impl Expansion<'_> {
             _ => None,
         }
     }
+    fn parameters(&self, declaration: &[Token], open: usize, no_defaults: bool) -> Result<(Vec<Token>, Vec<Parameter>), Diagnostic> {
+        let (close, commas) = list(declaration, open).expect("found above");
+        if let Some(stray) = (close..declaration.len()).find(|i| declares(declaration, *i)) {
+            return Err(refuse(&declaration[stray], "a const parameter belongs to a named declaration or method"));
+        }
+        let mut edges = vec![open];
+        edges.extend(commas);
+        edges.push(close);
+        let mut consts: Vec<Parameter> = Vec::new();
+        let mut first = None;
+        for (index, pair) in edges.windows(2).enumerate() {
+            let parameter = &declaration[pair[0] + 1..pair[1]];
+            if parameter.is_empty() { return Err(refuse(&declaration[pair[0]], "expected a parameter after this separator")); }
+            if word(parameter.first()) != Some("const") {
+                if first.is_some() { return Err(refuse(&parameter[0], "const parameters are written after the type parameters: `<T, const N: U64>`")); }
+                continue;
+            }
+            let Some(name) = word(parameter.get(1)).filter(|_| symbol(parameter.get(2), ":")) else {
+                return Err(refuse(&parameter[0], "a const parameter needs a name and kind"));
+            };
+            let Some(kind @ ("U64" | "Bool")) = word(parameter.get(3)) else {
+                return Err(refuse(&parameter[0], "a const parameter needs U64 or Bool"));
+            };
+            if consts.iter().any(|c| c.name == name) {
+                return Err(refuse(&parameter[1], format!("the const parameter `{name}` is declared twice")));
+            }
+            let default = if parameter.len() == 4 {
+                if consts.last().is_some_and(|p| p.default.is_some()) {
+                    return Err(refuse(&parameter[0], "a required const parameter cannot follow a default"));
+                }
+                None
+            } else {
+                if !symbol(parameter.get(4), "=") || no_defaults {
+                    return Err(refuse(&parameter[0], "a const parameter on an impl or method cannot have a default"));
+                }
+                let expr = &parameter[5..];
+                let (default, given) = if let Some(value) = self.value(expr) {
+                    (DefaultArg::Literal(value), value.kind())
+                } else if expr.len() == 1 && let Some(slot) = consts.iter().position(|c| word(expr.first()) == Some(&c.name)) {
+                    (DefaultArg::Earlier(slot), consts[slot].kind.as_str())
+                } else {
+                    return Err(refuse(&parameter[0], "a const default needs a scalar constant or an earlier const parameter"));
+                };
+                if given != kind { return Err(refuse(&parameter[0], format!("const default for `{name}` expects `{kind}`, got `{given}`"))); }
+                Some(default)
+            };
+            consts.push(Parameter { name: name.to_owned(), kind: kind.to_owned(), default });
+            first.get_or_insert(index);
+        }
+        let first = first.expect("a const parameter was found");
+        // Without them: the type parameters before, or no list at all.
+        let cut = if first == 0 { open..close + 1 } else { edges[first]..close };
+        let mut body: Vec<Token> = declaration[..cut.start].to_vec();
+        body.extend_from_slice(&declaration[cut.end..]);
+        Ok((body, consts))
+    }
+
     /// `tokens` with each use of a pattern (`Grid<3, 2>`, `sum<4>(...)`) as the name of what
     /// is written out for it.
     fn uses(&mut self, tokens: Vec<Token>) -> Result<Vec<Token>, Diagnostic> {
@@ -119,6 +194,9 @@ impl Expansion<'_> {
             let Some(pattern) = word(Some(token)).and_then(|name| self.named.get(name)) else { out.push(token.clone()); at += 1; continue };
             let Kind::Name(name) = &token.kind else { unreachable!() };
             let count = pattern.consts.len();
+            if at > 0 && symbol(tokens.get(at - 1), ".") && self.methods.contains(name) {
+                out.push(token.clone()); at += 1; continue;
+            }
             let typed = name.starts_with(|c: char| c.is_ascii_uppercase());
             let wanted = || format!("`{}` has const parameters, and a use gives each a whole number, a constant or a const parameter of its own: `{}<{}>`", name.split('@').next().unwrap_or(name), name.split('@').next().unwrap_or(name), vec!["4"; count].join(", "));
             let found = if symbol(tokens.get(at + 1), "<") { list(&tokens, at + 1) } else { None };
@@ -175,8 +253,8 @@ impl Expansion<'_> {
                 return Err(refuse(token, format!("const arguments do not meet the size bounds on `{name}`")));
             }
             if self.scalar.contains(name) {
-                if first != 0 { return Err(refuse(token, wanted())); }
-                scalar::call(&mut out, token, &tokens[close], &values);
+                let types = if first == 0 { Vec::new() } else { self.uses(tokens[at + 2..edges[first]].to_vec())? };
+                scalar::call(&mut out, token, &tokens[close], types, &values);
                 self.markers.extend(values);
                 at = close + 1;
                 continue;
@@ -239,31 +317,36 @@ impl Expansion<'_> {
     }
 }
 
+// One declaration or method. Include the block under its header.
+fn declaration_end(tokens: &[Token], at: usize) -> usize {
+    let mut end = at;
+    while end < tokens.len() && !matches!(tokens[end].kind, Kind::Newline | Kind::End) { end += 1; }
+    if matches!(tokens.get(end).map(|t|&t.kind), Some(Kind::Newline)) {
+        end += 1;
+        if matches!(tokens.get(end).map(|t| &t.kind), Some(Kind::Indent)) {
+            let mut depth = 0usize;
+            while end < tokens.len() {
+                match tokens[end].kind { Kind::Indent => depth += 1, Kind::Dedent => depth -= 1, Kind::End => break, _ => {} }
+                end += 1;
+                if depth == 0 { break; }
+            }
+        }
+    }
+    end
+}
+
 /// The program's tokens with each declaration that has const parameters written out for the
 /// numbers it is used with, after the rest. Return even unused pattern names so
 /// a cached library can check whether the expansion could have changed its tokens.
 pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression>) -> Result<(Vec<Token>, Vec<String>), Diagnostic> {
     if !(0..tokens.len()).any(|at| declares(&tokens, at)) { return Ok((tokens, Vec::new())); }
-    let mut expansion = Expansion { constants, scalar: Default::default(), markers: Default::default(), named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
+    let mut expansion = Expansion { constants, anchor: None, kinds: [false; 2], methods: Default::default(), scalar: Default::default(), markers: Default::default(), named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
     let mut kept: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut end_token = None;
     let mut at = 0;
     while at < tokens.len() {
         if matches!(tokens[at].kind, Kind::End) { end_token = Some(tokens[at].clone()); break; }
-        // One declaration: its line, and the block under it.
-        let mut end = at;
-        while !matches!(tokens[end].kind, Kind::Newline | Kind::End) { end += 1; }
-        if matches!(tokens[end].kind, Kind::Newline) {
-            end += 1;
-            if matches!(tokens.get(end).map(|t| &t.kind), Some(Kind::Indent)) {
-                let mut depth = 0usize;
-                loop {
-                    match tokens[end].kind { Kind::Indent => depth += 1, Kind::Dedent => depth -= 1, Kind::End => break, _ => {} }
-                    end += 1;
-                    if depth == 0 { break; }
-                }
-            }
-        }
+        let end = declaration_end(&tokens, at);
         let declaration = &tokens[at..end];
         at = end;
         let mut head = 0;
@@ -272,7 +355,11 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         let open = match keyword { Some("impl") => head + 1, Some(_) => head + 2, None => 0 };
         let listed = keyword.is_some() && symbol(declaration.get(open), "<") && (open + 1..declaration.len()).take_while(|i| !matches!(declaration[*i].kind, Kind::Newline)).any(|i| declares(declaration, i))
             && list(declaration, open).is_some_and(|(close, _)| (open + 1..close).any(|i| declares(declaration, i)));
-        // A method's list is not one: a method has the const parameters of its impl.
+        let rewritten;
+        let declaration = if matches!(keyword, Some("trait" | "impl")) && let Some(methods) = expansion.methods(declaration)? {
+            rewritten = methods;
+            &rewritten[..]
+        } else { declaration };
         let elsewhere = |from: usize| (from..declaration.len()).find(|i| declares(declaration, *i));
         if !listed {
             // Only a free function competes for an unqualified call.
@@ -285,61 +372,12 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
             if let Some(stray) = elsewhere(0) && !(matches!(keyword, Some("trait" | "impl"))
                 && declaration[..stray].iter().rev().take_while(|t| !matches!(t.kind, Kind::Newline))
                     .any(|t| word(Some(t)) == Some("type"))) {
-                return Err(refuse(&declaration[stray], "a const parameter is declared by a function, a type, a trait or an impl, not by a method or a function type: a method has the const parameters of its impl"));
+                return Err(refuse(&declaration[stray], "a const parameter belongs to a named declaration or method"));
             }
             kept.extend_from_slice(declaration);
             continue;
         }
-        let (close, commas) = list(declaration, open).expect("found above");
-        if let Some(stray) = elsewhere(close) {
-            return Err(refuse(&declaration[stray], "a const parameter is declared by a function, a type, a trait or an impl, not by a method or a function type: a method has the const parameters of its impl"));
-        }
-        let mut edges = vec![open];
-        edges.extend(commas);
-        edges.push(close);
-        let mut consts: Vec<Parameter> = Vec::new();
-        let mut first = None;
-        for (index, pair) in edges.windows(2).enumerate() {
-            let parameter = &declaration[pair[0] + 1..pair[1]];
-            if word(parameter.first()) != Some("const") {
-                if first.is_some() { return Err(refuse(&parameter[0], "const parameters are written after the type parameters: `<T, const N: U64>`")); }
-                continue;
-            }
-            let name = word(parameter.get(1)).expect("`declares` found a name");
-            let Some(kind @ ("U64" | "Bool")) = word(parameter.get(3)) else {
-                return Err(refuse(&parameter[0], "a const parameter needs U64 or Bool"));
-            };
-            if consts.iter().any(|c| c.name == name) {
-                return Err(refuse(&parameter[1], format!("the const parameter `{name}` is declared twice")));
-            }
-            let default = if parameter.len() == 4 {
-                if consts.last().is_some_and(|p| p.default.is_some()) {
-                    return Err(refuse(&parameter[0], "a required const parameter cannot follow a default"));
-                }
-                None
-            } else {
-                if !symbol(parameter.get(4), "=") || keyword == Some("impl") {
-                    return Err(refuse(&parameter[0], "expected a const parameter without an impl default"));
-                }
-                let expr = &parameter[5..];
-                let (default, given) = if let Some(value) = expansion.value(expr) {
-                    (DefaultArg::Literal(value), value.kind())
-                } else if expr.len() == 1 && let Some(slot) = consts.iter().position(|c| word(expr.first()) == Some(&c.name)) {
-                    (DefaultArg::Earlier(slot), consts[slot].kind.as_str())
-                } else {
-                    return Err(refuse(&parameter[0], "a const default needs a scalar constant or an earlier const parameter"));
-                };
-                if given != kind { return Err(refuse(&parameter[0], format!("const default for `{name}` expects `{kind}`, got `{given}`"))); }
-                Some(default)
-            };
-            consts.push(Parameter { name: name.to_owned(), kind: kind.to_owned(), default });
-            first.get_or_insert(index);
-        }
-        let first = first.expect("a const parameter was found");
-        // Without them: the type parameters before, or no list at all.
-        let cut = if first == 0 { open..close + 1 } else { edges[first]..close };
-        let mut body: Vec<Token> = declaration[..cut.start].to_vec();
-        body.extend_from_slice(&declaration[cut.end..]);
+        let (body, consts) = expansion.parameters(declaration, open, keyword == Some("impl"))?;
         if keyword == Some("impl") {
             expansion.impls.push(Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], name: None, of: None });
             continue;
@@ -392,19 +430,19 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         };
         expansion.impls[index].of = Some(of);
     }
-    let mut kinds = [false; 2];
     for (name, pattern) in &expansion.named {
         if pattern.scalar(&patterns) {
             expansion.scalar.insert(name.clone());
-            for p in &pattern.consts { kinds[usize::from(p.kind == "Bool")] = true; }
+            expansion.anchor.get_or_insert_with(|| pattern.tokens[pattern.name.unwrap()].clone());
+            for p in &pattern.consts { expansion.kinds[usize::from(p.kind == "Bool")] = true; }
         }
     }
     let mut out = expansion.uses(kept)?;
     expansion.expand(&mut out)?;
-    if let Some(first) = expansion.scalar.first() {
-        let pattern = &expansion.named[first];
-        scalar::declarations(&mut out, &pattern.tokens[pattern.name.unwrap()], kinds, &expansion.markers);
-        for name in &expansion.scalar { scalar::body(&mut out, &expansion.named[name]); }
+    if let Some(at) = expansion.anchor.take() {
+        for name in &expansion.scalar { scalar::body(&mut out, &expansion.named[name], false); }
+        if !expansion.methods.is_empty() { expansion.method_arguments(&mut out)?; }
+        scalar::declarations(&mut out, &at, expansion.kinds, &expansion.markers);
     }
     out.extend(end_token);
     Ok((out, expansion.named.into_keys().collect()))

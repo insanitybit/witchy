@@ -856,6 +856,17 @@ impl<'p> Emitter<'p> {
         if f.bounds.iter().flatten().any(|b| b.contains('\'') && !lifetime_alone(b) && trait_bound(b, &f.generics).is_none()) || f.projections.iter().any(|p| p.ty.names_lifetime()) {
             return out("bound naming a lifetime", f.name.clone());
         }
+        // A constructed predicate can introduce lifetime ties outside
+        // a type parameter's own bounds. The core has no binder for an
+        // arbitrary reborrow or syntax for these receiver constraints.
+        for (receiver, bounds) in &f.predicates {
+            if receiver.names_lifetime() || bounds.iter().any(|b| b.contains('\'')) {
+                return out("bound naming a lifetime", format!("{} where {}", f.name, receiver.render()));
+            }
+            if bounds.iter().any(|b| b.contains('<') && !b.starts_with("#range:")) {
+                return out("bound with type arguments", format!("{} where {}", f.name, receiver.render()));
+            }
+        }
         // A function type's `call` may write what the function value holds into what its `&mut`
         // arguments point at (wasm-references.md, "Flow-sensitive loans").
         // And a function type's result that is a reference borrows from the function value or
@@ -3511,6 +3522,19 @@ mod visited_tests {
             let call = format!("(call Witchy#Const{kind}.#const#VALUE<Param");
             assert!(core.lines().any(|l| l.contains(&call) && l.contains(&format!("index:{slot}"))));
         }
+    }
+
+    #[test]
+    fn constructed_predicates_keep_their_lifetime_scope() {
+        for path in ["higher-ranked/higher-ref.wy", "higher-ranked/forward-static.refused.wy"] {
+            let core = fixture(path);
+            for name in ["run_ref", "pass_ref"] {
+                assert!(core.contains(&format!("{name} outside=bound-naming-a-lifetime")), "{core}");
+            }
+        }
+        let core = fixture("const-generics/method-bound.refused.wy");
+        assert!(core.contains("read outside=generic-callee"), "{core}");
+        assert!(!core.contains("(extern A.scale<"));
     }
 
     #[test]

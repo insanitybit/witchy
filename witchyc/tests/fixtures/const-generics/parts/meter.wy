@@ -1,0 +1,10 @@
+pub trait Meter:
+    fn scale<const N: U64>(self: &Self) -> U64
+    fn count<const W: U64, const FAST: Bool>(self: &Self) -> U64:
+        static if FAST:
+            return self.scale<W>()
+        else:
+            return 1
+
+pub fn delegate<T: Meter, const N: U64>(x: &T) -> U64:
+    return x.count<N, true>()

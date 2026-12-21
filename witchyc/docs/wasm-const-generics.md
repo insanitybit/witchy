@@ -1,6 +1,6 @@
 # Const parameters
 
-A function, a type, a trait or an impl can take a whole number
+A function, a method, a type, a trait or an impl can take a whole number
 (`const N: U64`) or a Boolean (`const ON: Bool`) after the type parameters.
 
 ```
@@ -123,6 +123,31 @@ must type check and respect the declared effects, even if all current
 calls select just one. Emission keeps only the selected statements and
 any reachable continuation, including disposal on that path.
 
+## Method parameters
+
+```
+trait Meter:
+    fn scale<const N: U64>(self: &Self) -> U64
+    fn count<const W: U64, const FAST: Bool>(self: &Self) -> U64:
+        static if FAST:
+            return self.scale<W>()
+        else:
+            return 1
+```
+
+A method can declare a scalar argument after its own type parameters.
+Write `meter.scale<3>()` or forward a value from your generic function.
+A caller of `delegate<T: Meter, const N: U64>(x: &T)` can write
+`delegate<MeterA, 6>(&a)` or let the receiver determine the type with
+`delegate<6>(&a)`. An impl may rename the binder. Its kind, bounds
+and position must match. The receiver selects the method, so a second
+type with a method of the same name cannot make an ordinary type
+argument accept a number. See [method-forward.wy](../tests/fixtures/const-generics/method-forward.wy).
+
+A lower or upper bound on an argument travels with it. For example,
+`where M >= 6` is sufficient to forward `M` to a method requiring at
+least 4. Without the bound this fails even if all existing calls give 6.
+
 ## Layout-dependent declarations
 
 A declaration that still needs separate expansion is a pattern. The compiler writes it out once for
@@ -174,8 +199,10 @@ a `&Ring<3>` and a `&Ring<6>`.
 
 - Const parameters require matching kinds (`not-u64.refused.wy`) and follow the type
   parameters (`before-type.refused.wy`).
-- A method has the const parameters of its impl and declares none
-  (`method.refused.wy`); write a function.
+- Method-local const parameters currently support scalar values, forwarding
+  and simple static conditions. A method-local parameter cannot yet
+  determine an array layout or have a default. Generic methods require
+  static dispatch.
 - An impl cannot be for every length of an array, `impl<const N: U64> Show for [U64; N]`:
   an array's length is not a use the compiler can list. Wrap the array in a type with
   the parameter.

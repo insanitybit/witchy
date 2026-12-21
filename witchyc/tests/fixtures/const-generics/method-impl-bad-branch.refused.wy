@@ -1,0 +1,14 @@
+import console
+import "parts/meter.wy"
+type A:
+    x: U64
+impl Meter for A:
+    fn scale<const M: U64>(self: &A) -> U64:
+        static if M == 5:
+            return true
+        return self.x * M
+fn main(console: Console<Write>):
+    let a = A(7)
+    console.print_int(delegate<A, 6>(&a))
+    console.print_int(a.count<7, false>())
+    console.print_int(a.scale<6>())

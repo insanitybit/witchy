@@ -1,0 +1,28 @@
+import console
+import "parts/meter.wy"
+
+type A:
+    x: U64
+impl Meter for A:
+    fn scale<const M: U64>(self: &A) -> U64:
+        return self.x * M
+
+type B:
+    x: U64
+impl Meter for B:
+    fn scale<const M: U64>(self: &B) -> U64:
+        return self.x * M
+    fn count<const N: U64, const QUICK: Bool>(self: &B) -> U64:
+        static if QUICK:
+            return self.x + N
+        else:
+            return 0
+
+fn main(console: Console<Write>):
+    let a = A(7)
+    let b = B(36)
+    console.print_int(delegate<6>(&a))
+    console.print_int(delegate<B, 6>(&b))
+    console.print_int(a.count<7, false>())
+    console.print_int(b.count<7, false>())
+    console.print_int(a.scale<2 * 3>())
