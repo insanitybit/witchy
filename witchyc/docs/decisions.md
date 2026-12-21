@@ -9608,3 +9608,21 @@ The independent Lean model validates derivations and counterexamples
 from an offline test. The grid covers transitivity, strict denial,
 negative bounds and nontrivial divisors. Source elaboration, general
 inference completeness and target layout remain separate obligations.
+
+## Shared checking of scalar arguments (2026-12-21)
+
+Represent each closed U64 or Bool argument by a compiler-owned type
+with an associated constant. The distinct kinds prevent a Boolean and
+a number from sharing a key. For value-only functions use these
+parameters in one ordinary signature and one checked body. Prove
+impossible static arms absent before checking. Keep other arms even if
+no current call selects them. After substitution inline only the selected
+statements and retain the reachability of cleanup and the continuation.
+Array lengths and dependent declarations still use separate expansion.
+
+In the loan translation an explicit call with no determining operands
+requires the selected function and the arguments in the calling scope.
+Retain a parameter index only under that definition. A qualified
+constant keeps its chosen trait. Each invocation known only by its
+signature remains an external assumption, including calls through
+the internal scalar witnesses.

@@ -1,0 +1,4 @@
+fn unused<const W: U64>() -> Bool:
+    return W
+fn main():
+    return

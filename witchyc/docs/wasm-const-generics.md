@@ -93,9 +93,9 @@ can reach its arm. A Boolean parameter can also be the condition.
 In `static if N <= M`, the first arm can use `M - N` and the other
 arm can use `N - M`. Equality is possible in the first arm, so
 `M - N - 1` there would need a stronger guard.
-Only the selected arm reaches ordinary body checking and emission.
-The compiler checks size operations in the other reachable arm even
-when no caller selects it. Target conditions are selected first.
+Target conditions are selected first. The compiler checks size
+operations under the assumptions of each possible arm, even when
+no caller selects that arm. Only the selected arm runs.
 
 ## Defaults
 
@@ -109,9 +109,23 @@ Use `true` and `false` for a Boolean parameter. Even when an argument
 has a default, writing an argument of the wrong kind is an error.
 See `const-generics/flags.wy` and `const-generics/default-width.wy`.
 
-## Each use is a declaration of its own
+## Scalar arguments
 
-A declaration with const parameters is a pattern. The compiler writes it out once for
+A function using its const parameters as values can have a single
+generic body. For example, `pick<2>(40)` and `pick<99, false>(42)`
+in [scalar.wy](../tests/fixtures/const-generics/scalar.wy) share a
+definition. Each argument has its own kind and value in the instance
+key. A caller in another module can omit a trailing default.
+
+The checker checks these bodies even without callers. A static arm
+excluded by the declared premises can be omitted. Both possible arms
+must type check and respect the declared effects, even if all current
+calls select just one. Emission keeps only the selected statements and
+any reachable continuation, including disposal on that path.
+
+## Layout-dependent declarations
+
+A declaration that still needs separate expansion is a pattern. The compiler writes it out once for
 each list of values the program uses it with, before it parses anything
 (`src/parser/const_generics.rs`), and what it writes is an ordinary declaration:
 `Ring<3>` is a record with an array of 3, and `Ring<6>` another. So:
@@ -125,8 +139,9 @@ each list of values the program uses it with, before it parses anything
   use has the number in hand: `requires row < H` is `row < 2` for a `Grid<3, 2>`
   (`mixed.wy`, `contract-unmet.refused.wy`).
 - A message names a use as it is written, `Ring<3>`.
-- A pattern nothing uses is not checked past its header: there is no number to check it
-  with.
+- The compiler checks size expressions in unused patterns too. Checking
+  their remaining body still requires an instantiation. This limit also
+  applies to functions that use further const applications in their body.
 
 A use inside a pattern is written out with it, so patterns may use one another and
 themselves (`square<N>` returns a `Grid<U64, N, N>`). A program writes patterns out at most

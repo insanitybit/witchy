@@ -1,0 +1,5 @@
+pub fn adjust<const BY: U64, const UP: Bool = true>(x: U64) -> U64:
+    static if UP:
+        return x + BY
+    else:
+        return x - BY

@@ -1,0 +1,5 @@
+import console
+import "parts/offset.wy"
+fn main(console: Console<Write>):
+    console.print_int(adjust<2>(40))
+    console.print_int(adjust<1, false>(43))

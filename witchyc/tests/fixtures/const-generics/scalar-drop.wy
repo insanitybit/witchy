@@ -1,0 +1,15 @@
+import console
+type Loud:
+    out: Console<Write>
+impl Discard for Loud:
+    fn discard(self: Loud):
+        let Loud(out) = self
+        out.print_int(41)
+fn count<const FAST: Bool>(x: Loud, n: U64):
+    static if FAST:
+        x.out.print_int(n)
+        return
+    else:
+        x.out.print_int(n + 2)
+fn main(console: Console<Write>):
+    count<true>(Loud(console), 42)

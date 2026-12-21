@@ -217,6 +217,7 @@ enum Action {
 
 #[derive(Default)]
 struct Arm {
+    reachable: bool,
     body: Range<usize>,
     edits: Vec<Edit>,
 }
@@ -230,6 +231,27 @@ fn compare(x: u64, op: &str, y: u64) -> bool {
         "==" => x == y, "!=" => x != y, "<" => x < y,
         "<=" => x <= y, ">" => x > y, ">=" => x >= y,
         _ => unreachable!("checked comparison"),
+    }
+}
+
+// In a shared body, eliminate only branches ruled out by the
+// declaration or enclosing arm. Preserve the other conditions for
+// specialization. Work from right to left so all ranges remain valid.
+pub(super) fn reachable(ts: &mut Vec<Token>, edits: &[Edit]) {
+    for edit in edits.iter().rev() {
+        let Action::Select { arms, .. } = &edit.action else { continue };
+        if let Some(skipped) = arms.iter().position(|a| !a.reachable) {
+            let chosen = &arms[1-skipped];
+            let mut body = ts[chosen.body.clone()].to_vec();
+            reachable(&mut body, &chosen.edits);
+            ts.splice(edit.range.clone(), body);
+        } else {
+            for arm in arms.iter().rev().filter(|a| !a.edits.is_empty()) {
+                let mut body = ts[arm.body.clone()].to_vec();
+                reachable(&mut body, &arm.edits);
+                ts.splice(arm.body.clone(), body);
+            }
+        }
     }
 }
 
@@ -357,6 +379,9 @@ impl Branches<'_> {
             let mut arms = [Arm::default(), Arm::default()];
             start = colon + 2;
             for (i, arm) in arms.iter_mut().enumerate() {
+                let mut local = domains.clone();
+                arm.reachable = local.assume(&left, op, &right, i == 0)
+                    .ok_or_else(|| refuse(at, "size guard exceeds the arithmetic budget"))?;
                 if i == 1 {
                     let keyword = start + usize::from(word(ts.get(start)) == Some("static"));
                     if word(ts.get(keyword)) != Some("else") { break; }
@@ -366,8 +391,7 @@ impl Branches<'_> {
                     start = keyword + 3;
                 }
                 let close = super::super::static_if::block(ts, start, at)?;
-                let mut local = domains.clone();
-                if local.assume(&left, op, &right, i == 0).ok_or_else(|| refuse(at, "size guard exceeds the arithmetic budget"))? {
+                if arm.reachable {
                     arm.body = start + 1..close;
                     arm.edits = self.block(&ts[arm.body.clone()], &local, depth + 1)?;
                 }

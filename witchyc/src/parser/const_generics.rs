@@ -1,9 +1,9 @@
-//! Const parameters (`fn sum<const N: U64>`, `type Grid<const W: U64, const H: U64>`,
-//! docs/wasm-const-generics.md): a declaration with one is a pattern, written out once for
-//! each list of scalar values it is used with, before anything is parsed. So `Grid<3, 2>` is a type
-//! of its own, with arrays of lengths the checker knows and proofs over those numbers, and
-//! nothing after this file knows of const parameters.
+//! Const parameters (`fn sum<const N: U64>`, `type Grid<const W: U64, const H: U64>`).
+//! Use typed witnesses for value-only functions. Where layouts still
+//! depend on expansion, write one declaration per list of arguments.
+//! Both paths validate the same scalar kinds and size constraints.
 pub(super) mod sizes;
+mod scalar;
 
 use super::{Diagnostic, Kind, Token};
 use crate::ast::Expression;
@@ -84,6 +84,8 @@ struct Expansion<'a> {
     named: BTreeMap<String, Pattern>,
     impls: Vec<Pattern>,
     made: std::collections::BTreeSet<(String, Vec<Value>)>,
+    scalar: std::collections::BTreeSet<String>,
+    markers: std::collections::BTreeSet<Value>,
     /// The functions declared without const parameters.
     plain: std::collections::BTreeSet<String>,
     waiting: Vec<(String, Vec<Value>)>,
@@ -172,6 +174,13 @@ impl Expansion<'_> {
             if !pattern.domains.admits(&values) {
                 return Err(refuse(token, format!("const arguments do not meet the size bounds on `{name}`")));
             }
+            if self.scalar.contains(name) {
+                if first != 0 { return Err(refuse(token, wanted())); }
+                scalar::call(&mut out, token, &tokens[close], &values);
+                self.markers.extend(values);
+                at = close + 1;
+                continue;
+            }
             let instance = named(name, &values);
             out.push(Token { kind: Kind::Name(instance.clone()), span: token.span.start..tokens[close].span.end });
             // The type arguments written before the numbers stay, as a list of their own.
@@ -235,7 +244,7 @@ impl Expansion<'_> {
 /// a cached library can check whether the expansion could have changed its tokens.
 pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression>) -> Result<(Vec<Token>, Vec<String>), Diagnostic> {
     if !(0..tokens.len()).any(|at| declares(&tokens, at)) { return Ok((tokens, Vec::new())); }
-    let mut expansion = Expansion { constants, named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
+    let mut expansion = Expansion { constants, scalar: Default::default(), markers: Default::default(), named: BTreeMap::new(), impls: Vec::new(), made: Default::default(), plain: Default::default(), waiting: Vec::new() };
     let mut kept: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut end_token = None;
     let mut at = 0;
@@ -383,8 +392,20 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         };
         expansion.impls[index].of = Some(of);
     }
+    let mut kinds = [false; 2];
+    for (name, pattern) in &expansion.named {
+        if pattern.scalar(&patterns) {
+            expansion.scalar.insert(name.clone());
+            for p in &pattern.consts { kinds[usize::from(p.kind == "Bool")] = true; }
+        }
+    }
     let mut out = expansion.uses(kept)?;
     expansion.expand(&mut out)?;
+    if let Some(first) = expansion.scalar.first() {
+        let pattern = &expansion.named[first];
+        scalar::declarations(&mut out, &pattern.tokens[pattern.name.unwrap()], kinds, &expansion.markers);
+        for name in &expansion.scalar { scalar::body(&mut out, &expansion.named[name]); }
+    }
     out.extend(end_token);
     Ok((out, expansion.named.into_keys().collect()))
 }

@@ -1,0 +1,13 @@
+import console
+fn pick<const N: U64, const ENABLED: Bool = true>(x: U64) -> U64:
+    static if ENABLED:
+        static if N <= 20:
+            return N + x
+        static else:
+            return N
+    else:
+        return x
+fn main(console: Console<Write>):
+    console.print_int(pick<2>(40))
+    console.print_int(pick<42>(10))
+    console.print_int(pick<99, false>(42))

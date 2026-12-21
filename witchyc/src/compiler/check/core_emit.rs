@@ -73,6 +73,13 @@ pub(super) enum Counted { Shared, Unique, Write, Move, Dispose }
 pub(super) fn record_loan(what: Counted) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.counting[what as usize] += 1; });
 }
+#[derive(Clone, PartialEq)]
+enum Argument {
+    Concrete(String),
+    // An index has a meaning only within the calling definition.
+    Parameter(u32),
+}
+
 /// What the checker settled, as types are written (a type's number may differ in the copy of the
 /// declarations the emitter reads): the type of each call and variant, by where it is written,
 /// and the type arguments of each call of a generic function, by that and the function's name.
@@ -83,7 +90,8 @@ struct Settled {
     // another instance. Identify the expression within its function.
     conversions: Vec<(FunctionId, a::Expr, Option<Conversion>)>,
     types: BTreeMap<(usize, usize), Option<String>>,
-    arguments: BTreeMap<((usize, usize), String), Option<Vec<String>>>,
+    arguments: BTreeMap<(FunctionId, (usize, usize), String), Option<Vec<Argument>>>,
+    direct: BTreeMap<(FunctionId, (usize, usize)), Option<String>>,
     /// The call the checker read a method call, `v[i]`, `&v[i]` or an operator as.
     calls: BTreeMap<((usize, usize), bool), Option<a::Expr>>,
     /// The statements the checker read a `for` over a container or a sequence as.
@@ -172,9 +180,18 @@ pub(super) fn record_type(layouts: &Types, at: &std::ops::Range<usize>, ty: Ty) 
     let Ok(written) = layouts.type_name(ty) else { return };
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { settle(&mut r.settled.types, (at.start, at.end), written); });
 }
-pub(super) fn record_arguments(layouts: &Types, call: &std::ops::Range<usize>, name: &str, given: &[Ty]) {
-    let Ok(written) = given.iter().map(|t| layouts.type_name(*t)).collect::<Result<Vec<_>>>() else { return };
-    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { settle(&mut r.settled.arguments, ((call.start, call.end), name.to_string()), written); });
+pub(super) fn record_arguments(layouts: &Types, owner: FunctionId, call: &std::ops::Range<usize>, name: &str, given: &[Ty], direct: bool) {
+    let at = (call.start, call.end);
+    let written = given.iter().map(|t| match *t {
+        Ty::Param { owner: f, index } if f == owner => Some(Argument::Parameter(index)),
+        _ => layouts.type_name(*t).ok().map(Argument::Concrete),
+    }).collect::<Option<Vec<_>>>();
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
+        if direct { settle(&mut r.settled.direct, (owner, at), name.to_string()); }
+        let key = (owner, at, name.to_string());
+        if let Some(written) = written { settle(&mut r.settled.arguments, key, written); }
+        else { r.settled.arguments.insert(key, None); }
+    });
 }
 /// `lent`: the reading of `&v[i]` or `&mut v[i]`, which some messages place where `v[i]` is.
 pub(super) fn record_call(at: &std::ops::Range<usize>, lent: bool, call: &a::Expr) {
@@ -1298,9 +1315,16 @@ impl<'e, 'p> Body<'e, 'p> {
     /// The type arguments the checker gave the call being lowered.
     fn settled_arguments(&mut self, key: &str) -> Option<Vec<Ty>> {
         let at = *self.calls.last()?;
-        let written = self.e.settled.arguments.get(&(at, key.to_string()))?.clone()?;
+        let written = self.e.settled.arguments.get(&(self.owner, at, key.to_string()))?.clone()?;
         // A brand is a type no source can write: a record of no fields, equal only to itself.
-        written.iter().map(|t| {
+        written.iter().map(|arg| {
+            let t = match arg {
+                Argument::Parameter(index) => {
+                    self.generics.get(*index as usize)?;
+                    return Some(Ty::Param { owner: self.owner, index: *index });
+                }
+                Argument::Concrete(t) => t,
+            };
             if t.starts_with("Brand#") {
                 if let Some(brand) = self.e.brands.get(t) { return Some(*brand); }
                 let brand = self.e.layouts.brand(t.clone());
@@ -2304,6 +2328,17 @@ impl<'e, 'p> Body<'e, 'p> {
             a::Expression::Call(callee, args) => {
                 self.calls.push((e.span.start, e.span.end));
                 let expected = self.settled(&e.span).or(expected);
+                // Neither a zero-operand associated constant nor an explicit
+                // scalar witness can be recovered from the value arguments.
+                // Use the selected function and its scoped substitution together.
+                if (matches!(&callee.kind, a::Expression::Name(n) if n.ends_with('>') && self.lookup(n).is_none())
+                    || matches!(&callee.kind, a::Expression::Field(_, m) if m.contains("#const#")))
+                    && let Some(selected) = self.e.settled.direct.get(&(self.owner, (e.span.start, e.span.end))) {
+                    let key = selected.clone().ok_or_else(|| Out { reason: "generic callee", detail: "conflicting call targets".into() })?;
+                    let made = self.invoke(&key, None, args, expected);
+                    self.calls.pop();
+                    return made;
+                }
                 let read = self.read_as(e, false).filter(|read| matches!(&read.kind, a::Expression::Call(to, _) if matches!(to.kind, a::Expression::Name(_))) && (matches!(callee.kind, a::Expression::Field(..)) || matches!(&callee.kind, a::Expression::Name(n) if self.lookup(n).is_some())));
                 let (began, made, stored) = (self.pending.len(), self.locals.len(), self.stored.len());
                 let made = match self.call(callee, args, expected) {
@@ -2814,6 +2849,8 @@ impl<'e, 'p> Body<'e, 'p> {
         let owner = sig.definition;
         let mut targs: Vec<Option<Ty>> = match self.settled_arguments(key) {
             Some(given) if given.len() == sig.generics.len() => given.into_iter().map(Some).collect(),
+            _ if self.calls.last().is_some_and(|at| self.e.settled.direct.contains_key(&(self.owner, *at))) =>
+                return out("generic callee", format!("{key}: type arguments not settled")),
             _ => vec![None; sig.generics.len()],
         };
         let mut ops = Vec::new();
@@ -3459,6 +3496,21 @@ mod visited_tests {
         assert!(!core.contains("(extern #refine#"));
         assert!(!core.contains("(extern convert"));
         assert!(fixture("refinements/free.refused.wy").contains("main outside=refinement-constructor"));
+    }
+
+    #[test]
+    fn explicit_calls_retain_the_checked_constant_and_scoped_argument() {
+        let core = fixture("associated-constants/collision.wy");
+        assert_eq!(core.matches("(call First.#const#WIDTH<Param").count(), 1);
+        assert_eq!(core.matches("(call Second.#const#WIDTH<Param").count(), 1);
+        let core = fixture("const-generics/scalar.wy");
+        assert_eq!(core.matches(";; function pick core=").count(), 1);
+        assert!(core.contains("(call pick<Witchy#U64#2,Witchy#Bool#T> "));
+        assert!(core.contains("(call pick<Witchy#U64#99,Witchy#Bool#F> "));
+        for (kind, slot) in [("U64", 0), ("Bool", 1)] {
+            let call = format!("(call Witchy#Const{kind}.#const#VALUE<Param");
+            assert!(core.lines().any(|l| l.contains(&call) && l.contains(&format!("index:{slot}"))));
+        }
     }
 
     #[test]

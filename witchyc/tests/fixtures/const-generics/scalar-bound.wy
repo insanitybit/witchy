@@ -1,0 +1,8 @@
+import console
+fn from<const N: U64>(n: U64) -> U64 where N >= 4:
+    static if N >= 4:
+        return n + N
+    else:
+        return false
+fn main(console: Console<Write>):
+    console.print_int(from<4>(38))

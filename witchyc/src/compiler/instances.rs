@@ -624,8 +624,14 @@ impl Builder {
         Ok(value)
     }
 
-    fn block(&mut self, body: &mut [Stmt], owner: FunctionId, args: &[Ty]) -> Result<()> {
-        for statement in body {
+    // Return whether control leaves the block on every path. A static
+    // branch becomes just its chosen statements. If they leave, no call
+    // in the following suffix is reachable in this instance.
+    fn block(&mut self, body: &mut Vec<Stmt>, owner: FunctionId, args: &[Ty]) -> Result<bool> {
+        let mut selected = Vec::new();
+        let mut end = None;
+        for (i, statement) in body.iter_mut().enumerate() {
+            let mut leaves = matches!(statement, Stmt::Return(..) | Stmt::Break | Stmt::Continue | Stmt::Trap(_));
             match statement {
                 Stmt::Set(_, e) | Stmt::Eval(e) | Stmt::Return(e, ..) => self.expr(e, owner, args)?,
                 Stmt::StorePlace(_, p, _, e) | Stmt::Replace(_, p, e) => {
@@ -644,14 +650,18 @@ impl Builder {
                             && let (Value::U64(a), Value::U64(b)) = (&left.kind, &right.kind) {
                             condition.kind = Value::Bool(super::static_eval::comparison(*op, *a, *b)?);
                         }
-                        match condition.kind {
-                            Value::Bool(true) => no.clear(),
-                            Value::Bool(false) => yes.clear(),
+                        let chosen = match condition.kind {
+                            Value::Bool(true) => yes,
+                            Value::Bool(false) => no,
                             _ => return Err(error("associated condition must be a closed Bool after substitution")),
-                        }
+                        };
+                        leaves = self.block(chosen, owner, args)?;
+                        selected.push((i, std::mem::take(chosen)));
+                    } else {
+                        let left = self.block(yes, owner, args)?;
+                        let right = self.block(no, owner, args)?;
+                        leaves = left && right;
                     }
-                    self.block(yes, owner, args)?;
-                    self.block(no, owner, args)?;
                 }
                 Stmt::While(condition, body, _) => {
                     self.expr(condition, owner, args)?;
@@ -659,16 +669,37 @@ impl Builder {
                 }
                 Stmt::Match { value, arms } => {
                     self.expr(value, owner, args)?;
+                    leaves = !arms.is_empty();
                     for arm in arms {
                         arm.payload = self.types.substitute(arm.payload, owner, args)?;
-                        self.block(&mut arm.body, owner, args)?;
+                        leaves &= self.block(&mut arm.body, owner, args)?;
                     }
                 }
                 Stmt::Break | Stmt::Continue | Stmt::Expire(_) | Stmt::Trap(_) => {}
             }
+            if leaves { end = Some(i + 1); break; }
         }
-        Ok(())
+        if let Some(len) = end { body.truncate(len); }
+        if !selected.is_empty() { flatten(body, selected); }
+        Ok(end.is_some())
     }
+}
+
+// Move each statement at most once, including for many consecutive
+// static conditions. Keep already-checked expirations and cleanup in order.
+fn flatten(body: &mut Vec<Stmt>, selected: Vec<(usize, Vec<Stmt>)>) {
+    let count = body.len() - selected.len() + selected.iter().map(|(_, arm)| arm.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(count);
+    let mut original = std::mem::take(body).into_iter();
+    let mut start = 0;
+    for (at, mut arm) in selected {
+        out.extend(original.by_ref().take(at - start));
+        original.next();
+        out.append(&mut arm);
+        start = at + 1;
+    }
+    out.extend(original);
+    *body = out;
 }
 /// Shared suspension validation and concrete instance selection for both targets.
 pub(super) fn prepare(mut p:Program)->Result<Plan>{

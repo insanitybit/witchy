@@ -1,0 +1,9 @@
+import console
+fn count<const FAST: Bool>(out: &Console<Write>, n: U64) -> U64 noblock:
+    static if FAST:
+        return n
+    else:
+        out.print_int(1)
+        return n + 2
+fn main(console: Console<Write>):
+    console.print_int(count<true>(&console, 42))

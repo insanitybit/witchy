@@ -1,0 +1,7 @@
+fn f<const N: U64>() -> U64:
+    static if N == 4:
+        return 4
+    else:
+        return false
+fn main():
+    let value = f<4>()
