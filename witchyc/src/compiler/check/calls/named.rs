@@ -12,6 +12,21 @@ impl Checker<'_> {
         args: &[a::Expr],
         expected: Option<Ty>,
     ) -> Result<(Ty, Value)> {
+        self.apply_named(name, name_span, call_span, args, expected, None)
+    }
+
+    /// A named constant in a clause uses the same signature, visibility,
+    /// substitutions and premises as a body read. It has no evaluated
+    /// operands and adds no call edge, loan, effect or contract site.
+    pub(in crate::compiler::check) fn clause_scalar(&mut self, name: &str, at: &Range<usize>,
+        receiver: Ty, inputs: Vec<Ty>) -> Result<Option<Ty>> {
+        let (_, Value::Call(call)) = self.apply_named(name, at, at, &[], None, Some((receiver, inputs)))?
+            else { return Ok(None) };
+        Ok(self.scalar_slot(name, receiver, &call))
+    }
+
+    fn apply_named(&mut self, name: &str, name_span: &Range<usize>, call_span: &Range<usize>,
+        args: &[a::Expr], expected: Option<Ty>, clause: Option<(Ty, Vec<Ty>)>) -> Result<(Ty, Value)> {
         let sig = self
             .signatures
             .get(&self.function_named(name))
@@ -66,8 +81,11 @@ impl Checker<'_> {
             let shown = self.layouts.type_name(pointee.ty()).unwrap_or_default();
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("a `{shown}` is disposed of where its scope ends, in place, and its `discard` runs then: it is not called by name")));
         }
-        let this=self.static_self(name,call_span);
-        let given=self.written_types(name,call_span);
+        let proof_only = clause.is_some();
+        let (this, given) = match clause {
+            Some((this, inputs)) => (Some(this), (!inputs.is_empty()).then_some(inputs)),
+            None => (self.static_self(name,call_span), self.written_types(name,call_span)),
+        };
         let direct = this.is_some() || given.is_some();
         let substitutions=self.infer_call(sig,args,expected,this,given,0,&mut 0)?;
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
@@ -99,6 +117,15 @@ impl Checker<'_> {
         // round 6: `poke_it<X: Poke>(&mut (*self).t)` wrote the sealed `Token`).
         if steers(self, &params, result) {
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{name}` is private to the module that declares it, and here it would be given a type the deriving file chose")));
+        }
+        if proof_only {
+            if !sig.required || !name.contains(".#const#") || sig.contracted || !params.is_empty()
+                || !matches!(result, Ty::U64 | Ty::Bool) {
+                return Err(Diagnostic::new("W0401", call_span.clone(), "expected an associated scalar in this clause"));
+            }
+            return Ok((result, Value::Call(InstanceCall { definition: sig.definition, instance: None,
+                contract_site: None, substitutions, args: Vec::new(), result,
+                at: (call_span.start as u32, call_span.end as u32) })));
         }
         // Only a substitution satisfying the callee's premises justifies
         // this call. Still record it before the ordered operand loan checks.

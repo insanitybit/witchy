@@ -3,6 +3,17 @@ use super::*;
 
 impl Checker<'_> {
     pub(super) fn expr_inner(&mut self, expr: &a::Expr, expected: Option<Ty>) -> Result<Expr> {
+        // A scoped local can hide the syntactic receiver before
+        // constant lifting. Do not treat the qualifier as a field.
+        if let a::Expression::Field(base, label) = &expr.kind
+            && let Some((head, item)) = label.strip_prefix("#from#").and_then(|s| s.rsplit_once('#')) {
+            let message = match &base.kind {
+                a::Expression::Name(n) if self.scope.contains_key(n) =>
+                    format!("a local hides `{n}` in the qualified associated constant `({n} as {head}).{item}`"),
+                _ => format!("no associated constant `{item}` declared by `{head}`"),
+            };
+            return Err(Diagnostic::new("W0401", expr.span.clone(), message));
+        }
         if let Some((call, brand)) = self.opening && std::ptr::eq(call, expr) { self.fresh_for = Some(brand); }
         // `brand value as name:` (parser): the value is a call of a function with a `Fresh` type
         // parameter, which gets a brand new at this opening (docs/design-brands.md).

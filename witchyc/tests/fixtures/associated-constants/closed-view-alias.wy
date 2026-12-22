@@ -1,0 +1,14 @@
+import console
+trait Layout:
+    const WIDTH: U64
+type Packet:
+    tag: Bool
+impl Layout for &Packet:
+    const WIDTH: U64 = 2
+impl Layout for &mut Packet:
+    const WIDTH: U64 = 40
+type Bytes<'a> = [U8; (&'a Packet as Layout).WIDTH]
+fn length<'a>(x: Bytes<'a>) -> U64:
+    return x.len()
+fn main(out: Console<Write>):
+    out.print_int(length([1, 2]) + (&mut Packet as Layout).WIDTH)

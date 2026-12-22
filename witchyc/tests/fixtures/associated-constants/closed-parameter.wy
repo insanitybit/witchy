@@ -1,0 +1,14 @@
+import console
+trait Size:
+    const WIDTH: U64
+type Tag<T>:
+    data: T
+impl<T> Size for Tag<T>:
+    const WIDTH: U64 = 2
+fn width<T>(x: T) -> U64:
+    ensures result == (Tag<T> as Size).WIDTH
+    let _ = x
+    return (Tag<T> as Size).WIDTH
+fn main(out: Console<Write>):
+    let pair = [1; (Tag<Bool> as Size).WIDTH]
+    out.print_int(width(true) + pair.len())

@@ -1,0 +1,13 @@
+import console
+trait Layout<K = Bool>:
+    const WIDTH: U64
+type Packet:
+    tag: Bool
+impl Layout<Bool> for Packet:
+    const WIDTH: U64 = 2
+impl Layout<U64> for Packet:
+    const WIDTH: U64 = 40
+fn good() -> U64:
+    return (Packet as Layout<U64>).FOO
+fn main(out: Console<Write>):
+    out.print_int(good())

@@ -1,0 +1,1 @@
+ensures result == (Packet as Layout<U64>).FAST

@@ -1,0 +1,1 @@
+(Tag as Size).WIDTH or (Tag as Size<U64>).WIDTH

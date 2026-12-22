@@ -971,6 +971,8 @@ fn check_bodies(
                     if let Some(name) = checker.layouts.nominal(target) { checker.for_reach.remove(name); }
                 }
             }
+            let clauses = checker.contract_constants(f)?;
+            let f = clauses.as_ref().unwrap_or(f);
             effects.push(crate::compiler::effects::Facts::of(f, &sig.predicates));
             if f.required {
                 // A trait method: a signature only. Each call is replaced by the implementing type's

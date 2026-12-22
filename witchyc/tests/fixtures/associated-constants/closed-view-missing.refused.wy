@@ -1,0 +1,13 @@
+import console
+trait Layout:
+    const WIDTH: U64
+type Packet:
+    tag: Bool
+impl Layout for &Packet:
+    const WIDTH: U64 = 2
+fn width() -> U64:
+    ensures result == (&mut Packet as Layout).WIDTH
+    return (&mut Packet as Layout).WIDTH
+fn main(out: Console<Write>):
+    let a = [1; (&Packet as Layout).WIDTH]
+    out.print_int(width() + a.len())

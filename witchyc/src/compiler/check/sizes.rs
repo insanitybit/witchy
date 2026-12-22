@@ -97,6 +97,9 @@ impl Checker<'_> {
                 {
                     return self.size_form(*receiver);
                 }
+                if c.result == Ty::U64 && let Some(value) = self.selected_scalar(c) {
+                    return self.size_form(value);
+                }
                 // A comparison with T.WIDTH narrows exactly the layout
                 // slot for the read chosen by static method resolution.
                 // Matching source spelling alone loses the trait inputs.

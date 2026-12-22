@@ -436,7 +436,12 @@ impl Impls {
             return equation.instantiate(types, given, family);
         }
         if !family.is_empty() { return Err(error(format!("unexpected arguments for associated type `{name}`"))); }
-        let Some((_, written)) = found.outputs.iter().find(|(output, _)| output == name) else { return Err(error(format!("`{shown}` has no associated type `{name}`"))) };
+        let Some((_, written)) = found.outputs.iter().find(|(output, _)| output == name) else {
+            if let Some((item, kind)) = super::methods::scalar(name) {
+                return Err(error(format!("this application of `{shown}` needs a declaration of `const {item}: {kind}`")));
+            }
+            return Err(error(format!("`{shown}` has no associated type `{name}`")));
+        };
         types.substitute(*written, IMPL, &given)
     }
 }

@@ -1,0 +1,7 @@
+import console
+import "parts/closed-private-receiver.wy"
+fn run() -> U64:
+    ensures result == (Packet as Layout).WIDTH
+    return 42
+fn main(out: Console<Write>):
+    out.print_int(run())

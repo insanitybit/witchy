@@ -9,6 +9,8 @@ use super::{
 };
 use std::ops::Range;
 
+mod nominal;
+
 type Entry = (Function, Range<usize>);
 type Table = BTreeMap<String, Entry>;
 
@@ -193,7 +195,6 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
     // Visit it under the same binders as the surrounding signature.
     for d in &mut program.declarations {
         let mut function = |f: &mut Function, outer: Option<(&[String], &[Vec<String>])>, this: Option<(&str, &str)>| {
-            if f.generics.is_empty() && outer.is_none() && this.is_none() { return Ok(()); }
             // A contract may link a read in the body to a parameter
             // or the result without mentioning an array. Collect the
             // same receiver/item path under the same binders. Projection
@@ -204,15 +205,23 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
                 let mut field = |e: &mut a::Expr| {
                     if let E::Field(base, label) = &e.kind && let E::Name(root) = &base.kind
                         && (contract || label.starts_with("#static#")) {
-                        let key = label.rsplit('#').next().unwrap_or(label);
-                        fields.insert(format!("{root}.#extent#{key}"));
+                        let label = label.strip_prefix("#static#").unwrap_or(label);
+                        let (head, key) = label.strip_prefix("#from#").and_then(|s| s.rsplit_once('#'))
+                            .map_or((None, label), |(h, key)| (Some(super::bound_name(h).to_owned()), key));
+                        fields.insert((head, root.clone(), key.to_owned()));
                     }
                     false
                 };
                 f.clauses(&mut |expr, _| expr.visit_mut(&mut field));
                 for stmt in &mut f.body { stmt.visit_exprs_mut(&mut field); }
-                for path in fields {
-                    let ty = Type::Named(path, vec![]);
+                for (head, root, key) in fields {
+                    // Even a closed receiver can implement two traits
+                    // with this name. Demand an output on the written
+                    // trait only. Selection checks its inputs later.
+                    let ty = match head {
+                        Some(name) => Type::Named(format!("#as:#extent#{key}"), vec![Type::Named(root, vec![]), Type::Named(name, vec![])]),
+                        None => Type::Named(format!("{root}.#extent#{key}"), vec![]),
+                    };
                     if let Some((names, bs)) = outer { read(vec![&ty], names, bs, None); }
                     read(vec![&ty], &f.generics, &f.bounds, this);
                 }
@@ -233,16 +242,19 @@ fn demands(program: &mut a::Program) -> Result<Sizes, Diagnostic> {
         };
         match d {
             D::Function(f) => function(f, None, None)?,
-            D::Record { name, .. } | D::Sum { name, .. } | D::Alias { name, .. } => {
-                if let Some(data) = program.data_bounds.iter().find(|a| a.name == *name) {
-                    let fields = match d {
-                        D::Record { fields, .. } => fields.iter().map(|(_, t)| t).collect(),
-                        D::Sum { variants, .. } => variants.iter().filter_map(|(_, t)| t.as_ref()).collect(),
-                        D::Alias { ty, .. } => vec![&*ty],
-                        _ => unreachable!(),
-                    };
+            D::Record { name, .. } | D::Sum { name, .. } | D::Alias { name, .. } if layouts => {
+                let data = program.data_bounds.iter().find(|a| a.name == *name);
+                let fields = match d {
+                    D::Record { fields, .. } => fields.iter().map(|(_, t)| t).collect(),
+                    D::Sum { variants, .. } => variants.iter().filter_map(|(_, t)| t.as_ref()).collect(),
+                    D::Alias { ty, .. } => vec![&*ty],
+                    _ => unreachable!(),
+                };
+                if let Some(data) = data {
                     read(fields, &data.parameters, &data.bounds, None);
                     for (ty, _) in &data.predicates { read(vec![ty], &data.parameters, &data.bounds, None); }
+                } else {
+                    read(fields, &[], &[], None);
                 }
             }
             D::Trait { name, methods, constraints, .. } => {
@@ -286,6 +298,7 @@ pub(in crate::compiler) fn scalar(name: &str) -> Option<(&str, &'static str)> {
 }
 
 pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
+    nominal::qualify(program)?;
     let mut tables = BTreeMap::new();
     let mut items = BTreeSet::new();
     let sizes = demands(program)?;
@@ -507,7 +520,7 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
                 .strip_prefix("#from#")
                 .and_then(|s| s.rsplit_once('#'))
                 .map_or((None, item_name), |(owner, key)| (Some(owner), key));
-            if !items.contains(key)
+            if (qualification.is_none() && !items.contains(key))
                 || !matches!(&root.kind,E::Name(owner) if !scope.contains(owner))
             {
                 return false;

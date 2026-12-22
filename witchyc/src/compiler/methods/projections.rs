@@ -271,6 +271,10 @@ impl Written {
                     }
                 }
                 let Some(choice) = found else {
+                    // A qualified size can name an implementation on
+                    // a concrete receiver without a local bound. Type
+                    // formation checks the full application in scope.
+                    if name.starts_with("#as:#extent#") { return Ok(()); }
                     return Err(super::missing_projection(ty, at));
                 };
                 *ty = if choice.bound { self.expand(&choice.value, at, state)? } else { choice.value.clone() };
@@ -991,6 +995,23 @@ impl<'a> Uses<'a, '_> {
         resolved
     }
 
+    // A qualified read spells the whole subject without a value
+    // operand. Schedule the same slots as an explicit projected
+    // length. Selection still checks the application at the use.
+    fn scalar_read(&mut self, root: &str, key: &str, head: Option<&str>) -> Option<()> {
+        let path = if let Some(bounds) = self.bounds(root) {
+            if crate::parser::const_generics::scalar_bound(bounds).is_some() { return Some(()); }
+            std::borrow::Cow::Borrowed(root)
+        } else if head.is_some() && (root.starts_with('&') || root.contains('<')) {
+            let receiver = crate::parser::parse_type(root).ok()?;
+            self.annotation(&receiver)?;
+            std::borrow::Cow::Owned(layout_subject(&receiver))
+        } else { return Some(()) };
+        self.paths.insert(format!("{path}.#extent#{key}"));
+        self.paths.insert(format!("{path}.#flag#{key}"));
+        Some(())
+    }
+
     fn expression(&mut self, e: &'a a::Expr) -> Option<Option<String>> {
         use a::Expression as E;
         match &e.kind {
@@ -1002,14 +1023,14 @@ impl<'a> Uses<'a, '_> {
             }
             E::Field(x, item) => {
                 if let E::Name(root) = &x.kind
-                    && self.bounds(root).is_some()
                     && !self.f.parameters.iter().any(|(n, _)| n == root)
                 {
                     // A contract can be the only use of a scalar.
-                    // Select its kind and bound when resolving the clause.
-                    let key = item.rsplit('#').next()?;
-                    self.paths.insert(format!("{root}.#extent#{key}"));
-                    self.paths.insert(format!("{root}.#flag#{key}"));
+                    let read = item.strip_prefix("#from#").and_then(|s| s.rsplit_once('#'));
+                    if let Some((bound, _)) = read {
+                        bound_terms(bound, &mut |ty| self.annotation(ty))?;
+                    }
+                    self.scalar_read(root, item.rsplit('#').next()?, read.map(|(head, _)| head))?;
                 }
                 self.value(x)?;
                 Some(self.field_path(e))
@@ -1057,11 +1078,7 @@ impl<'a> Uses<'a, '_> {
                         if let Some(bound) = head.strip_prefix("#from#") {
                             bound_terms(bound, &mut |ty| self.annotation(ty))?;
                         }
-                        if let Some(bounds) = self.bounds(root)
-                            && crate::parser::const_generics::scalar_bound(bounds).is_none() {
-                            self.paths.insert(format!("{root}.#extent#{key}"));
-                            self.paths.insert(format!("{root}.#flag#{key}"));
-                        }
+                        self.scalar_read(root, key, head.strip_prefix("#from#"))?;
                         return Some(None);
                     }
                     let path = self.value(x)?;

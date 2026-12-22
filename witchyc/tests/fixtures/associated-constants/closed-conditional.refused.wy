@@ -1,0 +1,12 @@
+import console
+trait Mark:
+    fn number(self: &Self) -> U64
+trait Layout:
+    const WIDTH: U64
+type Packet<T>:
+    value: T
+impl<T: Mark> Layout for Packet<T>:
+    const WIDTH: U64 = 2
+fn main(out: Console<Write>):
+    let a: [U8; (Packet<Bool> as Layout).WIDTH] = [1, 2]
+    out.print_int(a.len())

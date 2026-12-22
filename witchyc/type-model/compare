@@ -181,7 +181,8 @@ grep '^grid-v1 ' "$dir/grid-test" >"$dir/grid-rust"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Grid.lean >"$dir/grid-lean"
 diff -u "$dir/grid-lean" "$dir/grid-rust"
 cat "$dir/grid-rust"
-"$lean_bin/lean" --run witchyc/type-model/Associated.lean >"$dir/constant-lean"
+"$lean_bin/lean" -R witchyc/type-model -o "$dir/Associated.olean" witchyc/type-model/Associated.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/AssociatedGrid.lean >"$dir/constant-lean"
 t/test rust --incremental --lib compiler::traits_tests::constant_grid -- --ignored --exact --nocapture >"$dir/constant-test" || { cat "$dir/constant-test"; exit 1; }
 grep '^constant-v1 ' "$dir/constant-test" >"$dir/constant-rust"
 t/test rust --incremental --lib compiler::traits_tests::dimension_grid -- --ignored --exact --nocapture >"$dir/dimension-test" || { cat "$dir/dimension-test"; exit 1; }
@@ -192,6 +193,25 @@ t/test rust --incremental --lib compiler::traits_tests::scalar_clauses -- --igno
 grep '^clause-v1 ' "$dir/clause-test" >>"$dir/constant-rust"
 test "$(grep -c '^clause-v1 ' "$dir/constant-lean")" -eq 1024
 diff -u "$dir/constant-lean" "$dir/constant-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/NamedRead.olean" witchyc/type-model/NamedRead.lean
+t/test rust --incremental --lib compiler::traits_tests::named_evidence::grid -- --ignored --exact --nocapture >"$dir/named-test" || { cat "$dir/named-test"; exit 1; }
+grep '^named-read-v1 ' "$dir/named-test" >"$dir/named-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/NamedReadGrid.lean "$dir/named-rust"
+sed '/^named-read-v1 0 /s/Packet/Page/' "$dir/named-rust" >"$dir/named-receiver"
+sed '/^named-read-v1 0 /s/Layout/Other/' "$dir/named-rust" >"$dir/named-trait"
+sed '/^named-read-v1 0 /s/Bool/U64/' "$dir/named-rust" >"$dir/named-input"
+sed '/^named-read-v1 352 /s/7 2$/7 7/' "$dir/named-rust" >"$dir/named-contract"
+sed '/^named-read-v1 352 /s/7 2$/2 2/' "$dir/named-rust" >"$dir/named-body"
+sed '/^named-read-v1 21 /s/ambiguous/Packet Layout Bool FAST false false/' "$dir/named-rust" >"$dir/named-choice"
+sed '/^named-read-v1 16 /s/missing/Packet Other Bool WIDTH 2 2/' "$dir/named-rust" >"$dir/named-missing"
+for mutation in receiver trait input contract body choice missing; do
+    if cmp -s "$dir/named-rust" "$dir/named-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/NamedReadGrid.lean "$dir/named-$mutation" >"$dir/named-refusal" 2>&1; then
+        echo "incorrect named constant $mutation accepted or mutation had no effect" >&2
+        exit 1
+    fi
+    grep -q 'invalid named constant transcript' "$dir/named-refusal"
+done
 cat "$dir/constant-rust"
 "$lean_bin/lean" --run witchyc/type-model/Coherence.lean >"$dir/impl-lean"
 t/test rust --incremental --lib compiler::traits_tests::implementation_grid -- --ignored --exact --nocapture >"$dir/impl-test" || { cat "$dir/impl-test"; exit 1; }

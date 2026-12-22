@@ -10971,3 +10971,24 @@ dependency. A [Rust observation](../src/compiler/traits_tests/header_evidence.rs
 that lost a required entry would fail this comparison even if the
 source compiled. The mapping from the compiler's transient layout
 state to the model's scoped premises still requires justification.
+
+## Select a named constant with its whole trait application (2026-12-22)
+
+A read such as `(Packet as Layout<Bool>).WIDTH` needs no value of
+`Packet`. Check formation of the receiver, visibility, the trait
+arguments and the impl's prerequisites at the use. Select the same
+output slot for a length, an expression, a contract and a static
+condition. An explicit trait name admits its input defaults. A bare
+`Packet.WIDTH` requires a unique matching head before inspecting
+values. Two heads that both yield 2 are still ambiguous. Respect
+local bindings and preserve the spelling of a named alias until its
+own formation conditions have been checked.
+
+A clause uses the call checker's evidence for a required scalar
+with no operands. It contributes no executable edge. Otherwise
+checking a promise about a second input would incorrectly make
+that second computation reachable. The [offline comparison](../type-model/NamedReadGrid.lean)
+includes different applications in the same result and promise.
+The [selection proof](../type-model/NamedRead.lean) assumes a complete
+list of matching headers and supplied visibility and premise checks.
+Recovering those facts from source remains a separate obligation.

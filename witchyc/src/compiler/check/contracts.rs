@@ -1,6 +1,58 @@
 use super::*;
 
 impl Checker<'_> {
+    /// A clause over a named type gets the same selected scalar as a
+    /// read in the body. Do not infer a constant from an overridable
+    /// default. The call checker validates the application first.
+    pub(super) fn contract_constants(&mut self, f: &a::Function) -> Result<Option<a::Function>> {
+        use a::{Expression as E, PostconditionKind as Post};
+        fn mentions(e: &a::Expr) -> bool {
+            e.any(&|e| matches!(&e.kind, E::Field(_, key) if key.starts_with("#from#")))
+        }
+        fn posts(list: &[a::Postcondition]) -> bool {
+            list.iter().any(|clause| match &clause.kind {
+                Post::Predicate(e) => mentions(e),
+                Post::Match { value, arms } => mentions(value) || arms.iter().any(|arm| posts(&arm.clauses)),
+            })
+        }
+        if !self.contracted || !(f.requires.iter().any(mentions) || posts(&f.ensures)) { return Ok(None); }
+        let mut resolved = f.clone();
+        let mut result = Ok(());
+        resolved.clauses(&mut |clause, binder| clause.visit_mut(&mut |e| {
+            if result.is_err() { return true; }
+            let E::Field(base, key) = &e.kind else { return false };
+            let E::Name(root) = &base.kind else { return false };
+            let Some((head, item)) = key.strip_prefix("#from#").and_then(|s| s.rsplit_once('#')) else { return false };
+            // Parameter reads are symbolic and use the scoped equation
+            // table in contract::Resolve. A local hides a type name.
+            if f.generics.contains(root) || f.parameters.iter().any(|(n, _)| n == root)
+                || binder == Some(root) || root == "result" { return true; }
+            result = self.contract_constant(&e.span, root, head, item).map(|value| e.kind = value);
+            true
+        }));
+        result.map(|()| Some(resolved))
+    }
+
+    fn contract_constant(&mut self, at: &std::ops::Range<usize>, owner: &str, head: &str, item: &str) -> Result<a::Expression> {
+        use a::Expression as E;
+        use crate::compiler::semantic_types::Constant;
+        let missing = || Diagnostic::new("W0401", at.clone(),
+            format!("no scalar value for `{head}.{item}` in this contract"));
+        let (name, this) = self.constant_target(owner, head, item, at)?;
+        let inputs = self.bound_arguments(head, self.definition, self.generics, None)?;
+        let ty = self.clause_scalar(&name, at, this, inputs)?.ok_or_else(missing)?;
+        match self.layouts.constant(ty) {
+            Some(Constant::Flag(b)) => Ok(E::Bool(*b)),
+            Some(Constant::Number(n)) => Ok(E::Integer(*n)),
+            _ if let Ty::Param { owner, index } = ty && owner == self.definition => {
+                let name = self.generics.get(index as usize).ok_or_else(missing)?;
+                let receiver = a::Expr { kind: E::Name(name.clone()), span: at.clone() };
+                Ok(E::Field(Box::new(receiver), "VALUE".to_owned()))
+            }
+            _ => Err(missing()),
+        }
+    }
+
     /// The one-parameter method of this name on a local's type, for a clause that reads a field through it.
     pub(super) fn observer(&self, local: u32, method: &str) -> Option<(FunctionId, bool)> {
         let owner = match self.locals.get(local as usize)?.ty { Ty::Borrow { pointee, .. } => pointee.ty(), owner => owner };

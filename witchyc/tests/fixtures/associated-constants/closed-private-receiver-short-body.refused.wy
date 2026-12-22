@@ -1,0 +1,6 @@
+import console
+import "parts/closed-private-receiver.wy"
+fn run() -> U64:
+    return Packet.WIDTH
+fn main(out: Console<Write>):
+    out.print_int(run())

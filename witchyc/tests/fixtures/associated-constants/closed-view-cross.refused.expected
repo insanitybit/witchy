@@ -1,0 +1,1 @@
+ensures result == (&'a T as Layout).WIDTH

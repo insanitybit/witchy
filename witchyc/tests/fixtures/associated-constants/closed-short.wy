@@ -1,0 +1,15 @@
+import console
+trait Encoding:
+    const WIDTH: U64 = 2
+type Packet:
+    tag: Bool
+impl Encoding for Packet:
+    const WIDTH: U64 = 42
+type Cell = Packet
+fn width() -> U64:
+    ensures result == Cell.WIDTH
+    return Packet.WIDTH
+fn main(out: Console<Write>):
+    let a = [0; Cell.WIDTH]
+    out.print_int(a.len())
+    out.print_int(width())

@@ -1,0 +1,16 @@
+import console
+trait Layout<K = Bool>:
+    const WIDTH: U64
+    const FAST: Bool = false
+    type Item
+type Packet:
+    tag: Bool
+impl Layout<Bool> for Packet:
+    const WIDTH: U64 = 2
+    type Item = U64
+impl Layout<U64> for Packet:
+    const WIDTH: U64 = 2
+    const FAST: Bool = true
+    type Item = Bool
+fn main(out: Console<Write>):
+    out.print_int(Packet.WIDTH)

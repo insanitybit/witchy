@@ -1,0 +1,19 @@
+import console
+import "parts/default-layout.wy"
+
+type Pair = [U8; (Packet as Layout).WIDTH]
+type Batch:
+    bytes: Pair
+type Message:
+    Full([U8; (Packet as Layout<Bool>).WIDTH])
+    Empty
+fn run() -> U64:
+    let b = Batch([3, 4])
+    let m = Full(b.bytes)
+    match m:
+        Full(data):
+            return data.len() + (Packet as Layout<U64>).WIDTH
+        Empty:
+            return 0
+fn main(out: Console<Write>):
+    out.print_int(run())

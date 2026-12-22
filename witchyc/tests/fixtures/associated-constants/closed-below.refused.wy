@@ -1,0 +1,8 @@
+import console
+import "parts/default-layout.wy"
+
+fn good() -> U64:
+    let a = [1; (Packet as Layout).WIDTH - 3]
+    return a.len()
+fn main(out: Console<Write>):
+    out.print_int(good())

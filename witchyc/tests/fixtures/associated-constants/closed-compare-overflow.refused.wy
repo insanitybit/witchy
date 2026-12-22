@@ -1,0 +1,27 @@
+import console
+trait Layout<K = Bool>:
+    const WIDTH: U64
+    const FAST: Bool = false
+    type Item
+type Packet:
+    tag: Bool
+impl Layout<Bool> for Packet:
+    const WIDTH: U64 = 2
+    type Item = U64
+impl Layout<U64> for Packet:
+    const WIDTH: U64 = 40
+    const FAST: Bool = true
+    type Item = Bool
+fn fast() -> Bool:
+    ensures result == (Packet as Layout<U64>).FAST
+    return (Packet as Layout<U64>).FAST
+fn run() -> U64:
+    static if (Packet as Layout<U64>).WIDTH + 18446744073709551615 == 39:
+        return 0
+    else:
+        if fast():
+            return 42
+        else:
+            return 0
+fn main(out: Console<Write>):
+    out.print_int(run())

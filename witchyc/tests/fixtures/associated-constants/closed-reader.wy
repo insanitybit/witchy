@@ -1,0 +1,12 @@
+import console
+import "parts/default-layout.wy"
+
+fn bytes(xs: [U8; (Packet as Layout).WIDTH]) -> U64:
+    return xs.len()
+fn wide() -> U64:
+    ensures result == (Packet as Layout<U64>).WIDTH
+    return (Packet as Layout<U64>).WIDTH
+fn run() -> U64:
+    return wide() + bytes([1, 2])
+fn main(out: Console<Write>):
+    out.print_int(run())

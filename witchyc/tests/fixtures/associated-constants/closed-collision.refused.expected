@@ -1,0 +1,1 @@
+(Packet as Codec).WIDTH or (Packet as Layout<Bool>).WIDTH or (Packet as Layout<U64>).WIDTH

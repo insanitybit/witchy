@@ -648,6 +648,41 @@ rely on that width for Bool. It says nothing about
 `(T as Layout<U64>).WIDTH`, even when the two implementations
 happen to agree. See [the two-input client](../tests/fixtures/associated-constants/inputs.wy).
 
+You can read the constant on a named type without constructing a value.
+In [this module](../tests/fixtures/associated-constants/parts/default-layout.wy),
+`Packet` implements `Layout<Bool>` and `Layout<U64>`. The trait's
+default input is `Bool`, so the array has two bytes and `wide()`
+returns 40.
+
+```witchy
+fn bytes(xs: [U8; (Packet as Layout).WIDTH]) -> U64:
+    return xs.len()
+
+fn wide() -> U64:
+    ensures result == (Packet as Layout<U64>).WIDTH
+    return (Packet as Layout<U64>).WIDTH
+```
+
+[Run both reads](../tests/fixtures/associated-constants/closed-reader.wy).
+Write `Packet.WIDTH` only if there is one choice. A default input
+applies after you name the trait. It cannot settle an
+[ambiguous read](../tests/fixtures/associated-constants/closed-identical.refused.wy),
+even if both widths are equal. You can also supply receiver inputs
+as in [`(Tag<U64> as Size).WIDTH`](../tests/fixtures/associated-constants/closed-applied.wy).
+Inside a generic function, the [impl's prerequisites](../tests/fixtures/associated-constants/closed-premise.wy)
+must hold for every permitted receiver. The same rule applies in
+[a length](../tests/fixtures/associated-constants/closed-premise-length.refused.wy)
+and in a contract.
+
+A reference can be the receiver type. For example, under
+`where &'a T: Layout`, a promise and a return expression may both
+read [`(&'a T as Layout).WIDTH`](../tests/fixtures/associated-constants/closed-view-ensures.wy).
+This read creates no reference value. The shared and mutable
+implementations can choose [different values](../tests/fixtures/associated-constants/closed-view.wy).
+A premise about a shared reference cannot justify a read on
+[`&mut T`](../tests/fixtures/associated-constants/closed-view-unique.refused.wy).
+The same restriction applies to a [constructed receiver](../tests/fixtures/associated-constants/closed-subject.wy).
+
 Associated constants can occur in `requires` and `ensures`. A trait
 method can promise `ensures result == Self.N`. A [provided method](../tests/fixtures/associated-constants/proof-trait-provided.wy)
 has to meet that promise for every allowed implementation. A caller

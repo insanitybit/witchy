@@ -1,0 +1,14 @@
+import console
+trait Size<K = Bool>:
+    const WIDTH: U64
+type Tag:
+    field: Bool
+impl Size for Tag:
+    const WIDTH: U64 = 42
+impl Size<U64> for Tag:
+    const WIDTH: U64 = 2
+fn read() -> U64:
+    ensures result == Tag.WIDTH
+    return Tag.WIDTH
+fn main(out: Console<Write>):
+    out.print_int(read())

@@ -11,7 +11,14 @@ impl Checker<'_> {
         let a::Expression::Name(owner) = &receiver.kind else { return Ok(None) };
         // A local of the name, or a file imported under it, comes first.
         if self.scope.contains_key(owner) || self.imports.iter().any(|(from, name, _)| *from == self.module && name == owner) { return Ok(None); }
-        let Some(index) = self.generics.iter().position(|g| g == owner) else { return Ok(None) };
+        let Some(index) = self.generics.iter().position(|g| g == owner) else {
+            if let Some((prefix, item)) = method.rsplit_once("#const#")
+                && let Some(head) = prefix.strip_prefix("#from#") {
+                let (function, this) = self.constant_target(owner, head, item, &callee.span)?;
+                return Ok(Some(self.static_target(expr, callee, args, function, head, this)));
+            }
+            return Ok(None);
+        };
         let (qualified, method) = match method.strip_prefix("#from#").and_then(|s|s.rsplit_once("#const#")) {
             Some((trait_name, _)) => (Some(trait_name), &method[6+trait_name.len()..]),
             None => (None, method.as_str()),
@@ -28,11 +35,21 @@ impl Checker<'_> {
                 let (name, inputs, _) = crate::parser::parse_bound(bound)?;
                 a::Type::Named(name, inputs).render()
             } else { name.to_string() };
-            if qualified.is_some_and(|wanted| head != wanted) { continue; }
+            if let Some(wanted) = qualified && head != wanted
+                && (name != crate::compiler::methods::bound_name(wanted)
+                    || self.bound_arguments(&head, self.definition, self.generics, None)?
+                        != self.bound_arguments(wanted, self.definition, self.generics, None)?) {
+                continue;
+            }
             let candidate = (function, head);
             if !found.contains(&candidate) { found.push(candidate); }
         }
         let (function, head) = match found.as_slice() {
+            [] if let Some(item) = constant => {
+                let source = qualified.map_or_else(|| owner.clone(), |h| format!("({owner} as {h})"));
+                return Err(Diagnostic::new("W0401", callee.span.clone(),
+                    format!("no bound supplies the associated constant `{source}.{item}`")));
+            }
             [] => return Err(Diagnostic::new("W0401", callee.span.clone(), format!("no trait `{owner}` is bound by has a method `{method}`: `{owner}.{method}(...)` calls a method without a receiver of one of the type parameter's bounds"))),
             [only] => only.clone(),
             _ if constant.is_some() => {
@@ -45,14 +62,69 @@ impl Checker<'_> {
         if self.signatures[&function].names.first().is_some_and(|first| first == "self") {
             return Err(Diagnostic::new("W0401", callee.span.clone(), format!("`{method}` takes a receiver: call it on a value of the type, `value.{method}(...)`; `{owner}.{method}(...)` calls a method that has none")));
         }
-        self.static_selves.insert((expr.span.start, expr.span.end), (function.clone(), Ty::Param { owner: self.definition, index: index as u32 }));
+        let this = Ty::Param { owner: self.definition, index: index as u32 };
+        Ok(Some(self.static_target(expr, callee, args, function, &head, this)))
+    }
+
+    pub(super) fn constant_target(&mut self, owner: &str, head: &str, item: &str,
+        at: &std::ops::Range<usize>) -> Result<(String, Ty)> {
+        let name = crate::compiler::methods::bound_name(head);
+        let source = crate::parser::parse_type(owner)?;
+        if let a::Type::Named(root, _) = &source {
+            self.visible(root, at)?;
+        }
+        self.visible(name, at)?;
+        let function = crate::compiler::methods::name(name, &format!("#const#{item}"));
+        if !self.signatures.contains_key(&function) {
+            return Err(Diagnostic::new("W0401", at.clone(),
+                format!("no associated constant `{item}` declared by `{head}`")));
+        }
+        let this = self.layouts.ty_in(&source, self.definition, self.generics)?;
+        Ok((function, this))
+    }
+
+    // Keep the full application through the ordinary call checker. It
+    // checks the selected receiver and inputs against the trait premises.
+    fn static_target(&mut self, expr: &a::Expr, callee: &a::Expr, args: &[a::Expr],
+        function: String, head: &str, this: Ty) -> a::Expr {
+        self.static_selves.insert((expr.span.start, expr.span.end), (function.clone(), this));
         let selected = match head.split_once('<') {
             Some((_, inputs)) => format!("{function}<{inputs}"),
             None => function,
         };
         let callee = a::Expr { kind: a::Expression::Name(selected), span: callee.span.clone() };
-        Ok(Some(a::Expr { kind: a::Expression::Call(Box::new(callee), args.clone()), span: expr.span.clone() }))
+        a::Expr { kind: a::Expression::Call(Box::new(callee), args.to_vec()), span: expr.span.clone() }
     }
+
+    /// A zero-operand read has the same caller-side output slot in
+    /// a size comparison and in a contract. Require the callee and
+    /// receiver to match the checked site before using its answer.
+    pub(super) fn selected_scalar(&self, call: &InstanceCall) -> Option<Ty> {
+        let (function, this) = self.static_selves.get(&(call.at.0 as usize, call.at.1 as usize))?;
+        self.scalar_slot(function, *this, call)
+    }
+
+    pub(super) fn scalar_slot(&self, function: &str, this: Ty, call: &InstanceCall) -> Option<Ty> {
+        let (head, item) = function.split_once(".#const#")?;
+        let sig = self.signatures.get(function)?;
+        if call.definition != sig.definition || call.substitutions.first() != Some(&this) || !call.args.is_empty() {
+            return None;
+        }
+        let kind = if call.result == Ty::Bool { "Bool" } else if call.result == Ty::U64 { "U64" } else { return None };
+        let root = Ty::Param { owner: sig.definition, index: 0 };
+        // A trait signature starts with Self and its input parameters.
+        // A premise about the same item at other inputs has another slot.
+        let output = sig.projections.iter().find(|p| p.receiver == root && p.trait_name == head
+            && p.arguments.iter().enumerate().all(|(i, t)|
+                *t == Ty::Param { owner: sig.definition, index: i as u32 + 1 })
+            && crate::compiler::methods::scalar(&p.name) == Some((item, kind)))?;
+        match output.ty {
+            Ty::Param { owner, index } if owner == sig.definition => call.substitutions.get(index as usize).copied(),
+            ty if self.layouts.constant(ty).is_some_and(|v| v.closed()) => Some(ty),
+            _ => None,
+        }
+    }
+
     /// Both lookahead and the ordered check read the same type and
     /// constant arguments, including an inferred array length.
     pub(super) fn applied_name<'a>(&mut self, written: &'a str) -> Result<Option<(&'a str, Vec<Ty>)>> {

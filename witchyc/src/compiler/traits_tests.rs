@@ -1578,3 +1578,5 @@ mod sealed_evidence;
 mod capture_evidence;
 
 mod header_evidence;
+
+mod named_evidence;

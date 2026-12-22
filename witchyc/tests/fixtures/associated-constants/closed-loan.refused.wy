@@ -1,0 +1,12 @@
+import console
+import "parts/default-layout.wy"
+
+fn good(x: &Packet) -> U64:
+    let _ = x
+    return (Packet as Layout<U64>).WIDTH
+fn main(out: Console<Write>):
+    let mut p = Packet(true)
+    let q = &mut p
+    let n = good(&p)
+    q.tag = false
+    out.print_int(n)

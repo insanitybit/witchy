@@ -123,9 +123,11 @@ impl Written {
     fn value(&self, expr: &mut a::Expr) -> Result<(), Diagnostic> {
         let a::Expression::Field(base, field) = &mut expr.kind else { return Ok(()) };
         let Some(from) = field.strip_prefix("#from#") else { return Ok(()) };
-        let a::Expression::Name(n) = &base.kind else { return Ok(()) };
+        let a::Expression::Name(n) = &mut base.kind else { return Ok(()) };
         let Some((head, _)) = from.rsplit_once("#const#").or_else(|| from.rsplit_once('#')) else { return Ok(()) };
-        let receiver = a::Type::Named(n.clone(), vec![]);
+        let mut receiver = crate::parser::parse_type(n)?;
+        self.read(&mut receiver, &expr.span)?;
+        *n = receiver.render();
         let applied = self.qualified_head(&receiver, head, &expr.span)?;
         if applied != head { field.replace_range(6..6 + head.len(), &applied); }
         Ok(())
@@ -307,6 +309,21 @@ fn projected(program: &mut a::Program, written: &mut Written) -> Result<(), Diag
     Ok(())
 }
 
+pub(super) fn data_arguments(program: &a::Program, written: &mut Written) -> Result<(), Diagnostic> {
+    for data in program.data_bounds.iter().filter(|d| !d.type_defaults.is_empty()) {
+        validate(&data.parameters, &data.type_defaults, &data.span)?;
+        let regions = if data.type_defaults.iter().any(a::Type::names_lifetime) {
+            program.declarations.iter().find_map(|d| match d {
+                a::Declaration::Record { name, lifetimes, .. } | a::Declaration::Sum { name, lifetimes, .. }
+                | a::Declaration::Alias { name, lifetimes, .. } if name == &data.name => Some(lifetimes.clone()),
+                _ => None,
+            }).unwrap_or_default()
+        } else { vec![] };
+        written.defaults.insert(data.name.clone(), Inputs { regions, names: data.parameters.clone(), values: data.type_defaults.clone() });
+    }
+    Ok(())
+}
+
 pub(super) fn data(program: &mut a::Program) -> Result<(), Diagnostic> {
     receivers(program)?;
     let qualified = program.type_uses.iter().any(|(n, _)| n == "#qualified");
@@ -321,17 +338,7 @@ pub(super) fn data(program: &mut a::Program) -> Result<(), Diagnostic> {
             }
         }
     }
-    for data in program.data_bounds.iter().filter(|d| !d.type_defaults.is_empty()) {
-        validate(&data.parameters, &data.type_defaults, &data.span)?;
-        let regions = if data.type_defaults.iter().any(a::Type::names_lifetime) {
-            program.declarations.iter().find_map(|d| match d {
-                a::Declaration::Record { name, lifetimes, .. } | a::Declaration::Sum { name, lifetimes, .. }
-                | a::Declaration::Alias { name, lifetimes, .. } if name == &data.name => Some(lifetimes.clone()),
-                _ => None,
-            }).unwrap_or_default()
-        } else { vec![] };
-        written.defaults.insert(data.name.clone(), Inputs { regions, names: data.parameters.clone(), values: data.type_defaults.clone() });
-    }
+    data_arguments(program, &mut written)?;
     if written.heads.is_empty() && written.defaults.is_empty() { return Ok(()); }
     if !written.defaults.is_empty() { projected(program, &mut written)?; }
     for data in &mut program.data_bounds {

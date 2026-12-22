@@ -222,7 +222,7 @@ impl Types {
                 let resolved = self.resolve_inner(term, Parameters::Names(&scope.names), 0, &mut 0)?;
                 match resolved {
                     TemplateType::Base(_) | TemplateType::Param(_) => continue,
-                    TemplateType::Scalar(_) | TemplateType::SizeOp(_) =>
+                    TemplateType::Scalar(_) | TemplateType::SizeOp(_) | TemplateType::AssociatedSize(_) =>
                         return Err(error("a type parameter needs a type as its default")),
                     _ => {}
                 }
@@ -533,6 +533,26 @@ impl Types {
             let term = self.resolve(argument, &params)?;
             self.materialize(&term, given)
         }).collect()
+    }
+
+    /// Reading an output is also a use of the impl. Unifying the
+    /// header alone does not discharge its bounds or grant visibility.
+    pub(super) fn associated_size(&mut self, ty: Ty, name: &str, inputs: &[Ty], key: &str) -> Result<Ty> {
+        let item = key.trim_start_matches("#extent#");
+        let Some(impls) = self.formation.as_ref().and_then(|e| e.implementations.clone()) else {
+            return Err(error(format!("no implementation available for the associated length `{name}.{item}`")));
+        };
+        if let Err(e) = self.require_trait(&impls, ty, name, inputs, name, None, false, 0) {
+            if self.building(ty) {
+                return Err(error(format!("a field length cannot depend on `{name}.{item}` from the implementation being formed")));
+            }
+            return Err(e);
+        }
+        let value = impls.project(self, ty, name, inputs, key, None, 0)?;
+        if self.scalar_kind(value) != Some("U64") {
+            return Err(error(format!("an array length needs `const {item}: U64`")));
+        }
+        Ok(value)
     }
 
     fn require_data(&mut self, impls: &Impls, ty: Ty, bound: &str, names: &[String], args: &[Ty], universal: bool) -> Result<()> {

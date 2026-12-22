@@ -68,10 +68,29 @@ impl Parser {
         Ok(term)
     }
 
+    // Called after an opening parenthesis in expressions and sizes.
+    // Look only for a complete type application followed by `as`.
+    pub(super) fn qualified_receiver(&self, mut at: usize) -> bool {
+        // Leave ordinary borrows in parentheses to the expression
+        // parser. A reference here belongs to the receiver type.
+        while matches!(self.peek_token(at).map(|t| &t.kind), Some(Kind::Symbol("&" | "&&"))) {
+            at += 1;
+            if matches!(self.peek_token(at).map(|t| &t.kind), Some(Kind::Lifetime(_))) { at += 1; }
+            if matches!(self.peek_token(at).map(|t| &t.kind), Some(Kind::Name(n)) if n == "mut") { at += 1; }
+        }
+        if !matches!(self.peek_token(at).map(|t| &t.kind), Some(Kind::Name(_))) { return false; }
+        let mut next = at + 1;
+        if matches!(self.peek_token(next).map(|t| &t.kind), Some(Kind::Symbol("<"))) {
+            let Some((end, _)) = const_generics::list(&self.tokens, next) else { return false };
+            next = end + 1;
+        }
+        matches!(self.peek_token(next).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as")
+    }
+
     fn size_atom(&mut self, depth: usize) -> Result<Type, Diagnostic> {
         let at = self.token().span.clone();
         if self.at(&Kind::Symbol("(")) {
-            if matches!(self.peek_token(self.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as") {
+            if self.qualified_receiver(self.cursor + 1) {
                 let Type::Named(name, head) = self.ty()? else {
                     return Err(self.error("expected a qualified associated constant"));
                 };
@@ -108,7 +127,8 @@ impl Parser {
         }
         let root = if root.starts_with(IMPL_SELF) { "Self".into() } else { root };
         let key = format!("#extent#{item}");
-        self.uses.push((key.clone(), at));
+        self.type_use(&root, at.clone());
+        self.uses.push((format!("{key}#{root}"), at));
         Ok(const_generics::length_slot(&format!("{root}.{key}")))
     }
 }

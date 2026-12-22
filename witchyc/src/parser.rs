@@ -123,6 +123,18 @@ fn respan(tokens: &mut [Token], mut place: impl FnMut(&Token) -> std::ops::Range
     }
 }
 
+/// A short associated length acquires its trait name after parsing.
+/// Check it at the same source site as an explicit qualification.
+pub(crate) fn type_visibility(private: &std::collections::BTreeMap<String, u32>, modules: &[usize],
+    name: &str, span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
+    let Some(&home) = private.get(name) else { return Ok(()) };
+    let here = modules.partition_point(|start| *start <= span.start).saturating_sub(1) as u32;
+    if here != home {
+        return Err(Diagnostic::new("W0401", span.clone(), "this type or trait is private to the module that declares it; that module marks what it offers with `pub`"));
+    }
+    Ok(())
+}
+
 /// `modules` holds the offset at which each bundled source file starts.
 pub fn parse_modules(source: &str, modules: &[usize]) -> Result<Program, Diagnostic> {
     parse_target(source, modules, &Default::default(), None, None, Target::Wasm)
@@ -340,11 +352,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     // the syntax says a type or trait goes. Constructors and `Type.function` calls are
     // checked where the checker resolves them (`Program::private`).
     for (name, span) in &parser.uses {
-        let Some(&home) = parser.private.get(name) else { continue };
-        let here = parser.modules.iter().filter(|start| **start <= span.start).count().saturating_sub(1) as u32;
-        if here != home {
-            return Err(Diagnostic::new("W0401", span.clone(), "this type or trait is private to the module that declares it; that module marks what it offers with `pub`"));
-        }
+        type_visibility(&parser.private, &parser.modules, name, span)?;
     }
     // Functions of one name in several files: each becomes `name@file`, and a call from a file
     // finds its own first, or names the file (wasm/check.rs). Names no other file shares keep

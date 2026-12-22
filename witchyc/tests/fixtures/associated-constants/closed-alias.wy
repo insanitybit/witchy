@@ -1,0 +1,13 @@
+import console
+import "parts/default-layout.wy"
+
+type Key = U64
+type Cell = Packet
+fn width() -> U64:
+    ensures result == (Packet as Layout<Key>).WIDTH
+    return (Cell as Layout<U64>).WIDTH
+fn run() -> U64:
+    let pair = [1; (Cell as Layout).WIDTH]
+    return width() + pair.len()
+fn main(out: Console<Write>):
+    out.print_int(run())

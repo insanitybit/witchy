@@ -1,0 +1,9 @@
+import console
+trait Layout:
+    const WIDTH: U64
+type Packet:
+    a: [U8; (Packet as Layout).WIDTH]
+impl Layout for Packet:
+    const WIDTH: U64 = 2
+fn main(out: Console<Write>):
+    out.print_int(1)

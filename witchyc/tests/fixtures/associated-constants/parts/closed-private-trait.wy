@@ -1,0 +1,6 @@
+pub type Packet:
+    tag: Bool
+trait Layout:
+    const WIDTH: U64
+impl Layout for Packet:
+    const WIDTH: U64 = 42

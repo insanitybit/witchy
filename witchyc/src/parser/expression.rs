@@ -188,14 +188,17 @@ impl Parser {
             Kind::Name(s) if s == "once" && self.at(&Kind::Name("fn".into())) => { self.keyword("fn"); self.closure(token.span.clone(), true)? }
             Kind::Name(ref s) if let Some(root) = s.strip_prefix(IMPL_SELF) => Expression::Name(root.into()),
             Kind::Name(s) => match self.constants.get(&s) { Some(value) => value.clone(), None => Expression::Name(s) },
-            Kind::Symbol("(") if matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "as") => {
-                let root = self.name()?;
+            Kind::Symbol("(") if self.qualified_receiver(self.cursor) => {
+                let root = self.ty()?.render();
                 self.keyword("as");
                 let owner = self.ty()?.render();
                 self.uses.push(("#qualified".into(), token.span.clone()));
                 self.expect(Kind::Symbol(")"))?;
                 self.expect(Kind::Symbol("."))?;
                 let item = self.name()?;
+                if self.at(&Kind::Symbol("(")) {
+                    return Err(self.error(format!("a qualified associated constant takes no arguments. Call a trait method as `{owner}.{item}(...)`")));
+                }
                 let base = Expr { kind: Expression::Name(root), span: token.span.clone() };
                 Expression::Field(Box::new(base), format!("#from#{owner}#{item}"))
             }

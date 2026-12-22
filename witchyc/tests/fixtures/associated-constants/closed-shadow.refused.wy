@@ -1,0 +1,16 @@
+import console
+trait Layout<K = Bool>:
+    const WIDTH: U64
+type Packet:
+    tag: Bool
+impl Layout<Bool> for Packet:
+    const WIDTH: U64 = 2
+impl Layout<U64> for Packet:
+    const WIDTH: U64 = 40
+fn good<T: Any + Layout<Bool> + Layout<U64>>(x: &T) -> U64:
+    let _ = x
+    let T: U64 = 9
+    return (T as Layout<Bool>).WIDTH + (T as Layout<U64>).WIDTH
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(good(&p))

@@ -1,0 +1,22 @@
+import console
+trait Select<K>:
+    type Item
+type One:
+    n: U64
+impl Select<U64> for One:
+    type Item = U64
+impl Select<Bool> for One:
+    type Item = Bool
+trait Via<K>: Select<K>:
+    fn look(self: &Self, key: K) -> U64
+impl Via<U64> for One:
+    fn look(self: &One, key: U64) -> U64:
+        return self.n
+impl Via<Bool> for One:
+    fn look(self: &One, key: Bool) -> U64:
+        return 7
+fn pick<A, B, T: Via<A> + Via<B>>(x: &T, a: A, b: B) -> U64:
+    return (T as Via<A>).look(x, a)
+fn main(c: Console<Write>):
+    let x = One(42)
+    c.print_int(pick(&x, 3, true))

@@ -1,0 +1,13 @@
+import console
+trait Size:
+    const WIDTH: U64
+type Tag<T>:
+    item: T
+impl Size for Tag<Bool>:
+    const WIDTH: U64 = 42
+fn read<T>(v: T) -> U64 where Tag<T>: Size:
+    ensures result == (Tag<T> as Size).WIDTH
+    let _ = v
+    return (Tag<T> as Size).WIDTH
+fn main(out: Console<Write>):
+    out.print_int(read(true))

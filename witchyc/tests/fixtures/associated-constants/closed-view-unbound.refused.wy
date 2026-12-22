@@ -1,0 +1,13 @@
+import console
+trait Layout:
+    const WIDTH: U64
+type Packet:
+    tag: Bool
+impl Layout for &Packet:
+    const WIDTH: U64 = 2
+fn read<'a, T>(x: &'a T) -> U64:
+    let _ = x
+    return (&'a T as Layout).WIDTH
+fn main(out: Console<Write>):
+    let p = Packet(true)
+    out.print_int(read(&p))

@@ -1,0 +1,11 @@
+import console
+import "parts/default-layout.wy"
+
+fn good() -> Bool:
+    ensures result == (Packet as Layout<U64>).FAST
+    return (Packet as Layout).FAST
+fn main(out: Console<Write>):
+    if good():
+        out.print_int(42)
+    else:
+        out.print_int(0)

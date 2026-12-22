@@ -43,6 +43,13 @@ impl Synonyms {
         Self((!all.is_empty()).then(|| Arc::new(all)))
     }
 
+    /// For indexing a nominal receiver only. Keep the written type
+    /// in the application so formation checks every alias obligation.
+    pub(super) fn subject(&self, ty: &Type) -> Option<Type> {
+        let Some(aliases) = &self.0 else { return Some(ty.clone()) };
+        Expansion::default().read(ty, aliases, &[], &[], 0)
+    }
+
     /// True when checking the first term also checks the second. A use
     /// may qualify an existing premise, never add a hidden obligation.
     pub(super) fn covers(&self, first: &Type, second: &Type) -> bool {

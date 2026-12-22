@@ -1,0 +1,12 @@
+import console
+trait Layout<K>:
+    const WIDTH: U64
+type Packet:
+    tag: Bool
+impl<T> Layout<T> for T:
+    const WIDTH: U64 = 2
+fn transmit() -> U64:
+    ensures result == Packet.WIDTH
+    return Packet.WIDTH
+fn main(out: Console<Write>):
+    out.print_int(transmit())

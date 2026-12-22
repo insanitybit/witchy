@@ -1,0 +1,11 @@
+import console
+import "parts/default-layout.wy"
+
+fn choose(n: U64) -> U64:
+    requires n == (Packet as Layout).WIDTH
+    ensures result == (Packet as Layout<U64>).WIDTH
+    return 40
+fn run() -> U64:
+    return choose(40) + 2
+fn main(out: Console<Write>):
+    out.print_int(run())

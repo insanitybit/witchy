@@ -1,0 +1,13 @@
+import console
+trait Layout:
+    const WIDTH: U64
+type Packet:
+    tag: Bool
+impl<T> Layout for T:
+    const WIDTH: U64 = 2
+trait Extra:
+    const WIDTH: U64
+impl Extra for Packet:
+    const WIDTH: U64 = 3
+fn main(out: Console<Write>):
+    out.print_int((Packet as Layout).WIDTH)

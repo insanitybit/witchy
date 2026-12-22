@@ -1,0 +1,9 @@
+import console
+import "parts/default-layout.wy"
+
+trait Codec:
+    const WIDTH: U64 = 7
+impl Codec for Packet:
+    const WIDTH: U64 = 3
+fn main(out: Console<Write>):
+    out.print_int(Packet.WIDTH)

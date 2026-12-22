@@ -1,0 +1,8 @@
+import console
+import "parts/closed-private-trait.wy"
+type Array = [U64; Packet.WIDTH]
+fn run() -> U64:
+    let x: Array = [1; 42]
+    return x.len()
+fn main(out: Console<Write>):
+    out.print_int(run())

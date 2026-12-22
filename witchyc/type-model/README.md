@@ -951,3 +951,26 @@ elaborated. Its list of positions describes declared entries.
 Correspondence with the Rust interning arena, extraction of those
 entries, machine offsets and approval of method bodies still need
 separate justification.
+
+### Named reads of associated constants
+
+[NamedRead](NamedRead.lean) filters supplied headers by scope,
+receiver and item, plus trait identity and ordered inputs when
+qualified. A single matching header must also be visible and meet
+its prerequisites. Permuting the headers leaves the result unchanged.
+When two sites resolve to the same slot they read the same value.
+An override of the declared kind wins over a default.
+
+[NamedReadGrid](NamedReadGrid.lean) checks 640 `named-read-v1` rows.
+The [Rust observations](../src/compiler/traits_tests/named_evidence.rs)
+inspect both the executable call and the value used for the promise.
+Forty successful cases need different values because the contract
+uses another input. A second executable call for the promise fails
+the observation. Seven changes to the receiver, trait, input, clause
+value, body value or a refused choice must fail validation.
+
+The independent judgment takes elaborated keys, visibility and
+admission as inputs. The grid uses visible, admitted headers. Source
+lookup, inference of defaults, proof checking and runtime behavior
+still need their own justification. [AssociatedGrid](AssociatedGrid.lean)
+runs the original scalar examples separately.
