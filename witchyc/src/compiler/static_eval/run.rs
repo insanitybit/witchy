@@ -66,11 +66,19 @@ impl Machine<'_> {
                     let value = self.expr(expr)?;
                     self.locals[self.base + *id as usize].1 = value;
                 }
+                Stmt::StorePlace(_, place, Some(op), expr)
+                    if let Some((slot, old)) = self.local_number(place) =>
+                {
+                    // Capture the old value before the right operand.
+                    // A nested call adds its frame after this frame.
+                    let value = numbers::binary(*op, old, self.scalar(expr)?, place.ty)?;
+                    self.locals[slot].1 = Data::Number(value);
+                }
                 Stmt::StorePlace(_, place, op, expr) => {
                     let target = self.place(place)?;
                     let value = if let Some(op) = op {
                         let old = self.read(&target)?.number()?;
-                        numbers::binary(*op, old, self.expr(expr)?.number()?, place.ty)?
+                        Data::Number(numbers::binary(*op, old, self.scalar(expr)?, place.ty)?)
                     } else {
                         self.expr(expr)?
                     };
@@ -93,7 +101,7 @@ impl Machine<'_> {
                     return self.expr(e).map(Flow::Return).map_err(|e| locate(e, *at));
                 }
                 Stmt::If(c, yes, no) => {
-                    let branch = if self.expr(c)?.number()? != 0 {
+                    let branch = if self.scalar(c)? != 0 {
                         yes
                     } else {
                         no
@@ -104,7 +112,7 @@ impl Machine<'_> {
                     }
                 }
                 Stmt::While(c, body, inv) => {
-                    while self.expr(c).map_err(|e| locate(e, inv.at))?.number()? != 0 {
+                    while self.scalar(c).map_err(|e| locate(e, inv.at))? != 0 {
                         match self.block(body).map_err(|e| locate(e, inv.at))? {
                             Flow::Break => break,
                             Flow::Next | Flow::Continue => (),
@@ -193,6 +201,42 @@ impl Machine<'_> {
         }
         let byte = self.read(&source.cell(base + index)?)?.number()?;
         Ok(byte & 0xc0 != 0x80)
+    }
+
+    fn local_number(&self, p: &Place) -> Option<(usize, u64)> {
+        if p.pointer || !p.projections.is_empty() {
+            return None;
+        }
+        let slot = self.base + p.root as usize;
+        let (_, Data::Number(n)) = self.locals.get(slot)? else { return None };
+        Some((slot, *n))
+    }
+
+    // Conditions and arithmetic consume numbers immediately. Read a
+    // populated scalar slot in the current frame without making an
+    // address or cloning a Data. Keep the ordinary place checks for
+    // references, projections and vacant slots. Charge each node once.
+    fn scalar(&mut self, e: &Expr) -> Result<u64> {
+        let value = match &e.kind {
+            Value::U64(n) => *n,
+            Value::Bool(b) => u64::from(*b),
+            Value::ReadPlace(p) if let Some((_, n)) = self.local_number(p) => n,
+            Value::Binary(_, op, x, y) => {
+                self.charge(1)?;
+                return self.binary(*op, x, y, e.ty);
+            }
+            _ => return self.expr(e)?.number(),
+        };
+        self.charge(1)?;
+        Ok(value)
+    }
+
+    fn binary(&mut self, op: Binary, x: &Expr, y: &Expr, ty: Ty) -> Result<u64> {
+        let lhs = self.scalar(x)?;
+        if (op == Binary::And && lhs == 0) || (op == Binary::Or && lhs != 0) {
+            return Ok(lhs);
+        }
+        numbers::binary(op, lhs, self.scalar(y)?, ty)
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Data> {
@@ -353,16 +397,8 @@ impl Machine<'_> {
                 Data::Unit
             }
             Widen(v) | ProofUtf8(v) => self.expr(v)?,
-            Not(v) => Data::Number((self.expr(v)?.number()? == 0) as u64),
-            Binary(_, op, x, y) => {
-                let lhs = self.expr(x)?.number()?;
-                if (*op == super::Binary::And && lhs == 0) || (*op == super::Binary::Or && lhs != 0)
-                {
-                    Data::Number(lhs)
-                } else {
-                    numbers::binary(*op, lhs, self.expr(y)?.number()?, e.ty)?
-                }
-            }
+            Not(v) => Data::Number((self.scalar(v)? == 0) as u64),
+            Binary(_, op, x, y) => Data::Number(self.binary(*op, x, y, e.ty)?),
             Signed(op, args) => {
                 let a = self.expr(&args[0])?.number()?;
                 let b = if args.len() > 1 {

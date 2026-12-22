@@ -187,6 +187,11 @@ can run there if all it calls can. Floating-point arithmetic is IEEE 754
 binary64, as it is at run time. Early `static if`
 selection still controls which source is checked.
 
+Scalar operations use the same checked widths in a loop as in a single
+expression. In `static-eval/scalar-frame.wy`, the first iteration skips
+division by zero because the left side of `||` is true. Each executed
+operand counts toward the step limit, including a local read or a literal.
+
 The compiler limits each checked initializer to 50,000,000 steps, 64 calls on the
 stack, 8 MiB of live allocation storage, 262,144 live cells, 65,536 allocation
 identities, 16 MiB allocated cumulatively and 4 MiB of frozen output.

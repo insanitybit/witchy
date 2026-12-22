@@ -1,0 +1,11 @@
+import console
+const fn step(n: U64) -> U64:
+    return n - n + 1
+
+const N: U64 = static(a):
+    let mut n: U64 = 0
+    while n < 42 && (n == 0 || 42 / n >= 1):
+        n += step(n)
+    return n
+fn main(c: Console<Write>):
+    c.print_int(N)

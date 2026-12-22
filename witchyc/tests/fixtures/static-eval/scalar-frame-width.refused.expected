@@ -1,0 +1,1 @@
+255 + 1 overflows U8 during constant evaluation

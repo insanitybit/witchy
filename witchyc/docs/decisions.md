@@ -10679,3 +10679,17 @@ example the declared return type gives the constructor its exact type.
 The regression checks both lifetime parameters, their outlives relation
 and the two inputs in the emitted body. Agreement of loan verdicts alone
 would miss a function that fell outside the model.
+
+## Scalar operands during constant evaluation (2026-12-22)
+
+A comparison in a constant loop used to build an address and clone an
+interpreter value to read each local number. Read an initialized number
+directly in its own frame. A compound assignment reads the old value
+before the right operand. A call on the right appends its frame and
+returns to the same slot. References, projections and vacant slots still
+take the checked place path. The arithmetic function, evaluation order,
+short circuit rules and work charges are shared with the general path.
+
+The work limit test now checks the exact first over-budget operation.
+The scalar frame fixtures exercise a nested call on the right, a skipped
+division, a required division by zero and narrow integer overflow.

@@ -44,8 +44,7 @@ pub(super) fn closed_guard(e: &Expr) -> Option<bool> {
             Value::Bool(b) => Some(u64::from(*b)),
             Value::Binary(_, op @ (Binary::Add | Binary::Sub | Binary::Mul |
                 Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge), a, b) => {
-                let Data::Number(n) = numbers::binary(*op, number(a)?, number(b)?, e.ty).ok()? else { return None };
-                Some(n)
+                numbers::binary(*op, number(a)?, number(b)?, e.ty).ok()
             }
             _ => None,
         }

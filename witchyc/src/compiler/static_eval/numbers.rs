@@ -8,7 +8,7 @@ fn maximum(ty: Ty) -> u64 {
     }
 }
 
-pub(super) fn binary(op: Binary, a: u64, b: u64, ty: Ty) -> Result<Data> {
+pub(super) fn binary(op: Binary, a: u64, b: u64, ty: Ty) -> Result<u64> {
     use Binary::*;
     let value = match op {
         Add => a.checked_add(b),
@@ -28,7 +28,6 @@ pub(super) fn binary(op: Binary, a: u64, b: u64, ty: Ty) -> Result<Data> {
     };
     value
         .filter(|n| *n <= maximum(ty))
-        .map(Data::Number)
         .ok_or_else(|| {
             let ty = match ty {
                 Ty::Unsigned(s) => s.layout().name,

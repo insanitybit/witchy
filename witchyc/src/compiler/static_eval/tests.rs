@@ -119,7 +119,7 @@ fn initializer_failures_and_callee_eligibility() {
         refused(
             "const N: U64 = static(a):\n    let mut n: U64 = 0\n    while n < 10000000:\n        n += 1\n    return n\nfn main():\n    return\n",
             &[],
-            "work limit",
+            "work limit (steps), 50000001 requested, 50000000 allowed",
         );
         refused(
             "const N: U64 = static(a):\n    return N\nfn main():\n    return\n",
