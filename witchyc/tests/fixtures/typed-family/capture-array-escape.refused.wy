@@ -1,0 +1,20 @@
+trait Source:
+    type Item<'a, T, const N: U64>: Any where Self: 'a = &'a [T; N]
+    fn lend<'s, T, const N: U64>(self: &Self, x: &'s mut [T; N]) -> Self.Item<'s, T, N>
+type View:
+    tag: U64
+type Edit:
+    tag: U64
+impl Source for View:
+    fn lend<'s, E, const M: U64>(self: &View, x: &'s mut [E; M]) -> &'s [E; M]:
+        return &*x
+impl Source for Edit:
+    type Item<'step, U, const K: U64> = &'step mut [U; K]
+    fn lend<'s, E, const M: U64>(self: &Edit, x: &'s mut [E; M]) -> &'s mut [E; M]:
+        return x
+fn keep<'a, S: Source, T, const N: U64>(s: &S, x: &'a mut [T; N]) -> S.Item<'a, T, N>:
+    return s.lend(x)
+fn escape<'s, 'a, S: Source>(s: &S, x: &'s mut [&'a U64; 2]) -> S.Item<'s, &'static U64, 2>:
+    return keep(s, x)
+fn main():
+    return

@@ -1,0 +1,30 @@
+import console
+trait Source:
+    type Item<'a, T, const N: U64>: Any where Self: 'a = &'a [T; N]
+    fn lend<'s, T, const N: U64>(self: &Self, x: &'s mut [T; N]) -> Self.Item<'s, T, N>
+type View:
+    tag: U64
+type Edit:
+    tag: U64
+impl Source for View:
+    fn lend<'s, E, const M: U64>(self: &View, x: &'s mut [E; M]) -> &'s [E; M]:
+        return &*x
+impl Source for Edit:
+    type Item<'step, U, const K: U64> = &'step mut [U; K]
+    fn lend<'s, E, const M: U64>(self: &Edit, x: &'s mut [E; M]) -> &'s mut [E; M]:
+        return x
+fn keep<'a, S: Source, T, const N: U64>(s: &S, x: &'a mut [T; N]) -> S.Item<'a, T, N>:
+    return s.lend(x)
+fn main(console: Console<Write>):
+    let a = View(1)
+    let b = Edit(2)
+    let mut one: U64 = 42
+    let mut two: U64 = 7
+    let mut x: [&U64; 2] = [&one, &two]
+    let shared = keep(&a, &mut x)
+    console.print_int(*(*shared)[0])
+    let unique = keep(&b, &mut x)
+    (*unique)[0] = &two
+    two = 0
+    console.print_int(*(*unique)[0])
+    two = 0

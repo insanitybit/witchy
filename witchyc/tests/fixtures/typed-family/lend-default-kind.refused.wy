@@ -1,4 +1,4 @@
 trait View:
-    type Value<'a, T: Any> where Self: 'a = &'a T
+    type Value<'a, T: Any, const N: U64> where Self: 'a = &'a [T; N]
 fn main():
     return

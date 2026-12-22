@@ -1,0 +1,15 @@
+trait Source:
+    type Item<'a, T> where Self: 'a
+    fn lend<'s, T>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E>(self: &Echo, x: &'s E) -> &'s E:
+        return x
+type Pad<'q>:
+    p: &'q U64
+fn test<'a, 'b, S: Source>(s: S, x: S.Item<'a, Pad<'b>>, y: S.Item<'a, Pad>) -> S.Item<'a, Pad<'b>>:
+    return x
+fn main():
+    return

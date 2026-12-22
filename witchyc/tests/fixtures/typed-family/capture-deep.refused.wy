@@ -1,0 +1,17 @@
+type Pad<'a>:
+    field: &'a U64
+trait Source:
+    type Item<'a, T> where Self: 'a
+    fn lend<'s, T>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E>(self: &Echo, x: &'s E) -> &'s E:
+        return x
+fn keep<'a, S: Source, T>(s: &S, x: &'a T) -> S.Item<'a, T>:
+    return s.lend(x)
+fn widen<'a, 'b, S: Source>(s: &S, x: &'a Pad<'b>) -> S.Item<'a, Pad<'static>>:
+    return keep(s, x)
+fn main():
+    return

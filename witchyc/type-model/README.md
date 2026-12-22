@@ -304,6 +304,26 @@ each of those three sets, permission and length. The comparison
 uses supplied type and loan evidence. The proof does not validate
 its extraction or the behavior of the compiled method.
 
+`NestedOrigin.lean` interprets a region as the times it is live.
+An application has one outer step and an ordered list of element
+regions. The executable check admits a shorter step and requires
+each inner region to support both reads and writes. The theorems
+cover reachability, preservation at each position, composition,
+substitution at a call and expansion of a late element. A field
+trace can select a position, preserve it through rigid forwarding
+or check every candidate when the source is unknown. A static
+read relies on an explicit premise that the supplied contents
+account for every local loan. The model also gives a counterexample
+to comparing the unordered set of regions.
+
+`nested-v1` compares 512 typed-family programs, including direct
+returns, an identity call, a producer and a projected record field.
+The Rust test reads the resolved trait, associated item, element,
+ordered names and actual input loan sets. Six corruptions change
+the order, trait, element, outer storage, inner sources or an escape
+verdict. Source translation, field tracking, reading through a place
+and the code generated for a particular implementation remain trusted.
+
 `Bytes.lean` models one word as eight base-256 digits. It checks
 the bound for a packed list, the value of any indexed digit, the
 repeated-byte multiplier and the relation between word and byte

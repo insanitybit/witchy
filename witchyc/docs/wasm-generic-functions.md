@@ -433,8 +433,10 @@ A [lending window](../tests/fixtures/typed-family/window.wy) can
 declare `type Item<'a, T, const N: U64> where Self: 'a`. The
 implementation can name its parameters differently and give
 `type Item<'step, E, const M: U64> = &'step [E; M]`. An application
-must give the lifetime first. A shared borrow of the element itself
-also works. The element must be a copied parameter.
+must give the lifetime first. An array needs a copied element. A
+reference to a single element can also [borrow an owner](../tests/fixtures/typed-family/capture-owner.wy)
+when the family declares `T: Any`. The owner stays live and cannot
+be disposed of while the result is in use.
 
 Two applications with the same element and length can use different
 [origins](../tests/fixtures/typed-family/origin-first.wy). Returning
@@ -461,9 +463,36 @@ unique result is possible. A generic caller cannot duplicate it.
 
 The compiler checks the default even if an implementation overrides
 it. Each [additional output bound](../tests/fixtures/typed-family/lend-bound-default.wy)
-must hold for every allowed argument. The current rule uses one
-lifetime and one outer reference to a copied parameter or an array
-of it. Nested loans require more origin information.
+must hold for every allowed argument.
+
+Remove `T: 'static` from both methods and the caller to permit a
+[window of references](../tests/fixtures/typed-family/capture-array.wy).
+The result borrows the array for the step and keeps each stored
+reference live. For example, `S.Item<'a, &'b U64, 2>` has a step
+`'a` and an element lifetime `'b`. A caller can shorten the step
+when the outlives relation permits it. It must preserve the element
+lifetime in both directions because the selected implementation
+might lend a mutable window. Merely [exchanging the names](../tests/fixtures/typed-family/capture-swap.refused.wy)
+would give a different promise even though the layout is identical.
+
+Name each lifetime in the family argument. The check follows an
+[optional field](../tests/fixtures/typed-family/capture-optional.wy)
+and substitutes the element type supplied to the enclosing record.
+When a [local holds static text](../tests/fixtures/typed-family/capture-literal.wy)
+the text can satisfy a static element requirement. The local stays
+lent through the last use. If the compiler cannot separate what
+the reference points to from what it holds, it checks all the loans.
+
+For [two projected fields](../tests/fixtures/typed-family/dual-reorder.wy),
+returning them in reverse order requires reversing the corresponding
+lifetimes in the result. A direct read of one field can pass through
+[a generic identity function](../tests/fixtures/typed-family/dual-forward.wy).
+The checker needs a single unconstrained input type and the same
+result type for that forwarding rule.
+
+A lending equation declares one lifetime and borrows a type parameter
+or an array of it. An ordinary storage family without a lending binder
+still rejects [a borrowed argument](../tests/fixtures/typed-family/borrow.refused.wy).
 
 ### Borrowing a dynamic interface
 

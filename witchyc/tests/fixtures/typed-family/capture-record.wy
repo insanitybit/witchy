@@ -1,0 +1,21 @@
+import console
+trait Source:
+    type Item<'a, T> where Self: 'a
+    fn lend<'s, T>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Pad<'a>:
+    value: &'a U64
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E>(self: &Echo, x: &'s E) -> &'s E:
+        return x
+fn keep<'a, S: Source, T>(s: &S, x: &'a T) -> S.Item<'a, T>:
+    return s.lend(x)
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut n: U64 = 42
+    let v: Pad = Pad(&n)
+    let view = keep(&s, &v)
+    console.print_int(*view.value)
+    n = 0

@@ -262,7 +262,7 @@ impl Checker<'_> {
     /// is held to all of them.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
         let _loan_time = crate::compiler::loan_time::span();
-        self.returned_invariant()?;
+        self.returned_invariant(value)?;
         self.returned_referent()?;
         let positions = self.own.body.as_ref().unwrap_or(&self.own.positions);
         if positions.is_empty() || !self.layouts.lends(self.result) { return Ok(()); }
@@ -337,16 +337,61 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    /// A single rigid type passed through unchanged carries exactly
+    /// the input type's origins. Check the formal signature, since
+    /// matching machine types at the call alone would be insufficient.
+    fn forwarded_field<'e>(&self, mut value: &'e Expr) -> &'e Expr {
+        while let Value::Call(call) = &value.kind
+            && let [argument] = call.args.as_slice()
+            && call.substitutions.as_slice() == [value.ty] && argument.ty == value.ty {
+            let Some(sig) = self.signatures.values().find(|s| s.definition == call.definition) else { break };
+            let rigid = Ty::Param { owner: call.definition, index: 0 };
+            if sig.generics.len() != 1 || !sig.bounds.iter().all(Vec::is_empty)
+                || !sig.predicates.is_empty() || !sig.projections.is_empty()
+                || sig.params.as_slice() != [rigid] || sig.result != rigid { break; }
+            value = argument;
+        }
+        value
+    }
+
     /// A `return` at a result that holds a `&mut` to a value naming lifetimes (`Tied`): a value
     /// that points into what a parameter points at, at a field path read from the signature,
     /// keeps the lifetimes written there, which must be the result's; from any other place of
     /// the parameter, or read through it, every lifetime inside it must be every one under the
     /// result's `&mut`s (Rust: "mutable references are invariant over their type parameter").
-    fn returned_invariant(&self) -> Result<()> {
+    fn returned_invariant(&self, value: &Expr) -> Result<()> {
         let Some(tied) = self.own.tied.clone() else { return Ok(()) };
+        let fields = if !tied.families.is_empty() && let Value::Aggregate(values) = &value.kind
+            && let Some((at, fields)) = self.built.as_ref().and_then(|built| built.last())
+            && *at == self.returned_at && fields.len() == values.len()
+            && same_loans(&fields.concat(), &self.carried) { Some((values, fields)) } else { None };
         for root in &self.carried {
             let Some(lifetime) = self.lifetime_of(*root) else { continue };
             let p = lifetime.parameter();
+            if let Some(failure) = tied.families.get(p).and_then(|checks| checks.iter().find(|check| {
+                let source = if let (Some(k), Some((values, loans))) = (check.field, fields)
+                    && let (Some(member), Some(taken)) = (values.get(k), loans.get(k)) {
+                    if !taken.contains(root) { return false; }
+                    member
+                } else { value };
+                if check.compatible.is_empty() { return true; }
+                // A direct read or move out of the immutable parameter,
+                // or returning that parameter intact. A write through
+                // a pointer cannot justify a field correspondence.
+                let source = self.forwarded_field(source);
+                let (Value::ReadPlace(at) | Value::Move { place: at, .. }) = &source.kind else { return true };
+                if at.root as usize != p || at.pointer || at.mutable { return true; }
+                let field = match at.projections.as_slice() {
+                    [Projection::Field { ordinal }] => Some(*ordinal as usize),
+                    [] if fields.is_none() && at.root_ty == self.result => check.field,
+                    _ => None,
+                };
+                field.is_none_or(|k| !check.compatible.contains(&k))
+            })) {
+                let (want, have) = (&failure.want, &failure.have);
+                let name = self.parameter_names.get(p).cloned().unwrap_or_default();
+                return Err(error(format!("lifetime may not live long enough: this returns a value borrowed from `{name}`: the lending family result requires `{want}` where it supplies `{have}`: keep the step and each borrowed element at their declared lifetimes")));
+            }
             let path = self.decode(*root).1;
             let known = (matches!(lifetime, Lifetime::Own(_)) && path.iter().all(|step| *step < PART))
                 .then(|| tied.paths.get(p).and_then(|paths| paths.iter().find(|(at, _)| at.as_slice() == path)).map(|(_, differs)| differs)).flatten();

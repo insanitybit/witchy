@@ -793,7 +793,8 @@ impl Checker<'_> {
                     let leaving_at = written_at.clone().or_else(|| Some(keyword.clone()).filter(|span| *span != (0..0)));
                     let value = match value {
                         Some(value) => { self.split = None; self.parted = None; self.returned_at = value.span.clone();
-                            self.built = self.own.nest.is_some().then(Vec::new);
+                            self.built = (self.own.nest.is_some() || self.own.tied.as_ref()
+                                .is_some_and(|t| !t.families.is_empty())).then(Vec::new);
                             self.returned_constructor = Some((value as *const a::Expr as usize, self.result));
                             self.returning = true;
                             let first_opaque_return = self.inferred_opaque_result.is_none()

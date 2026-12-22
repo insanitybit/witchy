@@ -153,6 +153,35 @@ pub(super) struct Applications<'a> {
     pub at: &'a Range<usize>,
 }
 
+/// Share the representation of two lending applications only when
+/// they supply the same positions. A bare erasure would hide a second
+/// occurrence which leaves out a lifetime the first one supplied.
+fn same_element(a: &a::Type, b: &a::Type) -> bool {
+    use a::Type::*;
+    if a == b { return true; }
+    let named = |l: &str| l != "'_" && !l.contains('+');
+    match (a, b) {
+        (Lifetime(x), Lifetime(y)) => named(x) && named(y),
+        (Borrow { mutable: m, lifetime: Some(x), inner: t },
+         Borrow { mutable: n, lifetime: Some(y), inner: u }) =>
+            m == n && named(x) && named(y) && same_element(t, u),
+        (Named(x, xs), Named(y, ys)) =>
+            x == y && xs.len() == ys.len() && xs.iter().zip(ys).all(|(t,u)| same_element(t, u)),
+        (Array { element: x, length: m }, Array { element: y, length: n }) =>
+            m == n && same_element(x, y),
+        (Slice(x), Slice(y)) => same_element(x, y),
+        (Record(xs), Record(ys)) => xs.len() == ys.len() && xs.iter().zip(ys)
+            .all(|((x, t), (y, u))| x == y && same_element(t, u)),
+        (Union(xs), Union(ys)) => xs.len() == ys.len() && xs.iter().zip(ys)
+            .all(|((x, t), (y, u))| x == y && match (t,u) {
+                (Some(t), Some(u)) => same_element(t,u),
+                (None, None) => true,
+                _ => false,
+            }),
+        _ => false,
+    }
+}
+
 impl Applications<'_> {
     pub fn read(&mut self, ty: &mut a::Type) -> Result<(), Diagnostic> {
         match ty {
@@ -259,6 +288,8 @@ impl Applications<'_> {
         if args.len() != item.parameters.len() || args.iter().any(|t| matches!(t, a::Type::Lifetime(_))) {
             return Err(refused(self.at, format!("`{path}` needs {} arguments", item.parameters.len())));
         }
+        let trait_inputs = inputs.len();
+        let mut regions = regions.to_vec();
         let mut required = item.bounds.clone();
         let hidden = item.name.starts_with("#return#");
         if !item.lifetimes.is_empty() || (hidden && args.iter().any(|a| matches!(a, a::Type::Borrow { .. }) || a.names_lifetime())) {
@@ -287,8 +318,16 @@ impl Applications<'_> {
                 }
             } else {
                 if scalar.is_some() { return Err(refused(self.at, format!("`{path}` requires a type here"))); }
-                if !hidden && (matches!(arg, a::Type::Borrow { .. }) || arg.names_lifetime()) {
+                if !hidden && item.lifetimes.is_empty() && (matches!(arg, a::Type::Borrow { .. }) || arg.names_lifetime()) {
                     return Err(refuse(self.at, "a borrowed family argument needs a lifetime origin"));
+                }
+                // A lending application has a fresh outer loan at each
+                // occurrence. Retain the origins inside the argument too,
+                // even if a previous occurrence supplied its layout.
+                if !hidden && region_count != 0 && arg.names_lifetime() {
+                    let mut inner = Vec::new();
+                    arg.lifetimes_written(&mut inner);
+                    regions.extend(inner.into_iter().map(a::Type::Lifetime));
                 }
                 if *kind == FamilyKind::Copy && slot.is_some_and(|index| self.any[index]) {
                     return Err(refused(self.at, format!("`{path}` requires a copied element type")));
@@ -300,10 +339,14 @@ impl Applications<'_> {
             p.receiver == a::ProjectionRoot::Slot(i as u32)
                 && p.trait_name == head
                 && p.name == name
-                && p.arguments == inputs
+                && (p.arguments == inputs || (!hidden && !item.lifetimes.is_empty()
+                    && p.arguments.len() == inputs.len()
+                    && p.arguments[..trait_inputs] == inputs[..trait_inputs]
+                    && p.arguments[trait_inputs..].iter().zip(&inputs[trait_inputs..])
+                        .all(|(a, b)| same_element(a, b))))
         }) {
             let mut result = prior.ty.clone();
-            if let a::Type::Named(_, args) = &mut result { args.extend_from_slice(regions); }
+            if let a::Type::Named(_, args) = &mut result { args.extend(regions); }
             *ty = result;
             return Ok(());
         }
@@ -322,7 +365,7 @@ impl Applications<'_> {
             ty: result.clone(),
         });
         let mut applied = result;
-        if let a::Type::Named(_, args) = &mut applied { args.extend_from_slice(regions); }
+        if let a::Type::Named(_, args) = &mut applied { args.extend(regions); }
         *ty = applied;
         Ok(())
     }

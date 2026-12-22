@@ -1,0 +1,26 @@
+import console
+trait Source:
+    type Item<'a, T> where Self: 'a
+    fn lend<'s, T>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E>(self: &Echo, x: &'s E) -> &'s E:
+        return x
+type Store<'a, S: Source, T>:
+    source: S
+    value: Option<S.Item<'a, T>>
+fn test<'a, 'b, S: Source>(s: S, h: S.Item<'a, &'b U64>) -> Store<'a, S, &'b U64>:
+    return Store(s, Some(h))
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut n: U64 = 42
+    let b = &n
+    let h = test(s, &b)
+    match h.value:
+        Some(x):
+            console.print_int(**x)
+        None:
+            console.print_int(0)
+    n = 0

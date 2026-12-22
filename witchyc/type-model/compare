@@ -59,7 +59,23 @@ grep '^refine-v1 ' "$dir/refine-test" >"$dir/refine-rust"
 test "$(wc -l <"$dir/refine-lean")" -eq 288
 diff -u "$dir/refine-lean" "$dir/refine-rust"
 echo 'refine-v1 288 comparisons agree'
-"$lean_bin/lean" witchyc/type-model/Lending.lean
+"$lean_bin/lean" -R witchyc/type-model -o "$dir/Lending.olean" witchyc/type-model/Lending.lean
+t/test rust --incremental --lib compiler::check::nested_evidence::origins -- --ignored --exact --nocapture >"$dir/nested-test" || { cat "$dir/nested-test"; exit 1; }
+grep '^nested-v1 ' "$dir/nested-test" >"$dir/nested-rows"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/NestedOrigin.lean "$dir/nested-rows"
+sed "1s/'a,'b/'b,'a/" "$dir/nested-rows" >"$dir/nested-order"
+sed '1s/Source.Item/Other.Item/' "$dir/nested-rows" >"$dir/nested-trait"
+sed '2s/Bool/U64/' "$dir/nested-rows" >"$dir/nested-layout"
+sed '/^nested-v1 8 /s/own1,//' "$dir/nested-rows" >"$dir/nested-storage"
+sed '/^nested-v1 16 /s/,inner2//' "$dir/nested-rows" >"$dir/nested-element"
+sed "s/^nested-v1 96 reject origin$/nested-v1 96 accept Source.Item U64 'a,'static inner1/" "$dir/nested-rows" >"$dir/nested-escape"
+for mutation in order trait layout storage element escape; do
+    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/NestedOrigin.lean "$dir/nested-$mutation" >"$dir/nested-refusal" 2>&1; then
+        echo "incorrect nested origin $mutation accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid nested origin transcript' "$dir/nested-refusal"
+done
 "$lean_bin/lean" --run witchyc/type-model/Opaque.lean >"$dir/opaque-lean"
 t/test rust --incremental --lib compiler::traits_tests::opaque_grid -- --ignored --exact --nocapture >"$dir/opaque-test" || { cat "$dir/opaque-test"; exit 1; }
 grep '^opaque-v1 ' "$dir/opaque-test" >"$dir/opaque-rust"

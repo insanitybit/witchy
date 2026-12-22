@@ -10028,6 +10028,26 @@ particular, satisfying a bound at a particular length cannot justify
 a guarantee for every length. Each lending occurrence still retains
 its own origin even when the layout application is shared.
 
+For a lending equation, the step and the lifetimes inside the family
+arguments are ordered separately at every occurrence. Keep the trait
+head intact. Share layout slots only across elements whose lifetime
+positions match. Check each step covariantly and every inner position
+invariantly, including through a record or a sum. Preserve formal
+elements until the enclosing type's arguments have been supplied.
+Use the individual field loans of a record constructed at a return.
+A direct read from an immutable parameter identifies its source field.
+Preserve this evidence through a single rigid input returned at the
+same type. Match the generic declaration before substitution.
+If the fields cannot be distinguished, check the whole set against
+each required position.
+
+A reference may borrow a single owner without copying it. Arrays
+still require a copied element. A local slot holding a static
+reference remains lent. A precise shared read can show that the
+contents satisfy the static requirement. With no such read, check
+the whole loan. Ordinary storage equations still require nonborrowing
+inputs. See [borrowing from a typed family](wasm-generic-functions.md#borrowing-from-a-typed-family).
+
 Match the arguments of a parameterized record or sum directly. A
 partially rebuilt record with the callee's receiver and the caller's
 length could demand a projection in neither scope. Compare dependent

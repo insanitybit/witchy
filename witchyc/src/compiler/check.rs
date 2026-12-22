@@ -22,6 +22,8 @@ mod lifetimes;
 mod origin_evidence;
 #[cfg(test)]
 mod lend_evidence;
+#[cfg(test)]
+mod nested_evidence;
 mod declared;
 pub(super) mod core_emit;
 use lifetimes::{Held, Lifetime, Nest, Reading};

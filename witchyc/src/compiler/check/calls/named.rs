@@ -119,7 +119,11 @@ impl Checker<'_> {
         // What an argument of a type with several lifetimes carries at each, where known.
         let mut arg_parts: Vec<Option<Vec<Vec<u32>>>> = args.iter().map(|_| None).collect();
         // What is read out of an argument that is a shared reference carries, where known.
-        let mut arg_inner: Vec<Option<Vec<u32>>> = if sig.reading.referent.is_some() { vec![None; args.len()] } else { Vec::new() };
+        let static_element = |i: usize| matches!(sig.params[i], Ty::Param { index, .. }
+            if sig.generics.get(index as usize).is_some_and(|s| s.contains("#familyL")));
+        let need_inner = sig.reading.referent.is_some()
+            || sig.reading.statics.iter().any(|l| matches!(l, Lifetime::Part(i, 1) if static_element(*i)));
+        let mut arg_inner: Vec<Option<Vec<u32>>> = if need_inner { vec![None; args.len()] } else { Vec::new() };
         // Whether a `&mut` lent to this call ends with it, judged on the signature as
         // written and as given types here.
         let brief = self.ends_at_return(&sig.params, sig.result) && self.ends_at_return(&params, result);
@@ -193,7 +197,15 @@ impl Checker<'_> {
             // What a reference given here points at holds no reference: it carries nothing
             // there (`group: &mut TaskGroup<R>` with `R: 'static`, given a `TaskGroup<U64>`).
             if !matches!(lifetime, Lifetime::Own(_)) && matches!(sig.params[index], Ty::Borrow { .. }) && matches!(params[index], Ty::Borrow { pointee, .. } if !self.layouts.lends(pointee.ty())) { continue; }
-            let given = match (lifetime, &arg_parts[index]) { (Lifetime::Part(_, k), Some(parts)) => parts.get(*k).cloned().unwrap_or_default(), _ => borrowed[index].clone() };
+            let given = match (lifetime, &arg_parts[index]) {
+                // The element of an abstract lending projection is part
+                // one. Only a known read of the referent can separate it
+                // from the outer loan. Otherwise check everything.
+                (Lifetime::Part(_, 1), _) if static_element(index) =>
+                    arg_inner[index].as_ref().unwrap_or(&borrowed[index]),
+                (Lifetime::Part(_, k), Some(parts)) => parts.get(*k).unwrap_or(&borrowed[index]),
+                _ => &borrowed[index],
+            };
             if given.is_empty() { continue; }
             let shown = given.iter().find_map(|loan| self.local_name(self.decode(*loan & !UNIQUE).0)).unwrap_or_else(|| sig.names.get(index).cloned().unwrap_or_default());
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("`{shown}` does not live long enough: argument requires that `{shown}` is borrowed for `'static` (`{name}` keeps what it is given there for as long as the program runs); give it a value that borrows nothing")));

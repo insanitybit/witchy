@@ -33,6 +33,8 @@ pub(super) enum Lifetime {
     Inner(usize),
     /// What a parameter given by value, of a type with several lifetime parameters
     /// (`p: Pair<'a, 'b>`), carries at one of them (§4.1). `Inner(p)` is every one of them.
+    /// A static requirement on the element of a lending projection
+    /// uses part 1, leaving the outer step with its own lifetime.
     Part(usize, usize),
 }
 impl Lifetime {
@@ -168,6 +170,9 @@ pub(super) struct Reading {
 #[derive(Clone, PartialEq, Debug, Default)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Tied {
+    /// Ordered origins inside a projected reference. A single set of
+    /// loans cannot distinguish exchanging a step and its element.
+    pub(super) families: Vec<Vec<FamilyMismatch>>,
     /// Per parameter that is a reference: field paths into its referent whose part has the type
     /// of a `&mut` of the result's, each with the first lifetime written there that is not the
     /// result's (none where every one is).
@@ -226,6 +231,9 @@ const CAPTURED: &str = "'#captured";
 /// Every declared type's shape, by the name the checker knows it by.
 #[derive(Default)]
 pub(super) struct Shapes { types: BTreeMap<String, Shape>, positional: std::cell::OnceCell<std::sync::Arc<BTreeMap<String, crate::compiler::semantic_types::Positional>>>, ties: BTreeMap<String, Ties>,
+    /// Origins contributed by substituting type arguments in a data
+    /// declaration which contains a lending associated family.
+    lending: family_origins::Applications,
     /// The constructors read so far: most types hold nothing that is written through.
     constructors: std::cell::RefCell<BTreeMap<(String, Option<usize>), Option<std::rc::Rc<Constructor>>>>,
     /// Each type's variance in its lifetime parameters, then its type parameters (`read_variance`).
@@ -302,7 +310,8 @@ impl Shapes {
             spans.insert(name.clone(), span);
             types.insert(name.clone(), Shape { lifetimes: lifetimes.clone(), generics: generics.clone(), body, made });
         }
-        let mut shapes = Shapes { types, ties: trait_ties(program), ..Shapes::default() };
+        let lending = family_origins::applications(program, &types)?;
+        let mut shapes = Shapes { types, ties: trait_ties(program), lending, ..Shapes::default() };
         // A type the compiler wrote holds a reference when a field is one, or is of a type
         // that has lifetimes: read to a fixed point.
         loop {
@@ -398,7 +407,7 @@ impl Shapes {
         // written out once.
         let read: Vec<(&String, &Shape, Vec<a::Type>)> = self.types.iter()
             .filter(|(name, shape)| !interior.contains(*name) && shape.lifetimes.len() + shape.generics.len() > 0)
-            .map(|(name, shape)| (name, shape, shape.parts())).collect();
+            .map(|(name, shape)| (name, shape, self.lending.get(name).unwrap_or(shape).parts())).collect();
         for _ in 0..64 {
             let mut grown = false;
             for (name, shape, parts) in &read {
@@ -431,6 +440,18 @@ impl Shapes {
                 if let Some(k) = shape.generics.iter().position(|g| g == name || g == root) {
                     let k = shape.lifetimes.len() + k;
                     each[k] = each[k].join(v);
+                    if name.contains("#familyL") {
+                        // Only the outer loan is covariant. A selected
+                        // equation may put its argument behind &mut.
+                        each[k] = each[k].join(v.then(Var::Inv));
+                        for (i, arg) in arguments.iter().enumerate() {
+                            if let a::Type::Lifetime(l) = arg {
+                                lifetime(Some(l), each, if i == 0 { v } else { v.then(Var::Inv) });
+                            } else {
+                                self.vary(arg, v.then(Var::Inv), shape, variance, each, call, depth + 1);
+                            }
+                        }
+                    }
                     return;
                 }
                 let types: Vec<&a::Type> = arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).collect();
@@ -462,6 +483,7 @@ impl Shapes {
     /// (`Box<T>`, `Allocation<T>`, `Result<T, E>`) owns what it holds, and is covariant, unless it
     /// is one that is written through (`builtin_invariant`).
     pub(super) fn var(&self, name: &str, k: usize) -> Var {
+        if k > 0 && name.contains("#familyL") { return Var::Inv; }
         match self.variance.get(name) { Some(each) => each.get(k).copied().unwrap_or(Var::Inv), None if builtin_invariant(name) => Var::Inv, None => Var::Co }
     }
     /// Whether a written type names, at an invariant position, a lifetime (written or elided) or
@@ -475,6 +497,7 @@ impl Shapes {
             a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => false,
             a::Type::Named(name, arguments) => {
                 let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
+                if arguments.len() > 1 && name.contains("#familyL") { return true; }
                 if let Some(g) = generics.iter().find(|g| *g == name || *g == root) { return v == Var::Inv || acted(g); }
                 let count = self.types.get(name).map_or(0, |s| s.lifetimes.len());
                 if (0..count).any(|k| v.then(self.var(name, k)) == Var::Inv) { return true; }
@@ -595,6 +618,9 @@ impl Shapes {
     /// A type with its lifetime and type parameters given these arguments.
     fn applied(&self, name: &str, arguments: &[a::Type], fresh: &mut dyn FnMut() -> String) -> Option<(Body, Vec<String>)> {
         let shape = self.types.get(name)?;
+        Some(Self::apply_shape(shape, arguments, fresh))
+    }
+    fn apply_shape(shape: &Shape, arguments: &[a::Type], fresh: &mut dyn FnMut() -> String) -> (Body, Vec<String>) {
         let given: Vec<String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l.clone()), _ => None }).collect();
         let types: Vec<a::Type> = arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).cloned().collect();
         let lifetimes: Vec<String> = if given.len() == shape.lifetimes.len() && !shape.made { given } else { shape.lifetimes.iter().map(|_| fresh()).collect() };
@@ -607,7 +633,7 @@ impl Shapes {
             Body::Variants(variants) => Body::Variants(variants.iter().map(|(n, t)| (n.clone(), t.as_ref().map(put))).collect()),
             Body::Alias(t) => Body::Alias(put(t)),
         };
-        Some((body, lifetimes))
+        (body, lifetimes)
     }
 }
 impl Shapes {
@@ -774,9 +800,29 @@ impl Named {
 
 /// A signature being read: its type parameters and how elided lifetimes are named.
 struct Walk<'s> { shapes: &'s Shapes, generics: &'s [String], counter: usize, result: bool,
+    signature: Option<&'s a::Function>,
     /// The variance of the position being walked.
     v: Var }
 impl Walk<'_> {
+    /// Only the family's own type arguments determine the referent.
+    /// A scalar never carries a loan. A static type argument contributes
+    /// no local origin and does not require the outer loan to be static.
+    fn family_parameters(&self, slot: &str, out: &mut Named) {
+        let Some(f) = self.signature else { return };
+        let Some(p) = f.projections.iter().find(|p| matches!(&p.ty, a::Type::Named(n, _) if n == slot)) else { return };
+        if p.name.starts_with("#return#") { return; }
+        let mut names = BTreeSet::new();
+        let skip = family_origins::trait_inputs(p, &f.bounds);
+        for arg in p.arguments.iter().skip(skip) { generics_in(arg, &f.generics, &mut names); }
+        for name in names {
+            let Some(i) = f.generics.iter().position(|n| *n == name) else { continue };
+            if super::static_bound(&f.bounds[i]) || crate::parser::const_generics::scalar_bound(&f.bounds[i]).is_some() { continue; }
+            out.parameters.push(name.clone());
+            out.parameter_vars.push(self.v.then(Var::Inv));
+            out.spelled.push(name);
+        }
+    }
+
     fn fresh(&mut self) -> String {
         if self.result { return ELIDED.to_string(); }
         self.counter += 1;
@@ -806,17 +852,17 @@ impl Walk<'_> {
                 let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
                 // A type parameter, or one's associated type; `Self.Item<'a>` names `'a` too.
                 if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && (self.generics.iter().any(|g| g == name) || self.generics.iter().any(|g| g == root)) {
-                    // A lending typed family is restricted to a
-                    // reference with a single explicit origin. Reusing
-                    // its representation slot at two different lifetimes
-                    // must not identify those origins.
-                    if arguments.is_empty() || !name.contains("#familyL") {
+                    let lending = !arguments.is_empty() && name.contains("#familyL");
+                    if lending {
+                        self.family_parameters(name, out);
+                    } else {
                         out.parameters.push(root.to_string());
                         out.parameter_vars.push(self.v);
                         out.spelled.push(name.clone());
                     }
-                    for argument in arguments {
-                        if let a::Type::Lifetime(l) = argument { let l = if l == "'_" { self.fresh() } else { l.clone() }; out.push(l, false, None, self.v); }
+                    for (i, argument) in arguments.iter().enumerate() {
+                        let v = if lending && i > 0 { self.v.then(Var::Inv) } else { self.v };
+                        if let a::Type::Lifetime(l) = argument { let l = if l == "'_" { self.fresh() } else { l.clone() }; out.push(l, false, None, v); }
                     }
                     return;
                 }
@@ -1068,7 +1114,7 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         let places: Vec<Vec<Lifetime>> = names.iter().map(|named| (0..names.len()).filter(|q| named.iter().zip(&names[*q]).any(|(a, b)| *a && *b)).map(Lifetime::Inner).collect()).collect();
         return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], kinds, places_all: places.clone(), places, ..Reading::default() });
     }
-    let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: false, v: Var::Co };
+    let mut walk = Walk { shapes, generics: &f.generics, signature: Some(f), counter: 0, result: false, v: Var::Co };
     // Each parameter's lifetimes.
     let mut named: Vec<Named> = Vec::new();
     let mut counter = 0;
@@ -1149,7 +1195,19 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
     let mut bounded: Vec<Lifetime> = Vec::new();
     for (p, out) in named.iter().enumerate() {
         for ((l, top), part) in out.lifetimes.iter().zip(&out.parts) {
-            if static_names.contains(l) { statics.push(match (top, part) { (true, _) => Lifetime::Own(p), (false, Some(k)) => Lifetime::Part(p, *k), (false, None) => Lifetime::Inner(p) }); }
+            if static_names.contains(l) {
+                statics.push(match (top, part) {
+                    (true, _) => Lifetime::Own(p),
+                    (false, Some(k)) => Lifetime::Part(p, *k),
+                    // A projected loan whose element is static may still
+                    // refer to a local slot. Never grant a static exemption
+                    // to the entire parameter in its body.
+                    (false, None) if matches!(&f.parameters[p].1, a::Type::Named(n, args)
+                        if n.contains("#familyL") && matches!(args.first(), Some(a::Type::Lifetime(step))
+                            if !static_names.contains(step))) => Lifetime::Part(p, 1),
+                    (false, None) => Lifetime::Inner(p),
+                });
+            }
         }
         for t in &out.parameters { if hashed_in(&static_names, t) { statics.push(Lifetime::Inner(p)); bounded.push(Lifetime::Inner(p)); } }
     }
@@ -1500,7 +1558,8 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
         crate::image::Deferred::new(super::declared::declared(f, explicit, None, outlives.into_iter().collect(), &static_names, brands, shapes))
     }));
-    let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
+    let family = family_origins::compare(f, shapes, &named, &given, &reaches)?;
+    let tied = tied(f, shapes, &named, &given, family, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
     Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied, declared, step: false })
 }
 
@@ -1561,12 +1620,25 @@ fn refuse_itself(span: &std::ops::Range<usize>, whose: &str, held: &a::Type) -> 
 
 /// The result's invariance (`Tied`): `None` where no `&mut` of the result points at a value that
 /// names a lifetime. `same`: whether two lifetimes are one, named alike or each outliving the other.
-fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String], same: &dyn Fn(&String, &String) -> bool) -> Option<std::rc::Rc<Tied>> {
+#[derive(Clone, PartialEq, Debug, witchy_library_image::Image)]
+pub(super) struct FamilyMismatch {
+    /// Field ordinal of an immediately constructed nominal record.
+    /// When the contents are unknown the check applies to the whole.
+    pub(super) field: Option<usize>,
+    /// Source fields whose complete origin lists meet this obligation.
+    /// Only a direct read of a known field can use this information.
+    pub(super) compatible: Vec<usize>,
+    pub(super) want: String,
+    pub(super) have: String,
+}
+
+fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String],
+    families: Vec<Vec<FamilyMismatch>>, same: &dyn Fn(&String, &String) -> bool) -> Option<std::rc::Rc<Tied>> {
     let mut pointees = Vec::new();
     unique(&f.result, shapes, &mut pointees, 0);
     // An elided lifetime is the one elision gives.
     let pointees: Vec<a::Type> = pointees.into_iter().map(|(_, t)| t).collect();
-    if pointees.is_empty() { return None; }
+    if pointees.is_empty() && families.is_empty() { return None; }
     // In the result, an elided lifetime is the one elision gives; one elided in a parameter is
     // its own, the same as no other.
     let resolved = |t: &a::Type, result: bool| -> Vec<String> {
@@ -1579,7 +1651,7 @@ fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String], sam
         let elided = |l: &String| l == ELIDED;
         have.iter().zip(want).find(|(h, w)| elided(h) || elided(w) || !same(h, w)).map(|(h, w)| (w.clone(), h.clone()))
     };
-    let mut tied = Tied::default();
+    let mut tied = Tied { families, ..Tied::default() };
     for ((_, t), out) in f.parameters.iter().zip(named) {
         // A value whose place is not known: every lifetime inside the parameter must be every
         // one under the result's `&mut`s.
@@ -1616,6 +1688,8 @@ fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String], sam
     }
     Some(std::rc::Rc::new(tied))
 }
+
+mod family_origins;
 
 /// Each trait's `Ties`, read from its methods (written as functions `Trait.method` whose first
 /// type parameter is `Self`, bounded by the trait).
@@ -1733,7 +1807,7 @@ fn bound_lifetimes(f: &a::Function, shapes: &Shapes) -> Result<()> {
         for t in &projection.arguments { written.push((None, &projection.trait_name, t.clone())); }
     }
     for (projection, bound, t) in written {
-        let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: true, v: Var::Co };
+        let mut walk = Walk { shapes, generics: &f.generics, signature: None, counter: 0, result: true, v: Var::Co };
         let mut out = Named::default();
         walk.walk(&t, false, &mut out, 0);
         if out.lifetimes.iter().any(|(l, _)| l == ELIDED || l == CAPTURED) {
@@ -1984,7 +2058,7 @@ pub(super) fn result_names_call_lifetime(bound: &str) -> bool {
     let Some((result, inputs)) = arguments.split_last() else { return false };
     let mut out = Named::default();
     let shapes = Shapes::default();
-    let mut walk = Walk { shapes: &shapes, generics: &[], counter: 0, result: true, v: Var::Co };
+    let mut walk = Walk { shapes: &shapes, generics: &[], signature: None, counter: 0, result: true, v: Var::Co };
     walk.walk(result, false, &mut out, 0);
     if !out.lifetimes.iter().any(|(l, _)| l == ELIDED) { return false; }
     let (mut elided, mut named) = (0, 0);
@@ -2082,7 +2156,7 @@ pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signa
             }
         }
         for (name, ty, _, _) in &implements.outputs {
-            let mut walk = Walk { shapes, generics: &[], counter: 0, result: true, v: Var::Co };
+            let mut walk = Walk { shapes, generics: &[], signature: None, counter: 0, result: true, v: Var::Co };
             let mut out = Named::default();
             walk.walk(ty, false, &mut out, 0);
             if out.lifetimes.iter().any(|(l, _)| l == ELIDED) {

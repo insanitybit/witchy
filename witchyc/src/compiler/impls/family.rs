@@ -16,20 +16,21 @@ pub(in crate::compiler) struct Family {
 }
 
 impl Family {
-    /// Both an unselected default and an impl must tie their one
-    /// loan to a parameter whose type cannot hide an owner.
+    /// The reference can lend a value without copying it. Arrays still
+    /// require a copied element, even behind a reference.
     pub(in crate::compiler) fn check_lent_element(body: &a::Type, params: &[(String, FamilyKind)])
         -> Result<()> {
         let element = match body {
             a::Type::Named(n, args) if n == "Witchy#Array" => args.first(),
             a::Type::Array { element, .. } => Some(element.as_ref()),
-            other => Some(other),
+            _ => None,
         };
-        if matches!(element, Some(a::Type::Named(n, args)) if args.is_empty() &&
-            params.iter().any(|(p, k)| p == n && *k == FamilyKind::Copy)) {
+        if matches!(element.unwrap_or(body), a::Type::Named(n, args) if args.is_empty() &&
+            params.iter().any(|(p, k)| p == n && (*k == FamilyKind::Copy ||
+                (element.is_none() && *k == FamilyKind::Any)))) {
             Ok(())
         } else {
-            Err(error("a lending typed family borrows a copied parameter or an array of it".into()))
+            Err(error("a lending typed family borrows a type parameter or an array of a copied parameter".into()))
         }
     }
 
@@ -43,7 +44,8 @@ impl Family {
     ) -> Result<Self> {
         let fail = |message: &str| error(message.to_owned());
         // The equation reader has already matched the outer
-        // borrow to the family binder. No nested origins are admitted.
+        // borrow to the family binder. Inner origins come from the
+        // argument supplied at each application of the equation.
         let (loan, body) = match body {
             a::Type::Borrow { mutable, inner, .. } => (Some(*mutable), inner.as_ref()),
             _ => (None, body),
@@ -67,7 +69,7 @@ impl Family {
             if index < i.any.len() { i.any[index] }
             else { params.get(index - i.any.len()).is_none_or(|(_, kind)| *kind == FamilyKind::Any) }
         };
-        if (!any || element.is_some()) && layouts.parameters_of(ty).into_iter()
+        if ((!any && loan.is_none()) || element.is_some()) && layouts.parameters_of(ty).into_iter()
             .any(|t| matches!(t, Ty::Param { owner: IMPL, index } if owns(index as usize)))
         {
             return Err(fail("a copied associated family or array element cannot hold an owner parameter"));
@@ -76,7 +78,7 @@ impl Family {
         if !captured && (layouts.lends(ty) || matches!(ty, Ty::Borrow { .. })) {
             return Err(fail("a borrowing family output needs a lifetime origin"));
         }
-        layouts.associated_argument(ty, *any, captured)?;
+        layouts.associated_argument(ty, *any || loan.is_some(), captured)?;
         let kinds = params.iter().map(|(_, k)| *k).collect();
         Ok(Family { name: name.to_string(), kinds, loan, body: ty, any: *any })
     }
@@ -96,10 +98,10 @@ impl Family {
                 }
                 continue;
             }
-            if !captured && (types.lends(arg) || matches!(arg, Ty::Borrow { .. })) {
+            if !captured && self.loan.is_none() && (types.lends(arg) || matches!(arg, Ty::Borrow { .. })) {
                 return Err(error("a borrowed family argument needs a lifetime origin".into()));
             }
-            types.function_argument(arg, kind == FamilyKind::Any, captured)?;
+            types.function_argument(arg, kind == FamilyKind::Any, captured || self.loan.is_some())?;
         }
         given.extend_from_slice(inputs);
         let actual = types.substitute(self.body, IMPL, &given)?;
